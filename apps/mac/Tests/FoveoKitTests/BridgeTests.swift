@@ -25,8 +25,9 @@ struct BridgeTests {
         let config = try folder.file("config.json")
         let local = try BridgeClient.endpoint(BridgeSettings.defaultURL)
         let remote = try BridgeClient.endpoint("https://example.org/foveo")
+        #expect(throws: BridgeError.notPaired(local: true)) { try BridgeClient(url: local, manualToken: "", config: config) }
         try JSONEncoder().encode(["token": UUID().uuidString]).write(to: config)
-        #expect(throws: BridgeError.disconnected) { try BridgeClient(url: remote, manualToken: "", config: config) }
+        #expect(throws: BridgeError.notPaired(local: false)) { try BridgeClient(url: remote, manualToken: "", config: config) }
         for invalid in ["http://example.org", "http://localhost.example.org", "http://localhost@example.org",
                         "https://example.org?query=1", "file:///tmp", "http://127.0.0.1:99999"] {
             #expect(throws: BridgeError.address) { try BridgeClient.endpoint(invalid) }
@@ -155,6 +156,8 @@ struct BridgeTests {
             .trimmingCharacters(in: .whitespacesAndNewlines)), "Run npm ci and npm run build:mcp at the repository root")
         let client = try BridgeClient(url: BridgeClient.endpoint("http://127.0.0.1:\(port)"), manualToken: "",
                                       config: folder.url.appendingPathComponent("config.json"))
+        let wrongToken = try BridgeClient(url: BridgeClient.endpoint("http://127.0.0.1:\(port)"), manualToken: UUID().uuidString)
+        await #expect(throws: BridgeError.unauthorized) { try await wrongToken.targets() }
         #expect(try await client.testConnection() == 1)
         let target = try #require(try await client.targets().first)
         #expect(target.name == "Review")
@@ -186,6 +189,7 @@ struct BridgeTests {
         try input.fileHandleForWriting.close()
         process.waitUntilExit()
         #expect(process.terminationStatus == 0)
+        await #expect(throws: BridgeError.unreachable) { try await client.targets() }
         #expect(try Markup.read(for: second)?.items.last?.number == 1)
     }
 }

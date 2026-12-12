@@ -1,14 +1,17 @@
 import Foundation
 import Security
 
-enum BridgeError: LocalizedError {
-    case address, keychain, disconnected, image, pngLimit, batchLimit, rejected
+enum BridgeError: LocalizedError, Equatable {
+    case address, keychain, notPaired(local: Bool), unauthorized, unreachable, image, pngLimit, batchLimit, rejected
 
     var errorDescription: String? {
         switch self {
         case .address: "Use HTTP on localhost or an HTTPS bridge URL."
         case .keychain: "Allow Keychain access to save or read your pairing token."
-        case .disconnected: "Open your agent and check Settings → AI Bridge."
+        case .notPaired(true): "Not paired yet. Run npx -y foveo init or open Settings → AI Bridge."
+        case .notPaired(false): "Not paired yet. Add your bridge token in Settings → AI Bridge."
+        case .unauthorized: "Pairing token was rejected. Update it in Settings → AI Bridge."
+        case .unreachable: "Can't reach the Foveo bridge. Check that it's running or open Settings → AI Bridge."
         case .image: "Couldn’t read an image or its edits. Check each screenshot before sharing."
         case .pngLimit: "A PNG exceeds 18 MiB. Capture a smaller area."
         case .batchLimit: "The request exceeds 24 MiB. Send fewer or smaller screenshots."
@@ -117,7 +120,7 @@ struct BridgeClient: Sendable {
                 value = pairing.token.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
-        guard !value.isEmpty, value.rangeOfCharacter(from: .controlCharacters) == nil else { throw BridgeError.disconnected }
+        guard !value.isEmpty, value.rangeOfCharacter(from: .controlCharacters) == nil else { throw BridgeError.notPaired(local: Self.local(url)) }
         token = value
     }
 
@@ -137,13 +140,13 @@ struct BridgeClient: Sendable {
     private func fetch<T: Decodable>(_ path: String, body: Data? = nil) async throws -> T {
         let result: (Data, URLResponse)
         do { result = try await Self.session.data(for: request(path, body: body)) }
-        catch { throw BridgeError.disconnected }
+        catch { throw BridgeError.unreachable }
         switch (result.1 as? HTTPURLResponse)?.statusCode {
         case 200, 201:
             guard let value = try? JSONDecoder().decode(T.self, from: result.0) else { throw BridgeError.rejected }
             return value
         case 413: throw BridgeError.batchLimit
-        case 401, 403: throw BridgeError.disconnected
+        case 401, 403: throw BridgeError.unauthorized
         default: throw BridgeError.rejected
         }
     }
@@ -157,7 +160,7 @@ struct BridgeClient: Sendable {
     func testConnection() async throws -> Int {
         struct Health: Decodable { let ok: Bool; let service: String }
         let health: Health = try await fetch("health")
-        guard health.ok, health.service == "foveo" else { throw BridgeError.disconnected }
+        guard health.ok, health.service == "foveo" else { throw BridgeError.rejected }
         return try await targets().count
     }
 
