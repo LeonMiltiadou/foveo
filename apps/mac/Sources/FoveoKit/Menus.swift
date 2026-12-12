@@ -1,5 +1,4 @@
 import AppKit
-import ServiceManagement
 
 /// The app's menu bar menus: Foveo, Edit and Window.
 @MainActor
@@ -108,7 +107,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(library)
         menu.addItem(MainMenu.settingsItem())
         menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem(title: "How It Works…") { WelcomeAlert.show() })
+        menu.addItem(ClosureMenuItem(title: "Setup Guide…") { WelcomeWindow.show() })
         menu.addItem(ClosureMenuItem(title: "Quit Foveo") { NSApp.terminate(nil) })
     }
 
@@ -203,52 +202,6 @@ final class ClosureMenuItem: NSMenuItem {
     required init(coder: NSCoder) { fatalError() }
 
     @objc private func fire() { ActivityLog.via("menu") { handler() } }
-}
-
-/// The first-launch introduction, also under "How It Works…" in the menu bar menu.
-@MainActor
-enum WelcomeAlert {
-    /// Shown on first launch, and from How It Works… in the menu bar. Short on purpose: what the keys are,
-    /// and what Foveo changed on this Mac. Everything else is in the README.
-    static func show(firstLaunch: Bool = false) {
-        guard Outside.allows("welcome") else { return }
-        Log.app.info("welcome.shown first=\(firstLaunch)")
-        NSApp.activate()
-        let needsPermission = !CGPreflightScreenCaptureAccess()
-        let alert = NSAlert()
-        alert.messageText = "Foveo is running"
-        alert.informativeText = """
-        \(HotKeys.Key.four.label)  Area, on a frozen screen with a loupe
-        \(HotKeys.Key.eight.label)  Window     \(HotKeys.Key.nine.label)  Full screen
-
-        Every shot waits on the stack in the bottom-left corner: point at a card to copy, edit or send it to AI. \
-        Click the Dock icon for the library, a recent tray of every shot, newest first.
-
-        What changed on this Mac
-        • Check Settings › Library to see where macOS and Foveo save screenshots.
-        • \(HotKeys.Key.four.label) is Foveo's while it runs. Quit, and it's the Mac's again.
-        • Loose shots in the inbox clear themselves out 3 days after you use them, or 14 days if you never do.
-        """ + (needsPermission ? "\n\nOne thing left: Foveo needs Screen Recording permission to freeze the screen. Until then, \(HotKeys.Key.four.label) works the Mac's usual way and still lands on the stack." : "")
-        alert.icon = NSApp.applicationIconImage
-        if needsPermission {
-            alert.addButton(withTitle: "Turn On Screen Recording…")
-            alert.addButton(withTitle: "Later")
-        } else {
-            alert.addButton(withTitle: "Got it")
-        }
-        if firstLaunch {
-            alert.showsSuppressionButton = true
-            alert.suppressionButton?.title = "Open Foveo when I log in"
-            alert.suppressionButton?.state = .on
-        }
-        let answer = alert.runModal()
-        if firstLaunch, alert.suppressionButton?.state == .on {
-            do { try SMAppService.mainApp.register() } catch {
-                Log.app.error("login-item.failed error=\(error.localizedDescription, privacy: .public)")
-            }
-        }
-        if needsPermission, answer == .alertFirstButtonReturn { ScreenCapturePermission.openSettings() }
-    }
 }
 
 /// Foveo › Uninstall Foveo…: removes the app and puts the Mac back the way it was, using the

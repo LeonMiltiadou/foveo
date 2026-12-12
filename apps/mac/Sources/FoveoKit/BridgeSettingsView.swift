@@ -15,108 +15,133 @@ struct FoveoMark: View {
 }
 
 struct BridgeSettingsView: View {
-    @State private var address = BridgeSettings.address
-    @State private var token = ""
-    @State private var reveal = false
-    @State private var status: String?
-    @State private var testing = false
-    @State private var connected = false
+    @State var setup = BridgeSetup()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 FoveoMark().scaleEffect(1.55).frame(width: 36, height: 36)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("AI Bridge").font(.title2.bold())
-                    Text("Send screenshots and pin notes to your agent.").foregroundStyle(.secondary)
+                    Text("Connect AI").font(.title2.bold())
+                    Text("Share screenshots with Claude Code, Cursor, Codex, Gemini or Windsurf.").foregroundStyle(.secondary)
                 }
             }
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Bridge URL").fontWeight(.medium)
-                    TextField(BridgeSettings.defaultURL, text: $address)
-                        .accessibilityLabel("Bridge URL")
-                    Text("Use localhost on this Mac or HTTPS for a remote bridge.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                Divider()
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Pairing token").fontWeight(.medium)
-                    HStack {
-                        Group {
-                            if reveal { TextField("Automatic on this Mac", text: $token) }
-                            else { SecureField("Automatic on this Mac", text: $token) }
-                        }
-                        .accessibilityLabel("Pairing token")
-                        Toggle("Show", isOn: $reveal).toggleStyle(.checkbox)
-                    }
-                    Text("Leave blank to use your local Foveo config. Manual tokens are saved in Keychain.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .textFieldStyle(.roundedBorder)
-            .padding(16)
-            .background(.background, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
-            .disabled(testing)
-            HStack {
-                Button("Test Connection") { test() }.disabled(testing)
-                if testing { ProgressView().controlSize(.small) }
-                Spacer()
-                Button("Save") { _ = save() }.buttonStyle(.borderedProminent).disabled(testing)
-            }
-            if let status {
-                Label(status, systemImage: connected ? "checkmark.circle.fill" : "info.circle")
-                    .foregroundStyle(connected ? Color.green : .secondary)
-                    .font(.callout)
-            }
+            BridgeControls(setup: setup, welcome: false)
             Spacer(minLength: 0)
         }
         .padding(24)
-        .onAppear { loadPairing() }
-        .onChange(of: address) { loadPairing() }
-        .onChange(of: token) { status = nil }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in reveal = false }
-        .onDisappear { reveal = false }
+    }
+}
+
+struct BridgeControls: View {
+    @Bindable var setup: BridgeSetup
+    let welcome: Bool
+    @State private var copied = false
+    @State private var showingCommand = false
+    @AppStorage(BridgeSettings.urlKey) private var savedAddress = BridgeSettings.defaultURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !setup.remote { local }
+            if !welcome { Divider() }
+            DisclosureGroup("Remote machine (Advanced)", isExpanded: $setup.remote) {
+                remote.padding(.top, 6)
+            }
+        }
+        .disabled(setup.checking)
+        .task(id: setup.remote) { await setup.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if setup.token.isEmpty { Task { await setup.refresh() } }
+        }
+        .onChange(of: savedAddress, initial: true) {
+            guard !Outside.isInert, savedAddress != setup.saved else { return }
+            setup.load(savedAddress)
+            Task { await setup.refresh() }
+        }
+        .onDisappear { setup.token = "" }
     }
 
-    private func loadPairing() {
-        reveal = false
-        status = nil
-        token = ""
-        guard !Outside.isInert, let url = try? BridgeClient.endpoint(address) else { return }
-        do { token = try BridgeSettings.manualToken(for: url) }
-        catch { connected = false; status = error.localizedDescription }
-    }
-
-    private func save() -> Bool {
-        connected = false
-        do {
-            try BridgeSettings.save(url: BridgeClient.endpoint(address), token: token)
-            reveal = false
-            status = "Saved"
-            return true
-        } catch {
-            status = error.localizedDescription
-            return false
+    private var local: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                status
+                Spacer()
+                Button(welcome ? "Check Again" : "Refresh") { Task { await setup.refresh() } }
+            }
+            if setup.agents.isEmpty && !setup.connected {
+                Text("Open Claude Code, Cursor, Codex, Gemini or Windsurf on this Mac, then check again.")
+                    .foregroundStyle(.secondary)
+            } else if !setup.agents.isEmpty {
+                Text("Found on this Mac · " + setup.agents.joined(separator: ", "))
+                    .foregroundStyle(.secondary)
+            }
+            if setup.connected && !setup.usingLocal {
+                Button("Use This Mac") { Task { await setup.check(.save) } }.buttonStyle(.borderedProminent)
+            } else if !setup.connected && !setup.checking {
+                if setup.rejectedLocalURL != nil {
+                    Button("Use Automatic Setup on This Mac") { Task { await setup.check(.useAutomatic) } }
+                        .help("Replace the saved local token only if automatic setup connects.")
+                }
+                Text("[Download the setup files](https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip) and unzip them. In Terminal, run the command in that folder with Node.js 22. Keep the folder and restart your AI app.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button {
+                        Clipboard.write(string: BridgeSetup.command)
+                        copied = true
+                    } label: {
+                        Label(copied ? "Command Copied" : "Copy Setup Command", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                    Button("View Command") { showingCommand.toggle() }
+                        .buttonStyle(.link)
+                        .popover(isPresented: $showingCommand) {
+                            Text(BridgeSetup.command).font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled).fixedSize().padding()
+                        }
+                }
+            }
+            Text("Foveo saves screenshots in your AI inbox on this Mac and copies a one-line prompt to paste into chat.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func test() {
-        connected = false
-        reveal = false
-        testing = true
-        status = nil
-        Task {
-            defer { testing = false }
-            do {
-                let client = try BridgeClient(url: BridgeClient.endpoint(address), manualToken: token)
-                let count = try await client.testConnection()
-                connected = true
-                status = count == 0 ? "Connected" : "Connected · \(count) live target\(count == 1 ? "" : "s")"
-            } catch {
-                status = error.localizedDescription
+    private var remote: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Your screenshots and notes go to the remote machine. Foveo copies a one-line prompt to paste into your AI chat.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Machine address (HTTPS)").fontWeight(.medium)
+            TextField("https://ai.example.com", text: $setup.address)
+                .accessibilityLabel("Machine address (HTTPS)")
+                .onChange(of: setup.address) {
+                    setup.token = ""
+                    setup.status = nil
+                    setup.connected = false
+                }
+            Text("Access token").fontWeight(.medium)
+            SecureField(setup.connected ? "Saved in Keychain" : "Paste the token from your remote machine", text: $setup.token)
+                .accessibilityLabel("Access token")
+                .onChange(of: setup.token) {
+                    if !setup.token.isEmpty { setup.status = nil; setup.connected = false }
+                }
+            HStack {
+                Text("Foveo saves the token in Keychain.").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("Save & Connect") { Task { await setup.check(.save) } }
+                    .buttonStyle(.borderedProminent).disabled(setup.address.isEmpty)
             }
+            status
+        }
+        .textFieldStyle(.roundedBorder)
+    }
+
+    @ViewBuilder private var status: some View {
+        if setup.checking {
+            HStack { ProgressView().controlSize(.small); Text("Checking connection…") }
+        } else if let message = setup.status {
+            Label(message, systemImage: setup.connected ? "checkmark.circle.fill" : "info.circle")
+                .foregroundStyle(setup.connected ? Color.green : .primary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if !setup.remote {
+            Label("Not connected yet", systemImage: "circle.dotted")
         }
     }
 }
