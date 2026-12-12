@@ -4,7 +4,8 @@ import Testing
 
 @MainActor
 struct SendPopoverTests {
-    @Test func popoverTracksContentHeight() throws {
+    @Test func popoverTracksContentHeight() async throws {
+        Outside.makeInert()
         let folder = try TempFolder()
         let shots = [Shot(url: folder.url.appendingPathComponent("capture.png"))]
         let unpaired = SendPopover.Session(shots: shots) { throw BridgeError.notPaired(local: false) }
@@ -14,16 +15,24 @@ struct SendPopoverTests {
         }
 
         let presentation = SendPresentation()
-        func measure(_ name: String, model: SendPopover.Session) throws -> CGFloat {
+        func measure(_ name: String, model: SendPopover.Session) async throws -> CGFloat {
             let popover = presentation.popover
             let view = try #require(popover.contentViewController?.view)
-            view.layoutSubtreeIfNeeded()
-            let size = view.fittingSize
+            // Measure each state independently. On macOS 15 an off-screen host may still
+            // report the previous layout until SwiftUI processes the published change.
+            let content = SendPopover(session: model).background(Color(nsColor: .windowBackgroundColor))
+            let host = NSHostingView(rootView: content)
+            let size = host.fittingSize
+            let deadline = ContinuousClock.now + .seconds(2)
+            repeat {
+                view.layoutSubtreeIfNeeded()
+                if view.fittingSize == size && popover.contentSize == size { break }
+                try await Task.sleep(for: .milliseconds(10))
+            } while ContinuousClock.now < deadline
             #expect(size.width == 348)
-            #expect(popover.contentSize == size)
+            #expect(view.fittingSize == size, "Hosted view: \(name)")
+            #expect(popover.contentSize == size, "Popover: \(name)")
             if let path = ProcessInfo.processInfo.environment["FOVEO_RENDERS"] {
-                let content = SendPopover(session: model).background(Color(nsColor: .windowBackgroundColor))
-                let host = NSHostingView(rootView: content)
                 host.setFrameSize(popover.contentSize)
                 host.layoutSubtreeIfNeeded()
                 let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -35,35 +44,35 @@ struct SendPopoverTests {
         }
 
         presentation.prepare(unpaired) {}
-        let setup = try measure("unpaired", model: unpaired)
+        let setup = try await measure("unpaired", model: unpaired)
         presentation.prepare(session) {}
         #expect(!session.canSend)
-        let checking = try measure("checking", model: session)
+        let checking = try await measure("checking", model: session)
         #expect(setup > checking)
         session.state = .connected([])
         #expect(session.canSend)
-        let initial = try measure("connected", model: session)
+        let initial = try await measure("connected", model: session)
         let review = BridgeTarget(id: "review", name: "Review")
         session.state = .connected([review])
-        let picker = try measure("targets", model: session)
+        let picker = try await measure("targets", model: session)
         #expect(picker > initial)
         session.target = review
-        _ = try measure("direct", model: session)
+        _ = try await measure("direct", model: session)
         session.sendFailed(BridgeError.batchLimit)
         #expect(session.canSend)
-        _ = try measure("combined", model: session)
+        _ = try await measure("combined", model: session)
         session.errorMessage = nil
         session.sendFailed(BridgeError.unreachable)
         #expect(!session.canSend)
-        let failure = try measure("error", model: session)
+        let failure = try await measure("error", model: session)
         #expect(failure < picker)
         session.state = .connected([])
         session.sendFailed(BridgeError.unauthorized)
         #expect(!session.canSend)
-        _ = try measure("unauthorized", model: session)
+        _ = try await measure("unauthorized", model: session)
         session.state = .sent("Saved to your AI inbox. Paste the copied prompt into chat.")
         #expect(!session.canSend)
-        let success = try measure("success", model: session)
+        let success = try await measure("success", model: session)
         #expect(success < initial)
 
         let remote = SendPopover.Session(shots: shots) {
@@ -72,6 +81,6 @@ struct SendPopoverTests {
         #expect(remote.client?.inboxLocation == "ai.example.com")
         remote.state = .connected([])
         presentation.prepare(remote) {}
-        _ = try measure("remote-send", model: remote)
+        _ = try await measure("remote-send", model: remote)
     }
 }

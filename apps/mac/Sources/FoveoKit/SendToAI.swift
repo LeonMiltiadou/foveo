@@ -214,7 +214,7 @@ struct SendPopover: View {
         // Report the full ideal height to the popover even under its previous size proposal.
         .fixedSize(horizontal: false, vertical: true)
         .task {
-            guard case .checking = session.state, let bridge = session.client else { return }
+            guard !Outside.isInert, case .checking = session.state, let bridge = session.client else { return }
             do {
                 let targets = try await bridge.connectedTargets()
                 if !Task.isCancelled { session.state = .connected(targets) }
