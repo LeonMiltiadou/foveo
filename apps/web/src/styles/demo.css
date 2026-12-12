@@ -1,0 +1,252 @@
+.demo {
+  --green: #15704e;
+  --accent: #0284c7;
+  position: relative;
+  grid-area: 1 / 2 / 3;
+  align-self: center;
+  font-size: 14px;
+  container-type: inline-size;
+  background:
+    repeating-radial-gradient(circle at 54% 46%, transparent 0 45px, #7dd3fc24 46px, transparent 47px),
+    radial-gradient(ellipse at 60% 48%, #1485b7, transparent 73%), #0f172a;
+  border-radius: 24px;
+  padding: 23px 8% 8%;
+  box-shadow: inset 0 0 0 1px #0f172a33;
+}
+.demo-heading, .demo-heading span { display: flex; align-items: center; gap: 8px }
+.demo-heading { justify-content: space-between; color: #e0f2fe; margin-bottom: 20px; font-size: 13px }
+.demo-heading span:first-child { font: 600 11px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: white }
+.demo-heading i { width: 7px; height: 7px; background: var(--sky); border-radius: 50%; box-shadow: 0 0 0 4px #38bdf824 }
+.browser {
+  background: white;
+  border: 1px solid #ffffff50;
+  border-radius: 15px;
+  box-shadow: 0 20px 46px #02061755, 0 2px 6px #02061733;
+}
+.bar, .bar code, .lights, .shop b, .store, .store span, .album, .checkout-row, .toolbar, .toolbar span, .note div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.bar, .store, .note div, .checkout-row { justify-content: space-between }
+.bar {
+  height: 48px;
+  border-bottom: 1px solid var(--line);
+  padding: 0 20px;
+  border-radius: 14px 14px 0 0;
+  background: #f2f1eb;
+  color: #595952;
+  font-size: 12px;
+}
+.lights i { width: 10px; height: 10px; border-radius: 50%; background: #c9c7bd }
+.bar button, .toolbar button { min-height: 36px; font-weight: 650 }
+.bar button:hover, .toolbar button:not(.send):hover { text-decoration: underline }
+.shop { padding: 0 6cqw }
+.store { height: 64px; font-size: 13px; font-weight: 550 }
+.store b { font-size: 22px; font-weight: 900; letter-spacing: -.08em; font-style: italic; gap: 4px }
+.album {
+  gap: 6cqw;
+  border-block: 1px solid #e8e7e1;
+  padding: 5cqw 0;
+}
+.record { position: relative; width: 44cqw; flex-shrink: 0 }
+.record svg {
+  display: block;
+  width: 33cqw;
+  position: relative;
+  box-shadow: 1px 3px 7px #24172740, inset 0 0 0 1px #0001;
+}
+.vinyl {
+  position: absolute;
+  right: 0;
+  top: 2%;
+  height: 96%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle, #151517 3%, #7dd3fc 3.5% 29%, transparent 30%),
+    repeating-radial-gradient(circle, transparent 0 1px, #0007 1.6px 2.4px),
+    conic-gradient(#101013, #55545a 15%, #151517 22% 28%, #4f4e52 40%, #171719 50%);
+  box-shadow: 1px 3px 5px #0003;
+}
+.info { position: relative; display: flex; flex-direction: column; align-items: start; padding-top: 6cqw }
+.info strong { font-size: 5.7cqw; letter-spacing: -.05em; line-height: 1.2 }
+.info > span { color: var(--muted); font-size: clamp(11px, 2.55cqw, 15px); margin-top: 4px }
+.target { position: relative }
+.target > button { position: relative; cursor: crosshair }
+.target > button:disabled { cursor: default }
+.edition {
+  position: absolute;
+  top: 6cqw;
+  right: -5cqw;
+  transform: rotate(-8deg);
+  transition: top .4s, right .4s, transform .4s;
+}
+#edition {
+  padding: .55cqw 1.65cqw;
+  font-weight: 700;
+  font-size: clamp(10px, 2.25cqw, 13px);
+  border-radius: 20px;
+  background: #e3efa4;
+  border: 1px solid #73813e;
+}
+.edition[data-fixed=true] { top: -1.5cqw; right: 100%; transform: translateX(100%) }
+.price { margin-top: 3cqw }
+#price {
+  font-size: clamp(17px, 4.5cqw, 27px);
+  font-weight: 700;
+  color: #cfcfcf;
+  letter-spacing: -.04em;
+  transition: color .35s;
+}
+.price[data-fixed=true] #price { color: var(--ink) }
+.checkout-row { padding: 5cqw 0 }
+.key { color: var(--muted); display: grid; gap: 3px; font-size: 12px }
+.key code { line-height: 16px; font-size: 13px; color: var(--ink) }
+#checkout {
+  background: var(--ink);
+  color: white;
+  width: 102px;
+  height: 46px;
+  display: block;
+  padding: 0 28px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 16px;
+  font-weight: 650;
+  border-radius: 9px;
+  transition: width .4s;
+}
+.checkout[data-fixed=true] #checkout { width: 145px }
+.target[data-highlight=true]::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: -5px;
+  border: 2px dashed var(--accent);
+  border-radius: 12px;
+  background: #38bdf816;
+}
+.target[data-fixed=true]::after { border-color: var(--green); background: transparent }
+.pointer {
+  position: absolute;
+  right: -13px;
+  bottom: -16px;
+  filter: drop-shadow(0 2px 2px #0006);
+  pointer-events: none;
+  z-index: 1;
+}
+.pin {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  top: -14px;
+  right: -14px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: white;
+  border: 2px solid white;
+  box-shadow: 0 2px 5px #0003;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  animation: pop .22s;
+}
+[data-fixed=true] .pin { background: var(--green); animation: fixed .35s }
+@keyframes pop { from { transform: scale(.6) } }
+@keyframes fixed { 50% { transform: scale(1.3) } }
+.pill, .note {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 16px);
+  background: #0f172a;
+  color: #7dd3fc;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font: 12px/1.5 var(--mono);
+  white-space: nowrap;
+  z-index: 3;
+}
+.pill { pointer-events: none }
+.pill span { color: white }
+.price .pill, .price .note { right: -16cqw }
+.edition:has(.note, .pill) { transform: none; z-index: 3 }
+.note { width: min(300px, 82cqw); padding: 7px 10px 10px; box-shadow: 1px 6px 20px #0003 }
+.note button { color: white; padding: 4px }
+.note input {
+  width: 100%;
+  border-radius: 6px;
+  color: var(--ink);
+  background: white;
+  border: 0;
+  padding: 10px 38px 10px 8px;
+  font: 14px/20px 'DM Sans', sans-serif;
+  margin-top: 4px;
+  outline: none;
+}
+.note input:focus { box-shadow: 0 0 0 2px var(--sky) }
+.note .save { position: absolute; right: 16px; bottom: 17px; border-radius: 4px; background: var(--ink) }
+.toolbar {
+  color: #f8fafc;
+  min-height: 66px;
+  border-top: 1px solid var(--line);
+  background: var(--ink);
+  border-radius: 0 0 14px 14px;
+  padding: 12px 4cqw;
+  gap: 4cqw;
+}
+.toolbar span { font-weight: 650; margin-right: auto }
+.mode svg { color: #38bdf8 }
+.redact i { width: 16px; height: 16px; border-radius: 3px; background: repeating-conic-gradient(#30302e 0 25%, #c1c1bd 0 50%) 0 / 8px 8px }
+.redact[aria-pressed=true] { text-decoration: underline; text-underline-offset: 4px; color: #7dd3fc }
+.send {
+  border-radius: 8px;
+  background: var(--sky);
+  padding: 12px 18px;
+  color: #0f172a;
+}
+.send:not(:disabled):hover { background: #7dd3fc }
+.send:disabled { background: #95c9de }
+.done { color: #67dfaf }
+.result { position: relative; border-top: 1px solid var(--line); padding: 16px 4cqw; font-size: 13px; font-weight: 600 }
+.result code { display: block; font-size: 12px; font-weight: 400; margin-top: 6px; user-select: all }
+.result summary { position: absolute; top: 16px; right: 4cqw }
+.result pre {
+  margin: 12px 0 0;
+  max-height: 265px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 15px;
+  background: var(--ink);
+  color: white;
+  font-size: 12px;
+  font-weight: 400;
+  border-radius: 10px;
+}
+@media (max-width: 900px) {
+  .demo { padding: 20px 5% 5%; align-self: stretch }
+  .demo-heading { font-size: 12px; margin-bottom: 16px }
+}
+@container (max-width: 465px) {
+  .bar { padding: 0 12px; height: 40px; font-size: 11px }
+  .lights { gap: 4px }
+  .lights i { width: 7px; height: 7px }
+  .store { height: 48px; font-size: 12px }
+  .store b { font-size: 18px }
+  .store b svg { width: 20px }
+  .toolbar { font-size: 12px; min-height: 60px; padding: 10px 3cqw; gap: 3cqw }
+  .toolbar button, .toolbar span { gap: 4px }
+  .send { padding: 8px 10px }
+  .checkout-row { padding-block: 22px }
+  #checkout { height: 40px; font-size: 14px; padding: 0 22px; width: 87px }
+  .checkout[data-fixed=true] #checkout { width: 118px }
+  .note input { font-size: 16px }
+  .result { font-size: 12px }
+}
+@container (max-width: 350px) {
+  .mode svg, .send svg { display: none }
+  .pill { font-size: 11px }
+}

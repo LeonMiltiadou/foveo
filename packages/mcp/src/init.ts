@@ -1,0 +1,734 @@
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DEFAULT_PORT } from './config.js';
+
+export type AgentId =
+  | 'claude-code'
+  | 'codex'
+  | 'gemini'
+  | 'antigravity'
+  | 'cursor'
+  | 'windsurf'
+  | 'claude-desktop'
+  | 'pi';
+
+export const ALL_AGENT_IDS: readonly AgentId[] = [
+  'claude-code',
+  'codex',
+  'gemini',
+  'antigravity',
+  'cursor',
+  'windsurf',
+  'claude-desktop',
+  'pi',
+];
+
+const AGENT_ALIASES: Record<string, AgentId> = {
+  claude: 'claude-code',
+  'claude-code': 'claude-code',
+  claudecode: 'claude-code',
+  codex: 'codex',
+  'codex-cli': 'codex',
+  gemini: 'gemini',
+  'gemini-cli': 'gemini',
+  antigravity: 'antigravity',
+  cursor: 'cursor',
+  windsurf: 'windsurf',
+  'claude-desktop': 'claude-desktop',
+  claudedesktop: 'claude-desktop',
+  desktop: 'claude-desktop',
+  pi: 'pi',
+};
+
+export interface ServerEntrySpec {
+  command: string;
+  args: string[];
+}
+
+export type AgentConfigStatus =
+  | 'configured'
+  | 'already-configured'
+  | 'would-configure'
+  | 'not-detected'
+  | 'error';
+
+export interface AgentConfigResult {
+  agent: AgentId;
+  label: string;
+  configPath: string;
+  status: AgentConfigStatus;
+  error?: string;
+  skill?: string;
+}
+
+export interface ConfigureAgentsOptions {
+  homeDir?: string;
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  local?: boolean;
+  cliPath?: string;
+  port?: number;
+  dryRun?: boolean;
+  noSkill?: boolean;
+  only?: string[];
+  commandExists?: (cmd: string) => boolean;
+}
+
+export function parseOnlyAgents(rawValues: string[]): AgentId[] {
+  const result: AgentId[] = [];
+  const seen = new Set<AgentId>();
+
+  for (const chunk of rawValues) {
+    for (const part of chunk.split(',')) {
+      const normalized = part.trim().toLowerCase();
+      if (!normalized) continue;
+      const mapped = AGENT_ALIASES[normalized];
+      if (!mapped) {
+        throw new Error(
+          `Unknown agent "${part.trim()}". Supported agents: ${ALL_AGENT_IDS.join(', ')}`,
+        );
+      }
+      if (!seen.has(mapped)) {
+        seen.add(mapped);
+        result.push(mapped);
+      }
+    }
+  }
+
+  return result;
+}
+
+export function defaultCommandExists(cmd: string): boolean {
+  const checker = process.platform === 'win32' ? 'where' : 'which';
+  const res = spawnSync(checker, [cmd], { stdio: 'ignore' });
+  return res.status === 0;
+}
+
+export function getClaudeDesktopConfigPath(
+  homeDir: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): string {
+  if (platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+  }
+  if (platform === 'win32') {
+    const appData = env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+    return path.join(appData, 'Claude', 'claude_desktop_config.json');
+  }
+  const xdgConfig = env.XDG_CONFIG_HOME || path.join(homeDir, '.config');
+  return path.join(xdgConfig, 'Claude', 'claude_desktop_config.json');
+}
+
+function writeFileAtomic(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  let existingMode: number | null = null;
+  if (fs.existsSync(filePath)) {
+    try {
+      existingMode = fs.statSync(filePath).mode & 0o777;
+    } catch {
+      existingMode = null;
+    }
+  }
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+  if (existingMode !== null) {
+    try {
+      fs.chmodSync(tmpPath, existingMode);
+    } catch {
+      // Ignore chmod failures on non-POSIX filesystems
+    }
+  }
+  fs.renameSync(tmpPath, filePath);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function arraysEqual(a: unknown, b: string[]): boolean {
+  if (!Array.isArray(a) || a.length !== b.length) return false;
+  return a.every((item, idx) => item === b[idx]);
+}
+
+function upsertJsonMcpConfig(
+  configPath: string,
+  spec: ServerEntrySpec,
+  includeStdioType: boolean,
+  dryRun: boolean,
+): 'configured' | 'already-configured' | 'would-configure' {
+  let root: Record<string, unknown> = {};
+
+  if (fs.existsSync(configPath)) {
+    const raw = fs.readFileSync(configPath, 'utf8').trim();
+    if (raw.length > 0) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error(`Existing JSON file is malformed: ${configPath}`);
+      }
+      if (!isPlainObject(parsed)) {
+        throw new Error(`Expected JSON object in ${configPath}`);
+      }
+      root = parsed;
+    }
+  }
+
+  const existingServers = isPlainObject(root.mcpServers) ? { ...root.mcpServers } : {};
+  const currentEntry = existingServers['foveo'];
+
+  // Leave non-stdio transport entries (e.g. remote Streamable HTTP URLs) untouched
+  if (isPlainObject(currentEntry)) {
+    const hasRemoteUrl = typeof currentEntry.url === 'string' && currentEntry.url.trim().length > 0;
+    const isNonStdioType =
+      typeof currentEntry.type === 'string' && currentEntry.type.trim().toLowerCase() !== 'stdio';
+    if (hasRemoteUrl || isNonStdioType) {
+      return 'already-configured';
+    }
+  }
+
+  const desiredLauncher: Record<string, unknown> = includeStdioType
+    ? { type: 'stdio', command: spec.command, args: [...spec.args] }
+    : { command: spec.command, args: [...spec.args] };
+
+  if (
+    isPlainObject(currentEntry) &&
+    currentEntry.command === spec.command &&
+    arraysEqual(currentEntry.args, spec.args) &&
+    (!includeStdioType || currentEntry.type === 'stdio')
+  ) {
+    return 'already-configured';
+  }
+
+  if (dryRun) {
+    return 'would-configure';
+  }
+
+  // Merge onto existing compatible stdio entry so user fields like `env` are preserved
+  existingServers['foveo'] = isPlainObject(currentEntry)
+    ? { ...currentEntry, ...desiredLauncher }
+    : desiredLauncher;
+  const nextRoot = {
+    ...root,
+    mcpServers: existingServers,
+  };
+
+  writeFileAtomic(configPath, JSON.stringify(nextRoot, null, 2) + '\n');
+  return 'configured';
+}
+
+const CODEX_SECTION_HEADER_RE =
+  /^\s*\[\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*\.\s*(?:foveo|"foveo"|'foveo')\s*\]\s*(?:#.*)?$/;
+const ANY_TOML_SECTION_RE = /^\s*\[/;
+const TOML_KEY_RE = /^\s*([A-Za-z0-9_-]+|"[^"]+"|'[^']+')\s*=\s*(.*)$/;
+
+function stripTomlInlineComment(value: string): string {
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inDouble && ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (!inSingle && ch === '"') {
+      inDouble = !inDouble;
+    } else if (!inDouble && ch === "'") {
+      inSingle = !inSingle;
+    } else if (!inDouble && !inSingle && ch === '#') {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
+}
+
+function unquoteTomlKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function parseTomlStringValue(raw: string): string | null {
+  const clean = stripTomlInlineComment(raw);
+  if (clean.startsWith('"') && clean.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(clean);
+      return typeof parsed === 'string' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (clean.startsWith("'") && clean.endsWith("'")) {
+    return clean.slice(1, -1);
+  }
+  return null;
+}
+
+function parseTomlStringArray(raw: string): string[] | null {
+  const clean = stripTomlInlineComment(raw);
+  if (!clean.startsWith('[') || !clean.endsWith(']')) return null;
+  try {
+    // Allow trailing commas common in TOML arrays
+    const normalized = clean.replace(/,\s*\]$/, ']');
+    const parsed = JSON.parse(normalized);
+    if (Array.isArray(parsed) && parsed.every((item) => typeof item === 'string')) {
+      return parsed;
+    }
+  } catch {
+    // Fallback for single-quoted literal strings inside TOML arrays
+    const inner = clean.slice(1, -1).trim();
+    if (!inner) return [];
+    const items: string[] = [];
+    const tokenRe = /\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:,|$)/gy;
+    let lastIndex = 0;
+    while (lastIndex < inner.length) {
+      tokenRe.lastIndex = lastIndex;
+      const m = tokenRe.exec(inner);
+      if (!m) return null;
+      if (m[1] !== undefined) {
+        items.push(JSON.parse(`"${m[1]}"`) as string);
+      } else {
+        items.push(m[2]);
+      }
+      lastIndex = tokenRe.lastIndex;
+    }
+    return items;
+  }
+  return null;
+}
+
+export function upsertCodexTomlText(existingText: string, spec: ServerEntrySpec): { text: string; changed: boolean } {
+  const commandLine = `command = ${JSON.stringify(spec.command)}`;
+  const argsLine = `args = [${spec.args.map((arg) => JSON.stringify(arg)).join(', ')}]`;
+  const renderedBlock = ['[mcp_servers.foveo]', commandLine, argsLine];
+
+  const normalized = existingText.replace(/\r\n/g, '\n');
+  const lines = normalized.length > 0 ? normalized.split('\n') : [];
+  // Drop single trailing empty split element from trailing newline
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+
+  const headerIdx = lines.findIndex((line) => CODEX_SECTION_HEADER_RE.test(line));
+  let nextLines: string[];
+
+  if (headerIdx !== -1) {
+    let endIdx = headerIdx + 1;
+    while (endIdx < lines.length && !ANY_TOML_SECTION_RE.test(lines[endIdx])) {
+      endIdx += 1;
+    }
+
+    const sectionLines = lines.slice(headerIdx + 1, endIdx);
+
+    // Inspect existing keys inside this table while preserving comments and extra fields (e.g. startup_timeout_sec)
+    let hasUrl = false;
+    let commandSpan: { start: number; end: number; value: string | null } | null = null;
+    let argsSpan: { start: number; end: number; value: string[] | null } | null = null;
+
+    for (let i = 0; i < sectionLines.length; i += 1) {
+      const m = TOML_KEY_RE.exec(sectionLines[i]);
+      if (!m) continue;
+      const key = unquoteTomlKey(m[1]);
+      const rawVal = m[2];
+
+      if (key === 'url') {
+        hasUrl = true;
+      } else if (key === 'command') {
+        commandSpan = { start: i, end: i, value: parseTomlStringValue(rawVal) };
+      } else if (key === 'args') {
+        let combined = stripTomlInlineComment(rawVal);
+        let spanEnd = i;
+        while (combined.startsWith('[') && !combined.endsWith(']') && spanEnd + 1 < sectionLines.length) {
+          spanEnd += 1;
+          combined += ' ' + stripTomlInlineComment(sectionLines[spanEnd]);
+        }
+        argsSpan = { start: i, end: spanEnd, value: parseTomlStringArray(combined) };
+        i = spanEnd;
+      }
+    }
+
+    // Leave remote/HTTP Codex server entries untouched
+    if (hasUrl) {
+      return {
+        text: existingText,
+        changed: false,
+      };
+    }
+
+    const commandMatches = commandSpan !== null && commandSpan.value === spec.command;
+    const argsMatches = argsSpan !== null && arraysEqual(argsSpan.value, spec.args);
+    if (commandMatches && argsMatches) {
+      return {
+        text: existingText,
+        changed: false,
+      };
+    }
+
+    const updatedSection: string[] = [];
+    for (let i = 0; i < sectionLines.length; i += 1) {
+      if (commandSpan && i >= commandSpan.start && i <= commandSpan.end) {
+        if (i === commandSpan.start) {
+          updatedSection.push(commandLine);
+        }
+        continue;
+      }
+      if (argsSpan && i >= argsSpan.start && i <= argsSpan.end) {
+        if (i === argsSpan.start) {
+          updatedSection.push(argsLine);
+        }
+        continue;
+      }
+      updatedSection.push(sectionLines[i]);
+    }
+
+    // Insert missing launcher fields before trailing blank lines
+    let insertAt = updatedSection.length;
+    while (insertAt > 0 && updatedSection[insertAt - 1].trim() === '') {
+      insertAt -= 1;
+    }
+    const missing: string[] = [];
+    if (!commandSpan) missing.push(commandLine);
+    if (!argsSpan) missing.push(argsLine);
+    if (missing.length > 0) {
+      updatedSection.splice(insertAt, 0, ...missing);
+    }
+
+    nextLines = [...lines.slice(0, headerIdx + 1), ...updatedSection, ...lines.slice(endIdx)];
+  } else {
+    if (lines.length === 0) {
+      nextLines = [...renderedBlock];
+    } else {
+      const needsBlank = lines[lines.length - 1].trim() !== '';
+      nextLines = needsBlank ? [...lines, '', ...renderedBlock] : [...lines, ...renderedBlock];
+    }
+  }
+
+  const nextText = nextLines.join('\n') + '\n';
+  const prevComparable = lines.length > 0 ? lines.join('\n') + '\n' : '';
+  return {
+    text: nextText,
+    changed: nextText !== prevComparable,
+  };
+}
+
+function upsertCodexTomlConfig(
+  configPath: string,
+  spec: ServerEntrySpec,
+  dryRun: boolean,
+): 'configured' | 'already-configured' | 'would-configure' {
+  const existing = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : '';
+  const { text, changed } = upsertCodexTomlText(existing, spec);
+
+  if (!changed) {
+    return 'already-configured';
+  }
+  if (dryRun) {
+    return 'would-configure';
+  }
+  writeFileAtomic(configPath, text);
+  return 'configured';
+}
+
+interface AgentTarget {
+  agent: AgentId;
+  label: string;
+  configPath: string;
+  detected: boolean;
+  format: 'json' | 'json-claude' | 'toml';
+}
+
+function serverEntry(options: ConfigureAgentsOptions): ServerEntrySpec {
+  const portArgs =
+    typeof options.port === 'number' && options.port !== DEFAULT_PORT
+      ? ['--port', String(options.port)]
+      : [];
+
+  return options.local
+    ? {
+        command: 'node',
+        args: [path.resolve(options.cliPath || path.join(import.meta.dirname, 'cli.js')), ...portArgs],
+      }
+    : {
+        command: 'npx',
+        args: ['-y', 'foveo', ...portArgs],
+      };
+}
+
+function agentTargets(options: ConfigureAgentsOptions): AgentTarget[] {
+  const homeDir = options.homeDir ?? os.homedir();
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const commandExists = options.commandExists ?? defaultCommandExists;
+
+  const claudeCodePath = path.join(homeDir, '.claude.json');
+  const codexPath = path.join(homeDir, '.codex', 'config.toml');
+  const geminiPath = path.join(homeDir, '.gemini', 'settings.json');
+  const antigravityPath = path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json');
+  const cursorPath = path.join(homeDir, '.cursor', 'mcp.json');
+  const windsurfPath = path.join(homeDir, '.codeium', 'windsurf', 'mcp_config.json');
+  const claudeDesktopPath = getClaudeDesktopConfigPath(homeDir, platform, env);
+  const piPath = path.join(homeDir, '.pi', 'agent', 'mcp.json');
+
+  const antigravityDetected =
+    fs.existsSync(antigravityPath) || fs.existsSync(path.dirname(antigravityPath));
+
+  return [
+    {
+      agent: 'claude-code',
+      label: 'Claude Code',
+      configPath: claudeCodePath,
+      detected:
+        fs.existsSync(claudeCodePath) ||
+        fs.existsSync(path.join(homeDir, '.claude')) ||
+        commandExists('claude'),
+      format: 'json-claude',
+    },
+    {
+      agent: 'codex',
+      label: 'Codex CLI',
+      configPath: codexPath,
+      detected:
+        fs.existsSync(codexPath) ||
+        fs.existsSync(path.join(homeDir, '.codex')) ||
+        commandExists('codex'),
+      format: 'toml',
+    },
+    {
+      agent: 'gemini',
+      label: 'Gemini CLI',
+      configPath: geminiPath,
+      detected:
+        fs.existsSync(geminiPath) ||
+        fs.existsSync(path.join(homeDir, '.gemini')) ||
+        commandExists('gemini'),
+      format: 'json',
+    },
+    {
+      agent: 'antigravity',
+      label: 'Antigravity',
+      configPath: antigravityPath,
+      detected: antigravityDetected,
+      format: 'json',
+    },
+    {
+      agent: 'cursor',
+      label: 'Cursor',
+      configPath: cursorPath,
+      detected: fs.existsSync(cursorPath) || fs.existsSync(path.join(homeDir, '.cursor')),
+      format: 'json',
+    },
+    {
+      agent: 'windsurf',
+      label: 'Windsurf',
+      configPath: windsurfPath,
+      detected:
+        fs.existsSync(windsurfPath) || fs.existsSync(path.join(homeDir, '.codeium', 'windsurf')),
+      format: 'json',
+    },
+    {
+      agent: 'claude-desktop',
+      label: 'Claude Desktop',
+      configPath: claudeDesktopPath,
+      detected:
+        fs.existsSync(claudeDesktopPath) || fs.existsSync(path.dirname(claudeDesktopPath)),
+      format: 'json',
+    },
+    {
+      agent: 'pi',
+      label: 'Pi',
+      configPath: piPath,
+      detected:
+        fs.existsSync(piPath) ||
+        fs.existsSync(path.join(homeDir, '.pi', 'agent')) ||
+        fs.existsSync(path.join(homeDir, '.pi')) ||
+        commandExists('pi'),
+      format: 'json',
+    },
+  ];
+}
+
+const skillRoots: Partial<Record<AgentId, string>> = {
+  'claude-code': '.claude',
+  codex: '.codex',
+  gemini: '.gemini',
+  antigravity: '.gemini/config',
+  cursor: '.cursor',
+  pi: '.pi/agent',
+};
+
+function skillPath(agent: AgentId, home = os.homedir()): string | undefined {
+  const root = skillRoots[agent];
+  return root && path.join(home, root, 'skills', 'foveo', 'SKILL.md');
+}
+
+function installSkill(file: string, dryRun: boolean): string {
+  const existing = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (existing && !existing.isFile()) return 'kept existing path';
+  const source = fs.readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');
+  if (existing) {
+    return fs.readFileSync(file, 'utf8') === source ? 'up to date' : 'kept existing file';
+  }
+  if (dryRun) return 'would install';
+  writeFileAtomic(file, source);
+  return 'installed';
+}
+
+export function installedSkills(): string[] {
+  return agentTargets({ commandExists: () => false }).filter(target => {
+    const file = skillPath(target.agent);
+    try {
+      return target.detected && file && fs.statSync(file, { throwIfNoEntry: false })?.isFile();
+    } catch {
+      return false;
+    }
+  }).map(target => target.label);
+}
+
+// Inspect registrations independent of the launcher, port or remote transport.
+export function configuredAgents(): string[] {
+  return agentTargets({ commandExists: () => false }).filter(({ configPath, format }) => {
+    try {
+      const raw = fs.readFileSync(configPath, 'utf8');
+      if (format === 'toml') return raw.split(/\r?\n/).some(line => CODEX_SECTION_HEADER_RE.test(line));
+      return isPlainObject(JSON.parse(raw)?.mcpServers?.['foveo']);
+    } catch {
+      return false;
+    }
+  }).map(target => target.label);
+}
+
+export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConfigResult[] {
+  const targets = agentTargets(options);
+  const spec = serverEntry(options);
+  const dryRun = Boolean(options.dryRun);
+  const onlySet = options.only?.length ? new Set(parseOnlyAgents(options.only)) : null;
+  const results: AgentConfigResult[] = [];
+
+  for (const target of targets) {
+    if (onlySet) {
+      // Allow `--only gemini` to also update Antigravity if present
+      const explicitlyIncluded =
+        onlySet.has(target.agent) ||
+        (target.agent === 'antigravity' && onlySet.has('gemini') && target.detected);
+      if (!explicitlyIncluded) {
+        continue;
+      }
+    } else if (!target.detected) {
+      results.push({
+        agent: target.agent,
+        label: target.label,
+        configPath: target.configPath,
+        status: 'not-detected',
+      });
+      continue;
+    }
+
+    try {
+      let status: 'configured' | 'already-configured' | 'would-configure';
+      if (target.format === 'toml') {
+        status = upsertCodexTomlConfig(target.configPath, spec, dryRun);
+      } else {
+        status = upsertJsonMcpConfig(target.configPath, spec, target.format === 'json-claude', dryRun);
+      }
+
+      const file = !options.noSkill && skillPath(target.agent, options.homeDir);
+      const skill = file ? `Skill: ${installSkill(file, dryRun)}  ${file}` : undefined;
+      results.push({
+        agent: target.agent,
+        label: target.label,
+        configPath: target.configPath,
+        status,
+        skill,
+      });
+    } catch (err: unknown) {
+      results.push({
+        agent: target.agent,
+        label: target.label,
+        configPath: target.configPath,
+        status: 'error',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return results;
+}
+
+export function formatInitSummary(
+  results: AgentConfigResult[],
+  options: ConfigureAgentsOptions,
+): string {
+  const lines: string[] = [];
+  const spec = serverEntry(options);
+  lines.push(options.dryRun ? 'Foveo (dry run)' : 'Foveo');
+  lines.push(`Server command: ${[spec.command, ...spec.args].join(' ')}`, '');
+
+  const configured = results.filter(
+    (r) => r.status === 'configured' || r.status === 'already-configured' || r.status === 'would-configure',
+  );
+  const errors = results.filter((r) => r.status === 'error');
+
+  if (configured.length === 0 && errors.length === 0) {
+    lines.push('No supported coding agents were auto-detected on this machine.');
+    lines.push('Add this server to your agent’s MCP configuration, then restart the agent:');
+    lines.push(JSON.stringify({ mcpServers: { 'foveo': spec } }, null, 2));
+  } else {
+    for (const item of configured) {
+      const badge =
+        item.status === 'configured'
+          ? '[configured]'
+          : item.status === 'would-configure'
+            ? '[would configure]'
+            : '[up to date]';
+      lines.push(`  ${badge.padEnd(18)} ${item.label}${options.dryRun ? '  ' + item.configPath : ''}`);
+      if (item.skill) lines.push(`    ${item.skill}`);
+    }
+    for (const item of errors) {
+      lines.push(`  ${'[error]'.padEnd(18)} ${item.label.padEnd(15)} ${item.configPath} (${item.error})`);
+    }
+  }
+
+  if (configured.length && !options.dryRun) {
+    const first = configured.find(item => item.agent === 'cursor') ?? configured[0];
+    const shortcut = process.platform === 'darwin' ? 'Option+Shift+P' : 'Alt+Shift+P';
+    lines.push(`\nAfter pairing, open or reload ${first.label}, then press ${shortcut} on a web page in Chrome.`);
+  }
+
+  lines.push('');
+  return lines.join('\n');
+}
+
+export function openUrlInBrowser(url: string, platform: NodeJS.Platform = process.platform): boolean {
+  try {
+    let child;
+    if (platform === 'darwin') {
+      child = spawn('open', [url], { detached: true, stdio: 'ignore' });
+    } else if (platform === 'win32') {
+      child = spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' });
+    } else {
+      child = spawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+    }
+    child.on('error', () => {
+      // Ignore launch errors in headless environments
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}

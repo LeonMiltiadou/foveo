@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Foveo</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="app">
+    <header>
+      <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke="#38bdf8" fill="none" stroke-width="2"/><circle cx="12" cy="12" r="6" stroke="#38bdf8" fill="none" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="#f8fafc"/></svg>
+      <h1>Foveo</h1>
+      <span id="status-badge" class="badge" role="status">Checking…</span>
+    </header>
+    <button id="toggle-btn" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l16 9-7 1-3 7zM14 15l5 6"/></svg>
+      <span id="toggle-label">Start Pin Mode</span>
+      <kbd>Alt+Shift+P</kbd>
+    </button>
+    <p id="page-hint">Click an element or drag a box to leave a note. Copy it or send it to your agent.</p>
+    <div id="counts-row" hidden>
+      <div>Pins <b id="open-count">0</b> open · <b id="resolved-count">0</b> resolved</div>
+      <div id="batch-count"></div>
+    </div>
+    <section>
+      <details id="setup" name="config">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+          Quick Setup
+        </summary>
+        <div class="panel">
+          <a href="https://github.com/LeonMiltiadou/foveo#local-setup" target="_blank" rel="noopener noreferrer">Pair from source</a> until the npm release.
+          <div class="command">
+            <code id="setup-cmd">npx -y foveo init</code>
+            <button id="copy-cmd-btn" aria-live="polite">Copy</button>
+          </div>
+          Works with Claude Code, Codex, Gemini, Cursor, Windsurf, Claude Desktop and Pi.
+        </div>
+      </details>
+      <details id="connection" name="config">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M15 10a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg>
+          <span id="connection-label">Manual / Remote HTTPS bridge</span>
+        </summary>
+        <form class="panel">
+          <label for="server-url">Bridge URL</label>
+          <input id="server-url" type="url" required spellcheck="false" autocomplete="off" />
+          <label for="token-input">Pairing token</label>
+          <div class="token-row">
+            <input id="token-input" type="password" placeholder="Paste pairing token" spellcheck="false" autocomplete="off" />
+            <button id="reveal-btn" type="button">Show</button>
+          </div>
+          <div class="actions">
+            <button id="save-btn">Save &amp; Test</button>
+            <span id="save-feedback" role="status"></span>
+          </div>
+        </form>
+      </details>
+    </section>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

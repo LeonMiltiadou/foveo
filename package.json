@@ -1,0 +1,27 @@
+{
+  "name": "foveo-workspace",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "workspaces": [
+    "packages/mcp",
+    "packages/extension",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "npm --workspace=@foveo/web run dev",
+    "build": "npm --workspace=@foveo/web run build",
+    "build:mcp": "npm --workspace=packages/mcp run build",
+    "build:extension": "npm --workspace=packages/extension run build",
+    "package:extension": "npm --workspace=packages/extension run package",
+    "build:all": "npm run build && npm run build:mcp",
+    "preview": "npm --workspace=@foveo/web run preview",
+    "test": "npm run test:e2e",
+    "test:e2e": "npm run build:all && node scripts/run-e2e.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.59.1",
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}

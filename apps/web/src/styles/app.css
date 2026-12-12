@@ -1,0 +1,175 @@
+@import '@fontsource/instrument-serif/latin-400-italic.css';
+@font-face {
+  font-family: 'DM Sans';
+  src: url('@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2');
+  font-weight: 100 1000;
+  font-display: swap;
+}
+:root {
+  --ink: #0f172a;
+  --paper: #f8f7f2;
+  --sky: #38bdf8;
+  --line: #d7d5cc;
+  --muted: #526174;
+  --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  color: var(--ink);
+  background: var(--paper);
+  font: 16px/1.45 'DM Sans', Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+* { box-sizing: border-box }
+body, h1, p { margin: 0 }
+#root {
+  margin: auto;
+  width: min(1216px, 89%);
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+}
+button, a, summary { cursor: pointer; color: inherit; font: inherit }
+button { border: 0; background: none; padding: 0 }
+button:disabled { cursor: default }
+a { text-decoration: none }
+a:hover, summary:hover { text-decoration: underline; text-underline-offset: 3px }
+code, pre { font-family: var(--mono) }
+:focus-visible { outline: 3px solid #3963de; outline-offset: 4px }
+summary { list-style: none }
+summary::-webkit-details-marker { display: none }
+details[open] summary svg { transform: rotate(180deg) }
+header, header strong, a, button, summary, footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+header, footer { font-size: 14px; font-weight: 600 }
+header { padding: 23px 0; border-bottom: 1px solid var(--line); justify-content: space-between }
+header strong { font-size: 27px; letter-spacing: -1.2px; font-weight: 800 }
+footer {
+  padding: 24px 0;
+  border-top: 1px solid var(--line);
+  gap: 14px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+footer a, summary, .source { gap: 4px }
+main {
+  display: grid;
+  grid-template-columns: minmax(0, .83fr) minmax(0, 1fr);
+  column-gap: 5%;
+  row-gap: 26px;
+  align-content: center;
+  flex: 1;
+  padding: 52px 0 58px;
+}
+.intro { align-self: end }
+h1 {
+  font-size: clamp(60px, 6.25vw, 86px);
+  letter-spacing: -.068em;
+  font-weight: 690;
+  line-height: 1;
+}
+h1 em {
+  font: italic 1.15em/.98 'Instrument Serif', Georgia, serif;
+  letter-spacing: -.035em;
+  color: #036e9c;
+}
+.intro p {
+  margin-top: 20px;
+  font-size: clamp(17px, 1.48vw, 20px);
+  max-width: 22em;
+  letter-spacing: -.022em;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+#install {
+  display: grid;
+  width: min(100%, 352px);
+  grid-template-columns: 1fr auto;
+  align-self: start;
+  gap: 9px;
+}
+.download, .command {
+  grid-column: 1 / -1;
+  border: 1px solid var(--ink);
+  border-radius: 10px;
+  padding: 0 17px;
+  gap: 9px;
+}
+.download {
+  height: 55px;
+  font-weight: 700;
+  font-size: 17px;
+  letter-spacing: -.02em;
+  background: var(--ink);
+  color: white;
+}
+.download:hover { text-decoration: none; background: #1e3952 }
+.download svg:last-child, .command svg:last-of-type { margin-left: auto }
+.command {
+  position: relative;
+  height: 48px;
+  font-size: 14px;
+  border-color: #bfbeb6;
+  background: #fffef9;
+}
+.command:hover { border-color: var(--ink) }
+.command span {
+  position: absolute;
+  right: 4px;
+  bottom: 90%;
+  font-size: 13px;
+  background: var(--ink);
+  color: white;
+  padding: 4px 9px;
+  border-radius: 6px;
+}
+.command:not(:hover,:focus-visible) .idle { opacity: 0 }
+#install details, .source { color: var(--muted); font-size: 13px; font-weight: 550; align-self: start }
+#install details { grid-column: 1 / -1; grid-row: 2 }
+#install summary { width: fit-content }
+#install ol { margin: 12px 0 0; padding-left: 1.35em }
+#install li + li { margin-top: 6px }
+.source { grid-row: 2; grid-column: 2 }
+
+nav, .label, h2 { display: flex; align-items: center }
+nav { gap: 26px }
+.label { color: #075e86; font-size: 14px; font-weight: 650; gap: 8px; margin-bottom: 20px }
+.release { grid-column: 1/-1; margin: 12px 0 -3px; font-size: 12px; color: var(--muted) }
+.download svg:first-child { color: var(--sky) }
+.tools { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--line); padding: 38px 0 }
+article { padding: 0 10%; border-left: 1px solid var(--line); font-size: 15px; color: var(--muted) }
+article:first-child { padding-left: 0; border: 0 }
+article:last-child { padding-right: 0 }
+article a { width: fit-content; color: #03658f; font-size: 14px; font-weight: 650; margin-top: 14px; gap: 4px }
+.future { font-size: 12px; margin-top: 6px }
+h2 { color: var(--ink); gap: 10px; font-size: 21px; letter-spacing: -.04em; margin: 0 0 10px }
+h2 svg { color: #036e9c; width: 21px }
+@media (max-width: 1080px) {
+  #root { width: 92% }
+  main { column-gap: 4% }
+}
+@media (max-width: 900px) {
+  #root { width: min(90%, 570px) }
+  header { padding: 18px 0 }
+  header strong { font-size: 19px; gap: 6px }
+  header strong img { width: 28px; height: 28px }
+  nav { gap: 16px }
+  .label { justify-content: center; font-size: 12px; margin-bottom: 14px }
+  .tools { grid-template-columns: 1fr; gap: 28px }
+  article { padding: 0; border: 0 }
+  main { display: flex; flex-direction: column; padding: 38px 0; gap: 32px }
+  .intro, #install { align-self: center }
+  .intro { text-align: center }
+  .intro p { margin: 16px auto 0; font-size: 16px }
+  h1 { font-size: clamp(42px, 13vw, 76px) }
+  footer { justify-content: center }
+}
+@media (max-width: 420px) {
+  .command, .download { padding: 0 12px; gap: 8px }
+  .command { font-size: clamp(11px, 3.4vw, 14px) }
+  .download { font-size: clamp(14px, 4vw, 17px) }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important }
+}
