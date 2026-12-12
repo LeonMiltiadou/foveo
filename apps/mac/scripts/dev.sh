@@ -1,6 +1,6 @@
 #!/bin/zsh
-# Stackling Dev: a hidden copy of Stackling that checks the stack by using it, while you keep working.
-#   scripts/dev.sh build          build "Stackling Dev.app" into .build/dev
+# Foveo Dev: a hidden copy of Foveo that checks the stack by using it, while you keep working.
+#   scripts/dev.sh build          build "Foveo Dev.app" into .build/dev
 #   scripts/dev.sh check [dir]    build it, capture, wait, reach for "3 more", and check the stack opened
 #
 # It has its own bundle id, and a check runs it with its own throwaway home folder, so none of your
@@ -9,28 +9,28 @@
 # dir is from where you ran this, the default is .build/dev/check in the repo. Only its own three
 # pictures there are replaced; nothing else in dir is touched. Never installs anything.
 #
-# STACKLING_DEV_BIN=path uses an app binary that's already built (the tests use the release build).
+# FOVEO_DEV_BIN=path uses an app binary that's already built (the tests use the release build).
 set -e
 setopt no_bg_nice
 PICTURES=(1-before-reach.png 2-at-the-pill.png 3-after-click.png)
 [ -n "$2" ] && OUT=${2:a} || OUT=
 cd "$(dirname "$0")/.."
 
-if [ -n "$STACKLING_DEV_BIN" ]; then
-  BIN=$STACKLING_DEV_BIN
+if [ -n "$FOVEO_DEV_BIN" ]; then
+  BIN=$FOVEO_DEV_BIN
 else
   swift build
-  BIN="$(swift build --show-bin-path)/Stackling"
+  BIN="$(swift build --show-bin-path)/Foveo"
 fi
-APP=".build/dev/Stackling Dev.app"
+APP=".build/dev/Foveo Dev.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
-cp "$BIN" "$APP/Contents/MacOS/Stackling"
+cp "$BIN" "$APP/Contents/MacOS/Foveo"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 plist() { /usr/libexec/PlistBuddy -c "$1" "$APP/Contents/Info.plist" }
-plist "Set :CFBundleIdentifier io.github.leonmiltiadou.stackling.dev"
-plist "Set :CFBundleName Stackling Dev"
-plist "Set :CFBundleDisplayName Stackling Dev"
+plist "Set :CFBundleIdentifier io.github.leonmiltiadou.foveo.dev"
+plist "Set :CFBundleName Foveo Dev"
+plist "Set :CFBundleDisplayName Foveo Dev"
 # Never in the Dock, even for the moment before it starts.
 plist "Add :LSBackgroundOnly bool true"
 # Ad-hoc only: a personal certificate would carry your name and team.
@@ -41,8 +41,8 @@ echo "Built $APP"
 OUT=${OUT:-$PWD/.build/dev/check}
 mkdir -p "$OUT"
 for picture in $PICTURES; do rm -f "$OUT/$picture"; done
-HOME_DIR=$(mktemp -d -t stackling-dev)
-CFFIXED_USER_HOME="$HOME_DIR" "$APP/Contents/MacOS/Stackling" --dev-check "$OUT" &
+HOME_DIR=$(mktemp -d -t foveo-dev)
+CFFIXED_USER_HOME="$HOME_DIR" "$APP/Contents/MacOS/Foveo" --dev-check "$OUT" &
 pid=$!
 code=124
 for _ in $(seq 1 600); do
@@ -53,7 +53,7 @@ for _ in $(seq 1 600); do
   sleep 0.1
 done
 if [ $code = 124 ]; then
-  echo "Stackling Dev still running after 60 s; stopping it"
+  echo "Foveo Dev still running after 60 s; stopping it"
   kill $pid 2>/dev/null
 fi
 rm -rf "$HOME_DIR"

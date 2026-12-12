@@ -1,19 +1,19 @@
 #!/usr/bin/env swift
-// Shows every window the running Stackling owns: where it is, whether it's on screen,
+// Shows every window the running Foveo owns: where it is, whether it's on screen,
 // its opacity, and which desktops (Spaces) it belongs to. The first thing to run when
 // "the stack isn't showing".
 //
 //   swift scripts/windows.swift          the real app
-//   swift scripts/windows.swift --dev    Stackling Dev (scripts/dev.sh), whose windows are never on screen
+//   swift scripts/windows.swift --dev    Foveo Dev (scripts/dev.sh), whose windows are never on screen
 //
 // Layers: 3 is the stack and floating panels, 1000 the capture overlay.
 // A stack that is ordered in but missing from the active desktop's list is stranded on another desktop.
 import AppKit
 
 let dev = CommandLine.arguments.contains("--dev")
-let bundleID = "io.github.leonmiltiadou.stackling" + (dev ? ".dev" : "")
+let bundleID = "io.github.leonmiltiadou.foveo" + (dev ? ".dev" : "")
 guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundleID }) else {
-    print(dev ? "Stackling Dev isn't running" : "Stackling isn't running")
+    print(dev ? "Foveo Dev isn't running" : "Foveo isn't running")
     exit(1)
 }
 
@@ -26,7 +26,7 @@ let connection = unsafeBitCast(dlsym(cg, "CGSMainConnectionID"), to: MainConnect
 let spacesFor = unsafeBitCast(dlsym(cg, "CGSCopySpacesForWindows"), to: SpacesForWindows.self)
 let activeSpace = unsafeBitCast(dlsym(cg, "CGSGetActiveSpace"), to: ActiveSpace.self)(connection)
 
-print("Stackling pid \(app.processIdentifier), hidden \(app.isHidden), active desktop \(activeSpace)")
+print("Foveo pid \(app.processIdentifier), hidden \(app.isHidden), active desktop \(activeSpace)")
 let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
 for w in windows where (w[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier {
     let id = w[kCGWindowNumber as String] as? Int ?? 0
