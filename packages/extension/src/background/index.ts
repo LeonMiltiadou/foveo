@@ -1,0 +1,473 @@
+import {
+  type BridgeHealthResult,
+  type BridgeTargetsResult,
+  type DispatchTarget,
+  type ExtensionSettings,
+  type RuntimeMessage,
+  type SendPinsPayload,
+  type SendPinsResult,
+} from '../shared/types';
+import { isLoopbackBridgeUrl, normalizeServerUrl } from '../shared/url';
+import { compositeAnnotatedScreenshot } from './compositor';
+
+const STORAGE_KEY = 'foveoSettings';
+const ORIGIN_TARGET_KEY_PREFIX = 'foveoOriginTarget:';
+
+async function loadSettings(): Promise<ExtensionSettings> {
+  const result = await chrome.storage.local.get(STORAGE_KEY);
+  const stored = result[STORAGE_KEY] as Partial<ExtensionSettings> | undefined;
+  return {
+    serverUrl: normalizeServerUrl(stored?.serverUrl),
+    token: typeof stored?.token === 'string' ? stored.token.trim() : '',
+  };
+}
+
+async function saveSettings(settings: ExtensionSettings): Promise<ExtensionSettings> {
+  const normalized: ExtensionSettings = {
+    serverUrl: normalizeServerUrl(settings.serverUrl),
+    token: settings.token.trim(),
+  };
+  await chrome.storage.local.set({ [STORAGE_KEY]: normalized });
+  return normalized;
+}
+
+async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHealthResult> {
+  const settings = override
+    ? { serverUrl: normalizeServerUrl(override.serverUrl), token: override.token.trim() }
+    : await loadSettings();
+
+  if (!settings.token) {
+    return {
+      status: 'unconfigured',
+      serverUrl: settings.serverUrl,
+      openCount: 0,
+      resolvedCount: 0,
+      error: 'Run `npx -y foveo init` or paste your pairing token.',
+    };
+  }
+
+  try {
+    const res = await fetch(`${settings.serverUrl}/health`, {
+      signal: AbortSignal.timeout(2500),
+      method: 'GET',
+      headers: {
+        'X-Foveo-Token': settings.token,
+      },
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      return {
+        status: 'unauthorized',
+        serverUrl: settings.serverUrl,
+        openCount: 0,
+        resolvedCount: 0,
+        error: 'Token mismatch. Copy the token from `foveo --print-token`.',
+      };
+    }
+
+    if (!res.ok) {
+      return {
+        status: 'offline',
+        serverUrl: settings.serverUrl,
+        openCount: 0,
+        resolvedCount: 0,
+        error: `Bridge responded with HTTP ${res.status}`,
+      };
+    }
+
+    const data = (await res.json()) as {
+      ok?: boolean;
+      openBatchCount?: number;
+      resolvedBatchCount?: number;
+      openCount?: number;
+      resolvedCount?: number;
+    };
+
+    return {
+      status: data.ok ? 'connected' : 'offline',
+      serverUrl: settings.serverUrl,
+      openBatchCount: data.openBatchCount,
+      resolvedBatchCount: data.resolvedBatchCount,
+      openCount: Number(data.openCount) || 0,
+      resolvedCount: Number(data.resolvedCount) || 0,
+    };
+  } catch {
+    return {
+      status: 'offline',
+      serverUrl: settings.serverUrl,
+      openCount: 0,
+      resolvedCount: 0,
+      error: 'Local MCP server is not running on this port.',
+    };
+  }
+}
+
+async function ensureInjected(tabId: number): Promise<void> {
+  // Inject main-world bridge first (component hints + console errors)
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      files: ['main-bridge.js'],
+    });
+  } catch {
+    // Some pages may restrict MAIN world; isolated overlay still works cleanly
+  }
+
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ['content.js'],
+  });
+}
+
+async function togglePinModeOnTab(tabId: number): Promise<{ active: boolean; pinCount: number }> {
+  await ensureInjected(tabId);
+  const res = (await chrome.tabs.sendMessage(tabId, { type: 'TOGGLE_PIN_MODE' })) as
+    | { active: boolean; pinCount: number }
+    | undefined;
+  return res ?? { active: false, pinCount: 0 };
+}
+
+async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tabs[0] ?? null;
+}
+
+async function loadOriginTarget(origin: string): Promise<string | null> {
+  if (!origin) return null;
+  const key = `${ORIGIN_TARGET_KEY_PREFIX}${origin}`;
+  const result = await chrome.storage.local.get(key);
+  const val = result[key];
+  return typeof val === 'string' && val.trim() ? val.trim() : null;
+}
+
+async function saveOriginTarget(origin: string, targetId: string | null): Promise<void> {
+  if (!origin) return;
+  const key = `${ORIGIN_TARGET_KEY_PREFIX}${origin}`;
+  if (targetId && targetId.trim()) {
+    await chrome.storage.local.set({ [key]: targetId.trim() });
+  } else {
+    await chrome.storage.local.remove(key);
+  }
+}
+
+async function fetchBridgeTargets(): Promise<BridgeTargetsResult> {
+  const settings = await loadSettings();
+  if (!settings.token) {
+    return { ok: false, enabled: false, targets: [] };
+  }
+
+  try {
+    const res = await fetch(`${settings.serverUrl}/targets`, {
+      method: 'GET',
+      headers: {
+        'X-Foveo-Token': settings.token,
+      },
+    });
+    if (!res.ok) {
+      return { ok: false, enabled: false, targets: [] };
+    }
+    const data = (await res.json()) as {
+      enabled?: boolean;
+      targets?: DispatchTarget[];
+      error?: string;
+    };
+    return {
+      ok: true,
+      enabled: Boolean(data.enabled),
+      targets: Array.isArray(data.targets) ? data.targets : [],
+      ...(typeof data.error === 'string' ? { error: data.error } : {}),
+    };
+  } catch {
+    return { ok: false, enabled: false, targets: [] };
+  }
+}
+
+async function captureViewport(tab?: chrome.tabs.Tab) {
+  if (!tab?.id) return;
+  const isActive = async () => (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0]?.id === tab.id;
+  if (!await isActive()) return;
+  try {
+    const rawDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    if (await isActive()) return { rawDataUrl };
+  } catch (error) {
+    return { retry: String(error).includes('MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND') };
+  }
+}
+
+async function handleSendPins(payload: SendPinsPayload): Promise<SendPinsResult> {
+  const settings = await loadSettings();
+  if (!settings.token) {
+    return { ok: false, error: 'Missing pairing token. Open the Foveo popup to connect.' };
+  }
+
+  // Composite one bitmap at a time. Never include a raw capture in the POST.
+  const captures = [];
+  for (const view of payload.captures) {
+    captures.push(await compositeAnnotatedScreenshot(view, payload.pins, payload.redactions));
+  }
+
+  const response = await fetch(`${settings.serverUrl}/pins`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Foveo-Token': settings.token,
+    },
+    body: JSON.stringify({
+      source: 'browser',
+      url: payload.url,
+      title: payload.title,
+      viewport: payload.viewport,
+      consoleErrors: payload.consoleErrors,
+      networkErrors: payload.networkErrors,
+      ...(captures.length === 1 && captures[0].pinNumbers.length === payload.pins.length
+        ? { screenshotDataUrl: captures[0].screenshotDataUrl }
+        : { captures }),
+      ...(payload.targetId ? { targetId: payload.targetId } : {}),
+      ...(payload.targetName ? { targetName: payload.targetName } : {}),
+      pins: payload.pins,
+    }),
+  });
+
+  if (response.status === 401 || response.status === 403) {
+    return { ok: false, error: 'Invalid pairing token. Check the Foveo popup.' };
+  }
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    return { ok: false, error: `Bridge rejected submission (${response.status}): ${errText.slice(0, 120)}` };
+  }
+
+  const json = (await response.json()) as {
+    ok: boolean;
+    batchId?: string;
+    origin?: string;
+    count?: number;
+    captureId?: string;
+    pins?: Array<{ id: string; number: number; batchId?: string }>;
+    dispatched?: boolean;
+    targetName?: string;
+    dispatchError?: string;
+  };
+  return {
+    ok: Boolean(json.ok),
+    batchId: json.batchId,
+    origin: json.origin,
+    count: json.count,
+    captureId: json.captureId,
+    pins: Array.isArray(json.pins)
+      ? json.pins.map((p) => ({ id: p.id, number: p.number, ...(p.batchId ? { batchId: p.batchId } : {}) }))
+      : undefined,
+    dispatched: json.dispatched,
+    targetName: json.targetName,
+    dispatchError: json.dispatchError,
+  };
+}
+
+async function handlePairWithNonce(
+  bridgeUrl: string,
+  nonce: string,
+): Promise<{ ok: boolean; bridgeUrl?: string; health?: BridgeHealthResult; error?: string }> {
+  const normalizedBridgeUrl = normalizeServerUrl(bridgeUrl);
+  if (!isLoopbackBridgeUrl(normalizedBridgeUrl)) {
+    return { ok: false, error: 'Auto-pairing is only allowed for localhost bridges.' };
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${normalizedBridgeUrl}/pair/redeem`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ nonce }),
+    });
+  } catch {
+    return { ok: false, error: 'Could not reach local Foveo bridge.' };
+  }
+
+  const data = (await response.json().catch(() => ({}))) as {
+    ok?: boolean;
+    token?: string;
+    bridgeUrl?: string;
+    error?: string;
+  };
+
+  if (!response.ok || !data.ok || typeof data.token !== 'string' || !data.token.trim()) {
+    return {
+      ok: false,
+      error: data.error || `Pairing rejected (HTTP ${response.status}).`,
+    };
+  }
+
+  const targetUrl =
+    typeof data.bridgeUrl === 'string' && isLoopbackBridgeUrl(data.bridgeUrl)
+      ? normalizeServerUrl(data.bridgeUrl)
+      : normalizedBridgeUrl;
+
+  const saved = await saveSettings({
+    serverUrl: targetUrl,
+    token: data.token.trim(),
+  });
+
+  const health = await checkBridgeHealth(saved);
+  if (health.status !== 'connected') {
+    return {
+      ok: false,
+      bridgeUrl: saved.serverUrl,
+      health,
+      error: health.error || 'Token saved, but bridge health check failed.',
+    };
+  }
+
+  return {
+    ok: true,
+    bridgeUrl: saved.serverUrl,
+    health,
+  };
+}
+
+function canPin(url?: string): boolean {
+  if (!url || !/^https?:\/\//.test(url)) return false;
+  const { hostname, pathname } = new URL(url);
+  return hostname !== 'chromewebstore.google.com' &&
+    !(hostname === 'chrome.google.com' && pathname.startsWith('/webstore'));
+}
+
+chrome.commands.onCommand.addListener(async (command) => {
+  if (command !== 'toggle-pin-mode') return;
+  const tab = await getActiveTab();
+  if (!tab?.id || !canPin(tab.url)) {
+    return;
+  }
+  try {
+    await togglePinModeOnTab(tab.id);
+  } catch (err) {
+    console.warn('[Foveo] Failed to toggle Pin Mode:', err);
+  }
+});
+
+chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendResponse) => {
+  (async () => {
+    switch (message.type) {
+      case 'TOGGLE_ACTIVE_TAB': {
+        const tab = await getActiveTab();
+        if (!tab?.id || !canPin(tab.url)) {
+          sendResponse({ ok: false, error: 'Open a regular web page or localhost tab to start pinning.' });
+          return;
+        }
+        const state = await togglePinModeOnTab(tab.id);
+        sendResponse({ ok: true, ...state });
+        return;
+      }
+
+      case 'GET_ACTIVE_TAB_STATE': {
+        const tab = await getActiveTab();
+        if (!tab?.id || !canPin(tab.url)) {
+          sendResponse({ active: false, pinCount: 0, supported: false });
+          return;
+        }
+        try {
+          const state = (await chrome.tabs.sendMessage(tab.id, { type: 'GET_PIN_MODE_STATE' })) as {
+            active: boolean;
+            pinCount: number;
+          };
+          sendResponse({ ...state, supported: true });
+        } catch {
+          sendResponse({ active: false, pinCount: 0, supported: true });
+        }
+        return;
+      }
+
+      case 'GET_SETTINGS': {
+        const settings = await loadSettings();
+        sendResponse(settings);
+        return;
+      }
+
+      case 'SAVE_SETTINGS': {
+        const saved = await saveSettings(message.settings);
+        const health = await checkBridgeHealth(saved);
+        sendResponse({ settings: saved, health });
+        return;
+      }
+
+      case 'BRIDGE_HEALTH': {
+        const health = await checkBridgeHealth(message.settings);
+        sendResponse(health);
+        return;
+      }
+
+      case 'GET_TARGETS': {
+        const targets = await fetchBridgeTargets();
+        sendResponse(targets);
+        return;
+      }
+
+      case 'GET_ORIGIN_TARGET': {
+        const targetId = await loadOriginTarget(message.origin);
+        sendResponse({ targetId });
+        return;
+      }
+
+      case 'SET_ORIGIN_TARGET': {
+        await saveOriginTarget(message.origin, message.targetId);
+        sendResponse({ ok: true });
+        return;
+      }
+
+      case 'PAIR_WITH_NONCE': {
+        const result = await handlePairWithNonce(message.bridgeUrl, message.nonce);
+        sendResponse(result);
+        return;
+      }
+
+      case 'CAPTURE_VIEWPORT':
+        sendResponse(await captureViewport(sender.tab));
+        return;
+
+      case 'SEND_PINS': {
+        const result = await handleSendPins(message.payload);
+        sendResponse(result);
+        return;
+      }
+
+      case 'GET_BRIDGE_PINS': {
+        const settings = await loadSettings();
+        if (!settings.token) {
+          sendResponse({ ok: false, pins: [] });
+          return;
+        }
+        const qs = new URLSearchParams({ status: 'all' });
+        if (message.url) qs.set('url', message.url);
+        const res = await fetch(`${settings.serverUrl}/pins?${qs.toString()}`, {
+          headers: { 'X-Foveo-Token': settings.token },
+        });
+        if (!res.ok) {
+          sendResponse({ ok: false, pins: [] });
+          return;
+        }
+        const data = (await res.json()) as { ok: boolean; pins: unknown[] };
+        sendResponse(data);
+        return;
+      }
+
+      case 'CLEAR_BRIDGE_PINS': {
+        const settings = await loadSettings();
+        if (!settings.token) {
+          sendResponse({ ok: false });
+          return;
+        }
+        const res = await fetch(`${settings.serverUrl}/pins`, {
+          method: 'DELETE',
+          headers: { 'X-Foveo-Token': settings.token },
+        });
+        sendResponse({ ok: res.ok });
+        return;
+      }
+    }
+  })().catch((err) => {
+    sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  });
+
+  return true;
+});

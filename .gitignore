@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+*.webm
+*.mp4
+screenshot-*.png
+.video-tmp/
+packages/extension/foveo-extension.zip
+test-results/
+playwright-report/
+
+apps/mac/.build/
+apps/mac/build/
+apps/mac/.swiftpm/

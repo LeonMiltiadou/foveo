@@ -1,0 +1,901 @@
+import { batchPrompt } from './prompt.js';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { BRIDGE_HOST, SERVER_VERSION, verifyToken } from './config.js';
+import { PairingManager, renderPairingPageHtml } from './pairing.js';
+import { createPinMcpServer } from './server.js';
+import type { PinStore } from './store.js';
+import type {
+  DispatchTarget,
+  DispatchWebhookPayload,
+  PinStatus,
+  PinSubmissionInput,
+  TargetsResponse,
+} from './types.js';
+
+const MAX_BODY_BYTES = 24 * 1024 * 1024; // 24 MB ceiling for JSON + base64 PNG
+const IDENTIFY_CHALLENGE_RE = /^[a-f0-9]{16,128}$/i;
+const TARGETS_FETCH_TIMEOUT_MS = 2_000;
+const DISPATCH_POST_TIMEOUT_MS = 3_000;
+
+function sanitizeTargetList(raw: unknown): DispatchTarget[] | null {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { targets?: unknown }).targets)
+      ? (raw as { targets: unknown[] }).targets
+      : null;
+  if (!list) return null;
+
+  const targets: DispatchTarget[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    if (!id || !name) continue;
+    const subtitle = typeof rec.subtitle === 'string' && rec.subtitle.trim() ? rec.subtitle.trim() : undefined;
+    const status = typeof rec.status === 'string' && rec.status.trim() ? rec.status.trim() : undefined;
+    targets.push({
+      id,
+      name,
+      ...(subtitle ? { subtitle } : {}),
+      ...(status ? { status } : {}),
+    });
+  }
+  return targets;
+}
+
+async function fetchTargetsFromWebhook(targetsUrl: string, targetsToken?: string): Promise<TargetsResponse> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TARGETS_FETCH_TIMEOUT_MS);
+
+  try {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (targetsToken) {
+      headers.Authorization = `Bearer ${targetsToken}`;
+    }
+
+    const res = await fetch(`${targetsUrl}/targets`, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return {
+        enabled: true,
+        targets: [],
+        error: `Targets webhook returned HTTP ${res.status}`,
+      };
+    }
+
+    const parsed = (await res.json()) as unknown;
+    const targets = sanitizeTargetList(parsed);
+    if (!targets) {
+      return {
+        enabled: true,
+        targets: [],
+        error: 'Targets webhook returned an invalid payload',
+      };
+    }
+
+    return { enabled: true, targets };
+  } catch (err: unknown) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      enabled: true,
+      targets: [],
+      error: isAbort
+        ? 'Targets webhook timed out'
+        : err instanceof Error
+          ? err.message
+          : 'Could not reach targets webhook',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function dispatchBatchToWebhook(
+  targetsUrl: string,
+  targetsToken: string | undefined,
+  payload: DispatchWebhookPayload,
+): Promise<{ dispatched: boolean; targetName?: string; dispatchError?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DISPATCH_POST_TIMEOUT_MS);
+
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    if (targetsToken) {
+      headers.Authorization = `Bearer ${targetsToken}`;
+    }
+
+    const res = await fetch(`${targetsUrl}/dispatch`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      const detail = text.trim().slice(0, 120);
+      return {
+        dispatched: false,
+        dispatchError: detail
+          ? `Dispatch webhook returned HTTP ${res.status}: ${detail}`
+          : `Dispatch webhook returned HTTP ${res.status}`,
+      };
+    }
+
+    let resolvedTargetName = payload.targetName;
+    try {
+      const data = (await res.json()) as { targetName?: unknown };
+      if (!resolvedTargetName && typeof data?.targetName === 'string' && data.targetName.trim()) {
+        resolvedTargetName = data.targetName.trim();
+      }
+    } catch {
+      // 2xx with empty/non-JSON body is fine
+    }
+
+    return {
+      dispatched: true,
+      ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+    };
+  } catch (err: unknown) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      dispatched: false,
+      dispatchError: isAbort
+        ? 'Dispatch webhook timed out'
+        : err instanceof Error
+          ? err.message
+          : 'Could not reach dispatch webhook',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function computeIdentifyProof(token: string, challenge: string): string {
+  return crypto.createHmac('sha256', token).update(`foveo-identify:${challenge}`).digest('hex');
+}
+
+export interface BridgeHandle {
+  mode: 'owner' | 'shared' | 'port-conflict';
+  port: number;
+  host: string;
+  pairing?: PairingManager;
+  close: () => Promise<void>;
+}
+
+export interface StartBridgeOptions {
+  store: PinStore;
+  token: string;
+  port: number;
+  host?: string;
+  pairing?: PairingManager;
+  targetsUrl?: string;
+  targetsToken?: string;
+}
+
+export function isExtensionOrigin(origin: string | undefined): boolean {
+  if (!origin) return false;
+  return origin.startsWith('chrome-extension://') || origin.startsWith('moz-extension://');
+}
+
+export function isLocalhostOrigin(origin: string | undefined): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+export function isExactBridgeOrigin(origin: string | undefined, port: number): boolean {
+  if (!origin) return false;
+  return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
+}
+
+export function isAllowedOrigin(origin: string | undefined): boolean {
+  if (!origin) return true;
+  return isExtensionOrigin(origin);
+}
+
+export function isAllowedMcpOrigin(origin: string | undefined): boolean {
+  if (!origin) return true;
+  return isExtensionOrigin(origin) || isLocalhostOrigin(origin);
+}
+
+export function isAllowedPairRedeemOrigin(origin: string | undefined, port: number): boolean {
+  if (!origin) return false;
+  return isExtensionOrigin(origin) || isExactBridgeOrigin(origin, port);
+}
+
+export function extractAuthToken(req: http.IncomingMessage): string | undefined {
+  const foveo = req.headers['x-foveo-token'];
+  if (typeof foveo === 'string' && foveo.trim()) return foveo.trim();
+  const pinHeader = Array.isArray(req.headers['x-pin-token'])
+    ? req.headers['x-pin-token'][0]
+    : req.headers['x-pin-token'];
+  if (typeof pinHeader === 'string' && pinHeader.trim()) {
+    return pinHeader.trim();
+  }
+
+  const authHeader = Array.isArray(req.headers.authorization)
+    ? req.headers.authorization[0]
+    : req.headers.authorization;
+  if (typeof authHeader === 'string') {
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    if (match && match[1].trim()) {
+      return match[1].trim();
+    }
+  }
+
+  return undefined;
+}
+
+function setCorsHeaders(
+  res: http.ServerResponse,
+  origin: string | undefined,
+  allowOriginCheck: (o: string | undefined) => boolean,
+): void {
+  if (origin && allowOriginCheck(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, X-Foveo-Token, X-Pin-Token, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID',
+    );
+    res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  }
+}
+
+function sendJson(
+  res: http.ServerResponse,
+  statusCode: number,
+  body: unknown,
+  origin?: string,
+  allowOriginCheck: (o: string | undefined) => boolean = isAllowedOrigin,
+): void {
+  setCorsHeaders(res, origin, allowOriginCheck);
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify(body));
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_BODY_BYTES) {
+        settled = true;
+        reject(new HttpError(413, 'Request body exceeds maximum size'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      if (chunks.length === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve(JSON.parse(text));
+      } catch {
+        reject(new HttpError(400, 'Invalid JSON body'));
+      }
+    });
+
+    req.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+  });
+}
+
+class HttpError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface BridgeServerContext {
+  server: http.Server;
+  pairing: PairingManager;
+  closeTransports: () => Promise<void>;
+}
+
+export function createBridgeServerContext(options: {
+  store: PinStore;
+  token: string;
+  port: number;
+  host?: string;
+  pairing?: PairingManager;
+  targetsUrl?: string;
+  targetsToken?: string;
+}): BridgeServerContext {
+  const { store, token } = options;
+  const host = options.host || BRIDGE_HOST;
+  const pairing = options.pairing ?? new PairingManager();
+  const targetsUrl = options.targetsUrl?.trim() ? options.targetsUrl.trim().replace(/\/+$/, '') : undefined;
+  const targetsToken = options.targetsToken?.trim() || undefined;
+  const activeTransports = new Set<StreamableHTTPServerTransport>();
+
+  const server = http.createServer(async (req, res) => {
+    const addr = server.address();
+    const actualPort = typeof addr === 'object' && addr ? addr.port : options.port;
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url || '/', `http://${host}:${actualPort}`);
+    } catch {
+      sendJson(res, 400, { ok: false, error: 'Invalid request target' });
+      return;
+    }
+    const pathname = reqUrl.pathname;
+    const bridgeUrl = `http://${host}:${actualPort}`;
+
+    // Cryptographic listener identity check so local CLI clients verify the bridge before sending X-Foveo-Token
+    if (pathname === '/identify' && req.method === 'GET') {
+      if (!isAllowedOrigin(origin)) {
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ ok: false, error: 'Origin not allowed' }));
+        return;
+      }
+      const challenge = reqUrl.searchParams.get('challenge') || '';
+      if (!IDENTIFY_CHALLENGE_RE.test(challenge)) {
+        sendJson(res, 400, { ok: false, error: 'Invalid challenge' }, origin);
+        return;
+      }
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          service: 'foveo',
+          proof: computeIdentifyProof(token, challenge),
+        },
+        origin,
+      );
+      return;
+    }
+
+    // Route-specific origin rules
+    if (pathname === '/pair' && req.method === 'GET') {
+      if (origin && !isLocalhostOrigin(origin)) {
+        sendJson(res, 403, { ok: false, error: 'Origin not allowed' });
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'",
+      );
+      res.end(renderPairingPageHtml(bridgeUrl));
+      return;
+    }
+
+    if (pathname === '/pair/redeem') {
+      const checkPairOrigin = (o: string | undefined) => isAllowedPairRedeemOrigin(o, actualPort);
+      if (!checkPairOrigin(origin)) {
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ ok: false, error: 'Origin not allowed for pairing' }));
+        return;
+      }
+
+      if (req.method === 'OPTIONS') {
+        setCorsHeaders(res, origin, checkPairOrigin);
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Method not allowed' }, origin, checkPairOrigin);
+        return;
+      }
+
+      try {
+        const body = (await readJsonBody(req)) as { nonce?: string };
+        const result = pairing.redeemNonce(body?.nonce);
+        if (!result.ok) {
+          const message =
+            result.reason === 'expired'
+              ? 'Pairing link expired. Run `foveo pair` again.'
+              : 'Invalid or already used pairing link.';
+          sendJson(res, 401, { ok: false, error: message }, origin, checkPairOrigin);
+          return;
+        }
+
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            token,
+            bridgeUrl,
+          },
+          origin,
+          checkPairOrigin,
+        );
+      } catch (err: unknown) {
+        if (err instanceof HttpError) {
+          sendJson(res, err.statusCode, { ok: false, error: err.message }, origin, checkPairOrigin);
+          return;
+        }
+        sendJson(res, 400, { ok: false, error: 'Invalid pairing request' }, origin, checkPairOrigin);
+      }
+      return;
+    }
+
+    if (pathname === '/mcp') {
+      if (!isAllowedMcpOrigin(origin)) {
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ ok: false, error: 'Origin not allowed' }));
+        return;
+      }
+
+      if (req.method === 'OPTIONS') {
+        setCorsHeaders(res, origin, isAllowedMcpOrigin);
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+
+      const providedToken = extractAuthToken(req);
+      if (!verifyToken(token, providedToken)) {
+        sendJson(
+          res,
+          401,
+          { ok: false, error: 'Invalid or missing X-Foveo-Token or Authorization Bearer token' },
+          origin,
+          isAllowedMcpOrigin,
+        );
+        return;
+      }
+
+      setCorsHeaders(res, origin, isAllowedMcpOrigin);
+
+      if (req.method !== 'POST') {
+        res.statusCode = 405;
+        res.setHeader('Allow', 'POST');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            error: {
+              code: -32000,
+              message: 'Method not allowed.',
+            },
+            id: null,
+          }),
+        );
+        return;
+      }
+
+      const mcpServer = createPinMcpServer(store);
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+      });
+      activeTransports.add(transport);
+
+      let cleanedUp = false;
+      const cleanup = () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        activeTransports.delete(transport);
+        void transport.close().catch(() => {});
+        void mcpServer.close().catch(() => {});
+      };
+
+      res.once('close', cleanup);
+
+      try {
+        await mcpServer.connect(transport);
+        await transport.handleRequest(req, res);
+      } catch (err: unknown) {
+        cleanup();
+        if (!res.headersSent) {
+          sendJson(
+            res,
+            500,
+            {
+              jsonrpc: '2.0',
+              error: {
+                code: -32603,
+                message: err instanceof Error ? err.message : 'Internal server error',
+              },
+              id: null,
+            },
+            origin,
+            isAllowedMcpOrigin,
+          );
+        }
+      }
+      return;
+    }
+
+    // All remaining bridge endpoints: block web origins outright before doing anything else
+    if (!isAllowedOrigin(origin)) {
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ ok: false, error: 'Origin not allowed' }));
+      return;
+    }
+
+    if (req.method === 'OPTIONS') {
+      setCorsHeaders(res, origin, isAllowedOrigin);
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+
+    const providedToken = extractAuthToken(req);
+    if (!verifyToken(token, providedToken)) {
+      sendJson(res, 401, { ok: false, error: 'Invalid or missing X-Foveo-Token header' }, origin);
+      return;
+    }
+
+    try {
+      if (req.method === 'GET' && pathname === '/health') {
+        const stats = store.getStats();
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            service: 'foveo',
+            version: SERVER_VERSION,
+            port: actualPort,
+            targetsEnabled: Boolean(targetsUrl),
+            ...stats,
+          },
+          origin,
+        );
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/targets') {
+        if (!targetsUrl) {
+          sendJson(res, 200, { enabled: false, targets: [] } satisfies TargetsResponse, origin);
+          return;
+        }
+        const targetsResponse = await fetchTargetsFromWebhook(targetsUrl, targetsToken);
+        sendJson(res, 200, targetsResponse, origin);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/pair/create') {
+        const created = pairing.createNonce();
+        sendJson(
+          res,
+          201,
+          {
+            ok: true,
+            nonce: created.nonce,
+            pairUrl: `${bridgeUrl}/pair#${created.nonce}`,
+            expiresInMs: created.expiresInMs,
+          },
+          origin,
+        );
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/pins') {
+        const statusParam = reqUrl.searchParams.get('status') || 'all';
+        const status: PinStatus | 'all' =
+          statusParam === 'open' || statusParam === 'resolved' || statusParam === 'all' ? statusParam : 'all';
+        const urlFilter = reqUrl.searchParams.get('url') || undefined;
+        const batchIdFilter = reqUrl.searchParams.get('batchId') || undefined;
+        const { pins, batches } = store.getPins({ status, url: urlFilter, batchId: batchIdFilter });
+        const openBatches = store.getBatchSummaries('open');
+        sendJson(res, 200, { ok: true, pins, batches, openBatches }, origin);
+        return;
+      }
+
+      if (req.method === 'POST' && (pathname === '/pins' || pathname === '/captures')) {
+        const body = (await readJsonBody(req)) as PinSubmissionInput;
+        const result = store.addSubmission(body);
+        const requestedTargetId =
+          typeof body?.targetId === 'string' && body.targetId.trim() ? body.targetId.trim() : undefined;
+
+        let dispatchResult: { dispatched: boolean; targetName?: string; dispatchError?: string } | undefined;
+        if (requestedTargetId && targetsUrl) {
+          const dispatchPayload: DispatchWebhookPayload = {
+            batchId: result.batchId,
+            targetId: requestedTargetId,
+            ...(result.batch.targetName ? { targetName: result.batch.targetName } : {}),
+            url: result.batch.url,
+            origin: result.origin,
+            title: result.batch.title,
+            pinCount: result.pins.length,
+            pins: result.pins.map((p) => ({
+              number: p.number,
+              note: p.note,
+              selector: p.element?.selector,
+              ...(p.element?.componentName ? { componentName: p.element.componentName } : {}),
+            })),
+          };
+          dispatchResult = await dispatchBatchToWebhook(targetsUrl, targetsToken, dispatchPayload);
+        }
+
+        const resolvedTargetName = dispatchResult?.targetName ?? result.batch.targetName;
+
+        sendJson(
+          res,
+          201,
+          {
+            ok: true,
+            batchId: result.batchId,
+            origin: result.origin,
+            source: result.batch.source,
+            prompt: batchPrompt(result.batchId),
+            captureId: result.captureId,
+            captures: result.captures.map(({ id, pinNumbers }) => ({ id, pinNumbers })),
+            count: result.pins.length,
+            pins: result.pins,
+            ...(dispatchResult
+              ? {
+                  dispatched: dispatchResult.dispatched,
+                  ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
+                  ...(dispatchResult.dispatchError ? { dispatchError: dispatchResult.dispatchError } : {}),
+                }
+              : {}),
+          },
+          origin,
+        );
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/pins/resolve') {
+        const body = (await readJsonBody(req)) as {
+          batchId?: string;
+          pinIds?: string[];
+          all?: boolean;
+          resolution?: string;
+        };
+        const result = store.resolvePins({
+          batchId: typeof body?.batchId === 'string' ? body.batchId : undefined,
+          pinIds: Array.isArray(body?.pinIds) ? body.pinIds : undefined,
+          all: Boolean(body?.all),
+          resolution: typeof body?.resolution === 'string' ? body.resolution : undefined,
+        });
+        sendJson(res, 200, { ok: true, ...result }, origin);
+        return;
+      }
+
+      if (req.method === 'DELETE' && pathname === '/pins') {
+        const batchId = reqUrl.searchParams.has('batchId') ? (reqUrl.searchParams.get('batchId') ?? '') : undefined;
+        const result = store.clearPins({ batchId });
+        sendJson(res, 200, { ok: true, ...result }, origin);
+        return;
+      }
+
+      sendJson(res, 404, { ok: false, error: 'Not found' }, origin);
+    } catch (err: unknown) {
+      if (err instanceof HttpError) {
+        sendJson(res, err.statusCode, { ok: false, error: err.message }, origin);
+        return;
+      }
+      const message = err instanceof Error ? err.message : 'Internal server error';
+      sendJson(res, 400, { ok: false, error: message }, origin);
+    }
+  });
+
+  const closeTransports = async () => {
+    const closing = Array.from(activeTransports).map((t) => t.close().catch(() => {}));
+    activeTransports.clear();
+    await Promise.all(closing);
+  };
+
+  return { server, pairing, closeTransports };
+}
+
+export function createBridgeServer(options: {
+  store: PinStore;
+  token: string;
+  port: number;
+  host?: string;
+  pairing?: PairingManager;
+  targetsUrl?: string;
+  targetsToken?: string;
+}): http.Server {
+  return createBridgeServerContext(options).server;
+}
+
+export async function probeExistingBridge(host: string, port: number, token: string, timeoutMs = 1500): Promise<boolean> {
+  const challenge = crypto.randomBytes(16).toString('hex');
+  const expectedProof = computeIdentifyProof(token, challenge);
+
+  return new Promise((resolve) => {
+    const req = http.request(
+      {
+        host,
+        port,
+        path: `/identify?challenge=${encodeURIComponent(challenge)}`,
+        method: 'GET',
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          if (res.statusCode !== 200) {
+            resolve(false);
+            return;
+          }
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+              ok?: boolean;
+              service?: string;
+              proof?: string;
+            };
+            if (!parsed.ok || parsed.service !== 'foveo' || typeof parsed.proof !== 'string') {
+              resolve(false);
+              return;
+            }
+            const a = Buffer.from(expectedProof, 'utf8');
+            const b = Buffer.from(parsed.proof, 'utf8');
+            resolve(a.length === b.length && crypto.timingSafeEqual(a, b));
+          } catch {
+            resolve(false);
+          }
+        });
+      },
+    );
+
+    req.on('close', () => resolve(false));
+    req.on('error', () => resolve(false));
+    req.end();
+  });
+}
+
+export async function requestPairNonceFromRunningBridge(
+  host: string,
+  port: number,
+  token: string,
+): Promise<{ ok: true; nonce: string; pairUrl: string; expiresInMs: number } | { ok: false }> {
+  // Never transmit X-Foveo-Token until the listener cryptographically proves it holds the user's token
+  const verified = await probeExistingBridge(host, port, token);
+  if (!verified) {
+    return { ok: false };
+  }
+
+  return new Promise((resolve) => {
+    const req = http.request(
+      {
+        host,
+        port,
+        path: '/pair/create',
+        method: 'POST',
+        headers: {
+          'X-Foveo-Token': token,
+          'Content-Type': 'application/json',
+        },
+        timeout: 1500,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          if (res.statusCode !== 201 && res.statusCode !== 200) {
+            resolve({ ok: false });
+            return;
+          }
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+              ok?: boolean;
+              nonce?: string;
+              pairUrl?: string;
+              expiresInMs?: number;
+            };
+            if (parsed.ok && typeof parsed.nonce === 'string' && typeof parsed.pairUrl === 'string') {
+              resolve({
+                ok: true,
+                nonce: parsed.nonce,
+                pairUrl: parsed.pairUrl,
+                expiresInMs: Number(parsed.expiresInMs) || 60_000,
+              });
+              return;
+            }
+          } catch {
+            // ignore
+          }
+          resolve({ ok: false });
+        });
+      },
+    );
+
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ ok: false });
+    });
+    req.on('error', () => resolve({ ok: false }));
+    req.end('{}');
+  });
+}
+
+export async function startBridge(options: StartBridgeOptions): Promise<BridgeHandle> {
+  const host = options.host || BRIDGE_HOST;
+  const ctx = createBridgeServerContext({
+    store: options.store,
+    token: options.token,
+    port: options.port,
+    host,
+    pairing: options.pairing,
+    targetsUrl: options.targetsUrl,
+    targetsToken: options.targetsToken,
+  });
+
+  return new Promise((resolve, reject) => {
+    const onError = async (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE') {
+        const alreadyRunning = await probeExistingBridge(host, options.port, options.token);
+        resolve({
+          mode: alreadyRunning ? 'shared' : 'port-conflict',
+          port: options.port,
+          host,
+          close: async () => {},
+        });
+        return;
+      }
+      reject(err);
+    };
+
+    ctx.server.once('error', onError);
+    ctx.server.listen(options.port, host, () => {
+      ctx.server.removeListener('error', onError);
+      const address = ctx.server.address();
+      const boundPort = typeof address === 'object' && address ? address.port : options.port;
+      resolve({
+        mode: 'owner',
+        port: boundPort,
+        host,
+        pairing: ctx.pairing,
+        close: async () => {
+          await ctx.closeTransports();
+          await new Promise<void>((done, fail) => {
+            ctx.server.close((closeErr) => (closeErr ? fail(closeErr) : done()));
+            if (typeof ctx.server.closeAllConnections === 'function') {
+              ctx.server.closeAllConnections();
+            }
+          });
+        },
+      });
+    });
+  });
+}
