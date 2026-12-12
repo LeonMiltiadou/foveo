@@ -1,7 +1,7 @@
 # Journey 01 - First-Time Stranger Install & 1-Click Auto-Pairing
 
 ## Persona & Goal
-You are a developer who just discovered Foveo. You have never configured it before. You want to load the Chrome extension, run a single CLI setup command, pair the extension automatically without manually copying tokens, and confirm it is connected in under a minute.
+You are a developer who just discovered Foveo. You have never configured it before. You want to load the Chrome extension, pair from a local source build without manually copying tokens, and confirm it is connected before the link expires.
 
 ## Environment Setup (Isolated)
 1. Ensure the repo is freshly built: `npm run build:all`.
@@ -15,11 +15,11 @@ You are a developer who just discovered Foveo. You have never configured it befo
 1. **Check the unconfigured popup first:**
    - With an HTTP page active, open the Chrome toolbar popup.
    - Take a screenshot.
-   - Verify the status badge clearly tells a first-time user they are **Not paired**, and that the Quick Setup command (`npx -y foveo init`) is immediately visible and legible.
-   - Copy the command and check the clipboard and **Copied** feedback. Open **Manual / Remote HTTPS bridge** and verify **Save & Test** fits without scrolling. Check **Show** and **Hide** with a dummy value. Close the popup.
+   - Check for **Not paired**, **Start Pin Mode** and the explanation that **Copy Prompt** works without pairing.
+   - Check that optional pairing mentions Node.js 22 and npm and links to the repository’s local setup section. Open **Manual / Remote HTTPS bridge** and verify **Save & Test** fits without scrolling. Check **Show** and **Hide** with a dummy value. Close the popup.
 2. **Run universal `init`:**
    - Preview with `init --dry-run`, then run `init --no-skill --no-pair` on the isolated port. Check that neither creates a skill.
-   - Run `node packages/mcp/dist/cli.js init --no-open --port <PORT>` inside the isolated `HOME` and `FOVEO_DIR`.
+   - Run `node packages/mcp/dist/cli.js init --local --no-open --port <PORT>` inside the isolated `HOME` and `FOVEO_DIR`.
    - Confirm it prints a clean summary configuring the detected agents, leaves all pre-existing unrelated settings untouched, and outputs a single-use `http://127.0.0.1:<PORT>/pair#<nonce>` link.
    - Check `status` lists the skill for supported agents. Read each installed `foveo/SKILL.md` and check it scopes retrieval and resolution to the requested batch. Confirm unrelated files survive.
    - Re-run `init --no-open --no-pair --port <PORT>` and confirm it reports `[up to date]` without duplicating config entries.

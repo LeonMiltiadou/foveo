@@ -4,7 +4,11 @@ import extensionZip from '../../../packages/extension/foveo-extension.zip?url';
 import { Demo } from './Demo';
 
 const repo = 'https://github.com/LeonMiltiadou/foveo';
-const command = 'npx -y foveo init';
+const commands = [
+  'npm ci',
+  'npm run build:mcp',
+  'node packages/mcp/dist/cli.js init --local --no-open',
+].join('\n');
 
 function Setup() {
   const [result, setResult] = useState('Copy');
@@ -13,7 +17,7 @@ function Setup() {
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(command);
+      await navigator.clipboard.writeText(commands);
       setResult('Copied');
     } catch {
       window.getSelection()?.selectAllChildren(document.getElementById('command')!);
@@ -27,20 +31,24 @@ function Setup() {
     <a className="download" href={extensionZip} download="foveo-extension.zip">
       <Chrome size={21}/> Get the Chrome extension <ArrowDownToLine size={18}/>
     </a>
-    <div className="release">CLI preview · available after npm release</div>
-    <button className="command" onClick={copy} aria-label="Copy setup command">
-      <Terminal size={17}/><code id="command">{command}</code>
-      {result === 'Copied' ? <Check size={17}/> : <Copy size={17}/>}
-      <span role="status" className={result === 'Copy' ? 'idle' : ''}>{result}</span>
-    </button>
+    <ol>
+      <li>Unzip the download. Open <code>chrome://extensions</code>, turn on <b>Developer mode</b> and choose <b>Load unpacked</b>. Select the unzipped folder.</li>
+      <li>On a web page, open Foveo and click <b>Start Pin Mode</b>. Click an element, type a note and press Enter. <b>Copy Prompt</b> works without pairing.</li>
+    </ol>
     <details>
-      <summary>Install steps <ChevronDown size={14}/></summary>
-      <ol>
-        <li>Unzip. In <code>chrome://extensions</code>, turn on Developer mode and load the unpacked folder.</li>
-        <li>Copy works immediately. For pairing before the npm release, follow the source setup with Node.js 20+.</li>
-      </ol>
+      <summary><Terminal size={16}/> Pair an agent (optional) <ChevronDown size={15}/></summary>
+      <p>Install Node.js 22 with npm. Download the <a href={repo + '/archive/refs/heads/main.zip'}>Foveo source ZIP</a> and unzip it. Keep this folder for your agent.</p>
+      <p>In the source folder containing the root <code>package.json</code>, run these commands to configure detected agents.</p>
+      <div className="commands">
+        <pre id="command">{commands}</pre>
+        <button onClick={copy} aria-label="Copy setup commands">
+          {result === 'Copied' ? <Check size={15}/> : <Copy size={15}/>}
+          <span role="status">{result}</span>
+        </button>
+      </div>
+      <p>Open the terminal link in this Chrome profile within 60 seconds. Reload your agent, click <b>Send to Agent</b> and paste the copied prompt into chat.</p>
+      <a className="source" href={repo + '#local-setup'}>Setup and pairing help <ArrowUpRight size={14}/></a>
     </details>
-    <a className="source" href={repo + '#local-setup'}>Build from source <ArrowUpRight size={14}/></a>
   </section>;
 }
 
@@ -76,7 +84,7 @@ export default function App() {
       <article>
         <h2><Inbox/> One local MCP inbox</h2>
         <p>Open the same batch in Claude Code, Codex, Gemini, Cursor, Windsurf, Claude Desktop or Pi.</p>
-        <a href={repo + '/tree/main/packages/mcp'}>Connect your agent <ArrowUpRight size={14}/></a>
+        <a href={repo + '#local-setup'}>Connect your agent <ArrowUpRight size={14}/></a>
       </article>
     </section>
     <footer>Free and open source <span>·</span> <a href={repo + '/blob/main/LICENSE'}>MIT license</a></footer>

@@ -4,42 +4,44 @@ One local MCP inbox for desktop screenshots and Chrome feedback.
 
 ## Quick setup
 
-Use the [local setup](https://github.com/LeonMiltiadou/foveo#local-setup) until the npm release. Once published, run the command below and reload your coding agent.
+For Chrome feedback without an agent, use **Copy Prompt**. To pair, follow the [extension and source download steps](https://github.com/LeonMiltiadou/foveo#local-setup). Use Node.js 22 with npm from the source root and keep this folder in place.
 
-```bash
-npx -y foveo init
+```sh
+npm ci
+npm run build:mcp
+node packages/mcp/dist/cli.js init --local --no-open
 ```
 
-Setup handles both steps.
-1. Auto-detects installed coding agents (**Claude Code**, **Codex CLI**, **Gemini CLI / Antigravity**, **Cursor**, **Windsurf**, **Claude Desktop**, and **Pi**) and registers `foveo` idempotently without clobbering existing settings.
-2. Opens a short-lived `http://127.0.0.1:47832/pair#<nonce>` link so the Foveo Chrome extension pairs automatically with no manual token copy-paste.
+Setup adds a local MCP entry for detected agents (Claude Code, Codex, Gemini, Antigravity, Cursor, Windsurf, Claude Desktop and Pi). Open the printed link in the Chrome profile with the extension within 60 seconds, then open or reload your agent. If the link expires, run `node packages/mcp/dist/cli.js pair --no-open`.
 
-Useful flags:
-- `--no-skill`: skip the companion skill that `init` installs for Claude Code, Codex CLI, Gemini CLI / Antigravity, Cursor and Pi. Run `foveo status` to see installed skills.
-- `--dry-run`: preview detected agents and planned edits without writing files
-- `--only claude-code,codex,cursor`: configure specific agents only
-- `--local`: register the local `node <cli-path>` binary instead of `npx -y foveo`
-- `--no-open`: print the pairing link without opening the default browser
-- `--no-pair`: configure agents only and skip browser pairing
+Add flags to the last command as needed.
+
+- `--dry-run` previews planned edits.
+- `--only claude-code,codex,cursor` limits setup to specific agents.
+- `--no-skill` skips the companion skill for Claude Code, Codex, Gemini, Antigravity, Cursor and Pi.
+- `--local` registers this build (the default in a source checkout).
+- `--no-open` prints the pairing link without launching the default browser.
+- `--no-pair` configures agents only.
+- `--port <port>` selects another local port. Use the same port for pairing and status.
 
 ## Commands
 
-| Command | What it does |
+| Command from the source root | What it does |
 | --- | --- |
-| `foveo` | Default stdio MCP server + localhost bridge (`127.0.0.1:47832`) |
-| `foveo init` | Configure all detected coding agents and pair the Chrome extension |
-| `foveo status` | Check bridge health, token initialization, configured agents, installed skills and open batches |
-| `foveo pair` | Generate and open a fresh 60-second 1-click pairing link |
-| `foveo --daemon` | Run persistent HTTP-only bridge + Streamable HTTP MCP at `/mcp` (no stdio) |
-| `foveo --setup` | Print pairing token and manual config snippets |
-| `foveo --print-token` | Print only the local pairing token |
+| `node packages/mcp/dist/cli.js` | Start the stdio MCP server and localhost bridge (`127.0.0.1:47832`) |
+| `node packages/mcp/dist/cli.js init --local --no-open` | Configure detected agents and print the pairing link |
+| `node packages/mcp/dist/cli.js status` | Check bridge health, configured agents, installed skills and open batches |
+| `node packages/mcp/dist/cli.js pair --no-open` | Print a fresh pairing link |
+| `node packages/mcp/dist/cli.js --daemon` | Run an HTTP-only bridge with Streamable HTTP MCP at `/mcp` |
+| `node packages/mcp/dist/cli.js --setup` | Print the private pairing token and manual configuration |
+| `node packages/mcp/dist/cli.js --print-token` | Print only the private pairing token |
 
 ## Persistent Daemon & Streamable HTTP `/mcp`
 
 Run the bridge independently of an agent session with the daemon flag.
 
 ```bash
-npx -y foveo --daemon
+node packages/mcp/dist/cli.js --daemon
 ```
 
 - Serves Streamable HTTP MCP at `POST /mcp` (authenticate with `Authorization: Bearer <token>` or `X-Foveo-Token: <token>`).

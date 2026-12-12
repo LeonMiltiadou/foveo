@@ -1,14 +1,16 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { chromium, expect, test, type Page } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { preview } from 'vite';
-import { MCP_CLI_PATH, getFreePort, makeTempDir, removeDirSafe, runBuiltCli, startBuiltDaemon } from './helpers.js';
+import { inspectPopup } from './toolbar.js';
+import { getFreePort, makeTempDir, removeDirSafe, runBuiltCli, startBuiltDaemon, EXTENSION_DIST_PATH } from './helpers.js';
 
-test('try the built site, install its ZIP after init and retry the same pairing link', async () => {
+test('install the site ZIP, copy a pin, then build and pair from the visible commands and resolve it', async () => {
+  test.setTimeout(180_000);
   const temp = makeTempDir('fvo-visitor-');
   const server = await preview({ root: 'apps/web', preview: { host: '127.0.0.1', port: await getFreePort(), strictPort: true } });
   const url = server.resolvedUrls!.local[0];
@@ -18,7 +20,9 @@ test('try the built site, install its ZIP after init and retry the same pairing 
     HOME: temp, USERPROFILE: temp, APPDATA: temp, XDG_CONFIG_HOME: temp,
     FOVEO_DIR: storeDir, FOVEO_PORT: String(port),
   };
-  let daemon: Awaited<ReturnType<typeof startBuiltDaemon>> | undefined;
+  const source = join(temp, 'Foveo source');
+  const cli = 'packages/mcp/dist/cli.js';
+  const client = new Client({ name: 'first-run', version: '1' });
   let init: ReturnType<typeof spawn> | undefined;
   const context = await chromium.launchPersistentContext(join(temp, 'profile'), {
     headless: false, viewport: { width: 1440, height: 900 },
@@ -49,9 +53,74 @@ test('try the built site, install its ZIP after init and retry the same pairing 
     expect(manifest.name).toBe('Foveo');
     expect(errors).toEqual([]);
 
-    init = spawn(process.execPath, [MCP_CLI_PATH, 'init', '--no-open', '--only', 'cursor', '--local'], {
-      env: { ...process.env, ...env },
-    });
+    const cdp = await context.browser()!.newBrowserCDPSession();
+    const { id } = await cdp.send('Extensions.loadUnpacked', { path: unpacked });
+    const worker = context.serviceWorkers().find(w => w.url().startsWith(`chrome-extension://${id}/`))
+      ?? await context.waitForEvent('serviceworker');
+    const tab = await context.newCDPSession(page);
+    const toggle = async () => {
+      await worker.evaluate(() => chrome.action.openPopup());
+      const popup = await inspectPopup(tab, id);
+      await expect.poll(() => popup.evaluate('document.querySelector("#toggle-btn").disabled')).toBe(false);
+      await popup.evaluate('document.querySelector("#toggle-btn").click()');
+    };
+    await page.bringToFront();
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await toggle();
+    const copyPrompt = page.getByRole('button', { name: 'Copy Prompt' });
+    await expect(copyPrompt).toBeVisible();
+    await page.locator('#checkout').click({ position: { x: 54, y: 8 } });
+    const input = page.getByRole('textbox', { name: 'Pin note' });
+    await input.fill('Make the full Checkout label visible.');
+    await input.press('Enter');
+    await copyPrompt.click();
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+    await expect.poll(clipboard).toContain('#checkout');
+    expect(await clipboard()).toContain('Make the full Checkout label visible.');
+    await expect(page.locator('.fvo-toast')).toHaveText('Copied prompt');
+    await expect(page.locator('#foveo-root')).toHaveCSS('opacity', '1');
+    await page.screenshot({ path: test.info().outputPath('standalone.png') });
+    await page.locator('.fvo-done-btn').click();
+
+    const install = page.locator('#install');
+    await expect(install).toContainText('Copy Prompt works without pairing');
+    await expect(install.locator('details')).not.toHaveAttribute('open', '');
+    await install.locator('summary').click();
+    await expect(install).toContainText('Node.js 22');
+    await expect(install.getByText('Foveo source ZIP')).toHaveAttribute('href',
+      'https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip');
+    await expect(install).not.toContainText('npx');
+    const copySetup = install.getByRole('button', { name: 'Copy setup commands' });
+    await copySetup.click();
+    await copySetup.click();
+    await expect(install.getByRole('status')).toHaveText('Copied');
+    const copied = (await clipboard()).split(/\r?\n/);
+    const initArgs = [cli, 'init', '--local', '--no-open'];
+    // Run only known argument arrays, never shell text from a page or clipboard.
+    expect(copied).toEqual(['npm ci', 'npm run build:mcp', ['node', ...initArgs].join(' ')]);
+    expect(await install.locator('pre').textContent()).toBe(copied.join('\n'));
+    await install.screenshot({ path: test.info().outputPath('install.png') });
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await install.screenshot({ path: test.info().outputPath('install-mobile.png') });
+    await install.locator('summary').click();
+
+    // Test the branch's sources, not a second download of the older main branch.
+    // No prebuilt CLI, node_modules or Git checkout in the visitor's folder.
+    for (const path of ['package.json', 'package-lock.json', 'packages', 'apps/web']) {
+      cpSync(path, join(source, path), { recursive: true,
+        filter: file => !['node_modules', 'dist', 'foveo-extension.zip'].includes(basename(file)) });
+    }
+    // Vite preview sets NODE_ENV=production, which would omit build dependencies.
+    const build = { cwd: source, env: { ...env, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }, stdio: 'inherit' as const };
+    for (const args of [['ci'], ['run', 'build:mcp']]) {
+      if (process.env.npm_execpath) execFileSync(process.execPath, [process.env.npm_execpath, ...args], build);
+      else execFileSync('npm', args, build);
+    }
+    mkdirSync(join(temp, '.cursor'));
+    const agentEnv = { ...env, PATH: dirname(process.execPath) };
+    init = spawn(process.execPath, initArgs, { cwd: source, env: agentEnv });
     const exited = once(init, 'exit');
     let output = '';
     init.stdout!.on('data', chunk => { output += chunk; });
@@ -60,26 +129,21 @@ test('try the built site, install its ZIP after init and retry the same pairing 
     const pair = await context.newPage();
     await pair.setViewportSize({ width: 510, height: 560 });
     await pair.goto(link()!);
-    await expect(pair.getByText('Extension not detected yet')).toBeVisible({ timeout: 3500 });
-    await pair.screenshot({ path: test.info().outputPath('missing.png') });
-    const cdp = await context.browser()!.newBrowserCDPSession();
-    const { id } = await cdp.send('Extensions.loadUnpacked', { path: unpacked });
-    await pair.getByRole('button', { name: 'Retry pairing' }).click();
     await expect(pair.getByText('Extension paired')).toBeVisible();
     expect(await pair.evaluate(() => !location.hash)).toBe(true);
+    await pair.screenshot({ path: test.info().outputPath('paired.png') });
     await pair.close();
     expect((await exited)[0]).toBe(0);
     expect(output.includes('open or reload Cursor')).toBe(true);
     expect(output.includes(process.platform === 'darwin' ? 'Option+Shift+P' : 'Alt+Shift+P')).toBe(true);
 
-    // Pin the very same button through the downloaded extension. Check the
-    // example against a real MCP response, including the annotated image.
-    const popup = await context.newPage();
-    await popup.goto('chrome-extension://' + id + '/popup.html');
+    // The configuration written by init must point to the source build.
+    const entry = JSON.parse(readFileSync(join(temp, '.cursor', 'mcp.json'), 'utf8')).mcpServers.foveo;
+    expect(entry).toEqual({ command: 'node', args: [join(source, cli), '--port', String(port)] });
     await page.bringToFront();
     await page.setViewportSize({ width: 1200, height: 900 });
     await page.evaluate(() => window.scrollTo(0, 0));
-    await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'TOGGLE_ACTIVE_TAB' }));
+    await toggle();
     const fallback = page.getByRole('button', { name: 'Copy instead' });
     await expect(fallback).toBeVisible();
     const handle = page.locator('.fvo-drag-handle');
@@ -87,29 +151,25 @@ test('try the built site, install its ZIP after init and retry the same pairing 
     await page.mouse.down();
     await page.mouse.move(20, 20, { steps: 6 });
     await page.mouse.up();
-    await page.locator('#checkout').click({ position: { x: 54, y: 8 } });
-    const input = page.getByRole('textbox', { name: 'Pin note' });
-    await input.fill('Make the full Checkout label visible.');
-    await input.press('Enter');
     await page.locator('.fvo-send-btn').click();
     await expect(page.locator('.fvo-toast')).toContainText('Open or reload');
     await fallback.click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('#checkout');
-    daemon = await startBuiltDaemon({ homeDir: temp, port, storeDir });
-    await expect(page.locator('.fvo-dot.is-connected')).toBeVisible();
-    // Send while the copied confirmation is visible. It must not appear in the PNG.
-    await page.getByRole('button', { name: 'Copy', exact: true }).click();
-    await expect(page.locator('.fvo-toast')).toBeVisible();
-    const toast = (await page.locator('.fvo-toast').boundingBox())!;
-    await page.locator('.fvo-send-btn').click();
-    await expect(page.locator('.fvo-toast')).toContainText('Check Foveo batch #1 (get_pins) and fix the items.');
-    const status = await runBuiltCli(['status'], env);
-    expect(status.stdout).toContain('Open batches: 1');
-    const client = new Client({ name: 'first-run', version: '1' });
-    await client.connect(new StreamableHTTPClientTransport(new URL(daemon.baseUrl + '/mcp'), {
-      requestInit: { headers: { Authorization: 'Bearer ' + daemon.token } },
-    }));
+    const status = () => execFileSync(process.execPath, [cli, 'status'], {
+      cwd: source, env: agentEnv, encoding: 'utf8',
+    });
+    await client.connect(new StdioClientTransport({ ...entry, env: agentEnv, stderr: 'pipe' }));
     try {
+      await expect(page.locator('.fvo-dot.is-connected')).toBeVisible();
+      // Send while the copied confirmation is visible. It must not appear in the PNG.
+      await page.getByRole('button', { name: 'Copy', exact: true }).click();
+      await expect(page.locator('.fvo-toast')).toBeVisible();
+      const toast = (await page.locator('.fvo-toast').boundingBox())!;
+      await page.locator('.fvo-send-btn').click();
+      await expect(page.locator('.fvo-toast')).toContainText('Check Foveo batch #1 (get_pins) and fix the items.');
+      expect(await clipboard()).toBe('Check Foveo batch #1 (get_pins) and fix the items.');
+      await page.screenshot({ path: test.info().outputPath('sent.png') });
+      expect(status()).toContain('Open batches: 1');
       const result = await client.callTool({ name: 'get_pins', arguments: { batchId: '#1', includeScreenshot: true } });
       const [report, image] = result.content as [{ text: string }, { mimeType: string; data: string }];
       expect(report.text).toContain('#checkout');
@@ -136,8 +196,9 @@ test('try the built site, install its ZIP after init and retry the same pairing 
       writeFileSync(test.info().outputPath('report.txt'), report.text);
 
       // Send another frame from a desktop client to this same live inbox.
-      const desktop = await fetch(daemon.baseUrl + '/captures', {
-        method: 'POST', headers: { 'X-Foveo-Token': daemon.token, 'Content-Type': 'application/json' },
+      const { token } = JSON.parse(readFileSync(join(storeDir, 'config.json'), 'utf8'));
+      const desktop = await fetch(`http://127.0.0.1:${port}/captures`, {
+        method: 'POST', headers: { 'X-Foveo-Token': token, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           source: 'desktop', appName: 'Preview', batchNote: 'Compare the artwork',
           captures: [{ screenshotDataUrl: (await page.screenshot()).toString('base64') }],
@@ -151,19 +212,20 @@ test('try the built site, install its ZIP after init and retry the same pairing 
       const remaining = await client.callTool({ name: 'get_pins', arguments: {} });
       expect(remaining.structuredContent).toMatchObject({ batches: [{ id: '#1', source: 'browser' }] });
       expect((remaining.content as { data?: string }[])[1].data === image.data).toBe(true);
+      await client.callTool({ name: 'resolve_pins', arguments: { batchId: '#1', resolution: 'Widened Checkout' } });
+      await expect(page.locator('.fvo-count')).toHaveText('1 resolved');
+      await page.screenshot({ path: test.info().outputPath('handoff.png') });
     } finally {
       await client.close();
     }
-    await daemon.stop();
-    const offline = await runBuiltCli(['status'], env);
-    expect(offline.stdout).toContain('Bridge: not running');
-    expect(offline.stdout).toContain('Pairing token initialized: yes');
-    expect(offline.stdout).toContain('Configured agents: Cursor');
-    expect(offline.stdout).toContain('Open batches: 1');
+    const offline = status();
+    expect(offline).toContain('Bridge: not running');
+    expect(offline).toContain('Pairing token initialized: yes');
+    expect(offline).toContain('Configured agents: Cursor');
+    expect(offline).toContain('Open batches: 0');
   } finally {
     await context.close();
     if (init?.exitCode === null) init.kill('SIGTERM');
-    await daemon?.stop();
     server.httpServer.close();
     removeDirSafe(temp);
   }
@@ -285,15 +347,40 @@ async function tryDemo(page: Page) {
   expect(JSON.parse((await payload.textContent())!).redacted).toBe(false);
   await reset.click();
   await expect(demo.locator('.pin')).toHaveCount(0);
-  const copy = page.getByRole('button', { name: 'Copy setup command' });
-  await page.clock.install();
-  await copy.click();
-  await expect(page.getByText('Copied', { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('npx -y foveo init');
-  await page.clock.fastForward(1800);
-  await copy.click();
-  await page.clock.fastForward(1000);
-  await expect(copy).toHaveText(/Copied/);
-  await page.clock.fastForward(1800);
-  await expect(copy).toHaveText(/Copy$/);
 }
+
+test('install after opening a pairing link and retry in the original tab', async () => {
+  const temp = makeTempDir('fvo-retry-');
+  const port = await getFreePort();
+  const storeDir = join(temp, 'store');
+  const daemon = await startBuiltDaemon({ port, storeDir, homeDir: temp });
+  const context = await chromium.launchPersistentContext(join(temp, 'profile'), {
+    headless: false, viewport: { width: 510, height: 560 },
+    ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging'],
+  });
+  try {
+    const env = { HOME: temp, USERPROFILE: temp, FOVEO_DIR: storeDir };
+    const args = ['pair', '--no-open', '--port', String(port)];
+    const freshLink = async () => {
+      const result = await runBuiltCli(args, env);
+      expect(result.code).toBe(0);
+      return result.stdout.match(/http:\/\/127\.0\.0\.1:\d+\/pair#[a-f0-9]{32}/)![0];
+    };
+    const pair = await context.newPage();
+    await pair.goto(await freshLink());
+    await expect(pair.getByText('Extension not detected yet')).toBeVisible();
+    await expect(pair.locator('#fvo-pair-help code')).toHaveText(['node packages/mcp/dist/cli.js', ...args].join(' '));
+    await pair.screenshot({ path: test.info().outputPath('missing.png') });
+    const cdp = await context.browser()!.newBrowserCDPSession();
+    await cdp.send('Extensions.loadUnpacked', { path: EXTENSION_DIST_PATH });
+    await pair.getByRole('button', { name: 'Retry pairing' }).click();
+    await expect(pair.getByText('Extension paired')).toBeVisible();
+    const fresh = await context.newPage();
+    await fresh.goto(await freshLink());
+    await expect(fresh.getByText('Extension paired')).toBeVisible();
+  } finally {
+    await context.close();
+    await daemon.stop();
+    removeDirSafe(temp);
+  }
+});

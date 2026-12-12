@@ -212,7 +212,7 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
 
     const firstInit = await runBuiltCli(['init', '--no-open', '--port', String(port)], cliEnv);
     expect(firstInit.code).toBe(0);
-    expect(firstInit.stdout).toContain(`Server command: npx -y foveo --port ${port}`);
+    expect(firstInit.stdout).toContain(`Server command: node ${MCP_CLI_PATH} --port ${port}`);
     expect(firstInit.stdout).toContain('Reusing running bridge');
     expect(firstInit.stdout).toContain('open or reload Cursor');
     const status = await runBuiltCli(['status', '--port', String(port)], cliEnv);
@@ -246,49 +246,49 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     expect(redeemed.token).toBe(daemon.token);
 
     // Verify all 8 agents were configured cleanly while preserving unrelated entries
-    const expectedArgs = ['-y', 'foveo', '--port', String(port)];
+    const expectedArgs = [MCP_CLI_PATH, '--port', String(port)];
 
     const claudeJson = JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'));
     expect(claudeJson.theme).toBe('dark');
     expect(claudeJson.mcpServers.otherServer).toEqual({ type: 'stdio', command: 'node', args: ['other.js'] });
-    expect(claudeJson.mcpServers['foveo']).toEqual({ type: 'stdio', command: 'npx', args: expectedArgs });
+    expect(claudeJson.mcpServers['foveo']).toEqual({ type: 'stdio', command: 'node', args: expectedArgs });
 
     const codexToml = fs.readFileSync(codexPath, 'utf8');
     expect(codexToml).toContain('# User Codex config');
     expect(codexToml).toContain('model = "gpt-5.4"');
     expect(codexToml).toContain('[mcp_servers.existing_tool]');
     expect(codexToml).toContain('[mcp_servers.foveo]');
-    expect(codexToml).toContain(`args = ["-y", "foveo", "--port", "${port}"]`);
+    expect(codexToml).toContain(`args = [${JSON.stringify(MCP_CLI_PATH)}, "--port", "${port}"]`);
     if (process.platform !== 'win32') expect(fs.statSync(codexPath).mode & 0o777).toBe(0o600);
 
     const geminiJson = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8'));
     expect(geminiJson.selectedAuthType).toBe('oauth');
     expect(geminiJson.mcpServers.keepMe).toEqual({ command: 'echo', args: ['ok'] });
-    expect(geminiJson.mcpServers['foveo']).toEqual({ command: 'npx', args: expectedArgs });
+    expect(geminiJson.mcpServers['foveo']).toEqual({ command: 'node', args: expectedArgs });
 
     const agJson = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'antigravity', 'mcp_config.json'), 'utf8'));
     expect(agJson.mcpServers.existingAg).toBeTruthy();
-    expect(agJson.mcpServers['foveo']).toEqual({ command: 'npx', args: expectedArgs });
+    expect(agJson.mcpServers['foveo']).toEqual({ command: 'node', args: expectedArgs });
 
     const cursorJson = JSON.parse(fs.readFileSync(cursorPath, 'utf8'));
     expect(cursorJson.mcpServers.cursorTool).toBeTruthy();
-    expect(cursorJson.mcpServers['foveo']).toEqual({ command: 'npx', args: expectedArgs });
+    expect(cursorJson.mcpServers['foveo']).toEqual({ command: 'node', args: expectedArgs });
     if (process.platform !== 'win32') expect(fs.statSync(cursorPath).mode & 0o777).toBe(0o600);
 
     const windsurfJson = JSON.parse(
       fs.readFileSync(path.join(home, '.codeium', 'windsurf', 'mcp_config.json'), 'utf8'),
     );
     expect(windsurfJson.mcpServers.wsTool).toBeTruthy();
-    expect(windsurfJson.mcpServers['foveo']).toEqual({ command: 'npx', args: expectedArgs });
+    expect(windsurfJson.mcpServers['foveo']).toEqual({ command: 'node', args: expectedArgs });
 
     const desktopJson = JSON.parse(fs.readFileSync(claudeDesktopPath, 'utf8'));
     expect(desktopJson.globalShortcut).toBe('Ctrl+Space');
     expect(desktopJson.mcpServers.desktopTool).toBeTruthy();
-    expect(desktopJson.mcpServers['foveo']).toEqual({ command: 'npx', args: expectedArgs });
+    expect(desktopJson.mcpServers['foveo']).toEqual({ command: 'node', args: expectedArgs });
 
     const piJson = JSON.parse(fs.readFileSync(path.join(home, '.pi', 'agent', 'mcp.json'), 'utf8'));
     expect(piJson.mcpServers.piTool).toBeTruthy();
-    expect(piJson.mcpServers['foveo']).toEqual({ command: 'npx', args: expectedArgs });
+    expect(piJson.mcpServers['foveo']).toEqual({ command: 'node', args: expectedArgs });
 
     // 3. Re-running `init` is strictly idempotent
     const secondInit = await runBuiltCli(['init', '--no-open', '--no-pair', '--port', String(port)], cliEnv);
@@ -311,7 +311,9 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
 
     const setupRes = await runBuiltCli(['--setup', '--port', String(port)], cliEnv);
     expect(setupRes.code).toBe(0);
-    expect(setupRes.stdout).toContain(daemon.token);
+    expect(setupRes.stdout.includes(daemon.token)).toBe(true);
+    expect(setupRes.stdout.includes('npx')).toBe(false);
+    expect(setupRes.stdout.includes(JSON.stringify(MCP_CLI_PATH))).toBe(true);
     expect(setupRes.stdout).toContain(`http://127.0.0.1:${port}/mcp`);
 
     // 5. Malformed JSON config is preserved untouched and exits non-zero
@@ -490,7 +492,7 @@ test('status on a clean machine is read-only and init offers usable JSON without
     const setup = await runBuiltCli(['init', '--no-pair'], env);
     expect(setup.code).toBe(0);
     const json = JSON.parse(setup.stdout.slice(setup.stdout.indexOf('{')));
-    expect(json.mcpServers['foveo']).toEqual({ command: 'npx', args: ['-y', 'foveo', '--port', port] });
+    expect(json.mcpServers['foveo']).toEqual({ command: 'node', args: [MCP_CLI_PATH, '--port', port] });
   } finally {
     removeDirSafe(root);
   }

@@ -95,7 +95,12 @@ export class PairingManager {
   }
 }
 
+export function pairCommand(port: number): string {
+  return `node packages/mcp/dist/cli.js pair --no-open --port ${port}`;
+}
+
 export function renderPairingPageHtml(bridgeUrl: string): string {
+  const retryCommand = pairCommand(Number(new URL(bridgeUrl).port));
   const escapedUrl = bridgeUrl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return `<!doctype html>
 <html lang="en" data-foveo-pair="1">
@@ -161,7 +166,7 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
       p, .help { margin: 0 32px; color: #c1c1cc; text-wrap: pretty; overflow-wrap: anywhere }
       .help { margin-top: 16px; font-size: 13px }
       code, kbd { color: #f8fafc; padding: 4px 7px; border-radius: 6px; background: #ffffff0c; border: 1px solid #ffffff1a }
-      code { display: inline-block; margin-top: 8px }
+      code { display: inline-block; max-width: 100%; margin-top: 8px; user-select: all }
       .next { margin-top: 18px; color: #dbdbe3; font-size: 13px }
       main:not([data-state="paired"]) .next, main:not([data-state="error"]) .retry { display: none }
       a { color: #7dd3fc }
@@ -187,10 +192,10 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
       <h1 id="fvo-pair-title">Pairing extension…</h1>
       <p id="fvo-pair-message">Connecting Chrome to your local bridge.</p>
       <div class="next">Open or reload your coding agent, then press<br><kbd id="shortcut">Alt+Shift+P</kbd> on a web page.</div>
-      <div class="help retry">For a fresh link, run<br><code>npx -y foveo pair</code></div>
+      <div class="help retry">For a fresh link, run this in the source folder<br><code>${retryCommand}</code></div>
       <div id="fvo-pair-help" class="help" hidden>
         <button type="button" id="retry">Retry pairing</button>
-        <p class="help">Link expired? Run<br><code>npx -y foveo pair</code></p>
+        <p class="help">Link expired? Run this in the source folder<br><code>${retryCommand}</code></p>
       </div>
       <footer id="fvo-pair-meta">${escapedUrl}</footer>
     </main>
