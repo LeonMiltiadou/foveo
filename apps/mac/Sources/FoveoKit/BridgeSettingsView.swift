@@ -76,8 +76,12 @@ struct BridgeControls: View {
                     .foregroundStyle(.secondary)
             }
             if setup.connected && !setup.usingLocal {
-                Button("Use This Mac") { Task { await setup.check(save: true) } }.buttonStyle(.borderedProminent)
-            } else if !setup.connected && !setup.checking && setup.needsSetup {
+                Button("Use This Mac") { Task { await setup.check(.save) } }.buttonStyle(.borderedProminent)
+            } else if !setup.connected && !setup.checking {
+                if setup.rejectedLocalURL != nil {
+                    Button("Use Automatic Setup on This Mac") { Task { await setup.check(.useAutomatic) } }
+                        .help("Replace the saved local token only if automatic setup connects.")
+                }
                 Text("[Download the setup files](https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip) and unzip them. In Terminal, run the command in that folder with Node.js 22. Keep the folder and restart your AI app.")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
                 HStack {
@@ -121,7 +125,7 @@ struct BridgeControls: View {
             HStack {
                 Text("Foveo saves the token in Keychain.").font(.callout).foregroundStyle(.secondary)
                 Spacer()
-                Button("Save & Connect") { Task { await setup.check(save: true) } }
+                Button("Save & Connect") { Task { await setup.check(.save) } }
                     .buttonStyle(.borderedProminent).disabled(setup.address.isEmpty)
             }
             status

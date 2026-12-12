@@ -29,7 +29,38 @@ struct SetupTests {
         #expect(try model.endpoint().port == 5050)
     }
 
-    @Test func setupScreens() throws {
+    @Test func automaticSetupOnlyClearsARejectedLocalOverrideAfterConnecting() async throws {
+        let local = BridgeSetup(saved: BridgeSettings.defaultURL)
+        var writes = 0
+        let persist: (URL, String?) -> Void = { url, replacement in
+            #expect(url.absoluteString == BridgeSettings.defaultURL)
+            #expect(replacement == "")
+            writes += 1
+        }
+        let read: (URL) -> String = { _ in UUID().uuidString }
+        await local.check(.refresh, read: read, connect: { _, value in
+            #expect(!value.isEmpty)
+            throw BridgeError.unauthorized
+        }, persist: persist)
+        #expect(local.rejectedLocalURL?.absoluteString == BridgeSettings.defaultURL)
+        await local.check(.useAutomatic, read: read, connect: { _, value in
+            #expect(value.isEmpty)
+            throw BridgeError.unreachable
+        }, persist: persist)
+        #expect(writes == 0)
+        #expect(!local.connected)
+        await local.check(.useAutomatic, read: read, connect: { _, value in
+            #expect(value.isEmpty)
+            return 1
+        }, persist: persist)
+        #expect(local.connected && local.rejectedLocalURL == nil)
+        #expect(writes == 1)
+        local.load("https://ai.example.com")
+        await local.check(.useAutomatic, read: read, connect: { _, _ in 0 }, persist: persist)
+        #expect(writes == 1)
+    }
+
+    @Test func setupScreens() async throws {
         Outside.makeInert()
         let local = BridgeSetup(saved: BridgeSettings.defaultURL)
         #expect(!local.remote)
@@ -56,6 +87,12 @@ struct SetupTests {
         try render(WelcomeView(permitted: true, login: false, setup: remote) { _ in }, "welcome-remote", width: 600, height: 640)
         try render(BridgeSettingsView(setup: local), "local", width: 494, height: 414)
         try render(BridgeSettingsView(setup: remote), "remote", width: 494, height: 414)
+        await local.check(.refresh, read: { _ in UUID().uuidString },
+                          connect: { _, _ in throw BridgeError.unauthorized }, persist: { _, _ in Issue.record("Unexpected save") })
+        try render(BridgeSettingsView(setup: local), "recovery", width: 494, height: 414)
+        await local.check(.refresh, read: { _ in UUID().uuidString },
+                          connect: { _, _ in throw BridgeError.unreachable }, persist: { _, _ in Issue.record("Unexpected save") })
+        try render(BridgeSettingsView(setup: local), "offline", width: 494, height: 414)
         local.connected = true
         local.status = "Connected"
         try render(BridgeSettingsView(setup: local), "ready", width: 494, height: 414)

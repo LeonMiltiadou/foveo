@@ -35,7 +35,7 @@ final class BridgeSetup {
     var token = ""
     var agents: [String] = []
     var checking = false
-    var needsSetup = true
+    private(set) var rejectedLocalURL: URL?
     var connected = false
     var status: String?
     private(set) var saved: String
@@ -48,6 +48,7 @@ final class BridgeSetup {
     }
 
     func load(_ address: String) {
+        rejectedLocalURL = nil
         saved = address
         remote = !usingLocal
         self.address = remote ? address : ""
@@ -79,46 +80,68 @@ final class BridgeSetup {
         } else {
             agents = Self.detectedAgents()
         }
-        await check(save: false)
+        await check(.refresh)
     }
 
-    func check(save: Bool) async {
-        guard !Outside.isInert, !checking else { return }
+    enum Action { case refresh, save, useAutomatic }
+
+    func check(_ action: Action) async {
+        guard !Outside.isInert else { return }
+        await check(action, read: BridgeSettings.manualToken, connect: { url, token in
+            try await BridgeClient(url: url, manualToken: token).connectedTargets().count
+        }, persist: { url, token in
+            if let token { try BridgeSettings.save(url: url, token: token) }
+            else { UserDefaults.standard.set(url.absoluteString, forKey: BridgeSettings.urlKey) }
+        })
+    }
+
+    func check(_ action: Action, read: (URL) throws -> String,
+               connect: (URL, String) async throws -> Int, persist: (URL, String?) throws -> Void) async {
+        guard !checking else { return }
+        let previous = saved
+        var localOverride: URL?
         checking = true
         defer { checking = false }
-        connected = false
-        status = nil
         do {
             let url = try endpoint()
             let entered = token.trimmingCharacters(in: .whitespacesAndNewlines)
-            let manual = remote && !entered.isEmpty ? entered : try BridgeSettings.manualToken(for: url)
-            let client = try BridgeClient(url: url, manualToken: manual)
-            needsSetup = false
-            let previous = saved
-            let count = try await client.connectedTargets().count
+            let manual: String
+            if action == .useAutomatic {
+                guard !remote, rejectedLocalURL == url else { return }
+                manual = ""
+            } else {
+                rejectedLocalURL = nil
+                manual = remote && !entered.isEmpty ? entered : try read(url)
+                if !remote && !manual.isEmpty { localOverride = url }
+            }
+            let count = try await connect(url, manual)
             try Task.checkCancellation()
             guard saved == previous else { return }
-            if save {
-                if remote && !entered.isEmpty {
-                    try BridgeSettings.save(url: url, token: entered)
-                } else {
-                    UserDefaults.standard.set(url.absoluteString, forKey: BridgeSettings.urlKey)
-                }
+            if action != .refresh {
+                // An empty value clears only the rejected override. Nil keeps existing credentials.
+                let replacement = action == .useAutomatic ? "" : (remote && !entered.isEmpty ? entered : nil)
+                try persist(url, replacement)
                 saved = url.absoluteString
                 token = ""
             }
+            rejectedLocalURL = nil
             connected = true
             status = count == 0 ? "Connected" : "Connected · \(count) destination\(count == 1 ? "" : "s")"
-        } catch BridgeError.notPaired(let local) {
-            needsSetup = true
-            status = local ? "Not connected yet" : "Enter the access token from your remote machine."
-        } catch BridgeError.unauthorized where !remote {
-            needsSetup = true
-            status = "Your AI app rejected the connection. Run setup again."
-        } catch BridgeError.unreachable where !remote {
-            status = "Open or restart your AI app, then check again."
         } catch {
-            if !Task.isCancelled { status = error.localizedDescription }
+            guard saved == previous, !Task.isCancelled else { return }
+            connected = false
+            switch error as? BridgeError {
+            case .notPaired(let local):
+                status = local ? "Not connected yet" : "Enter the access token from your remote machine."
+            case .unauthorized where !remote:
+                rejectedLocalURL = localOverride
+                status = localOverride == nil ? "Your AI app rejected the connection. Run setup again."
+                    : "Your AI app rejected the saved connection."
+            case .unreachable where !remote:
+                status = "Open or restart your AI app, then check again."
+            default:
+                status = error.localizedDescription
+            }
         }
     }
 }
