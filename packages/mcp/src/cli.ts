@@ -1,9 +1,11 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { probeExistingBridge, requestPairNonceFromRunningBridge, startBridge } from './bridge.js';
 import {
   BRIDGE_HOST,
+  DEFAULT_PORT,
   getRuntimePaths,
   readValidConfig,
   loadOrCreateConfig,
@@ -11,8 +13,8 @@ import {
   resolveTargetsToken,
   resolveTargetsUrl,
 } from './config.js';
-import { configuredAgents, configureAgents, formatInitSummary, installedSkills, openUrlInBrowser } from './init.js';
-import { DEFAULT_PAIR_TTL_MS, PairingManager } from './pairing.js';
+import { configuredAgents, configureAgents, formatInitSummary, installedSkills, openUrlInBrowser, serverEntry, upsertCodexTomlText } from './init.js';
+import { DEFAULT_PAIR_TTL_MS, pairCommand, PairingManager } from './pairing.js';
 import { createPinMcpServer } from './server.js';
 import { PinStore } from './store.js';
 
@@ -21,7 +23,7 @@ function printHelp(): void {
     [
       'foveo - Local MCP inbox for desktop and Chrome captures',
       '',
-      'Usage:',
+      'Usage (from the source root, replace foveo with node packages/mcp/dist/cli.js):',
       '  foveo                 Start the stdio MCP server and localhost bridge',
       '  foveo init [flags]    Auto-configure installed coding agents and pair Chrome extension',
       '  foveo status          Check the bridge, pairing, agents and open batches',
@@ -34,7 +36,7 @@ function printHelp(): void {
       'Init / Pair flags:',
       '  --dry-run                         Show detected agents and planned edits without writing files',
       '  --only <agents>                   Comma-separated list: claude-code,codex,gemini,antigravity,cursor,windsurf,claude-desktop,pi',
-      '  --local                           Register local `node <cli-path>` instead of `npx -y foveo`',
+      '  --local                           Register this build (default in a source checkout)',
       '  --no-open                         Print the pairing link without opening the browser',
       '  --no-skill                        Skip installing the foveo skill',
       '  --no-pair                         Configure agents only (skip browser pairing step)',
@@ -56,26 +58,17 @@ function printHelp(): void {
 }
 
 function printSetup(token: string, port: number, configPath: string): void {
-  const mcpJson = JSON.stringify(
-    {
-      mcpServers: {
-        'foveo': {
-          command: 'npx',
-          args: ['-y', 'foveo'],
-        },
-      },
-    },
-    null,
-    2,
-  );
+  const spec = serverEntry({ local: true, port });
+  const mcpJson = JSON.stringify({ mcpServers: { foveo: spec } }, null, 2);
+  const portArg = port === DEFAULT_PORT ? '' : ` --port ${port}`;
 
   process.stdout.write(
     [
       'Foveo MCP Setup',
       '=======================',
       '',
-      'Quickest setup (all agents + 1-click browser pairing):',
-      '  npx -y foveo init',
+      'From the Foveo source folder, configure detected agents and pair Chrome:',
+      `  node packages/mcp/dist/cli.js init --local --no-open${portArg}`,
       '',
       `Bridge URL:     http://${BRIDGE_HOST}:${port}`,
       `MCP endpoint:   http://${BRIDGE_HOST}:${port}/mcp`,
@@ -85,18 +78,16 @@ function printSetup(token: string, port: number, configPath: string): void {
       'Manual agent config snippets:',
       '',
       '1. Claude Code:',
-      '   claude mcp add foveo -- npx -y foveo',
+      `   claude mcp add foveo -- node ${JSON.stringify(spec.args[0])}${portArg}`,
       '',
       '2. Cursor / Windsurf / Gemini / Claude Desktop / Pi (mcp.json):',
       mcpJson,
       '',
       '3. Codex CLI (~/.codex/config.toml):',
-      '   [mcp_servers.foveo]',
-      '   command = "npx"',
-      '   args = ["-y", "foveo"]',
+      upsertCodexTomlText('', spec).text.trim(),
       '',
       '4. Chrome extension:',
-      '   Run `npx -y foveo pair` for 1-click pairing, or paste the token above into the popup.',
+      `   From the source folder run ${pairCommand(port)}`,
       '',
     ].join('\n'),
   );
@@ -220,7 +211,7 @@ async function runPairFlow(options: {
     }
     if (outcome === 'timeout') {
       process.stdout.write(
-        'Pairing link timed out before the extension connected. Run `npx -y foveo pair` to try again.\n',
+        `Pairing link timed out. From the source folder run ${pairCommand(options.port)}\n`,
       );
       return false;
     }
@@ -310,7 +301,8 @@ async function main(): Promise<void> {
 
   if (subcommand === 'init') {
     const dryRun = args.includes('--dry-run');
-    const local = args.includes('--local');
+    // npm ships dist only. A source build must keep working before publication.
+    const local = args.includes('--local') || existsSync(new URL('../src/cli.ts', import.meta.url));
     const noOpen = args.includes('--no-open');
     const noPair = args.includes('--no-pair');
     const only = getFlagValues(args, '--only');

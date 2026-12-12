@@ -8,7 +8,7 @@ enum BridgeError: LocalizedError {
         switch self {
         case .address: "Use HTTP on localhost or an HTTPS bridge URL."
         case .keychain: "Allow Keychain access to save or read your pairing token."
-        case .disconnected: "Not connected - run npx -y foveo init"
+        case .disconnected: "Open your agent and check Settings → AI Bridge."
         case .image: "Couldn’t read an image or its edits. Check each screenshot before sharing."
         case .pngLimit: "A PNG exceeds 18 MiB. Capture a smaller area."
         case .batchLimit: "The request exceeds 24 MiB. Send fewer or smaller screenshots."

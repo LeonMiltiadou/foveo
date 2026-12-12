@@ -83,21 +83,16 @@ h1 em {
   text-wrap: pretty;
 }
 #install {
-  display: grid;
-  width: min(100%, 352px);
-  grid-template-columns: 1fr auto;
+  width: min(100%, 410px);
   align-self: start;
-  gap: 9px;
-}
-.download, .command {
-  grid-column: 1 / -1;
-  border: 1px solid var(--ink);
-  border-radius: 10px;
-  padding: 0 17px;
-  gap: 9px;
+  color: var(--muted);
+  font-size: 14px;
 }
 .download {
   height: 55px;
+  border-radius: 10px;
+  padding: 0 17px;
+  gap: 9px;
   font-weight: 700;
   font-size: 17px;
   letter-spacing: -.02em;
@@ -105,37 +100,22 @@ h1 em {
   color: white;
 }
 .download:hover { text-decoration: none; background: #1e3952 }
-.download svg:last-child, .command svg:last-of-type { margin-left: auto }
-.command {
-  position: relative;
-  height: 48px;
-  font-size: 14px;
-  border-color: #bfbeb6;
-  background: #fffef9;
-}
-.command:hover { border-color: var(--ink) }
-.command span {
-  position: absolute;
-  right: 4px;
-  bottom: 90%;
-  font-size: 13px;
-  background: var(--ink);
-  color: white;
-  padding: 4px 9px;
-  border-radius: 6px;
-}
-.command:not(:hover,:focus-visible) .idle { opacity: 0 }
-#install details, .source { color: var(--muted); font-size: 13px; font-weight: 550; align-self: start }
-#install details { grid-column: 1 / -1; grid-row: 2 }
-#install summary { width: fit-content }
-#install ol { margin: 12px 0 0; padding-left: 1.35em }
-#install li + li { margin-top: 6px }
-.source { grid-row: 2; grid-column: 2 }
+.download svg:last-child, #install summary svg:last-child { margin-left: auto }
+#install ol { margin: 15px 0; padding-left: 1.35em }
+#install li + li { margin-top: 8px }
+#install li::marker { color: #03658f; font-weight: 700 }
+#install b { color: var(--ink); font-weight: 650 }
+#install summary { padding-top: 13px; border-top: 1px solid var(--line); font-weight: 650; color: var(--ink); gap: 8px }
+#install p, .commands, .source { margin-top: 12px }
+#install p a, .source { color: #03658f; font-weight: 650 }
+#install p a { display: inline; text-decoration: underline }
+.commands { background: var(--ink); color: white; border-radius: 10px; padding: 13px }
+.commands pre { font-size: 12px; line-height: 1.6; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere }
+.commands button { color: var(--sky); margin: 6px 0 0 auto; font-size: 13px; font-weight: 650 }
 
 nav, .label, h2 { display: flex; align-items: center }
 nav { gap: 26px }
 .label { color: #075e86; font-size: 14px; font-weight: 650; gap: 8px; margin-bottom: 20px }
-.release { grid-column: 1/-1; margin: 12px 0 -3px; font-size: 12px; color: var(--muted) }
 .download svg:first-child { color: var(--sky) }
 .tools { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--line); padding: 38px 0 }
 article { padding: 0 10%; border-left: 1px solid var(--line); font-size: 15px; color: var(--muted) }
@@ -165,9 +145,7 @@ h2 svg { color: #036e9c; width: 21px }
   footer { justify-content: center }
 }
 @media (max-width: 420px) {
-  .command, .download { padding: 0 12px; gap: 8px }
-  .command { font-size: clamp(11px, 3.4vw, 14px) }
-  .download { font-size: clamp(14px, 4vw, 17px) }
+  .download { padding: 0 12px; gap: 8px; font-size: clamp(14px, 4vw, 17px) }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important }

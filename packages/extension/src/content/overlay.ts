@@ -298,9 +298,7 @@ class FoveoOverlay {
     this.sendBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (this.needsPairing) {
-        void this.copyTextToClipboard('npx -y foveo init').then(copied => {
-          this.showToast(copied ? 'Copied setup command · Run it in your terminal, then reload your agent.' : 'Run npx -y foveo init in your terminal.');
-        });
+        window.open('https://github.com/LeonMiltiadou/foveo#local-setup', '_blank', 'noopener,noreferrer');
       } else {
         void this.handleSendToAgent();
       }
@@ -979,7 +977,7 @@ class FoveoOverlay {
       this.sendBtn.classList.toggle('is-primary', this.bridgeState === 'connected');
       if (this.needsPairing) {
         this.sendBtn.textContent = this.bridgeState === 'unauthorized' ? 'Reconnect MCP' : 'Connect MCP';
-        this.sendBtn.title = 'Copy the terminal command to connect your coding agent';
+        this.sendBtn.title = 'Open the pairing guide on GitHub in a new tab';
       } else {
         this.sendBtn.textContent = activeTarget ? 'Send' : 'Send to Agent';
         this.sendBtn.title = activeTarget

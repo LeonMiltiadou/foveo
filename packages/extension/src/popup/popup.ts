@@ -13,9 +13,6 @@ const tokenInput = document.getElementById('token-input') as HTMLInputElement;
 const revealBtn = document.getElementById('reveal-btn') as HTMLButtonElement;
 const saveBtn = document.getElementById('save-btn') as HTMLButtonElement;
 const saveFeedback = document.getElementById('save-feedback') as HTMLSpanElement;
-const copyCmdBtn = document.getElementById('copy-cmd-btn') as HTMLButtonElement;
-const setupCmdEl = document.getElementById('setup-cmd') as HTMLElement;
-
 const setup = document.querySelector<HTMLDetailsElement>('#setup')!;
 const connection = document.querySelector<HTMLDetailsElement>('#connection')!;
 const batchCount = document.getElementById('batch-count')!;
@@ -33,7 +30,7 @@ function renderHealth(health: BridgeHealthResult): void {
     pageHint.textContent = health.status === 'offline'
       ? 'Paired. Connects automatically when your agent session opens, or use Copy Prompt anytime.'
       : health.status === 'unauthorized'
-        ? 'Check your pairing token or run Quick Setup again.'
+        ? 'Check your pairing token or pair again from source.'
         : defaultHint;
   }
   connectionLabel.textContent = connected || health.status === 'offline' ? 'Connection settings' : 'Manual / Remote HTTPS bridge';
@@ -142,21 +139,6 @@ document.querySelector('form')!.addEventListener('submit', async (event) => {
     saveFeedback.textContent = 'Could not test the bridge.';
   } finally {
     saveBtn.disabled = false;
-  }
-});
-
-copyCmdBtn.addEventListener('click', async () => {
-  const cmd = setupCmdEl.textContent?.trim() || '';
-  try {
-    await navigator.clipboard.writeText(cmd);
-    copyCmdBtn.textContent = 'Copied';
-    copyCmdBtn.classList.add('is-ok');
-    setTimeout(() => {
-      copyCmdBtn.classList.remove('is-ok');
-      copyCmdBtn.textContent = 'Copy';
-    }, 1500);
-  } catch {
-    copyCmdBtn.textContent = 'Failed';
   }
 });
 

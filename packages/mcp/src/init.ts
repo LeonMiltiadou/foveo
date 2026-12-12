@@ -452,7 +452,7 @@ interface AgentTarget {
   format: 'json' | 'json-claude' | 'toml';
 }
 
-function serverEntry(options: ConfigureAgentsOptions): ServerEntrySpec {
+export function serverEntry(options: ConfigureAgentsOptions): ServerEntrySpec {
   const portArgs =
     typeof options.port === 'number' && options.port !== DEFAULT_PORT
       ? ['--port', String(options.port)]

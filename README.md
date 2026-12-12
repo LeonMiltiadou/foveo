@@ -11,22 +11,28 @@ Pin a button in Chrome, add a note and send it to your agent. Foveo copies a sho
 
 ## Install
 
-Build from source until the npm and Chrome Web Store releases are available. The planned npm command is `npx -y foveo init`.
+**Copy Prompt works without an agent or Node.js.**
+
+1. Choose **Get the Chrome extension** on the Foveo site and unzip the download. In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select the folder containing `manifest.json`.
+2. On a regular web page, open Foveo and click **Start Pin Mode**. Click an element or drag a box, type a note and press Enter. Choose **Copy Prompt** and paste it into any chat.
+
+To build the extension yourself, use Node.js 22 with npm. From the repository root, run `npm ci` and `npm run build:extension`, then load `packages/extension/dist` unpacked.
 
 ### Local setup
 
-Use Node.js 22 and npm from the repository root.
+**Optional pairing for Send to Agent.** Install Node.js 22 with npm and load the extension first. Download the [Foveo source ZIP](https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip) and unzip it, or use your checkout. Keep the source folder in place because your agent runs this build.
+
+Open a terminal in the source folder containing the root `package.json` and `package-lock.json`. These commands build the local bridge and configure detected agents. To preview changes, add `--dry-run` to the last command.
 
 ```sh
 npm ci
-npm run build:all
-npm run preview
+npm run build:mcp
+node packages/mcp/dist/cli.js init --local --no-open
 ```
 
-1. In Chrome, open `chrome://extensions`, enable Developer mode and load `packages/extension/dist` unpacked. You can also download the ZIP from the preview site and unzip it first.
-2. On any regular web page, press **Alt+Shift+P** (**Option+Shift+P** on Mac). Click an element or drag a box. Enter saves a note and Esc cancels. **Copy Prompt** works straight away.
-3. For MCP, run `node packages/mcp/dist/cli.js init --local --dry-run` to preview the changes. Remove `--dry-run` to configure the detected agents and pair Chrome. Keep the checkout in place as the agent runs this build.
-4. Reload your agent. Use **Send to Agent** and paste the copied batch prompt. The pins turn green when your agent calls `resolve_pins`.
+1. Open the private link printed in the terminal in the Chrome profile with Foveo installed. It expires in 60 seconds. For a fresh link, run `node packages/mcp/dist/cli.js pair --no-open` from the same folder.
+2. Open or reload your agent. If setup found no agents, add the printed MCP configuration to your client first.
+3. Save a pin, choose **Send to Agent** and paste the copied batch prompt into chat. The pins turn green when your agent calls `resolve_pins`. If the agent is offline, **Copy instead** still works.
 
 Setup supports Claude Code, Codex, Gemini, Cursor, Windsurf, Claude Desktop and Pi. See the [CLI guide](packages/mcp/README.md) for skill installation, pairing, the desktop payload and optional webhooks.
 

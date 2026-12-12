@@ -15,6 +15,7 @@ You are a curious visitor who loaded the Chrome extension first without installi
 2. **Drop 2 pins on the page:**
    - Open the sample web page and start Pin Mode.
    - Confirm the dock says **Click to pin or drag a box · Esc to exit**. Press Esc, start again and confirm **Copy Prompt** is primary alongside **Connect MCP**. The hint should disappear on the first click.
+   - Click **Connect MCP**. Check it opens the local setup guide and leaves your clipboard alone. Return to the original page.
    - Drop 2 pins with short, realistic notes.
    - Confirm there are no bloated format tabs, dropdown menus, or cluttered chrome in the floating dock - just a single clean **Copy Prompt** action.
 3. **Click 1-click Copy:**
