@@ -55,7 +55,8 @@ import Testing
         LibraryWindowController.show()
         Library.offerToClearDesktop(store: ShotStore())
         Uninstaller.confirmAndRun()
-        #expect(Array(Outside.blocked.dropFirst(before)) == ["editor", "library-window", "clear-desktop-prompt", "uninstall-prompt"])
+        WelcomeWindow.show()
+        #expect(Array(Outside.blocked.dropFirst(before)) == ["editor", "library-window", "clear-desktop-prompt", "uninstall-prompt", "welcome"])
         #expect(FileManager.default.fileExists(atPath: shot.url.path))
         #expect(NSApplication.shared.windows.allSatisfy { !$0.isVisible })
     }

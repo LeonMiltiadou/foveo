@@ -1,18 +1,22 @@
 import Foundation
 import Security
 
-enum BridgeError: LocalizedError {
-    case address, keychain, disconnected, image, pngLimit, batchLimit, rejected
+enum BridgeError: LocalizedError, Equatable {
+    case address, remoteAddress, keychain, notPaired(local: Bool), unauthorized, unreachable, image, pngLimit, batchLimit, rejected
 
     var errorDescription: String? {
         switch self {
-        case .address: "Use HTTP on localhost or an HTTPS bridge URL."
-        case .keychain: "Allow Keychain access to save or read your pairing token."
-        case .disconnected: "Open your agent and check Settings → AI Bridge."
+        case .address: "Check the address in Settings → Connect AI."
+        case .remoteAddress: "Enter the HTTPS address of the machine running Foveo."
+        case .keychain: "Allow Keychain access so Foveo can connect to your AI."
+        case .notPaired(true): "Open Settings → Connect AI to set up your AI on this Mac."
+        case .notPaired(false): "Add your access token in Settings → Connect AI."
+        case .unauthorized: "Your access token was rejected. Update it in Connect AI."
+        case .unreachable: "Can’t reach your AI inbox. Check that your AI app is running."
         case .image: "Couldn’t read an image or its edits. Check each screenshot before sharing."
         case .pngLimit: "A PNG exceeds 18 MiB. Capture a smaller area."
         case .batchLimit: "The request exceeds 24 MiB. Send fewer or smaller screenshots."
-        case .rejected: "The bridge couldn’t accept this batch. Check the bridge and try again."
+        case .rejected: "Foveo couldn’t complete the request. Check your connection and try again."
         }
     }
 }
@@ -95,7 +99,7 @@ struct BridgeClient: Sendable {
     private let base: URL
     private let token: String
 
-    private static func local(_ url: URL) -> Bool {
+    static func local(_ url: URL) -> Bool {
         ["127.0.0.1", "localhost", "[::1]"].contains(url.host?.lowercased())
     }
 
@@ -117,7 +121,7 @@ struct BridgeClient: Sendable {
                 value = pairing.token.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
-        guard !value.isEmpty, value.rangeOfCharacter(from: .controlCharacters) == nil else { throw BridgeError.disconnected }
+        guard !value.isEmpty, value.rangeOfCharacter(from: .controlCharacters) == nil else { throw BridgeError.notPaired(local: Self.local(url)) }
         token = value
     }
 
@@ -137,13 +141,13 @@ struct BridgeClient: Sendable {
     private func fetch<T: Decodable>(_ path: String, body: Data? = nil) async throws -> T {
         let result: (Data, URLResponse)
         do { result = try await Self.session.data(for: request(path, body: body)) }
-        catch { throw BridgeError.disconnected }
+        catch { throw BridgeError.unreachable }
         switch (result.1 as? HTTPURLResponse)?.statusCode {
         case 200, 201:
             guard let value = try? JSONDecoder().decode(T.self, from: result.0) else { throw BridgeError.rejected }
             return value
         case 413: throw BridgeError.batchLimit
-        case 401, 403: throw BridgeError.disconnected
+        case 401, 403: throw BridgeError.unauthorized
         default: throw BridgeError.rejected
         }
     }
@@ -154,11 +158,15 @@ struct BridgeClient: Sendable {
         return list.enabled ? list.targets : []
     }
 
-    func testConnection() async throws -> Int {
+    var inboxLocation: String {
+        Self.local(base) ? "this Mac" : (base.host ?? "the remote machine")
+    }
+
+    func connectedTargets() async throws -> [BridgeTarget] {
         struct Health: Decodable { let ok: Bool; let service: String }
         let health: Health = try await fetch("health")
-        guard health.ok, health.service == "foveo" else { throw BridgeError.disconnected }
-        return try await targets().count
+        guard health.ok, health.service == "foveo" else { throw BridgeError.rejected }
+        return try await targets()
     }
 
     func send(_ batch: DesktopBatch) async throws -> BridgeReceipt {
