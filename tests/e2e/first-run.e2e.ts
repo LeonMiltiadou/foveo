@@ -40,7 +40,10 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     const download = page.waitForEvent('download');
     await page.getByRole('link', { name: 'Get the Chrome extension' }).click();
     const zip = join(temp, 'download.zip');
-    await (await download).saveAs(zip);
+    const extension = await download;
+    expect(new URL(extension.url()).pathname).toBe('/foveo-extension.zip');
+    expect(extension.suggestedFilename()).toBe('foveo-extension.zip');
+    await extension.saveAs(zip);
     const unpacked = join(temp, 'unpacked');
     if (process.platform === 'win32') {
       // Use Windows' built-in BSD tar so extraction doesn't depend on the runner's PowerShell modules.
@@ -160,6 +163,13 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     });
     await client.connect(new StdioClientTransport({ ...entry, env: agentEnv, stderr: 'pipe' }));
     try {
+      const { tools } = await client.listTools();
+      expect(tools.find(t => t.name === 'get_pins')?.inputSchema.properties).toMatchObject({
+        batchId: { type: 'string' }, includeScreenshot: { type: 'boolean' },
+      });
+      expect(tools.find(t => t.name === 'resolve_pins')?.inputSchema.properties).toMatchObject({
+        pinIds: { type: 'array', items: { type: 'string' } },
+      });
       await expect(page.locator('.fvo-dot.is-connected')).toBeVisible();
       // Send while the copied confirmation is visible. It must not appear in the PNG.
       await page.getByRole('button', { name: 'Copy', exact: true }).click();
