@@ -68,7 +68,7 @@ Chrome paints opaque blocks over redacted pixels before sending images. This onl
 
 ## Development
 
-- `npm run dev` starts the web app. Its build packages the extension download. For Vercel, use the `apps/web` root and include workspace files outside that directory.
+- `npm run dev` starts the web app. Its build packages the extension download. On Vercel, use the repository root with Node.js 22.x. Run `npm ci` and `npm run build` so both workspaces are available. Serve only `apps/web/dist`. Deploy the tested commit explicitly. Automatic Git deployments are disabled in `vercel.json`.
 - `npm test` builds the TypeScript projects and runs the [end-to-end suite](tests/e2e). Install Chromium first with `npx playwright install --with-deps chromium`. Headless Linux also needs Xvfb.
 - Follow the [QA journeys](tests/journeys) with a temporary home and a fresh Chromium profile.
 - Edit the [SVG mark](packages/extension/public/icons/foveo.svg) and run `node scripts/brand.mjs` to regenerate the PNG icons, favicon and social preview.
