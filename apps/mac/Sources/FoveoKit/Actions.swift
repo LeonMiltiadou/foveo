@@ -33,9 +33,10 @@ enum Actions {
               let rendered = shot.renderedWithMarkup() else { return }
         let usage = Usage.read(shot.url)
         do {
+            let saved = try markup.afterFlattening(imageSize: size)
             try ImageFile.overwrite(rendered, at: shot.url)
             Usage.write(usage, to: shot.url)
-            guard shot.setMarkup(markup.afterFlattening(imageSize: size)) else {
+            guard shot.setMarkup(saved) else {
                 shot.flashFailed("Couldn't update saved edits")
                 return
             }

@@ -80,8 +80,9 @@ struct DesktopBatch: Encodable, Sendable {
         for pin in baked + markup.items where pin.tool == .counter {
             pins.append(Pin(number: pin.number, note: pin.text, captureIndex: index, x: pin.start.x + pad, y: pin.start.y + pad))
         }
-        if needsNewNumbers { markup.items.insert(contentsOf: baked, at: 0) }
-        guard let image = MarkupRenderer.render(base: base, markup: markup) else { throw BridgeError.image }
+        guard let image = MarkupRenderer.render(base: base, markup: markup, renumbering: needsNewNumbers ? baked : []) else {
+            throw BridgeError.image
+        }
         return image
     }
 

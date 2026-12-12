@@ -46,7 +46,7 @@ extension Notification.Name {
 /// Settings that need something to happen when they change, not just a stored value.
 @MainActor
 final class SettingsModel: ObservableObject {
-    @Published var saveFolder = ScreenshotPrefs.screenshotFolder
+    @Published var saveFolder = ScreenshotPrefs.macOSFolder
 
     var shrinkAfter: Double {
         get { AppSettings.shrinkDelay }
@@ -109,13 +109,13 @@ final class SettingsModel: ObservableObject {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Use Folder"
-        panel.directoryURL = saveFolder
+        panel.directoryURL = ScreenshotPrefs.captureFolder(for: saveFolder)
         if panel.runModal() == .OK, let url = panel.url { setFolder(url) }
     }
 
     private func setFolder(_ url: URL) {
         ScreenshotPrefs.setScreenshotFolder(url)
-        saveFolder = ScreenshotPrefs.screenshotFolder
+        saveFolder = ScreenshotPrefs.macOSFolder
         changed("saveFolder", saveFolder.path)
     }
 
@@ -190,10 +190,9 @@ private struct SettingsView: View {
     private var library: some View {
         Form {
             Section {
-                LabeledContent("Save to") {
+                LabeledContent("macOS saves to") {
                     HStack(spacing: 6) {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: model.saveFolder.path))
-                            .resizable().frame(width: 16, height: 16)
+                        Image(systemName: "folder")
                         Text(displayPath(model.saveFolder)).lineLimit(1).truncationMode(.middle)
                     }
                 }
@@ -208,7 +207,11 @@ private struct SettingsView: View {
             } header: {
                 Text("Where shots go")
             } footer: {
-                Text("The Foveo Library is Pictures › Foveo. New shots stay at the top level, where cleanup can see them. Shots already in folders stay where they are.")
+                if ScreenshotPrefs.isSeparateLibrary(model.saveFolder.path) {
+                    Text("Foveo saves to Pictures › Foveo and leaves the other library alone. Choose Use Foveo Library to include new macOS screenshots and recordings in the stack.")
+                } else {
+                    Text("The Foveo Library is Pictures › Foveo. New shots stay at the top level, where cleanup can see them. Shots already in folders stay where they are.")
+                }
             }
 
             Section {
@@ -232,6 +235,10 @@ private struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear { model.saveFolder = ScreenshotPrefs.macOSFolder }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            model.saveFolder = ScreenshotPrefs.macOSFolder
+        }
     }
 
     // MARK: Shortcuts

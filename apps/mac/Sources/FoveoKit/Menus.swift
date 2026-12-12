@@ -225,7 +225,7 @@ enum WelcomeAlert {
         Click the Dock icon for the library, a recent tray of every shot, newest first.
 
         What changed on this Mac
-        • Screenshots save to Pictures › Foveo instead of the Desktop.
+        • Check Settings › Library to see where macOS and Foveo save screenshots.
         • \(HotKeys.Key.four.label) is Foveo's while it runs. Quit, and it's the Mac's again.
         • Loose shots in the inbox clear themselves out 3 days after you use them, or 14 days if you never do.
         """ + (needsPermission ? "\n\nOne thing left: Foveo needs Screen Recording permission to freeze the screen. Until then, \(HotKeys.Key.four.label) works the Mac's usual way and still lands on the stack." : "")

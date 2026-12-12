@@ -35,7 +35,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusMenu: StatusMenu?
     private var bag = Set<AnyCancellable>()
     private var tidyTimer: Timer?
-    private var disabledAreaShortcut = false
     /// The launch steps that ran, for the test that Dev skips the rest.
     private(set) var ranSteps: [LaunchStep] = []
 
@@ -185,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for step in QuitStep.plan(dev: dev) {
             switch step {
             case .handBackAreaShortcut:
-                if disabledAreaShortcut { NativeShortcuts.restoreOriginal() }
+                NativeShortcuts.restoreOriginal()
             case .log:
                 Log.app.notice("quit")
                 ActivityLog.record(.quit)
@@ -207,15 +206,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if takeOver {
             if NativeShortcuts.areaShortcutEnabled {
                 NativeShortcuts.setAreaShortcut(enabled: false)
-                disabledAreaShortcut = true
             }
             keys.register(.four) { CaptureController.shared.start(.area) }
         } else {
             keys.unregister(.four)
-            if disabledAreaShortcut {
-                NativeShortcuts.restoreOriginal()
-                disabledAreaShortcut = false
-            }
+            NativeShortcuts.restoreOriginal()
         }
         keys.register(.eight) { CaptureController.shared.start(.window) }
         keys.register(.nine) { CaptureController.shared.captureFullScreen() }

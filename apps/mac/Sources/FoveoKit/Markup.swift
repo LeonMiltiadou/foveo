@@ -100,6 +100,8 @@ struct Annotation: Codable, Identifiable, Equatable {
     var number: Int = 0
     /// Kept for saved edits. All redactions render opaque, including older ones.
     var solid: Bool?
+    /// Only on flattened pins. A nonzero byte means a later mark covers that badge pixel.
+    var covered: Data?
 
     var start: CGPoint { points.first ?? .zero }
     var end: CGPoint { points.last ?? .zero }
@@ -194,14 +196,22 @@ struct Markup: Codable, Equatable {
     var items: [Annotation] = []
     var beautify = Beautify()
 
-    /// Save Edits Into Image bakes the badges into the pixels. Retain only their notes and
-    /// placement alongside the file so later sends still have structured instructions.
+    /// Keep the pin instructions and the visible portion of each baked badge for later sends.
     var flattenedPins: [Annotation]?
 
-    func afterFlattening(imageSize: CGSize) -> Markup {
+    func afterFlattening(imageSize: CGSize) throws -> Markup {
         let pad = MarkupRenderer.padding(for: imageSize, beautify)
-        var pins = (flattenedPins ?? []) + items.filter { $0.tool == .counter }
-        for i in pins.indices { pins[i].offset(by: CGPoint(x: pad, y: pad)) }
+        var pins: [Annotation] = []
+        func keep(_ pin: Annotation, beneath later: ArraySlice<Annotation>) throws {
+            var baked = pin
+            baked.covered = try MarkupRenderer.coverage(of: pin, beneath: later)
+            baked.offset(by: CGPoint(x: pad, y: pad))
+            pins.append(baked)
+        }
+        for pin in flattenedPins ?? [] { try keep(pin, beneath: items[...]) }
+        for i in items.indices where items[i].tool == .counter {
+            try keep(items[i], beneath: items[(i + 1)...])
+        }
         return Markup(flattenedPins: pins.isEmpty ? nil : pins)
     }
 

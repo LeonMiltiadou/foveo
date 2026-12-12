@@ -143,6 +143,10 @@ struct FilingRegressionTests {
         let pictures = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures")
         #expect(ScreenshotPrefs.isSeparateLibrary(pictures.appendingPathComponent("Stackling").path))
         #expect(!ScreenshotPrefs.isSeparateLibrary(Library.root.path))
+        let separate = pictures.appendingPathComponent("Stackling/Inbox", isDirectory: true)
+        #expect(ScreenshotPrefs.captureFolder(for: separate) == Library.root)
+        #expect(ScreenshotPrefs.captureFolder(for: pictures) == pictures)
+        #expect(ScreenshotPrefs.captureFolder(for: pictures.appendingPathComponent("Stackling2")).lastPathComponent == "Stackling2")
     }
 
     @Test func aFailedSidecarMoveRollsTheImageBack() throws {

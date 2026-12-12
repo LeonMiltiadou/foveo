@@ -70,6 +70,42 @@ struct BridgeTests {
         #expect(shot.markup?.hasEditableMarks == false)
     }
 
+    @Test func batchRenumberingRespectsLaterFlattenedMarks() throws {
+        let folder = try TempFolder()
+        let shot = Shot(url: try picture(folder, "layered", note: "Align"))
+        Actions.flatten(shot)
+
+        func cover(_ y: CGFloat) throws {
+            var markup = try #require(shot.markup)
+            markup.items.append(Annotation(tool: .redact, points: [CGPoint(x: 60, y: y), CGPoint(x: 120, y: y + 30)],
+                                           color: .redactFill, width: 4))
+            #expect(shot.setMarkup(markup))
+            Actions.flatten(shot)
+        }
+        func sent() throws -> NSBitmapImageRep {
+            var pins = [DesktopBatch.Pin(number: 1, note: "First", captureIndex: 0, x: 0, y: 0)]
+            let result = try DesktopBatch.render(.init(shot), index: 1, pins: &pins)
+            #expect(pins.last?.number == 2)
+            return NSBitmapImageRep(cgImage: result)
+        }
+        try cover(50)
+        let partial = try sent()
+        let stored = NSBitmapImageRep(cgImage: try #require(shot.renderedWithMarkup()))
+        func changed(in rows: Range<Int>) -> Bool {
+            rows.contains { y in
+                (70..<110).contains { x in partial.colorAt(x: x, y: y) != stored.colorAt(x: x, y: y) }
+            }
+        }
+        #expect(!changed(in: 60..<80))
+        #expect(changed(in: 80..<100))
+        try cover(80)
+        let covered = try sent()
+        let saved = try #require(shot.renderedWithMarkup())
+        let unchanged = covered.representation(using: .png, properties: [:]) ==
+            NSBitmapImageRep(cgImage: saved).representation(using: .png, properties: [:])
+        #expect(unchanged)
+    }
+
     @Test func placeEditMoveAndRemovePin() throws {
         let folder = try TempFolder()
         let url = try picture(folder, "first", note: "Align")

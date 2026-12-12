@@ -45,13 +45,19 @@ enum ScreenshotPrefs {
 
     static var desktop: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop") }
 
-    /// Where macOS saves screenshots. Defaults to the Desktop.
-    static var screenshotFolder: URL {
+    /// Only this destination is safe for Foveo to write to, watch, index or clean.
+    static var screenshotFolder: URL { captureFolder(for: macOSFolder) }
+
+    static func captureFolder(for destination: URL) -> URL {
+        isSeparateLibrary(destination.path) ? Library.root : destination
+    }
+
+    /// Show the actual system destination, even when we leave that library alone.
+    static var macOSFolder: URL {
         if let raw = value("location") as? String, !raw.isEmpty {
             let path = (raw as NSString).expandingTildeInPath
             var isDir: ObjCBool = false
-            // A separate capture app may own the system destination. Never import or edit its library.
-            if isSeparateLibrary(path) { return Library.root }
+            if isSeparateLibrary(path) { return URL(fileURLWithPath: path, isDirectory: true) }
             if FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue {
                 return URL(fileURLWithPath: path, isDirectory: true)
             }
@@ -62,7 +68,8 @@ enum ScreenshotPrefs {
     static func isSeparateLibrary(_ path: String) -> Bool {
         let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Stackling").path
         let folder = URL(fileURLWithPath: path).standardizedFileURL.path
-        return folder == root || folder.hasPrefix(root + "/")
+        return folder.caseInsensitiveCompare(root) == .orderedSame ||
+            folder.lowercased().hasPrefix(root.lowercased() + "/")
     }
 
     static func setScreenshotFolder(_ url: URL) {
@@ -115,7 +122,8 @@ enum NativeShortcuts {
         write(dict)
     }
 
-    /// Puts the setting back exactly as it was before Foveo touched it.
+    /// A saved backup is the sole ownership check. It survives an interrupted run and
+    /// is absent when someone disabled the shortcut themselves.
     static func restoreOriginal() {
         guard let original = UserDefaults.standard.object(forKey: backupKey) else { return }
         var dict = all

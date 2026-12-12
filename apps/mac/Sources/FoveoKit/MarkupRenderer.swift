@@ -161,6 +161,11 @@ enum MarkupRenderer {
             color.ns.setFill()
             NSBezierPath(ovalIn: a.bounds.insetBy(dx: radius * fraction, dy: radius * fraction)).fill()
         }
+        drawNumber(a)
+    }
+
+    private static func drawNumber(_ a: Annotation) {
+        let radius = a.counterRadius
         let label = "\(a.number)" as NSString
         let size = radius * min(1.08, 2.1 / CGFloat(label.length))
         let attrs: [NSAttributedString.Key: Any] = [
@@ -169,6 +174,51 @@ enum MarkupRenderer {
         ]
         let extent = label.size(withAttributes: attrs)
         label.draw(at: CGPoint(x: a.start.x - extent.width / 2, y: a.start.y - extent.height / 2), withAttributes: attrs)
+    }
+
+    /// Rasterize only the marks above this badge into a tiny alpha plane. No screenshot pixels,
+    /// text strings or original colours are stored. Coverage accumulates across repeated saves.
+    static func coverage(of pin: Annotation, beneath later: ArraySlice<Annotation>) throws -> Data? {
+        guard !later.isEmpty else { return pin.covered }
+        let box = pin.bounds.integral
+        let w = Int(box.width), h = Int(box.height)
+        guard let cg = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = cg.data?.assumingMemoryBound(to: UInt8.self) else { throw CocoaError(.fileWriteUnknown) }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        cg.translateBy(x: -box.minX, y: box.maxY)
+        cg.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+        for item in later { draw(item) }
+        var mask = pin.covered ?? Data(count: w * h)
+        guard mask.count == w * h else { throw CocoaError(.fileReadCorruptFile) }
+        for i in mask.indices where pixels[i * 4 + 3] != 0 { mask[i] = 255 }
+        return mask.contains(255) ? mask : nil
+    }
+
+    /// Repaint only the number inside the existing ring, leaving later marks and shadows intact.
+    private static func renumber(_ pin: Annotation) {
+        guard let cg = NSGraphicsContext.current?.cgContext else { return }
+        cg.saveGState()
+        defer { cg.restoreGState() }
+        if let mask = pin.covered {
+            let box = pin.bounds.integral
+            let w = Int(box.width), h = Int(box.height)
+            guard mask.count == w * h, let provider = CGDataProvider(data: mask as CFData),
+                  let image = CGImage(maskWidth: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8,
+                                      bytesPerRow: w, provider: provider, decode: nil, shouldInterpolate: false) else { return }
+            cg.translateBy(x: 0, y: box.midY * 2)
+            cg.scaleBy(x: 1, y: -1)
+            cg.clip(to: box, mask: image)
+            cg.scaleBy(x: 1, y: -1)
+            cg.translateBy(x: 0, y: -box.midY * 2)
+        }
+        let inset = pin.counterRadius * 0.2
+        NSBezierPath(ovalIn: pin.bounds.insetBy(dx: inset, dy: inset)).addClip()
+        RGBA.slate.ns.setFill()
+        pin.bounds.fill()
+        drawNumber(pin)
     }
 
     static func drawSolidBlock(_ rect: CGRect) {
@@ -197,7 +247,7 @@ enum MarkupRenderer {
     // MARK: Export
 
     /// Flattens the screenshot with its markup into a new image.
-    static func render(base: CGImage, markup: Markup) -> CGImage? {
+    static func render(base: CGImage, markup: Markup, renumbering pins: [Annotation] = []) -> CGImage? {
         let size = CGSize(width: base.width, height: base.height)
         let pad = padding(for: size, markup.beautify)
         let canvas = CGSize(width: size.width + pad * 2, height: size.height + pad * 2)
@@ -222,6 +272,7 @@ enum MarkupRenderer {
         }
         cg.translateBy(x: pad, y: pad)
         drawBase(base, in: CGRect(origin: .zero, size: size))
+        for pin in pins { renumber(pin) }
         draw(markup.items)
 
         NSGraphicsContext.restoreGraphicsState()

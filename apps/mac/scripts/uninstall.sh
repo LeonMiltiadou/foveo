@@ -6,17 +6,28 @@ BUNDLE_ID=io.github.leonmiltiadou.foveo
 
 echo "Uninstalling Foveo…"
 
-# 1. Quit it
-pkill -f "Foveo.app/Contents/MacOS/Foveo" 2>/dev/null && sleep 0.5
-
-# 2. Keep the library and edits intact, including any redactions.
-# 3. Let the app undo its own changes (login item + macOS screenshot settings).
-#    It remembers what those settings were before it first changed them.
-if [ -x "$APP/Contents/MacOS/Foveo" ]; then
-  "$APP/Contents/MacOS/Foveo" --uninstall
+# Use a local build for recovery if the installed app has already been removed.
+helper="$APP/Contents/MacOS/Foveo"
+if [ ! -x "$helper" ]; then
+  helper="${0:A:h:h}/build/Foveo.app/Contents/MacOS/Foveo"
+fi
+if [ ! -x "$helper" ]; then
+  # Restore the thumbnail only if Foveo changed it. Keep all backups for full recovery.
+  if original=$(defaults read "$BUNDLE_ID" original.show-thumbnail 2>/dev/null); then
+    case "$original" in
+      __unset__) defaults delete com.apple.screencapture show-thumbnail 2>/dev/null ;;
+      0|1) defaults write com.apple.screencapture show-thumbnail -bool "$original" ;;
+    esac
+  fi
+  echo "Foveo is missing. Settings backups were kept. Run scripts/build.sh then scripts/uninstall.sh from apps/mac to finish." >&2
+  exit 1
 fi
 
-# 4. Take it out of the Dock
+# Quit the installed app, then restore settings before removing the backups.
+pkill -f "Foveo.app/Contents/MacOS/Foveo" 2>/dev/null && sleep 0.5
+"$helper" --uninstall || exit 1
+
+# Take it out of the Dock
 if defaults read com.apple.dock persistent-apps 2>/dev/null | grep -q "Foveo.app"; then
   defaults export com.apple.dock - | python3 -c '
 import plistlib, sys
@@ -28,7 +39,7 @@ sys.stdout.buffer.write(plistlib.dumps(d))' | defaults import com.apple.dock -
   echo "• Removed it from the Dock"
 fi
 
-# 5. Delete the app and everything it stored
+# Keep the library and edits intact, including any redactions.
 rm -rf "$APP"
 for id in $BUNDLE_ID; do
   defaults delete $id 2>/dev/null
@@ -36,7 +47,7 @@ for id in $BUNDLE_ID; do
 done
 echo "• Deleted the app and its settings"
 
-# 6. Forget the permissions you gave it (Screen Recording, Accessibility, folders)
+# Forget the permissions you gave it (Screen Recording, Accessibility, folders)
 tccutil reset All $BUNDLE_ID >/dev/null 2>&1
 echo "• Cleared its privacy permissions"
 

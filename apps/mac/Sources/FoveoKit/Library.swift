@@ -15,7 +15,7 @@ enum Library {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         guard !AppSettings.libraryAdopted else { return }
         AppSettings.libraryAdopted = true
-        guard ScreenshotPrefs.screenshotFolder.standardizedFileURL == ScreenshotPrefs.desktop.standardizedFileURL else {
+        guard ScreenshotPrefs.macOSFolder.standardizedFileURL == ScreenshotPrefs.desktop.standardizedFileURL else {
             Log.library.notice("adopt.skipped reason=custom-save-folder")
             return
         }
