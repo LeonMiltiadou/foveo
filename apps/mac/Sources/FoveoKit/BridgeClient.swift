@@ -6,17 +6,17 @@ enum BridgeError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .address: "Use HTTP on localhost or an HTTPS bridge URL."
-        case .remoteAddress: "Use an HTTPS URL for a remote bridge."
-        case .keychain: "Allow Keychain access to save or read your pairing token."
-        case .notPaired(true): "Not paired yet. Open Settings → AI Bridge for the setup command."
-        case .notPaired(false): "Not paired yet. Add your bridge token in Settings → AI Bridge."
-        case .unauthorized: "Pairing token was rejected. Update it in Settings → AI Bridge."
-        case .unreachable: "Can't reach the Foveo bridge. Check that it's running or open Settings → AI Bridge."
+        case .address: "Check the address in Settings → Connect AI."
+        case .remoteAddress: "Enter the HTTPS address of the machine running Foveo."
+        case .keychain: "Allow Keychain access so Foveo can connect to your AI."
+        case .notPaired(true): "Open Settings → Connect AI to set up your AI on this Mac."
+        case .notPaired(false): "Add your access token in Settings → Connect AI."
+        case .unauthorized: "Your access token was rejected. Update it in Connect AI."
+        case .unreachable: "Can’t reach your AI inbox. Check that your AI app is running."
         case .image: "Couldn’t read an image or its edits. Check each screenshot before sharing."
         case .pngLimit: "A PNG exceeds 18 MiB. Capture a smaller area."
         case .batchLimit: "The request exceeds 24 MiB. Send fewer or smaller screenshots."
-        case .rejected: "The bridge couldn’t accept this batch. Check the bridge and try again."
+        case .rejected: "Foveo couldn’t complete the request. Check your connection and try again."
         }
     }
 }
@@ -158,11 +158,15 @@ struct BridgeClient: Sendable {
         return list.enabled ? list.targets : []
     }
 
-    func testConnection() async throws -> Int {
+    var inboxLocation: String {
+        Self.local(base) ? "this Mac" : (base.host ?? "the remote machine")
+    }
+
+    func connectedTargets() async throws -> [BridgeTarget] {
         struct Health: Decodable { let ok: Bool; let service: String }
         let health: Health = try await fetch("health")
         guard health.ok, health.service == "foveo" else { throw BridgeError.rejected }
-        return try await targets().count
+        return try await targets()
     }
 
     func send(_ batch: DesktopBatch) async throws -> BridgeReceipt {

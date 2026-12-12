@@ -93,31 +93,50 @@ struct SendPopover: View {
     @FocusState private var focused: Bool
     @State private var note = ""
     @ObservedObject var session: Session
-    @State private var target: BridgeTarget?
     private var sending: Bool { session.sending }
 
     // Resolve pairing once, before the first layout. Freeze the selection for this presentation.
     final class Session: ObservableObject {
         let shots: [Shot]
         let client: BridgeClient?
-        let setupMessage: String?
+        enum State {
+            case checking
+            case needsSetup(String)
+            case connected([BridgeTarget])
+            case sent(String)
+        }
+
+        @Published var state: State
+        @Published var target: BridgeTarget?
         @Published var sending = false
-        @Published var targets: [BridgeTarget] = []
         @Published var errorMessage: String?
-        @Published var success: String?
+
+        var canSend: Bool {
+            if case .connected = state { return !sending }
+            return false
+        }
 
         init(shots: [Shot], connect: () throws -> BridgeClient = BridgeSettings.client) {
             self.shots = shots
             do {
                 client = try connect()
-                setupMessage = nil
+                state = .checking
             } catch {
                 client = nil
                 if case BridgeError.notPaired = error {
-                    setupMessage = "Connect an AI agent to send screenshots straight into your chat."
+                    state = .needsSetup("Connect Claude Code, Cursor, Codex, Gemini or Windsurf. You can also copy the image and paste it into any chat.")
                 } else {
-                    setupMessage = error.localizedDescription
+                    state = .needsSetup(error.localizedDescription)
                 }
+            }
+        }
+
+        func sendFailed(_ error: Error) {
+            switch error as? BridgeError {
+            case .unauthorized, .unreachable, .notPaired, .rejected:
+                state = .needsSetup(error.localizedDescription)
+            default:
+                errorMessage = error.localizedDescription
             }
         }
     }
@@ -137,38 +156,51 @@ struct SendPopover: View {
                 Spacer()
                 Text("\(shots.count) screenshot\(shots.count == 1 ? "" : "s")").foregroundStyle(.secondary)
             }
-            if let success = session.success {
-                Label(success, systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-            } else if let message = session.setupMessage {
-                Text(message).fixedSize(horizontal: false, vertical: true)
-                if let error = session.errorMessage {
-                    Text(error).foregroundStyle(.secondary)
-                }
-                settingsButton.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            switch session.state {
+            case .sent(let message):
+                Label(message, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            case .checking:
                 HStack {
-                    copyButton
+                    ProgressView().controlSize(.small)
+                    Text("Checking your AI connection…")
                     Spacer()
                     cancelButton
                 }
-            } else {
-                TextField("What should the agent focus on?", text: $note)
-                    .textFieldStyle(.roundedBorder).focused($focused).onSubmit(send)
-                    .disabled(sending)
-                if !session.targets.isEmpty {
-                    Picker("Target", selection: $target) {
-                        Text("Copy prompt only").tag(BridgeTarget?.none)
-                        ForEach(session.targets) { item in Text(item.name).tag(Optional(item)) }
+            case .needsSetup(let message):
+                Text(message)
+                if let error = session.errorMessage { Text(error).foregroundStyle(.secondary) }
+                HStack {
+                    Button("Connect AI…") {
+                        dismiss()
+                        SettingsWindowController.showBridge()
+                    }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    Button(shots.count > 1 ? "Copy Images Instead" : "Copy Image Instead", action: copyImages)
+                    Spacer()
+                }
+                HStack { Spacer(); cancelButton }
+            case .connected(let targets):
+                if !targets.isEmpty {
+                    Picker("Send to", selection: $session.target) {
+                        Text("AI inbox + copy prompt").tag(BridgeTarget?.none)
+                        ForEach(targets) { item in Text(item.name).tag(Optional(item)) }
                     }
                     .disabled(sending)
                 }
-                if let errorMessage = session.errorMessage {
-                    Text(errorMessage).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        copyButton
-                        settingsButton
-                    }.controlSize(.small)
+                if let location = session.client?.inboxLocation {
+                    Text("Foveo saves \(shots.count == 1 ? "this screenshot" : "these screenshots") and your notes in your AI inbox on \(location).")
+                    if let target = session.target {
+                        Text("Foveo also sends them directly to \(target.name) and copies a prompt for you.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("After sending, paste the copied one-line prompt into your AI chat.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                TextField("What should your AI focus on? (optional)", text: $note)
+                    .textFieldStyle(.roundedBorder).focused($focused).onSubmit(send)
+                    .onAppear { focused = true }
+                    .disabled(sending)
+                if let error = session.errorMessage { Text(error).foregroundStyle(.secondary) }
                 HStack {
                     if sending { ProgressView().controlSize(.small) }
                     Spacer()
@@ -181,29 +213,15 @@ struct SendPopover: View {
         .padding(16).frame(width: 348)
         // Report the full ideal height to the popover even under its previous size proposal.
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { focused = session.client != nil }
         .task {
-            guard let bridge = session.client else { return }
+            guard case .checking = session.state, let bridge = session.client else { return }
             do {
-                session.targets = try await bridge.targets()
+                let targets = try await bridge.connectedTargets()
+                if !Task.isCancelled { session.state = .connected(targets) }
             } catch {
-                if !Task.isCancelled && !sending && session.success == nil {
-                    session.errorMessage = error.localizedDescription
-                }
+                if !Task.isCancelled { session.state = .needsSetup(error.localizedDescription) }
             }
         }
-    }
-
-    private var settingsButton: some View {
-        Button(session.setupMessage == nil ? "Open AI Bridge Settings" : "Connect AI Agent…") {
-            dismiss()
-            SettingsWindowController.showBridge()
-        }
-    }
-
-    private var copyButton: some View {
-        let title = shots.count > 1 ? "Copy Images" : "Copy Image"
-        return Button(session.setupMessage == nil ? title : title + " Instead", action: copyImages)
     }
 
     private var cancelButton: some View {
@@ -225,11 +243,11 @@ struct SendPopover: View {
     }
 
     private func send() {
-        guard !sending, session.success == nil, let bridge = session.client else { return }
+        guard session.canSend, let bridge = session.client else { return }
         session.sending = true
         session.errorMessage = nil
         let inputs = shots.map(DesktopBatch.Input.init)
-        let note = note, target = target
+        let note = note, target = session.target
         Task {
             defer { session.sending = false }
             do {
@@ -241,15 +259,15 @@ struct SendPopover: View {
                 shots.forEach { Usage.used($0.url, how: "send-to-ai") }
                 ActivityLog.record(.sendToAI, ["count": shots.count, "pins": batch.pins.count])
                 if result.dispatched == true, let name = result.targetName ?? target?.name {
-                    session.success = "Sent \(result.batchId) -> \(name)"
+                    session.state = .sent("Sent to \(name). Prompt copied.")
                 } else if target != nil {
-                    session.success = "Saved \(result.batchId) · Dispatch failed · Prompt copied"
+                    session.state = .sent("Saved to your inbox. Direct send failed. Paste the copied prompt into chat.")
                 } else {
-                    session.success = "Sent \(result.batchId) · Prompt copied"
+                    session.state = .sent("Saved to your AI inbox. Paste the copied prompt into chat.")
                 }
                 try? await Task.sleep(for: .seconds(1.6))
                 dismiss()
-            } catch { session.errorMessage = error.localizedDescription }
+            } catch { session.sendFailed(error) }
         }
     }
 }

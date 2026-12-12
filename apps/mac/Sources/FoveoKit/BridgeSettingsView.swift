@@ -22,8 +22,8 @@ struct BridgeSettingsView: View {
             HStack(spacing: 12) {
                 FoveoMark().scaleEffect(1.55).frame(width: 36, height: 36)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("AI Bridge").font(.title2.bold())
-                    Text("Send screenshots and pin notes to your agent.").foregroundStyle(.secondary)
+                    Text("Connect AI").font(.title2.bold())
+                    Text("Share screenshots with Claude Code, Cursor, Codex, Gemini or Windsurf.").foregroundStyle(.secondary)
                 }
             }
             BridgeControls(setup: setup, welcome: false)
@@ -37,27 +37,15 @@ struct BridgeControls: View {
     @Bindable var setup: BridgeSetup
     let welcome: Bool
     @State private var copied = false
+    @State private var showingCommand = false
     @AppStorage(BridgeSettings.urlKey) private var savedAddress = BridgeSettings.defaultURL
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if welcome {
-                if !setup.remote { local }
-                DisclosureGroup("Use a remote bridge", isExpanded: $setup.remote) {
-                    remote.padding(.top, 8)
-                }
-            } else {
-                Picker("Connection", selection: $setup.remote) {
-                    Text("This Mac (Automatic)").tag(false)
-                    Text("Remote Bridge (HTTPS)").tag(true)
-                }
-                .labelsHidden().pickerStyle(.segmented)
-                Group {
-                    if setup.remote { remote } else { local }
-                }
-                .padding(16)
-                .background(.background, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
+            if !setup.remote { local }
+            if !welcome { Divider() }
+            DisclosureGroup("Remote machine (Advanced)", isExpanded: $setup.remote) {
+                remote.padding(.top, 6)
             }
         }
         .disabled(setup.checking)
@@ -80,52 +68,58 @@ struct BridgeControls: View {
                 Spacer()
                 Button(welcome ? "Check Again" : "Refresh") { Task { await setup.refresh() } }
             }
-            Text(setup.agents.isEmpty ? "No local agents detected" : "Found " + setup.agents.joined(separator: ", "))
-                .foregroundStyle(.secondary).font(.callout)
-            if setup.connected {
-                if setup.usingLocal {
-                    Text("Choose Send to AI on a screenshot, then paste the copied prompt into chat.")
-                } else {
-                    Button("Use This Mac") { Task { await setup.check(save: true) } }.buttonStyle(.borderedProminent)
-                }
-            } else {
-                Text("[Download Foveo source](https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip) and unzip it. Keep the folder and run these commands there in Terminal with Node.js 22. Then restart your agent.")
+            if setup.agents.isEmpty && !setup.connected {
+                Text("Open Claude Code, Cursor, Codex, Gemini or Windsurf on this Mac, then check again.")
+                    .foregroundStyle(.secondary)
+            } else if !setup.agents.isEmpty {
+                Text("Found on this Mac · " + setup.agents.joined(separator: ", "))
+                    .foregroundStyle(.secondary)
+            }
+            if setup.connected && !setup.usingLocal {
+                Button("Use This Mac") { Task { await setup.check(save: true) } }.buttonStyle(.borderedProminent)
+            } else if !setup.connected && !setup.checking && setup.needsSetup {
+                Text("[Download the setup files](https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip) and unzip them. In Terminal, run the command in that folder with Node.js 22. Keep the folder and restart your AI app.")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    Text(BridgeSetup.command).font(.system(size: 10, design: .monospaced)).textSelection(.enabled)
-                    Spacer(minLength: 0)
+                HStack {
                     Button {
                         Clipboard.write(string: BridgeSetup.command)
                         copied = true
                     } label: {
-                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        Label(copied ? "Command Copied" : "Copy Setup Command", systemImage: copied ? "checkmark" : "doc.on.doc")
                     }
-                    .labelStyle(.iconOnly).help(copied ? "Copied" : "Copy setup command")
-                    .accessibilityLabel(copied ? "Copied" : "Copy setup command")
+                    Button("View Command") { showingCommand.toggle() }
+                        .buttonStyle(.link)
+                        .popover(isPresented: $showingCommand) {
+                            Text(BridgeSetup.command).font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled).fixedSize().padding()
+                        }
                 }
-                .padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
             }
+            Text("Foveo saves screenshots in your AI inbox on this Mac and copies a one-line prompt to paste into chat.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var remote: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Bridge URL").fontWeight(.medium)
-            TextField("https://bridge.example.com", text: $setup.address)
-                .accessibilityLabel("Bridge URL")
+            Text("Your screenshots and notes go to the remote machine. Foveo copies a one-line prompt to paste into your AI chat.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Machine address (HTTPS)").fontWeight(.medium)
+            TextField("https://ai.example.com", text: $setup.address)
+                .accessibilityLabel("Machine address (HTTPS)")
                 .onChange(of: setup.address) {
                     setup.token = ""
                     setup.status = nil
                     setup.connected = false
                 }
-            Text("Pairing token").fontWeight(.medium)
-            SecureField(setup.connected ? "Saved in Keychain" : "Paste your pairing token", text: $setup.token)
-                .accessibilityLabel("Pairing token")
+            Text("Access token").fontWeight(.medium)
+            SecureField(setup.connected ? "Saved in Keychain" : "Paste the token from your remote machine", text: $setup.token)
+                .accessibilityLabel("Access token")
                 .onChange(of: setup.token) {
                     if !setup.token.isEmpty { setup.status = nil; setup.connected = false }
                 }
             HStack {
-                Text("Saved in Keychain after a successful check.").font(.callout).foregroundStyle(.secondary)
+                Text("Foveo saves the token in Keychain.").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Save & Connect") { Task { await setup.check(save: true) } }
                     .buttonStyle(.borderedProminent).disabled(setup.address.isEmpty)

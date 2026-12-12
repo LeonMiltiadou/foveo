@@ -15,10 +15,10 @@ struct SetupTests {
     }
 
     @Test func switchingModesKeepsTheSavedEndpointUntilConnectionSucceeds() throws {
-        let model = BridgeSetup(saved: "https://bridge.example.com")
+        let model = BridgeSetup(saved: "https://ai.example.com")
         model.remote = false
         #expect(try model.endpoint().absoluteString == BridgeSettings.defaultURL)
-        #expect(model.saved == "https://bridge.example.com")
+        #expect(model.saved == "https://ai.example.com")
         model.remote = true
         for invalid in ["http://bridge.example.com", "https://localhost", "http://localhost:47832", "example.com"] {
             model.address = invalid
@@ -34,7 +34,7 @@ struct SetupTests {
         let local = BridgeSetup(saved: BridgeSettings.defaultURL)
         #expect(!local.remote)
         local.agents = ["Claude Code", "Codex", "Cursor"]
-        let remote = BridgeSetup(saved: "https://bridge.example.com")
+        let remote = BridgeSetup(saved: "https://ai.example.com")
         #expect(remote.remote && remote.token.isEmpty)
         #expect(BridgeSetup.isLocal("http://localhost:47832"))
         #expect(!BridgeSetup.isLocal("https://localhost.example.com"))
@@ -56,5 +56,12 @@ struct SetupTests {
         try render(WelcomeView(permitted: true, login: false, setup: remote) { _ in }, "welcome-remote", width: 600, height: 640)
         try render(BridgeSettingsView(setup: local), "local", width: 494, height: 414)
         try render(BridgeSettingsView(setup: remote), "remote", width: 494, height: 414)
+        local.connected = true
+        local.status = "Connected"
+        try render(BridgeSettingsView(setup: local), "ready", width: 494, height: 414)
+        local.connected = false
+        local.status = nil
+        local.agents = []
+        try render(WelcomeView(permitted: false, login: false, setup: local) { _ in }, "no-agents", width: 600, height: 640)
     }
 }

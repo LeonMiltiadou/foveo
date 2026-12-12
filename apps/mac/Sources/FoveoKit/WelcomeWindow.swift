@@ -43,7 +43,7 @@ struct WelcomeView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 16) {
                         FoveoMark().scaleEffect(2).frame(width: 46, height: 46)
                         VStack(alignment: .leading, spacing: 3) {
@@ -55,16 +55,19 @@ struct WelcomeView: View {
                         if permitted {
                             Label("Permission granted", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                         } else {
-                            Text("Let Foveo freeze the screen while you select an area.").foregroundStyle(.secondary)
-                            Button("Turn On Screen Recording…") { ScreenCapturePermission.openSettings() }
+                            HStack {
+                                Text("Freeze the screen to select an area.").foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Turn On Screen Recording…") { ScreenCapturePermission.openSettings() }
+                            }
                         }
                     }
                     Divider()
-                    step(2, "Connect your AI agent", optional: true) {
+                    step(2, "Connect AI", optional: true) {
                         BridgeControls(setup: setup, welcome: true)
                     }
                     Divider()
-                    step(3, "Ready") {
+                    step(3, "Take your first screenshot") {
                         HStack(spacing: 10) {
                             shortcut(.four, "Area")
                             shortcut(.eight, "Window")

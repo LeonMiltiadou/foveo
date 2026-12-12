@@ -35,6 +35,7 @@ final class BridgeSetup {
     var token = ""
     var agents: [String] = []
     var checking = false
+    var needsSetup = true
     var connected = false
     var status: String?
     private(set) var saved: String
@@ -92,8 +93,9 @@ final class BridgeSetup {
             let entered = token.trimmingCharacters(in: .whitespacesAndNewlines)
             let manual = remote && !entered.isEmpty ? entered : try BridgeSettings.manualToken(for: url)
             let client = try BridgeClient(url: url, manualToken: manual)
+            needsSetup = false
             let previous = saved
-            let count = try await client.testConnection()
+            let count = try await client.connectedTargets().count
             try Task.checkCancellation()
             guard saved == previous else { return }
             if save {
@@ -106,11 +108,15 @@ final class BridgeSetup {
                 token = ""
             }
             connected = true
-            status = count == 0 ? "Connected" : "Connected · \(count) live target\(count == 1 ? "" : "s")"
+            status = count == 0 ? "Connected" : "Connected · \(count) destination\(count == 1 ? "" : "s")"
         } catch BridgeError.notPaired(let local) {
-            status = local ? "Not connected yet" : "Paste the pairing token for this bridge."
+            needsSetup = true
+            status = local ? "Not connected yet" : "Enter the access token from your remote machine."
+        } catch BridgeError.unauthorized where !remote {
+            needsSetup = true
+            status = "Your AI app rejected the connection. Run setup again."
         } catch BridgeError.unreachable where !remote {
-            status = "Bridge offline. Open or restart your agent, then check again."
+            status = "Open or restart your AI app, then check again."
         } catch {
             if !Task.isCancelled { status = error.localizedDescription }
         }
