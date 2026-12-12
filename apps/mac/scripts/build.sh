@@ -1,6 +1,6 @@
 #!/bin/zsh
-# Builds Stackling.app.
-#   scripts/build.sh           build to build/Stackling.app
+# Builds Foveo.app.
+#   scripts/build.sh           build to build/Foveo.app
 #   scripts/build.sh install   also copy it into /Applications and launch it
 #   scripts/build.sh package   build for Apple Silicon + Intel and zip it for sharing
 #
@@ -10,17 +10,17 @@ cd "$(dirname "$0")/.."
 
 if [ "$1" = "package" ]; then
   swift build -c release --arch arm64 --arch x86_64
-  BIN=.build/apple/Products/Release/Stackling
+  BIN=.build/apple/Products/Release/Foveo
 else
   swift build -c release
-  BIN=.build/release/Stackling
+  BIN=.build/release/Foveo
 fi
 [ -f Resources/AppIcon.icns ] || scripts/make-icon.sh
 
-APP=build/Stackling.app
+APP=build/Foveo.app
 rm -rf $APP
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
-cp $BIN $APP/Contents/MacOS/Stackling
+cp $BIN $APP/Contents/MacOS/Foveo
 cp Resources/Info.plist $APP/Contents/Info.plist
 # Release builds stamp the version from the tag (VERSION=v0.2.0 or 0.2.0) and the CI run number.
 # Local builds take the latest tag and the commit count, so About always says which build you're on.
@@ -33,7 +33,8 @@ if [ -n "$VERSION" ]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER:-1}" $APP/Contents/Info.plist
 fi
 cp Resources/AppIcon.icns $APP/Contents/Resources/AppIcon.icns
-# Shipped inside the app so Stackling › Uninstall Stackling… works without this folder.
+cp Resources/MenuBarTemplate*.png $APP/Contents/Resources/
+# Shipped inside the app so Foveo › Uninstall Foveo… works without this folder.
 cp scripts/uninstall.sh $APP/Contents/Resources/uninstall.sh
 
 # Signing:
@@ -58,15 +59,15 @@ fi
 if [ -n "$IDENTITY" ]; then echo "Built $APP (signed with a certificate)"; else echo "Built $APP (ad-hoc signed)"; fi
 
 if [ "$1" = "install" ]; then
-  pkill -f "Stackling.app/Contents/MacOS/Stackling" 2>/dev/null && sleep 0.5 || true
-  rm -rf /Applications/Stackling.app
+  pkill -f "Foveo.app/Contents/MacOS/Foveo" 2>/dev/null && sleep 0.5 || true
+  rm -rf /Applications/Foveo.app
   cp -R $APP /Applications/
-  open /Applications/Stackling.app
+  open /Applications/Foveo.app
   echo "Installed to /Applications and launched"
 fi
 
 if [ "$1" = "package" ]; then
-  rm -f build/Stackling.zip
-  ditto -c -k --keepParent $APP build/Stackling.zip
-  echo "Packaged build/Stackling.zip ($(du -h build/Stackling.zip | cut -f1)), ready to send"
+  rm -f build/Foveo.zip
+  ditto -c -k --keepParent $APP build/Foveo.zip
+  echo "Packaged build/Foveo.zip ($(du -h build/Foveo.zip | cut -f1)), ready to send"
 fi

@@ -142,7 +142,6 @@ article { padding: 0 10%; border-left: 1px solid var(--line); font-size: 15px; c
 article:first-child { padding-left: 0; border: 0 }
 article:last-child { padding-right: 0 }
 article a { width: fit-content; color: #03658f; font-size: 14px; font-weight: 650; margin-top: 14px; gap: 4px }
-.future { font-size: 12px; margin-top: 6px }
 h2 { color: var(--ink); gap: 10px; font-size: 21px; letter-spacing: -.04em; margin: 0 0 10px }
 h2 svg { color: #036e9c; width: 21px }
 @media (max-width: 1080px) {

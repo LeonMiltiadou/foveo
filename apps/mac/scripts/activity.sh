@@ -1,11 +1,11 @@
 #!/bin/bash
-# Summarises Stackling's activity log: what gets used, how, and what never does.
+# Summarises Foveo's activity log: what gets used, how, and what never does.
 #   scripts/activity.sh          everything logged
 #   scripts/activity.sh 7        the last 7 days
 # Turn the log on in Settings › General › "Keep an activity log on this Mac".
 set -eu
-LOG="${STACKLING_ACTIVITY_LOG:-$HOME/Library/Application Support/io.github.leonmiltiadou.stackling/activity.jsonl}"
-[ -f "$LOG" ] || { echo "No activity log yet at: $LOG"; echo "Turn it on in Stackling › Settings › General."; exit 1; }
+LOG="${FOVEO_ACTIVITY_LOG:-$HOME/Library/Application Support/io.github.leonmiltiadou.foveo/activity.jsonl}"
+[ -f "$LOG" ] || { echo "No activity log yet at: $LOG"; echo "Turn it on in Foveo › Settings › General."; exit 1; }
 exec python3 - "$LOG" "${1:-0}" <<'PY'
 import json, sys, statistics
 from collections import Counter, defaultdict
@@ -43,7 +43,7 @@ for e in events:
 
 first, last = events[0]["_t"], events[-1]["_t"]
 active_days = len({e["_t"].date() for e in events})
-print(f"\nStackling activity · {first:%d %b} → {last:%d %b} · {active_days} active day(s) · {len(events)} events\n")
+print(f"\nFoveo activity · {first:%d %b} → {last:%d %b} · {active_days} active day(s) · {len(events)} events\n")
 
 # Captures
 done = by["capture.done"]
