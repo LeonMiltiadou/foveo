@@ -65,9 +65,8 @@ export default function App() {
     <section className="tools" aria-label="How Foveo works">
       <article>
         <h2><Monitor/> Foveo for Mac</h2>
-        <p>Freeze the screen, stack shots, mark up and redact with solid blocks. Record video too.</p>
+        <p>Freeze the screen, stack shots and redact with solid blocks. Add numbered notes and send the stack to AI.</p>
         <a href={repo + '/tree/main/apps/mac'}>Mac source <ArrowUpRight size={14}/></a>
-        <p className="future">Coming next · Numbered pins and Send to AI</p>
       </article>
       <article>
         <h2><Chrome/> Foveo for Chrome</h2>

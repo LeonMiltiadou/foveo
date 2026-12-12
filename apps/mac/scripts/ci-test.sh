@@ -12,7 +12,7 @@ for _ in $(seq 1 300); do
     sleep 1
 done
 echo "::error::Tests still running after 5 minutes. Sampling the test process:"
-for pid in $(pgrep -f "swiftpm-testing-helper|StacklingPackageTests"); do
+for pid in $(pgrep -f "swiftpm-testing-helper|FoveoPackageTests"); do
     echo "=== pid $pid: $(ps -o command= -p "$pid" | cut -c1-120)"
     sample "$pid" 2 -mayDie 2>/dev/null | sed -n '1,220p'
 done

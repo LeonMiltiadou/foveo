@@ -1,7 +1,7 @@
 import AppKit
 import QuickLookThumbnailing
 
-// Times Stackling's hot paths on a made-up 2,000-shot library. Nothing is shown on screen.
+// Times Foveo's hot paths on a made-up 2,000-shot library. Nothing is shown on screen.
 // Run with scripts/bench.sh. Compare against the numbers in AGENTS.md before and after a change.
 
 func time(_ label: String, _ runs: Int = 1, _ body: () throws -> Void) rethrows {
@@ -33,7 +33,7 @@ func makeSampleShot(at url: URL) throws {
     try rep.representation(using: .png, properties: [:])!.write(to: url)
 }
 
-let work = FileManager.default.temporaryDirectory.appendingPathComponent("stackling-bench", isDirectory: true)
+let work = FileManager.default.temporaryDirectory.appendingPathComponent("foveo-bench", isDirectory: true)
 let library = work.appendingPathComponent("library", isDirectory: true)
 let sample = work.appendingPathComponent("sample.png")
 

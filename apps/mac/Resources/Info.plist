@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Stackling</string>
-    <key>CFBundleDisplayName</key><string>Stackling</string>
-    <key>CFBundleIdentifier</key><string>io.github.leonmiltiadou.stackling</string>
-    <key>CFBundleExecutable</key><string>Stackling</string>
+    <key>CFBundleName</key><string>Foveo</string>
+    <key>CFBundleDisplayName</key><string>Foveo</string>
+    <key>CFBundleIdentifier</key><string>io.github.leonmiltiadou.foveo</string>
+    <key>CFBundleExecutable</key><string>Foveo</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
@@ -14,8 +14,8 @@
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSHumanReadableCopyright</key><string>Screenshots that wait for you.</string>
-    <key>NSDesktopFolderUsageDescription</key><string>Stackling watches your screenshot folder so new screenshots appear in the stack.</string>
-    <key>NSDocumentsFolderUsageDescription</key><string>Stackling watches your screenshot folder so new screenshots appear in the stack.</string>
-    <key>NSDownloadsFolderUsageDescription</key><string>Stackling watches your screenshot folder so new screenshots appear in the stack.</string>
+    <key>NSDesktopFolderUsageDescription</key><string>Foveo watches your screenshot folder so new screenshots appear in the stack.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>Foveo watches your screenshot folder so new screenshots appear in the stack.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>Foveo watches your screenshot folder so new screenshots appear in the stack.</string>
 </dict>
 </plist>
