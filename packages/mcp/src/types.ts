@@ -1,0 +1,202 @@
+import type { DesktopPlacement, DesktopSubmission } from './desktop.js';
+import type { NetworkErrorEntry } from './network.js';
+
+export type PinStatus = 'open' | 'resolved';
+
+export interface BoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DebugSource {
+  fileName?: string;
+  lineNumber?: number;
+  columnNumber?: number;
+}
+
+export interface ElementContext {
+  elements?: Array<Pick<ElementContext, 'selector' | 'componentName' | 'text'>>;
+  selector: string;
+  tag: string;
+  id?: string;
+  classes: string[];
+  text: string;
+  outerHtml: string;
+  boundingBox: BoundingBox;
+  componentName?: string;
+  debugSource?: DebugSource;
+  computedStyles: Record<string, string>;
+}
+
+export interface ViewportInfo {
+  width: number;
+  height: number;
+  dpr: number;
+}
+
+export interface ConsoleErrorEntry {
+  type: 'error' | 'unhandledrejection';
+  message: string;
+  timestamp: string;
+}
+
+interface Placement extends DesktopPlacement {
+  kind?: 'region' | 'element';
+  scrollX?: number;
+  scrollY?: number;
+}
+
+export interface PinRecord extends Placement {
+  id: string;
+  batchId?: string;
+  number: number;
+  note: string;
+  status: PinStatus;
+  resolution?: string;
+  resolvedAt?: string;
+  createdAt: string;
+  url: string;
+  title: string;
+  viewport: ViewportInfo;
+  source?: 'browser' | 'desktop';
+  element?: ElementContext;
+  consoleErrors: ConsoleErrorEntry[];
+  networkErrors?: NetworkErrorEntry[];
+  captureIds?: string[];
+  captureId?: string;
+}
+
+export interface BatchRecord {
+  source?: 'browser' | 'desktop';
+  appName?: string;
+  windowTitle?: string;
+  batchNote?: string;
+  captureIds?: string[];
+  // A shot without pins can still be resolved as a batch.
+  shotStatus?: PinStatus;
+  resolution?: string;
+  resolvedAt?: string;
+  id: string;
+  number: number;
+  origin: string;
+  url: string;
+  title: string;
+  createdAt: string;
+  captureId?: string;
+  targetId?: string;
+  targetName?: string;
+}
+
+export interface BatchSummary {
+  source?: 'browser' | 'desktop';
+  shotStatus?: PinStatus;
+  id: string;
+  number: number;
+  origin: string;
+  url: string;
+  title: string;
+  createdAt: string;
+  openCount: number;
+  resolvedCount: number;
+  totalCount: number;
+  previewNote: string;
+  targetId?: string;
+  targetName?: string;
+}
+
+interface CaptureInfo {
+  pinNumbers: number[];
+  viewport?: ViewportInfo;
+  scrollX?: number;
+  scrollY?: number;
+}
+
+export interface CaptureRecord extends Partial<CaptureInfo> {
+  batchId?: string;
+  id: string;
+  url: string;
+  title: string;
+  createdAt: string;
+  fileName: string;
+  mimeType: 'image/png';
+}
+
+export interface PinStoreData {
+  version: 1;
+  nextBatchNumber: number;
+  batches: Record<string, BatchRecord>;
+  pins: PinRecord[];
+  captures: Record<string, CaptureRecord>;
+}
+
+export interface PinInput extends Placement {
+  viewport?: ViewportInfo;
+  id?: string;
+  number: number;
+  note: string;
+  element?: ElementContext;
+}
+
+export interface IncomingPinInput extends PinInput {
+  element: ElementContext;
+}
+
+export type PinSubmissionInput = BrowserSubmission | DesktopSubmission;
+
+export interface BrowserSubmission {
+  source?: 'browser';
+  url: string;
+  title: string;
+  viewport: ViewportInfo;
+  pins: IncomingPinInput[];
+  consoleErrors?: ConsoleErrorEntry[];
+  networkErrors?: NetworkErrorEntry[];
+  screenshotDataUrl?: string;
+  captures?: Array<CaptureInfo & { screenshotDataUrl: string }>;
+  targetId?: string;
+  targetName?: string;
+}
+
+export interface DispatchTarget {
+  id: string;
+  name: string;
+  subtitle?: string;
+  status?: string;
+}
+
+export interface TargetsResponse {
+  enabled: boolean;
+  targets: DispatchTarget[];
+  error?: string;
+}
+
+export interface DispatchWebhookPayload {
+  batchId: string;
+  targetId: string;
+  targetName?: string;
+  url: string;
+  origin: string;
+  title: string;
+  pinCount: number;
+  pins: Array<{
+    number: number;
+    note: string;
+    selector?: string;
+    componentName?: string;
+  }>;
+}
+
+export interface BridgeConfig {
+  token: string;
+  createdAt: string;
+}
+
+export interface RuntimePaths {
+  baseDir: string;
+  configPath: string;
+  storePath: string;
+  capturesDir: string;
+  lockPath: string;
+}
