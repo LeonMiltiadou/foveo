@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Foveo › Settings (⌘,). Everything you'd tweak once and forget, kept out of the menu bar menu.
 @MainActor
-final class SettingsWindowController: NSWindowController {
+final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private static var shared: SettingsWindowController?
     static let size = CGSize(width: 520, height: 490)
 
@@ -33,7 +33,11 @@ final class SettingsWindowController: NSWindowController {
         window.contentView = NSHostingView(rootView: SettingsView(model: SettingsModel()))
         window.center()
         super.init(window: window)
+        window.delegate = self
     }
+
+    // Discard any unsaved pairing details when Settings closes.
+    func windowWillClose(_ notification: Notification) { Self.shared = nil }
 
     required init?(coder: NSCoder) { fatalError() }
 }

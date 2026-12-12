@@ -52,7 +52,7 @@ scripts/build.sh
 
 Open `build/Foveo.app`. Foveo has its own preferences and library in `~/Pictures/Foveo`. It leaves Stackling’s library and preferences alone. macOS has one system screenshot destination and one set of global shortcuts. Quit other apps using those shortcuts before capturing. Use **Settings → Library** to choose where native captures and recordings land.
 
-1. Start your configured agent or run `node packages/mcp/dist/cli.js --daemon` from the repository root. **Settings → AI Bridge** reads the local pairing from `~/.foveo/config.json` when the token field is blank. For a remote bridge, enter its HTTPS URL and token, test the connection and save. Manual tokens live in Keychain.
+1. Open **Setup Guide…** from the menu bar to enable Screen Recording. AI setup is optional. In the guide or **Settings → AI Bridge**, choose **This Mac** and copy the setup commands. Run them from the source root and restart your agent. The Mac setup uses `--no-pair` to skip Chrome pairing. Foveo reads `~/.foveo/config.json` automatically. For a remote bridge, enter its HTTPS URL and pairing token, then click **Save & Connect**. Foveo checks the connection before saving the token in Keychain.
 2. Hover over a still and click **Edit**. Press **N** for Pin, click a spot, type a note and press Return. Click the badge to edit or delete it, or Command-drag to move it. Press **X** to cover sensitive pixels with a solid block.
 3. Click **Send to AI** on a card or in the editor. **Send All to AI** sends the expanded stack’s stills oldest first, numbering pins across the batch. Add an optional note, choose a target if available and press Return. Paste the copied prompt into your agent.
 

@@ -113,7 +113,11 @@ struct SendPopover: View {
                 setupMessage = nil
             } catch {
                 client = nil
-                setupMessage = error.localizedDescription
+                if case BridgeError.notPaired = error {
+                    setupMessage = "Connect an AI agent to send screenshots straight into your chat."
+                } else {
+                    setupMessage = error.localizedDescription
+                }
             }
         }
     }
@@ -191,14 +195,15 @@ struct SendPopover: View {
     }
 
     private var settingsButton: some View {
-        Button("Open AI Bridge Settings") {
+        Button(session.setupMessage == nil ? "Open AI Bridge Settings" : "Connect AI Agent…") {
             dismiss()
             SettingsWindowController.showBridge()
         }
     }
 
     private var copyButton: some View {
-        Button(shots.count > 1 ? "Copy Images" : "Copy Image", action: copyImages)
+        let title = shots.count > 1 ? "Copy Images" : "Copy Image"
+        return Button(session.setupMessage == nil ? title : title + " Instead", action: copyImages)
     }
 
     private var cancelButton: some View {

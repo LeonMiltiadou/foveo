@@ -2,13 +2,14 @@ import Foundation
 import Security
 
 enum BridgeError: LocalizedError, Equatable {
-    case address, keychain, notPaired(local: Bool), unauthorized, unreachable, image, pngLimit, batchLimit, rejected
+    case address, remoteAddress, keychain, notPaired(local: Bool), unauthorized, unreachable, image, pngLimit, batchLimit, rejected
 
     var errorDescription: String? {
         switch self {
         case .address: "Use HTTP on localhost or an HTTPS bridge URL."
+        case .remoteAddress: "Use an HTTPS URL for a remote bridge."
         case .keychain: "Allow Keychain access to save or read your pairing token."
-        case .notPaired(true): "Not paired yet. Run npx -y foveo init or open Settings → AI Bridge."
+        case .notPaired(true): "Not paired yet. Open Settings → AI Bridge for the setup command."
         case .notPaired(false): "Not paired yet. Add your bridge token in Settings → AI Bridge."
         case .unauthorized: "Pairing token was rejected. Update it in Settings → AI Bridge."
         case .unreachable: "Can't reach the Foveo bridge. Check that it's running or open Settings → AI Bridge."
@@ -98,7 +99,7 @@ struct BridgeClient: Sendable {
     private let base: URL
     private let token: String
 
-    private static func local(_ url: URL) -> Bool {
+    static func local(_ url: URL) -> Bool {
         ["127.0.0.1", "localhost", "[::1]"].contains(url.host?.lowercased())
     }
 

@@ -8,7 +8,7 @@ struct SendPopoverTests {
         let folder = try TempFolder()
         let shots = [Shot(url: folder.url.appendingPathComponent("capture.png"))]
         let unpaired = SendPopover.Session(shots: shots) { throw BridgeError.notPaired(local: false) }
-        #expect(unpaired.setupMessage == "Not paired yet. Add your bridge token in Settings → AI Bridge.")
+        #expect(unpaired.setupMessage == "Connect an AI agent to send screenshots straight into your chat.")
         let session = SendPopover.Session(shots: shots) {
             try BridgeClient(url: BridgeClient.endpoint("http://127.0.0.1:1"), manualToken: UUID().uuidString)
         }

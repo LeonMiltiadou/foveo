@@ -76,7 +76,7 @@ enum AppSettings {
         set { d.set(newValue, forKey: DefaultsKey.keepNativeThumbnail) }
     }
 
-    /// The welcome alert has been shown, so later launches stay quiet.
+    /// The setup guide has been shown, so later launches stay quiet.
     static var hasSeenWelcome: Bool {
         get { d.bool(forKey: DefaultsKey.welcomed) }
         set { d.set(newValue, forKey: DefaultsKey.welcomed) }

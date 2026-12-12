@@ -47,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let tidyInterval: TimeInterval = 3600
     /// How long the stack has to sit still before it's written to disk.
     private static let saveDebounce = RunLoop.SchedulerTimeType.Stride.milliseconds(300)
-    /// Lets the menu bar settle before the welcome alert appears.
+    /// Lets the menu bar settle before the setup guide appears.
     private static let welcomeDelay: TimeInterval = 0.4
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -175,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showWelcomeOnce() {
         guard !AppSettings.hasSeenWelcome else { return }
         AppSettings.hasSeenWelcome = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.welcomeDelay) { WelcomeAlert.show(firstLaunch: true) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.welcomeDelay) { WelcomeWindow.show() }
     }
 
     /// Hands ⇧⌘4 back to macOS while Foveo isn't running (quit, log out, restart), so it never goes dead.
