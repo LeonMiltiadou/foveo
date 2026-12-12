@@ -11,7 +11,7 @@
 * { box-sizing: border-box }
 body, h1, p { margin: 0 }
 .app { width: 356px; padding: 16px }
-header, button, summary, .command, .actions, #counts-row:not([hidden]) {
+header, button, summary, .actions, #counts-row:not([hidden]) {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -97,17 +97,13 @@ summary::after {
 [open] summary::after { transform: translateY(3px) rotate(225deg) }
 [open] svg { color: var(--accent) }
 .panel { padding: 0 13px 14px }
-.command, input {
+input {
   background: #0f172a;
   border: 1px solid var(--line);
   border-radius: 8px;
   color: #f7f7fa;
 }
-.command { padding: 5px 5px 5px 10px; margin: 9px 0; justify-content: space-between; gap: 2px }
-code { font: 11.5px ui-monospace, monospace; white-space: nowrap }
-#copy-cmd-btn, #reveal-btn { font-size: 11px; padding: 5px 7px }
-#copy-cmd-btn.is-ok { animation: copied .2s ease-out }
-@keyframes copied { from { transform: scale(.9); opacity: .4 } }
+#reveal-btn { font-size: 11px; padding: 5px 7px }
 input { width: 100%; padding: 9px; font: 12px/16px Arial, sans-serif; display: block }
 label { display: block; margin-bottom: 4px }
 input + label { margin-top: 10px }

@@ -1,61 +1,11 @@
-import { writeFileSync } from 'node:fs';
-import { test, expect, type CDPSession } from '@playwright/test';
+import { once } from 'node:events';
+import { inspectPopup } from './toolbar.js';
+import { test, expect } from '@playwright/test';
 import { join } from 'node:path';
 import {
   getFreePort, launchChromiumWithExtension, makeTempDir, removeDirSafe,
   startBuiltDaemon, startSampleAppServer,
 } from './helpers.js';
-
-// Chrome hosts the toolbar popup outside the tab list. Inspect that actual view
-// so a tall test tab cannot hide a scrollbar or a clipped final button.
-async function inspectPopup(cdp: CDPSession, extensionId: string) {
-  const { targetInfos } = await cdp.send('Target.getTargets');
-  const target = targetInfos.find(t => t.url === `chrome-extension://${extensionId}/popup.html`)!;
-  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: target.targetId });
-  let id = 0;
-  async function send(method: string, params = {}) {
-    const requestId = ++id;
-    const message = JSON.stringify({ id: requestId, method, params });
-    const reply = new Promise<any>((resolve, reject) => {
-      function receive(event: { sessionId: string; message: string }) {
-        if (event.sessionId !== sessionId) return;
-        const response = JSON.parse(event.message);
-        if (response.id !== requestId) return;
-        cdp.off('Target.receivedMessageFromTarget', receive);
-        if (response.error) reject(new Error(response.error.message));
-        else resolve(response.result);
-      }
-      cdp.on('Target.receivedMessageFromTarget', receive);
-    });
-    await cdp.send('Target.sendMessageToTarget', { sessionId, message });
-    return reply;
-  }
-  async function evaluate(expression: string) {
-    const response = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (response.exceptionDetails) throw new Error('Popup interaction failed');
-    return response.result.value;
-  }
-  return {
-    evaluate,
-    async fits(name: string) {
-      await expect.poll(() => evaluate(`(() => {
-        const root = document.documentElement;
-        const fits = [...document.querySelectorAll('button, summary, input, code')].every(el => {
-          const r = el.getBoundingClientRect();
-          return !el.checkVisibility() || !r.width || (r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight);
-        });
-        return fits && innerWidth >= 340 && innerWidth <= 360 && innerHeight < 460 &&
-          root.scrollWidth === root.clientWidth && root.scrollHeight === root.clientHeight;
-      })()`)).toBe(true);
-      await evaluate('Promise.all(document.getAnimations().map(a => a.finished)).then(() => true)');
-      const [width, height] = await evaluate('[innerWidth, innerHeight]');
-      const { data } = await send('Page.captureScreenshot', {
-        format: 'png', clip: { x: 0, y: 0, width, height, scale: 1 },
-      });
-      writeFileSync(test.info().outputPath(name + '.png'), Buffer.from(data, 'base64'));
-    },
-  };
-}
 
 test('Chrome action popup fits before and after setup', async () => {
   const temp = makeTempDir('fvo-popup-');
@@ -73,9 +23,9 @@ test('Chrome action popup fits before and after setup', async () => {
     await expect.poll(status).toBe('Not paired');
     expect(await popup.evaluate('document.querySelector("#setup").open')).toBe(true);
     await popup.fits('unpaired');
-    await popup.evaluate('document.querySelector("#copy-cmd-btn").click()');
-    await expect.poll(() => popup.evaluate('document.querySelector("#copy-cmd-btn").textContent')).toBe('Copied');
-    await popup.fits('copied');
+    expect(await popup.evaluate('document.querySelector("#setup a").href')).toBe('https://github.com/LeonMiltiadou/foveo#local-setup');
+    expect(await popup.evaluate('document.body.innerText')).toContain('Copy Prompt works without pairing');
+    expect(await popup.evaluate('document.body.innerText')).not.toContain('npx');
     await popup.evaluate('document.querySelector("#connection summary").click()');
     await expect.poll(() => popup.evaluate('document.querySelector("#save-btn").offsetHeight')).toBeGreaterThan(0);
     await popup.fits('manual');
@@ -136,8 +86,15 @@ test('Start Pin Mode and copy feedback from the toolbar without pairing', async 
     const reopened = await inspectPopup(cdp, extensionId);
     await expect.poll(() => reopened.evaluate('document.querySelector("#toggle-btn").disabled')).toBe(false);
     await reopened.evaluate('document.querySelector("#toggle-btn").click()');
+    // Check where the button sends visitors without fetching a public page in CI.
+    await context.route('https://github.com/**', route => route.abort());
+    await cdp.send('Page.enable');
+    await page.evaluate(() => navigator.clipboard.writeText('Existing feedback'));
+    const opened = once(cdp, 'Page.windowOpen');
     await page.getByRole('button', { name: 'Connect MCP' }).click();
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('npx -y foveo init');
+    expect((await opened)[0].url).toBe('https://github.com/LeonMiltiadou/foveo#local-setup');
+    await page.bringToFront();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Existing feedback');
     await expect(page.locator('.fvo-target-picker')).toHaveCount(0);
     for (const [selector, note] of [['#upgrade-btn', 'Align the button'], ['#dark-webhook-btn', 'Increase the contrast']]) {
       await page.locator(selector).click();

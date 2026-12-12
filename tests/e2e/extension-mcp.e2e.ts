@@ -278,7 +278,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await reusePage.goto(pairUrl, { waitUntil: 'domcontentloaded' });
     await expect(reusePage.locator('#fvo-pair-root')).toHaveAttribute('data-state', 'error');
     await expect(reusePage.locator('#fvo-pair-title')).toContainText('Pairing failed');
-    await expect(reusePage.locator('.retry')).toContainText('npx -y foveo pair');
+    await expect(reusePage.locator('.retry code')).toHaveText(`node packages/mcp/dist/cli.js pair --no-open --port ${port}`);
     await reusePage.screenshot({ path: test.info().outputPath('retry.png') });
     await reusePage.close();
 

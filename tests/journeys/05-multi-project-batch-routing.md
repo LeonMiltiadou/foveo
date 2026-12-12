@@ -14,7 +14,7 @@ You work on two local web apps at once (for example, a billing dashboard and an 
 ### Part A - Default Zero-Clutter Multi-Project Batch Isolation (No Webhook)
 1. Start the built daemon **without** `--targets-url`:
    `node packages/mcp/dist/cli.js --daemon --port <PORT>`
-2. Pair the unpacked extension via `foveo pair --no-open --port <PORT>`.
+2. Pair the unpacked extension via `node packages/mcp/dist/cli.js pair --no-open --port <PORT>`.
 3. Open Site A, enable Pin Mode, and visually confirm the floating dock has **no** target dropdown or extra controls.
 4. Drop a pin on Site A, click **Send to Agent**, and confirm:
    - The toast shows `Sent as #1 · Copied "Check Foveo batch #1 (get_pins) and fix the items."`.

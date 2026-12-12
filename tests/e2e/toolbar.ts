@@ -1,0 +1,53 @@
+import { writeFileSync } from 'node:fs';
+import { test, expect, type CDPSession } from '@playwright/test';
+
+// Chrome hosts the toolbar popup outside the tab list. Inspect that actual view
+// so a tall test tab cannot hide a scrollbar or a clipped final button.
+export async function inspectPopup(cdp: CDPSession, extensionId: string) {
+  const { targetInfos } = await cdp.send('Target.getTargets');
+  const target = targetInfos.find(t => t.url === `chrome-extension://${extensionId}/popup.html`)!;
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: target.targetId });
+  let id = 0;
+  async function send(method: string, params = {}) {
+    const requestId = ++id;
+    const message = JSON.stringify({ id: requestId, method, params });
+    const reply = new Promise<any>((resolve, reject) => {
+      function receive(event: { sessionId: string; message: string }) {
+        if (event.sessionId !== sessionId) return;
+        const response = JSON.parse(event.message);
+        if (response.id !== requestId) return;
+        cdp.off('Target.receivedMessageFromTarget', receive);
+        if (response.error) reject(new Error(response.error.message));
+        else resolve(response.result);
+      }
+      cdp.on('Target.receivedMessageFromTarget', receive);
+    });
+    await cdp.send('Target.sendMessageToTarget', { sessionId, message });
+    return reply;
+  }
+  async function evaluate(expression: string) {
+    const response = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (response.exceptionDetails) throw new Error('Popup interaction failed');
+    return response.result.value;
+  }
+  return {
+    evaluate,
+    async fits(name: string) {
+      await expect.poll(() => evaluate(`(() => {
+        const root = document.documentElement;
+        const fits = [...document.querySelectorAll('button, summary, input, code')].every(el => {
+          const r = el.getBoundingClientRect();
+          return !el.checkVisibility() || !r.width || (r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight);
+        });
+        return fits && innerWidth >= 340 && innerWidth <= 360 && innerHeight < 460 &&
+          root.scrollWidth === root.clientWidth && root.scrollHeight === root.clientHeight;
+      })()`)).toBe(true);
+      await evaluate('Promise.all(document.getAnimations().map(a => a.finished)).then(() => true)');
+      const [width, height] = await evaluate('[innerWidth, innerHeight]');
+      const { data } = await send('Page.captureScreenshot', {
+        format: 'png', clip: { x: 0, y: 0, width, height, scale: 1 },
+      });
+      writeFileSync(test.info().outputPath(name + '.png'), Buffer.from(data, 'base64'));
+    },
+  };
+}

@@ -434,7 +434,7 @@ export function createBridgeServerContext(options: {
         if (!result.ok) {
           const message =
             result.reason === 'expired'
-              ? 'Pairing link expired. Run `foveo pair` again.'
+              ? 'Pairing link expired. Request a fresh link from the local CLI.'
               : 'Invalid or already used pairing link.';
           sendJson(res, 401, { ok: false, error: message }, origin, checkPairOrigin);
           return;

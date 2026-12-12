@@ -18,7 +18,7 @@
       <span id="toggle-label">Start Pin Mode</span>
       <kbd>Alt+Shift+P</kbd>
     </button>
-    <p id="page-hint">Click an element or drag a box to leave a note. Copy it or send it to your agent.</p>
+    <p id="page-hint">Click an element or drag a box, then save a note. Copy Prompt works without pairing.</p>
     <div id="counts-row" hidden>
       <div>Pins <b id="open-count">0</b> open · <b id="resolved-count">0</b> resolved</div>
       <div id="batch-count"></div>
@@ -27,15 +27,10 @@
       <details id="setup" name="config">
         <summary>
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
-          Quick Setup
+          Pair an agent (optional)
         </summary>
         <div class="panel">
-          <a href="https://github.com/LeonMiltiadou/foveo#local-setup" target="_blank" rel="noopener noreferrer">Pair from source</a> until the npm release.
-          <div class="command">
-            <code id="setup-cmd">npx -y foveo init</code>
-            <button id="copy-cmd-btn" aria-live="polite">Copy</button>
-          </div>
-          Works with Claude Code, Codex, Gemini, Cursor, Windsurf, Claude Desktop and Pi.
+          To send screenshots to your agent, use Node.js 22 and npm to <a href="https://github.com/LeonMiltiadou/foveo#local-setup" target="_blank" rel="noopener noreferrer">pair from source</a>.
         </div>
       </details>
       <details id="connection" name="config">

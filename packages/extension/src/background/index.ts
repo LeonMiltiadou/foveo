@@ -42,7 +42,7 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
       serverUrl: settings.serverUrl,
       openCount: 0,
       resolvedCount: 0,
-      error: 'Run `npx -y foveo init` or paste your pairing token.',
+      error: 'Open Foveo to pair from source or paste your pairing token.',
     };
   }
 
@@ -61,7 +61,7 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
         serverUrl: settings.serverUrl,
         openCount: 0,
         resolvedCount: 0,
-        error: 'Token mismatch. Copy the token from `foveo --print-token`.',
+        error: 'Token mismatch. Open Foveo and pair again from source.',
       };
     }
 
