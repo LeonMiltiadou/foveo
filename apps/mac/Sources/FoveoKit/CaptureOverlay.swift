@@ -9,7 +9,7 @@ final class CaptureController {
 
     enum Mode: String { case area, window }
 
-    /// Windows to leave out of the frozen image (the stack itself).
+    /// Always omit the stack. Captures started inside Studio also omit Studio itself.
     var excludedWindowNumbers: () -> [Int] = { [] }
 
     private var overlays: [CaptureOverlayWindow] = []
@@ -26,7 +26,16 @@ final class CaptureController {
         }
     }
 
-    func start(_ mode: Mode, pin: Bool = false) {
+    func capture(_ key: HotKeys.Key, excluding studio: Int? = nil) {
+        switch key {
+        case .pin: start(.area, pin: true, excluding: studio)
+        case .four: start(.area, excluding: studio)
+        case .eight: start(.window, excluding: studio)
+        case .nine: captureFullScreen(excluding: studio)
+        }
+    }
+
+    func start(_ mode: Mode, pin: Bool = false, excluding studio: Int? = nil) {
         guard !isCapturing else {
             Log.capture.debug("start.ignored reason=already-capturing")
             return
@@ -40,8 +49,9 @@ final class CaptureController {
         rememberFrontApp()
         Task {
             do {
-                let frozen = try await ScreenGrabber.freezeScreens(excluding: excludedWindowNumbers())
-                showOverlays(frozen: frozen, windows: ScreenGrabber.pickableWindows(), mode: mode)
+                let frozen = try await ScreenGrabber.freezeScreens(excluding: excludedWindowNumbers() + [studio].compactMap { $0 })
+                let windows = ScreenGrabber.pickableWindows().filter { Int($0.id) != studio }
+                showOverlays(frozen: frozen, windows: windows, mode: mode)
             } catch {
                 finish()
                 report(error)
@@ -49,7 +59,7 @@ final class CaptureController {
         }
     }
 
-    func captureFullScreen() {
+    func captureFullScreen(excluding studio: Int? = nil) {
         guard !isCapturing else {
             Log.capture.debug("start.ignored reason=already-capturing")
             return
@@ -62,7 +72,7 @@ final class CaptureController {
         Task {
             defer { isCapturing = false }
             do {
-                guard let shot = try await ScreenGrabber.freezeScreens(excluding: excludedWindowNumbers())
+                guard let shot = try await ScreenGrabber.freezeScreens(excluding: excludedWindowNumbers() + [studio].compactMap { $0 })
                     .first(where: { $0.screen == screen }) else {
                     Log.capture.error("fullscreen.no-screen screen=\(screen.displayID ?? 0)")
                     return

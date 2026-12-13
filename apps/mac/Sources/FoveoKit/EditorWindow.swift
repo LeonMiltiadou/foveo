@@ -24,13 +24,31 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
     }
 
     static func currentModel(for shot: Shot) -> EditorModel? {
+        if let canvas = FoveoStudioWindow.shared?.state.editor, key(canvas.model.shot) == key(shot) {
+            canvas.commitText()
+            return canvas.model
+        }
         guard let editor = openEditors[key(shot)] else { return nil }
         editor.canvas.commitText()
         return editor.model
     }
 
+    // Move a quick editor into Studio with its undo stack and unsaved notes intact.
+    static func takeModel(for shot: Shot) -> EditorModel? {
+        guard let editor = openEditors[key(shot)] else { return nil }
+        editor.canvas.commitText()
+        editor.returnTo = nil
+        editor.window?.close()
+        return editor.model
+    }
+
     static func open(_ shot: Shot, pin: Bool = false) {
         guard Outside.allows("editor") else { return }
+        if let studio = FoveoStudioWindow.shared,
+           (NSApp.isActive && studio.window?.isKeyWindow == true) || studio.state.editor.map({ key($0.model.shot) == key(shot) }) == true {
+            FoveoStudioWindow.edit(shot, pin: pin)
+            return
+        }
         if let existing = openEditors[key(shot)] {
             if pin {
                 existing.canvas.commitText()
@@ -96,25 +114,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private func save() -> Bool {
-        canvas.commitText()
-        guard model.markup != (model.shot.markup ?? Markup()) else { return true }
-        Log.editor.info("save file=\(self.model.shot.url.lastPathComponent, privacy: .public) items=\(self.model.markup.items.count) beautify=\(self.model.markup.beautify.enabled)")
-        guard model.shot.setMarkup(model.markup) else {
-            guard Outside.allows("save-alert") else { return false }
-            let alert = NSAlert()
-            alert.messageText = "Couldn't save your edits"
-            alert.informativeText = "Check that you can write to the image's folder, then try again. Your edits are still open here."
-            alert.runModal()
-            return false
-        }
-        LibraryIndex.shared.scheduleRescan()
-        // Another card for the same file (opened from the library vs the stack) picks up the new edits.
-        ShotStore.shared.shots.filter { $0 !== model.shot && $0.url == model.shot.url }.forEach { $0.refreshIfModified() }
-        return true
-    }
-
-    func windowShouldClose(_ sender: NSWindow) -> Bool { save() }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { canvas.saveEdits() }
 
     func windowWillClose(_ notification: Notification) {
         let tools = Dictionary(grouping: model.markup.items, by: \.tool.rawValue).mapValues(\.count)
@@ -130,7 +130,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
 
     private func saveCloseThen(_ next: AfterClose) {
         closedHow = next.rawValue
-        guard save() else { return }
+        guard canvas.saveEdits() else { return }
         let shot = model.shot
         window?.close()
         Log.editor.info("\(next.rawValue, privacy: .public) file=\(shot.url.lastPathComponent, privacy: .public)")
@@ -138,5 +138,25 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         case .copy: ActivityLog.via("editor") { Actions.copy(shot) }
         case .flatten: ActivityLog.via("editor") { Actions.flatten(shot) }
         }
+    }
+}
+
+extension CanvasView {
+    func saveEdits() -> Bool {
+        commitText()
+        guard model.markup != (model.shot.markup ?? Markup()) else { return true }
+        Log.editor.info("save file=\(self.model.shot.url.lastPathComponent, privacy: .public) items=\(self.model.markup.items.count) beautify=\(self.model.markup.beautify.enabled)")
+        guard model.shot.setMarkup(model.markup) else {
+            guard Outside.allows("save-alert") else { return false }
+            let alert = NSAlert()
+            alert.messageText = "Couldn't save your edits"
+            alert.informativeText = "Check that you can write to the image's folder, then try again. Your edits are still open here."
+            alert.runModal()
+            return false
+        }
+        if !Outside.isInert { LibraryIndex.shared.scheduleRescan() }
+        // Another card for the same file (opened from the library vs the stack) picks up the new edits.
+        ShotStore.shared.shots.filter { $0 !== model.shot && $0.url == model.shot.url }.forEach { $0.refreshIfModified() }
+        return true
     }
 }

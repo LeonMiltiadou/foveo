@@ -2,45 +2,6 @@ import AppKit
 import QuickLookThumbnailing
 import SwiftUI
 
-/// A recent tray of every shot under the library root, newest first, including shots already in folders.
-@MainActor
-final class LibraryWindowController: NSWindowController, NSWindowDelegate {
-    private static var shared: LibraryWindowController?
-    static let size = NSSize(width: 1040, height: 700)
-
-    static func show() {
-        guard Outside.allows("library-window") else { return }
-        let controller = shared ?? LibraryWindowController()
-        shared = controller
-        LibraryIndex.shared.start()
-        NSApp.activate()
-        controller.showWindow(nil)
-        controller.window?.makeKeyAndOrderFront(nil)
-        Log.library.info("library.open items=\(LibraryIndex.shared.items.count)")
-        ActivityLog.record(.libraryOpen, ["items": LibraryIndex.shared.items.count])
-    }
-
-    private init() {
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: Self.size),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered, defer: false
-        )
-        window.title = "Foveo"
-        window.minSize = NSSize(width: 720, height: 460)
-        window.isReleasedWhenClosed = false
-        window.setFrameAutosaveName("FoveoLibrary")
-        super.init(window: window)
-        window.delegate = self
-        let host = NSHostingView(rootView: LibraryView())
-        host.sizingOptions = []
-        window.contentView = host
-        if window.frame.origin == .zero { window.center() }
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-}
-
 enum LibraryFilter: Hashable {
     case all, annotated, starred, sent, folder(String)
 
@@ -80,87 +41,62 @@ enum LibraryFilter: Hashable {
     }
 }
 
-struct LibraryView: View {
+struct CapturesPane: View {
     @ObservedObject var index: LibraryIndex
-    @State private var selection: Set<URL>
-    @State private var filter = LibraryFilter.all
-    @State private var query = ""
+    @Binding var selection: Set<URL>
+    let filter: LibraryFilter
+    @Binding var query: String
+    let activity: InboxActivity
+    let state: StudioState
     @State private var sending = false
     @State private var notice: String?
     @State private var noticeID = 0
-
-    init(index: LibraryIndex? = nil, selection: Set<URL> = []) {
-        self.index = index ?? .shared
-        _selection = State(initialValue: selection)
-    }
 
     var body: some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let items = index.items.filter { filter.matches($0, query: search) }
         let chosen = items.filter { selection.contains($0.url) }
-        HSplitView {
-            VStack(spacing: 0) {
-                SidebarHeader(title: "Library")
-                List(selection: $filter) {
-                    ForEach(LibraryFilter.sections, id: \.self) { section in
-                        Label(section.title, systemImage: section.symbol).tag(section).padding(.vertical, 4)
-                    }
-                    let folders = Set(index.items.compactMap(\.folder)).sorted()
-                    if !folders.isEmpty {
-                        Section("Folders") {
-                            ForEach(folders, id: \.self) { folder in
-                                Label(folder, systemImage: "folder").lineLimit(1).truncationMode(.middle)
-                                    .tag(LibraryFilter.folder(folder)).padding(.vertical, 3)
-                            }
-                        }
-                    }
-                }.listStyle(.sidebar).scrollContentBackground(.hidden)
-                Button {
-                    guard Outside.allows("finder") else { return }
-                    NSWorkspace.shared.open(Library.root)
-                } label: { Label("Show in Finder", systemImage: "folder") }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).padding(18)
-            }
-            .frame(minWidth: 174, idealWidth: 196, maxWidth: 220).background(Color.primary.opacity(0.035))
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
+            HStack {
+                Text(filter.title).font(.title2.bold()).lineLimit(1)
+                Text("\(items.count)").monospacedDigit().foregroundStyle(.secondary)
+                Spacer()
                 HStack {
-                    Text(filter.title).font(.title2.bold()).lineLimit(1)
-                    Text("\(items.count)").monospacedDigit().foregroundStyle(.secondary)
-                    Spacer()
-                    HStack {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField("Search captures", text: $query).textFieldStyle(.plain)
-                        if !query.isEmpty {
-                            Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                                .buttonStyle(.plain).accessibilityLabel("Clear search")
-                        }
-                    }.padding(8).frame(maxWidth: 240).studioCard(radius: 9)
-                }.padding(.horizontal, 18).padding(.vertical, 14)
-                Divider()
-                if items.isEmpty {
-                    if index.isScanning {
-                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        EmptyLibrary(filter: filter, searching: !search.isEmpty)
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search captures", text: $query).textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).accessibilityLabel("Clear search")
                     }
+                }.padding(8).frame(maxWidth: 240).studioCard(radius: 9)
+            }.padding(.horizontal, 18).padding(.vertical, 14)
+            Divider()
+            if items.isEmpty {
+                if index.isScanning {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if filter == .all && search.isEmpty {
+                    StudioEmpty(inbox: false, activity: activity, state: state)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    LibraryGrid(items: items, selection: $selection, notify: show)
+                    EmptyLibrary(filter: filter, searching: !search.isEmpty)
                 }
-                if !chosen.isEmpty {
-                    Divider()
-                    ViewThatFits(in: .horizontal) {
-                        actions(chosen, compact: false)
-                        actions(chosen, compact: true)
-                    }
-                    .padding(12).background(.bar)
-                }
+            } else {
+                LibraryGrid(items: items, selection: $selection, notify: show)
             }
-            .frame(minWidth: 450, maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .bottom) {
-                if let notice {
-                    StatusPill(title: notice).background(.regularMaterial, in: Capsule())
-                        .padding(.bottom, 62).allowsHitTesting(false)
+            if !chosen.isEmpty {
+                Divider()
+                ViewThatFits(in: .horizontal) {
+                    actions(chosen, compact: false)
+                    actions(chosen, compact: true)
                 }
+                .padding(12).background(.bar)
+            }
+        }
+        .frame(minWidth: 450, maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            if let notice {
+                StatusPill(title: notice).background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 62).allowsHitTesting(false)
             }
         }
         .tint(FoveoTheme.ink)
@@ -173,11 +109,7 @@ struct LibraryView: View {
         let starred = chosen.allSatisfy(\.kept)
         return HStack(spacing: 8) {
             Button {
-                for item in chosen {
-                    Usage.setKeep(item.url, !starred)
-                    ShotStore.shared.fileChanged(item.url)
-                }
-                index.scheduleRescan()
+                LibraryActions.star(chosen, keep: !starred, index: index)
             } label: { Image(systemName: starred ? "star.fill" : "star") }
                 .help(starred ? "Remove star" : "Star and keep").accessibilityLabel(starred ? "Unstar" : "Star")
             if !compact { Text("\(chosen.count) selected").foregroundStyle(.secondary).monospacedDigit() }
@@ -260,10 +192,12 @@ extension LibraryIndex.Item {
 
 struct LibraryTile: View {
     /// Room under the picture for the name and one line of detail.
-    static let captionHeight: CGFloat = 42
+    static let actionHeight: CGFloat = 36
+    static let captionHeight: CGFloat = 44 + actionHeight
 
     let item: LibraryIndex.Item
     let selected: Bool
+    @State private var sending = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -304,9 +238,27 @@ struct LibraryTile: View {
                 }
             }
             .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+            HStack(spacing: 5) {
+                Button { LibraryActions.open(item) } label: {
+                    Label(item.kind == .still ? "Pin for AI" : "Open", systemImage: item.kind == .still ? "pin" : "play")
+                }.buttonStyle(StudioButton(small: true))
+                if item.kind == .still {
+                    SendToAI(shots: [Shot(url: item.url, created: item.created, loadPreview: false)],
+                             placement: .tile, showing: $sending)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    LibraryActions.star([item], keep: !item.kept, index: .shared)
+                } label: {
+                    Image(systemName: item.kept ? "star.fill" : "star")
+                        .foregroundStyle(item.kept ? Color.yellow : .secondary)
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(item.kept ? "Unstar" : "Star").accessibilityLabel(item.kept ? "Unstar" : "Star")
+            }.frame(height: 28)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .contentShape(Rectangle())
+        .onChange(of: item.url) { sending = false }
     }
 }
 
@@ -356,7 +308,17 @@ enum LibraryActions {
     static func open(_ item: LibraryIndex.Item) {
         Log.library.info("library.item-open kind=\(item.kind.rawValue, privacy: .public)")
         ActivityLog.record(.libraryOpenItem, ["kind": item.kind.rawValue])
-        Actions.edit(Shot(url: item.url, created: item.created))
+        let shot = Shot(url: item.url, created: item.created)
+        if item.kind == .still { FoveoStudioWindow.edit(shot) }
+        else { Actions.edit(shot) }
+    }
+
+    static func star(_ items: [LibraryIndex.Item], keep: Bool, index: LibraryIndex) {
+        for item in items {
+            Usage.setKeep(item.url, keep)
+            ShotStore.shared.fileChanged(item.url)
+        }
+        index.scheduleRescan()
     }
 
     static func addToStack(_ items: [LibraryIndex.Item]) {

@@ -8,6 +8,18 @@ struct NearbyMachine: Identifiable, Hashable, Sendable {
     var id: String { address.host ?? address.absoluteString }
     var title: String { (id.components(separatedBy: ".").first ?? id) + " · " + network }
 
+    private static let httpsPorts = [443, 8443, 8448]
+    private static let tailscalePorts = httpsPorts + [47832]
+
+    var portPreference: Int {
+        Self.tailscalePorts.firstIndex(of: address.port ?? 443) ?? Self.tailscalePorts.count
+    }
+
+    static func bonjour(_ host: String, advertisedPort: Int) -> [Self] {
+        let ports = [advertisedPort] + httpsPorts.filter { $0 != advertisedPort }
+        return candidates(host, network: "Nearby", ports: ports)
+    }
+
     static func candidates(_ dnsName: String, network: String, ports: [Int]) -> [Self] {
         let host = dnsName.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
         guard !host.isEmpty, host.utf8.count <= 253,
@@ -16,47 +28,70 @@ struct NearbyMachine: Identifiable, Hashable, Sendable {
                   $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
               }) else { return [] }
         return ports.compactMap { port in
-            guard let url = try? BridgeClient.endpoint("https://\(host):\(port)"), !BridgeClient.local(url) else { return nil }
+            let suffix = port == 443 ? "" : ":\(port)"
+            guard let url = try? BridgeClient.endpoint("https://\(host)\(suffix)"), !BridgeClient.local(url) else { return nil }
             return Self(address: url, network: network)
         }
     }
 
     static func tailscale(_ data: Data) -> [Self] {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? JSONObject,
-              let me = root["Self"] as? JSONObject, let user = me["UserID"] as? Int, user > 0,
+              let me = root["Self"] as? JSONObject,
               let peers = root["Peer"] as? [String: JSONObject] else { return [] }
+
+        // Tagged machines have synthetic owners. Match the full MagicDNS suffix after
+        // the machine label, so a shared node or a nested foreign domain cannot match.
+        func labels(_ machine: JSONObject) -> [Substring] {
+            var name = machine.string("DNSName").lowercased()
+            if name.hasSuffix(".") { name.removeLast() }
+            return name.split(separator: ".", omittingEmptySubsequences: false)
+        }
+        let own = labels(me)
+        guard own.count >= 3, own.allSatisfy({ !$0.isEmpty }) else { return [] }
         return peers.values.flatMap { peer -> [Self] in
-            guard peer["Online"] as? Bool == true, peer["UserID"] as? Int == user,
-                  peer.string("DNSName") != me.string("DNSName") else { return [] }
-            return candidates(peer.string("DNSName"), network: "Tailscale", ports: [8448, 47832])
+            guard peer["Online"] as? Bool == true, peer["ShareeNode"] as? Bool != true else { return [] }
+            let name = labels(peer)
+            guard name.count == own.count, !name[0].isEmpty, name[0] != own[0],
+                  name.dropFirst() == own.dropFirst() else { return [] }
+            return candidates(peer.string("DNSName"), network: "Tailscale", ports: tailscalePorts)
         }
     }
 
     static func readTailscale() -> [Self] {
-        let paths = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
-        guard let path = paths.first(where: FileManager.default.isExecutableFile(atPath:)) else { return [] }
+        let paths = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
+                     "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
+        for path in paths where FileManager.default.isExecutableFile(atPath: path) {
+            if let status = readStatus(at: path) { return tailscale(status) }
+        }
+        return []
+    }
+
+    private static func readStatus(at path: String) -> Data? {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = ["status", "--json"]
-        process.environment = ["TERM": "dumb"]
+        var environment = ProcessInfo.processInfo.environment
+        environment["TERM"] = "dumb"
+        process.environment = environment
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
-        do { try process.run() } catch { return [] }
+        do { try process.run() } catch { return nil }
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
             if process.isRunning { process.terminate() }
         }
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return process.terminationStatus == 0 ? tailscale(output) : []
+        return process.terminationStatus == 0 && !output.isEmpty ? output : nil
     }
 
     // Never send credentials to a candidate. Older bridges require auth even for health.
     func available() async -> Bool {
+        guard address.scheme == "https" else { return false }
         func probe(_ url: URL) async throws -> (Data, Int) {
             var request = URLRequest(url: url, timeoutInterval: 2)
             request.cachePolicy = .reloadIgnoringLocalCacheData
-            let (data, response) = try await BridgeClient.session.data(for: request)
+            let (data, response) = try await BridgeClient.discoverySession.data(for: request)
             return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
         do {
@@ -117,20 +152,25 @@ final class PeerDiscovery: NSObject, @preconcurrency NetServiceDelegate {
 
     func netServiceDidResolveAddress(_ sender: NetService) {
         guard resolving.contains(sender), let host = sender.hostName else { return }
-        probe(NearbyMachine.candidates(host, network: "Nearby", ports: Array(Set([sender.port, 8448]))))
+        probe(NearbyMachine.bonjour(host, advertisedPort: sender.port))
     }
 
     private func probe(_ candidates: [NearbyMachine]) {
         for machine in Set(candidates) {
             probes.append(Task {
                 guard await machine.available(), !Task.isCancelled else { return }
-                if let index = machines.firstIndex(where: { $0.id == machine.id }) {
-                    if machine.address.port == 8448 { machines[index] = machine }
-                } else {
-                    machines.append(machine)
-                    machines.sort { $0.title < $1.title }
-                }
+                recordAvailable(machine)
             })
+        }
+    }
+
+    // Requests run concurrently. Keep the preferred verified endpoint even if it replied first.
+    func recordAvailable(_ machine: NearbyMachine) {
+        if let index = machines.firstIndex(where: { $0.id == machine.id }) {
+            if machine.portPreference < machines[index].portPreference { machines[index] = machine }
+        } else {
+            machines.append(machine)
+            machines.sort { $0.title < $1.title }
         }
     }
 }

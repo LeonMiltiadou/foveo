@@ -14,18 +14,66 @@ struct SetupTests {
         #expect(BridgeSetup.detectedAgents(home: home) { _ in false }.isEmpty)
     }
 
-    @Test func onlyOnlineMachinesOwnedByTheSameUserAreCandidates() {
+    @Test func onlyOnlineUnsharedMachinesInTheTailnetAreCandidates() {
         let data = Data("""
         {"Self":{"UserID":41,"DNSName":"me.example.ts.net."},"Peer":{
           "a":{"Online":true,"UserID":41,"DNSName":"studio.example.ts.net."},
           "b":{"Online":false,"UserID":41,"DNSName":"sleeping.example.ts.net."},
-          "c":{"Online":true,"UserID":42,"DNSName":"guest.example.ts.net."},
+          "c":{"Online":true,"ShareeNode":true,"UserID":42,"DNSName":"guest.example.ts.net."},
           "d":{"Online":true,"UserID":41,"DNSName":"bad.example/path"},
           "e":{"Online":true,"UserID":41,"DNSName":"me.example.ts.net."}}}
         """.utf8)
         #expect(NearbyMachine.tailscale(data).map(\.address.absoluteString) ==
-                ["https://studio.example.ts.net:8448", "https://studio.example.ts.net:47832"])
+                ["https://studio.example.ts.net", "https://studio.example.ts.net:8443",
+                 "https://studio.example.ts.net:8448", "https://studio.example.ts.net:47832"])
         #expect(NearbyMachine.tailscale(Data()).isEmpty)
+    }
+
+    @Test func discoveryUsesMagicDNSInsteadOfOwnerForTaggedAndTeamMachines() {
+        let data = Data("""
+        {"Self":{"UserID":41,"DNSName":"Me.Example.ts.net."},"Peer":{
+          "a":{"Online":true,"UserID":99,"Tags":["tag:studio"],"DNSName":"tagged.example.ts.net."},
+          "b":{"Online":true,"UserID":42,"DNSName":"team.example.ts.net"},
+          "c":{"Online":true,"ShareeNode":true,"Tags":["tag:studio"],"DNSName":"shared.example.ts.net."},
+          "d":{"Online":true,"UserID":41,"DNSName":"same-owner.foreign.ts.net."},
+          "e":{"Online":true,"DNSName":"other.sub.example.ts.net."},
+          "f":{"Online":true,"DNSName":"me.example.ts.net"},
+          "g":{"Online":true,"DNSName":"other.notexample.ts.net."},
+          "h":{"Online":false,"Tags":["tag:studio"],"DNSName":"offline.example.ts.net."}}}
+        """.utf8)
+        let peers = NearbyMachine.tailscale(data)
+        #expect(Set(peers.map(\.id)) == ["tagged.example.ts.net", "team.example.ts.net"])
+        #expect(peers.count == 8)
+        #expect(peers.allSatisfy { $0.address.scheme == "https" && [443, 8443, 8448, 47832].contains($0.address.port ?? 443) })
+        let missing = Data(#"{"Self":{},"Peer":{"a":{"Online":true,"DNSName":"unknown.example.ts.net."}}}"#.utf8)
+        #expect(NearbyMachine.tailscale(missing).isEmpty)
+    }
+
+    @Test func verifiedEndpointsPreferStandardHTTPSRegardlessOfArrivalOrder() throws {
+        let data = Data("""
+        {"Self":{"DNSName":"me.example.ts.net."},"Peer":{
+          "a":{"Online":true,"DNSName":"studio.example.ts.net."}}}
+        """.utf8)
+        let peers = NearbyMachine.tailscale(data)
+        #expect(peers.map { $0.address.port ?? 443 } == [443, 8443, 8448, 47832])
+        let standard = try #require(peers.first)
+        #expect(standard.address.port == nil)
+        #expect(try BridgeClient.endpoint(standard.address.absoluteString).absoluteString == "https://studio.example.ts.net")
+        for start in peers.indices {
+            let discovery = PeerDiscovery()
+            for candidate in peers[start...].reversed() { discovery.recordAvailable(candidate) }
+            for candidate in peers[start...] { discovery.recordAvailable(candidate) }
+            #expect(discovery.machines == [peers[start]])
+        }
+    }
+
+    @Test func bonjourTriesAdvertisedPortAndUniqueHTTPSAlternatives() {
+        let custom = NearbyMachine.bonjour("studio.local.", advertisedPort: 9999)
+        #expect(custom.map { $0.address.port ?? 443 } == [9999, 443, 8443, 8448])
+        #expect(custom.allSatisfy { $0.address.scheme == "https" })
+        let common = NearbyMachine.bonjour("studio.local.", advertisedPort: 8443)
+        #expect(common.map(\.address.absoluteString) ==
+                ["https://studio.local:8443", "https://studio.local", "https://studio.local:8448"])
     }
 
     @Test func inertDiscoveryDoesNotStartBrowsing() async {

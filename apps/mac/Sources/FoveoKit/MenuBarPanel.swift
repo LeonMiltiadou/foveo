@@ -8,6 +8,11 @@ struct MenuBarPanel: View {
     var close: () -> Void
     var send: (Shot) -> Void
 
+    func openStudio(_ show: @MainActor (StudioPage?) -> Void = { FoveoStudioWindow.show($0) }) {
+        close()
+        show(nil)
+    }
+
     static func recent(_ items: [LibraryIndex.Item], stack: [Shot]) -> [LibraryIndex.Item] {
         // The index can still be scanning when a capture lands.
         var seen = Set<URL>()
@@ -22,7 +27,9 @@ struct MenuBarPanel: View {
     private var inbox: some View {
         VStack(spacing: 8) {
             HStack {
-                Label("AI Inbox", systemImage: "tray").font(.headline)
+                Button { close(); FoveoStudioWindow.show(.inbox) } label: {
+                    Label("AI Inbox", systemImage: "tray").font(.headline)
+                }.buttonStyle(.plain).help("Open AI Inbox")
                 if activity.receiptsUnavailable && !activity.recent.isEmpty {
                     Text("Last known").font(.caption).foregroundStyle(.secondary)
                 }
@@ -70,6 +77,8 @@ struct MenuBarPanel: View {
             HStack {
                 FoveoMark(size: 26)
                 Text("Foveo").font(.title3.bold())
+                Button { close(); WelcomeWindow.show() } label: { Image(systemName: "questionmark.circle") }
+                    .buttonStyle(.plain).help("Setup Guide").accessibilityLabel("Setup Guide")
                 Spacer()
                 Text(activity.remote ? (activity.clients.isEmpty ? "Remote Machine" : activity.clients.joined(separator: ", ")) : "This Mac")
                     .lineLimit(1).foregroundStyle(.secondary)
@@ -77,12 +86,7 @@ struct MenuBarPanel: View {
             CaptureTiles { key in
                 close()
                 DispatchQueue.main.async {
-                    switch key {
-                    case .pin: CaptureController.shared.start(.area, pin: true)
-                    case .four: CaptureController.shared.start(.area)
-                    case .eight: CaptureController.shared.start(.window)
-                    case .nine: CaptureController.shared.captureFullScreen()
-                    }
+                    CaptureController.shared.capture(key)
                 }
             }
             inbox
@@ -101,11 +105,9 @@ struct MenuBarPanel: View {
             }
             Divider()
             HStack(spacing: 12) {
-                Button { close(); LibraryWindowController.show() } label: {
-                    HStack(spacing: 4) { Text("Library"); Keycap("⌘L") }
+                Button { openStudio() } label: {
+                    HStack(spacing: 4) { Text("Open Studio"); Keycap("⌘L") }
                 }.keyboardShortcut("l")
-                Spacer()
-                Button("Setup Guide") { close(); WelcomeWindow.show() }
                 Spacer()
                 Button { close(); SettingsWindowController.show() } label: {
                     HStack(spacing: 4) { Text("Settings"); Keycap("⌘,") }

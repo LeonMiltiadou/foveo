@@ -224,7 +224,7 @@ final class StackPanelController {
     /// One of Foveo's own editor windows is what you're looking at.
     private static var editorInFront: Bool {
         guard NSApp.isActive, let key = NSApp.keyWindow, key.isVisible else { return false }
-        return key.windowController is EditorWindowController
+        return key.windowController is EditorWindowController || (key.windowController as? FoveoStudioWindow)?.state.editor != nil
     }
 
     // MARK: Layout

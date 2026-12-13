@@ -9,6 +9,7 @@ struct EditorView: View {
     let flatten: () -> Void
     let done: () -> Void
     @State var activity = InboxActivity()
+    var inline = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,7 +36,7 @@ struct EditorView: View {
             }
         }
         .studioChrome()
-        .modifier(ObserveInbox(activity: activity))
+        .modifier(ObserveInbox(activity: activity, enabled: !inline))
         .onChange(of: model.markup.pins.count) { before, after in
             if after > before { model.showsPins = true }
         }
@@ -81,16 +82,20 @@ struct EditorView: View {
             .menuIndicator(.hidden)
             .fixedSize()
 
-            ConnectPill(activity: activity, compact: toolsMenu).frame(maxWidth: toolsMenu ? 22 : 152)
+            if !inline {
+                ConnectPill(activity: activity, compact: toolsMenu).frame(maxWidth: toolsMenu ? 22 : 152)
+            }
             Button(action: copy) {
-                if toolsMenu { Image(systemName: "doc.on.doc") } else { Text("Copy  ⌘C") }
+                if toolsMenu && !inline { Image(systemName: "doc.on.doc") } else { Text("Copy  ⌘C") }
             }
             .buttonStyle(StudioButton(small: true))
             .help("Copy with annotations and close (⌘C)")
             SendToAI(shots: [model.shot], placement: .editor, showing: $model.sending)
-            Button("Done", action: done)
-                .buttonStyle(.plain).foregroundStyle(.secondary)
-                .help("Keep edits and close (Return)")
+            if !inline {
+                Button("Done", action: done)
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help("Keep edits and close (Return)")
+            }
         }
         .buttonStyle(.plain).padding(.horizontal, compact ? 8 : 14)
     }

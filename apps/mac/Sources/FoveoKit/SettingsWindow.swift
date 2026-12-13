@@ -2,45 +2,12 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
-/// Foveo › Settings (⌘,). Everything you'd tweak once and forget, kept out of the menu bar menu.
+/// All entry points share Studio's settings pane.
 @MainActor
-final class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    private static var shared: SettingsWindowController?
+enum SettingsWindowController {
     static let size = CGSize(width: 760, height: 514)
-
-    static func showBridge() {
-        guard Outside.allows("settings-window") else { return }
-        UserDefaults.standard.set(SettingsSection.bridge.rawValue, forKey: DefaultsKey.settingsTab)
-        show()
-    }
-
-    static func show() {
-        guard Outside.allows("settings-window") else { return }
-        let controller = shared ?? SettingsWindowController()
-        shared = controller
-        NSApp.activate()
-        controller.showWindow(nil)
-        controller.window?.makeKeyAndOrderFront(nil)
-    }
-
-    private init() {
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: Self.size),
-            styleMask: [.titled, .closable],
-            backing: .buffered, defer: false
-        )
-        window.title = "Foveo Settings"
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsView(model: SettingsModel()))
-        window.center()
-        super.init(window: window)
-        window.delegate = self
-    }
-
-    // Discard any unsaved pairing details when Settings closes.
-    func windowWillClose(_ notification: Notification) { Self.shared = nil }
-
-    required init?(coder: NSCoder) { fatalError() }
+    static func showBridge() { FoveoStudioWindow.show(.settings, section: .bridge) }
+    static func show() { FoveoStudioWindow.show(.settings) }
 }
 
 extension Notification.Name {
@@ -159,46 +126,20 @@ enum SettingsSection: String, CaseIterable {
     }
 }
 
-private struct SettingsView: View {
-    @ObservedObject var model: SettingsModel
-    @AppStorage(DefaultsKey.settingsTab) private var section = SettingsSection.general
-
-    var body: some View {
-        SettingsContent(model: model, section: $section)
-            .frame(width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
-    }
-}
-
 struct SettingsContent: View {
     @ObservedObject var model: SettingsModel
     @Binding var section: SettingsSection
     @State var setup = BridgeSetup()
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                SidebarHeader(title: "Foveo")
-                ForEach(SettingsSection.allCases, id: \.self) { option in
-                    Button { section = option } label: {
-                        HStack(spacing: 9) {
-                            Image(systemName: option.symbol).frame(width: 20)
-                            Text(option.title)
-                            Spacer()
-                        }.padding(.horizontal, 11).frame(height: 34)
-                            .foregroundStyle(section == option ? FoveoTheme.ink : Color.primary)
-                            .background(section == option ? FoveoTheme.cyan.opacity(0.16) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 8))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).padding(.horizontal, 10)
-                    .accessibilityAddTraits(section == option ? .isSelected : [])
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Settings").font(.title.bold()).padding(.bottom, 16)
+            Picker("Settings", selection: $section) {
+                ForEach([SettingsSection.bridge] + SettingsSection.allCases.filter { $0 != .bridge }, id: \.self) { option in
+                    Text(option.title).tag(option)
                 }
-                Spacer()
-            }
-            .frame(width: 202).background(Color.primary.opacity(0.035))
-            Divider()
-            VStack(alignment: .leading, spacing: 0) {
-                Text(section.title).font(.title.bold()).padding(.horizontal, 20).padding(.top, 20)
+            }.pickerStyle(.segmented).labelsHidden().padding(.bottom, 12)
+            Group {
                 switch section {
                 case .general: general
                 case .bridge: BridgeSettingsView(setup: setup)
@@ -209,7 +150,11 @@ struct SettingsContent: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .tint(FoveoTheme.ink)
+        .padding(24)
+        .frame(maxWidth: 860)
+        .frame(maxWidth: .infinity)
+        .scrollContentBackground(.hidden)
+        .studioChrome()
     }
 
     private static func shrinkLabel(_ seconds: Double) -> String {
