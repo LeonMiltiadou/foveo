@@ -7,7 +7,7 @@ import {
   type SendPinsPayload,
   type SendPinsResult,
 } from '../shared/types';
-import { isLoopbackBridgeUrl, normalizeServerUrl } from '../shared/url';
+import { isLoopbackBridgeUrl, normalizeServerUrl, parseServerUrl } from '../shared/url';
 import { compositeAnnotatedScreenshot } from './compositor';
 
 const STORAGE_KEY = 'foveoSettings';
@@ -42,12 +42,13 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
       serverUrl: settings.serverUrl,
       openCount: 0,
       resolvedCount: 0,
-      error: 'Open Foveo to pair from source or paste your pairing token.',
+      error: 'Open Foveo to pair with a link or short code.',
     };
   }
 
   try {
     const res = await fetch(`${settings.serverUrl}/health`, {
+      redirect: 'error',
       signal: AbortSignal.timeout(2500),
       method: 'GET',
       headers: {
@@ -159,6 +160,7 @@ async function fetchBridgeTargets(): Promise<BridgeTargetsResult> {
 
   try {
     const res = await fetch(`${settings.serverUrl}/targets`, {
+      redirect: 'error',
       method: 'GET',
       headers: {
         'X-Foveo-Token': settings.token,
@@ -208,6 +210,7 @@ async function handleSendPins(payload: SendPinsPayload): Promise<SendPinsResult>
   }
 
   const response = await fetch(`${settings.serverUrl}/pins`, {
+    redirect: 'error',
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -263,12 +266,13 @@ async function handleSendPins(payload: SendPinsPayload): Promise<SendPinsResult>
   };
 }
 
-async function handlePairWithNonce(
+async function handlePair(
   bridgeUrl: string,
-  nonce: string,
+  credential: { nonce: string } | { code: string },
 ): Promise<{ ok: boolean; bridgeUrl?: string; health?: BridgeHealthResult; error?: string }> {
-  const normalizedBridgeUrl = normalizeServerUrl(bridgeUrl);
-  if (!isLoopbackBridgeUrl(normalizedBridgeUrl)) {
+  const normalizedBridgeUrl = parseServerUrl(bridgeUrl);
+  if (!normalizedBridgeUrl) return { ok: false, error: 'Use an HTTPS or local bridge URL.' };
+  if ('nonce' in credential && !isLoopbackBridgeUrl(normalizedBridgeUrl)) {
     return { ok: false, error: 'Auto-pairing is only allowed for localhost bridges.' };
   }
 
@@ -279,33 +283,36 @@ async function handlePairWithNonce(
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ nonce }),
+      body: JSON.stringify(credential),
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
     });
   } catch {
-    return { ok: false, error: 'Could not reach local Foveo bridge.' };
+    return { ok: false, error: 'Could not reach the bridge. Check the URL.' };
   }
 
   const data = (await response.json().catch(() => ({}))) as {
     ok?: boolean;
     token?: string;
-    bridgeUrl?: string;
     error?: string;
   };
 
-  if (!response.ok || !data.ok || typeof data.token !== 'string' || !data.token.trim()) {
+  if (!response.ok || !data?.ok || typeof data.token !== 'string' || !data.token.trim()) {
+    if ('code' in credential) {
+      const error = response.status === 429 ? 'Too many attempts. Try again in 5 minutes.'
+        : response.status === 401 ? 'Invalid or expired code. Run foveo pair again.'
+        : 'Pairing failed. Check the URL and bridge version.';
+      return { ok: false, error };
+    }
     return {
       ok: false,
-      error: data.error || `Pairing rejected (HTTP ${response.status}).`,
+      error: data?.error || `Pairing rejected (HTTP ${response.status}).`,
     };
   }
 
-  const targetUrl =
-    typeof data.bridgeUrl === 'string' && isLoopbackBridgeUrl(data.bridgeUrl)
-      ? normalizeServerUrl(data.bridgeUrl)
-      : normalizedBridgeUrl;
-
+  // A remote bridge may report its own loopback address behind an HTTPS proxy.
   const saved = await saveSettings({
-    serverUrl: targetUrl,
+    serverUrl: normalizedBridgeUrl,
     token: data.token.trim(),
   });
 
@@ -378,16 +385,15 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         return;
       }
 
-      case 'GET_SETTINGS': {
-        const settings = await loadSettings();
-        sendResponse(settings);
+      case 'GET_BRIDGE_URL': {
+        sendResponse((await loadSettings()).serverUrl);
         return;
       }
 
       case 'SAVE_SETTINGS': {
         const saved = await saveSettings(message.settings);
         const health = await checkBridgeHealth(saved);
-        sendResponse({ settings: saved, health });
+        sendResponse({ health });
         return;
       }
 
@@ -415,8 +421,10 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         return;
       }
 
+      case 'PAIR_WITH_CODE':
       case 'PAIR_WITH_NONCE': {
-        const result = await handlePairWithNonce(message.bridgeUrl, message.nonce);
+        const result = await handlePair(message.bridgeUrl,
+          message.type === 'PAIR_WITH_CODE' ? { code: message.code } : { nonce: message.nonce });
         sendResponse(result);
         return;
       }
@@ -440,6 +448,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         const qs = new URLSearchParams({ status: 'all' });
         if (message.url) qs.set('url', message.url);
         const res = await fetch(`${settings.serverUrl}/pins?${qs.toString()}`, {
+          redirect: 'error',
           headers: { 'X-Foveo-Token': settings.token },
         });
         if (!res.ok) {
@@ -458,6 +467,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
           return;
         }
         const res = await fetch(`${settings.serverUrl}/pins`, {
+          redirect: 'error',
           method: 'DELETE',
           headers: { 'X-Foveo-Token': settings.token },
         });

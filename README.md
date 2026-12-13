@@ -34,6 +34,8 @@ node packages/mcp/dist/cli.js init --local --no-open
 2. Open or reload your agent. If setup found no agents, add the printed MCP configuration to your client first.
 3. Save a pin, choose **Send to Agent** and paste the copied batch prompt into chat. The pins turn green when your agent calls `resolve_pins`. If the agent is offline, **Copy instead** still works.
 
+**Using a remote bridge?** [Get a one-time code](packages/mcp/README.md#pair-another-device) on the bridge computer. In Chrome, open **Manual / Remote HTTPS bridge**, enter the HTTPS address and code, then choose **Pair & Connect**.
+
 Setup supports Claude Code, Codex, Gemini, Cursor, Windsurf, Claude Desktop and Pi. See the [CLI guide](packages/mcp/README.md) for skill installation, pairing, the desktop payload and optional webhooks.
 
 ### Mac

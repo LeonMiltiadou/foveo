@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { BRIDGE_HOST, SERVER_VERSION, verifyToken } from './config.js';
-import { PairingManager, renderPairingPageHtml } from './pairing.js';
+import { DEFAULT_PAIR_TTL_MS, PairingManager, renderPairingPageHtml } from './pairing.js';
 import { createPinMcpServer } from './server.js';
 import type { PinStore } from './store.js';
 import type {
@@ -409,7 +409,7 @@ export function createBridgeServerContext(options: {
 
     if (pathname === '/pair/redeem') {
       const checkPairOrigin = (o: string | undefined) => isAllowedPairRedeemOrigin(o, actualPort);
-      if (!checkPairOrigin(origin)) {
+      if (origin !== undefined && !checkPairOrigin(origin)) {
         res.statusCode = 403;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.end(JSON.stringify({ ok: false, error: 'Origin not allowed for pairing' }));
@@ -429,28 +429,32 @@ export function createBridgeServerContext(options: {
       }
 
       try {
-        const body = (await readJsonBody(req)) as { nonce?: string };
-        const result = pairing.redeemNonce(body?.nonce);
-        if (!result.ok) {
-          const message =
-            result.reason === 'expired'
-              ? 'Pairing link expired. Request a fresh link from the local CLI.'
-              : 'Invalid or already used pairing link.';
-          sendJson(res, 401, { ok: false, error: message }, origin, checkPairOrigin);
+        const body = (await readJsonBody(req)) as { nonce?: string; code?: unknown };
+        if (body?.code !== undefined) {
+          const result = pairing.redeemCode(body.code);
+          if (!result.ok) {
+            sendJson(res, result.reason === 'rate_limited' ? 429 : 401, { error: result.reason }, origin, checkPairOrigin);
+            return;
+          }
+          // The caller knows the remote URL. Our local address may point at a different machine.
+          sendJson(res, 200, { ok: true, token }, origin, checkPairOrigin);
           return;
         }
 
-        sendJson(
-          res,
-          200,
-          {
-            ok: true,
-            token,
-            bridgeUrl,
-          },
-          origin,
-          checkPairOrigin,
-        );
+        // Browser links still require an explicit, trusted Origin.
+        if (!checkPairOrigin(origin)) {
+          sendJson(res, 403, { ok: false, error: 'Origin required for pairing links' });
+          return;
+        }
+        const result = pairing.redeemNonce(body?.nonce);
+        if (!result.ok) {
+          const message = result.reason === 'expired'
+            ? 'Pairing link expired. Request a fresh link from the local CLI.'
+            : 'Invalid or already used pairing link.';
+          sendJson(res, 401, { ok: false, error: message }, origin, checkPairOrigin);
+          return;
+        }
+        sendJson(res, 200, { ok: true, token, bridgeUrl }, origin, checkPairOrigin);
       } catch (err: unknown) {
         if (err instanceof HttpError) {
           sendJson(res, err.statusCode, { ok: false, error: err.message }, origin, checkPairOrigin);
@@ -596,6 +600,17 @@ export function createBridgeServerContext(options: {
         }
         const targetsResponse = await fetchTargetsFromWebhook(targetsUrl, targetsToken);
         sendJson(res, 200, targetsResponse, origin);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/pair/code') {
+        const body = await readJsonBody(req) as { ttlMs?: number };
+        if (!body || typeof body !== 'object' || Array.isArray(body) ||
+            (body.ttlMs !== undefined && !Number.isFinite(body.ttlMs))) {
+          sendJson(res, 400, { error: 'Expected an object with optional numeric ttlMs' }, origin);
+          return;
+        }
+        sendJson(res, 200, { ok: true, ...pairing.createCode(body.ttlMs) }, origin);
         return;
       }
 
@@ -784,69 +799,40 @@ export async function probeExistingBridge(host: string, port: number, token: str
   });
 }
 
-export async function requestPairNonceFromRunningBridge(
-  host: string,
-  port: number,
-  token: string,
-): Promise<{ ok: true; nonce: string; pairUrl: string; expiresInMs: number } | { ok: false }> {
-  // Never transmit X-Foveo-Token until the listener cryptographically proves it holds the user's token
-  const verified = await probeExistingBridge(host, port, token);
-  if (!verified) {
-    return { ok: false };
-  }
-
-  return new Promise((resolve) => {
-    const req = http.request(
-      {
-        host,
-        port,
-        path: '/pair/create',
-        method: 'POST',
-        headers: {
-          'X-Foveo-Token': token,
-          'Content-Type': 'application/json',
-        },
-        timeout: 1500,
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
-        res.on('end', () => {
-          if (res.statusCode !== 201 && res.statusCode !== 200) {
-            resolve({ ok: false });
-            return;
-          }
-          try {
-            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-              ok?: boolean;
-              nonce?: string;
-              pairUrl?: string;
-              expiresInMs?: number;
-            };
-            if (parsed.ok && typeof parsed.nonce === 'string' && typeof parsed.pairUrl === 'string') {
-              resolve({
-                ok: true,
-                nonce: parsed.nonce,
-                pairUrl: parsed.pairUrl,
-                expiresInMs: Number(parsed.expiresInMs) || 60_000,
-              });
-              return;
-            }
-          } catch {
-            // ignore
-          }
-          resolve({ ok: false });
-        });
-      },
-    );
-
-    req.on('timeout', () => {
-      req.destroy();
-      resolve({ ok: false });
+async function requestPairing(host: string, port: number, token: string, path: '/pair/create' | '/pair/code') {
+  // Never send the token to an unverified listener or follow a redirect with it.
+  if (!await probeExistingBridge(host, port, token)) return null;
+  try {
+    const response = await fetch(`http://${host}:${port}${path}`, {
+      method: 'POST',
+      headers: { 'X-Foveo-Token': token },
+      redirect: 'error',
+      signal: AbortSignal.timeout(1500),
     });
-    req.on('error', () => resolve({ ok: false }));
-    req.end('{}');
-  });
+    if (!response.ok) return null;
+    const data = await response.json() as { ok?: boolean; nonce?: string; code?: string; expiresInMs?: number };
+    return data?.ok ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function requestPairNonceFromRunningBridge(
+  host: string, port: number, token: string,
+): Promise<{ ok: true; nonce: string; pairUrl: string; expiresInMs: number } | { ok: false }> {
+  const data = await requestPairing(host, port, token, '/pair/create');
+  if (!data?.nonce || !/^[a-f0-9]{32}$/.test(data.nonce)) return { ok: false };
+  return {
+    ok: true,
+    nonce: data.nonce,
+    pairUrl: `http://${host}:${port}/pair#${data.nonce}`,
+    expiresInMs: data.expiresInMs ?? DEFAULT_PAIR_TTL_MS,
+  };
+}
+
+export async function requestPairCodeFromRunningBridge(host: string, port: number, token: string) {
+  const data = await requestPairing(host, port, token, '/pair/code');
+  return data?.code && /^[A-HJ-NP-Z2-9]{3}-[A-HJ-NP-Z2-9]{3}$/.test(data.code) ? data.code : null;
 }
 
 export async function startBridge(options: StartBridgeOptions): Promise<BridgeHandle> {

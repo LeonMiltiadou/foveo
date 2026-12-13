@@ -29,6 +29,9 @@ test('Chrome action popup fits before and after setup', async () => {
     await popup.evaluate('document.querySelector("#connection summary").click()');
     await expect.poll(() => popup.evaluate('document.querySelector("#save-btn").offsetHeight')).toBeGreaterThan(0);
     await popup.fits('manual');
+    await popup.evaluate('document.querySelector("#switch-method").click()');
+    await popup.fits('token');
+    await popup.evaluate('document.querySelector("#token-input").value = "sample"');
     await popup.evaluate('document.querySelector("#reveal-btn").click()');
     expect(await popup.evaluate('document.querySelector("#token-input").type')).toBe('text');
     await popup.evaluate('document.querySelector("#reveal-btn").click()');
