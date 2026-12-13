@@ -7,9 +7,6 @@ const toggleBtn = document.getElementById('toggle-btn') as HTMLButtonElement;
 const toggleLabel = document.getElementById('toggle-label') as HTMLSpanElement;
 const pageHint = document.getElementById('page-hint') as HTMLParagraphElement;
 const defaultHint = pageHint.textContent;
-const countsRow = document.getElementById('counts-row') as HTMLDivElement;
-const openCountEl = document.getElementById('open-count') as HTMLElement;
-const resolvedCountEl = document.getElementById('resolved-count') as HTMLElement;
 const serverUrlInput = document.getElementById('server-url') as HTMLInputElement;
 const codeFields = document.getElementById('code-fields')!;
 const tokenFields = document.getElementById('token-fields')!;
@@ -21,7 +18,6 @@ const saveBtn = document.getElementById('save-btn') as HTMLButtonElement;
 const saveFeedback = document.getElementById('save-feedback') as HTMLSpanElement;
 const setup = document.querySelector<HTMLDetailsElement>('#setup')!;
 const connection = document.querySelector<HTMLDetailsElement>('#connection')!;
-const batchCount = document.getElementById('batch-count')!;
 let lastStatus: BridgeHealthResult['status'] | undefined;
 let healthRequest = 0;
 const tailscale = document.getElementById('tailscale')!;
@@ -56,14 +52,18 @@ function renderReceipts(rows: Receipt[]) {
   for (const row of rows) {
     if (!row?.batchId || typeof row.prompt !== 'string' || !['queued', 'read', 'resolved'].includes(row.status)) continue;
     const item = document.createElement('div');
+    const main = document.createElement('div');
+    main.className = 'receipt-main';
     const title = document.createElement('span');
+    title.className = 'receipt-title';
     title.textContent = title.title = [row.batchId, row.title].join(' ');
     const status = document.createElement('span');
     status.className = 'receipt-status ' + row.status;
     status.textContent = status.title = row.status === 'read' ? 'Read by ' + (row.readBy || 'AI agent')
       : row.status === 'resolved' ? 'Resolved' : 'Queued';
+    main.append(title, status);
     const copy = document.createElement('button');
-    copy.textContent = 'Copy Prompt';
+    copy.textContent = 'Copy';
     copy.setAttribute('aria-label', 'Copy Prompt for ' + row.batchId);
     copy.onclick = async () => {
       try {
@@ -72,9 +72,9 @@ function renderReceipts(rows: Receipt[]) {
       } catch {
         copy.textContent = 'Try again';
       }
-      window.setTimeout(() => { copy.textContent = 'Copy Prompt'; }, 1800);
+      window.setTimeout(() => { copy.textContent = 'Copy'; }, 1800);
     };
-    item.append(title, status, copy);
+    item.append(main, copy);
     receipts.append(item);
   }
   inbox.hidden = !receipts.childElementCount;
@@ -100,21 +100,7 @@ function renderHealth(health: BridgeHealthResult): void {
   if (!lastStatus && !connection.open) setup.open = health.status === 'unconfigured';
 
   lastStatus = health.status;
-  countsRow.hidden = !connected;
   if (!connected) renderReceipts([]);
-  openCountEl.textContent = String(health.openCount);
-  resolvedCountEl.textContent = String(health.resolvedCount);
-  batchCount.replaceChildren();
-  if (health.openBatchCount !== undefined) {
-    const open = document.createElement('b');
-    open.textContent = String(health.openBatchCount);
-    batchCount.append('Batches ', open, ' open');
-    if (health.resolvedBatchCount !== undefined) {
-      const done = document.createElement('b');
-      done.textContent = String(health.resolvedBatchCount);
-      batchCount.append(' · ', done, ' resolved');
-    }
-  }
 }
 
 async function refreshHealth(): Promise<void> {

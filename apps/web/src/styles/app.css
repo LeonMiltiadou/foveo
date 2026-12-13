@@ -45,9 +45,9 @@ footer span { margin-right: auto; color: var(--ink); font-weight: 650 }
   grid-template-columns: minmax(0, .95fr) minmax(0, 1fr);
   column-gap: 6%;
   align-items: start;
-  padding: clamp(32px, 4vw, 64px) 0 clamp(58px, 8vw, 108px);
+  padding: clamp(28px, 4vw, 56px) 0 clamp(44px, 5vw, 72px);
 }
-.intro { padding-top: min(8vw, 106px) }
+.intro { padding-top: min(7vw, 92px) }
 h1 {
   font-size: min(4.78vw, 61px);
   letter-spacing: -.065em;
@@ -62,7 +62,7 @@ h1 {
   color: var(--muted);
   text-wrap: pretty;
 }
-.actions { gap: 23px; font-weight: 550; font-size: 15px }
+.actions { gap: 12px; font-weight: 550; font-size: 15px; flex-wrap: wrap }
 .button {
   width: fit-content;
   justify-content: center;
@@ -77,10 +77,11 @@ h1 {
   transition: background .15s, scale .12s;
 }
 .button:hover { background: var(--chrome); color: var(--ink) }
-.primary { height: 46px; gap: 12px; padding: 0 20px; color: var(--inverse); background: var(--ink) }
+.actions .button { height: 46px; padding: 0 18px }
+.primary { gap: 10px; padding: 0 20px; color: var(--inverse); background: var(--ink); border-color: var(--ink) }
 .primary:hover { color: white; background: #333336 }
 .intro small { display: block; margin-top: 18px; color: var(--muted); font-size: 13px }
-#install { border-top: 1px solid var(--line); padding: 60px 0 76px; color: var(--muted); font-size: 15px }
+#install { border-top: 1px solid var(--line); padding: 48px 0 68px; color: var(--muted); font-size: 15px }
 h2 { color: var(--ink); letter-spacing: -.05em; font-weight: 620; font-size: 36px; margin-bottom: 24px }
 .platforms { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px }
 article, #install details {
@@ -116,34 +117,37 @@ article .button { margin: 4px 0 }
 #install summary svg:last-child { margin-left: auto }
 #install details p, .commands, .source { margin-top: 14px }
 #install p a { display: inline; text-decoration: underline }
-.commands { background: var(--chrome); color: var(--ink); border-radius: 10px; padding: 16px; display: flex; align-items: start; gap: 12px }
-.commands pre { font-size: 13px; line-height: 1.7; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere }
-.commands button { margin-left: auto; font-size: 13px; font-weight: 550 }
+.commands { background: var(--chrome); color: var(--ink); border-radius: 10px; padding: 14px 16px; display: flex; align-items: start; gap: 12px }
+.commands pre { font-size: 13px; line-height: 1.7; margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: break-word }
+.commands button { flex: none; margin-left: auto; font-size: 13px; font-weight: 550 }
 @media (max-width: 960px) {
   #root { width: min(90%, 570px) }
   header { padding: 18px 0 }
   header strong { font-size: 19px; gap: 7px }
   header strong img { width: 28px; height: 28px }
   nav { gap: 17px }
-  .hero { display: flex; flex-direction: column; padding: 36px 0 48px; gap: 38px }
+  .hero { display: flex; flex-direction: column; padding: 28px 0 44px; gap: 34px }
   .intro { padding-top: 0; text-align: center }
   .intro p { margin: 16px auto 22px; font-size: 16px }
   h1 { font-size: clamp(32px, 10.7vw, 60px) }
-  .actions { justify-content: center; gap: 18px; font-size: 14px }
-  .intro small { margin-top: 12px; font-size: 12px }
+  .actions { justify-content: center; gap: 10px; font-size: 14px }
+  .actions .button { height: 42px; padding: 0 15px }
+  .intro small { margin-top: 14px; font-size: 12px }
   article { grid-row: auto; grid-template-rows: auto }
   .platforms { grid-template-columns: 1fr; gap: 14px }
-  #install { font-size: 14px; padding: 32px 0 }
-  h2 { font-size: 30px; margin-bottom: 18px }
+  #install { font-size: 14px; padding: 36px 0 48px }
+  h2 { font-size: 28px; margin-bottom: 16px }
   h3 { font-size: clamp(16px, 4.7vw, 20px); gap: 7px }
   h3 svg { width: 20px }
-  kbd { font-size: 10px }
+  kbd { font-size: 11px }
   .commands { display: block }
   .commands pre { font-size: 12px }
-  .commands button { margin-top: 12px }
+  .commands button { margin-top: 10px }
+}
+@media (max-width: 480px) {
+  kbd { display: none }
 }
 @media (max-width: 360px) {
-  kbd { display: none }
   footer { gap: 10px; font-size: 12px }
 }
 @media (prefers-reduced-motion: reduce) {

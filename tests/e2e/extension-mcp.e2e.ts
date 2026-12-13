@@ -287,7 +287,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await popupPage.goto(`chrome-extension://${extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
     await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
     await expect(popupPage.locator('#server-url')).toHaveValue(daemon.baseUrl);
-    await expect(popupPage.locator('#open-count')).toHaveText('0');
+    await expect(popupPage.locator('#inbox')).toBeHidden();
 
     await expect(popupPage.locator('details[open]')).toHaveCount(0);
     await popupPage.locator('#connection summary').click();
@@ -549,11 +549,11 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('2 resolved');
 
       await capture('resolved');
-      // Confirm popup reflects 0 open, 2 resolved
+      // Confirm popup reflects the resolved batch in Recent AI Inbox
       await popupPage.reload({ waitUntil: 'domcontentloaded' });
-      await expect(popupPage.locator('#open-count')).toHaveText('0');
-      await expect(popupPage.locator('#resolved-count')).toHaveText('2');
-      await expect(popupPage.locator('#batch-count')).toHaveText('Batches 0 open · 1 resolved');
+      await expect(popupPage.locator('#inbox')).toBeVisible();
+      await expect(popupPage.locator('#receipts .receipt-title').first()).toContainText('#1');
+      await expect(popupPage.locator('#receipts .receipt-status').first()).toHaveText('Resolved');
 
       // 14. Call clear_pins via MCP and confirm daemon store is empty
       const clearRes = await client.callTool({ name: 'clear_pins', arguments: {} });

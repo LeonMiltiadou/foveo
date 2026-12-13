@@ -45,9 +45,11 @@ function Note({ pin, save, close }: { pin: Pin; save: (pin: Pin) => void; close:
     <div><code>&lt;{targets[pin.id].Button.displayName} /&gt;</code>
       <button type="button" onClick={close} aria-label="Cancel note"><X size={15}/></button>
     </div>
-    <input autoFocus onFocus={event => event.target.select()} aria-label="Pin note"
-      value={note} onChange={event => setNote(event.target.value)}/>
-    <button className="save" disabled={!note.trim()} aria-label="Save pin"><CornerDownLeft size={16}/></button>
+    <div className="note-field">
+      <input autoFocus onFocus={event => event.target.select()} aria-label="Pin note"
+        value={note} onChange={event => setNote(event.target.value)}/>
+      <button className="save" disabled={!note.trim()} aria-label="Save pin"><CornerDownLeft size={15}/></button>
+    </div>
   </form>;
 }
 
@@ -155,7 +157,7 @@ export function Demo() {
       <p>Pin a note to a screenshot or a web page. Ask a teammate or an AI agent a question, review a design or flag a bug.</p>
       <div className="actions">
         <a className="button primary" href="#install">Get Foveo <ArrowDown size={16}/></a>
-        <button onClick={start}>
+        <button className="button" onClick={start}>
           <MousePointer2 size={16}/> Try the demo
         </button>
       </div>
@@ -164,7 +166,7 @@ export function Demo() {
     <section id="demo" className="demo" aria-label="Interactive demo">
       <div className="demo-heading">
         <span><i/> Live demo</span>
-        <button onClick={() => {
+        <button data-dirty={Boolean(pins.length || draft || redacted || sent)} onClick={() => {
           reset();
           requestAnimationFrame(() => document.getElementById('checkout')?.focus({ preventScroll: true }));
         }}><RotateCcw size={14}/> Reset</button>
