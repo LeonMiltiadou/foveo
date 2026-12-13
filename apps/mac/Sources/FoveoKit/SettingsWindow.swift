@@ -158,8 +158,8 @@ struct SettingsContent: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .padding(.horizontal, 24)
-        .frame(maxWidth: 820)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: 820, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .studioChrome()
     }
 
