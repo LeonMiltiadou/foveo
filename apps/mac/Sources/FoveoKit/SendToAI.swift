@@ -1,31 +1,32 @@
 import SwiftUI
 
 struct SendToAI: View {
-    enum Placement { case card, header, editor }
+    enum Placement { case card, header, editor, library }
 
-    let shots: [Shot]
+    let shots: () -> [Shot]
     let placement: Placement
     @Binding var showing: Bool
-    private var title: String { placement == .header ? "Send All to AI" : "Send to AI" }
+
+    init(shots: @autoclosure @escaping () -> [Shot], placement: Placement, showing: Binding<Bool>) {
+        self.shots = shots
+        self.placement = placement
+        _showing = showing
+    }
 
     var body: some View {
+        let title = placement == .header ? "Send All to AI" : "Send to AI"
         Button {
             guard Outside.allows("send-to-ai") else { return }
             showing = true
         } label: {
             HStack(spacing: 5) {
-                if placement != .header { FoveoMark() }
-                Text(title).font(.system(size: 12, weight: .semibold))
+                if placement != .header { Image(systemName: "paperplane.fill") }
+                Text(title)
+                if placement == .editor { Text("⌘↩").opacity(0.7) }
             }
-            .foregroundStyle(Color(nsColor: RGBA.white.ns))
-            .padding(.leading, placement == .header ? 10 : 4)
-            .padding(.trailing, 10)
-            .frame(height: placement == .card ? Layout.pillH : 24)
-            .background(Color(nsColor: RGBA.slate.ns), in: Capsule())
-            .overlay(Capsule().strokeBorder(Color(nsColor: RGBA.sky.ns).opacity(0.65)))
-            .fixedSize()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(StudioButton(primary: true, small: true))
+        .keyboardShortcut(placement == .editor ? KeyboardShortcut(.return, modifiers: .command) : nil)
         .help(title)
         .background(SendAnchor(shots: shots, placement: placement, showing: $showing))
     }
@@ -33,7 +34,7 @@ struct SendToAI: View {
 
 // Keep the native popover anchored to the button while its content grows or shrinks.
 private struct SendAnchor: NSViewRepresentable {
-    let shots: [Shot]
+    let shots: () -> [Shot]
     let placement: SendToAI.Placement
     @Binding var showing: Bool
 
@@ -46,8 +47,8 @@ private struct SendAnchor: NSViewRepresentable {
             if presentation.popover.isShown { presentation.popover.close() }
             return
         }
-        guard !presentation.popover.isShown, anchor.window != nil else { return }
-        presentation.prepare(.init(shots: shots)) { showing = false }
+        guard !presentation.popover.isShown, anchor.window != nil, Outside.allows("send-to-ai") else { return }
+        presentation.prepare(.init(shots: shots())) { showing = false }
         presentation.popover.show(relativeTo: anchor.bounds, of: anchor,
                                   preferredEdge: placement == .editor ? .minY : .maxY)
     }
@@ -66,6 +67,7 @@ final class SendPresentation: NSObject, NSPopoverDelegate {
     func prepare(_ session: SendPopover.Session, onClose: @escaping () -> Void) {
         self.session = session
         self.onClose = onClose
+        popover.appearance = NSAppearance(named: .darkAqua)
         popover.delegate = self
         popover.behavior = .transient
         let content = SendPopover(session: session) { [weak self] in self?.popover.close() }
@@ -96,9 +98,10 @@ struct SendPopover: View {
     private var sending: Bool { session.sending }
 
     // Resolve pairing once, before the first layout. Freeze the selection for this presentation.
-    final class Session: ObservableObject {
+    @MainActor final class Session: ObservableObject {
         let shots: [Shot]
         let client: BridgeClient?
+        let pinCount: Int
         enum State {
             case checking
             case needsSetup(String)
@@ -118,13 +121,17 @@ struct SendPopover: View {
 
         init(shots: [Shot], connect: () throws -> BridgeClient = BridgeSettings.client) {
             self.shots = shots
+            pinCount = shots.reduce(0) { total, shot in
+                let edits = EditorWindowController.currentModel(for: shot)?.markup ?? Markup.load(for: shot.url)
+                return total + (edits?.pins.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count ?? 0)
+            }
             do {
                 client = try connect()
                 state = .checking
             } catch {
                 client = nil
                 if case BridgeError.notPaired = error {
-                    state = .needsSetup("Connect Claude Code, Cursor, Codex, Gemini or Windsurf. You can also copy the image and paste it into any chat.")
+                    state = .needsSetup("Connect an AI app to send screenshots and notes. You can also paste the image into any chat.")
                 } else {
                     state = .needsSetup(error.localizedDescription)
                 }
@@ -167,18 +174,23 @@ struct SendPopover: View {
                     cancelButton
                 }
             case .needsSetup(let message):
-                Text(message)
+                Text(message).foregroundStyle(.secondary).padding(12).studioCard(fill: FoveoTheme.panel)
                 if let error = session.errorMessage { Text(error).foregroundStyle(.secondary) }
                 HStack {
                     Button("Connect AI…") {
                         dismiss()
                         SettingsWindowController.showBridge()
-                    }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    }.buttonStyle(StudioButton(primary: true, small: true)).keyboardShortcut(.defaultAction)
                     Button(shots.count > 1 ? "Copy Images Instead" : "Copy Image Instead", action: copyImages)
+                        .buttonStyle(StudioButton(small: true))
                     Spacer()
                 }
                 HStack { Spacer(); cancelButton }
             case .connected(let targets):
+                if session.pinCount > 0 {
+                    Label("\(session.pinCount) pin note\(session.pinCount == 1 ? "" : "s") attached",
+                          systemImage: "list.number").foregroundStyle(FoveoTheme.cyan).monospacedDigit()
+                }
                 if !targets.isEmpty {
                     Picker("Send to", selection: $session.target) {
                         Text("AI inbox + copy prompt").tag(BridgeTarget?.none)
@@ -187,30 +199,29 @@ struct SendPopover: View {
                     .disabled(sending)
                 }
                 if let location = session.client?.inboxLocation {
-                    Text("Foveo saves \(shots.count == 1 ? "this screenshot" : "these screenshots") and your notes in your AI inbox on \(location).")
-                    if let target = session.target {
-                        Text("Foveo also sends them directly to \(target.name) and copies a prompt for you.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("After sending, paste the copied one-line prompt into your AI chat.")
-                            .foregroundStyle(.secondary)
-                    }
+                    let destination = session.target.map { "\($0.name) + inbox · \(location)" } ?? "AI inbox · \(location)"
+                    Label(destination, systemImage: "tray").lineLimit(1).truncationMode(.middle).help(destination)
                 }
-                TextField("What should your AI focus on? (optional)", text: $note)
-                    .textFieldStyle(.roundedBorder).focused($focused).onSubmit(send)
+                TextField("Add instructions (optional)", text: $note, axis: .vertical)
+                    .lineLimit(3...6).textFieldStyle(.plain).focused($focused)
+                    .padding(12).studioCard(radius: 10, fill: FoveoTheme.card)
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(focused ? FoveoTheme.cyan : .clear))
                     .onAppear { focused = true }
                     .disabled(sending)
+                Text(session.target == nil ? "Paste the copied prompt into your AI chat." : "A prompt will also be copied.")
+                    .font(.callout).foregroundStyle(.secondary)
                 if let error = session.errorMessage { Text(error).foregroundStyle(.secondary) }
                 HStack {
                     if sending { ProgressView().controlSize(.small) }
                     Spacer()
                     cancelButton
-                    Button("Send", action: send).keyboardShortcut(.defaultAction)
+                    Button("Send", action: send).buttonStyle(StudioButton(primary: true, small: true))
+                        .keyboardShortcut(.return, modifiers: .command)
                 }
                 .disabled(sending)
             }
         }
-        .padding(16).frame(width: 348)
+        .padding(16).frame(width: 348).studioChrome()
         // Report the full ideal height to the popover even under its previous size proposal.
         .fixedSize(horizontal: false, vertical: true)
         .task {
@@ -226,7 +237,7 @@ struct SendPopover: View {
     }
 
     private var cancelButton: some View {
-        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Cancel") { dismiss() }.buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(.cancelAction)
     }
 
     private func copyImages() {
@@ -258,6 +269,7 @@ struct SendPopover: View {
                 let result = try await bridge.send(batch)
                 Clipboard.write(string: result.prompt)
                 shots.forEach { Usage.used($0.url, how: "send-to-ai") }
+                LibraryIndex.shared.scheduleRescan()
                 ActivityLog.record(.sendToAI, ["count": shots.count, "pins": batch.pins.count])
                 if result.dispatched == true, let name = result.targetName ?? target?.name {
                     session.state = .sent("Sent to \(name). Prompt copied.")

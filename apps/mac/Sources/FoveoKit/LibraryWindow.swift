@@ -41,71 +41,164 @@ final class LibraryWindowController: NSWindowController, NSWindowDelegate {
     required init?(coder: NSCoder) { fatalError() }
 }
 
+enum LibraryFilter: Hashable {
+    case all, annotated, starred, sent, folder(String)
+
+    static let sections: [Self] = [.all, .annotated, .starred, .sent]
+
+    var title: String {
+        switch self {
+        case .all: "All Captures"
+        case .annotated: "Annotated"
+        case .starred: "Starred"
+        case .sent: "Sent to AI"
+        case .folder(let path): path
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .all: "square.grid.2x2"
+        case .annotated: "pencil.tip"
+        case .starred: "star"
+        case .sent: "paperplane"
+        case .folder: "folder"
+        }
+    }
+
+    func matches(_ item: LibraryIndex.Item, query: String) -> Bool {
+        let included: Bool = switch self {
+        case .all: true
+        case .annotated: item.annotated
+        case .starred: item.kept
+        case .sent: item.sent
+        case .folder(let path): item.folder == path || item.folder?.hasPrefix(path + "/") == true
+        }
+        return included && (query.isEmpty || [item.name, item.source, item.folder].contains {
+            $0?.localizedStandardContains(query) == true
+        })
+    }
+}
+
 struct LibraryView: View {
-    @ObservedObject private var index = LibraryIndex.shared
+    @ObservedObject var index: LibraryIndex
     @State private var selection: Set<URL>
+    @State private var filter = LibraryFilter.all
+    @State private var query = ""
+    @State private var sending = false
     @State private var notice: String?
     @State private var noticeID = 0
 
-    /// `selection` starts with shots already chosen, for an off-screen render of the actions.
-    init(selection: Set<URL> = []) {
+    init(index: LibraryIndex? = nil, selection: Set<URL> = []) {
+        self.index = index ?? .shared
         _selection = State(initialValue: selection)
     }
 
-    /// Newest first, including shots already filed into folders.
-    private var shown: [LibraryIndex.Item] { index.items }
-
-    private var selectedItems: [LibraryIndex.Item] { index.items.filter { selection.contains($0.url) } }
-
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            content
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            Text("Recent").font(.headline)
-            Text("Newest first").font(.callout).foregroundStyle(.secondary)
-            if let notice {
-                Text(notice).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    .id(noticeID)
-            }
-            Spacer()
-            if selectedItems.isEmpty {
-                ActionPill(symbol: "folder", title: "Show in Finder", help: "Open the library folder") {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let items = index.items.filter { filter.matches($0, query: search) }
+        let chosen = items.filter { selection.contains($0.url) }
+        HSplitView {
+            VStack(spacing: 0) {
+                SidebarHeader(title: "Library")
+                List(selection: $filter) {
+                    ForEach(LibraryFilter.sections, id: \.self) { section in
+                        Label(section.title, systemImage: section.symbol).tag(section).padding(.vertical, 4)
+                    }
+                    let folders = Set(index.items.compactMap(\.folder)).sorted()
+                    if !folders.isEmpty {
+                        Section("Folders") {
+                            ForEach(folders, id: \.self) { folder in
+                                Label(folder, systemImage: "folder").lineLimit(1).truncationMode(.middle)
+                                    .tag(LibraryFilter.folder(folder)).padding(.vertical, 3)
+                            }
+                        }
+                    }
+                }.listStyle(.sidebar).scrollContentBackground(.hidden)
+                Button {
                     guard Outside.allows("finder") else { return }
                     NSWorkspace.shared.open(Library.root)
-                }
-            } else {
-                ActionPill(symbol: "doc.on.doc", title: "Copy", help: "Copy the selected shots") {
-                    show(LibraryActions.copy(selectedItems) ? "Copied" : "Couldn't prepare images")
-                }
-                ActionPill(symbol: "square.stack", title: "Put Back", help: "Put the selected shots back on the stack") {
-                    LibraryActions.addToStack(selectedItems)
-                    show("Put back on the stack")
-                }
-                ActionPill(symbol: "arrow.up.forward.app", title: "Open", help: "Open the selected shot") {
-                    if let item = selectedItems.first, selectedItems.count == 1 {
-                        LibraryActions.open(item)
+                } label: { Label("Show in Finder", systemImage: "folder") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).padding(18)
+            }
+            .frame(minWidth: 174, idealWidth: 196, maxWidth: 220).background(Color.primary.opacity(0.035))
+            VStack(spacing: 0) {
+                HStack {
+                    Text(filter.title).font(.title2.bold()).lineLimit(1)
+                    Text("\(items.count)").monospacedDigit().foregroundStyle(.secondary)
+                    Spacer()
+                    HStack {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Search captures", text: $query).textFieldStyle(.plain)
+                        if !query.isEmpty {
+                            Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).accessibilityLabel("Clear search")
+                        }
+                    }.padding(8).frame(maxWidth: 240).studioCard(radius: 9)
+                }.padding(.horizontal, 18).padding(.vertical, 14)
+                Divider()
+                if items.isEmpty {
+                    if index.isScanning {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        EmptyLibrary(filter: filter, searching: !search.isEmpty)
                     }
+                } else {
+                    LibraryGrid(items: items, selection: $selection, notify: show)
                 }
-                .disabled(selectedItems.count != 1)
+                if !chosen.isEmpty {
+                    Divider()
+                    ViewThatFits(in: .horizontal) {
+                        actions(chosen, compact: false)
+                        actions(chosen, compact: true)
+                    }
+                    .padding(12).background(.bar)
+                }
+            }
+            .frame(minWidth: 450, maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottom) {
+                if let notice {
+                    StatusPill(title: notice).background(.regularMaterial, in: Capsule())
+                        .padding(.bottom, 62).allowsHitTesting(false)
+                }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .tint(FoveoTheme.ink)
+        .onChange(of: filter) { selection = [] }
+        .onChange(of: query) { selection = [] }
+        .onChange(of: index.items) { selection.formIntersection(items.map(\.url)) }
     }
 
-    @ViewBuilder
-    private var content: some View {
-        if index.items.isEmpty && !index.isScanning {
-            EmptyLibrary()
-        } else {
-            LibraryGrid(items: shown, selection: $selection, notify: show)
+    private func actions(_ chosen: [LibraryIndex.Item], compact: Bool) -> some View {
+        let starred = chosen.allSatisfy(\.kept)
+        return HStack(spacing: 8) {
+            Button {
+                for item in chosen {
+                    Usage.setKeep(item.url, !starred)
+                    ShotStore.shared.fileChanged(item.url)
+                }
+                index.scheduleRescan()
+            } label: { Image(systemName: starred ? "star.fill" : "star") }
+                .help(starred ? "Remove star" : "Star and keep").accessibilityLabel(starred ? "Unstar" : "Star")
+            if !compact { Text("\(chosen.count) selected").foregroundStyle(.secondary).monospacedDigit() }
+            Spacer(minLength: 4)
+            Button {
+                LibraryActions.addToStack(chosen)
+                show("Put back on the stack")
+            } label: { Label("Put Back on Stack", systemImage: "square.stack") }
+                .help("Put Back on Stack")
+            Button { show(LibraryActions.copy(chosen) ? "Copied" : "Couldn’t prepare images") } label: {
+                Label("Copy", systemImage: "doc.on.doc")
+            }.help("Copy")
+            Button { if let first = chosen.first { LibraryActions.open(first) } } label: {
+                Label(chosen.first?.kind == .still ? "Annotate" : "Open", systemImage: "pencil.tip")
+            }.disabled(chosen.count != 1).help("Open selection")
+            SendToAI(shots: chosen.reversed().map { Shot(url: $0.url, created: $0.created, loadPreview: false) },
+                     placement: .library, showing: $sending)
+                .disabled(chosen.contains { $0.kind != .still })
         }
+        .buttonStyle(StudioButton(small: true))
+        .labelStyle(LibraryActionLabel(compact: compact))
     }
 
     private func show(_ message: String) {
@@ -116,16 +209,38 @@ struct LibraryView: View {
     }
 }
 
-private struct EmptyLibrary: View {
-    var body: some View {
-        VStack(spacing: 18) {
-            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 84, height: 84)
-            Text("Your shots will live here").font(.title2.weight(.semibold))
-            Text("Take a screenshot and it waits on the stack. It stays in this tray, newest first, including shots already in folders.")
-                .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 440)
+private struct LibraryActionLabel: LabelStyle {
+    let compact: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon
+            if !compact { configuration.title }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(30)
+    }
+}
+
+private struct EmptyLibrary: View {
+    let filter: LibraryFilter
+    let searching: Bool
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(searching ? "No matching captures" : filter == .all ? "Your captures will appear here" : "No captures here yet",
+                  systemImage: searching ? "magnifyingglass" : filter.symbol)
+        } description: {
+            Text(searching ? "Try a file name, app or folder." : hint)
+        }
+    }
+
+    private var hint: String {
+        switch filter {
+        case .all: "Press ⇧⌘4 to capture an area."
+        case .starred: "Select a capture and click the star to keep it."
+        case .annotated: "Open a screenshot to add a pin or draw on it."
+        case .sent: "Screenshots you send to AI will appear here."
+        case .folder: "Choose All Captures to see your whole library."
+        }
     }
 }
 
@@ -149,15 +264,12 @@ struct LibraryTile: View {
 
     let item: LibraryIndex.Item
     let selected: Bool
-    @State private var thumbnail: NSImage?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .topTrailing) {
                 RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(selected ? 0.12 : 0.06))
-                if let thumbnail {
-                    Image(nsImage: thumbnail).resizable().aspectRatio(contentMode: .fit).padding(6)
-                }
+                CaptureThumbnail(item: item, mode: .fit).padding(6)
                 if item.kind != .still {
                     Label(item.kind == .video ? "Video" : "GIF", systemImage: item.kind == .video ? "play.fill" : "sparkles")
                         .font(.system(size: 10, weight: .bold))
@@ -171,11 +283,11 @@ struct LibraryTile: View {
                 if item.kept {
                     Image(systemName: "star.fill").font(.system(size: 11, weight: .bold)).foregroundStyle(.yellow)
                         .padding(5).background(Circle().fill(.black.opacity(0.55))).padding(7)
-                        .help("Marked keep before. Cleanup still skips it")
+                        .help("Starred captures are kept")
                 }
             }
             .aspectRatio(16 / 10, contentMode: .fit)
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 3))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? FoveoTheme.cyan : .clear, lineWidth: 3))
 
             Text(item.shortName).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
                 .help(item.name)
@@ -185,6 +297,8 @@ struct LibraryTile: View {
                         .foregroundStyle(.orange)
                         .help("Cleanup clears this loose inbox shot soon")
                 } else {
+                    if item.annotated { Image(systemName: "pencil.tip") }
+                    if item.sent { Image(systemName: "paperplane") }
                     if let folder = item.folder { Label(folder, systemImage: "folder").lineLimit(1) }
                     Text(item.created, format: .dateTime.day().month().hour().minute())
                 }
@@ -193,8 +307,25 @@ struct LibraryTile: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .contentShape(Rectangle())
-        .task(id: item.url) {
-            if let url = Export.url(for: item.url) { thumbnail = await Thumbnails.image(for: url) }
+    }
+}
+
+struct CaptureThumbnail: View {
+    let item: LibraryIndex.Item
+    let mode: ContentMode
+    @State private var thumbnail: NSImage?
+
+    var body: some View {
+        Color.clear.overlay {
+            if let thumbnail {
+                Image(nsImage: thumbnail).resizable().aspectRatio(contentMode: mode)
+            }
+        }
+        .task(id: item) {
+            thumbnail = nil
+            guard let url = Export.url(for: item.url) else { return }
+            let image = await Thumbnails.image(for: url)
+            if !Task.isCancelled { thumbnail = image }
         }
     }
 }
@@ -203,18 +334,19 @@ struct LibraryTile: View {
 /// Small thumbnails for the library grid, made on this Mac and kept in memory.
 @MainActor
 enum Thumbnails {
-    private static let cache: NSCache<NSURL, NSImage> = {
-        let cache = NSCache<NSURL, NSImage>()
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 800
         return cache
     }()
     private static let size = CGSize(width: 260, height: 170)
 
     static func image(for url: URL) async -> NSImage? {
-        if let hit = cache.object(forKey: url as NSURL) { return hit }
+        let key = "\(url.path):\(url.modificationDate?.timeIntervalSinceReferenceDate ?? 0)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
         let request = QLThumbnailGenerator.Request(fileAt: url, size: size, scale: 2, representationTypes: .thumbnail)
         guard let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage else { return nil }
-        cache.setObject(image, forKey: url as NSURL)
+        cache.setObject(image, forKey: key)
         return image
     }
 }

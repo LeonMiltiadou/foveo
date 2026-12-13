@@ -70,7 +70,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
     // Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.underPageBackgroundColor.setFill()
+        RGBA.slate.ns.setFill()
         bounds.fill()
         guard let cg = NSGraphicsContext.current?.cgContext else { return }
 
@@ -107,7 +107,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
             let path = NSBezierPath(roundedRect: g.toView(sel.bounds).insetBy(dx: outset, dy: outset), xRadius: 4, yRadius: 4)
             path.lineWidth = 1.5
             path.setLineDash([5, 4], count: 2, phase: 0)
-            NSColor.controlAccentColor.setStroke()
+            RGBA.sky.ns.setStroke()
             path.stroke()
         }
     }
@@ -245,7 +245,9 @@ final class CanvasView: NSView, NSMenuItemValidation {
             if model.selection != nil { model.selection = nil } else { onDone() }
             return
         case KeyCode.returnKey, KeyCode.enter:
-            onDone()
+            if flags.contains(.command) {
+                if Outside.allows("send-to-ai") { model.sending = true }
+            } else { onDone() }
             return
         default:
             let step: CGFloat = flags.contains(.shift) ? 10 : 1

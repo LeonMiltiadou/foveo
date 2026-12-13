@@ -6,10 +6,11 @@ import SwiftUI
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private static var shared: SettingsWindowController?
-    static let size = CGSize(width: 520, height: 490)
+    static let size = CGSize(width: 760, height: 514)
 
     static func showBridge() {
-        UserDefaults.standard.set("bridge", forKey: DefaultsKey.settingsTab)
+        guard Outside.allows("settings-window") else { return }
+        UserDefaults.standard.set(SettingsSection.bridge.rawValue, forKey: DefaultsKey.settingsTab)
         show()
     }
 
@@ -108,6 +109,7 @@ final class SettingsModel: ObservableObject {
     func useLibrary() { setFolder(Library.root) }
 
     func chooseFolder() {
+        guard Outside.allows("choose-folder") else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -133,19 +135,68 @@ final class SettingsModel: ObservableObject {
     }
 }
 
+enum SettingsSection: String, CaseIterable {
+    case general, bridge, library, shortcuts, advanced
+
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .bridge: "AI & Chrome"
+        case .library: "Library & Cleanup"
+        case .shortcuts: "Shortcuts"
+        case .advanced: "Advanced"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .bridge: "scope"
+        case .library: "square.grid.2x2"
+        case .shortcuts: "keyboard"
+        case .advanced: "slider.horizontal.3"
+        }
+    }
+}
+
 private struct SettingsView: View {
     @ObservedObject var model: SettingsModel
-    /// Reopens on the tab you last looked at.
-    @AppStorage(DefaultsKey.settingsTab) private var tab = "general"
+    @AppStorage(DefaultsKey.settingsTab) private var section = SettingsSection.general
 
     var body: some View {
-        TabView(selection: $tab) {
-            general.tabItem { Label("General", systemImage: "gearshape") }.tag("general")
-            library.tabItem { Label("Library", systemImage: "folder") }.tag("library")
-            BridgeSettingsView().tabItem { Label("Connect AI", systemImage: "scope") }.tag("bridge")
-            shortcuts.tabItem { Label("Shortcuts", systemImage: "keyboard") }.tag("shortcuts")
+        SettingsContent(model: model, section: $section)
+            .frame(width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
+    }
+}
+
+struct SettingsContent: View {
+    @ObservedObject var model: SettingsModel
+    @Binding var section: SettingsSection
+    @State var setup = BridgeSetup()
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                SidebarHeader(title: "Foveo")
+                List(SettingsSection.allCases, id: \.self, selection: $section) { option in
+                    Label(option.title, systemImage: option.symbol).padding(.vertical, 5)
+                }.listStyle(.sidebar).scrollContentBackground(.hidden)
+            }
+            .frame(width: 202).background(Color.primary.opacity(0.035))
+            Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                Text(section.title).font(.title.bold()).padding(.horizontal, 20).padding(.top, 20)
+                switch section {
+                case .general: general
+                case .bridge: BridgeSettingsView(setup: setup)
+                case .library: library
+                case .shortcuts: shortcuts
+                case .advanced: advanced
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
+        .tint(FoveoTheme.ink)
     }
 
     private static func shrinkLabel(_ seconds: Double) -> String {
@@ -167,26 +218,44 @@ private struct SettingsView: View {
                     }
                 }
                 Toggle("Copy new shots to the clipboard", isOn: Binding(get: { model.copyOnCapture }, set: { model.copyOnCapture = $0 }))
+            } header: {
+                Text("After capture")
             } footer: {
-                Text("When idle, the stack shrinks into a little box in its corner. Click it to open the stack again.")
+                Text("Click the corner badge to bring the stack back.")
             }
 
             Section {
-                Toggle("Keep an activity log on this Mac", isOn: Binding(get: { model.activityLog }, set: { model.activityLog = $0 }))
-                Button("Show Activity Log in Finder") { NSWorkspace.shared.activateFileViewerSelecting([ActivityLog.fileURL]) }
-                    .disabled(!FileManager.default.fileExists(atPath: ActivityLog.fileURL.path))
-            } footer: {
-                Text("Notes which features you use and how (a key, a button, a menu), and which app each shot was taken in, so Foveo can be tuned to how you really work. Never file names, window titles or anything in your shots, and it never leaves this Mac.")
-            }
-
-            Section {
-                Toggle("Open at login", isOn: Binding(get: { model.openAtLogin }, set: { model.openAtLogin = $0 }))
+                Toggle("Open Foveo when I log in", isOn: $model.openAtLogin)
                 Toggle("Show the macOS floating thumbnail too", isOn: Binding(get: { model.nativeThumbnail }, set: { model.nativeThumbnail = $0 }))
+            } header: {
+                Text("macOS")
             } footer: {
-                Text("Leave the macOS thumbnail off: with it on, macOS waits for its own preview to vanish before saving, so shots reach the stack late.")
+                Text("The macOS thumbnail delays new captures until it disappears.")
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var advanced: some View {
+        Form {
+            Section {
+                Toggle("Keep an activity log on this Mac", isOn: $model.activityLog)
+                Button("Show Activity Log in Finder") {
+                    guard Outside.allows("finder") else { return }
+                    NSWorkspace.shared.activateFileViewerSelecting([ActivityLog.fileURL])
+                }
+                .disabled(!FileManager.default.fileExists(atPath: ActivityLog.fileURL.path))
+            } header: {
+                Text("Diagnostics")
+            } footer: {
+                Text("Records the features you use and which app you capture. File names, window titles and image contents stay out of the log. It stays on this Mac.")
+            }
+            Section {
+                Button("Uninstall Foveo…", role: .destructive) { Uninstaller.confirmAndRun() }
+            } footer: {
+                Text("Restore macOS screenshot settings and keep your captures and annotations.")
+            }
+        }.formStyle(.grouped)
     }
 
     // MARK: Library
@@ -206,7 +275,7 @@ private struct SettingsView: View {
                     }
                     Button("Choose Folder…") { model.chooseFolder() }
                     Spacer()
-                    Button("Show in Finder") { NSWorkspace.shared.open(model.saveFolder) }
+                    Button("Show in Finder") { if Outside.allows("finder") { NSWorkspace.shared.open(model.saveFolder) } }
                 }
             } header: {
                 Text("Where shots go")
@@ -261,11 +330,7 @@ private struct SettingsView: View {
 
     private func shortcut(_ keys: String, _ what: String) -> some View {
         LabeledContent(what) {
-            Text(keys)
-                .font(.system(size: 12, weight: .medium, design: .rounded))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.08)))
+            Keycap(keys)
         }
     }
 
