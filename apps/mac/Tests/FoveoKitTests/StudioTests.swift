@@ -491,6 +491,22 @@ extension StudioTests {
         state.navigate(.captures(.all))
         let grid = try await studio("captures")
         #expect(grid != empty)
+        index.show(index.items.map { item in
+            var copy = item
+            copy.kept = false
+            return copy
+        })
+        state.navigate(.captures(.starred))
+        let emptyStarred = try await studio("empty-starred")
+        #expect(emptyStarred != empty && emptyStarred != grid)
+        state.navigate(.captures(.all))
+        state.query = "no-such-capture"
+        let emptySearch = try await studio("empty-search")
+        #expect(emptySearch != emptyStarred)
+        state.query = ""
+        index.show(LibraryIndex.scan(roots: [folder.url], libraryRoot: folder.url, saveFolder: folder.url,
+                                     usedDays: 3, untouchedDays: 14))
+        try expectStudioHeadersPinnedAtTop(shots: shots, defaults: preferences.defaults)
         if output != nil {
             let selected = StudioView(index: index, selection: Set(index.items.prefix(2).map(\.url)), state: state, activity: activity)
             let selection = try await render(selected, "selection", size)
@@ -531,6 +547,111 @@ extension StudioTests {
             }
             let menu = MenuBarPanel(index: index, store: ShotStore(), activity: activity, close: {}, send: { _ in })
             _ = try await render(menu, "remote-menu", NSHostingView(rootView: menu).fittingSize)
+        }
+    }
+
+    private func expectStudioHeadersPinnedAtTop(shots: [Shot], defaults: UserDefaults) throws {
+        let size = FoveoStudioWindow.size
+        let plainItem = LibraryIndex.Item(url: shots[3].url, kind: .still, created: Date(), folder: nil)
+        let batch = BatchSummary(batchId: "#1", status: .queued, readBy: nil, readAt: nil,
+                                 prompt: "Review", pinCount: 1, createdAt: Date().ISO8601Format())
+
+        func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
+            abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)
+        }
+
+        func countContrast(in rep: NSBitmapImageRep, rect: CGRect, background: NSColor, threshold: CGFloat = 0.08) -> Int {
+            var hits = 0
+            for py in stride(from: Int(rect.minY * 2), to: Int(rect.maxY * 2), by: 2) {
+                for px in stride(from: Int(rect.minX * 2), to: Int(rect.maxX * 2), by: 2) {
+                    if let pixel = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB),
+                       distance(pixel, background) > threshold {
+                        hits += 1
+                    }
+                }
+            }
+            return hits
+        }
+
+        func checkCase(_ label: String, configure: (LibraryIndex, StudioState, InboxActivity, BridgeSetup) -> Void,
+                       emptyCapturesBody: Bool = false) throws {
+            for dark in [false, true] {
+                let index = LibraryIndex()
+                let state = StudioState(defaults: defaults)
+                let activity = InboxActivity()
+                let setup = BridgeSetup(saved: BridgeSettings.defaultURL)
+                configure(index, state, activity, setup)
+                let appearance = try #require(NSAppearance(named: dark ? .darkAqua : .aqua))
+                var bg: NSColor?
+                appearance.performAsCurrentDrawingAppearance { bg = FoveoTheme.background.usingColorSpace(.sRGB) }
+                let background = try #require(bg)
+                let host = NSHostingView(rootView: StudioView(index: index, state: state, activity: activity, setup: setup)
+                    .frame(width: size.width, height: size.height)
+                    .environment(\.displayScale, 2).environment(\.controlActiveState, .key))
+                let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                                      backing: .buffered, defer: false)
+                window.appearance = appearance
+                window.contentView = host
+                defer { window.contentView = nil }
+                host.layoutSubtreeIfNeeded()
+                let rep = try bitmap(host, size)
+                let mode = dark ? "dark" : "light"
+                let titleHits = countContrast(in: rep, rect: CGRect(x: 240, y: 12, width: 240, height: 44),
+                                              background: background, threshold: 0.2)
+                #expect(titleHits > 20, "Header title drifted away from top in \(label) (\(mode)): \(titleHits) ink pixels")
+                if emptyCapturesBody {
+                    let searchHits = countContrast(in: rep, rect: CGRect(x: 860, y: 14, width: 236, height: 40),
+                                                   background: background, threshold: 0.01)
+                    #expect(searchHits > 30, "Search bar drifted away from top in \(label) (\(mode)): \(searchHits) pixels")
+                    let upperGapHits = countContrast(in: rep, rect: CGRect(x: 240, y: 90, width: 860, height: 110),
+                                                     background: background, threshold: 0.03)
+                    #expect(upperGapHits == 0, "Unexpected content in upper empty space in \(label) (\(mode)): \(upperGapHits) pixels")
+                    let centerEmptyHits = countContrast(in: rep, rect: CGRect(x: 450, y: 290, width: 440, height: 210),
+                                                        background: background, threshold: 0.15)
+                    #expect(centerEmptyHits > 40, "Empty state missing from center body in \(label) (\(mode)): \(centerEmptyHits) pixels")
+                }
+            }
+        }
+
+        for filter in [LibraryFilter.starred, .annotated, .sent, .folder("Design")] {
+            try checkCase("empty-\(filter.title)", configure: { index, state, _, _ in
+                index.show([plainItem])
+                state.navigate(.captures(filter))
+            }, emptyCapturesBody: true)
+        }
+        try checkCase("empty-search", configure: { index, state, _, _ in
+            index.show([plainItem])
+            state.navigate(.captures(.all))
+            state.query = "no-such-capture"
+        }, emptyCapturesBody: true)
+        try checkCase("empty-all", configure: { _, state, _, _ in
+            state.navigate(.captures(.all))
+        })
+        try checkCase("populated-all", configure: { index, state, _, _ in
+            index.show([plainItem])
+            state.navigate(.captures(.all))
+        })
+        try checkCase("inbox-empty", configure: { _, state, _, _ in
+            state.navigate(.inbox)
+        })
+        try checkCase("inbox-unavailable-empty", configure: { _, state, activity, _ in
+            activity.receiptsUnavailable = true
+            state.navigate(.inbox)
+        })
+        try checkCase("inbox-unavailable-populated", configure: { _, state, activity, _ in
+            activity.receiptsUnavailable = true
+            activity.recent = [batch]
+            state.navigate(.inbox)
+        })
+        try checkCase("inbox-populated", configure: { _, state, activity, _ in
+            activity.recent = [batch]
+            state.navigate(.inbox)
+        })
+        for section in SettingsSection.allCases {
+            try checkCase("settings-\(section.rawValue)", configure: { _, state, _, setup in
+                setup.remote = section == .bridge
+                state.navigate(.settings, section: section)
+            })
         }
     }
 }

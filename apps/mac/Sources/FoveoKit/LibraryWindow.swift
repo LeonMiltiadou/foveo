@@ -78,6 +78,7 @@ struct CapturesPane: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     EmptyLibrary(filter: filter, searching: !search.isEmpty)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
                 LibraryGrid(items: items, selection: $selection, notify: show)
@@ -91,7 +92,7 @@ struct CapturesPane: View {
                 .padding(.horizontal, 16).padding(.vertical, 10).background(FoveoTheme.panel)
             }
         }
-        .frame(minWidth: 450, maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 450, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .bottom) {
             if let notice {
                 Text(notice).padding(10).studioCard()
