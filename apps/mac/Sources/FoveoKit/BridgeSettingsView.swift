@@ -4,28 +4,18 @@ struct BridgeSettingsView: View {
     @State var setup = BridgeSetup()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Send captures to").font(.headline)
-                Spacer()
-                Picker("Destination", selection: $setup.remote) {
-                    Text("This Mac").tag(false)
-                    Text("Remote Machine").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 260)
+        ScrollViewReader { scroll in
+            ScrollView {
+                BridgeControls(setup: setup)
+                    .padding(.top, 16)
+                    .padding(.bottom, 22)
+                    .padding(.horizontal, 1)
             }
-            .padding(.top, 16).padding(.bottom, 14)
-            .disabled(setup.checking)
-            Hairline()
-            ScrollViewReader { scroll in
-                ScrollView {
-                    BridgeControls(setup: setup).padding(.top, 14).padding(.bottom, 22).padding(.horizontal, 1)
-                }
-                .task(id: setup.remote && setup.manualExpanded) {
-                    guard setup.remote, setup.manualExpanded else { return }
-                    await Task.yield()
-                    guard !Task.isCancelled else { return }
-                    withAnimation { scroll.scrollTo("manual", anchor: .bottom) }
-                }
+            .task(id: setup.manualExpanded) {
+                guard setup.manualExpanded else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation { scroll.scrollTo("manual", anchor: .bottom) }
             }
         }
     }
@@ -39,13 +29,21 @@ struct BridgeControls: View {
     @FocusState private var codeFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if setup.remote { remote } else { local }
+        VStack(alignment: .leading, spacing: 16) {
+            destinationsSection
+            chromeCard
+            if let notice = setup.notice {
+                Text(notice).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 2)
+            }
+            manualDisclosure
         }
         .disabled(setup.checking)
-        .task(id: setup.remote) {
+        .task(id: refreshID) { await setup.discovery.run() }
+        .task(id: setup.saved) {
             await setup.refresh()
-            if !setup.remote { await setup.followHandshakes() }
+            if setup.usingLocal { await setup.followHandshakes() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if setup.token.isEmpty && setup.code.isEmpty { Task { await setup.refresh() } }
@@ -61,139 +59,220 @@ struct BridgeControls: View {
         .onDisappear { setup.token = ""; setup.code = "" }
     }
 
-    @ViewBuilder private var local: some View {
-        if !setup.usingLocal {
-            HStack {
-                Text("Currently connected to \(URL(string: setup.saved)?.host ?? setup.saved)")
-                    .lineLimit(1).truncationMode(.middle).help(setup.saved)
+    private var destinationsSection: some View {
+        let remoteHost = setup.activeRemoteHost
+        let peers = setup.discovery.machines.filter { $0.id != remoteHost }
+        let hasRemoteRows = remoteHost != nil || !peers.isEmpty
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Send captures to").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                if setup.discovery.searching {
+                    ProgressView().controlSize(.mini)
+                }
                 Spacer()
-                Button("Switch to This Mac") { Task { await setup.check(.save) } }
-                    .buttonStyle(StudioButton(primary: true, small: true))
-            }.padding(12).studioCard()
+                Button {
+                    refreshID += 1
+                    Task { await setup.refresh() }
+                } label: {
+                    Image(systemName: "arrow.clockwise").foregroundStyle(.secondary).frame(width: 26, height: 26)
+                }
+                .buttonStyle(QuietButton())
+                .help("Refresh machines and connection")
+                .accessibilityLabel("Refresh connections")
+            }
+
+            VStack(spacing: 0) {
+                if let host = remoteHost {
+                    activeRemoteRow(host: host)
+                    if !peers.isEmpty { Hairline() }
+                }
+                ForEach(peers) { machine in
+                    if machine.id != peers.first?.id { Hairline() }
+                    discoveredMachineRow(machine)
+                }
+                if hasRemoteRows { Hairline() }
+                thisMacRow
+                if setup.usingLocal {
+                    localAppsSection
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .studioCard()
+
+            if let message = errorBanner {
+                Label(message, systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 2)
+            }
         }
-        HStack {
-            status
-            Spacer()
-            Button { Task { await setup.refresh() } } label: {
-                Image(systemName: "arrow.clockwise").foregroundStyle(.secondary).frame(width: 28, height: 28)
-            }.buttonStyle(QuietButton()).help("Refresh connection and apps").accessibilityLabel("Refresh")
-        }
-        if setup.rejectedLocalURL != nil {
-            Button("Use Automatic Setup on This Mac") { Task { await setup.check(.useAutomatic) } }
-                .buttonStyle(StudioButton(small: true))
-        } else if !setup.usingLocal || setup.saved == BridgeSettings.defaultURL {
-            if setup.agents.isEmpty {
-                Text("Open your AI app once, then refresh to find it here.").font(.callout).foregroundStyle(.secondary)
-                    .padding(16).frame(maxWidth: .infinity, alignment: .leading).studioCard()
+    }
+
+    private var errorBanner: String? {
+        guard !setup.checking, let message = setup.status, !message.isEmpty else { return nil }
+        if setup.connected && setup.usingLocal && message == "Ready on this Mac" { return nil }
+        if setup.connected && message.hasPrefix("Connected ·") { return nil }
+        return message
+    }
+
+    private func activeRemoteRow(host: String) -> some View {
+        let network = setup.discovery.machines.first { $0.id == host }?.network
+            ?? (host.hasSuffix(".ts.net") ? "Tailscale" : "Remote machine")
+        return HStack(spacing: 12) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(FoveoTheme.ink)
+                .frame(width: 34, height: 34)
+                .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(InboxActivity.displayHost(host)).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                Text(network).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if setup.checking && setup.connecting == nil {
+                ProgressView().controlSize(.small)
+                Text("Checking…").font(.callout).foregroundStyle(.secondary)
+            } else if setup.connected {
+                StatusLabel(title: "Connected", color: FoveoTheme.ready)
             } else {
-                VStack(spacing: 0) {
+                StatusLabel(title: "Offline", color: FoveoTheme.queued)
+                Button("Retry") { Task { await setup.refresh() } }
+                    .buttonStyle(StudioButton(small: true))
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .help(setup.saved)
+    }
+
+    private func discoveredMachineRow(_ machine: NearbyMachine) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(FoveoTheme.ink)
+                .frame(width: 34, height: 34)
+                .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(machine.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                Text(machine.network).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if setup.connecting == machine.id {
+                ProgressView().controlSize(.small)
+                Text("Connecting…").font(.callout).foregroundStyle(.secondary)
+            } else {
+                Button("Connect") { Task { await setup.connect(machine) } }
+                    .buttonStyle(StudioButton(primary: machine.canConnectDirectly, small: true))
+                    .accessibilityLabel("Connect to \(machine.name)")
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .help(machine.address.absoluteString)
+    }
+
+    private var thisMacRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "laptopcomputer")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(FoveoTheme.ink)
+                .frame(width: 34, height: 34)
+                .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("This Mac").fontWeight(setup.usingLocal ? .semibold : .medium)
+                Text("Built-in inbox").font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if setup.usingLocal {
+                if setup.checking && setup.connecting == nil {
+                    ProgressView().controlSize(.small)
+                    Text("Checking…").font(.callout).foregroundStyle(.secondary)
+                } else if setup.connected {
+                    StatusLabel(title: "Active", color: FoveoTheme.ready)
+                } else if setup.rejectedLocalURL != nil {
+                    Button("Use Automatic") { Task { await setup.check(.useAutomatic) } }
+                        .buttonStyle(StudioButton(small: true))
+                } else {
+                    StatusLabel(title: "Offline", color: FoveoTheme.queued)
+                }
+            } else {
+                Button("Use") { Task { await setup.switchToMac() } }
+                    .buttonStyle(StudioButton(small: true))
+                    .accessibilityLabel("Use This Mac")
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+    }
+
+    @ViewBuilder
+    private var localAppsSection: some View {
+        if setup.rejectedLocalURL == nil {
+            Hairline()
+            VStack(spacing: 0) {
+                if setup.agents.isEmpty {
+                    Text("Open your AI app once, then refresh to connect it here.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 11)
+                } else {
                     ForEach(setup.agents, id: \.self) { name in
                         if name != setup.agents.first { Hairline() }
-                        HStack(spacing: 12) {
-                            Text(name).fontWeight(.medium)
-                            Spacer()
+                        HStack(spacing: 10) {
+                            Text(name).font(.callout.weight(.medium))
+                            Spacer(minLength: 8)
                             if let message = setup.agentStatus(name) {
                                 if message == "Connected" {
                                     StatusLabel(title: message)
                                 } else {
-                                    Text(message).font(.callout).foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text(message).font(.caption).foregroundStyle(.secondary)
+                                        .lineLimit(1).truncationMode(.tail)
                                 }
                             }
                             Toggle(name, isOn: Binding(get: { setup.enabled.contains(name) },
                                                        set: { setup.toggle(name, on: $0) }))
                                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                        }.padding(.vertical, 12)
+                        }
+                        .frame(minHeight: 38)
                     }
-                }.padding(.horizontal, 16).studioCard()
-                .disabled(!setup.connected)
+                }
             }
-            HStack(spacing: 12) {
-                Label("Chrome extension", systemImage: "globe").font(.body.weight(.medium))
-                Spacer()
-                Button("Pair Chrome") { Task { await setup.pairChrome() } }
-                    .buttonStyle(StudioButton(small: true)).disabled(!setup.connected)
-            }.padding(.horizontal, 16).padding(.vertical, 12).studioCard()
-            if let notice = setup.notice {
-                Text(notice).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            .padding(.leading, 60).padding(.trailing, 14)
+            .background(FoveoTheme.panel.opacity(0.45))
+            .disabled(!setup.connected)
         }
     }
 
-    @ViewBuilder private var remote: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Nearby & Tailscale").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Button { refreshID += 1 } label: {
-                    Image(systemName: "arrow.clockwise").foregroundStyle(.secondary).frame(width: 28, height: 28)
-                }.buttonStyle(QuietButton()).help("Look again").accessibilityLabel("Refresh machines")
+    private var chromeCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "globe")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(FoveoTheme.ink)
+                .frame(width: 34, height: 34)
+                .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Chrome extension").fontWeight(.medium)
+                Text("Send browser elements and pins to the same inbox.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            if let host = setup.connectedHost {
-                HStack(spacing: 10) {
-                    Circle().fill(FoveoTheme.ready).frame(width: 6, height: 6)
-                    Text("Connected to \(InboxActivity.displayHost(host))").fontWeight(.semibold)
-                        .lineLimit(1).truncationMode(.middle).help(host)
-                    Spacer()
-                    Button("Switch to This Mac") { Task { await setup.switchToMac() } }
-                        .buttonStyle(StudioButton(small: true))
-                }.padding(14).studioCard()
-            } else if setup.discovery.machines.isEmpty {
-                if setup.discovery.searching || (setup.checking && !setup.manualExpanded) {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text(setup.checking ? "Checking connection…" : "Looking for machines…")
-                    }.foregroundStyle(.secondary)
-                } else {
-                    Text("No machines found. Check that the other machine is online or enter its address below.")
-                        .foregroundStyle(.secondary).font(.callout)
-                }
-            }
-            ForEach(setup.discovery.machines.filter { $0.id != setup.connectedHost }) { machine in
-                machineRow(machine)
-            }
-            if let message = setup.status, !setup.checking {
-                Label(message, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
-            }
-        }.task(id: refreshID) { await setup.discovery.run() }
+            Spacer(minLength: 8)
+            Button("Pair Chrome") { Task { await setup.pairChrome() } }
+                .buttonStyle(StudioButton(small: true))
+                .disabled(!setup.connected)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .studioCard()
+    }
 
-        Hairline()
+    private var manualDisclosure: some View {
         DisclosureGroup(isExpanded: $setup.manualExpanded) {
-            manual.padding(.top, 10).padding(.bottom, 14).id("manual")
+            manual.padding(.top, 10).id("manual")
         } label: {
-            Text("Connect another way").fontWeight(.medium)
+            Text("Connect another machine manually")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.secondary)
         }
         .onChange(of: setup.manualHint) {
             if setup.manualHint != nil { codeFocused = true }
         }
-    }
-
-    private func machineRow(_ machine: NearbyMachine) -> some View {
-        Button {
-            Task { await setup.connect(machine) }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "desktopcomputer").font(.title2).foregroundStyle(FoveoTheme.ink)
-                    .frame(width: 38, height: 38).background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 9))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(machine.name).font(.headline).lineLimit(1).truncationMode(.middle)
-                    Text(machine.network).font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                if setup.connecting == machine.id {
-                    ProgressView().controlSize(.small)
-                    Text("Connecting…").foregroundStyle(.secondary)
-                } else {
-                    Text("Connect").font(.callout.weight(.semibold)).fixedSize()
-                        .padding(.horizontal, 14).frame(height: 30)
-                        .foregroundStyle(machine.canConnectDirectly ? FoveoTheme.onInk : FoveoTheme.ink)
-                        .background(machine.canConnectDirectly ? FoveoTheme.ink : FoveoTheme.inset,
-                                    in: RoundedRectangle(cornerRadius: 8))
-                }
-            }.padding(.horizontal, 14).padding(.vertical, 12).studioCard().contentShape(Rectangle())
-        }
-        .buttonStyle(QuietButton()).help(machine.address.absoluteString)
-        .accessibilityLabel(setup.connecting == machine.id ? "Connecting to \(machine.name)" : "Connect to \(machine.name)")
     }
 
     private var manual: some View {
@@ -219,7 +298,7 @@ struct BridgeControls: View {
                             Spacer()
                         }
                         if setup.checking && setup.connecting == nil { ProgressView().controlSize(.small) }
-                        Button("Connect") { Task { await setup.check(.save) } }
+                        Button("Connect") { Task { await setup.connectManual() } }
                             .buttonStyle(StudioButton(primary: true, small: true))
                             .disabled(setup.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                                       (setup.useToken ? setup.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -238,19 +317,5 @@ struct BridgeControls: View {
                 setup.manualExpanded = true
             }.buttonStyle(.plain).font(.callout).foregroundStyle(FoveoTheme.accent)
         }.padding(14).studioCard()
-    }
-
-    @ViewBuilder private var status: some View {
-        if setup.checking {
-            HStack { ProgressView().controlSize(.small); Text("Checking connection…") }
-        } else if let message = setup.status {
-            if setup.connected {
-                StatusLabel(title: message).help(message)
-            } else {
-                Label(message, systemImage: "info.circle").help(message)
-            }
-        } else if !setup.remote {
-            Label("Checking inbox…", systemImage: "circle.dotted")
-        }
     }
 }

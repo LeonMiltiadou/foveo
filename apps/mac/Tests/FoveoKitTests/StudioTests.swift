@@ -42,10 +42,13 @@ struct StudioTests {
         #expect(WelcomeStep.allCases == [.permission, .capture])
         #expect(WelcomeStep(permitted: false) == .permission)
         #expect(WelcomeStep(permitted: true) == .capture)
-        #expect(SettingsSection(rawValue: "bridge") == .bridge)
-        #expect(SettingsSection(stored: "shortcuts") == .general)
-        #expect(SettingsSection(stored: "advanced") == .general)
-        #expect(SettingsSection.allCases.map(\.title) == ["AI & Chrome", "General", "Library"])
+        #expect(SettingsSection(stored: "bridge") == .connections)
+        #expect(SettingsSection(stored: "connections") == .connections)
+        #expect(SettingsSection(stored: "general") == .preferences)
+        #expect(SettingsSection(stored: "library") == .preferences)
+        #expect(SettingsSection(stored: "shortcuts") == .preferences)
+        #expect(SettingsSection(stored: "advanced") == .preferences)
+        #expect(SettingsSection.allCases.map(\.title) == ["Connections", "Preferences"])
     }
 
     @Test func menuUsesNewestDistinctScreenshotsAndLiveStatus() throws {
@@ -87,7 +90,7 @@ struct StudioTests {
         func names(_ filter: LibraryFilter, _ query: String = "") -> [String] {
             items.filter { filter.matches($0, query: query) }.map(\.url.lastPathComponent)
         }
-        #expect(names(.annotated) == [one.lastPathComponent])
+        #expect(names(.all).count == 2)
         #expect(names(.starred, "atlas") == [one.lastPathComponent])
         #expect(names(.sent, "preview") == [two.lastPathComponent])
         #expect(names(.sent, "Atlas").isEmpty)
@@ -287,7 +290,9 @@ struct StudioTests {
         let card = ShotCard(shot: shot, store: store)
         #expect(NSHostingView(rootView: card).fittingSize == CGSize(width: Layout.cardW, height: Layout.cardH))
         let panel = MenuBarPanel(index: LibraryIndex(), store: store, activity: activity, close: {}, send: { _ in })
-        #expect(NSHostingView(rootView: panel).fittingSize.width == 380)
+        let panelSize = NSHostingView(rootView: panel).fittingSize
+        #expect(panelSize.width == 380)
+        #expect(panelSize.height < 300)
         guard let dir = ProcessInfo.processInfo.environment["FOVEO_RENDERS"] else { return }
 
         func save<V: View>(_ view: V, _ name: String, _ size: CGSize) async throws {
@@ -385,10 +390,10 @@ extension StudioTests {
         #expect(menu.items.first?.keyEquivalent == ",")
         menu.performActionForItem(at: 0)
         #expect(state.page == .settings && state.editor == nil)
-        state.selectSection(.library)
-        state.navigate(.settings, section: .bridge)
-        #expect(state.section == .bridge)
-        #expect(StudioState(defaults: preferences.defaults).section == .bridge)
+        state.selectSection(.preferences)
+        state.navigate(.settings, section: .connections)
+        #expect(state.section == .connections)
+        #expect(StudioState(defaults: preferences.defaults).section == .connections)
         #expect(MainMenu.studioItem().keyEquivalent == "l")
         var closed = false
         let remote = MenuBarPanel(index: index, store: ShotStore(), close: { closed = true }, send: { _ in })
@@ -499,6 +504,14 @@ extension StudioTests {
         state.navigate(.captures(.starred))
         let emptyStarred = try await studio("empty-starred")
         #expect(emptyStarred != empty && emptyStarred != grid)
+        index.show(index.items.map { item in
+            var copy = item
+            copy.sent = false
+            return copy
+        })
+        state.navigate(.captures(.sent))
+        let emptySent = try await studio("empty-sent")
+        #expect(emptySent != emptyStarred && emptySent != grid)
         state.navigate(.captures(.all))
         state.query = "no-such-capture"
         let emptySearch = try await studio("empty-search")
@@ -512,41 +525,50 @@ extension StudioTests {
             let selection = try await render(selected, "selection", size)
             #expect(selection != grid)
         }
+        state.edit(shots[1])
+        let emptyPinsEditor = try await studio("editor-empty-pins")
+        #expect(emptyPinsEditor != grid)
         state.edit(shots[0])
         let editor = try await studio("editor")
-        #expect(editor != grid)
-        if output != nil { _ = try await studio("compact-editor", compact: true) }
-        state.navigate(.settings, section: .bridge)
-        let local = try await studio("local")
-        setup.remote = true
+        #expect(editor != grid && editor != emptyPinsEditor)
+        if output != nil {
+            _ = try await studio("compact-editor", compact: true)
+            state.editor?.model.tool = .arrow
+            _ = try await studio("editor-arrow")
+        }
+        state.navigate(.settings, section: .connections)
         let studioMac = NearbyMachine(address: try BridgeClient.endpoint("https://studio.example.ts.net"),
                                       network: "Tailscale", supportsTailscalePair: true)
         let office = NearbyMachine(address: try BridgeClient.endpoint("https://office.local:8448"), network: "Nearby")
         setup.discovery.machines = [studioMac, office]
-        let remote = try await studio("remote")
-        #expect(local != remote)
+        let local = try await studio("connections-local")
         #expect(!setup.manualExpanded)
         await setup.connect(studioMac, pair: { _, _ in throw BridgeClient.TailscalePairError.unavailable },
                             save: { _, _ in Issue.record("Unexpected save") })
-        let fallback = try await studio("remote-fallback")
-        #expect(fallback != remote)
-        if output != nil { _ = try await studio("remote-compact", compact: true) }
+        let fallback = try await studio("connections-manual")
+        #expect(fallback != local)
+        #expect(setup.manualExpanded)
         setup.load(studioMac.address.absoluteString)
         setup.connected = true
         activity.destination = setup.saved
         #expect(activity.connectionTitle == "Ready · studio")
-        let connected = try await studio("remote-connected")
-        #expect(connected != fallback && connected != remote)
+        let connected = try await studio("connections-remote")
+        #expect(connected != fallback && connected != local)
         if output != nil {
-            setup.manualExpanded = true
-            setup.editAddress("")
-            _ = try await studio("remote-address")
-            for section in SettingsSection.allCases where section != .bridge {
-                state.selectSection(section)
-                _ = try await studio(section.rawValue)
-            }
-            let menu = MenuBarPanel(index: index, store: ShotStore(), activity: activity, close: {}, send: { _ in })
-            _ = try await render(menu, "remote-menu", NSHostingView(rootView: menu).fittingSize)
+            _ = try await studio("connections-compact", compact: true)
+            state.selectSection(.preferences)
+            _ = try await studio("preferences")
+            let queuedMenu = MenuBarPanel(index: index, store: ShotStore(), activity: activity, close: {}, send: { _ in })
+            _ = try await render(queuedMenu, "menu-queued", NSHostingView(rootView: queuedMenu).fittingSize)
+            let idleActivity = InboxActivity()
+            idleActivity.online = true
+            idleActivity.destination = setup.saved
+            idleActivity.clients = ["Claude Code"]
+            let idleMenu = MenuBarPanel(index: index, store: ShotStore(), activity: idleActivity, close: {}, send: { _ in })
+            _ = try await render(idleMenu, "menu-idle", NSHostingView(rootView: idleMenu).fittingSize)
+            let emptyActivity = InboxActivity()
+            let emptyMenu = MenuBarPanel(index: LibraryIndex(), store: ShotStore(), activity: emptyActivity, close: {}, send: { _ in })
+            _ = try await render(emptyMenu, "menu-empty", NSHostingView(rootView: emptyMenu).fittingSize)
         }
     }
 
@@ -613,7 +635,7 @@ extension StudioTests {
             }
         }
 
-        for filter in [LibraryFilter.starred, .annotated, .sent, .folder("Design")] {
+        for filter in [LibraryFilter.starred, .sent, .folder("Design")] {
             try checkCase("empty-\(filter.title)", configure: { index, state, _, _ in
                 index.show([plainItem])
                 state.navigate(.captures(filter))
@@ -649,7 +671,7 @@ extension StudioTests {
         })
         for section in SettingsSection.allCases {
             try checkCase("settings-\(section.rawValue)", configure: { _, state, _, setup in
-                setup.remote = section == .bridge
+                setup.remote = section == .connections
                 state.navigate(.settings, section: section)
             })
         }

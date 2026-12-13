@@ -151,7 +151,7 @@ struct ConnectionButton: View {
             }
         }
         .buttonStyle(.plain).help(([activity.title] + (activity.remote ? activity.clients : []) +
-                                  ["AI & Chrome settings"]).joined(separator: " · "))
+                                  ["Connections settings"]).joined(separator: " · "))
         .accessibilityLabel(activity.connectionTitle)
     }
 }
