@@ -50,7 +50,7 @@ test('Chrome action popup fits before and after setup', async () => {
       .some(t => t.url === `chrome-extension://${extensionId}/popup.html`)).toBe(false);
     await serviceWorker.evaluate(() => chrome.action.openPopup());
     const waiting = await inspectPopup(cdp, extensionId);
-    await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent')).toBe('Paired · Waiting');
+    await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent')).toBe('Offline');
     expect(await waiting.evaluate('document.body.innerText')).toContain(
       'Paired. Connects automatically when your agent session opens, or use Copy Prompt anytime.');
     await waiting.fits('waiting');

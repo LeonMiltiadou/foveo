@@ -11,9 +11,9 @@ Act as someone whose coding agent runs on a different computer. Pair without rea
 
 ## Connect in the toolbar
 
-1. With an ordinary page active, open the unpacked extension from the toolbar. Expand **Manual / Remote HTTPS bridge**. Check **Pair & Connect** is visible and the token field is hidden. Enter the target URL. Capture the empty code form.
+1. With an ordinary page active, open the unpacked extension from the toolbar. Expand **Connection settings**. Check **Pair & Connect** is visible and the token field is hidden. Enter the target URL. Capture the empty code form.
 2. Try a wrong code. Check for useful feedback and **Not paired**. Type the fresh code in lowercase without its dash and choose **Pair & Connect**. Confirm **Connected**, the entered URL and an empty code field. Capture the popup.
-3. Collapse the settings and stop the daemon. Confirm **Paired · Waiting** and the Copy Prompt hint. Capture the popup. Restart the daemon on the same port and store. Confirm automatic reconnection.
+3. Collapse the settings and stop the daemon. Confirm **Offline** and the Copy Prompt hint. Capture the popup. Restart the daemon on the same port and store. Confirm automatic reconnection.
 4. In a separate profile check **Use token instead**, **Show** and **Hide** with a dummy value. **Save & Test** should show **Token mismatch** for a wrong token and **Connected** for the test token.
 
 ## Send and resolve

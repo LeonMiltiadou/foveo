@@ -1,6 +1,6 @@
 import { cursorInstall, vscodeInstall } from '../../../packages/extension/src/shared/install';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowUpRight, Check, ChevronDown, Chrome, Copy, Github, Terminal, Monitor, Inbox, Scan } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpRight, Check, ChevronDown, Chrome, Copy, Github, Terminal, Monitor } from 'lucide-react';
 import extensionZip from '../../../packages/extension/foveo-extension.zip?url';
 import { Demo } from './Demo';
 
@@ -29,23 +29,33 @@ function Setup() {
   }
 
   return <section id="install" aria-label="Install Foveo">
-    <a className="download" href={extensionZip} download="foveo-extension.zip">
-      <Chrome size={21}/> Get the Chrome extension <ArrowDownToLine size={18}/>
-    </a>
-    <ol>
-      <li>Unzip the download. Open <code>chrome://extensions</code>, turn on <b>Developer mode</b> and choose <b>Load unpacked</b>. Select the unzipped folder.</li>
-      <li>On a web page, open Foveo and click <b>Start Pin Mode</b>. Click an element, type a note and press Enter. <b>Copy Prompt</b> works without pairing.</li>
-    </ol>
-    <div className="mac-setup">
-      <b>Foveo for Mac</b> · <a href={repo + '#mac'}>Build from source</a>
-      <p>Once installed in Applications, connect your editor without opening Terminal.</p>
-      <div>
-        <a href={cursorInstall}>Add to Cursor <ArrowUpRight size={15}/></a>
-        <a href={vscodeInstall}>Add to VS Code <ArrowUpRight size={15}/></a>
-      </div>
+    <h2>Get Foveo</h2>
+    <div className="platforms">
+      <article className="mac-setup">
+        <h3><Monitor/> Foveo for Mac <kbd>⇧⌘A</kbd></h3>
+        <p>Capture any window or region. Mark up a single shot or send a stack with numbered notes.</p>
+        <a className="button" href={repo + '#mac'}>Build from source <ArrowUpRight size={16}/></a>
+        <p>Requires macOS 14 or later and Xcode. Once Foveo is in Applications, connect your editor.</p>
+        <div className="editors">
+          <a href={cursorInstall}>Add to Cursor <ArrowUpRight size={14}/></a>
+          <a href={vscodeInstall}>Add to VS Code <ArrowUpRight size={14}/></a>
+        </div>
+      </article>
+      <article>
+        <h3><Chrome/> Foveo for Chrome <kbd>Alt+Shift+P</kbd></h3>
+        <p>Pin an element or drag across a page. Copy Prompt works without pairing and includes page details.</p>
+        <a className="button" href={extensionZip} download="foveo-extension.zip">
+          Get the Chrome extension <ArrowDownToLine size={16}/>
+        </a>
+        <ol>
+          <li>Unzip the file. Open <code>chrome://extensions</code> and turn on <b>Developer mode</b>.</li>
+          <li>Choose <b>Load unpacked</b> and select the folder. On any site, open Foveo and click <b>Start Pin Mode</b>.</li>
+        </ol>
+      </article>
     </div>
     <details>
       <summary><Terminal size={16}/> Pair an agent from source <ChevronDown size={15}/></summary>
+      <p>Connect Chrome to a local MCP inbox to send screenshots and see when your agent reads or resolves a note.</p>
       <p>Install Node.js 22 with npm. Download the <a href={repo + '/archive/refs/heads/main.zip'}>Foveo source ZIP</a> and unzip it. Keep this folder for your agent.</p>
       <p>In the source folder containing the root <code>package.json</code>, run these commands to configure detected agents.</p>
       <div className="commands">
@@ -64,38 +74,20 @@ function Setup() {
 export default function App() {
   return <>
     <header>
-      <strong><img src="/favicon.svg" width="36" height="36" alt=""/>Foveo</strong>
+      <strong><img src="/favicon.svg" width="32" height="32" alt=""/>Foveo</strong>
       <nav>
         <a href={repo + '#install'}>Docs</a>
-        <a href={repo}><Github size={17}/> GitHub <ArrowUpRight size={14}/></a>
+        <a href={repo}><Github size={16}/> GitHub <ArrowUpRight size={14}/></a>
       </nav>
     </header>
     <main>
-      <section className="intro">
-        <div className="label"><Scan size={17}/> Visual context for humans and AI agents</div>
-        <h1>Show exactly<br/><em>what you see.</em></h1>
-        <p>Capture your Mac screen or pin part of a page in Chrome. Ask a question, get design feedback or request a change.</p>
-      </section>
       <Demo/>
       <Setup/>
     </main>
-    <section className="tools" aria-label="How Foveo works">
-      <article>
-        <h2><Monitor/> Foveo for Mac</h2>
-        <p>Freeze the screen, stack shots and redact with solid blocks. Add numbered notes and send the stack to AI.</p>
-        <a href={repo + '#mac'}>Mac source <ArrowUpRight size={14}/></a>
-      </article>
-      <article>
-        <h2><Chrome/> Foveo for Chrome</h2>
-        <p>Pin elements or box a region across scrolls. Include DOM, React, CSS, console errors and failed 4xx/5xx requests.</p>
-        <a href="#install">Install for Chrome <ArrowUpRight size={14}/></a>
-      </article>
-      <article>
-        <h2><Inbox/> One local MCP inbox</h2>
-        <p>Ask your agent to pair a device. See when it reads your feedback and marks it resolved.</p>
-        <a href={repo + '#local-setup'}>Connect your agent <ArrowUpRight size={14}/></a>
-      </article>
-    </section>
-    <footer>Free and open source <span>·</span> <a href={repo + '/blob/main/LICENSE'}>MIT license</a></footer>
+    <footer>
+      <span>Foveo</span>
+      <a href={repo + '/blob/main/LICENSE'}>MIT license</a>
+      <a href={repo + '#what-gets-shared'}>What gets shared <ArrowUpRight size={14}/></a>
+    </footer>
   </>;
 }

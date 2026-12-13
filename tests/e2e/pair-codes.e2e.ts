@@ -146,7 +146,7 @@ test('pair in the Chrome toolbar with a short code, reconnect and resolve a real
     await popup.fits('code-connected');
     await popup.evaluate('document.querySelector("#connection summary").click()');
     expect(await daemon.stop()).toBe(0);
-    await expect.poll(status).toBe('Paired · Waiting');
+    await expect.poll(status).toBe('Offline');
     await popup.fits('code-waiting');
     daemon = await startBuiltDaemon(options);
     await expect.poll(status).toBe('Connected');

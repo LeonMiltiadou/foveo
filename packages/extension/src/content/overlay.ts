@@ -76,7 +76,7 @@ function queryMainBridgeErrors() {
 
 class FoveoOverlay {
   private active = false;
-  private blurMode = false;
+  private tool: 'pin' | 'region' | 'redact' = 'pin';
   private bridgeState: BridgeConnectionState = 'unconfigured';
   private pins: PinWithElement[] = [];
   private redactions: RedactionBox[] = [];
@@ -128,7 +128,6 @@ class FoveoOverlay {
   private dock!: HTMLDivElement;
   private statusDot!: HTMLSpanElement;
   private pinCountLabel!: HTMLSpanElement;
-  private blurBtn!: HTMLButtonElement;
   private sendBtn!: HTMLButtonElement;
   private copyBtn!: HTMLButtonElement;
   private clearBtn!: HTMLButtonElement;
@@ -195,7 +194,7 @@ class FoveoOverlay {
       <textarea class="fvo-note-input" aria-label="Pin note" placeholder="Add a note or question"></textarea>
       <div class="fvo-resolution-banner" style="display:none"></div>
       <div class="fvo-popover-foot">
-        <span class="fvo-hint"><b>Enter</b> save · <b>Shift+Enter</b> newline · <b>Esc</b> cancel</span>
+        <span class="fvo-hint"><b>Enter</b> save · <b>Esc</b> cancel</span>
         <button type="button" class="fvo-save-btn">Save</button>
       </div>
     `;
@@ -243,9 +242,9 @@ class FoveoOverlay {
         <svg width="12" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="7" r="1.2"/><circle cx="8.5" cy="7" r="1.2"/><circle cx="3.5" cy="11" r="1.2"/><circle cx="8.5" cy="11" r="1.2"/></svg>
       </div>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-label="Foveo" role="img">
-        <circle cx="12" cy="12" r="10" stroke="#38bdf8" stroke-width="2"/>
-        <circle cx="12" cy="12" r="6" stroke="#38bdf8" stroke-width="2"/>
-        <circle cx="12" cy="12" r="2.5" fill="#f8fafc"/>
+        <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="2"/>
+        <circle cx="12" cy="12" r="6" stroke="currentColor" stroke-width="2"/>
+        <circle cx="12" cy="12" r="3" fill="var(--pin)"/>
       </svg>
       <div class="fvo-status-pill" title="Local MCP bridge status">
         <span class="fvo-dot"></span>
@@ -253,10 +252,19 @@ class FoveoOverlay {
       </div>
       <span class="fvo-start-hint">Click to pin or drag a box · Esc to exit</span>
       <div class="fvo-divider"></div>
-      <button type="button" class="fvo-dock-btn fvo-blur-btn" title="Drag to redact sensitive areas" aria-pressed="false">
+      <button type="button" class="fvo-dock-btn" data-tool="pin" title="Click an element or drag a region">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 3l16 9-7 1-3 7zM14 15l5 6"/></svg>
+        Pin
+      </button>
+      <button type="button" class="fvo-dock-btn" data-tool="region" title="Drag to pin a region">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3" stroke-dasharray="4 2"/></svg>
+        Region
+      </button>
+      <button type="button" data-tool="redact" class="fvo-dock-btn fvo-blur-btn" title="Drag to redact sensitive areas" aria-pressed="false">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="3" stroke-dasharray="3 3"/><path d="M7 12h10" stroke-width="4"/></svg>
         Redact
       </button>
+      <div class="fvo-divider"></div>
       <button type="button" class="fvo-dock-btn is-primary fvo-send-btn" disabled>Send to Agent</button>
       <button type="button" class="fvo-dock-btn fvo-copy-btn" title="Copy prompt with element details" disabled>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M16 5V4a2 2 0 0 0-2-2H5a3 3 0 0 0-3 3v9a2 2 0 0 0 2 2h1"/></svg>
@@ -270,7 +278,6 @@ class FoveoOverlay {
 
     this.statusDot = this.dock.querySelector('.fvo-dot')!;
     this.pinCountLabel = this.dock.querySelector('.fvo-count')!;
-    this.blurBtn = this.dock.querySelector('.fvo-blur-btn')!;
     this.sendBtn = this.dock.querySelector('.fvo-send-btn')!;
     this.copyBtn = this.dock.querySelector('.fvo-copy-btn')!;
     this.clearBtn = this.dock.querySelector('.fvo-clear-btn')!;
@@ -291,10 +298,11 @@ class FoveoOverlay {
     });
     dragHandle.addEventListener('lostpointercapture', () => { this.dockDrag = null; });
 
-    this.blurBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.toggleBlurMode();
-    });
+    for (const tool of ['pin', 'region', 'redact'] as const) {
+      this.dock.querySelector(`[data-tool="${tool}"]`)!.addEventListener('click', () => {
+        this.selectTool(this.tool === tool ? 'pin' : tool);
+      });
+    }
     this.sendBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (this.needsPairing) {
@@ -346,7 +354,7 @@ class FoveoOverlay {
   public activate(): void {
     if (this.active) return;
     this.active = true;
-    this.blurMode = false;
+    this.tool = 'pin';
     this.ensureDom();
     if (this.host) {
       this.host.hidden = false;
@@ -388,7 +396,7 @@ class FoveoOverlay {
   public deactivate(): void {
     if (!this.active) return;
     this.active = false;
-    this.blurMode = false;
+    this.tool = 'pin';
     this.setTargetMenuOpen(false);
     this.commitActivePopover(true);
     this.hideToast();
@@ -404,7 +412,7 @@ class FoveoOverlay {
     document.removeEventListener('keydown', this.onKeyDown, true);
     window.removeEventListener('scroll', this.onViewportChange, true);
     window.removeEventListener('resize', this.onViewportChange, true);
-    this.layer.classList.remove('is-redacting');
+    this.layer.classList.remove('is-drawing');
 
     if (this.syncTimer !== null) {
       window.clearInterval(this.syncTimer);
@@ -422,19 +430,14 @@ class FoveoOverlay {
     return path.includes(this.host);
   }
 
-  private toggleBlurMode(): void {
-    this.blurMode = !this.blurMode;
-    if (this.blurMode) {
-      this.commitActivePopover(true);
-      this.hideHover();
-      this.layer.classList.add('is-redacting');
-      this.showToast('Drag to redact · Esc to finish');
-    } else {
-      this.layer.classList.remove('is-redacting');
-      this.dragStart = null;
-      this.dragPreview.style.display = 'none';
-      this.hideToast();
-    }
+  private selectTool(tool: 'pin' | 'region' | 'redact'): void {
+    this.commitActivePopover(true);
+    this.hideHover();
+    this.dragStart = null;
+    this.dragPreview.style.display = 'none';
+    this.tool = tool;
+    if (tool === 'pin') this.hideToast();
+    else this.showToast(tool === 'redact' ? 'Drag to redact · Esc to finish' : 'Drag to pin a region · Esc to finish');
     this.updateDockState();
   }
 
@@ -448,7 +451,7 @@ class FoveoOverlay {
       return;
     }
 
-    if (this.blurMode || this.activePinId || this.targetMenuOpen || this.isEventInsideOverlay(event)) {
+    if (this.tool !== 'pin' || this.activePinId || this.targetMenuOpen || this.isEventInsideOverlay(event)) {
       this.hideHover();
       return;
     }
@@ -458,7 +461,7 @@ class FoveoOverlay {
     if (this.hoverRaf !== null) cancelAnimationFrame(this.hoverRaf);
     this.hoverRaf = requestAnimationFrame(() => {
       this.hoverRaf = null;
-      if (!this.active || this.blurMode || this.activePinId) return;
+      if (!this.active || this.tool !== 'pin' || this.activePinId) return;
       const target = this.pickTargetElement(clientX, clientY);
       if (!target) {
         this.hideHover();
@@ -484,7 +487,7 @@ class FoveoOverlay {
       return;
     }
     this.hideHover();
-    this.dragPreview.className = this.blurMode ? 'fvo-redact-preview' : 'fvo-pin-ring fvo-region';
+    this.dragPreview.className = this.tool === 'redact' ? 'fvo-redact-preview' : 'fvo-pin-ring fvo-region';
     this.dragStart = { x: event.clientX, y: event.clientY };
     this.updateDragPreview(event.clientX, event.clientY);
   };
@@ -504,8 +507,8 @@ class FoveoOverlay {
     const width = Math.abs(event.clientX - start.x);
     const height = Math.abs(event.clientY - start.y);
 
-    if (!this.blurMode) {
-      if (Math.hypot(width, height) < 8) {
+    if (this.tool !== 'redact') {
+      if (this.tool === 'pin' && Math.hypot(width, height) < 8) {
         const target = this.pickTargetElement(event.clientX, event.clientY);
         if (target) this.dropPin(target, event.clientX, event.clientY);
       } else if (width >= 16 && height >= 16) {
@@ -555,8 +558,8 @@ class FoveoOverlay {
         this.targetTriggerBtn?.focus();
       } else if (this.activePinId) {
         this.cancelActivePopover();
-      } else if (this.blurMode) {
-        this.toggleBlurMode();
+      } else if (this.tool !== 'pin') {
+        this.selectTool('pin');
       } else {
         this.deactivate();
       }
@@ -573,7 +576,7 @@ class FoveoOverlay {
       const pin = this.pins.find((p) => p.id === this.activePinId);
       if (pin) this.fitNote(pin);
     }
-    if (this.hoveredEl && !this.activePinId && !this.blurMode) {
+    if (this.hoveredEl && !this.activePinId && this.tool === 'pin') {
       this.renderHover(this.hoveredEl);
     }
   };
@@ -651,7 +654,7 @@ class FoveoOverlay {
     const y = Math.min(this.dragStart.y, curY);
     const w = Math.abs(curX - this.dragStart.x);
     const h = Math.abs(curY - this.dragStart.y);
-    this.dragPreview.style.display = this.blurMode || Math.hypot(w, h) >= 8 ? 'block' : 'none';
+    this.dragPreview.style.display = this.tool !== 'pin' || Math.hypot(w, h) >= 8 ? 'block' : 'none';
     this.dragPreview.style.left = `${x}px`;
     this.dragPreview.style.top = `${y}px`;
     this.dragPreview.style.width = `${w}px`;
@@ -751,21 +754,24 @@ class FoveoOverlay {
     this.noteInput.style.height = `${this.noteInput.scrollHeight}px`;
     const { offsetWidth: width, offsetHeight: height } = this.popover;
     const gap = 26;
-    let left = pin.x + gap;
-    if (pin.placed.kind === 'region') {
-      const right = pin.x + pin.element.boundingBox.width + 12;
-      if (right + width <= this.layer.clientWidth - 8) left = right;
-    }
+    // Keep the selected element visible. Fall back to the pin itself for
+    // full-width sections or a viewport too small to fit beside the target.
+    const box = pin.element.boundingBox;
+    const right = Math.max(box.x + box.width + 12, pin.x + gap);
+    const leftEdge = Math.min(box.x - 12, pin.x - gap) - width;
+    const below = Math.max(box.y + box.height + 12, pin.y + gap);
+    const above = Math.min(box.y - 12, pin.y - gap) - height;
+    const maxLeft = this.layer.clientWidth - width - 8;
+    const maxTop = this.layer.clientHeight - height - 8;
+    let left = pin.x - width / 2;
     let top = pin.y - 36;
-    if (left + width > this.layer.clientWidth - 8) {
-      if (pin.x - gap - width >= 8) {
-        left = pin.x - gap - width;
-      } else {
-        // On narrow screens the card may fit only above or below the pin.
-        left = pin.x - width / 2;
-        top = pin.y > this.layer.clientHeight / 2 ? pin.y - gap - height : pin.y + gap;
-      }
-    }
+    if (right <= maxLeft) left = right;
+    else if (leftEdge >= 8) left = leftEdge;
+    else if (below <= maxTop) top = below;
+    else if (above >= 8) top = above;
+    else if (pin.x + gap <= maxLeft) left = pin.x + gap;
+    else if (pin.x - gap - width >= 8) left = pin.x - gap - width;
+    else top = pin.y > this.layer.clientHeight / 2 ? pin.y - gap - height : pin.y + gap;
     this.popover.style.left = `${clamp(left, width, this.layer.clientWidth)}px`;
     this.popover.style.top = `${clamp(top, height, this.layer.clientHeight)}px`;
   }
@@ -958,9 +964,12 @@ class FoveoOverlay {
     }`;
 
     this.statusDot.parentElement!.title = this.bridgeState === 'connected' ? 'Connected to bridge' : 'Copy available without a bridge';
-    this.blurBtn.setAttribute('aria-pressed', String(this.blurMode));
-    this.blurBtn.classList.toggle('is-active', this.blurMode);
-    this.dock.querySelector<HTMLElement>('.fvo-start-hint')!.hidden = this.pins.length > 0 || this.blurMode;
+    this.layer.classList.toggle('is-drawing', this.tool !== 'pin');
+    this.dock.querySelectorAll<HTMLButtonElement>('[data-tool]').forEach(button => {
+      button.classList.toggle('is-active', button.dataset.tool === this.tool);
+      button.setAttribute('aria-pressed', String(button.dataset.tool === this.tool));
+    });
+    this.dock.querySelector<HTMLElement>('.fvo-start-hint')!.hidden = this.pins.length > 0 || this.tool !== 'pin';
     const offline = this.bridgeState === 'offline';
     this.copyBtn.disabled = count === 0;
     this.copyBtn.classList.toggle('is-primary', this.needsPairing || offline);

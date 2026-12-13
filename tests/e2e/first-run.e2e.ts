@@ -26,7 +26,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
   let init: ReturnType<typeof spawn> | undefined;
   const context = await chromium.launchPersistentContext(join(temp, 'profile'), {
     headless: false, viewport: { width: 1440, height: 900 },
-    ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging'],
+    ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging', '--hide-scrollbars'],
   });
   try {
     await context.grantPermissions(['clipboard-write', 'clipboard-read'], { origin: url });
@@ -68,15 +68,43 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
       await popup.evaluate('document.querySelector("#toggle-btn").click()');
     };
     await page.bringToFront();
-    await page.setViewportSize({ width: 1200, height: 900 });
+    await page.setViewportSize({ width: 1280, height: 820 });
     await page.evaluate(() => window.scrollTo(0, 0));
     await toggle();
     const copyPrompt = page.getByRole('button', { name: 'Copy Prompt' });
     await expect(copyPrompt).toBeVisible();
-    await page.locator('#checkout').click({ position: { x: 54, y: 8 } });
+    const region = page.getByRole('button', { name: 'Region', exact: true });
+    await region.click();
+    await expect(region).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.click(100, 160);
+    await expect(page.locator('.fvo-pin')).toHaveCount(0);
+    await page.mouse.move(80, 220);
+    await page.mouse.down();
+    await page.mouse.move(535, 380, { steps: 4 });
+    await page.mouse.up();
+    await expect(page.locator('.fvo-popover-tag')).toContainText('Region');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-tool="pin"]')).toHaveAttribute('aria-pressed', 'true');
+    await page.locator('#checkout').click({ position: { x: 4, y: 4 } });
     const input = page.getByRole('textbox', { name: 'Pin note' });
     await input.fill('Make the full Checkout label visible.');
     await input.press('Enter');
+    await page.locator('h1').click({ position: { x: 10, y: 5 } });
+    await input.fill('What would you say in the headline?');
+    const heading = (await page.locator('h1').boundingBox())!;
+    const editor = (await page.locator('.fvo-popover').boundingBox())!;
+    expect(editor.x).toBeGreaterThan(heading.x + heading.width);
+    await expect(page.locator('.fvo-pin')).toHaveCount(2);
+    await expect(page.locator('#foveo-root')).not.toHaveAttribute('data-capture', '');
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await expect(page.locator('.fvo-popover')).toHaveCSS('background-color',
+        scheme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(34, 34, 38)');
+      await page.screenshot({ path: test.info().outputPath('pin-mode-' + scheme + '.png'), animations: 'disabled' });
+    }
+    await page.emulateMedia({ colorScheme: 'light' });
+    await input.press('Escape');
     await copyPrompt.click();
     const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
     await expect.poll(clipboard).toContain('#checkout');
@@ -269,7 +297,14 @@ async function tryDemo(page: Page) {
   };
   const prompt = 'Check Foveo batch #1 (get_pins).';
   await fits();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await fits();
   await screenshot('landing');
+  await page.screenshot({ path: test.info().outputPath('hero.png') });
+  await page.getByRole('button', { name: 'Try the demo' }).click();
+  await expect(note).toBeFocused();
+  await expect(note).toHaveValue('Widen this button.');
+  await note.press('Escape');
   expect(await clipped()).toBe(true);
   expect(await overlap()).toBe(true);
   await expect(send).toBeDisabled();
@@ -282,12 +317,16 @@ async function tryDemo(page: Page) {
   await price.hover();
   await expect(demo.locator('.pill')).toContainText('<Price />');
   await price.click();
+  await note.press('Enter');
+  await demo.getByRole('button', { name: /Darken the price.*Edit/ }).click();
   await note.fill('Darken this price.');
   await note.press('Enter');
+  await expect(demo.locator('.notes button')).toHaveCount(1);
   await checkout.click();
   await note.press('Enter');
   await expect(demo.locator('.price .pin')).toHaveText('1');
   await expect(demo.locator('.checkout .pin')).toHaveText('2');
+  await expect(demo.locator('.checkout .pin')).toHaveCSS('background-color', 'rgb(224, 82, 60)');
   await redact.click();
   await expect(demo.getByRole('img', { name: 'Redacted' })).toBeVisible();
   await expect(demo).not.toContainText('SAMPLE ONLY');
@@ -295,6 +334,7 @@ async function tryDemo(page: Page) {
   await expect(note).toBeFocused();
   await fits();
   await screenshot('editing');
+  await demo.screenshot({ path: test.info().outputPath('demo-note.png'), animations: 'disabled' });
   await demo.getByRole('button', { name: 'Save pin' }).click();
   await expect(demo.locator('.edition .pin')).toHaveText('3');
   await send.click();
@@ -317,11 +357,13 @@ async function tryDemo(page: Page) {
   await screenshot('payload');
   await demo.getByText('MCP payload').click();
   await expect(demo.locator('.pin[aria-label="Resolved"]')).toHaveCount(3);
-  await expect(demo.locator('.pin').first()).toHaveCSS('background-color', 'rgb(21, 112, 78)');
-  await expect(price).toHaveCSS('color', 'rgb(15, 23, 42)');
+  await expect(demo.locator('.pin').first()).toHaveCSS('background-color', 'rgb(47, 168, 90)');
+  await expect(price).toHaveCSS('color', 'rgb(29, 29, 31)');
   await expect.poll(clipped).toBe(false);
   await expect.poll(overlap).toBe(false);
   await screenshot('resolved');
+  await demo.getByText('MCP payload').click();
+  await demo.screenshot({ path: test.info().outputPath('demo-result.png'), animations: 'disabled' });
   await reset.press('Enter');
   await expect(checkout).toBeFocused();
   await expect(checkout).toHaveCSS('outline-style', 'solid');
