@@ -38,7 +38,7 @@ sed -n '/<!doctype html>/,/<\/html>/p' ../../packages/mcp/src/pairing.ts | sed '
 grep -q 'data-foveo-pair="1"' $APP/Contents/Resources/pair.html
 cp ../../packages/mcp/SKILL.md $APP/Contents/Resources/SKILL.md
 cp Resources/MenuBarTemplate*.png $APP/Contents/Resources/
-# Shipped inside the app so Foveo › Uninstall Foveo… works without this folder.
+# Shipped inside the app so Settings › Advanced › Uninstall Foveo… works without this folder.
 cp scripts/uninstall.sh $APP/Contents/Resources/uninstall.sh
 
 # Signing:

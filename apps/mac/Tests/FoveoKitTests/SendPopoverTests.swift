@@ -81,6 +81,19 @@ struct SendPopoverTests {
         #expect(remote.client?.inboxLocation == "ai.example.com")
         remote.state = .connected([])
         presentation.prepare(remote) {}
-        _ = try await measure("remote-send", model: remote)
+        let withoutPins = try await measure("remote-send", model: remote)
+
+        let edits = Markup(items: [Annotation(tool: .counter, points: [.zero], color: .sky,
+                                              width: 4, text: "Check alignment", number: 1)])
+        #expect(edits.save(for: shots[0].url))
+        let pinned = SendPopover.Session(shots: shots) { try #require(remote.client) }
+        pinned.state = .connected([])
+        presentation.prepare(pinned) {}
+        #expect(pinned.pinCount == 1)
+        let withPins = try await measure("remote-pins", model: pinned)
+        #expect(withPins > withoutPins)
+        pinned.state = .connected([review])
+        let withPicker = try await measure("remote-pins-targets", model: pinned)
+        #expect(withPicker > withPins)
     }
 }

@@ -31,7 +31,7 @@ struct RoundGlyph: View {
             .font(.system(size: 11, weight: .bold))
             .foregroundStyle(.white)
             .frame(width: 26, height: 26)
-            .background(Circle().fill(Color.black.opacity(highlighted ? 0.75 : 0.5)))
+            .background(Circle().fill(FoveoTheme.canvas.opacity(highlighted ? 1 : 0.76)))
             .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1))
     }
 }
@@ -50,54 +50,6 @@ struct RoundIcon: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .help(help)
-    }
-}
-
-/// A labelled button: Copy and Edit on a card, and the tray actions.
-struct ActionPill: View {
-    let symbol: String
-    let title: String
-    let help: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .labelStyle(.titleAndIcon)
-                .font(.system(size: 12, weight: .semibold))
-                .padding(.horizontal, 10)
-                .frame(height: Layout.pillH)
-                .contentShape(Capsule())
-        }
-        .buttonStyle(PillButtonStyle())
-        .help(help)
-    }
-}
-
-struct PillButtonStyle: ButtonStyle {
-    var compact = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        PillBody(configuration: configuration, compact: compact)
-    }
-
-    private struct PillBody: View {
-        let configuration: Configuration
-        let compact: Bool
-        @State private var hover = false
-
-        var body: some View {
-            configuration.label
-                .padding(.horizontal, compact ? 8 : 0)
-                .frame(minHeight: compact ? 22 : nil)
-                .foregroundStyle(.primary)
-                .background(.thickMaterial, in: Capsule())
-                .overlay(Capsule().fill(Color.white.opacity(hover ? 0.12 : 0)))
-                .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 1))
-                .scaleEffect(configuration.isPressed ? 0.94 : 1)
-                .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
-                .onHover { hover = $0 }
-        }
+        .help(help).accessibilityLabel(help)
     }
 }

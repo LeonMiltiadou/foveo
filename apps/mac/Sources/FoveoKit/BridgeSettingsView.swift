@@ -1,36 +1,12 @@
 import SwiftUI
 
-struct FoveoMark: View {
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color(nsColor: RGBA.slate.ns))
-            ForEach([0.72, 0.44], id: \.self) { scale in
-                Circle().stroke(Color(nsColor: RGBA.sky.ns), lineWidth: 1.5).scaleEffect(scale)
-            }
-            Circle().fill(.white).scaleEffect(0.2)
-        }
-        .frame(width: 22, height: 22)
-        .accessibilityHidden(true)
-    }
-}
-
 struct BridgeSettingsView: View {
     @State var setup = BridgeSetup()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                FoveoMark().scaleEffect(1.55).frame(width: 36, height: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Connect AI").font(.title2.bold())
-                    Text("Choose where to send screenshots and notes.").foregroundStyle(.secondary)
-                }
-            }
-            ScrollView {
-                BridgeControls(setup: setup, welcome: false).padding(.horizontal, 3).padding(.bottom, 6)
-            }
+        ScrollView {
+            BridgeControls(setup: setup, welcome: false).padding(20)
         }
-        .padding(22)
     }
 }
 
@@ -40,12 +16,17 @@ struct BridgeControls: View {
     @AppStorage(BridgeSettings.urlKey) private var savedAddress = BridgeSettings.defaultURL
 
     var body: some View {
-        VStack(alignment: .leading, spacing: welcome ? 8 : 13) {
-            Picker("AI inbox", selection: $setup.remote) {
-                Text("This Mac").tag(false)
-                Text("Remote machine").tag(true)
-            }.pickerStyle(.segmented).labelsHidden()
-            if setup.remote { remote } else { local }
+        VStack(alignment: .leading, spacing: welcome ? 10 : 16) {
+            if !setup.remote { local; Divider() }
+            DisclosureGroup("Connect a remote machine", isExpanded: $setup.remote) {
+                VStack(alignment: .leading, spacing: 10) { remote }.padding(.top, 8)
+            }.fontWeight(.medium)
+            if setup.remote && !setup.usingLocal {
+                Button("Use This Mac") {
+                    setup.remote = false
+                    Task { await setup.check(.save) }
+                }
+            }
         }
         .disabled(setup.checking)
         .task(id: setup.remote) { await setup.refresh() }
@@ -68,7 +49,7 @@ struct BridgeControls: View {
         if !setup.usingLocal {
             Text("Keep new screenshots and notes on this Mac. Your remote inbox will stay on the other machine.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button("Use This Mac") { Task { await setup.check(.save) } }.buttonStyle(.borderedProminent)
+            Button("Use This Mac") { Task { await setup.check(.save) } }.buttonStyle(StudioButton(primary: true, small: true))
             if setup.checking || setup.status != nil { status }
         } else {
             HStack {
@@ -85,36 +66,34 @@ struct BridgeControls: View {
             if setup.agents.isEmpty {
                 Text("Open your AI app once, then refresh to find it here.").foregroundStyle(.secondary)
             } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("AI apps").font(.headline)
-                    LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 7) {
-                        ForEach(setup.agents, id: \.self) { name in
-                            Toggle(isOn: Binding(get: { setup.enabled.contains(name) },
-                                                 set: { setup.toggle(name, on: $0) })) {
-                                Text(name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .toggleStyle(.switch).controlSize(.small)
-                            .padding(.horizontal, 10).padding(.vertical, 6)
-                            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+                LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 7) {
+                    ForEach(setup.agents, id: \.self) { name in
+                        Toggle(isOn: Binding(get: { setup.enabled.contains(name) },
+                                             set: { setup.toggle(name, on: $0) })) {
+                            Text(name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .toggleStyle(.switch).controlSize(.small)
+                        .padding(.horizontal, 12).frame(height: welcome ? 36 : 42)
+                        .studioCard(radius: 9, fill: setup.enabled.contains(name)
+                                ? FoveoTheme.cyan.opacity(0.13) : Color.primary.opacity(0.045))
                     }
-                    .disabled(!setup.connected)
                 }
+                .disabled(!setup.connected)
             }
             Divider()
             HStack(spacing: 12) {
-                Label("Chrome", systemImage: "globe")
+                Label("Chrome extension", systemImage: "globe").font(.headline)
                 Spacer()
-                Button("Pair Chrome Extension") { Task { await setup.pairChrome() } }
-                    .buttonStyle(.borderedProminent).disabled(!setup.connected)
+                Button("Pair Chrome") { Task { await setup.pairChrome() } }
+                    .buttonStyle(StudioButton(primary: true, small: true)).disabled(!setup.connected)
             }
-            Text(setup.notice ?? "After sending a screenshot, paste the copied prompt into your AI chat.")
+            Text(setup.notice ?? "After sending, paste the copied prompt into your AI chat.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     @ViewBuilder private var remote: some View {
-        Text("Use the address and pairing code from the machine running Foveo. Screenshots and notes you send will go there.")
+        Text("Open the foveo://pair link on this Mac or enter the address and code below. Captures you send will go to that machine.")
             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         VStack(alignment: .leading, spacing: 6) {
             Text("Machine address").fontWeight(.medium)
@@ -150,7 +129,7 @@ struct BridgeControls: View {
                 setup.status = nil
             }.buttonStyle(.link)
             Spacer()
-            Button("Connect") { Task { await setup.check(.save) } }.buttonStyle(.borderedProminent)
+            Button("Connect") { Task { await setup.check(.save) } }.buttonStyle(StudioButton(primary: true, small: true))
                 .disabled(setup.address.isEmpty || (setup.useToken ? setup.token.isEmpty : PairLink.normalized(setup.code) == nil))
         }
         status
@@ -160,9 +139,11 @@ struct BridgeControls: View {
         if setup.checking {
             HStack { ProgressView().controlSize(.small); Text("Checking connection…") }
         } else if let message = setup.status {
-            Label(message, systemImage: setup.connected ? "checkmark.circle.fill" : "info.circle")
-                .foregroundStyle(setup.connected ? Color.green : .primary)
-                .fixedSize(horizontal: false, vertical: true)
+            if setup.connected {
+                StatusPill(title: message).help(message)
+            } else {
+                Label(message, systemImage: "info.circle").lineLimit(welcome ? 2 : nil).help(message)
+            }
         } else if !setup.remote {
             Label("Checking inbox…", systemImage: "circle.dotted")
         }

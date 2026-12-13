@@ -58,7 +58,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
 
         let screen = NSScreen.mainVisibleFrame
         let points = CGSize(width: model.imageSize.width / model.pixelScale, height: model.imageSize.height / model.pixelScale)
-        let width = min(max(points.width + 80, 1000), screen.width * 0.85)
+        let width = min(max(points.width + 328, 1100), screen.width * 0.85)
         let height = min(max(points.height + 130, 560), screen.height * 0.85)
 
         let window = NSWindow(
@@ -67,7 +67,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered, defer: false
         )
         window.title = model.shot.url.deletingPathExtension().lastPathComponent
-        window.subtitle = "Edits stay editable until you save them into the image"
+        window.subtitle = "\(model.base.width) × \(model.base.height)"
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = RGBA.slate.ns
+        window.titlebarAppearsTransparent = true
         window.minSize = CGSize(width: 700, height: 420)
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
@@ -92,12 +95,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         guard model.markup != (model.shot.markup ?? Markup()) else { return true }
         Log.editor.info("save file=\(self.model.shot.url.lastPathComponent, privacy: .public) items=\(self.model.markup.items.count) beautify=\(self.model.markup.beautify.enabled)")
         guard model.shot.setMarkup(model.markup) else {
+            guard Outside.allows("save-alert") else { return false }
             let alert = NSAlert()
             alert.messageText = "Couldn't save your edits"
             alert.informativeText = "Check that you can write to the image's folder, then try again. Your edits are still open here."
             alert.runModal()
             return false
         }
+        LibraryIndex.shared.scheduleRescan()
         // Another card for the same file (opened from the library vs the stack) picks up the new edits.
         ShotStore.shared.shots.filter { $0 !== model.shot && $0.url == model.shot.url }.forEach { $0.refreshIfModified() }
         return true

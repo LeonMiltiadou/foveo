@@ -80,9 +80,11 @@ struct LibraryGrid: NSViewRepresentable {
 
         func update(items new: [LibraryIndex.Item], selection: Set<URL>) {
             guard let grid else { return }
-            if new.map(\.url) != items.map(\.url) {
+            if !new.elementsEqual(items, by: { $0.url == $1.url }) {
+                syncing = true
                 items = new
                 grid.reloadData()
+                syncing = false
             } else if new != items {
                 // Same shots, something about them changed (kept, leaving soon): refresh what's on screen.
                 items = new

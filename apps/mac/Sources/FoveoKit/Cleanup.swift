@@ -7,6 +7,7 @@ struct UsageNote: Codable, Equatable {
     /// Copies and drags out: the ways a shot does its job.
     var uses = 0
     var lastUsed: Date?
+    var sentToAI: Date?
     /// You said to keep it: clean-up never touches it.
     var keep = false
     /// The app and window it was taken in.
@@ -57,7 +58,11 @@ enum Usage {
 
     /// The shot did its job: copied or dragged out. Restarts its clean-up clock.
     static func used(_ url: URL, how: String, at date: Date = Date()) {
-        update(url) { $0.uses += 1; $0.lastUsed = date }
+        update(url) {
+            $0.uses += 1
+            $0.lastUsed = date
+            if how == "send-to-ai" { $0.sentToAI = date }
+        }
         Log.library.debug("usage.used how=\(how, privacy: .public)")
     }
 

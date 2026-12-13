@@ -18,13 +18,14 @@ struct ShotCard: View {
     var body: some View {
         ZStack {
             Rectangle().fill(.regularMaterial)
-            Rectangle().fill(Color.black.opacity(0.15))
+            Rectangle().fill(FoveoTheme.canvas.opacity(0.84))
 
             if let image = shot.thumbnail {
                 Image(nsImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .padding(6)
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                    .padding(5)
                     .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
             } else {
                 ProgressView().controlSize(.small)
@@ -58,17 +59,26 @@ struct ShotCard: View {
                     .transition(.opacity)
             }
 
+            if let count = shot.markup?.pins.count, count > 0 {
+                Text("\(count) pin\(count == 1 ? "" : "s")").font(.caption.bold()).monospacedDigit()
+                    .foregroundStyle(FoveoTheme.cyan).padding(.horizontal, 9).frame(height: 23)
+                    .background(FoveoTheme.canvas.opacity(0.94), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(.leading, hovering || sending ? 42 : 10).padding(.top, 11).allowsHitTesting(false)
+            }
+
             if let toast = shot.toast {
                 ToastView(toast: toast)
             }
         }
+        .environment(\.colorScheme, .dark)
         .onChange(of: sending) { store.sendPopoverOpen = sending }
         .onDisappear { if sending { store.sendPopoverOpen = false } }
         .frame(width: Layout.cardW, height: Layout.cardH)
         .clipShape(RoundedRectangle(cornerRadius: Layout.corner, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Layout.corner, style: .continuous)
-                .strokeBorder(.white.opacity(hovering ? 0.3 : 0.16), lineWidth: 1)
+                .strokeBorder(hovering || sending ? FoveoTheme.cyan : .white.opacity(0.2), lineWidth: 1.5)
         )
         .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
     }
@@ -160,19 +170,17 @@ private struct CardControls: View {
                 }
                 Spacer()
                 HStack(spacing: 6) {
-                    ActionPill(symbol: "doc.on.doc", title: "Copy", help: "Copy \(shot.isVideo ? "the video" : "image"). Hold ⌥ to keep it in the stack") {
-                        Actions.copy(shot)
-                    }
+                    Button { Actions.copy(shot) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                        .help("Copy and dismiss. Hold ⌥ to keep it on the stack")
                     if shot.isStill {
-                        ActionPill(symbol: "pencil.tip.crop.circle", title: "Edit", help: "Annotate or redact. Double-click the picture, or press Edit") {
-                            Actions.edit(shot)
-                        }
+                        Button { Actions.edit(shot) } label: { Label("Annotate", systemImage: "pencil.tip") }
+                            .help("Open the markup editor")
                     }
                     Spacer(minLength: 0)
                     if shot.isStill {
                         SendToAI(shots: [shot], placement: .card, showing: $sending)
                     }
-                }
+                }.buttonStyle(StudioButton(small: true, floating: true))
             }
             .padding(10)
         }

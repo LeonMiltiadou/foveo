@@ -19,6 +19,9 @@ final class LibraryIndex: ObservableObject {
         var cleanup: Cleanup.Plan? = nil
         /// You pressed Keep on it.
         var kept = false
+        var annotated = false
+        var sent = false
+        var editsDate: Date?
         /// The app and window it was taken in, when Foveo saw it happen ("Xcode · Checkout.swift").
         var source: String? = nil
 
@@ -100,10 +103,13 @@ final class LibraryIndex: ObservableObject {
                 // Mirrors Cleanup.cleanableFolder: only the library's own top level is ever cleared.
                 let loose = isLibrary && folder == nil && CaptureFile.isCapture(url)
                     && saveFolder.standardizedFileURL == libraryRoot.standardizedFileURL
-                let plan = loose ? Cleanup.plan(note: note, created: created, edited: Markup.hasEdits(url),
+                let annotated = Markup.hasEdits(url)
+                let plan = loose ? Cleanup.plan(note: note, created: created, edited: annotated,
                                                 usedDays: usedDays, untouchedDays: untouchedDays) : nil
                 let source = [note.app, note.window].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                 items.append(Item(url: url, kind: kind, created: created, folder: folder, cleanup: plan, kept: note.keep,
+                                  annotated: annotated, sent: note.sentToAI != nil,
+                                  editsDate: annotated ? Markup.sidecarURL(for: url).modificationDate : nil,
                                   source: source.isEmpty ? nil : source))
             }
         }

@@ -33,7 +33,7 @@ extension CanvasView: NSTextFieldDelegate {
         field.placeholderString = "Type here"
         textEdit = TextEdit(id: id, field: field, isNew: isNew)
         if a.tool == .counter {
-            model.selection = nil
+            model.selectPin(id)
             field.isBezeled = true
             field.bezelStyle = .roundedBezel
             field.drawsBackground = true
@@ -105,6 +105,7 @@ extension CanvasView: NSTextFieldDelegate {
         if selector == #selector(NSResponder.cancelOperation(_:)), textEdit?.removeButton != nil {
             finishEditing()
             model.dropCheckpoint()
+            model.selection = nil
             window?.makeFirstResponder(self)
             return true
         }
@@ -132,6 +133,7 @@ extension CanvasView: NSTextFieldDelegate {
         if let i = model.index(of: edit.id) {
             model.markup.items[i].text = edit.field.stringValue
             if model.markup.items[i].text.trimmingCharacters(in: .whitespaces).isEmpty {
+                model.selection = nil
                 if edit.isNew {
                     model.dropCheckpoint()
                 } else {

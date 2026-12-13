@@ -143,9 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         icon?.accessibilityDescription = "Foveo"
         item.button?.image = icon
         let statusMenu = StatusMenu(store: store)
-        let menu = NSMenu()
-        menu.delegate = statusMenu
-        item.menu = menu
+        item.button?.target = statusMenu
+        item.button?.action = #selector(StatusMenu.clicked(_:))
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         self.statusMenu = statusMenu
         statusItem = item
     }
