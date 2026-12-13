@@ -105,17 +105,16 @@ struct NearbyMachine: Identifiable, Hashable, Sendable {
                   reply.ok, reply.service == "foveo" else { return nil }
             return reply
         }
-        do {
-            let challenge = try randomHex(16)
+        if let challenge = try? randomHex(16) {
             let url = address.appendingPathComponent("identify")
                 .appending(queryItems: [URLQueryItem(name: "challenge", value: challenge)])
-            if let reply = try await probe(url) {
+            if let reply = try? await probe(url) {
                 return Self(address: address, network: network, supportsTailscalePair: reply.tailscalePair ?? false)
             }
-            // Older machines may only expose public health.
-            guard try await probe(address.appendingPathComponent("health")) != nil else { return nil }
-            return Self(address: address, network: network)
-        } catch { return nil }
+        }
+        // Older machines may close the identify connection but still expose public health.
+        guard !Task.isCancelled, (try? await probe(address.appendingPathComponent("health"))) != nil else { return nil }
+        return Self(address: address, network: network)
     }
 }
 

@@ -9,7 +9,7 @@ private final class PairServer {
     let token = UUID().uuidString
     private let queue = DispatchQueue(label: "pair-test")
 
-    init(advertised: Bool? = true, status: Int = 200, healthy: Bool = true) throws {
+    init(advertised: Bool? = true, status: Int = 200, healthy: Bool = true, legacy: Bool = false) throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -19,6 +19,10 @@ private final class PairServer {
             func respond() throws -> HubResponse {
                 if request.url.path == "/health" {
                     #expect(request.method == "GET")
+                    if legacy {
+                        #expect(request.headers["authorization"] == nil && request.headers["x-foveo-token"] == nil)
+                        return try .json(["ok": true, "service": "foveo"])
+                    }
                     guard request.headers["x-foveo-token"] == token,
                           request.headers["authorization"] == "Bearer " + token else { return .error(401) }
                     return try .json(["ok": healthy, "service": "foveo"])
@@ -50,6 +54,10 @@ private final class PairServer {
                     do {
                         guard try request.append(data) else {
                             if done { connection.cancel() } else { receive() }
+                            return
+                        }
+                        if legacy && request.url.path == "/identify" {
+                            connection.cancel()
                             return
                         }
                         connection.send(content: try respond().bytes(origin: nil), completion: .contentProcessed { _ in
@@ -94,6 +102,14 @@ struct TailscalePairTests {
         let candidate = NearbyMachine(address: try await server.start(), network: "Tailscale")
         let found = try #require(await candidate.identified())
         #expect(found.supportsTailscalePair == (advertised ?? false))
+    }
+
+    @Test func publicHealthStillFindsPeersThatDropIdentify() async throws {
+        let server = try PairServer(legacy: true)
+        defer { server.listener.cancel() }
+        let candidate = NearbyMachine(address: try await server.start(), network: "Tailscale")
+        let found = try #require(await candidate.identified())
+        #expect(found == candidate && !found.canConnectDirectly)
     }
 
     @Test func oneClickConnectsAndPersistsOnlyAfterHealthSucceeds() async throws {
@@ -169,11 +185,16 @@ struct TailscalePairTests {
         setup.remote = true
         await setup.connect(machine, pair: { _, label in
             let paired = try await BridgeClient.pairViaTailscale(base: base, label: label)
-            setup.load("https://office.example.com")
+            setup.destinationChanged("https://office.example.com") { current in
+                #expect(!current.checking && current.connecting == nil)
+                #expect(current.address == "https://office.example.com")
+                current.connected = true
+            }
+            #expect(!setup.connected)
             return paired
         }, save: { _, _ in Issue.record("Outdated pairing was saved") })
         #expect(setup.saved == "https://office.example.com")
-        #expect(!setup.connected && !setup.checking)
+        #expect(setup.connectedHost == "office.example.com" && !setup.checking)
     }
 
     @Test func manualEntryFollowsDiscoveryAndKeepsExplicitChoices() async {

@@ -63,7 +63,7 @@ final class BridgeSetup {
         checking = true
         connecting = machine.id
         status = nil
-        defer { checking = false; connecting = nil }
+        defer { connecting = nil; checking = false }
         do {
             let paired = try await pair(machine.address, Host.current().localizedName ?? "Mac")
             try await paired.checkHealth()
@@ -163,7 +163,14 @@ final class BridgeSetup {
     var address: String
     var token = ""
     var agents: [String] = []
-    var checking = false
+    private var pendingRefresh: ((BridgeSetup) -> Void)?
+    var checking = false {
+        didSet {
+            guard !checking, let refresh = pendingRefresh else { return }
+            pendingRefresh = nil
+            refresh(self)
+        }
+    }
     private(set) var rejectedLocalURL: URL?
     var connected = false {
         didSet {
@@ -183,6 +190,15 @@ final class BridgeSetup {
         let remote = !Self.isLocal(saved)
         self.remote = remote
         address = remote ? saved : ""
+    }
+
+    // Invalidate an older attempt immediately, then check the latest destination once idle.
+    func destinationChanged(_ address: String, refresh: @escaping (BridgeSetup) -> Void = { setup in
+        Task { await setup.refresh() }
+    }) {
+        load(address)
+        if checking { pendingRefresh = refresh }
+        else { refresh(self) }
     }
 
     func load(_ address: String) {

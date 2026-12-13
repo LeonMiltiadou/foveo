@@ -43,13 +43,11 @@ struct BridgeControls: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .bridgePaired)) { _ in
             guard !setup.checking else { return }
-            setup.load(BridgeSettings.address)
-            Task { await setup.refresh() }
+            setup.destinationChanged(BridgeSettings.address)
         }
         .onChange(of: savedAddress, initial: true) {
             guard !Outside.isInert, savedAddress != setup.saved else { return }
-            setup.load(savedAddress)
-            Task { await setup.refresh() }
+            setup.destinationChanged(savedAddress)
         }
         .onDisappear { setup.token = ""; setup.code = "" }
     }
