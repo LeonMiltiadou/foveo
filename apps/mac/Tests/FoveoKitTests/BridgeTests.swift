@@ -73,26 +73,56 @@ struct BridgeTests {
 
     @Test func batchRenumberingKeepsEachFlattenedPinFace() throws {
         let folder = try TempFolder()
-        let url = try picture(folder, "mixed", note: "First")
+        let url = folder.url.appendingPathComponent("mixed.png")
         // Older sidecars recorded the drawing colour, but the rendered pin face was always slate.
         let old = Annotation(tool: .counter, points: [CGPoint(x: 90, y: 80)], color: .white,
                              width: 4, text: "First", number: 1)
         let new = Annotation(tool: .counter, points: [CGPoint(x: 190, y: 80)], color: .white,
                              width: 4, text: "Second", number: 2)
+        // Reproduce the original badge in the PNG before adding an editable pin beside it.
+        let slate = RGBA(15 / 255, 23 / 255, 42 / 255)
+        let ring = RGBA(56 / 255, 189 / 255, 248 / 255)
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 300, pixelsHigh: 160,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        do {
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
+            NSColor.white.setFill()
+            CGRect(x: 0, y: 0, width: 300, height: 160).fill()
+            for (fraction, colour) in [(0.06, ring), (0.19, slate)] {
+                let inset = old.counterRadius * fraction
+                colour.ns.setFill()
+                NSBezierPath(ovalIn: old.bounds.insetBy(dx: inset, dy: inset)).fill()
+            }
+            let font = NSFont.monospacedDigitSystemFont(ofSize: old.counterRadius * 1.08, weight: .bold)
+            let label = NSAttributedString(string: "1", attributes: [.font: font, .foregroundColor: NSColor.white])
+            label.draw(at: CGPoint(x: old.start.x - label.size().width / 2, y: old.start.y - label.size().height / 2))
+        }
+        try ImageFile.writePNG(#require(bitmap.cgImage), to: url, pixelScale: 1)
         #expect(Markup(items: [new], flattenedPins: [old]).save(for: url))
         Actions.flatten(Shot(url: url))
+        // Render both paths through the same colour space, first alone, then after another capture.
+        let input = DesktopBatch.Input(Shot(url: url))
+        var single: [DesktopBatch.Pin] = []
+        let saved = NSBitmapImageRep(cgImage: try DesktopBatch.render(input, index: 0, pins: &single))
+        #expect(single.map(\.number) == [1, 2])
 
         var pins = [DesktopBatch.Pin(number: 1, note: "Previous shot", captureIndex: 0, x: 0, y: 0)]
-        let result = try DesktopBatch.render(.init(Shot(url: url)), index: 1, pins: &pins)
+        let result = try DesktopBatch.render(input, index: 1, pins: &pins)
         #expect(pins.map(\.number) == [1, 2, 3])
         let image = NSBitmapImageRep(cgImage: result)
-        // Inside the repainted area but clear of the numbers.
-        for (x, face) in [(77, RGBA(15 / 255, 23 / 255, 42 / 255)), (177, RGBA.coral)] {
-            let pixel = try #require(image.colorAt(x: x, y: 80)?.usingColorSpace(.sRGB))
-            #expect(abs(pixel.redComponent - face.r) < 0.02)
-            #expect(abs(pixel.greenComponent - face.g) < 0.02)
-            #expect(abs(pixel.blueComponent - face.b) < 0.02)
+        // Sample the background, original ring and both faces clear of the digits.
+        for (x, colour) in [(68, RGBA.white), (73, ring), (77, slate), (177, RGBA.coral)] {
+            let before = try #require(saved.colorAt(x: x, y: 80)?.usingColorSpace(.sRGB))
+            let after = try #require(image.colorAt(x: x, y: 80)?.usingColorSpace(.sRGB))
+            #expect(abs(before.redComponent - colour.r) < 0.02)
+            #expect(abs(before.greenComponent - colour.g) < 0.02)
+            #expect(abs(before.blueComponent - colour.b) < 0.02)
+            #expect(after == before)
         }
+        #expect((82...98).contains { x in saved.colorAt(x: x, y: 80) != image.colorAt(x: x, y: 80) })
     }
 
     @Test func batchRenumberingRespectsLaterFlattenedMarks() throws {
