@@ -103,25 +103,28 @@ final class SettingsModel: ObservableObject {
 }
 
 enum SettingsSection: String, CaseIterable {
-    case general, bridge, library, shortcuts, advanced
+    case bridge, general, library
+
+    init(stored rawValue: String) {
+        switch rawValue {
+        case "shortcuts", "advanced": self = .general
+        default: self = Self(rawValue: rawValue) ?? .bridge
+        }
+    }
 
     var title: String {
         switch self {
-        case .general: "General"
         case .bridge: "AI & Chrome"
-        case .library: "Library & Cleanup"
-        case .shortcuts: "Shortcuts"
-        case .advanced: "Advanced"
+        case .general: "General"
+        case .library: "Library"
         }
     }
 
     var symbol: String {
         switch self {
-        case .general: "gearshape"
         case .bridge: "scope"
+        case .general: "gearshape"
         case .library: "square.grid.2x2"
-        case .shortcuts: "keyboard"
-        case .advanced: "slider.horizontal.3"
         }
     }
 }
@@ -133,9 +136,9 @@ struct SettingsContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Settings").font(FoveoTheme.title).frame(height: 78)
+            Text("Settings").font(FoveoTheme.title).frame(height: 68)
             HStack(spacing: 4) {
-                ForEach([SettingsSection.bridge] + SettingsSection.allCases.filter { $0 != .bridge }, id: \.self) { option in
+                ForEach(SettingsSection.allCases, id: \.self) { option in
                     Button { section = option } label: {
                         Text(option.title).font(.callout.weight(section == option ? .semibold : .regular))
                             .foregroundStyle(section == option ? FoveoTheme.ink : FoveoTheme.secondary)
@@ -147,19 +150,16 @@ struct SettingsContent: View {
             Hairline()
             Group {
                 switch section {
-                case .general: general
                 case .bridge: BridgeSettingsView(setup: setup)
+                case .general: general
                 case .library: library
-                case .shortcuts: shortcuts
-                case .advanced: advanced
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .padding(.horizontal, 24)
-        .frame(maxWidth: 860)
+        .frame(maxWidth: 820)
         .frame(maxWidth: .infinity)
-        .scrollContentBackground(.hidden)
         .studioChrome()
     }
 
@@ -171,130 +171,154 @@ struct SettingsContent: View {
         }
     }
 
+    private func settingsSection<Content: View>(_ title: String, footer: String? = nil, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+            VStack(spacing: 0) { content() }
+                .padding(.horizontal, 16)
+                .studioCard()
+            if let footer {
+                Text(footer).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 2)
+            }
+        }
+    }
+
+    private func row<Control: View>(_ title: String, @ViewBuilder control: () -> Control) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+            Spacer(minLength: 12)
+            control()
+        }.frame(minHeight: 40)
+    }
+
     // MARK: General
 
     private var general: some View {
-        Form {
-            Section {
-                Picker("Shrink the stack", selection: Binding(get: { model.shrinkAfter }, set: { model.shrinkAfter = $0 })) {
-                    ForEach(AppSettings.shrinkChoices, id: \.self) { seconds in
-                        Text(Self.shrinkLabel(seconds)).tag(seconds)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                settingsSection("Capture & Stack", footer: "Click the corner badge to bring the stack back.") {
+                    row("Shrink the stack") {
+                        Picker("", selection: Binding(get: { model.shrinkAfter }, set: { model.shrinkAfter = $0 })) {
+                            ForEach(AppSettings.shrinkChoices, id: \.self) { seconds in
+                                Text(Self.shrinkLabel(seconds)).tag(seconds)
+                            }
+                        }.labelsHidden().fixedSize()
+                    }
+                    Hairline()
+                    row("Copy new shots to clipboard") {
+                        Toggle("", isOn: Binding(get: { model.copyOnCapture }, set: { model.copyOnCapture = $0 }))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
+                    Hairline()
+                    row("Use Foveo for \(HotKeys.Key.four.label)") {
+                        Toggle("", isOn: Binding(get: { model.takeOverArea }, set: { model.takeOverArea = $0 }))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     }
                 }
-                Toggle("Copy new shots to the clipboard", isOn: Binding(get: { model.copyOnCapture }, set: { model.copyOnCapture = $0 }))
-            } header: {
-                Text("After capture")
-            } footer: {
-                Text("Click the corner badge to bring the stack back.")
-            }
 
-            Section {
-                Toggle("Open Foveo when I log in", isOn: $model.openAtLogin)
-                Toggle("Show the macOS floating thumbnail too", isOn: Binding(get: { model.nativeThumbnail }, set: { model.nativeThumbnail = $0 }))
-            } header: {
-                Text("macOS")
-            } footer: {
-                Text("The macOS thumbnail delays new captures until it disappears.")
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private var advanced: some View {
-        Form {
-            Section {
-                Toggle("Keep an activity log on this Mac", isOn: $model.activityLog)
-                Button("Show Activity Log in Finder") {
-                    guard Outside.allows("finder") else { return }
-                    NSWorkspace.shared.activateFileViewerSelecting([ActivityLog.fileURL])
+                settingsSection("Shortcuts") {
+                    ForEach(HotKeys.Key.allCases, id: \.self) { key in
+                        if key != HotKeys.Key.allCases.first { Hairline() }
+                        row(key.summary) { Keycap(key.label) }
+                    }
                 }
-                .disabled(!FileManager.default.fileExists(atPath: ActivityLog.fileURL.path))
-            } header: {
-                Text("Diagnostics")
-            } footer: {
-                Text("Records the features you use and which app you capture. File names, window titles and image contents stay out of the log. It stays on this Mac.")
-            }
-            Section {
-                Button("Uninstall Foveo…", role: .destructive) { Uninstaller.confirmAndRun() }
-            } footer: {
-                Text("Restore macOS screenshot settings and keep your captures and annotations.")
-            }
-        }.formStyle(.grouped).buttonStyle(StudioButton(small: true))
+
+                settingsSection("System", footer: "The macOS thumbnail delays new captures until it disappears.") {
+                    row("Open Foveo when I log in") {
+                        Toggle("", isOn: $model.openAtLogin)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
+                    Hairline()
+                    row("Show the macOS floating thumbnail") {
+                        Toggle("", isOn: Binding(get: { model.nativeThumbnail }, set: { model.nativeThumbnail = $0 }))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
+                    Hairline()
+                    row("Keep a local activity log") {
+                        HStack(spacing: 10) {
+                            if FileManager.default.fileExists(atPath: ActivityLog.fileURL.path) {
+                                Button("Show in Finder") {
+                                    guard Outside.allows("finder") else { return }
+                                    NSWorkspace.shared.activateFileViewerSelecting([ActivityLog.fileURL])
+                                }.buttonStyle(StudioButton(small: true))
+                            }
+                            Toggle("", isOn: $model.activityLog)
+                                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        }
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Uninstall Foveo").fontWeight(.medium)
+                        Text("Restores macOS screenshot settings and keeps your captures.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Uninstall…", role: .destructive) { Uninstaller.confirmAndRun() }
+                        .buttonStyle(StudioButton(small: true))
+                }.padding(.horizontal, 16).padding(.vertical, 12).studioCard()
+            }.padding(.vertical, 16).padding(.horizontal, 1)
+        }
     }
 
     // MARK: Library
 
     private var library: some View {
-        Form {
-            Section {
-                LabeledContent("macOS saves to") {
-                    HStack(spacing: 6) {
-                        Image(systemName: "folder")
-                        Text(displayPath(model.saveFolder)).lineLimit(1).truncationMode(.middle)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                let saveFooter = ScreenshotPrefs.isSeparateLibrary(model.saveFolder.path)
+                    ? "Foveo saves to Pictures › Foveo. Choose Use Foveo Library to include macOS screenshots in the stack."
+                    : "New shots save here. Shots inside subfolders are never cleared."
+                settingsSection("Save folder", footer: saveFooter) {
+                    row("macOS saves to") {
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder").foregroundStyle(.secondary)
+                            Text(displayPath(model.saveFolder)).lineLimit(1).truncationMode(.middle)
+                        }
                     }
+                    Hairline()
+                    HStack(spacing: 8) {
+                        if !model.savesToLibrary {
+                            Button("Use Foveo Library") { model.useLibrary() }
+                        }
+                        Button("Choose Folder…") { model.chooseFolder() }
+                        Spacer()
+                        Button("Show in Finder") { if Outside.allows("finder") { NSWorkspace.shared.open(model.saveFolder) } }
+                    }.buttonStyle(StudioButton(small: true)).padding(.vertical, 10)
                 }
-                HStack {
-                    if !model.savesToLibrary {
-                        Button("Use Foveo Library") { model.useLibrary() }
-                    }
-                    Button("Choose Folder…") { model.chooseFolder() }
-                    Spacer()
-                    Button("Show in Finder") { if Outside.allows("finder") { NSWorkspace.shared.open(model.saveFolder) } }
-                }
-            } header: {
-                Text("Where shots go")
-            } footer: {
-                if ScreenshotPrefs.isSeparateLibrary(model.saveFolder.path) {
-                    Text("Foveo saves to Pictures › Foveo and leaves the other library alone. Choose Use Foveo Library to include new macOS screenshots and recordings in the stack.")
-                } else {
-                    Text("The Foveo Library is Pictures › Foveo. New shots stay at the top level, where cleanup can see them. Shots already in folders stay where they are.")
-                }
-            }
 
-            Section {
-                Picker("Shots you copied, dragged or sent", selection: Binding(get: { model.cleanupUsedDays }, set: { model.cleanupUsedDays = $0 })) {
-                    Text("Go 1 day later").tag(1)
-                    Text("Go 3 days later").tag(3)
-                    Text("Go 7 days later").tag(7)
-                    Text("Stay").tag(0)
+                settingsSection("Auto-cleanup", footer: "Moves loose top-level shots to Trash. Starred, edited, and folder shots stay.") {
+                    row("Copied, dragged, or sent") {
+                        Picker("", selection: Binding(get: { model.cleanupUsedDays }, set: { model.cleanupUsedDays = $0 })) {
+                            Text("Clear after 1 day").tag(1)
+                            Text("Clear after 3 days").tag(3)
+                            Text("Clear after 7 days").tag(7)
+                            Text("Keep forever").tag(0)
+                        }.labelsHidden().fixedSize()
+                    }
+                    Hairline()
+                    row("Never used") {
+                        Picker("", selection: Binding(get: { model.cleanupUntouchedDays }, set: { model.cleanupUntouchedDays = $0 })) {
+                            Text("Clear after 7 days").tag(7)
+                            Text("Clear after 14 days").tag(14)
+                            Text("Clear after 30 days").tag(30)
+                            Text("Keep forever").tag(0)
+                        }.labelsHidden().fixedSize()
+                    }
+                    Hairline()
+                    HStack {
+                        Button("Move Desktop Screenshots Into Library…") { Library.offerToClearDesktop(store: .shared) }
+                            .buttonStyle(StudioButton(small: true))
+                        Spacer()
+                    }.padding(.vertical, 10)
                 }
-                Picker("Shots you never used", selection: Binding(get: { model.cleanupUntouchedDays }, set: { model.cleanupUntouchedDays = $0 })) {
-                    Text("Go after 7 days").tag(7)
-                    Text("Go after 14 days").tag(14)
-                    Text("Go after 30 days").tag(30)
-                    Text("Stay").tag(0)
-                }
-                Button("Move Desktop Screenshots Into the Library…") { Library.offerToClearDesktop(store: .shared) }
-            } header: {
-                Text("Clearing out")
-            } footer: {
-                Text("Only loose shots at the top of the library go to the Trash. Anything in a folder, anything edited, and anything still on the stack stays. The Trash keeps things for 30 days.")
-            }
+            }.padding(.vertical, 20).padding(.horizontal, 1)
         }
-        .formStyle(.grouped).buttonStyle(StudioButton(small: true))
         .onAppear { model.saveFolder = ScreenshotPrefs.macOSFolder }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             model.saveFolder = ScreenshotPrefs.macOSFolder
-        }
-    }
-
-    // MARK: Shortcuts
-
-    private var shortcuts: some View {
-        Form {
-            Section("Capture") {
-                ForEach(HotKeys.Key.allCases, id: \.self) { key in
-                    shortcut(key.label, key.summary)
-                }
-                Toggle("Use Foveo for \(HotKeys.Key.four.label)", isOn: Binding(get: { model.takeOverArea }, set: { model.takeOverArea = $0 }))
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private func shortcut(_ keys: String, _ what: String) -> some View {
-        LabeledContent(what) {
-            Keycap(keys)
         }
     }
 

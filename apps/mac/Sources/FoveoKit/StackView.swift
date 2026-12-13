@@ -116,7 +116,7 @@ private struct MorePill: View {
             Button {
                 store.clearAll()
             } label: {
-                Text("Clear all")
+                Text("Clear All")
             }
             .buttonStyle(StudioButton(small: true, floating: true))
             .help("Dismiss everything (files stay on disk)")
@@ -159,9 +159,9 @@ private struct MiniStack: View {
         Button {
             StackTarget.shrunk.press(store)
         } label: {
-            HStack(spacing: 4) {
-                FoveoMark(size: 30)
-                Text("\(store.shots.count)").font(.headline.monospacedDigit()).foregroundStyle(FoveoTheme.ink)
+            HStack(spacing: 8) {
+                FoveoMark(size: 26)
+                Text("\(store.shots.count)").font(.system(size: 15, weight: .semibold).monospacedDigit()).foregroundStyle(FoveoTheme.ink)
             }
             .frame(width: Layout.miniW, height: Layout.miniH)
             .studioCard(radius: 12, fill: FoveoTheme.card)
@@ -188,7 +188,7 @@ private struct ExpandedStack: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Layout.headerSpacing) {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 HStack(spacing: 6) {
                     AllShotsMenu(store: store)
                     Spacer()
@@ -201,9 +201,6 @@ private struct ExpandedStack: View {
                         .onChange(of: sending) { store.sendPopoverOpen = sending }
                         .onDisappear { if sending { store.sendPopoverOpen = false } }
                 }
-                Button("Clear all") { store.clearAll() }
-                    .buttonStyle(StudioButton(small: true, floating: true))
-                    .help("Dismiss everything (files stay on disk)")
                 Button {
                     store.toggleExpanded()
                 } label: {
@@ -214,9 +211,9 @@ private struct ExpandedStack: View {
                 .help("Collapse back into a stack")
             }
             .padding(.leading, 14)
-            .padding(.trailing, 6)
+            .padding(.trailing, 7)
             .frame(width: Layout.cardW, height: Layout.headerH)
-            .studioCard(radius: 10)
+            .studioCard(radius: 11)
             .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
             .padding(.horizontal, Layout.pad)
 

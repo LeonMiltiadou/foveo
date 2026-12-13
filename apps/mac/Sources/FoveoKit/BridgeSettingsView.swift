@@ -4,15 +4,28 @@ struct BridgeSettingsView: View {
     @State var setup = BridgeSetup()
 
     var body: some View {
-        ScrollViewReader { scroll in
-            ScrollView {
-                BridgeControls(setup: setup).padding(.vertical, 22).padding(.horizontal, 2)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Send captures to").font(.headline)
+                Spacer()
+                Picker("Destination", selection: $setup.remote) {
+                    Text("This Mac").tag(false)
+                    Text("Remote Machine").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 260)
             }
-            .task(id: setup.remote && setup.manualExpanded) {
-                guard setup.remote, setup.manualExpanded else { return }
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                withAnimation { scroll.scrollTo("manual", anchor: .bottom) }
+            .padding(.top, 16).padding(.bottom, 14)
+            .disabled(setup.checking)
+            Hairline()
+            ScrollViewReader { scroll in
+                ScrollView {
+                    BridgeControls(setup: setup).padding(.top, 14).padding(.bottom, 22).padding(.horizontal, 1)
+                }
+                .task(id: setup.remote && setup.manualExpanded) {
+                    guard setup.remote, setup.manualExpanded else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    withAnimation { scroll.scrollTo("manual", anchor: .bottom) }
+                }
             }
         }
     }
@@ -27,14 +40,6 @@ struct BridgeControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Send captures to").font(.headline)
-                Spacer()
-                Picker("Destination", selection: $setup.remote) {
-                    Text("This Mac").tag(false)
-                    Text("Remote Machine").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 270)
-            }.padding(.bottom, 8)
             if setup.remote { remote } else { local }
         }
         .disabled(setup.checking)
@@ -70,14 +75,16 @@ struct BridgeControls: View {
             status
             Spacer()
             Button { Task { await setup.refresh() } } label: {
-                Image(systemName: "arrow.clockwise")
-            }.buttonStyle(.plain).help("Refresh connection and apps").accessibilityLabel("Refresh")
+                Image(systemName: "arrow.clockwise").foregroundStyle(.secondary).frame(width: 28, height: 28)
+            }.buttonStyle(QuietButton()).help("Refresh connection and apps").accessibilityLabel("Refresh")
         }
         if setup.rejectedLocalURL != nil {
             Button("Use Automatic Setup on This Mac") { Task { await setup.check(.useAutomatic) } }
+                .buttonStyle(StudioButton(small: true))
         } else if !setup.usingLocal || setup.saved == BridgeSettings.defaultURL {
             if setup.agents.isEmpty {
-                Text("Open your AI app once, then refresh to find it here.").foregroundStyle(.secondary)
+                Text("Open your AI app once, then refresh to find it here.").font(.callout).foregroundStyle(.secondary)
+                    .padding(16).frame(maxWidth: .infinity, alignment: .leading).studioCard()
             } else {
                 VStack(spacing: 0) {
                     ForEach(setup.agents, id: \.self) { name in
@@ -101,13 +108,12 @@ struct BridgeControls: View {
                 }.padding(.horizontal, 16).studioCard()
                 .disabled(!setup.connected)
             }
-            Hairline()
             HStack(spacing: 12) {
                 Label("Chrome extension", systemImage: "globe").font(.body.weight(.medium))
                 Spacer()
                 Button("Pair Chrome") { Task { await setup.pairChrome() } }
                     .buttonStyle(StudioButton(small: true)).disabled(!setup.connected)
-            }
+            }.padding(.horizontal, 16).padding(.vertical, 12).studioCard()
             if let notice = setup.notice {
                 Text(notice).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -117,10 +123,11 @@ struct BridgeControls: View {
     @ViewBuilder private var remote: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Nearby & Tailscale").font(.headline)
+                Text("Nearby & Tailscale").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
-                Button { refreshID += 1 } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.borderless).help("Look again").accessibilityLabel("Refresh machines")
+                Button { refreshID += 1 } label: {
+                    Image(systemName: "arrow.clockwise").foregroundStyle(.secondary).frame(width: 28, height: 28)
+                }.buttonStyle(QuietButton()).help("Look again").accessibilityLabel("Refresh machines")
             }
             if let host = setup.connectedHost {
                 HStack(spacing: 10) {
@@ -177,13 +184,13 @@ struct BridgeControls: View {
                     ProgressView().controlSize(.small)
                     Text("Connecting…").foregroundStyle(.secondary)
                 } else {
-                    Text("Connect").fontWeight(.semibold).fixedSize()
-                        .padding(.horizontal, 16).frame(height: 35)
+                    Text("Connect").font(.callout.weight(.semibold)).fixedSize()
+                        .padding(.horizontal, 14).frame(height: 30)
                         .foregroundStyle(machine.canConnectDirectly ? FoveoTheme.onInk : FoveoTheme.ink)
                         .background(machine.canConnectDirectly ? FoveoTheme.ink : FoveoTheme.inset,
                                     in: RoundedRectangle(cornerRadius: 8))
                 }
-            }.padding(14).studioCard().contentShape(Rectangle())
+            }.padding(.horizontal, 14).padding(.vertical, 12).studioCard().contentShape(Rectangle())
         }
         .buttonStyle(QuietButton()).help(machine.address.absoluteString)
         .accessibilityLabel(setup.connecting == machine.id ? "Connecting to \(machine.name)" : "Connect to \(machine.name)")
@@ -229,7 +236,7 @@ struct BridgeControls: View {
                 setup.token = ""
                 setup.status = nil
                 setup.manualExpanded = true
-            }.buttonStyle(.link).font(.callout)
+            }.buttonStyle(.plain).font(.callout).foregroundStyle(FoveoTheme.accent)
         }.padding(14).studioCard()
     }
 

@@ -18,27 +18,29 @@ struct StudioView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            GeometryReader { geometry in
-                sidebar(compact: geometry.size.height < 560)
-            }.frame(width: 236)
-            Hairline(vertical: true)
-            Group {
-                if let editor = state.editor {
-                    inlineEditor(editor).id(ObjectIdentifier(editor))
-                } else {
-                    switch state.page {
-                    case .inbox:
-                        StudioInbox(activity: activity, items: index.items, state: state)
-                    case .captures(let filter):
-                        CapturesPane(index: index, selection: $selection, filter: filter,
-                                     query: $state.query, activity: activity, state: state)
-                    case .settings:
-                        SettingsContent(model: settings, section: Binding(get: { state.section }, set: state.selectSection),
-                                        setup: setup ?? BridgeSetup())
-                    }
+        Group {
+            if let editor = state.editor {
+                inlineEditor(editor).id(ObjectIdentifier(editor))
+            } else {
+                HStack(spacing: 0) {
+                    GeometryReader { geometry in
+                        sidebar(compact: geometry.size.height < 560)
+                    }.frame(width: 220)
+                    Hairline(vertical: true)
+                    Group {
+                        switch state.page {
+                        case .inbox:
+                            StudioInbox(activity: activity, items: index.items, state: state)
+                        case .captures(let filter):
+                            CapturesPane(index: index, selection: $selection, filter: filter,
+                                         query: $state.query, activity: activity, state: state)
+                        case .settings:
+                            SettingsContent(model: settings, section: Binding(get: { state.section }, set: state.selectSection),
+                                            setup: setup ?? BridgeSetup())
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .studioChrome()
         .modifier(ObserveInbox(activity: activity, showBatches: true))
@@ -48,16 +50,17 @@ struct StudioView: View {
     private func sidebar(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
-                FoveoMark(size: 28)
-                Text("Foveo").font(.system(size: 18, weight: .semibold))
-            }.padding(.leading, 6).padding(.vertical, compact ? 2 : 8).padding(.bottom, compact ? 8 : 14)
+                FoveoMark(size: 26)
+                Text("Foveo").font(.system(size: 17, weight: .semibold))
+            }.padding(.leading, 6).padding(.vertical, compact ? 2 : 6).padding(.bottom, compact ? 8 : 12)
             CaptureTiles(compact: true, capture: FoveoStudioWindow.capture)
             ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
-                    Hairline().padding(.vertical, compact ? 6 : 14)
-                    row("AI Inbox", "tray", .inbox, count: activity.openCount)
+                VStack(alignment: .leading, spacing: 2) {
+                    Hairline().padding(.vertical, compact ? 6 : 12)
+                    row("AI Inbox", "tray", .inbox, count: activity.openCount > 0 ? activity.openCount : nil)
                     ForEach(LibraryFilter.sections, id: \.self) { filter in
-                        row(filter.title, filter.symbol, .captures(filter), count: filter == .all ? index.items.count : nil)
+                        let total = filter == .all && !index.items.isEmpty ? index.items.count : nil
+                        row(filter.title, filter.symbol, .captures(filter), count: total)
                     }
                     let folders = Set(index.items.compactMap(\.folder)).sorted()
                     if !folders.isEmpty {
@@ -66,22 +69,11 @@ struct StudioView: View {
                     }
                 }
             }
-            Hairline().padding(.bottom, compact ? 4 : 12)
-            StudioConnection(activity: activity, state: state).padding(.bottom, 7)
+            Hairline().padding(.bottom, compact ? 4 : 10)
+            StudioConnection(activity: activity, state: state).padding(.bottom, 4)
             row("Settings", "gearshape", .settings)
-            Button {
-                guard Outside.allows("finder") else { return }
-                NSWorkspace.shared.open(Library.root)
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "folder").frame(width: 19)
-                    Text("Show in Finder")
-                    Spacer()
-                    Image(systemName: "arrow.up.right").font(.caption)
-                }.padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
-            }.buttonStyle(QuietButton()).foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 15).padding(.vertical, compact ? 8 : 15).frame(maxHeight: .infinity).background(FoveoTheme.panel)
+        .padding(.horizontal, 14).padding(.vertical, compact ? 8 : 14).frame(maxHeight: .infinity).background(FoveoTheme.panel)
     }
 
     private func heading(_ title: String) -> some View {
@@ -105,22 +97,11 @@ struct StudioView: View {
     }
 
     private func inlineEditor(_ canvas: CanvasView) -> some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button(action: canvas.onDone) {
-                    Label(state.page == .inbox ? "Back to AI Inbox" : "Back to Captures", systemImage: "arrow.left")
-                }.keyboardShortcut("[").buttonStyle(.plain)
-                Spacer()
-                Text(canvas.model.shot.url.deletingPathExtension().lastPathComponent)
-                    .fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                Text("\(canvas.model.base.width) × \(canvas.model.base.height)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-            }.padding(.horizontal, 18).frame(height: 50)
-            Hairline()
-            EditorView(model: canvas.model, canvas: canvas, copy: canvas.onCopy,
-                       flatten: { state.finish(then: Actions.flatten) }, done: canvas.onDone,
-                       activity: activity, inline: true)
-        }
-        .onAppear { DispatchQueue.main.async { canvas.window?.makeFirstResponder(canvas) } }
+        EditorView(model: canvas.model, canvas: canvas, copy: canvas.onCopy,
+                   flatten: { state.finish(then: Actions.flatten) }, done: canvas.onDone,
+                   activity: activity, inline: true,
+                   backTitle: state.page == .inbox ? "AI Inbox" : "Captures")
+            .onAppear { DispatchQueue.main.async { canvas.window?.makeFirstResponder(canvas) } }
     }
 }
 

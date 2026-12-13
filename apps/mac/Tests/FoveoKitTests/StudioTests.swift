@@ -43,7 +43,9 @@ struct StudioTests {
         #expect(WelcomeStep(permitted: false) == .permission)
         #expect(WelcomeStep(permitted: true) == .capture)
         #expect(SettingsSection(rawValue: "bridge") == .bridge)
-        #expect(SettingsSection.allCases.map(\.title) == ["General", "AI & Chrome", "Library & Cleanup", "Shortcuts", "Advanced"])
+        #expect(SettingsSection(stored: "shortcuts") == .general)
+        #expect(SettingsSection(stored: "advanced") == .general)
+        #expect(SettingsSection.allCases.map(\.title) == ["AI & Chrome", "General", "Library"])
     }
 
     @Test func menuUsesNewestDistinctScreenshotsAndLiveStatus() throws {
@@ -285,7 +287,7 @@ struct StudioTests {
         let card = ShotCard(shot: shot, store: store)
         #expect(NSHostingView(rootView: card).fittingSize == CGSize(width: Layout.cardW, height: Layout.cardH))
         let panel = MenuBarPanel(index: LibraryIndex(), store: store, activity: activity, close: {}, send: { _ in })
-        #expect(NSHostingView(rootView: panel).fittingSize.width == 428)
+        #expect(NSHostingView(rootView: panel).fittingSize.width == 380)
         guard let dir = ProcessInfo.processInfo.environment["FOVEO_RENDERS"] else { return }
 
         func save<V: View>(_ view: V, _ name: String, _ size: CGSize) async throws {
@@ -294,7 +296,7 @@ struct StudioTests {
 
         for step in WelcomeStep.allCases {
             try await save(WelcomeView(permitted: step == .capture, login: false) {},
-                           "setup-\(step.rawValue)", CGSize(width: 600, height: 520))
+                           "setup-\(step.rawValue)", CGSize(width: 560, height: 436))
         }
         struct OverlayHost: NSViewRepresentable {
             let overlay: CaptureOverlayView
@@ -383,7 +385,7 @@ extension StudioTests {
         #expect(menu.items.first?.keyEquivalent == ",")
         menu.performActionForItem(at: 0)
         #expect(state.page == .settings && state.editor == nil)
-        state.selectSection(.advanced)
+        state.selectSection(.library)
         state.navigate(.settings, section: .bridge)
         #expect(state.section == .bridge)
         #expect(StudioState(defaults: preferences.defaults).section == .bridge)

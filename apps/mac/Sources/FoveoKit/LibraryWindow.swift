@@ -68,7 +68,7 @@ struct CapturesPane: View {
                             .buttonStyle(.plain).accessibilityLabel("Clear search")
                     }
                 }.padding(9).frame(maxWidth: 228).studioCard(radius: 8)
-            }.padding(.horizontal, LibraryGrid.inset).frame(height: 78)
+            }.padding(.horizontal, LibraryGrid.inset).frame(height: 68)
             Hairline()
             if items.isEmpty {
                 if index.isScanning {
@@ -88,7 +88,7 @@ struct CapturesPane: View {
                     actions(chosen, compact: false)
                     actions(chosen, compact: true)
                 }
-                .padding(12).background(.bar)
+                .padding(.horizontal, 16).padding(.vertical, 10).background(FoveoTheme.panel)
             }
         }
         .frame(minWidth: 450, maxWidth: .infinity, maxHeight: .infinity)
@@ -114,15 +114,17 @@ struct CapturesPane: View {
             Spacer(minLength: 4)
             Button {
                 LibraryActions.addToStack(chosen)
-                show("Put back on the stack")
-            } label: { Label("Put Back on Stack", systemImage: "square.stack") }
-                .help("Put Back on Stack")
+                show("Added to stack")
+            } label: { Label("Add to Stack", systemImage: "square.stack") }
+                .help("Put back on the floating stack")
             Button { show(LibraryActions.copy(chosen) ? "Copied" : "Couldn’t prepare images") } label: {
                 Label("Copy", systemImage: "doc.on.doc")
             }.help("Copy")
-            Button { if let first = chosen.first { LibraryActions.open(first) } } label: {
-                Label(chosen.first?.kind == .still ? "Annotate" : "Open", systemImage: "pencil.tip")
-            }.disabled(chosen.count != 1).help("Open selection")
+            if chosen.count == 1, let first = chosen.first {
+                Button { LibraryActions.open(first) } label: {
+                    Label(first.kind == .still ? "Annotate" : "Open", systemImage: "pencil.tip")
+                }.help("Open selection")
+            }
             SendToAI(shots: chosen.reversed().map { Shot(url: $0.url, created: $0.created, loadPreview: false) },
                      placement: .library, showing: $sending)
                 .disabled(chosen.contains { $0.kind != .still })
@@ -213,13 +215,6 @@ struct LibraryTile: View {
                         .padding(8)
                 }
             }
-            .overlay(alignment: .topLeading) {
-                if item.kept {
-                    Image(systemName: "star.fill").font(.caption).foregroundStyle(FoveoTheme.ink)
-                        .padding(6).background(FoveoTheme.card, in: Circle()).padding(9)
-                        .help("Starred captures are kept")
-                }
-            }
             .aspectRatio(16 / 10, contentMode: .fit)
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(selected ? FoveoTheme.accent : hovered ? FoveoTheme.border : FoveoTheme.line,
@@ -235,6 +230,7 @@ struct LibraryTile: View {
                                 Label("Goes \(Cleanup.when(plan.date)) · \(plan.reason == .used ? "used" : "never used")", systemImage: "hourglass")
                                     .help("Cleanup clears this loose inbox shot soon")
                             } else {
+                                if item.kept { Image(systemName: "star.fill").foregroundStyle(FoveoTheme.ink).help("Starred") }
                                 if item.annotated { Image(systemName: "pencil.tip") }
                                 if item.sent { Image(systemName: "paperplane") }
                                 if let folder = item.folder { Label(folder, systemImage: "folder") }
@@ -268,7 +264,7 @@ struct LibraryTile: View {
                 Image(systemName: item.kept ? "star.fill" : "star")
                     .foregroundStyle(item.kept ? FoveoTheme.ink : FoveoTheme.secondary)
                     .frame(width: 28, height: 28).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(item.kept ? "Unstar" : "Star").accessibilityLabel(item.kept ? "Unstar" : "Star")
+            }.buttonStyle(QuietButton()).help(item.kept ? "Unstar" : "Star").accessibilityLabel(item.kept ? "Unstar" : "Star")
         }
     }
 }

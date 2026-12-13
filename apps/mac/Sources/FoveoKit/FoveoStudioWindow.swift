@@ -15,7 +15,7 @@ final class StudioState {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        section = defaults.string(forKey: DefaultsKey.settingsTab).flatMap(SettingsSection.init) ?? .bridge
+        section = defaults.string(forKey: DefaultsKey.settingsTab).map(SettingsSection.init(stored:)) ?? .bridge
     }
 
     func selectSection(_ value: SettingsSection) {

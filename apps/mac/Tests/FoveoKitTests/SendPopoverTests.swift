@@ -91,7 +91,7 @@ struct SendPopoverTests {
         presentation.prepare(pinned) {}
         #expect(pinned.pinCount == 1)
         let withPins = try await measure("remote-pins", model: pinned)
-        #expect(withPins > withoutPins)
+        #expect(withPins == withoutPins)
         pinned.state = .connected([review])
         let withPicker = try await measure("remote-pins-targets", model: pinned)
         #expect(withPicker > withPins)

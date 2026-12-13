@@ -191,15 +191,18 @@ struct CaptureTiles: View {
                     Keycap(HotKeys.Key.pin.label, inverted: true)
                 }
             }.buttonStyle(StudioButton(primary: true, wide: true)).help("Capture & Pin ⇧⌘A")
-            HStack(spacing: 4) {
+            HStack(spacing: compact ? 4 : 6) {
                 ForEach([HotKeys.Key.four, .eight, .nine], id: \.self) { key in
                     Button { capture(key) } label: {
-                        let layout = compact ? AnyLayout(VStackLayout(spacing: 5)) : AnyLayout(HStackLayout(spacing: 6))
+                        let layout = compact ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 5))
                         layout {
-                            Image(systemName: key.symbol).font(.system(size: 14)).frame(height: 17)
-                            Text(key.title).font(compact ? .caption : .callout)
+                            Image(systemName: key.symbol).font(.system(size: compact ? 14 : 12)).frame(height: 16)
+                            Text(key.title).font(compact ? .caption : .callout.weight(.medium)).lineLimit(1)
                             if !compact { Keycap(key.label) }
-                        }.frame(maxWidth: .infinity).frame(height: compact ? 48 : 34)
+                        }
+                        .frame(maxWidth: .infinity).frame(height: compact ? 46 : 32)
+                        .background(compact ? .clear : FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(compact ? .clear : FoveoTheme.line))
                     }.buttonStyle(QuietButton()).help(key.summary + " " + key.label)
                 }
             }
