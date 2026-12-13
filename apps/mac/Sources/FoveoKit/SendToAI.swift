@@ -70,11 +70,14 @@ final class SendPresentation: NSObject, NSPopoverDelegate {
         popover.appearance = NSAppearance(named: .darkAqua)
         popover.delegate = self
         popover.behavior = .transient
-        let content = SendPopover(session: session) { [weak self] in self?.popover.close() }
-            .onGeometryChange(for: CGSize.self, of: { $0.size }) { [weak self] size in
-                guard let self, self.session === session, size != self.popover.contentSize else { return }
-                self.popover.contentSize = size
-            }
+        let content = SendPopover(session: session) { [weak self] in
+            guard let self, self.session === session else { return }
+            self.popover.close()
+        }
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { [weak self] size in
+            guard let self, self.session === session, size != self.popover.contentSize else { return }
+            self.popover.contentSize = size
+        }
         let host = NSHostingController(rootView: content)
         popover.contentViewController = host
         popover.contentSize = host.view.fittingSize
@@ -105,7 +108,7 @@ struct SendPopover: View {
         enum State {
             case checking
             case fallback
-            case copied
+            case copied(queued: Bool)
             case connected([BridgeTarget])
             case sent(String)
         }
@@ -144,15 +147,17 @@ struct SendPopover: View {
             let inputs = shots.map(DesktopBatch.Input.init)
             let (batch, id) = try await Task.detached(priority: .userInitiated) {
                 let batch = try rendered ?? DesktopBatch(inputs, note: note)
-                _ = try store.prepare()
-                guard var json = try JSONSerialization.jsonObject(with: batch.encoded()) as? JSONObject else {
-                    throw BridgeError.image
+                do {
+                    _ = try store.prepare()
+                    let id = try store.submit(InboxSubmission(local: batch)).string("batchId")
+                    return (batch, Optional(id))
+                } catch {
+                    // A read-only or full inbox must not prevent copying the redacted images.
+                    return (batch, nil)
                 }
-                json["targetId"] = nil
-                json["targetName"] = nil
-                return (batch, try store.submit(json).string("batchId"))
             }.value
-            var lines = ["Review Foveo batch \(id) · \(batch.appName)"]
+            let title = id.map { "Review Foveo batch \($0)" } ?? "Review these screenshots"
+            var lines = ["\(title) · \(batch.appName)"]
             if !note.isEmpty { lines.append(note) }
             for pin in batch.pins {
                 lines.append("Screenshot \(pin.captureIndex + 1) · Pin #\(pin.number) (\(Int(pin.x)), \(Int(pin.y))) · \(pin.note)")
@@ -160,15 +165,14 @@ struct SendPopover: View {
             lines.append("Use the attached screenshots to address the feedback and verify the changes.")
             let items = try batch.captures.enumerated().map { index, capture in
                 let item = NSPasteboardItem()
-                guard let bytes = Data(base64Encoded: String(capture.screenshotDataUrl.dropFirst("data:image/png;base64,".count))),
-                      item.setData(bytes, forType: .png) else { throw BridgeError.image }
-                if index == 0 { item.setString(lines.joined(separator: "\n"), forType: .string) }
+                guard item.setData(capture.png, forType: .png) else { throw BridgeError.image }
+                if index == 0, !item.setString(lines.joined(separator: "\n"), forType: .string) { throw BridgeError.image }
                 return item
             }
             board.clearContents()
             guard board.writeObjects(items) else { throw BridgeError.image }
             shots.forEach { Usage.used($0.url, how: "send-to-ai") }
-            state = .copied
+            state = .copied(queued: id != nil)
         }
 
         func sendFailed(_ error: Error) {
@@ -211,6 +215,8 @@ struct SendPopover: View {
                     Text(error).foregroundStyle(.secondary)
                     HStack {
                         Button("Try Again") { Task { await fallback() } }
+                        connectButton
+                        Spacer()
                         cancelButton
                     }
                 } else {
@@ -219,14 +225,14 @@ struct SendPopover: View {
                         Text("Preparing your screenshot and prompt…")
                     }
                 }
-            case .copied:
+            case .copied(let queued):
                 Label("Copied for AI · Connect an agent for 1-click send", systemImage: "checkmark.circle.fill")
                     .font(.callout).foregroundStyle(FoveoTheme.cyan).fixedSize(horizontal: false, vertical: true)
+                if !queued {
+                    Text("Couldn’t save to the local inbox. Paste the copy into your chat.").foregroundStyle(.secondary)
+                }
                 HStack {
-                    Button("Connect AI…") {
-                        dismiss()
-                        SettingsWindowController.showBridge()
-                    }.buttonStyle(.link)
+                    connectButton
                     Spacer()
                     Button("Done", action: dismiss).buttonStyle(.plain)
                 }
@@ -283,6 +289,13 @@ struct SendPopover: View {
                 if !Task.isCancelled { await fallback() }
             }
         }
+    }
+
+    private var connectButton: some View {
+        Button("Connect AI…") {
+            dismiss()
+            SettingsWindowController.showBridge()
+        }.buttonStyle(.link)
     }
 
     private var cancelButton: some View {

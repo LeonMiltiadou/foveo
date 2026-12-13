@@ -33,7 +33,7 @@ struct NearbyMachine: Identifiable, Hashable, Sendable {
     }
 
     static func readTailscale() -> [Self] {
-        let paths = ["/usr/local/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
+        let paths = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
         guard let path = paths.first(where: FileManager.default.isExecutableFile(atPath:)) else { return [] }
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: path)

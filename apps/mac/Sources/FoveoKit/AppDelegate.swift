@@ -114,7 +114,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 _ = try await link.connect(save: BridgeSettings.save)
                 if !BridgeClient.local(link.url) { LocalInbox.shared.stop() }
                 SettingsWindowController.showBridge()
-                NotificationCenter.default.post(name: .bridgePaired, object: nil)
             } catch { Outside.alert(error) }
         }
     }

@@ -86,6 +86,36 @@ struct SetupTests {
         #expect(writes == 1)
     }
 
+    @Test func failedAndOutdatedHealthChecksDoNotResetHandshakeState() async {
+        let setup = BridgeSetup(saved: BridgeSettings.defaultURL)
+        setup.enabled = ["Cursor"]
+        setup.connected = true
+        await setup.pollHandshakes { ["cursor-ide"] }
+        #expect(setup.agentStatus("Cursor") == "Connected")
+        await setup.pollHandshakes { throw BridgeError.unreachable }
+        #expect(setup.activeAgents == ["Cursor"])
+        #expect(setup.agentStatus("Cursor") == "Status unavailable")
+        await setup.pollHandshakes {
+            setup.load(BridgeSettings.defaultURL)
+            setup.connected = true
+            return ["Cursor"]
+        }
+        #expect(setup.activeAgents.isEmpty)
+        await setup.pollHandshakes { ["Cursor"] }
+        #expect(setup.agentStatus("Cursor") == "Connected")
+    }
+
+    @Test func receiptOutageKeepsTheLastPromptUntilAValidResponse() async {
+        let activity = InboxActivity()
+        let receipt = BatchSummary(batchId: "#1", status: .queued, readBy: nil, readAt: nil,
+                                   prompt: "Check layout", pinCount: 1, createdAt: Date().ISO8601Format())
+        await activity.refreshReceipts { [receipt] }
+        await activity.refreshReceipts { throw BridgeError.unreachable }
+        #expect(activity.receiptsUnavailable && activity.recent.first?.prompt == receipt.prompt)
+        await activity.refreshReceipts { [] }
+        #expect(!activity.receiptsUnavailable && activity.recent.isEmpty)
+    }
+
     @Test func setupScreens() async throws {
         Outside.makeInert()
         let local = BridgeSetup(saved: BridgeSettings.defaultURL)
@@ -109,6 +139,10 @@ struct SetupTests {
             try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
         }
 
+        try render(WelcomeView(permitted: false, login: false, requestedPermission: true, loginFailed: true) {},
+                   "welcome-recovery", width: 600, height: 520)
+        ScreenCapturePermission.relaunch(resumeWelcome: true)
+        #expect(Outside.blocked.last == "relaunch")
         try render(WelcomeView(permitted: false, login: false) {}, "welcome", width: 600, height: 520)
         try render(WelcomeView(permitted: true, login: false) {}, "welcome-remote", width: 600, height: 520)
         try render(BridgeSettingsView(setup: local), "local", width: 494, height: 414)

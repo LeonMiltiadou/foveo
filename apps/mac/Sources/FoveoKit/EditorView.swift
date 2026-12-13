@@ -9,7 +9,6 @@ struct EditorView: View {
     let flatten: () -> Void
     let done: () -> Void
     @State var activity = InboxActivity()
-    @AppStorage(BridgeSettings.urlKey) private var address = BridgeSettings.defaultURL
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,7 +35,7 @@ struct EditorView: View {
             }
         }
         .studioChrome()
-        .task(id: address) { await activity.follow(address) }
+        .modifier(ObserveInbox(activity: activity))
         .onChange(of: model.markup.pins.count) { before, after in
             if after > before { model.showsPins = true }
         }

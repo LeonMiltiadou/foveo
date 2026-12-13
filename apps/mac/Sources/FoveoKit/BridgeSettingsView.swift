@@ -34,6 +34,7 @@ struct BridgeControls: View {
             if setup.token.isEmpty && setup.code.isEmpty { Task { await setup.refresh() } }
         }
         .onReceive(NotificationCenter.default.publisher(for: .bridgePaired)) { _ in
+            guard !setup.checking else { return }
             setup.load(BridgeSettings.address)
             Task { await setup.refresh() }
         }
@@ -78,7 +79,7 @@ struct BridgeControls: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(name).fontWeight(.medium)
                                 if let message = setup.agentStatus(name) {
-                                    Text(message).font(.caption).foregroundStyle(setup.activeAgents.contains(name)
+                                    Text(message).font(.caption).foregroundStyle(message == "Connected"
                                         ? Color(nsColor: .systemGreen) : .secondary).fixedSize(horizontal: false, vertical: true)
                                 }
                             }.frame(maxWidth: .infinity, alignment: .leading)

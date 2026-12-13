@@ -45,6 +45,7 @@ enum BridgeSettings {
             } else if status != errSecSuccess { throw BridgeError.keychain }
         }
         UserDefaults.standard.set(url.absoluteString, forKey: urlKey)
+        NotificationCenter.default.post(name: .bridgePaired, object: nil)
     }
 
     static func removePairings() {

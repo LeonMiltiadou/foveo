@@ -23,7 +23,7 @@ final class WelcomeWindow: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         let settings = SettingsModel()
         let content = WelcomeView(permitted: CGPreflightScreenCaptureAccess(), login: settings.openAtLogin,
-                                  setLogin: { settings.openAtLogin = $0 }) { [weak window] in
+                                  setLogin: { settings.openAtLogin = $0; return settings.openAtLogin }) { [weak window] in
             window?.close()
             DispatchQueue.main.async { CaptureController.shared.start(.area, pin: true) }
         }
@@ -45,7 +45,9 @@ enum WelcomeStep: Int, CaseIterable {
 struct WelcomeView: View {
     @State var permitted: Bool
     @State var login: Bool
-    var setLogin: (Bool) -> Void = { _ in }
+    @State var requestedPermission = false
+    @State var loginFailed = false
+    var setLogin: (Bool) -> Bool = { $0 }
     let finish: () -> Void
 
     var body: some View {
@@ -77,7 +79,8 @@ struct WelcomeView: View {
                     Image(systemName: "macwindow").font(.system(size: 40)).foregroundStyle(FoveoTheme.cyan)
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Screen Recording").font(.headline)
-                        Text("Turn on Foveo in System Settings, then come back here.")
+                        Text(requestedPermission ? "Already turned on Foveo? Reopen the app to apply the change."
+                             : "Turn on Foveo in System Settings, then come back here.")
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(.leading, 12)
                     Spacer()
@@ -85,18 +88,31 @@ struct WelcomeView: View {
             }.padding(.horizontal, 24).frame(height: 114).studioCard(fill: FoveoTheme.panel).padding(.vertical, 24)
             HStack {
                 Button {
-                    if permitted { finish() } else { ScreenCapturePermission.openSettings() }
+                    if permitted { finish() }
+                    else {
+                        requestedPermission = true
+                        ScreenCapturePermission.openSettings()
+                    }
                 } label: {
                     Label(permitted ? "Try Capture & Pin for AI" : "Allow Screen Recording…",
                           systemImage: permitted ? "viewfinder" : "lock.open")
                 }.buttonStyle(StudioButton(primary: true)).keyboardShortcut(.defaultAction)
                 if permitted { Keycap(HotKeys.Key.pin.label) }
+                else if requestedPermission {
+                    Button("Reopen Foveo") { ScreenCapturePermission.relaunch(resumeWelcome: true) }
+                        .buttonStyle(StudioButton())
+                }
             }
             Spacer()
             Divider()
-            Toggle("Open Foveo when I log in", isOn: $login).toggleStyle(.switch).controlSize(.small).padding(.top, 19)
+            Toggle("Open Foveo when I log in", isOn: Binding(get: { login }, set: { requested in
+                login = setLogin(requested)
+                loginFailed = login != requested
+            })).toggleStyle(.switch).controlSize(.small).padding(.top, 19)
+            if loginFailed {
+                Text("Couldn’t change Login Items. Check System Settings.").font(.callout).foregroundStyle(.secondary)
+            }
         }.padding(32).studioChrome()
-        .onChange(of: login) { setLogin(login) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard !Outside.isInert else { return }
             let granted = CGPreflightScreenCaptureAccess()

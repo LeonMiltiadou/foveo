@@ -134,20 +134,55 @@ package struct BridgeClient: Sendable {
     package static func serveDesktop() async throws {
         let port = ProcessInfo.processInfo.environment["FOVEO_PORT"].flatMap(UInt16.init) ?? 47832
         let client = try BridgeClient(url: BridgeClient.endpoint("http://127.0.0.1:\(port)"), manualToken: "")
-        var sessionID: String?
         try await client.verifyLocalBridge()
-        while let line = readLine() {
-            if let data = try await client.relay(line, sessionID: &sessionID) {
+        try await client.runRelay()
+    }
+
+    private func runRelay() async throws {
+        var sessionID: String?
+        var heartbeat: Task<Void, Never>?
+        do {
+            while let line = readLine() {
+                let previous = sessionID
+                let data = try await relay(line, sessionID: &sessionID)
+                if let id = sessionID, id != previous {
+                    heartbeat?.cancel()
+                    if let previous { await closeSession(previous) }
+                    heartbeat = Task { await keepAlive(id) }
+                }
+                guard let data else { continue }
                 let reply = try JSONSerialization.jsonObject(with: data)
                 let compact = try JSONSerialization.data(withJSONObject: reply, options: .withoutEscapingSlashes)
                 try FileHandle.standardOutput.write(contentsOf: compact + Data([10]))
             }
+        } catch {
+            heartbeat?.cancel()
+            if let sessionID { await closeSession(sessionID) }
+            throw error
         }
-        if let sessionID {
-            var end = client.request("mcp")
-            end.httpMethod = "DELETE"
-            end.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
-            _ = try? await session.data(for: end)
+        heartbeat?.cancel()
+        if let sessionID { await closeSession(sessionID) }
+    }
+
+    // Keep the idle stdio client visible without writing heartbeat replies to its stdout.
+    package func keepAlive(_ id: String, interval: Duration = .seconds(300)) async {
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: interval) } catch { return }
+            var ping = request("mcp", body: Data(#"{"jsonrpc":"2.0","id":"foveo-heartbeat","method":"ping"}"#.utf8))
+            ping.setValue(id, forHTTPHeaderField: "Mcp-Session-Id")
+            ping.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+            do {
+                try await verifyLocalBridge()
+                _ = try await Self.session.data(for: ping)
+            } catch { continue }
         }
+    }
+
+    private func closeSession(_ id: String) async {
+        var end = request("mcp")
+        end.httpMethod = "DELETE"
+        end.setValue(id, forHTTPHeaderField: "Mcp-Session-Id")
+        end.timeoutInterval = 2
+        _ = try? await Self.session.data(for: end)
     }
 }

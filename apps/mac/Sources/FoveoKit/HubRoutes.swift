@@ -8,6 +8,7 @@ final class HubRoutes {
     // Accessed only on the hub queue. Never infer a reader from the most recent handshake.
     private var sessions: [String: (name: String, seen: Date)] = [:]
 
+    // Helpers ping every five minutes. Allow two missed pings before hiding a crashed client.
     private var clients: [JSONObject] {
         let active = sessions.values.filter { $0.seen.timeIntervalSinceNow > -900 }
         return Dictionary(grouping: active, by: \.name).map { name, visits in

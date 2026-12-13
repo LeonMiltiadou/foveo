@@ -4,7 +4,6 @@ struct MenuBarPanel: View {
     @ObservedObject var index: LibraryIndex
     @ObservedObject var store: ShotStore
     @State var activity = InboxActivity()
-    @AppStorage(BridgeSettings.urlKey) private var address = BridgeSettings.defaultURL
     @State private var copied: String?
     var close: () -> Void
     var send: (Shot) -> Void
@@ -24,12 +23,15 @@ struct MenuBarPanel: View {
         VStack(spacing: 8) {
             HStack {
                 Label("AI Inbox", systemImage: "tray").font(.headline)
+                if activity.receiptsUnavailable && !activity.recent.isEmpty {
+                    Text("Last known").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 ConnectPill(activity: activity, close: close)
             }
             VStack(spacing: 0) {
                 if activity.recent.isEmpty {
-                    Text("Send a capture to see when your AI reads it.")
+                    Text(activity.receiptsUnavailable ? "Receipts unavailable. Retrying…" : "Send a capture to see when your AI reads it.")
                         .foregroundStyle(.secondary).frame(maxHeight: .infinity)
                 }
                 ForEach(activity.recent.prefix(3)) { batch in
@@ -114,7 +116,7 @@ struct MenuBarPanel: View {
             .buttonStyle(.plain).font(.callout.weight(.medium))
         }
         .padding(18).frame(width: 428).studioChrome()
-        .task(id: address) { await activity.follow(address, showBatches: true) }
+        .modifier(ObserveInbox(activity: activity, showBatches: true))
     }
 }
 

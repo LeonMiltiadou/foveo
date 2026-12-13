@@ -6,7 +6,16 @@ struct InboxSubmission {
     var images = [(JSONObject, Data)]()
     var pins = [JSONObject]()
 
-    init(_ raw: JSONObject) throws {
+    init(local batch: DesktopBatch) throws {
+        let pins = try JSONSerialization.jsonObject(with: JSONEncoder().encode(batch.pins))
+        let frames = batch.captures.map { _ in JSONObject() }
+        try self.init(["source": batch.source, "appName": batch.appName, "windowTitle": batch.windowTitle,
+                       "batchNote": batch.batchNote, "pins": pins, "captures": frames], localImages: batch.captures)
+    }
+
+    init(_ raw: JSONObject) throws { try self.init(raw, localImages: nil) }
+
+    private init(_ raw: JSONObject, localImages: [DesktopBatch.Capture]?) throws {
         let desktop = raw.string("source") == "desktop"
         guard desktop || raw["source"] == nil || raw.string("source") == "browser",
               raw["captures"] == nil || raw["captures"] is [JSONObject],
@@ -68,11 +77,19 @@ struct InboxSubmission {
         batch["origin"] = LocalInboxStore.origin(url)
         for field in ["targetId", "targetName"] where !raw.trimmed(field).isEmpty { batch[field] = raw.trimmed(field) }
         for (index, frame) in frames.enumerated() {
-            var encoded = frame.trimmed("screenshotDataUrl")
-            let prefix = "data:image/png;base64,"
-            if encoded.hasPrefix(prefix) { encoded.removeFirst(prefix.count) }
-            guard let png = Data(base64Encoded: encoded), png.count <= DesktopBatch.pngLimit,
-                  png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else { throw InboxError.invalid }
+            let png: Data
+            if let localImages {
+                png = localImages[index].png
+            } else {
+                var encoded = frame.trimmed("screenshotDataUrl")
+                let prefix = "data:image/png;base64,"
+                if encoded.hasPrefix(prefix) { encoded.removeFirst(prefix.count) }
+                guard let decoded = Data(base64Encoded: encoded), decoded.count <= DesktopBatch.pngLimit else {
+                    throw InboxError.invalid
+                }
+                png = decoded
+            }
+            guard png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else { throw InboxError.invalid }
             let id = try Self.id("cap")
             var record = common
             record["id"] = id

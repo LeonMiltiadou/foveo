@@ -170,7 +170,10 @@ struct LocalInboxStore {
     }
 
     func submit(_ raw: JSONObject) throws -> JSONObject {
-        let input = try InboxSubmission(raw)
+        try submit(InboxSubmission(raw))
+    }
+
+    func submit(_ input: InboxSubmission) throws -> JSONObject {
         var written = [URL]()
         do {
             return try update { store in

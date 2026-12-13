@@ -107,7 +107,89 @@ extension BridgeTests {
         let png = try #require(board.data(forType: .png))
         let rendered = try DesktopBatch([.init(shot)], note: "")
         #expect("data:image/png;base64," + png.base64EncodedString() == rendered.captures[0].screenshotDataUrl)
-        if case .copied = session.state {} else { Issue.record("Missing copy confirmation") }
+        if case .copied(queued: true) = session.state {} else { Issue.record("Missing copy confirmation") }
+    }
+
+    @Test func largeLocalBatchBypassesOnlyTheHTTPEnvelope() async throws {
+        let home = try TempFolder()
+        let url = home.url.appendingPathComponent("large.png")
+        // Noise avoids compressing five frames to a tiny request.
+        let context = try #require(CGContext(data: nil, width: 1200, height: 1200, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        guard let pixels = context.data else { throw BridgeError.image }
+        arc4random_buf(pixels, context.bytesPerRow * context.height)
+        try ImageFile.writePNG(#require(context.makeImage()), to: url, pixelScale: 1)
+        let shots = Array(repeating: Shot(url: url, loadPreview: false), count: 5)
+        let inputs = shots.map(DesktopBatch.Input.init)
+        let batch = try await Task.detached { try DesktopBatch(inputs, note: "") }.value
+        #expect(throws: BridgeError.batchLimit) { try batch.encoded() }
+        let store = LocalInboxStore(directory: home.url.appendingPathComponent("inbox"))
+        let session = SendPopover.Session(shots: shots) { throw BridgeError.notPaired(local: true) }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try await session.copyAndQueue(in: store, board: board, rendered: batch)
+        #expect(board.pasteboardItems?.count == shots.count)
+        #expect(try store.read().captures.count == shots.count)
+    }
+
+    @Test func failedLocalStorageStillCopiesEveryImage() async throws {
+        let home = try TempFolder()
+        let shot = Shot(url: try picture(home, "first", note: "Adjust margin"))
+        let blocked = LocalInboxStore(directory: try home.file("not-a-directory"))
+        let session = SendPopover.Session(shots: [shot, shot]) { throw BridgeError.notPaired(local: true) }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try await session.copyAndQueue(in: blocked, board: board)
+        #expect(board.pasteboardItems?.count == 2)
+        #expect(board.string(forType: .string)?.contains("Screenshot 2 · Pin #2") == true)
+        if case .copied(queued: false) = session.state {} else { Issue.record("Should flag the failed save") }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func idleRelayRefreshesItsOwnHandshake() async throws {
+        let inbox = try await TestInbox()
+        defer { inbox.hub.stop() }
+        let hello = #"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{"clientInfo":{"name":"Cursor"}}}"#
+        var session: String?
+        _ = try await inbox.client.relay(hello, sessionID: &session)
+        let id = try #require(session)
+        func lastSeen() async throws -> String {
+            let health = try await inbox.call("health")
+            let clients = try #require(health["connectedClients"] as? [JSONObject])
+            return try #require(clients.first?.string("lastSeenAt"))
+        }
+        let initial = try await lastSeen()
+        let heartbeat = Task { await inbox.client.keepAlive(id, interval: .milliseconds(100)) }
+        defer { heartbeat.cancel() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            try await Task.sleep(for: .milliseconds(200))
+            if try await lastSeen() != initial { return }
+        } while ContinuousClock.now < deadline
+        Issue.record("An idle relay stopped refreshing its handshake")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func failedRelayEndsItsSession() async throws {
+        let inbox = try await TestInbox()
+        defer { inbox.hub.stop() }
+        let process = Process()
+        process.executableURL = DevApp.root.appendingPathComponent(".build/debug/foveo-mcp")
+        process.environment = ["FOVEO_DIR": inbox.hub.store.directory.path, "FOVEO_PORT": String(try #require(inbox.url.port))]
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        let hello = #"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{"clientInfo":{"name":"Cursor"}}}"#
+        try input.fileHandleForWriting.write(contentsOf: Data((hello + "\n").utf8))
+        try #require(!output.fileHandleForReading.availableData.isEmpty)
+        #expect(try await inbox.client.connectedClients() == ["Cursor"])
+        try input.fileHandleForWriting.write(contentsOf: Data("invalid\n".utf8))
+        try input.fileHandleForWriting.close()
+        process.waitUntilExit()
+        #expect(process.terminationStatus != 0)
+        #expect(try await inbox.client.connectedClients().isEmpty)
     }
 
     @Test(.timeLimit(.minutes(1))) func cliAndSDKReadTheSameInbox() async throws {
