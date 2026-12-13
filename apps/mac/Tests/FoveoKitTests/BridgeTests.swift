@@ -4,7 +4,7 @@ import Testing
 
 @MainActor
 struct BridgeTests {
-    private func picture(_ folder: TempFolder, _ name: String, note: String) throws -> URL {
+    func picture(_ folder: TempFolder, _ name: String, note: String) throws -> URL {
         let url = folder.url.appendingPathComponent(name + ".png")
         let image = try #require(CGContext(data: nil, width: 300, height: 160, bitsPerComponent: 8, bytesPerRow: 0,
                                           space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
@@ -156,6 +156,9 @@ struct BridgeTests {
             .trimmingCharacters(in: .whitespacesAndNewlines)), "Run npm ci and npm run build:mcp at the repository root")
         let client = try BridgeClient(url: BridgeClient.endpoint("http://127.0.0.1:\(port)"), manualToken: "",
                                       config: folder.url.appendingPathComponent("config.json"))
+        try await client.verifyLocalBridge()
+        let chrome = try await client.chromePairURL()
+        #expect(chrome.fragment?.count == 32)
         let wrongToken = try BridgeClient(url: BridgeClient.endpoint("http://127.0.0.1:\(port)"), manualToken: UUID().uuidString)
         await #expect(throws: BridgeError.unauthorized) { try await wrongToken.targets() }
         #expect(try await client.connectedTargets().count == 1)

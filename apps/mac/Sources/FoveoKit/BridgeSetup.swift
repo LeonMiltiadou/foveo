@@ -2,32 +2,39 @@ import SwiftUI
 
 @MainActor @Observable
 final class BridgeSetup {
-    static let command = """
-    npm ci
-    npm run build:mcp
-    node packages/mcp/dist/cli.js init --local --no-pair
-    """
-
     static func detectedAgents(home: URL = FileManager.default.homeDirectoryForCurrentUser,
                                exists: (String) -> Bool = FileManager.default.fileExists(atPath:)) -> [String] {
-        let agents: [(String, [String], String?)] = [
-            ("Claude Code", [".claude", ".claude.json"], "claude"),
-            ("Codex", [".codex", "/Applications/Codex.app"], "codex"),
-            ("Cursor", [".cursor", "/Applications/Cursor.app"], nil),
-            ("Gemini", [".gemini"], "gemini"),
-            ("Windsurf", [".codeium/windsurf", "/Applications/Windsurf.app"], nil),
-            ("Claude Desktop", ["Library/Application Support/Claude", "/Applications/Claude.app"], nil),
-            ("Pi", [".pi"], "pi")
-        ]
-        let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").components(separatedBy: ":")
-            + ["/opt/homebrew/bin", "/usr/local/bin", home.appendingPathComponent(".local/bin").path]
-        return agents.compactMap { name, markers, command in
-            if markers.contains(where: { exists($0.hasPrefix("/") ? $0 : home.appendingPathComponent($0).path) }) {
-                return name
-            }
-            guard let command, paths.contains(where: { exists($0 + "/" + command) }) else { return nil }
-            return name
+        AgentConnector(homeURL: home).detected(exists: exists).map(\.rawValue)
+    }
+
+    private let connector = AgentConnector()
+    private var client: BridgeClient?
+    var enabled = Set<String>()
+    var code = ""
+    var useToken = false
+    var notice: String?
+
+    func toggle(_ name: String, on: Bool) {
+        guard Outside.allows("configure-agent"), let agent = AgentConnector.Agent(rawValue: name),
+              let client, connected else { return }
+        do {
+            try connector.set(agent, enabled: on, token: client.token)
+            if on { enabled.insert(name) } else { enabled.remove(name) }
+            notice = "Restart \(name) to apply the change."
+        } catch {
+            notice = "Couldn’t update \(name). Check its settings file and try again."
         }
+    }
+
+    func pairChrome() async {
+        guard Outside.allows("pair-chrome"), let client, connected else { return }
+        do {
+            let link = try await client.chromePairURL()
+            if let chrome = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
+                _ = try await NSWorkspace.shared.open([link], withApplicationAt: chrome, configuration: .init())
+            } else if !NSWorkspace.shared.open(link) { throw BridgeError.unreachable }
+            notice = "The link opens in your browser and expires in one minute."
+        } catch { notice = "Couldn’t open Chrome. Check your inbox connection and try again." }
     }
 
     var remote: Bool
@@ -52,6 +59,9 @@ final class BridgeSetup {
         saved = address
         remote = !usingLocal
         self.address = remote ? address : ""
+        code = ""
+        useToken = false
+        notice = nil
         token = ""
         status = nil
         connected = false
@@ -73,12 +83,13 @@ final class BridgeSetup {
 
     func refresh() async {
         guard !Outside.isInert, !checking else { return }
+        notice = nil
         connected = false
         status = nil
         if remote {
-            guard !usingLocal, address == saved, token.isEmpty else { return }
-        } else {
-            agents = Self.detectedAgents()
+            guard !usingLocal, address == saved, token.isEmpty, code.isEmpty else { return }
+        } else if !usingLocal {
+            return
         }
         await check(.refresh)
     }
@@ -87,11 +98,59 @@ final class BridgeSetup {
 
     func check(_ action: Action) async {
         guard !Outside.isInert else { return }
+        if !remote && (!usingLocal || saved == BridgeSettings.defaultURL) {
+            guard !checking else { return }
+            checking = true
+            defer { checking = false }
+            do {
+                let previous = saved
+                let ready = try await LocalInbox.shared.ready()
+                guard !Task.isCancelled, !remote, previous == saved else { return }
+                client = ready
+                agents = connector.detected().map(\.rawValue)
+                enabled = Set(agents.filter { name in
+                    guard let agent = AgentConnector.Agent(rawValue: name) else { return false }
+                    return connector.configured(agent, token: ready.token)
+                })
+                if action == .save {
+                    saved = BridgeSettings.defaultURL
+                    UserDefaults.standard.set(saved, forKey: BridgeSettings.urlKey)
+                }
+                connected = true
+                status = "Ready on this Mac"
+            } catch {
+                connected = false
+                status = "Couldn’t start the inbox. Check for another app using the Foveo port."
+            }
+            return
+        }
+        if remote && !useToken && action == .save {
+            guard !checking else { return }
+            checking = true
+            defer { checking = false }
+            do {
+                let link = try PairLink(url: BridgeClient.endpoint(address), code: code)
+                let previous = saved
+                _ = try await link.connect { url, value in
+                    guard previous == saved else { throw CancellationError() }
+                    try BridgeSettings.save(url: url, token: value)
+                }
+                load(link.url.absoluteString)
+                if !usingLocal { LocalInbox.shared.stop() }
+                connected = true
+                status = "Connected to \(link.url.host ?? "your inbox")"
+            } catch {
+                connected = false
+                status = error.localizedDescription
+            }
+            return
+        }
         await check(action, read: BridgeSettings.manualToken, connect: { url, token in
             try await BridgeClient(url: url, manualToken: token).connectedTargets().count
         }, persist: { url, token in
             if let token { try BridgeSettings.save(url: url, token: token) }
             else { UserDefaults.standard.set(url.absoluteString, forKey: BridgeSettings.urlKey) }
+            if !BridgeClient.local(url) { LocalInbox.shared.stop() }
         })
     }
 
@@ -132,7 +191,7 @@ final class BridgeSetup {
             connected = false
             switch error as? BridgeError {
             case .notPaired(let local):
-                status = local ? "Not connected yet" : "Enter the access token from your remote machine."
+                status = local ? "Not connected yet" : "Enter the code from your remote machine."
             case .unauthorized where !remote:
                 rejectedLocalURL = localOverride
                 status = localOverride == nil ? "Your AI app rejected the connection. Run setup again."
@@ -144,4 +203,8 @@ final class BridgeSetup {
             }
         }
     }
+}
+
+extension Notification.Name {
+    static let bridgePaired = Notification.Name("FoveoBridgePaired")
 }

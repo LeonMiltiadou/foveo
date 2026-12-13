@@ -94,7 +94,10 @@ struct SetupTests {
                           connect: { _, _ in throw BridgeError.unreachable }, persist: { _, _ in Issue.record("Unexpected save") })
         try render(BridgeSettingsView(setup: local), "offline", width: 494, height: 414)
         local.connected = true
-        local.status = "Connected"
+        local.status = "Ready on this Mac"
+        local.enabled = ["Claude Code", "Cursor"]
+        local.agents = ["Claude Code", "Codex", "Cursor", "Gemini"]
+        try render(WelcomeView(permitted: true, login: false, setup: local) { _ in }, "welcome-ready", width: 600, height: 640)
         try render(BridgeSettingsView(setup: local), "ready", width: 494, height: 414)
         local.connected = false
         local.status = nil

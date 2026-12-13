@@ -1,0 +1,201 @@
+import Foundation
+import Testing
+@testable import FoveoKit
+
+private struct TestInbox {
+    let folder: TempFolder
+    let hub: LocalHub
+    let url: URL
+    let client: BridgeClient
+
+    init() async throws {
+        folder = try TempFolder()
+        hub = LocalHub(directory: folder.url.appendingPathComponent(".foveo"))
+        url = try await hub.start()
+        client = try BridgeClient(url: url, manualToken: "", config: hub.store.config)
+    }
+
+    func call(_ path: String, _ body: JSONObject? = nil, status: Int = 200, auth: String? = "X-Foveo-Token",
+              origin: String? = nil) async throws -> JSONObject {
+        var request = URLRequest(url: url.appendingPathComponent(path), timeoutInterval: 5)
+        if let auth {
+            request.setValue((auth == "Authorization" ? "Bearer " : "") + client.token, forHTTPHeaderField: auth)
+        }
+        if let origin { request.setValue(origin, forHTTPHeaderField: "Origin") }
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await BridgeClient.session.data(for: request)
+        let actual = (response as? HTTPURLResponse)?.statusCode
+        try #require(actual == status)
+        if data.isEmpty { return [:] }
+        return try #require(JSONSerialization.jsonObject(with: data) as? JSONObject)
+    }
+
+    func rpc(_ method: String, _ params: JSONObject = [:]) async throws -> JSONObject {
+        let reply = try await call("mcp", ["jsonrpc": "2.0", "id": 42, "method": method, "params": params], auth: "Authorization")
+        #expect(reply["id"] as? Int == 42)
+        return try #require(reply["result"] as? JSONObject)
+    }
+
+    func tool(_ name: String, _ arguments: JSONObject = [:]) async throws -> JSONObject {
+        try await rpc("tools/call", ["name": name, "arguments": arguments])
+    }
+}
+
+extension BridgeTests {
+    @Test(.timeLimit(.minutes(1))) func cliAndSDKReadTheSameInbox() async throws {
+        let inbox = try await TestInbox()
+        defer { inbox.hub.stop() }
+        let shot = Shot(url: try picture(inbox.folder, "sdk", note: "Check the layout"))
+        _ = try await inbox.client.send(DesktopBatch([.init(shot)], note: "Review"))
+        let port = try #require(inbox.url.port)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["node", DevApp.root.appendingPathComponent("scripts/test-native-hub.mjs").path, String(port)]
+        process.environment = ["PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin",
+                               "FOVEO_DIR": inbox.hub.store.directory.path]
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        #expect(try inbox.hub.store.read().next == 3)
+    }
+
+    @Test func nativeHubRoundTrip() async throws {
+        let inbox = try await TestInbox()
+        defer { inbox.hub.stop() }
+        let config = inbox.hub.store.config
+        let attributes = try FileManager.default.attributesOfItem(atPath: config.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+        #expect(inbox.client.token.count == 64)
+        let same = try inbox.hub.store.prepare() == inbox.client.token
+        #expect(same)
+        try await inbox.client.verifyLocalBridge()
+        #expect(try await inbox.client.connectedTargets().isEmpty)
+        _ = try await inbox.call("targets", status: 401, auth: nil)
+        _ = try await inbox.call("captures", [:], status: 401, auth: nil)
+        _ = try await inbox.call("mcp", [:], status: 401, auth: nil)
+        let shot = Shot(url: try picture(inbox.folder, "test", note: "Align the button"))
+        let batch = try DesktopBatch([.init(shot)], note: "Review")
+        let receipt = try await inbox.client.send(batch)
+        #expect(receipt.batchId == "#1")
+        #expect(receipt.prompt == "Check Foveo batch #1 (get_pins) and fix the items.")
+        let initial = try await inbox.rpc("initialize", ["protocolVersion": "2025-03-26"])
+        #expect(initial.string("protocolVersion") == "2025-03-26")
+        _ = try await inbox.call("mcp", ["jsonrpc": "2.0", "method": "notifications/initialized"], status: 202)
+        let list = try await inbox.rpc("tools/list")
+        #expect((list["tools"] as? [JSONObject])?.map { $0.string("name") } == ["get_pins", "resolve_pins", "clear_pins"])
+        let result = try await inbox.tool("get_pins", ["batchId": "1"])
+        let info = try #require(result["structuredContent"] as? JSONObject)
+        let pin = try #require((info["pins"] as? [JSONObject])?.first)
+        #expect(pin.string("note") == "Align the button")
+        #expect(pin["number"] as? Int == 1)
+        let blocks = try #require(result["content"] as? [JSONObject])
+        #expect(blocks.first?.string("text").contains("Align the button") == true)
+        let image = try #require(blocks.first { $0.string("type") == "image" })
+        #expect(image.string("mimeType") == "image/png")
+        let identical = "data:image/png;base64," + image.string("data") == batch.captures[0].screenshotDataUrl
+        #expect(identical)
+        _ = try await inbox.tool("resolve_pins", ["batchId": "#1", "resolution": "Fixed"])
+        let resolved = try await inbox.tool("get_pins", ["status": "resolved"])
+        #expect((resolved["content"] as? [JSONObject])?.first?.string("text").contains("Fixed") == true)
+        let open = try await inbox.tool("get_pins")
+        #expect((open["content"] as? [JSONObject])?.count == 1)
+        _ = try await inbox.tool("clear_pins", ["batchId": "1"])
+        #expect(try inbox.hub.store.read().captures.isEmpty)
+        #expect(try await inbox.client.send(batch).batchId == "#2")
+        let browser: JSONObject = ["url": "https://example.org", "pins": [["note": "Spacing", "element": ["selector": "#button"]] as JSONObject],
+                                   "screenshotDataUrl": batch.captures[0].screenshotDataUrl]
+        _ = try await inbox.call("pins", browser, status: 201, auth: "X-Pin-Token", origin: "chrome-extension://example")
+        let directory = try await inbox.tool("get_pins")
+        #expect(directory["structuredContent"] == nil)
+        #expect((directory["content"] as? [JSONObject])?.count == 1)
+        let chrome = try await inbox.tool("get_pins", ["batchId": "#3"])
+        #expect((chrome["content"] as? [JSONObject])?.first?.string("text").contains("#button") == true)
+        _ = try await inbox.call("pins", origin: "chrome-extension://example")
+        _ = try await inbox.call("pins", browser, status: 403, origin: "https://example.org")
+        _ = try await inbox.call("mcp", ["jsonrpc": "2.0", "method": "tools/call", "id": 1,
+                                        "params": ["name": "clear_pins", "arguments": ["batchId": 3]] as JSONObject])
+        #expect(try inbox.hub.store.read().pins.count == 2)
+    }
+
+    @Test func shortCodeAndDeepLink() async throws {
+        let inbox = try await TestInbox()
+        defer { inbox.hub.stop() }
+        let minted = try await inbox.call("pair/code", [:])
+        let code = minted.string("code")
+        #expect(code.count == 7)
+        #expect(minted["expiresInMs"] as? Int == 300000)
+        let address = try #require(inbox.url.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+        let url = try #require(URL(string: "foveo://pair?url=\(address)&code=\(code.lowercased())"))
+        let link = try PairLink(url)
+        _ = try await inbox.call("pair/redeem", ["code": code], status: 403, auth: nil, origin: "https://example.org")
+        var saved = false
+        _ = try await link.connect { url, token in saved = url == inbox.url && token == inbox.client.token }
+        #expect(saved)
+        _ = try await inbox.call("pair/redeem", ["code": code], status: 401, auth: nil)
+        for attempt in 2...6 {
+            _ = try await inbox.call("pair/redeem", ["code": "BAD-BAD"], status: attempt < 5 ? 401 : 429, auth: nil)
+        }
+        let pair = try await inbox.client.chromePairURL()
+        let (page, _) = try await BridgeClient.session.data(from: pair)
+        #expect(String(decoding: page, as: UTF8.self).contains("data-foveo-pair=\"1\""))
+        let html = String(decoding: page, as: UTF8.self)
+        #expect(html.contains("Pair Chrome Extension in Foveo"))
+        #expect(!html.contains("retryCommand") && !html.contains("escapedUrl"))
+        let nonce = try #require(pair.fragment)
+        _ = try await inbox.call("pair/redeem", ["nonce": nonce], status: 403, auth: nil)
+        _ = try await inbox.call("pair/redeem", ["nonce": nonce], status: 403, auth: nil, origin: "http://localhost:1")
+        let browser = try await inbox.call("pair/redeem", ["nonce": nonce], auth: nil, origin: "chrome-extension://example")
+        let matches = browser.string("token") == inbox.client.token
+        #expect(matches)
+        _ = try await inbox.call("pair/redeem", ["nonce": nonce], status: 401, auth: nil, origin: inbox.url.absoluteString)
+    }
+
+    @Test func preservesAnExistingCLITokenAndUnnumberedShots() async throws {
+        let folder = try TempFolder()
+        let hub = LocalHub(directory: folder.url)
+        let prior = try randomHex(12)
+        try JSONEncoder().encode(["token": prior, "createdAt": Date().ISO8601Format()]).write(to: hub.store.config)
+        let base = try await hub.start()
+        defer { hub.stop() }
+        let client = try BridgeClient(url: base, manualToken: prior)
+        try await client.verifyLocalBridge()
+        try await client.checkHealth()
+        let shot = Shot(url: try picture(folder, "shot", note: ""))
+        let rendered = try DesktopBatch([.init(shot)], note: "")
+        let frame = ["screenshotDataUrl": rendered.captures[0].screenshotDataUrl]
+        let reply = try hub.store.submit(["source": "desktop", "captures": [frame, frame], "batchNote": "Stack"])
+        #expect(reply.string("batchId") == "#1")
+        let view = try hub.store.read().matching(["status": "open"])
+        #expect(view.captures.count == 2)
+        #expect(view.pins.isEmpty)
+        #expect(view.batches["#1"]?.string("shotStatus") == "open")
+        _ = try hub.store.resolve(["batchId": "1"])
+        #expect(try hub.store.read().matching([:]).captures.isEmpty)
+        let raw = #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#
+        let data = try #require(try await client.relay(raw))
+        #expect(String(decoding: data, as: UTF8.self).contains("get_pins"))
+    }
+
+    @Test func pairingValidationAndExpiration() throws {
+        let valid = "foveo://pair?url=https%3A%2F%2Fexample.org&code=F7K-29M"
+        #expect(try PairLink(#require(URL(string: valid))).url.host == "example.org")
+        for invalid in [valid + "&token=ignored", valid + "&code=ABCDEF", valid + "#ignored",
+                        valid.replacingOccurrences(of: "https", with: "http"),
+                        valid.replacingOccurrences(of: "F7K-29M", with: UUID().uuidString),
+                        valid.replacingOccurrences(of: "example.org", with: "example.org%3Ftoken%3Dprivate")] {
+            let url = try #require(URL(string: invalid))
+            #expect(throws: (any Error).self) { try PairLink(url) }
+        }
+        let date = Date()
+        var manager = HubPairing()
+        let code = manager.createCode(now: date).string("code")
+        let nonce = try manager.createNonce(now: date)
+        let consumed = manager.consumeNonce(nonce, now: date.addingTimeInterval(61))
+        #expect(!consumed)
+        #expect(manager.consumeCode(code, now: date.addingTimeInterval(301)) == 401)
+    }
+}

@@ -29,6 +29,7 @@ cp "$BIN" "$APP/Contents/MacOS/Foveo"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 plist() { /usr/libexec/PlistBuddy -c "$1" "$APP/Contents/Info.plist" }
 plist "Set :CFBundleIdentifier io.github.leonmiltiadou.foveo.dev"
+plist "Delete :CFBundleURLTypes"
 plist "Set :CFBundleName Foveo Dev"
 plist "Set :CFBundleDisplayName Foveo Dev"
 # Never in the Dock, even for the moment before it starts.
