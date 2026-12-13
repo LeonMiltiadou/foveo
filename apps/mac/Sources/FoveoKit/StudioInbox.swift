@@ -46,6 +46,7 @@ struct StudioInbox: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: activity.destination) { copied = nil }
         .task(id: copied) {
             guard copied != nil else { return }

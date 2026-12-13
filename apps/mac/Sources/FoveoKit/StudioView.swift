@@ -38,7 +38,7 @@ struct StudioView: View {
                             SettingsContent(model: settings, section: Binding(get: { state.section }, set: state.selectSection),
                                             setup: setup ?? BridgeSetup())
                         }
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
         }
