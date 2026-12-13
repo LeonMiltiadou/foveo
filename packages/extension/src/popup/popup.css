@@ -17,17 +17,17 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 header { margin-bottom: 15px }
 h1 { font-size: 18px; font-weight: 650; letter-spacing: -.7px }
 .badge { margin-left: auto; gap: 6px }
-.badge, p, #counts-row, .panel, .receipt-status { color: var(--muted); font-size: 12px }
+.badge, p, .panel, .receipt-status { color: var(--muted); font-size: 12px }
 .badge::before, .receipt-status::before, .is-ok::before {
   content: '';
   display: inline-block;
-  vertical-align: 2px;
+  flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--tertiary);
 }
-.receipt-status::before, .is-ok::before { margin-right: 6px }
+.is-ok::before { vertical-align: 2px; margin-right: 6px }
 .is-connected::before, .is-ok::before, .resolved::before { background: var(--green) }
 .is-unauthorized::before, .is-offline::before, .queued::before { background: var(--queued) }
 .read::before { background: var(--reading) }
@@ -55,7 +55,7 @@ button:disabled { cursor: default; opacity: .65 }
 #toggle-btn, #save-btn { color: var(--inverse); background: var(--ink); font-weight: 600 }
 #toggle-btn {
   width: 100%;
-  height: 46px;
+  height: 44px;
   padding: 0 12px 0 15px;
   font-size: 14px;
   letter-spacing: -.2px;
@@ -72,11 +72,9 @@ kbd {
   opacity: .8;
 }
 p { margin: 10px 2px 0 }
-#counts-row { margin-top: 12px; font-variant-numeric: tabular-nums }
-#counts-row div { display: grid; grid-template-columns: 61px auto 50px auto 1fr; gap: 4px }
-b { color: var(--ink) }
-#batch-count:empty, .app:has(.is-connected, #connection[open]) #toggle-btn:enabled + p:not([role]),
-.app:has(#connection[open]) #inbox, .app:has(details[open]) #counts-row { display: none }
+#toggle-btn[hidden] + #page-hint { margin-top: 0 }
+.app:has(.is-connected, #connection[open]) #toggle-btn:enabled + p:not([role]),
+.app:has(#connection[open]) #inbox { display: none }
 section { margin-top: 14px; border: 1px solid var(--line); background: var(--surface); border-radius: 12px }
 details + details, #receipts > div + div { border-top: 1px solid var(--line) }
 summary { padding: 11px 13px; list-style: none; border-radius: 10px }
@@ -105,23 +103,36 @@ input {
   display: block;
 }
 label { display: block; margin-bottom: 4px }
-#code-fields, #token-fields { margin-top: 9px }
+#code-fields, #token-fields { margin-top: 10px }
 #code-fields:not([hidden]) { display: grid; grid-template-columns: 1fr auto }
 #code-input { grid-column: 1 / -1; font: 600 15px/16px var(--mono); letter-spacing: 2px; text-transform: uppercase }
 #switch-method { background: none; border: 0; box-shadow: none; padding: 6px 3px; color: var(--accent) }
 #switch-method:hover { text-decoration: underline }
-#save-feedback:not(:empty) { margin-top: 6px; overflow-wrap: anywhere }
+#save-feedback:not(:empty) { margin-top: 8px; overflow-wrap: anywhere }
 .token-row { position: relative }
 #token-input { padding-right: 64px }
-#reveal-btn { position: absolute; right: 4px; top: 4px; font-size: 11px; padding: 4px 7px }
+#reveal-btn { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); font-size: 11px; padding: 4px 8px }
 .actions { margin-top: 12px; gap: 12px }
 #save-btn { flex: 1 }
 .is-err { color: light-dark(#ae3022, #ff9587) }
-.app:has(#setup[open]) #receipts > div { padding: 3px 0 }
 #inbox { margin: 14px 0 0 }
-#inbox h2 { font-size: 13px; margin: 0 0 5px; font-weight: 650 }
-#receipts > div { display: grid; align-items: center; grid-template-columns: 1fr 98px 90px; gap: 8px; padding: 6px 0 }
-#receipts span { font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-#receipts .receipt-status { font-size: 11px }
-#receipts button { font-size: 11px; padding: 3px 4px }
+#inbox h2 { font-size: 12px; margin: 0 2px 6px; font-weight: 600; color: var(--muted) }
+#receipts { border: 1px solid var(--line); background: var(--surface); border-radius: 12px; overflow: hidden }
+#receipts > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 11px }
+.receipt-main { min-width: 0; display: grid; gap: 2px }
+.receipt-title { font-size: 12.5px; font-weight: 550; line-height: 16px; color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#receipts .receipt-status { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; line-height: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+#receipts button { flex: none; font-size: 11px; padding: 4px 10px; min-width: 56px; background: var(--chrome); border-color: var(--line); box-shadow: none }
+#receipts button:enabled:hover { background: var(--hover) }
+.app:has(#setup[open]) #inbox { margin-top: 10px }
+.app:has(#setup[open]) #inbox h2 { margin-bottom: 4px }
+.app:has(#setup[open]) #receipts > div { padding: 4px 10px; gap: 8px }
+.app:has(#setup[open]) .receipt-main { flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px }
+.app:has(#setup[open]) .receipt-title { flex: 1; font-size: 12px }
+.app:has(#setup[open]) #receipts .receipt-status { flex: none; max-width: 108px }
+.app:has(#setup[open]) #receipts button { padding: 2px 8px; min-width: 48px }
+.app:has(#setup[open]) section { margin-top: 10px }
+.app:has(#setup[open]) summary { padding: 9px 13px }
+.app:has(#setup[open]) .panel { padding: 0 13px 10px }
+.app:has(#setup[open]) .editors { margin: 6px 0 }
 @media (prefers-reduced-motion: reduce) { * { transition: none } }

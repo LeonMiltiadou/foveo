@@ -15,12 +15,26 @@ try {
   }
   const font = readFileSync('node_modules/@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2').toString('base64');
   await page.setContent(`<style>
-    @font-face { font-family: DM;src:url(data:font/woff2;base64,${font});font-weight:100 1000 }
-    body{margin:0;background:#0f172a;color:#f8fafc;font:500 50px/1.1 DM;letter-spacing:-2px;padding:125px 85px}
-    svg{width:680px;height:680px;position:absolute;right:-170px;top:-25px}
-    b{display:block;font-size:142px;letter-spacing:-9px;margin-bottom:36px}
-    small{display:block;color:#38bdf8;font-size:28px;letter-spacing:1px;margin-top:55px}
-  </style>${svg}<b>Foveo</b>Visual context for humans<br>and AI agents.<small>Mac &nbsp; + &nbsp; Chrome &nbsp; / &nbsp; Local MCP</small>`);
+    @font-face { font-family: DM; src: url(data:font/woff2;base64,${font}); font-weight: 100 1000 }
+    body {
+      margin: 0;
+      width: 1200px;
+      height: 630px;
+      box-sizing: border-box;
+      background: #fbfbfd;
+      color: #1d1d1f;
+      font: 500 48px/1.15 DM, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      letter-spacing: -1.8px;
+      padding: 112px 86px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    main { max-width: 610px }
+    svg { width: 370px; height: 370px; flex: none }
+    b { display: block; font-size: 126px; font-weight: 680; letter-spacing: -6px; line-height: 1; margin-bottom: 42px }
+    small { display: block; color: #636366; font-size: 26px; font-weight: 500; letter-spacing: -0.2px; margin-top: 52px }
+  </style><main><b>Foveo</b>Show exactly<br>what you mean.<small>Mac &nbsp; + &nbsp; Chrome &nbsp; / &nbsp; Free and open source</small></main>${svg}`);
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({ path: site + '/og-image.png' });
 } finally {

@@ -6,7 +6,9 @@
 .demo-heading, .demo-heading span { display: flex; align-items: center; gap: 8px }
 .demo-heading { justify-content: space-between; margin: 0 4px 12px; font-size: 13px; font-weight: 550 }
 .demo-heading button, .guide { color: var(--muted); font-weight: 450 }
-.demo-heading button { padding: 5px 0 }
+.demo-heading button { padding: 5px 0; transition: opacity .15s, color .15s }
+.demo-heading button[data-dirty=false] { opacity: .45 }
+.demo-heading button[data-dirty=false]:hover { opacity: 1 }
 .demo-heading i { width: 6px; height: 6px; background: var(--green); border-radius: 50% }
 .guide { text-align: center; font-size: 13px; margin: 18px auto 0; text-wrap: balance }
 .browser {
@@ -172,19 +174,32 @@
 .edition:has(.note, .pill) { transform: none; z-index: 3 }
 .note { width: min(300px, 82cqw); padding: 7px 10px 10px; border-radius: 13px }
 .note button { color: inherit; padding: 4px }
+.note-field { position: relative; margin-top: 5px }
 .note input {
   width: 100%;
-  border-radius: 6px;
+  border-radius: 7px;
   color: var(--ink);
   background: white;
-  border: 0;
-  padding: 10px 38px 10px 8px;
+  border: 1px solid var(--edge);
+  padding: 9px 38px 9px 9px;
   font: 14px/20px var(--studio-font);
-  margin-top: 4px;
   outline: none;
 }
-.note input:focus { box-shadow: 0 0 0 2px var(--accent) }
-.note .save { color: white; position: absolute; right: 16px; bottom: 18px; border-radius: 4px; background: var(--ink) }
+.note input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent) }
+.note .save {
+  color: white;
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 5px;
+  background: var(--ink);
+}
+.note .save:active { scale: 1; transform: translateY(-50%) scale(.96) }
 .notes { border-top: 1px solid var(--line); padding: 6px 5cqw }
 .notes button { width: 100%; gap: 12px; padding: 6px 0; color: var(--muted); font-size: 12px }
 .notes button:hover { color: var(--accent) }
@@ -212,7 +227,7 @@
 .send:disabled { background: var(--hover); color: var(--muted) }
 .done svg { color: var(--green) }
 .result { position: relative; border-top: 1px solid var(--line); padding: 16px 4cqw; font-size: 13px; font-weight: 600 }
-.result code { display: block; font-size: 12px; font-weight: 400; margin-top: 6px; user-select: all }
+.result code { display: block; font-size: 12px; font-weight: 400; margin-top: 8px; padding: 8px 10px; background: var(--chrome); border-radius: 8px; user-select: all }
 .result summary { position: absolute; top: 16px; right: 4cqw }
 .result pre {
   margin: 12px 0 0;

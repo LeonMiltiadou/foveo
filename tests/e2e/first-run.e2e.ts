@@ -111,7 +111,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     expect(await clipboard()).toContain('Make the full Checkout label visible.');
     await expect(page.locator('.fvo-toast')).toHaveText('Copied prompt');
     await expect(page.locator('#foveo-root')).toHaveCSS('opacity', '1');
-    await page.screenshot({ path: test.info().outputPath('standalone.png') });
+    await page.screenshot({ path: test.info().outputPath('standalone.png'), animations: 'disabled' });
     await page.locator('.fvo-done-btn').click();
 
     const install = page.locator('#install');
