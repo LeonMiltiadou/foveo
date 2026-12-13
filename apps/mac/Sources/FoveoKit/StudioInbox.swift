@@ -19,8 +19,8 @@ struct StudioInbox: View {
                     }
                 }
                 Spacer()
-                Button { state.navigate(.settings, section: .bridge) } label: {
-                    Label("AI & Chrome", systemImage: "slider.horizontal.3")
+                Button { state.navigate(.settings, section: .connections) } label: {
+                    Label("Connections", systemImage: "slider.horizontal.3")
                 }.buttonStyle(StudioButton(small: true))
             }.padding(.horizontal, 24).frame(height: 68)
             Hairline()

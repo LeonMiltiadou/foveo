@@ -3,16 +3,29 @@ import QuickLookThumbnailing
 import SwiftUI
 
 enum LibraryFilter: Hashable {
-    case all, annotated, starred, sent, folder(String)
+    case all, starred, sent, folder(String)
 
-    static let sections: [Self] = [.all, .annotated, .starred, .sent]
+    static let pills: [Self] = [.all, .starred, .sent]
+
+    var isFolder: Bool {
+        if case .folder = self { return true }
+        return false
+    }
+
+    var pillTitle: String {
+        switch self {
+        case .all: "All"
+        case .starred: "Starred"
+        case .sent: "Sent"
+        case .folder(let path): path
+        }
+    }
 
     var title: String {
         switch self {
-        case .all: "All Captures"
-        case .annotated: "Annotated"
+        case .all: "Captures"
         case .starred: "Starred"
-        case .sent: "Sent to AI"
+        case .sent: "Sent"
         case .folder(let path): path
         }
     }
@@ -20,7 +33,6 @@ enum LibraryFilter: Hashable {
     var symbol: String {
         switch self {
         case .all: "square.grid.2x2"
-        case .annotated: "pencil.tip"
         case .starred: "star"
         case .sent: "paperplane"
         case .folder: "folder"
@@ -30,7 +42,6 @@ enum LibraryFilter: Hashable {
     func matches(_ item: LibraryIndex.Item, query: String) -> Bool {
         let included: Bool = switch self {
         case .all: true
-        case .annotated: item.annotated
         case .starred: item.kept
         case .sent: item.sent
         case .folder(let path): item.folder == path || item.folder?.hasPrefix(path + "/") == true
@@ -57,17 +68,20 @@ struct CapturesPane: View {
         let items = index.items.filter { filter.matches($0, query: search) }
         let chosen = items.filter { selection.contains($0.url) }
         VStack(spacing: 0) {
-            HStack {
-                Text(filter.title).font(FoveoTheme.title).lineLimit(1)
-                Spacer()
-                HStack {
+            HStack(spacing: 12) {
+                Text(filter.isFolder ? filter.title : "Captures").font(FoveoTheme.title).lineLimit(1)
+                Spacer(minLength: 8)
+                if !filter.isFolder {
+                    filterPills
+                }
+                HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Search captures", text: $query).textFieldStyle(.plain)
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.plain).accessibilityLabel("Clear search")
                     }
-                }.padding(9).frame(maxWidth: 228).studioCard(radius: 8)
+                }.padding(.horizontal, 10).frame(height: 34).frame(maxWidth: 228).studioCard(radius: 8)
             }.padding(.horizontal, LibraryGrid.inset).frame(height: 68)
             Hairline()
             if items.isEmpty {
@@ -134,6 +148,30 @@ struct CapturesPane: View {
         .labelStyle(LibraryActionLabel(compact: compact))
     }
 
+    private var filterPills: some View {
+        HStack(spacing: 2) {
+            ForEach(LibraryFilter.pills, id: \.self) { option in
+                let selected = filter == option
+                Button { state.navigate(.captures(option)) } label: {
+                    Text(option.pillTitle)
+                        .font(.callout.weight(selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? FoveoTheme.ink : FoveoTheme.secondary)
+                        .lineLimit(1).fixedSize()
+                        .padding(.horizontal, 11).frame(height: 28)
+                        .background(selected ? FoveoTheme.card : .clear, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? FoveoTheme.line : .clear))
+                        .shadow(color: selected ? .black.opacity(0.05) : .clear, radius: 1, y: 0.5)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(FoveoTheme.line))
+    }
+
     private func show(_ message: String) {
         noticeID += 1
         let id = noticeID
@@ -170,9 +208,8 @@ private struct EmptyLibrary: View {
         switch filter {
         case .all: "Press ⇧⌘4 to capture an area."
         case .starred: "Select a capture and click the star to keep it."
-        case .annotated: "Open a screenshot to add a pin or draw on it."
         case .sent: "Screenshots you send to AI will appear here."
-        case .folder: "Choose All Captures to see your whole library."
+        case .folder: "Choose Captures to see your whole library."
         }
     }
 }

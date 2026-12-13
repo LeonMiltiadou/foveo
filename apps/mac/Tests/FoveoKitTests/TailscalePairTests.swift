@@ -136,6 +136,27 @@ struct TailscalePairTests {
         #expect(!setup.checking && setup.connecting == nil && !setup.manualExpanded)
     }
 
+    @Test func oneClickConnectWorksDirectlyFromThisMac() async throws {
+        let server = try PairServer()
+        defer { server.listener.cancel() }
+        let base = try await server.start()
+        let setup = BridgeSetup(saved: BridgeSettings.defaultURL)
+        setup.connected = true
+        #expect(setup.usingLocal && !setup.remote && !setup.manualExpanded)
+        setup.discovery.recordAvailable(machine)
+        var writes = 0
+        await setup.connect(machine, pair: { address, label in
+            #expect(address == machine.address)
+            return try await BridgeClient.pairViaTailscale(base: base, label: label)
+        }, save: { url, token in
+            #expect(url == machine.address && token == server.token)
+            writes += 1
+        })
+        #expect(writes == 1)
+        #expect(setup.remote && setup.connected && setup.connectedHost == machine.id)
+        #expect(!setup.usingLocal && !setup.manualExpanded)
+    }
+
     @Test(arguments: [403, 404])
     func declinedPairingOpensManualEntry(_ status: Int) async throws {
         let server = try PairServer(status: status)

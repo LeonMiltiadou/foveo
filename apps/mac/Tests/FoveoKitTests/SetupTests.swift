@@ -193,20 +193,20 @@ struct SetupTests {
         #expect(Outside.blocked.last == "relaunch")
         try render(WelcomeView(permitted: false, login: false) {}, "welcome", width: 560, height: 436)
         try render(WelcomeView(permitted: true, login: false) {}, "welcome-remote", width: 560, height: 436)
-        try render(BridgeSettingsView(setup: local), "local", width: 494, height: 414)
-        try render(BridgeSettingsView(setup: remote), "remote", width: 494, height: 414)
+        try render(BridgeSettingsView(setup: local), "local", width: 494, height: 500)
+        try render(BridgeSettingsView(setup: remote), "remote", width: 494, height: 500)
         await local.check(.refresh, read: { _ in UUID().uuidString },
                           connect: { _, _ in throw BridgeError.unauthorized }, persist: { _, _ in Issue.record("Unexpected save") })
-        try render(BridgeSettingsView(setup: local), "recovery", width: 494, height: 414)
+        try render(BridgeSettingsView(setup: local), "recovery", width: 494, height: 500)
         await local.check(.refresh, read: { _ in UUID().uuidString },
                           connect: { _, _ in throw BridgeError.unreachable }, persist: { _, _ in Issue.record("Unexpected save") })
-        try render(BridgeSettingsView(setup: local), "offline", width: 494, height: 414)
+        try render(BridgeSettingsView(setup: local), "offline", width: 494, height: 500)
         local.connected = true
         local.status = "Ready on this Mac"
         local.enabled = ["Claude Code", "Cursor"]
         local.agents = ["Claude Code", "Codex", "Cursor", "Gemini"]
         try render(WelcomeView(permitted: true, login: false) {}, "welcome-ready", width: 560, height: 436)
-        try render(BridgeSettingsView(setup: local), "ready", width: 494, height: 414)
+        try render(BridgeSettingsView(setup: local), "ready", width: 494, height: 500)
         local.connected = false
         local.status = nil
         local.agents = []

@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor
 enum SettingsWindowController {
     static let size = CGSize(width: 760, height: 514)
-    static func showBridge() { FoveoStudioWindow.show(.settings, section: .bridge) }
+    static func showBridge() { FoveoStudioWindow.show(.settings, section: .connections) }
     static func show() { FoveoStudioWindow.show(.settings) }
 }
 
@@ -30,11 +30,6 @@ final class SettingsModel: ObservableObject {
         set { AppSettings.copyOnCapture = newValue; changed("copyOnCapture", newValue) }
     }
 
-    var activityLog: Bool {
-        get { UserDefaults.standard.bool(forKey: DefaultsKey.activityLog) }
-        set { UserDefaults.standard.set(newValue, forKey: DefaultsKey.activityLog); changed("activityLog", newValue) }
-    }
-
     var takeOverArea: Bool {
         get { AppSettings.takeOverArea }
         set { AppSettings.takeOverArea = newValue; changed("takeOverArea", newValue) }
@@ -49,15 +44,6 @@ final class SettingsModel: ObservableObject {
                 Log.app.error("login-item.failed enabled=\(newValue) error=\(error.localizedDescription, privacy: .public)")
             }
             changed("openAtLogin", newValue)
-        }
-    }
-
-    var nativeThumbnail: Bool {
-        get { ScreenshotPrefs.nativeThumbnailEnabled }
-        set {
-            ScreenshotPrefs.setNativeThumbnail(newValue)
-            AppSettings.keepNativeThumbnail = newValue
-            changed("nativeThumbnail", newValue)
         }
     }
 
@@ -103,28 +89,27 @@ final class SettingsModel: ObservableObject {
 }
 
 enum SettingsSection: String, CaseIterable {
-    case bridge, general, library
+    case connections, preferences
 
     init(stored rawValue: String) {
         switch rawValue {
-        case "shortcuts", "advanced": self = .general
-        default: self = Self(rawValue: rawValue) ?? .bridge
+        case "bridge", "connections": self = .connections
+        case "general", "library", "shortcuts", "advanced", "preferences": self = .preferences
+        default: self = .connections
         }
     }
 
     var title: String {
         switch self {
-        case .bridge: "AI & Chrome"
-        case .general: "General"
-        case .library: "Library"
+        case .connections: "Connections"
+        case .preferences: "Preferences"
         }
     }
 
     var symbol: String {
         switch self {
-        case .bridge: "scope"
-        case .general: "gearshape"
-        case .library: "square.grid.2x2"
+        case .connections: "scope"
+        case .preferences: "gearshape"
         }
     }
 }
@@ -150,9 +135,8 @@ struct SettingsContent: View {
             Hairline()
             Group {
                 switch section {
-                case .bridge: BridgeSettingsView(setup: setup)
-                case .general: general
-                case .library: library
+                case .connections: BridgeSettingsView(setup: setup)
+                case .preferences: preferences
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -193,11 +177,9 @@ struct SettingsContent: View {
         }.frame(minHeight: 40)
     }
 
-    // MARK: General
-
-    private var general: some View {
+    private var preferences: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 18) {
                 settingsSection("Capture & Stack", footer: "Click the corner badge to bring the stack back.") {
                     row("Shrink the stack") {
                         Picker("", selection: Binding(get: { model.shrinkAfter }, set: { model.shrinkAfter = $0 })) {
@@ -216,6 +198,11 @@ struct SettingsContent: View {
                         Toggle("", isOn: Binding(get: { model.takeOverArea }, set: { model.takeOverArea = $0 }))
                             .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     }
+                    Hairline()
+                    row("Open Foveo when I log in") {
+                        Toggle("", isOn: $model.openAtLogin)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
                 }
 
                 settingsSection("Shortcuts") {
@@ -225,54 +212,11 @@ struct SettingsContent: View {
                     }
                 }
 
-                settingsSection("System", footer: "The macOS thumbnail delays new captures until it disappears.") {
-                    row("Open Foveo when I log in") {
-                        Toggle("", isOn: $model.openAtLogin)
-                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                    }
-                    Hairline()
-                    row("Show the macOS floating thumbnail") {
-                        Toggle("", isOn: Binding(get: { model.nativeThumbnail }, set: { model.nativeThumbnail = $0 }))
-                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                    }
-                    Hairline()
-                    row("Keep a local activity log") {
-                        HStack(spacing: 10) {
-                            if FileManager.default.fileExists(atPath: ActivityLog.fileURL.path) {
-                                Button("Show in Finder") {
-                                    guard Outside.allows("finder") else { return }
-                                    NSWorkspace.shared.activateFileViewerSelecting([ActivityLog.fileURL])
-                                }.buttonStyle(StudioButton(small: true))
-                            }
-                            Toggle("", isOn: $model.activityLog)
-                                .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                        }
-                    }
-                }
-
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Uninstall Foveo").fontWeight(.medium)
-                        Text("Restores macOS screenshot settings and keeps your captures.").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Uninstall…", role: .destructive) { Uninstaller.confirmAndRun() }
-                        .buttonStyle(StudioButton(small: true))
-                }.padding(.horizontal, 16).padding(.vertical, 12).studioCard()
-            }.padding(.vertical, 16).padding(.horizontal, 1)
-        }
-    }
-
-    // MARK: Library
-
-    private var library: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                let saveFooter = ScreenshotPrefs.isSeparateLibrary(model.saveFolder.path)
-                    ? "Foveo saves to Pictures › Foveo. Choose Use Foveo Library to include macOS screenshots in the stack."
-                    : "New shots save here. Shots inside subfolders are never cleared."
-                settingsSection("Save folder", footer: saveFooter) {
-                    row("macOS saves to") {
+                let libraryFooter = ScreenshotPrefs.isSeparateLibrary(model.saveFolder.path)
+                    ? "Foveo saves to Pictures › Foveo. Choose Use Foveo Library to include macOS screenshots in the stack. Loose top-level shots clear automatically; starred, edited, and folder shots stay."
+                    : "Loose top-level shots move to Trash after the chosen window. Starred, edited, and folder shots stay."
+                settingsSection("Library & Auto-Cleanup", footer: libraryFooter) {
+                    row("Save folder") {
                         HStack(spacing: 6) {
                             Image(systemName: "folder").foregroundStyle(.secondary)
                             Text(displayPath(model.saveFolder)).lineLimit(1).truncationMode(.middle)
@@ -284,12 +228,11 @@ struct SettingsContent: View {
                             Button("Use Foveo Library") { model.useLibrary() }
                         }
                         Button("Choose Folder…") { model.chooseFolder() }
+                        Button("Move Desktop Shots…") { Library.offerToClearDesktop(store: .shared) }
                         Spacer()
                         Button("Show in Finder") { if Outside.allows("finder") { NSWorkspace.shared.open(model.saveFolder) } }
                     }.buttonStyle(StudioButton(small: true)).padding(.vertical, 10)
-                }
-
-                settingsSection("Auto-cleanup", footer: "Moves loose top-level shots to Trash. Starred, edited, and folder shots stay.") {
+                    Hairline()
                     row("Copied, dragged, or sent") {
                         Picker("", selection: Binding(get: { model.cleanupUsedDays }, set: { model.cleanupUsedDays = $0 })) {
                             Text("Clear after 1 day").tag(1)
@@ -307,14 +250,18 @@ struct SettingsContent: View {
                             Text("Keep forever").tag(0)
                         }.labelsHidden().fixedSize()
                     }
-                    Hairline()
-                    HStack {
-                        Button("Move Desktop Screenshots Into Library…") { Library.offerToClearDesktop(store: .shared) }
-                            .buttonStyle(StudioButton(small: true))
-                        Spacer()
-                    }.padding(.vertical, 10)
                 }
-            }.padding(.vertical, 20).padding(.horizontal, 1)
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Uninstall Foveo").fontWeight(.medium)
+                        Text("Restores macOS screenshot settings and keeps your captures.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Uninstall…", role: .destructive) { Uninstaller.confirmAndRun() }
+                        .buttonStyle(StudioButton(small: true))
+                }.padding(.horizontal, 16).padding(.vertical, 12).studioCard()
+            }.padding(.vertical, 16).padding(.horizontal, 1)
         }
         .onAppear { model.saveFolder = ScreenshotPrefs.macOSFolder }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
