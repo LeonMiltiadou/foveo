@@ -15,6 +15,76 @@ final class BridgeSetup {
     private var handshakeUnavailable = false
     let discovery = PeerDiscovery()
 
+    private var manualChoice: Bool?
+    private(set) var connecting: String?
+    private(set) var manualHint: String?
+
+    var manualExpanded: Bool {
+        get { manualChoice ?? (discovery.machines.isEmpty && !discovery.searching && !connected && !checking) }
+        set { manualChoice = newValue }
+    }
+
+    var connectedHost: String? {
+        guard remote, connected, !usingLocal else { return nil }
+        return URL(string: saved)?.host
+    }
+
+    func editAddress(_ value: String) {
+        address = value
+        token = ""
+        code = ""
+        status = nil
+        manualHint = nil
+        manualExpanded = true
+    }
+
+    private func offerManual(_ machine: NearbyMachine) {
+        editAddress(machine.address.absoluteString)
+        useToken = false
+        manualHint = machine.network == "Tailscale"
+            ? "This machine isn’t set up to connect automatically over Tailscale yet. Enter a 6-character code or open a pairing link."
+            : "Enter a 6-character code or open a pairing link from this machine."
+    }
+
+    func connect(_ machine: NearbyMachine) async {
+        guard !Outside.isInert else { return }
+        await connect(machine, pair: BridgeClient.pairViaTailscale) { url, token in
+            guard BridgeSettings.address == saved else { throw CancellationError() }
+            try BridgeSettings.save(url: url, token: token)
+            LocalInbox.shared.stop()
+        }
+    }
+
+    func connect(_ machine: NearbyMachine, pair: (URL, String) async throws -> BridgeClient,
+                 save: (URL, String) throws -> Void) async {
+        guard remote, !checking, machine.address.scheme == "https", !BridgeClient.local(machine.address) else { return }
+        guard machine.canConnectDirectly else { offerManual(machine); return }
+        let generation = connectionGeneration
+        checking = true
+        connecting = machine.id
+        status = nil
+        defer { checking = false; connecting = nil }
+        do {
+            let paired = try await pair(machine.address, Host.current().localizedName ?? "Mac")
+            try await paired.checkHealth()
+            guard !Task.isCancelled, generation == connectionGeneration else { return }
+            try save(machine.address, paired.token)
+            load(machine.address.absoluteString)
+            connected = true
+        } catch {
+            guard !Task.isCancelled, generation == connectionGeneration, !(error is CancellationError) else { return }
+            if error is BridgeClient.TailscalePairError { offerManual(machine) }
+            else if error as? BridgeError == .keychain { status = BridgeError.keychain.localizedDescription }
+            else { status = "Couldn’t reach \(machine.name). Check the connection and try again." }
+        }
+    }
+
+    func switchToMac() async {
+        guard !checking else { return }
+        remote = false
+        await check(.save)
+    }
+
     func followHandshakes() async {
         guard !Outside.isInert else { return }
         while !Task.isCancelled && !remote {
@@ -69,6 +139,10 @@ final class BridgeSetup {
     var remote: Bool {
         didSet {
             guard oldValue != remote else { return }
+            manualChoice = nil
+            manualHint = nil
+            useToken = false
+            if remote { address = usingLocal ? "" : saved }
             connected = false
             status = nil
             code = ""
@@ -79,6 +153,10 @@ final class BridgeSetup {
 
     private func showConnection(_ count: Int) {
         connected = true
+        if remote {
+            status = nil
+            return
+        }
         status = "Connected · \(count) live target\(count == 1 ? "" : "s")"
     }
 
@@ -108,6 +186,8 @@ final class BridgeSetup {
     }
 
     func load(_ address: String) {
+        manualChoice = nil
+        manualHint = nil
         rejectedLocalURL = nil
         saved = address
         remote = !usingLocal
@@ -136,12 +216,12 @@ final class BridgeSetup {
 
     func refresh() async {
         guard !Outside.isInert, !checking else { return }
-        notice = nil
-        connected = false
-        status = nil
         if remote {
             guard !usingLocal, address == saved, token.isEmpty, code.isEmpty else { return }
         }
+        notice = nil
+        connected = false
+        status = nil
         await check(.refresh)
     }
 
@@ -190,13 +270,17 @@ final class BridgeSetup {
                 if !usingLocal { LocalInbox.shared.stop() }
                 showConnection(count)
             } catch {
-                connected = false
                 status = error.localizedDescription
             }
             return
         }
         await check(action, read: BridgeSettings.manualToken, connect: { url, token in
-            try await BridgeClient(url: url, manualToken: token).connectedTargets().count
+            let client = try BridgeClient(url: url, manualToken: token)
+            if remote {
+                try await client.checkHealth()
+                return 0
+            }
+            return try await client.connectedTargets().count
         }, persist: { url, token in
             if let token { try BridgeSettings.save(url: url, token: token) }
             else { UserDefaults.standard.set(url.absoluteString, forKey: BridgeSettings.urlKey) }
@@ -231,14 +315,19 @@ final class BridgeSetup {
                 let replacement = action == .useAutomatic ? "" : (remote && !entered.isEmpty ? entered : nil)
                 try persist(url, replacement)
                 saved = url.absoluteString
-                if remote { address = saved }
+                if remote {
+                    address = saved
+                    manualChoice = nil
+                    manualHint = nil
+                    useToken = false
+                }
                 token = ""
             }
             rejectedLocalURL = nil
             showConnection(count)
         } catch {
             guard saved == previous, !Task.isCancelled else { return }
-            connected = false
+            if !remote || action == .refresh { connected = false }
             switch error as? BridgeError {
             case .notPaired(let local):
                 status = local ? "Not connected yet" : "Enter the code from your remote machine."

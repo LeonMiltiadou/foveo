@@ -81,6 +81,28 @@ package struct BridgeClient: Sendable {
         token = value
     }
 
+    package enum TailscalePairError: Error { case unavailable }
+
+    package static func pairViaTailscale(base: URL, label: String) async throws -> Self {
+        let url = try endpoint(base.absoluteString)
+        var request = URLRequest(url: url.appendingPathComponent("pair/tailscale"), timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["label": label])
+        let (data, response) = try await discoverySession.data(for: request)
+        switch (response as? HTTPURLResponse)?.statusCode {
+        case 403, 404: throw TailscalePairError.unavailable
+        case 200:
+            struct Pair: Decodable { let ok: Bool; let token: String }
+            guard let pair = try? JSONDecoder().decode(Pair.self, from: data), pair.ok,
+                  pair.token.trimmingCharacters(in: .whitespacesAndNewlines).count >= 16,
+                  pair.token.rangeOfCharacter(from: .controlCharacters) == nil else { throw BridgeError.rejected }
+            // Keep the credential bound to the machine selected in discovery.
+            return try Self(url: url, manualToken: pair.token)
+        default: throw BridgeError.rejected
+        }
+    }
+
     package func request(_ path: String, body: Data? = nil) -> URLRequest {
         var request = URLRequest(url: base.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData,
                                  timeoutInterval: body == nil ? 5 : 30)
