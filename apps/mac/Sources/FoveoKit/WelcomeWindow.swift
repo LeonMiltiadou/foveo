@@ -43,7 +43,7 @@ struct WelcomeView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 16) {
                         FoveoMark().scaleEffect(2).frame(width: 46, height: 46)
                         VStack(alignment: .leading, spacing: 3) {
@@ -77,7 +77,7 @@ struct WelcomeView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.horizontal, 28).padding(.vertical, 22)
+                .padding(.horizontal, 28).padding(.vertical, 18)
             }
             Divider()
             HStack {

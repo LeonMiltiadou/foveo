@@ -2,6 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>io.github.leonmiltiadou.foveo.pair</string>
+        <key>CFBundleURLSchemes</key><array><string>foveo</string></array>
+    </dict></array>
     <key>CFBundleName</key><string>Foveo</string>
     <key>CFBundleDisplayName</key><string>Foveo</string>
     <key>CFBundleIdentifier</key><string>io.github.leonmiltiadou.foveo</string>
