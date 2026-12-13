@@ -70,7 +70,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
     // Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        RGBA.slate.ns.setFill()
+        FoveoTheme.background.setFill()
         bounds.fill()
         guard let cg = NSGraphicsContext.current?.cgContext else { return }
 
@@ -89,7 +89,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
         } else {
             NSGraphicsContext.saveGraphicsState()
             let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.16)
             shadow.shadowBlurRadius = 14 / g.scale
             shadow.set()
             NSColor.black.setFill()
@@ -104,10 +104,11 @@ final class CanvasView: NSView, NSMenuItemValidation {
 
         if let sel = model.selected, sel.id != textEdit?.id {
             let outset = -Metrics.selectionOutset
-            let path = NSBezierPath(roundedRect: g.toView(sel.bounds).insetBy(dx: outset, dy: outset), xRadius: 4, yRadius: 4)
+            let rect = g.toView(sel.bounds).insetBy(dx: outset, dy: outset)
+            let path = sel.tool == .counter ? NSBezierPath(ovalIn: rect) : NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4)
             path.lineWidth = 1.5
-            path.setLineDash([5, 4], count: 2, phase: 0)
-            RGBA.sky.ns.setStroke()
+            if sel.tool != .counter { path.setLineDash([5, 4], count: 2, phase: 0) }
+            FoveoTheme.focus.setStroke()
             path.stroke()
         }
     }
@@ -148,7 +149,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
         } else if model.tool == .counter {
             guard CGRect(origin: .zero, size: model.imageSize).contains(p) else { return }
             model.checkpoint()
-            let pin = Annotation(tool: .counter, points: [p], color: .sky, width: model.strokeWidth)
+            let pin = Annotation(tool: .counter, points: [p], color: .coral, width: model.strokeWidth)
             model.markup.items.append(pin)
             model.markup.numberPins()
             beginEditing(pin.id, isNew: true)

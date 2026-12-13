@@ -19,8 +19,7 @@ final class WelcomeWindow: NSWindowController, NSWindowDelegate {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: height),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Foveo Setup Guide"
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = RGBA.slate.ns
+        window.backgroundColor = FoveoTheme.background
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         let settings = SettingsModel()
@@ -55,18 +54,18 @@ struct WelcomeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                FoveoMark(size: 34)
+                FoveoMark(size: 28)
                 Text("Foveo").font(.title2.bold())
                 Spacer()
                 Text("Step \(WelcomeStep(permitted: permitted).rawValue) of 2").foregroundStyle(.secondary)
                 ForEach(WelcomeStep.allCases, id: \.self) { step in
-                    Capsule().fill(step.rawValue == 1 || permitted ? FoveoTheme.cyan : FoveoTheme.card)
-                        .frame(width: 24, height: 5)
+                    Capsule().fill(step.rawValue == 1 || permitted ? FoveoTheme.ink : FoveoTheme.inset)
+                        .frame(width: 20, height: 3)
                 }
             }
             Spacer()
-            Text(permitted ? "Show your AI what you see" : "Give your AI a closer look")
-                .font(.system(size: 28, weight: .bold)).padding(.bottom, 9)
+            Text(permitted ? "Make your first capture" : "Welcome to Foveo")
+                .font(.system(size: 28, weight: .semibold)).padding(.bottom, 9)
             Text(permitted ? "Drag to capture an area. Click a detail to pin your first note."
                  : "Allow Screen Recording so Foveo can freeze the screen while you choose an area.")
                 .font(.title3).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -76,9 +75,9 @@ struct WelcomeView: View {
                     Image(systemName: "chevron.right").foregroundStyle(.secondary)
                     stage("1.circle.fill", "Pin a note")
                     Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                    stage("paperplane.fill", "Send to AI")
+                    stage("paperplane", "Send to AI")
                 } else {
-                    Image(systemName: "macwindow").font(.system(size: 40)).foregroundStyle(FoveoTheme.cyan)
+                    Image(systemName: "macwindow").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Screen Recording").font(.headline)
                         Text(requestedPermission ? "Already turned on Foveo? Reopen the app to apply the change."
@@ -87,7 +86,7 @@ struct WelcomeView: View {
                     }.padding(.leading, 12)
                     Spacer()
                 }
-            }.padding(.horizontal, 24).frame(height: 114).studioCard(fill: FoveoTheme.panel).padding(.vertical, 24)
+            }.padding(.horizontal, 24).frame(height: 114).studioCard().padding(.vertical, 24)
             HStack {
                 Button {
                     if permitted { finish() }
@@ -96,7 +95,7 @@ struct WelcomeView: View {
                         ScreenCapturePermission.openSettings()
                     }
                 } label: {
-                    Label(permitted ? "Try Capture & Pin for AI" : "Allow Screen Recording…",
+                    Label(permitted ? "Capture & Pin" : "Allow Screen Recording…",
                           systemImage: permitted ? "viewfinder" : "lock.open")
                 }.buttonStyle(StudioButton(primary: true)).keyboardShortcut(.defaultAction)
                 if permitted { Keycap(HotKeys.Key.pin.label) }
@@ -106,7 +105,7 @@ struct WelcomeView: View {
                 }
             }
             Spacer()
-            Divider()
+            Hairline()
             Toggle("Open Foveo when I log in", isOn: Binding(get: { login }, set: { requested in
                 login = setLogin(requested)
                 loginFailed = login != requested
@@ -127,7 +126,11 @@ struct WelcomeView: View {
 
     private func stage(_ symbol: String, _ title: String) -> some View {
         VStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 30, weight: .medium)).foregroundStyle(FoveoTheme.cyan)
+            if symbol == "1.circle.fill" {
+                PinBadge(number: 1, size: 32)
+            } else {
+                Image(systemName: symbol).font(.system(size: 26, weight: .regular)).frame(height: 32)
+            }
             Text(title).font(.headline)
         }.frame(maxWidth: .infinity)
     }

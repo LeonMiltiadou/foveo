@@ -40,8 +40,8 @@ struct LibraryGrid: NSViewRepresentable {
 
     /// Tiles wide enough for the inline actions, as many to a row as fit.
     static let minimumTile: CGFloat = 246
-    static let spacing: CGFloat = 16
-    static let inset: CGFloat = 18
+    static let spacing: CGFloat = 20
+    static let inset: CGFloat = 24
 
     private static func layout() -> NSCollectionViewLayout {
         NSCollectionViewCompositionalLayout { _, environment in

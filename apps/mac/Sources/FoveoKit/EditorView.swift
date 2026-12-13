@@ -22,16 +22,16 @@ struct EditorView: View {
             .controlSize(.regular)
             .frame(maxWidth: .infinity)
             .frame(height: 60)
-            .background(FoveoTheme.panel)
+            .background(FoveoTheme.canvas)
 
-            Divider()
+            Hairline()
 
             HStack(spacing: 0) {
                 CanvasRepresentable(canvas: canvas)
                 if model.showsPins {
-                    Divider()
+                    Hairline(vertical: true)
                     PinSidebar(model: model, canvas: canvas)
-                        .frame(width: 248).background(FoveoTheme.panel)
+                        .frame(width: 258).background(FoveoTheme.panel)
                 }
             }
         }
@@ -55,13 +55,16 @@ struct EditorView: View {
                 canvas.window?.makeFirstResponder(canvas)
             } label: {
                 Image(systemName: "sidebar.right")
-                    .foregroundStyle(model.showsPins ? FoveoTheme.cyan : Color.primary)
+                    .foregroundStyle(model.showsPins ? FoveoTheme.accent : FoveoTheme.secondary)
                     .frame(width: 26, height: 28).contentShape(Rectangle())
             }.help("Pins & Notes").accessibilityLabel("Toggle Pins & Notes")
-            Divider().frame(height: 22)
-            PaletteGroup(model: model, compact: compact)
-            Divider().frame(height: 22)
-            SizeGroup(model: model)
+            Hairline(vertical: true).frame(height: 22)
+            let formatTool = model.selected?.tool ?? model.tool
+            if formatTool != .counter && formatTool != .redact {
+                PaletteGroup(model: model, compact: compact)
+                Hairline(vertical: true).frame(height: 22)
+            }
+            if formatTool != .redact { SizeGroup(model: model) }
 
             Spacer(minLength: 8)
 
@@ -83,10 +86,10 @@ struct EditorView: View {
             .fixedSize()
 
             if !inline {
-                ConnectPill(activity: activity, compact: toolsMenu).frame(maxWidth: toolsMenu ? 22 : 152)
+                ConnectionButton(activity: activity, compact: toolsMenu).frame(maxWidth: toolsMenu ? 22 : 152)
             }
             Button(action: copy) {
-                if toolsMenu && !inline { Image(systemName: "doc.on.doc") } else { Text("Copy  ⌘C") }
+                if toolsMenu { Image(systemName: "doc.on.doc") } else { HStack { Text("Copy"); Keycap("⌘C") } }
             }
             .buttonStyle(StudioButton(small: true))
             .help("Copy with annotations and close (⌘C)")
@@ -133,18 +136,18 @@ private struct ToolsGroup: View {
                             if tool == .counter { Text("Pin") }
                         }
                         .font(.system(size: 13, weight: .medium))
-                        .frame(width: tool == .counter ? 58 : 31, height: 30)
-                        .foregroundStyle(model.tool == tool ? FoveoTheme.canvas : Color.primary)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(model.tool == tool ? FoveoTheme.cyan : Color.clear))
+                        .frame(width: tool == .counter ? 55 : 29, height: 30)
+                        .foregroundStyle(model.tool == tool ? FoveoTheme.ink : FoveoTheme.secondary)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(QuietButton(selected: model.tool == tool))
+                    .accessibilityAddTraits(model.tool == tool ? .isSelected : [])
                     .accessibilityLabel(tool.title)
                     .help("\(tool.title) (\(tool.key.uppercased()))")
                 }
             }
             .padding(3)
-            .studioCard(radius: 9, fill: FoveoTheme.card)
+            .studioCard(radius: 10)
         }
     }
 }
@@ -156,10 +159,10 @@ private struct Swatch: View {
     var body: some View {
         Circle()
             .fill(Color(nsColor: color.ns))
-            .frame(width: 17, height: 17)
+            .frame(width: 13, height: 13)
             .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
             .padding(2.5)
-            .overlay(Circle().strokeBorder(selected ? FoveoTheme.cyan : .clear, lineWidth: 2))
+            .overlay(Circle().strokeBorder(selected ? FoveoTheme.ink : .clear, lineWidth: 1.5))
     }
 }
 
@@ -207,13 +210,26 @@ private struct SizeGroup: View {
                         .fill(Color.primary)
                         .frame(width: size.dotDiameter, height: size.dotDiameter)
                         .frame(width: 24, height: 24)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(model.strokeSize == size ? Color.primary.opacity(0.14) : .clear))
+                        .background(RoundedRectangle(cornerRadius: 6).fill(model.strokeSize == size ? FoveoTheme.inset : .clear))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("\(size.title) (\(size.key))")
             }
         }
+    }
+}
+
+struct PinBadge: View {
+    let number: Int
+    var size: CGFloat = 23
+
+    var body: some View {
+        Text("\(number)").font(.system(size: size * 0.5, weight: .semibold)).monospacedDigit()
+            .lineLimit(1).minimumScaleFactor(0.5).foregroundStyle(.white).padding(2)
+            .frame(width: size, height: size).background(FoveoTheme.pin, in: Circle())
+            .overlay(Circle().strokeBorder(.white, lineWidth: 1.25))
+            .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
     }
 }
 
@@ -232,11 +248,11 @@ private struct PinSidebar: View {
                 Button { model.showsPins = false } label: { Image(systemName: "xmark") }
                     .buttonStyle(.plain).help("Hide notes").accessibilityLabel("Hide notes")
             }.padding(16)
-            Divider()
+            Hairline()
             if pins.isEmpty {
                 VStack(spacing: 14) {
-                    Image(systemName: "1.circle.fill").font(.system(size: 36)).foregroundStyle(FoveoTheme.cyan)
-                    Text("Click anywhere on the screenshot to drop Pin #1 for your AI")
+                    PinBadge(number: 1, size: 32)
+                    Text("Click the screenshot to place your first pin.")
                         .font(.headline).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     if model.tool != .counter {
                         Button("Choose Pin  P") { model.startPinning() }.buttonStyle(StudioButton(small: true))
@@ -253,8 +269,14 @@ private struct PinSidebar: View {
                     }
                 }
             }
-            Divider()
-            HStack { Keycap("P"); Text("Add a pin").foregroundStyle(.secondary) }.padding(14)
+            Hairline()
+            Button {
+                canvas.commitText()
+                model.startPinning()
+                canvas.window?.makeFirstResponder(canvas)
+            } label: {
+                HStack { Image(systemName: "plus"); Text("Add a pin"); Spacer(); Keycap("P") }.padding(12)
+            }.buttonStyle(QuietButton()).padding(6)
         }
         .onChange(of: editing) {
             model.endNoteEdit()
@@ -275,8 +297,7 @@ private struct PinSidebar: View {
                     canvas.window?.makeFirstResponder(canvas)
                 } label: {
                     HStack {
-                        Text("\(pin.number)").font(.headline.monospacedDigit()).foregroundStyle(FoveoTheme.canvas)
-                            .frame(width: 23, height: 23).background(FoveoTheme.cyan, in: Circle())
+                        PinBadge(number: pin.number)
                         Text(locked ? "Saved into image" : "Pin \(pin.number)").font(.callout.weight(.medium))
                         Spacer()
                     }.contentShape(Rectangle())
@@ -304,6 +325,6 @@ private struct PinSidebar: View {
             }
         }
         .padding(12).studioCard(fill: FoveoTheme.card)
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(model.selection == pin.id ? FoveoTheme.cyan : .clear))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(model.selection == pin.id ? FoveoTheme.accent : .clear))
     }
 }

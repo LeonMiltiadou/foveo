@@ -116,7 +116,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let host = NSHostingController(rootView: view)
         panel.contentViewController = host
         panel.contentSize = host.view.fittingSize
-        panel.appearance = NSAppearance(named: .darkAqua)
         panel.behavior = .transient
         panel.animates = false
         panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)

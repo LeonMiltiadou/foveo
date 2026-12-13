@@ -76,6 +76,7 @@ final class CaptureOverlayView: NSView {
     private lazy var bitmap = NSBitmapImageRep(cgImage: frozen.image)
     private let dimLayer = CAShapeLayer()
     private let sheet = DrawingSheet()
+    private let frost = HUDMaterial()
     /// What the sheet drew last time, so the next redraw can clear it.
     private var lastDrawn: CGRect = .zero
 
@@ -119,11 +120,24 @@ final class CaptureOverlayView: NSView {
         dimLayer.frame = local
         dimLayer.actions = ["path": NSNull(), "fillColor": NSNull()]
         layer?.addSublayer(dimLayer)
+        frost.blendingMode = .withinWindow
+        frost.material = .popover
+        frost.state = .active
+        frost.wantsLayer = true
+        frost.layer?.cornerRadius = hudFrame.height / 2
+        frost.layer?.masksToBounds = true
+        frost.frame = hudFrame
+        addSubview(frost)
         sheet.frame = local
         sheet.autoresizingMask = [.width, .height]
         sheet.drawContent = { [unowned self] dirty in self.drawOverlay(dirty) }
         addSubview(sheet)
         updateDimming()
+    }
+
+    override func layout() {
+        super.layout()
+        frost.frame = hudFrame
     }
 
     // The frozen picture is the layer's contents: set once, shown by the GPU.
@@ -188,25 +202,25 @@ final class CaptureOverlayView: NSView {
         defer { if dirtyRect.intersects(hudFrame) { drawHUD() } }
         if mode == .window, let h = hovered {
             drawWindowHighlight(h)
-            drawHint("Click a window to capture it  ·  ⌥ click for no shadow  ·  Space for area  ·  Esc to cancel")
+            drawHint("Click a window to capture it  ·  ⌥ click for no shadow  ·  Esc to cancel")
             return
         }
 
         if let sel = selection, sel.width > 0 || sel.height > 0 {
             drawSelection(sel)
         } else {
-            drawHint("Drag to capture an area  ·  Space for window  ·  Esc to cancel")
+            drawHint("Drag to capture an area  ·  Esc to cancel")
         }
 
         if let m = mouse, !spaceHeld { drawLoupe(at: m) }
     }
 
     private func drawWindowHighlight(_ h: (window: PickableWindow, rect: CGRect)) {
-        NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
+        FoveoTheme.focus.withAlphaComponent(0.22).setFill()
         h.rect.fill()
         let border = NSBezierPath(rect: h.rect.insetBy(dx: 1.5, dy: 1.5))
         border.lineWidth = 3
-        NSColor.controlAccentColor.setStroke()
+        FoveoTheme.focus.setStroke()
         border.stroke()
         let size = "\(Int(h.rect.width * pixelsPerPoint)) × \(Int(h.rect.height * pixelsPerPoint))"
         drawBadge("\(h.window.app)  ·  \(size)", at: CGPoint(x: h.rect.midX, y: h.rect.midY), centered: true)
@@ -340,7 +354,7 @@ final class CaptureOverlayView: NSView {
     private var segments: [CGRect] {
         let frame = hudFrame.insetBy(dx: 5, dy: 5)
         var x = frame.minX
-        return [CGFloat(90), 140, 132].map { width in
+        return [CGFloat(100), 112, 150].map { width in
             defer { x += width }
             return CGRect(x: x, y: frame.minY, width: width, height: frame.height)
         }
@@ -360,20 +374,36 @@ final class CaptureOverlayView: NSView {
     }
 
     private func drawHUD() {
-        RGBA.slate.ns.setFill()
-        NSBezierPath(roundedRect: hudFrame, xRadius: 22, yRadius: 22).fill()
+        let bezel = NSBezierPath(roundedRect: hudFrame.insetBy(dx: 0.5, dy: 0.5), xRadius: 22, yRadius: 22)
+        FoveoTheme.surface.withAlphaComponent(0.86).setFill()
+        bezel.fill()
+        FoveoTheme.edge.setStroke()
+        bezel.stroke()
         let active = [!controller.pinOnCapture && mode == .area, controller.pinOnCapture, mode == .window]
-        let labels = ["Capture", "Pin for AI  (Tab)", "Window  (Space)"]
+        let labels = ["Capture", "Pin", "Window"]
+        let keys = ["", "Tab", "Space"]
         for (i, frame) in segments.enumerated() {
             if active[i] {
-                RGBA.sky.ns.setFill()
+                FoveoTheme.text.setFill()
                 NSBezierPath(roundedRect: frame, xRadius: 17, yRadius: 17).fill()
             }
-            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-                .foregroundColor: active[i] ? RGBA.slate.ns : NSColor.white]
-            let title = labels[i] as NSString
-            let size = title.size(withAttributes: attrs)
-            title.draw(at: CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2), withAttributes: attrs)
+            let ink = active[i] ? FoveoTheme.inverse : FoveoTheme.text
+            let title = NSAttributedString(string: labels[i], attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: ink
+            ])
+            let key = NSAttributedString(string: keys[i], attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium), .foregroundColor: ink
+            ])
+            let keyWidth = keys[i].isEmpty ? 0 : key.size().width + 10
+            let width = title.size().width + (keyWidth > 0 ? keyWidth + 8 : 0)
+            let start = frame.midX - width / 2
+            title.draw(at: CGPoint(x: start, y: frame.midY - title.size().height / 2))
+            if keyWidth > 0 {
+                let cap = CGRect(x: start + width - keyWidth, y: frame.midY - 9, width: keyWidth, height: 18)
+                ink.withAlphaComponent(0.09).setFill()
+                NSBezierPath(roundedRect: cap, xRadius: 5, yRadius: 5).fill()
+                key.draw(at: CGPoint(x: cap.minX + 5, y: cap.midY - key.size().height / 2))
+            }
         }
     }
 
@@ -473,7 +503,11 @@ final class CaptureOverlayView: NSView {
     }
 }
 
-/// The transparent layer the overlay draws its moving parts on. Clicks go through to the overlay underneath.
+/// Both overlay layers pass clicks through to the capture view.
+private final class HUDMaterial: NSVisualEffectView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 private final class DrawingSheet: NSView {
     /// Named differently from `draw(_:)` on purpose: calling a same-named closure from inside the override
     /// resolves to the method itself and recurses forever.

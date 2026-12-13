@@ -4,6 +4,40 @@ import Testing
 
 @MainActor
 struct StudioTests {
+    @Test func studioPaletteFollowsSystemAppearance() throws {
+        func hex(_ color: NSColor, _ name: NSAppearance.Name) throws -> Int {
+            let appearance = try #require(NSAppearance(named: name))
+            var resolved: NSColor?
+            appearance.performAsCurrentDrawingAppearance { resolved = color.usingColorSpace(.sRGB) }
+            let rgb = try #require(resolved)
+            return [rgb.redComponent, rgb.greenComponent, rgb.blueComponent]
+                .reduce(0) { ($0 << 8) + Int(($1 * 255).rounded()) }
+        }
+        #expect(try hex(FoveoTheme.background, .aqua) == 0xFBFBFD)
+        #expect(try hex(FoveoTheme.background, .darkAqua) == 0x161618)
+        #expect(try hex(FoveoTheme.text, .aqua) == 0x1D1D1F)
+        #expect(try hex(FoveoTheme.text, .darkAqua) == 0xF5F5F7)
+        #expect(try hex(RGBA.coral.ns, .aqua) == 0xE0523C)
+    }
+
+    @Test func pinRendererUsesCoralAndAWhiteCollar() throws {
+        let pin = Annotation(tool: .counter, points: [CGPoint(x: 64, y: 64)],
+                             color: .coral, width: 15, number: 1)
+        let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        MarkupRenderer.draw(pin)
+        let face = try #require(rep.colorAt(x: 33, y: 64)?.usingColorSpace(.sRGB))
+        let collar = try #require(rep.colorAt(x: 20, y: 64)?.usingColorSpace(.sRGB))
+        #expect(abs(face.redComponent - RGBA.coral.r) < 0.02)
+        #expect(abs(face.greenComponent - RGBA.coral.g) < 0.02)
+        #expect(abs(face.blueComponent - RGBA.coral.b) < 0.02)
+        #expect(min(collar.redComponent, collar.greenComponent, collar.blueComponent) > 0.98)
+    }
+
     @Test func setupAndSettingsNavigation() {
         #expect(WelcomeStep.allCases == [.permission, .capture])
         #expect(WelcomeStep(permitted: false) == .permission)
@@ -107,13 +141,17 @@ struct StudioTests {
 
     private func pin(_ number: Int, _ note: String, scale: CGFloat = 1) -> Annotation {
         Annotation(tool: .counter, points: [CGPoint(x: (number == 1 ? 348 : 634) * scale, y: (number == 1 ? 121 : 338) * scale)],
-                   color: .sky, width: 5 * scale, text: note, number: number)
+                   color: .coral, width: 5 * scale, text: note, number: number)
     }
 
     /// All pictures are synthetic, including the image inside the editor.
     private func sample(_ folder: TempFolder, _ i: Int) throws -> Shot {
         let titles = ["Weekly overview", "Reading list", "New members", "Subscriptions", "Monthly visits", "Activity"]
-        let colors: [Color] = [.indigo, .teal, .orange, .blue, .pink, .purple]
+        let colors: [Color] = [
+            Color(red: 0.28, green: 0.42, blue: 0.52), Color(red: 0.31, green: 0.50, blue: 0.46),
+            Color(red: 0.72, green: 0.46, blue: 0.32), Color(red: 0.42, green: 0.43, blue: 0.60),
+            Color(red: 0.70, green: 0.40, blue: 0.43), Color(red: 0.45, green: 0.49, blue: 0.35)
+        ]
         let view = VStack(alignment: .leading, spacing: 20) {
             HStack {
                 Image(systemName: "chart.bar.fill").foregroundStyle(colors[i])
@@ -130,7 +168,7 @@ struct StudioTests {
             HStack(alignment: .bottom, spacing: 20) {
                 ForEach(0..<7) { day in
                     VStack {
-                        RoundedRectangle(cornerRadius: 8).fill(colors[i].gradient)
+                        RoundedRectangle(cornerRadius: 8).fill(colors[i])
                             .frame(height: CGFloat([83, 122, 75, 146, 174, 120, 162][(day + i) % 7]))
                         Text(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][day]).font(.title3)
                     }
@@ -154,9 +192,40 @@ struct StudioTests {
     private func bitmap(_ host: NSView, _ size: CGSize) throws -> NSBitmapImageRep {
         host.setFrameSize(size)
         host.layoutSubtreeIfNeeded()
-        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2),
+            pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        rep.size = size
         host.cacheDisplay(in: host.bounds, to: rep)
         return rep
+    }
+
+    /// Mount native subviews in a real window without ordering it on screen.
+    @discardableResult
+    private func snapshot<V: View>(_ view: V, _ name: String, _ size: CGSize, output: String?) async throws -> Data {
+        var first: Data?
+        for dark in [false, true] {
+            let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
+                .environment(\.displayScale, 2).environment(\.controlActiveState, .key))
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                                  backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = host
+            defer { window.contentView = nil }
+            host.layoutSubtreeIfNeeded()
+            if output != nil { try await Task.sleep(for: .milliseconds(320)) }
+            let rep = try bitmap(host, size)
+            #expect(!window.isVisible && rep.pixelsWide == Int(size.width * 2))
+            let data = try #require(rep.representation(using: .png, properties: [:]))
+            if let output {
+                let dir = URL(fileURLWithPath: output).appendingPathComponent(dark ? "dark" : "light")
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try data.write(to: dir.appendingPathComponent(name + ".png"))
+            }
+            if let first { #expect(first != data, "Appearance did not change for \(name)") }
+            else { first = data }
+        }
+        return try #require(first)
     }
 
     @Test func studioSurfaces() async throws {
@@ -192,13 +261,6 @@ struct StudioTests {
         setup.activeAgents = ["Cursor"]
         #expect(setup.agentStatus("Claude Desktop") == "Restart Claude Desktop once to finish")
         #expect(setup.agentStatus("Cursor") == "Connected")
-        let remote = BridgeSetup(saved: BridgeSettings.defaultURL)
-        remote.remote = true
-        remote.address = "https://studio.example.ts.net:8448"
-        remote.discovery.machines = [
-            NearbyMachine(address: try BridgeClient.endpoint(remote.address), network: "Tailscale"),
-            NearbyMachine(address: try BridgeClient.endpoint("https://office.local:8448"), network: "Nearby")
-        ]
         let blank = try sample(folder, 1)
         let first = try #require(EditorModel(shot: blank))
         #expect(first.showsPins)
@@ -215,32 +277,24 @@ struct StudioTests {
         #expect(overlay.chooseHUD(at: CGPoint(x: overlay.hudFrame.midX, y: overlay.hudFrame.midY)))
         #expect(!controller.pinOnCapture)
         controller.setPin(true)
+        overlay.setFrameSize(CGSize(width: 840, height: 530))
+        overlay.layoutSubtreeIfNeeded()
+        let frost = try #require(overlay.subviews.compactMap { $0 as? NSVisualEffectView }.first)
+        #expect(frost.frame == overlay.hudFrame)
+        #expect(frost.hitTest(CGPoint(x: frost.frame.midX, y: frost.frame.midY)) == nil)
         let card = ShotCard(shot: shot, store: store)
         #expect(NSHostingView(rootView: card).fittingSize == CGSize(width: Layout.cardW, height: Layout.cardH))
         let panel = MenuBarPanel(index: LibraryIndex(), store: store, activity: activity, close: {}, send: { _ in })
         #expect(NSHostingView(rootView: panel).fittingSize.width == 428)
         guard let dir = ProcessInfo.processInfo.environment["FOVEO_RENDERS"] else { return }
 
-        func save<V: View>(_ view: V, _ name: String, _ size: CGSize, dark: Bool = false) async throws {
-            let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
-                .background(Color(nsColor: .windowBackgroundColor)).environment(\.controlActiveState, .key))
-            host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            host.setFrameSize(size)
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(320))
-            let rep = try bitmap(host, size)
-            let data = try #require(rep.representation(using: .png, properties: [:]))
-            try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
-            #expect(host.window?.isVisible != true)
+        func save<V: View>(_ view: V, _ name: String, _ size: CGSize) async throws {
+            try await snapshot(view, name, size, output: dir)
         }
 
         for step in WelcomeStep.allCases {
             try await save(WelcomeView(permitted: step == .capture, login: false) {},
-                           "setup-\(step.rawValue)", CGSize(width: 600, height: 520), dark: true)
-        }
-        for (name, state) in [("local", setup), ("remote", remote)] {
-            let settings = SettingsContent(model: SettingsModel(), section: .constant(.bridge), setup: state)
-            try await save(settings, "settings-bridge-\(name)", SettingsWindowController.size)
+                           "setup-\(step.rawValue)", CGSize(width: 600, height: 520))
         }
         struct OverlayHost: NSViewRepresentable {
             let overlay: CaptureOverlayView
@@ -250,7 +304,7 @@ struct StudioTests {
         try await save(OverlayHost(overlay: overlay), "overlay", CGSize(width: 840, height: 530))
         let emptyEditor = EditorView(model: first, canvas: CanvasView(model: first), copy: {}, flatten: {},
                                      done: {}, activity: activity)
-        try await save(emptyEditor, "pin-editor", CGSize(width: 1150, height: 655), dark: true)
+        try await save(emptyEditor, "pin-editor", CGSize(width: 1150, height: 655))
         let index = LibraryIndex()
         let shots = [shot] + (try (1..<6).map { try sample(folder, $0) })
         index.show(shots.enumerated().map { i, shot in
@@ -258,26 +312,37 @@ struct StudioTests {
                               folder: i == 2 ? "Research" : i == 4 ? "Design" : nil, kept: i == 1, annotated: i == 0, sent: i == 2)
         })
         let menu = MenuBarPanel(index: index, store: store, activity: activity, close: {}, send: { _ in })
-        try await save(menu, "menu", NSHostingView(rootView: menu).fittingSize, dark: true)
-        let editor = EditorView(model: model, canvas: CanvasView(model: model), copy: {}, flatten: {}, done: {})
-        try await save(editor, "editor", CGSize(width: 1150, height: 655), dark: true)
-        try await save(editor, "compact", CGSize(width: 700, height: 430), dark: true)
+        try await save(menu, "menu", NSHostingView(rootView: menu).fittingSize)
+        let editor = EditorView(model: model, canvas: CanvasView(model: model), copy: {}, flatten: {}, done: {}, activity: activity)
+        try await save(editor, "standalone", CGSize(width: 1150, height: 655))
+        try await save(editor, "standalone-compact", CGSize(width: 700, height: 430))
+        if let pin = model.markup.pins.first {
+            editor.canvas.beginEditing(pin.id, isNew: false)
+            try await save(editor, "note", CGSize(width: 1150, height: 655))
+            editor.canvas.commitText()
+        }
+        model.tool = .arrow
+        try await save(editor, "drawing", CGSize(width: 1150, height: 655))
         try await save(card, "stack",
-                       CGSize(width: Layout.cardW, height: Layout.cardH), dark: true)
+                       CGSize(width: Layout.cardW, height: Layout.cardH))
+        try await save(ShotCard(shot: shot, store: store, hovering: true), "stack-hover",
+                       CGSize(width: Layout.cardW, height: Layout.cardH))
         store.restoreSaved(shots: shots.prefix(3).map(\.url), recent: [])
-        try await save(StackView(store: store), "badge", CGSize(width: Layout.miniW + 40, height: Layout.miniH + 40), dark: true)
-        try await save(SendPopover(session: session), "send", sendSize, dark: true)
+        try await save(StackView(store: store), "badge", CGSize(width: Layout.miniW + 40, height: Layout.miniH + 40))
+        store.setMinimized(false, reason: "preview")
+        try await save(StackView(store: store), "collapsed",
+                       Layout.panelSize(count: 3, expanded: false, minimized: false, maxList: store.maxListHeight))
+        store.maxListHeight = 720
+        store.toggleExpanded()
+        try await save(StackView(store: store), "expanded",
+                       Layout.panelSize(count: 3, expanded: true, minimized: false, maxList: store.maxListHeight))
+        try await save(SendPopover(session: session), "send", sendSize)
         let offline = SendPopover.Session(shots: [shot]) { throw BridgeError.notPaired(local: false) }
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         try await offline.copyAndQueue(in: LocalInboxStore(directory: folder.url.appendingPathComponent(".foveo")), board: board)
         let unpaired = SendPopover(session: offline)
-        try await save(unpaired, "send-setup", NSHostingView(rootView: unpaired).fittingSize, dark: true)
-        try await save(LibraryView(index: index, selection: [shot.url]), "library", LibraryWindowController.size)
-        for section in SettingsSection.allCases {
-            let settings = SettingsContent(model: SettingsModel(), section: .constant(section), setup: setup)
-            try await save(settings, "settings-\(section.rawValue)", SettingsWindowController.size)
-        }
+        try await save(unpaired, "send-setup", NSHostingView(rootView: unpaired).fittingSize)
     }
 }
 
@@ -381,22 +446,7 @@ extension StudioTests {
         let output = ProcessInfo.processInfo.environment["FOVEO_STUDIO_RENDERS"]
 
         func render<V: View>(_ view: V, _ name: String, _ dimensions: CGSize) async throws -> Data {
-            let host = NSHostingView(rootView: view.frame(width: dimensions.width, height: dimensions.height)
-                .environment(\.displayScale, 2).environment(\.controlActiveState, .key))
-            host.appearance = NSAppearance(named: .darkAqua)
-            host.setFrameSize(dimensions)
-            let window = NSWindow(contentRect: host.bounds, styleMask: .borderless, backing: .buffered, defer: false)
-            window.contentView = host
-            defer { window.contentView = nil }
-            host.layoutSubtreeIfNeeded()
-            if output != nil { try await Task.sleep(for: .milliseconds(450)) }
-            let rep = try bitmap(host, dimensions)
-            #expect(!host.bounds.isEmpty && host.window?.isVisible != true)
-            let data = try #require(rep.representation(using: .png, properties: [:]))
-            if let output {
-                try data.write(to: URL(fileURLWithPath: output).appendingPathComponent(name + ".png"))
-            }
-            return data
+            try await snapshot(view, name, dimensions, output: output)
         }
 
         func studio(_ name: String, compact: Bool = false) async throws -> Data {
@@ -422,6 +472,7 @@ extension StudioTests {
         }
         #expect(activity.recent.map(\.label) == ["Queued", "Read by Cursor", "Resolved"])
         #expect(activity.openCount == 2)
+        #expect(activity.recent.first?.prompt == "Check Foveo batch #3 (get_pins).")
         Usage.setKeep(shots[1].url, true)
         index.show(LibraryIndex.scan(roots: [folder.url], libraryRoot: folder.url, saveFolder: folder.url,
                                      usedDays: 3, untouchedDays: 14))
@@ -438,6 +489,11 @@ extension StudioTests {
         state.navigate(.captures(.all))
         let grid = try await studio("captures")
         #expect(grid != empty)
+        if output != nil {
+            let selected = StudioView(index: index, selection: Set(index.items.prefix(2).map(\.url)), state: state, activity: activity)
+            let selection = try await render(selected, "selection", size)
+            #expect(selection != grid)
+        }
         state.edit(shots[0])
         let editor = try await studio("editor")
         #expect(editor != grid)
@@ -460,7 +516,7 @@ extension StudioTests {
         setup.load(studioMac.address.absoluteString)
         setup.connected = true
         activity.destination = setup.saved
-        #expect(activity.pillTitle == "Ready · studio")
+        #expect(activity.connectionTitle == "Ready · studio")
         let connected = try await studio("remote-connected")
         #expect(connected != fallback && connected != remote)
         if output != nil {
@@ -469,7 +525,7 @@ extension StudioTests {
             _ = try await studio("remote-address")
             for section in SettingsSection.allCases where section != .bridge {
                 state.selectSection(section)
-                _ = try await studio(section.rawValue, compact: true)
+                _ = try await studio(section.rawValue)
             }
             let menu = MenuBarPanel(index: index, store: ShotStore(), activity: activity, close: {}, send: { _ in })
             _ = try await render(menu, "remote-menu", NSHostingView(rootView: menu).fittingSize)

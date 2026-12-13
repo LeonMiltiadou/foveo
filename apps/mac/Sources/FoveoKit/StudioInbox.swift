@@ -10,9 +10,9 @@ struct StudioInbox: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("AI Inbox").font(.title.bold())
+                    Text("AI Inbox").font(FoveoTheme.title)
                     HStack(spacing: 6) {
-                        Circle().fill(activity.clients.isEmpty ? Color.orange : .green).frame(width: 7, height: 7)
+                        Circle().fill(activity.clients.isEmpty ? FoveoTheme.queued : FoveoTheme.ready).frame(width: 6, height: 6)
                         Text(activity.clients.isEmpty ? "No AI clients connected" :
                                 "Connected: " + activity.clients.joined(separator: ", "))
                             .foregroundStyle(.secondary).lineLimit(2)
@@ -23,11 +23,11 @@ struct StudioInbox: View {
                     Label("AI & Chrome", systemImage: "slider.horizontal.3")
                 }.buttonStyle(StudioButton(small: true))
             }.padding(24)
-            Divider()
+            Hairline()
             if activity.receiptsUnavailable {
                 Label(activity.recent.isEmpty ? "Receipts unavailable. Retrying…" :
                         "Showing last known receipts. Retrying…", systemImage: "arrow.clockwise")
-                    .foregroundStyle(.orange).padding(20)
+                    .foregroundStyle(.secondary).padding(20)
             }
             if activity.recent.isEmpty {
                 if activity.receiptsUnavailable { Spacer() }
@@ -37,11 +37,12 @@ struct StudioInbox: View {
                 }
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 12) {
+                    LazyVStack(spacing: 0) {
                         ForEach(activity.recent) { batch in
                             receipt(batch, captures: activity.captures(for: batch, in: items))
+                            Hairline()
                         }
-                    }.padding(22)
+                    }.padding(.horizontal, 24)
                 }
             }
         }
@@ -54,8 +55,7 @@ struct StudioInbox: View {
     }
 
     private func receipt(_ batch: BatchSummary, captures: [LibraryIndex.Item]) -> some View {
-        let color = batch.status == .resolved ? Color.green : batch.status == .read ? FoveoTheme.cyan : .orange
-        return HStack(spacing: 18) {
+        HStack(spacing: 18) {
             Group {
                 if let first = captures.first {
                     CaptureThumbnail(item: first, mode: .fit)
@@ -63,20 +63,22 @@ struct StudioInbox: View {
                     Image(systemName: "tray.full").font(.largeTitle).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }.frame(width: 145, height: 95).clipShape(RoundedRectangle(cornerRadius: 8))
+            }.frame(width: 156, height: 100).clipShape(RoundedRectangle(cornerRadius: 8))
                 .studioCard(radius: 8)
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
                     Text(captures.first?.shortName ?? batch.title ?? "Batch \(batch.batchId)")
-                        .font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                        .font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Text(batch.label).font(.callout.weight(.medium)).lineLimit(1)
-                        .foregroundStyle(color).padding(.horizontal, 10).frame(height: 25)
-                        .background(color.opacity(0.12), in: Capsule()).layoutPriority(1)
+                    StatusLabel(title: batch.label, color: batch.statusColor).layoutPriority(1)
                 }
                 HStack(spacing: 8) {
                     if !captures.isEmpty || batch.title != nil { Text(batch.batchId) }
-                    Label("\(batch.pinCount) \(batch.pinCount == 1 ? "pin" : "pins")", systemImage: "pin")
+                    if batch.pinCount > 0 {
+                        Label("\(batch.pinCount) \(batch.pinCount == 1 ? "pin" : "pins")", systemImage: "pin")
+                    } else {
+                        Text("Screenshot")
+                    }
                     Text("·")
                     Text(activity.location).truncationMode(.middle)
                     if let date = batch.createdDate {
@@ -104,7 +106,7 @@ struct StudioInbox: View {
                     }
                 }.buttonStyle(StudioButton(small: true)).padding(.top, 4)
             }
-        }.padding(16).studioCard(fill: FoveoTheme.panel)
+        }.padding(.vertical, 20)
     }
 
     private func edit(_ item: LibraryIndex.Item) {

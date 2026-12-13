@@ -34,7 +34,7 @@ struct MenuBarPanel: View {
                     Text("Last known").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                ConnectPill(activity: activity, close: close)
+                ConnectionButton(activity: activity, close: close)
             }
             VStack(spacing: 0) {
                 if activity.recent.isEmpty {
@@ -43,26 +43,24 @@ struct MenuBarPanel: View {
                 }
                 ForEach(activity.recent.prefix(3)) { batch in
                     HStack(spacing: 8) {
-                        Text(batch.batchId).bold()
+                        Text(batch.batchId).fontWeight(.medium).frame(minWidth: 30, alignment: .leading)
                         Text(batch.pinCount == 0 ? "Screenshot" : "\(batch.pinCount) pin\(batch.pinCount == 1 ? "" : "s")")
                             .foregroundStyle(.secondary)
                         Spacer()
-                        let color = batch.status == .resolved ? Color.green : batch.status == .read ? FoveoTheme.cyan : .orange
-                        Text(batch.label).font(.callout.weight(.medium)).lineLimit(1).foregroundStyle(color)
-                            .padding(.horizontal, 9).frame(height: 22).background(color.opacity(0.12), in: Capsule())
+                        StatusLabel(title: batch.label, color: batch.statusColor)
                         if batch.status != .resolved {
                             Button {
                                 Clipboard.write(string: batch.prompt)
                                 copied = batch.id
                             } label: {
                                 Image(systemName: copied == batch.id ? "checkmark" : "doc.on.doc").frame(width: 24, height: 26)
-                            }.buttonStyle(.plain).accessibilityLabel("Copy Prompt").help("Copy Prompt")
+                            }.buttonStyle(QuietButton()).accessibilityLabel("Copy Prompt").help("Copy Prompt")
                         } else { Color.clear.frame(width: 24, height: 26) }
-                    }.frame(height: 34)
+                    }.frame(height: 36)
                 }
                 Spacer(minLength: 0)
             }.monospacedDigit().padding(.horizontal, 12).padding(.vertical, 5)
-                .frame(maxWidth: .infinity).frame(height: 112).studioCard(fill: FoveoTheme.panel)
+                .frame(maxWidth: .infinity).frame(height: 118).studioCard(fill: FoveoTheme.panel)
                 .task(id: copied) {
                     guard copied != nil else { return }
                     try? await Task.sleep(for: .seconds(1.5))
@@ -76,7 +74,7 @@ struct MenuBarPanel: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 FoveoMark(size: 26)
-                Text("Foveo").font(.title3.bold())
+                Text("Foveo").font(.system(size: 16, weight: .semibold))
                 Button { close(); WelcomeWindow.show() } label: { Image(systemName: "questionmark.circle") }
                     .buttonStyle(.plain).help("Setup Guide").accessibilityLabel("Setup Guide")
                 Spacer()
@@ -103,7 +101,7 @@ struct MenuBarPanel: View {
                     }
                 }
             }
-            Divider()
+            Hairline()
             HStack(spacing: 12) {
                 Button { openStudio() } label: {
                     HStack(spacing: 4) { Text("Open Studio"); Keycap("⌘L") }
@@ -117,7 +115,7 @@ struct MenuBarPanel: View {
             }
             .buttonStyle(.plain).font(.callout.weight(.medium))
         }
-        .padding(18).frame(width: 428).studioChrome()
+        .padding(18).frame(width: 428).studioChrome(FoveoTheme.card)
         .modifier(ObserveInbox(activity: activity, showBatches: true))
     }
 }

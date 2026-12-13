@@ -14,9 +14,8 @@ struct RGBA: Codable, Equatable, Hashable {
     /// Pale enough that white text on it would be hard to read.
     var isLight: Bool { r + g + b > 2.4 }
 
-    static let sky = RGBA(56 / 255, 189 / 255, 248 / 255)
-    static let slate = RGBA(15 / 255, 23 / 255, 42 / 255)
-    static let white = RGBA(248 / 255, 250 / 255, 252 / 255)
+    static let coral = RGBA(224 / 255, 82 / 255, 60 / 255)
+    static let white = RGBA(1, 1, 1)
     static let redactFill = RGBA(0, 0, 0)
 
     static let palette: [RGBA] = [
@@ -102,6 +101,8 @@ struct Annotation: Codable, Identifiable, Equatable {
     var solid: Bool?
     /// Only on flattened pins. A nonzero byte means a later mark covers that badge pixel.
     var covered: Data?
+    /// The face actually drawn into the screenshot, independent of the selected drawing colour.
+    var flattenedFace: RGBA?
 
     var start: CGPoint { points.first ?? .zero }
     var end: CGPoint { points.last ?? .zero }
@@ -210,7 +211,9 @@ struct Markup: Codable, Equatable {
         }
         for pin in flattenedPins ?? [] { try keep(pin, beneath: items[...]) }
         for i in items.indices where items[i].tool == .counter {
-            try keep(items[i], beneath: items[(i + 1)...])
+            var pin = items[i]
+            pin.flattenedFace = .coral
+            try keep(pin, beneath: items[(i + 1)...])
         }
         return Markup(flattenedPins: pins.isEmpty ? nil : pins)
     }

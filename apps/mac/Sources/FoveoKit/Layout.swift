@@ -4,7 +4,7 @@ import AppKit
 enum Layout {
     static let cardW: CGFloat = 340
     static let cardH: CGFloat = 214
-    static let corner: CGFloat = 14
+    static let corner: CGFloat = 12
     static let pad: CGFloat = 20          // room for shadows around the content
     static let ghostStep: CGFloat = 9     // how far each card behind peeks out
     static let maxGhosts = 2

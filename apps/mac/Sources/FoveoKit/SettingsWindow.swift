@@ -133,12 +133,18 @@ struct SettingsContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Settings").font(.title.bold()).padding(.bottom, 16)
-            Picker("Settings", selection: $section) {
+            Text("Settings").font(FoveoTheme.title).frame(height: 78)
+            HStack(spacing: 4) {
                 ForEach([SettingsSection.bridge] + SettingsSection.allCases.filter { $0 != .bridge }, id: \.self) { option in
-                    Text(option.title).tag(option)
+                    Button { section = option } label: {
+                        Text(option.title).font(.callout.weight(section == option ? .semibold : .regular))
+                            .foregroundStyle(section == option ? FoveoTheme.ink : FoveoTheme.secondary)
+                            .lineLimit(1).fixedSize().padding(.horizontal, 12).frame(height: 30)
+                    }.buttonStyle(QuietButton(selected: section == option))
+                        .accessibilityAddTraits(section == option ? .isSelected : [])
                 }
-            }.pickerStyle(.segmented).labelsHidden().padding(.bottom, 12)
+            }.padding(.bottom, 14)
+            Hairline()
             Group {
                 switch section {
                 case .general: general
@@ -150,7 +156,7 @@ struct SettingsContent: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .padding(24)
+        .padding(.horizontal, 24)
         .frame(maxWidth: 860)
         .frame(maxWidth: .infinity)
         .scrollContentBackground(.hidden)
@@ -213,7 +219,7 @@ struct SettingsContent: View {
             } footer: {
                 Text("Restore macOS screenshot settings and keep your captures and annotations.")
             }
-        }.formStyle(.grouped)
+        }.formStyle(.grouped).buttonStyle(StudioButton(small: true))
     }
 
     // MARK: Library
@@ -265,7 +271,7 @@ struct SettingsContent: View {
                 Text("Only loose shots at the top of the library go to the Trash. Anything in a folder, anything edited, and anything still on the stack stays. The Trash keeps things for 30 days.")
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.grouped).buttonStyle(StudioButton(small: true))
         .onAppear { model.saveFolder = ScreenshotPrefs.macOSFolder }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             model.saveFolder = ScreenshotPrefs.macOSFolder
