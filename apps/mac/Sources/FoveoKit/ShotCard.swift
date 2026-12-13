@@ -6,6 +6,7 @@ struct ShotCard: View {
     @ObservedObject var shot: Shot
     let store: ShotStore
     @State private var hovering: Bool
+    @State private var sending = false
 
     /// `hovering` starts a card already showing its buttons, for rendering demos of it.
     init(shot: Shot, store: ShotStore, hovering: Bool = false) {
@@ -58,16 +59,18 @@ struct ShotCard: View {
                     }.transition(.opacity)
                 }
                 Spacer()
-                HStack(spacing: 0) {
+                HStack(spacing: 2) {
                     if shot.isStill {
                         Button { EditorWindowController.open(shot, pin: true) } label: {
                             Label("Pin", systemImage: "pin")
-                        }
+                        }.help("Pin notes and annotate")
                     }
                     Button { Actions.copy(shot) } label: { Label("Copy", systemImage: "doc.on.doc") }
                         .help("Copy and dismiss. Hold ⌥ to keep it on the stack")
                     if shot.isStill {
-                        Button { Actions.edit(shot) } label: { Label("Annotate", systemImage: "pencil.tip") }
+                        SendToAI(shots: [shot], placement: .card, showing: $sending)
+                            .onChange(of: sending) { store.sendPopoverOpen = sending }
+                            .onDisappear { if sending { store.sendPopoverOpen = false } }
                     } else {
                         Button { Actions.edit(shot) } label: { Label("Open", systemImage: "arrow.up.right.square") }
                     }
@@ -75,11 +78,16 @@ struct ShotCard: View {
             }.padding(10)
 
             if hovering, let count = shot.markup?.pins.count, count > 0 {
-                Text("\(count) pin\(count == 1 ? "" : "s")").font(.caption.bold()).monospacedDigit()
-                    .foregroundStyle(FoveoTheme.ink).padding(.horizontal, 9).frame(height: 23)
-                    .background(FoveoTheme.canvas.opacity(0.94), in: Capsule())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(.leading, 42).padding(.top, 11).allowsHitTesting(false)
+                HStack(spacing: 5) {
+                    Circle().fill(FoveoTheme.pin).frame(width: 6, height: 6)
+                    Text("\(count) pin\(count == 1 ? "" : "s")")
+                }
+                .font(.caption.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(FoveoTheme.ink).padding(.horizontal, 9).frame(height: 26)
+                .background(FoveoTheme.card.opacity(0.95), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(FoveoTheme.border, lineWidth: 1))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.leading, 42).padding(.top, 10).allowsHitTesting(false)
             }
 
             if let toast = shot.toast {

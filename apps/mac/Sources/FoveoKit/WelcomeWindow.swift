@@ -15,8 +15,9 @@ final class WelcomeWindow: NSWindowController, NSWindowDelegate {
     }
 
     private init() {
-        let height: CGFloat = 520
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: height),
+        let width: CGFloat = 560
+        let height: CGFloat = 436
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Foveo Setup Guide"
         window.backgroundColor = FoveoTheme.background
@@ -28,7 +29,7 @@ final class WelcomeWindow: NSWindowController, NSWindowDelegate {
             window?.close()
             DispatchQueue.main.async { CaptureController.shared.start(.area, pin: true) }
         }
-        window.contentView = NSHostingView(rootView: content.frame(width: 600, height: height))
+        window.contentView = NSHostingView(rootView: content.frame(width: width, height: height))
         window.center()
         super.init(window: window)
         window.delegate = self
@@ -63,31 +64,31 @@ struct WelcomeView: View {
                         .frame(width: 20, height: 3)
                 }
             }
-            Spacer()
+            Spacer(minLength: 12)
             Text(permitted ? "Make your first capture" : "Welcome to Foveo")
-                .font(.system(size: 28, weight: .semibold)).padding(.bottom, 9)
-            Text(permitted ? "Drag to capture an area. Click a detail to pin your first note."
-                 : "Allow Screen Recording so Foveo can freeze the screen while you choose an area.")
-                .font(.title3).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 26, weight: .semibold)).padding(.bottom, 7)
+            Text(permitted ? "Drag an area, drop a numbered pin, and send straight to AI."
+                 : "Allow Screen Recording so Foveo can freeze the screen while you capture.")
+                .font(.system(size: 15)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 if permitted {
                     stage("viewfinder", "Capture")
-                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                     stage("1.circle.fill", "Pin a note")
-                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                     stage("paperplane", "Send to AI")
                 } else {
-                    Image(systemName: "macwindow").font(.system(size: 38, weight: .light)).foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 6) {
+                    Image(systemName: "macwindow").font(.system(size: 34, weight: .light)).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 5) {
                         Text("Screen Recording").font(.headline)
-                        Text(requestedPermission ? "Already turned on Foveo? Reopen the app to apply the change."
-                             : "Turn on Foveo in System Settings, then come back here.")
+                        Text(requestedPermission ? "Already enabled Foveo? Reopen the app to apply."
+                             : "Enable Foveo in System Settings, then return here.")
                             .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }.padding(.leading, 12)
+                    }.padding(.leading, 10)
                     Spacer()
                 }
-            }.padding(.horizontal, 24).frame(height: 114).studioCard().padding(.vertical, 24)
-            HStack {
+            }.padding(.horizontal, 22).frame(height: 102).studioCard().padding(.vertical, 20)
+            HStack(spacing: 10) {
                 Button {
                     if permitted { finish() }
                     else {
@@ -95,25 +96,32 @@ struct WelcomeView: View {
                         ScreenCapturePermission.openSettings()
                     }
                 } label: {
-                    Label(permitted ? "Capture & Pin" : "Allow Screen Recording…",
-                          systemImage: permitted ? "viewfinder" : "lock.open")
+                    if permitted {
+                        HStack(spacing: 8) {
+                            Image(systemName: "viewfinder")
+                            Text("Capture & Pin")
+                            Keycap(HotKeys.Key.pin.label, inverted: true)
+                        }
+                    } else {
+                        Text("Allow Screen Recording…")
+                    }
                 }.buttonStyle(StudioButton(primary: true)).keyboardShortcut(.defaultAction)
-                if permitted { Keycap(HotKeys.Key.pin.label) }
-                else if requestedPermission {
+                if !permitted, requestedPermission {
                     Button("Reopen Foveo") { ScreenCapturePermission.relaunch(resumeWelcome: true) }
                         .buttonStyle(StudioButton())
                 }
             }
-            Spacer()
+            Spacer(minLength: 16)
             Hairline()
             Toggle("Open Foveo when I log in", isOn: Binding(get: { login }, set: { requested in
                 login = setLogin(requested)
                 loginFailed = login != requested
-            })).toggleStyle(.switch).controlSize(.small).padding(.top, 19)
+            })).toggleStyle(.switch).controlSize(.small).padding(.top, 16)
             if loginFailed {
                 Text("Couldn’t change Login Items. Check System Settings.").font(.callout).foregroundStyle(.secondary)
+                    .padding(.top, 4)
             }
-        }.padding(32).studioChrome()
+        }.padding(28).studioChrome()
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard !Outside.isInert else { return }
             let granted = CGPreflightScreenCaptureAccess()

@@ -11,14 +11,14 @@ enum Layout {
     static let pillH: CGFloat = 28
     /// Between the "N more" pill and the collapsed stack.
     static let pillSpacing: CGFloat = 8
-    static let headerH: CGFloat = 32
+    static let headerH: CGFloat = 40
     /// Between the expanded stack's header and its list.
     static let headerSpacing: CGFloat = 8
     static let gap: CGFloat = 10
     static let listVPad: CGFloat = 8
     static let screenMargin: CGFloat = 2
-    static let miniW: CGFloat = 84
-    static let miniH: CGFloat = 56
+    static let miniW: CGFloat = 76
+    static let miniH: CGFloat = 46
 
     static var panelWidth: CGFloat { cardW + pad * 2 }
 

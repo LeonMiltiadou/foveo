@@ -131,10 +131,6 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(recentlyDismissedItem())
         menu.addItem(.separator())
         menu.addItem(MainMenu.studioItem())
-        let library = ClosureMenuItem(title: "Open Library") { FoveoStudioWindow.show(.captures(.all)) }
-        library.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
-        library.toolTip = "Every shot, newest first, including ones already in folders."
-        menu.addItem(library)
         menu.addItem(MainMenu.settingsItem())
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(title: "Setup Guide…") { WelcomeWindow.show() })

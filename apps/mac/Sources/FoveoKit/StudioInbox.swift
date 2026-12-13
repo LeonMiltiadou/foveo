@@ -9,20 +9,20 @@ struct StudioInbox: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                VStack(alignment: .leading, spacing: 7) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("AI Inbox").font(FoveoTheme.title)
                     HStack(spacing: 6) {
                         Circle().fill(activity.clients.isEmpty ? FoveoTheme.queued : FoveoTheme.ready).frame(width: 6, height: 6)
                         Text(activity.clients.isEmpty ? "No AI clients connected" :
                                 "Connected: " + activity.clients.joined(separator: ", "))
-                            .foregroundStyle(.secondary).lineLimit(2)
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 Spacer()
                 Button { state.navigate(.settings, section: .bridge) } label: {
                     Label("AI & Chrome", systemImage: "slider.horizontal.3")
                 }.buttonStyle(StudioButton(small: true))
-            }.padding(24)
+            }.padding(.horizontal, 24).frame(height: 68)
             Hairline()
             if activity.receiptsUnavailable {
                 Label(activity.recent.isEmpty ? "Receipts unavailable. Retrying…" :
@@ -72,27 +72,30 @@ struct StudioInbox: View {
                     Spacer()
                     StatusLabel(title: batch.label, color: batch.statusColor).layoutPriority(1)
                 }
-                HStack(spacing: 8) {
-                    if !captures.isEmpty || batch.title != nil { Text(batch.batchId) }
+                HStack(spacing: 6) {
+                    if !captures.isEmpty || batch.title != nil {
+                        Text(batch.batchId).monospacedDigit()
+                        Text("·")
+                    }
                     if batch.pinCount > 0 {
                         Label("\(batch.pinCount) \(batch.pinCount == 1 ? "pin" : "pins")", systemImage: "pin")
                     } else {
                         Text("Screenshot")
                     }
-                    Text("·")
-                    Text(activity.location).truncationMode(.middle)
                     if let date = batch.createdDate {
                         Text("·")
                         Text(date, format: .dateTime.day().month().hour().minute())
                     }
                 }.foregroundStyle(.secondary).font(.callout).lineLimit(1)
-                HStack {
-                    Button {
-                        Clipboard.write(string: batch.prompt)
-                        copied = batch.id
-                    } label: {
-                        Label(copied == batch.id ? "Copied" : "Copy Prompt",
-                              systemImage: copied == batch.id ? "checkmark" : "doc.on.doc")
+                HStack(spacing: 8) {
+                    if batch.status != .resolved {
+                        Button {
+                            Clipboard.write(string: batch.prompt)
+                            copied = batch.id
+                        } label: {
+                            Label(copied == batch.id ? "Copied" : "Copy Prompt",
+                                  systemImage: copied == batch.id ? "checkmark" : "doc.on.doc")
+                        }
                     }
                     if let first = captures.first {
                         Button { edit(first) } label: { Label("Open in Editor", systemImage: "pencil.tip") }
@@ -104,7 +107,7 @@ struct StudioInbox: View {
                             }.fixedSize()
                         }
                     }
-                }.buttonStyle(StudioButton(small: true)).padding(.top, 4)
+                }.buttonStyle(StudioButton(small: true)).padding(.top, 2)
             }
         }.padding(.vertical, 20)
     }

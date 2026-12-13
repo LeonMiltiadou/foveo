@@ -68,7 +68,7 @@ final class CaptureOverlayView: NSView {
     private static let areaDimming: CGFloat = 0.32
     private static let windowDimming: CGFloat = 0.18
     /// How far up from the bottom of the screen the hint sits.
-    private static let hintInset: CGFloat = 90
+    private static let hintInset: CGFloat = 96
 
     private let frozen: FrozenScreen
     private let windows: [(window: PickableWindow, rect: CGRect)]
@@ -346,7 +346,7 @@ final class CaptureOverlayView: NSView {
     }
 
     var hudFrame: CGRect {
-        CGRect(x: bounds.midX - 186, y: bounds.height - 66, width: 372, height: 44)
+        CGRect(x: bounds.midX - 176, y: bounds.height - 64, width: 352, height: 44)
     }
 
     func refreshHUD() { sheet.setNeedsDisplay(hudFrame) }
@@ -354,7 +354,7 @@ final class CaptureOverlayView: NSView {
     private var segments: [CGRect] {
         let frame = hudFrame.insetBy(dx: 5, dy: 5)
         var x = frame.minX
-        return [CGFloat(100), 112, 150].map { width in
+        return [CGFloat(96), 108, 138].map { width in
             defer { x += width }
             return CGRect(x: x, y: frame.minY, width: width, height: frame.height)
         }
