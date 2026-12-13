@@ -6,6 +6,8 @@ import { SERVER_VERSION } from './config.js';
 import { normalizeBatchId, type PinStore } from './store.js';
 import type { BatchRecord, BatchSummary, PinRecord } from './types.js';
 
+const resolutionGuidance = 'Use batchId only after addressing every request and question in the batch, including the batch note. For partial progress, pass only the completed pinIds.';
+
 export function formatOpenBatchesDirectory(batches: BatchSummary[]): string {
   const lines: string[] = [
     `Found ${batches.length} open pin batches. Call \`get_pins({ batchId: "#<n>" })\` for the batch matching your current project (or ask the user which \`#id\` to work on if ambiguous).`,
@@ -176,15 +178,10 @@ export function formatPinsForAgent(pins: PinRecord[], batches: Record<string, Ba
     }
   }
 
-  if (singleBatchId) {
-    sections.push(
-      `When the requested work is complete, call \`resolve_pins({ batchId: ${JSON.stringify(singleBatchId)}, resolution: "..." })\` (or pass specific \`pinIds\`) to mark the batch resolved without touching other projects' batches.`,
-    );
-  } else {
-    sections.push(
-      'When the requested work is complete, call `resolve_pins` with the matching `batchId` (e.g. `batchId: "#1"`) or specific `pinIds` and a short `resolution` note so other projects\' batches stay untouched.',
-    );
-  }
+  const completeBatch = singleBatchId
+    ? `resolve_pins({ batchId: ${JSON.stringify(singleBatchId)}, resolution: "..." })`
+    : 'resolve_pins with the matching batchId and a short resolution';
+  sections.push(`${resolutionGuidance} For a complete batch, call \`${completeBatch}\`.`);
 
   return sections.join('\n\n');
 }
@@ -370,7 +367,7 @@ export function createPinMcpServer(store: PinStore, options: {
     {
       title: 'Get Foveo UI pins',
       description:
-        'Retrieve Foveo desktop stacks (including shots without pins), app, window and notes, or Chrome feedback with DOM selectors, React/Vue/Svelte component hints, computed styles, regions, console errors, failed requests, and annotated screenshots. Pass batchId (e.g. "#4" or "4") when working across multiple projects or chats.',
+        'Retrieve Foveo desktop stacks (including shots without pins), app, window and notes, or Chrome feedback with DOM selectors, React/Vue/Svelte component hints, computed styles, regions, console errors, failed requests, and annotated screenshots. Use the notes to distinguish questions, design reviews, feature requests and bug fixes. Pass batchId (e.g. "#4" or "4") when working across multiple projects or chats.',
       inputSchema: {
         batchId: z
           .string()
@@ -392,7 +389,7 @@ export function createPinMcpServer(store: PinStore, options: {
     {
       title: 'Resolve UI pins',
       description:
-        'Mark a desktop capture or batch of pins (recommended via batchId), specific pinIds, or all open pins as resolved after fixing them, with a short resolution note reflected in the Chrome extension.',
+        `Mark completed requests resolved with a short resolution note. ${resolutionGuidance}`,
       inputSchema: {
         batchId: z
           .string()

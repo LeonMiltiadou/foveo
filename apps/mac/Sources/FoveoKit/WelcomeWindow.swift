@@ -65,7 +65,7 @@ struct WelcomeView: View {
                 }
             }
             Spacer()
-            Text(permitted ? "Show your AI what to change" : "Give your AI a closer look")
+            Text(permitted ? "Show your AI what you see" : "Give your AI a closer look")
                 .font(.system(size: 28, weight: .bold)).padding(.bottom, 9)
             Text(permitted ? "Drag to capture an area. Click a detail to pin your first note."
                  : "Allow Screen Recording so Foveo can freeze the screen while you choose an area.")

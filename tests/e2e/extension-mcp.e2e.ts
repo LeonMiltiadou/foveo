@@ -417,9 +417,9 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     const sendBtn = appPage.locator('#foveo-root .fvo-send-btn');
     await expect(sendBtn).toBeEnabled();
     await sendBtn.click();
-    await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText('Sent as #1 · Copied "Check Foveo batch #1 (get_pins) and fix the items."');
+    await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText('Sent as #1 · Copied "Check Foveo batch #1 (get_pins)."');
     const autoCopiedPointer = await appPage.evaluate(() => navigator.clipboard.readText());
-    expect(autoCopiedPointer).toBe('Check Foveo batch #1 (get_pins) and fix the items.');
+    expect(autoCopiedPointer).toBe('Check Foveo batch #1 (get_pins).');
 
     await capture('sent');
     await appPage.locator('.fvo-toast').screenshot({ path: test.info().outputPath('toast.png'), animations: 'disabled' });
@@ -577,7 +577,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
 
     await appPage.locator('#upgrade-btn').click({ position: { x: 5, y: 5 } });
     await expect(noteInput).toBeVisible();
-    await noteInput.fill('Standalone copy fallback check');
+    await noteInput.fill('What does this button say?');
     await noteInput.press('Enter');
 
     const copyBtn = appPage.locator('#foveo-root .fvo-copy-btn');
@@ -598,7 +598,9 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await expect(appPage.locator('.fvo-toast')).toHaveText('Copied prompt');
 
     const copiedPrompt = await appPage.evaluate(() => navigator.clipboard.readText());
-    expect(copiedPrompt).toContain('Standalone copy fallback check');
+    expect(copiedPrompt).toContain('# Foveo Pins');
+    expect(copiedPrompt).toContain('## Pin Notes');
+    expect(copiedPrompt).toContain('What does this button say?');
     expect(copiedPrompt).toContain('#upgrade-btn');
     expect(copiedPrompt).toContain('Upgrade to Pro');
     expect(copiedPrompt).toContain(sampleApp.url);

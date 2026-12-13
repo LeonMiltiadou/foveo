@@ -184,9 +184,9 @@ export function Demo() {
           <span role="status" className={resolved === sent.length ? 'done' : 'reading'}>
             {resolved === sent.length
               ? <><Check size={17}/> {resolved} Resolved</>
-              : resolved ? 'Fixing pin ' + (resolved + 1) + '…' : 'Reading pins…'}
+              : resolved ? 'Reviewing pin ' + (resolved + 1) + '…' : 'Reading pins…'}
           </span>
-          <small>Simulated fix</small>
+          <small>Simulated response</small>
         </>}
       </div>
       {sent && <div className="result">

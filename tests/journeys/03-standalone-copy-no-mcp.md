@@ -16,16 +16,17 @@ You are a curious visitor who loaded the Chrome extension first without installi
    - Open the sample web page and start Pin Mode.
    - Confirm the dock says **Click to pin or drag a box · Esc to exit**. Press Esc, start again and confirm **Copy Prompt** is primary alongside **Connect MCP**. The hint should disappear on the first click.
    - Click **Connect MCP**. Check it opens the local setup guide and leaves your clipboard alone. Return to the original page.
-   - Drop 2 pins with short, realistic notes.
+   - Ask “What does this button say?” on one pin and “Is the label clear?” on the other.
    - Confirm there are no bloated format tabs, dropdown menus, or cluttered chrome in the floating dock - just a single clean **Copy Prompt** action.
 3. **Click 1-click Copy:**
    - Click **Copy Prompt** in the floating dock.
    - Verify the **Copied prompt** toast appears and the buttons stay in place.
 4. **Inspect the copied clipboard text:**
+   - Check for `# Foveo Pins` and `## Pin Notes`. Answer both questions from the copied context without changing the app.
    - Read the exact clipboard text.
    - Verify it includes:
      - Page URL, title, and viewport metadata
-     - Numbered pin list (`#1`, `#2`) with exact notes
+     - Numbered pin list (`1.`, `2.`) with exact notes
      - Real CSS selectors, text excerpts, and key computed styles
      - Clean, scannable Markdown ready to paste straight into any LLM chat with zero noise or JSON dumps.
 

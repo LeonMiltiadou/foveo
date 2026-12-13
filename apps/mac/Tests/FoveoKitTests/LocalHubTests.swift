@@ -94,7 +94,7 @@ extension BridgeTests {
 
     @Test func unpairedSendCopiesRenderedPNGAndNotesAndQueuesLocally() async throws {
         let home = try TempFolder()
-        let shot = Shot(url: try picture(home, "feedback", note: "Tighten spacing"))
+        let shot = Shot(url: try picture(home, "feedback", note: "Is the spacing even?"))
         let session = SendPopover.Session(shots: [shot]) { throw BridgeError.notPaired(local: false) }
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -103,7 +103,9 @@ extension BridgeTests {
         let summary = try #require(store.read().summaries.first)
         #expect(summary.string("status") == "queued")
         let text = try #require(board.string(forType: .string))
-        #expect(text.contains("Pin #1") && text.contains("Tighten spacing"))
+        #expect(text.hasPrefix("Foveo batch #1 · "))
+        #expect(text.contains("Pin #1") && text.contains("Is the spacing even?"))
+        #expect(text.hasSuffix("Use the attached screenshots as context for the notes."))
         let png = try #require(board.data(forType: .png))
         let rendered = try DesktopBatch([.init(shot)], note: "")
         #expect("data:image/png;base64," + png.base64EncodedString() == rendered.captures[0].screenshotDataUrl)
@@ -142,6 +144,7 @@ extension BridgeTests {
         defer { board.releaseGlobally() }
         try await session.copyAndQueue(in: blocked, board: board)
         #expect(board.pasteboardItems?.count == 2)
+        #expect(board.string(forType: .string)?.hasPrefix("Foveo screenshots · ") == true)
         #expect(board.string(forType: .string)?.contains("Screenshot 2 · Pin #2") == true)
         if case .copied(queued: false) = session.state {} else { Issue.record("Should flag the failed save") }
     }
@@ -227,7 +230,7 @@ extension BridgeTests {
         let batch = try DesktopBatch([.init(shot)], note: "Review")
         let receipt = try await inbox.client.send(batch)
         #expect(receipt.batchId == "#1")
-        #expect(receipt.prompt == "Check Foveo batch #1 (get_pins) and fix the items.")
+        #expect(receipt.prompt == "Check Foveo batch #1 (get_pins).")
         let initial = try await inbox.rpc("initialize", ["protocolVersion": "2025-03-26"])
         #expect(initial.string("protocolVersion") == "2025-03-26")
         _ = try await inbox.call("mcp", ["jsonrpc": "2.0", "method": "notifications/initialized"], status: 202)
@@ -239,7 +242,9 @@ extension BridgeTests {
         #expect(pin.string("note") == "Align the button")
         #expect(pin["number"] as? Int == 1)
         let blocks = try #require(result["content"] as? [JSONObject])
-        #expect(blocks.first?.string("text").contains("Align the button") == true)
+        let guidance = try #require(blocks.first?.string("text"))
+        #expect(guidance.contains("Align the button"))
+        #expect(guidance.contains("only the completed pinIds"))
         let image = try #require(blocks.first { $0.string("type") == "image" })
         #expect(image.string("mimeType") == "image/png")
         let identical = "data:image/png;base64," + image.string("data") == batch.captures[0].screenshotDataUrl

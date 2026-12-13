@@ -1,7 +1,7 @@
 # Journey 05 - Multi-Project Batch Routing & Opt-In Targets Webhook
 
 ## Persona & Goal
-You work on two local web apps at once (for example, a billing dashboard and an analytics studio) with separate AI coding sessions open. You want every **Send to Agent** click to stay cleanly isolated as its own numbered batch (`#1`, `#2`, ...), auto-copy a short `Check Foveo batch #<n> (get_pins) and fix the items.` pointer for zero-clutter standard use, and optionally unlock a live target selector pill when `--targets-url` is configured for an external IDE or orchestrator webhook.
+You work on two local web apps at once (for example, a billing dashboard and an analytics studio) with separate AI coding sessions open. You want every **Send to Agent** click to stay cleanly isolated as its own numbered batch (`#1`, `#2`, ...), auto-copy a short `Check Foveo batch #<n> (get_pins).` pointer for zero-clutter standard use, and optionally unlock a live target selector pill when `--targets-url` is configured for an external IDE or orchestrator webhook.
 
 ## Environment Setup (Isolated)
 1. Ensure the repo is freshly built: `npm run build:all`.
@@ -17,10 +17,10 @@ You work on two local web apps at once (for example, a billing dashboard and an 
 2. Pair the unpacked extension via `node packages/mcp/dist/cli.js pair --no-open --port <PORT>`.
 3. Open Site A, enable Pin Mode, and visually confirm the floating dock has **no** target dropdown or extra controls.
 4. Drop a pin on Site A, click **Send to Agent**, and confirm:
-   - The toast shows `Sent as #1 · Copied "Check Foveo batch #1 (get_pins) and fix the items."`.
-   - Clipboard contains `Check Foveo batch #1 (get_pins) and fix the items.`.
+   - The toast shows `Sent as #1 · Copied "Check Foveo batch #1 (get_pins)."`.
+   - Clipboard contains `Check Foveo batch #1 (get_pins).`.
    - Capture a screenshot of the default dock + `#1` toast.
-5. Open Site B in a second tab, enable Pin Mode, drop a pin, click **Send to Agent**, and confirm `Sent as #2 · Copied "Check Foveo batch #2 (get_pins) and fix the items."` plus clipboard `Check Foveo batch #2 (get_pins) and fix the items.`.
+5. Open Site B in a second tab, enable Pin Mode, drop a pin, click **Send to Agent**, and confirm `Sent as #2 · Copied "Check Foveo batch #2 (get_pins)."` plus clipboard `Check Foveo batch #2 (get_pins).`.
 6. Connect a real Streamable HTTP MCP client to `http://127.0.0.1:<PORT>/mcp`:
    - Call unfiltered `get_pins()` -> confirm it returns a compact **open batches directory** listing `#1` and `#2` with **no** mixed screenshots attached.
    - Call `get_pins({ batchId: "#1" })` -> confirm it returns ONLY Site A's pin details + Site A's annotated PNG.
@@ -41,7 +41,7 @@ You work on two local web apps at once (for example, a billing dashboard and an 
     - The webhook received `POST /dispatch` with `{ batchId, targetId, targetName, url, origin, title, pinCount, pins }`.
     - The batch is also stored in `PinStore` and readable via `get_pins({ batchId })`.
 13. Reload Site A and reopen Pin Mode -> confirm the target pill remembers the last-selected target for that origin.
-14. Simulate a `/dispatch` HTTP 503 failure and click **Send** -> confirm the batch is still saved safely and the extension falls back to copying `Check Foveo batch #<n> (get_pins) and fix the items.`.
+14. Simulate a `/dispatch` HTTP 503 failure and click **Send** -> confirm the batch is still saved safely and the extension falls back to copying `Check Foveo batch #<n> (get_pins).`.
 
 15. Stop the isolated daemon, keep the page open and wait for **Copy instead**. Restart the daemon with the same store and port while the webhook returns HTTP 500 for `/targets`. Click Send. Confirm the saved target is unavailable, no destination is selected and `status` shows no new batch. Choose **Local inbox** and send again. Check the copied batch number and confirm there was no new dispatch.
 

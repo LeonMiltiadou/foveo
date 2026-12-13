@@ -89,14 +89,20 @@ test('chat invitation pairs once, survives restart and can be individually revok
     expect((await request('/devices')).status).toBe(401);
     expect((await request('/targets')).status).toBe(200);
     expect((await fetch(daemon.baseUrl + '/batches')).status).toBe(401);
-    await capture('Checkout', [{ number: 1, note: 'Align' }, { number: 2, note: 'Contrast' }]);
+    await capture('Checkout', [{ number: 1, note: 'What window is this?' }, { number: 2, note: 'Increase contrast' }]);
     const pins = (await (await request('/pins')).json()).pins;
     expect((await batches())[0]).toMatchObject({ status: 'queued', pinCount: 2 });
     const paired = await connect(daemon, 'Cursor', token);
     try {
       expect((await paired.listTools()).tools.some(t => t.name === 'pair_device')).toBe(false);
-      await call(paired, 'get_pins');
-      await call(paired, 'resolve_pins', { pinIds: [pins[0].id] });
+      const mixed = await call(paired, 'get_pins');
+      expect(mixed).toContain('What window is this?');
+      expect(mixed).toContain('only the completed pinIds');
+      const question = pins.find((pin: { number: number }) => pin.number === 1);
+      await call(paired, 'resolve_pins', { pinIds: [question.id], resolution: 'Checkout' });
+      const remaining = await call(paired, 'get_pins');
+      expect(remaining).toContain('Increase contrast');
+      expect(remaining).not.toContain('What window is this?');
       expect((await batches())[0]).toMatchObject({ status: 'read', readBy: 'Cursor' });
       expect((await request('/pins/resolve', { batchId: '#1' })).status).toBe(200);
       expect((await batches())[0].status).toBe('resolved');

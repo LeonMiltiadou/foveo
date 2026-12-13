@@ -34,18 +34,19 @@ test('desktop shots and numbered stacks keep their own images, notes and lifecyc
     const compare = (images: { mimeType: string; data: string }[], expected: typeof captures) => {
       expect(images.map(image => 'data:' + image.mimeType + ';base64,' + image.data)).toEqual(expected.map(c => c.screenshotDataUrl));
     };
-    const shot = { appName: 'Story Board', windowTitle: 'Overview', batchNote: 'Check the title', captures: captures.slice(0, 1) };
+    const shot = { appName: 'Story Board', windowTitle: 'Overview', batchNote: 'What title do you see?', captures: captures.slice(0, 1) };
     expect((await post('/pins', { captures: [] })).status).toBe(400);
     expect((await post('/captures', { ...shot, pins: [{ number: 1, note: 'Bad frame', captureIndex: 1 }] })).status).toBe(400);
     const first = await post('/captures', shot);
     expect(first.status).toBe(201);
     expect(await first.json()).toMatchObject({
       batchId: '#1', count: 0, pins: [], origin: 'desktop://Story%20Board',
-      prompt: 'Check Foveo batch #1 (get_pins) and fix the items.',
+      prompt: 'Check Foveo batch #1 (get_pins).',
     });
     const quick = await call('get_pins', {});
     compare(quick.images, shot.captures);
     expect(quick.text).toContain(shot.batchNote);
+    expect(quick.text).toContain('resolve_pins');
     expect(quick.context).toMatchObject({ pins: [], batches: [{ appName: shot.appName, windowTitle: shot.windowTitle }] });
     const status = await runBuiltCli(['status'], { HOME: home, USERPROFILE: home, FOVEO_DIR: '', FOVEO_HOME: storeDir, FOVEO_PORT: String(port) });
     expect(status.stdout).toContain('Open batches: 1');
@@ -68,9 +69,9 @@ test('desktop shots and numbered stacks keep their own images, notes and lifecyc
     }
     expect(review.text).not.toContain('Selector');
     expect((await call('get_pins', { batchId: '#2', includeScreenshot: false })).images).toHaveLength(0);
-    await call('resolve_pins', { batchId: '#1', resolution: 'Title fixed' });
+    await call('resolve_pins', { batchId: '#1', resolution: 'The title is Storyboard · Frame 1' });
     expect((await call('get_pins', { batchId: '#1' })).images).toHaveLength(0);
-    expect((await call('get_pins', { batchId: '1', status: 'resolved' })).text).toContain('Title fixed');
+    expect((await call('get_pins', { batchId: '1', status: 'resolved' })).text).toContain('The title is Storyboard · Frame 1');
     await call('clear_pins', { batchId: '1' });
     compare((await call('get_pins', {})).images, captures);
     await call('resolve_pins', { batchId: '#2', resolution: 'Spacing fixed' });

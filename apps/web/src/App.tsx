@@ -73,8 +73,8 @@ export default function App() {
     <main>
       <section className="intro">
         <div className="label"><Scan size={17}/> Visual context for humans and AI agents</div>
-        <h1>Show exactly<br/><em>what to fix.</em></h1>
-        <p>Capture your Mac screen or pin a bug in Chrome. Give your agent the screenshot, your notes and the code behind the page.</p>
+        <h1>Show exactly<br/><em>what you see.</em></h1>
+        <p>Capture your Mac screen or pin part of a page in Chrome. Ask a question, get design feedback or request a change.</p>
       </section>
       <Demo/>
       <Setup/>
