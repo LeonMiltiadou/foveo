@@ -382,9 +382,12 @@ extension StudioTests {
 
         func render<V: View>(_ view: V, _ name: String, _ dimensions: CGSize) async throws -> Data {
             let host = NSHostingView(rootView: view.frame(width: dimensions.width, height: dimensions.height)
-                .environment(\.controlActiveState, .key))
+                .environment(\.displayScale, 2).environment(\.controlActiveState, .key))
             host.appearance = NSAppearance(named: .darkAqua)
             host.setFrameSize(dimensions)
+            let window = NSWindow(contentRect: host.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+            window.contentView = host
+            defer { window.contentView = nil }
             host.layoutSubtreeIfNeeded()
             if output != nil { try await Task.sleep(for: .milliseconds(450)) }
             let rep = try bitmap(host, dimensions)
@@ -442,15 +445,27 @@ extension StudioTests {
         state.navigate(.settings, section: .bridge)
         let local = try await studio("local")
         setup.remote = true
-        setup.address = "https://studio.example.com"
-        setup.discovery.machines = [
-            NearbyMachine(address: try BridgeClient.endpoint(setup.address), network: "Tailscale"),
-            NearbyMachine(address: try BridgeClient.endpoint("https://office.local:8448"), network: "Nearby")
-        ]
+        let studioMac = NearbyMachine(address: try BridgeClient.endpoint("https://studio.example.ts.net"),
+                                      network: "Tailscale", supportsTailscalePair: true)
+        let office = NearbyMachine(address: try BridgeClient.endpoint("https://office.local:8448"), network: "Nearby")
+        setup.discovery.machines = [studioMac, office]
         let remote = try await studio("remote")
         #expect(local != remote)
+        #expect(!setup.manualExpanded)
+        await setup.connect(studioMac, pair: { _, _ in throw BridgeClient.TailscalePairError.unavailable },
+                            save: { _, _ in Issue.record("Unexpected save") })
+        let fallback = try await studio("remote-fallback")
+        #expect(fallback != remote)
+        if output != nil { _ = try await studio("remote-compact", compact: true) }
+        setup.load(studioMac.address.absoluteString)
+        setup.connected = true
+        activity.destination = setup.saved
+        #expect(activity.pillTitle == "Ready · studio")
+        let connected = try await studio("remote-connected")
+        #expect(connected != fallback && connected != remote)
         if output != nil {
-            setup.address = ""
+            setup.manualExpanded = true
+            setup.editAddress("")
             _ = try await studio("remote-address")
             for section in SettingsSection.allCases where section != .bridge {
                 state.selectSection(section)

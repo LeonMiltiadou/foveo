@@ -5,8 +5,11 @@ import Observation
 struct NearbyMachine: Identifiable, Hashable, Sendable {
     let address: URL
     let network: String
+    var supportsTailscalePair = false
+    var canConnectDirectly: Bool { network == "Tailscale" && supportsTailscalePair }
     var id: String { address.host ?? address.absoluteString }
-    var title: String { (id.components(separatedBy: ".").first ?? id) + " · " + network }
+    var name: String { id.components(separatedBy: ".").first ?? id }
+    var title: String { name + " · " + network }
 
     private static let httpsPorts = [443, 8443, 8448]
     private static let tailscalePorts = httpsPorts + [47832]
@@ -85,30 +88,39 @@ struct NearbyMachine: Identifiable, Hashable, Sendable {
         return process.terminationStatus == 0 && !output.isEmpty ? output : nil
     }
 
-    // Never send credentials to a candidate. Older bridges require auth even for health.
-    func available() async -> Bool {
-        guard address.scheme == "https" else { return false }
-        func probe(_ url: URL) async throws -> (Data, Int) {
+    // A public health response alone cannot tell us whether one-click pairing is available.
+    func identified() async -> Self? {
+        guard (try? BridgeClient.endpoint(address.absoluteString)) != nil else { return nil }
+        struct Identity: Decodable {
+            let ok: Bool
+            let service: String
+            let tailscalePair: Bool?
+        }
+        func probe(_ url: URL) async throws -> Identity? {
             var request = URLRequest(url: url, timeoutInterval: 2)
             request.cachePolicy = .reloadIgnoringLocalCacheData
             let (data, response) = try await BridgeClient.discoverySession.data(for: request)
-            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let reply = try? JSONDecoder().decode(Identity.self, from: data),
+                  reply.ok, reply.service == "foveo" else { return nil }
+            return reply
         }
-        do {
-            var (body, status) = try await probe(address.appendingPathComponent("health"))
-            if status == 401 || status == 403 {
-                let challenge = try randomHex(16)
-                (body, status) = try await probe(address.appendingPathComponent("identify")
-                    .appending(queryItems: [URLQueryItem(name: "challenge", value: challenge)]))
+        if let challenge = try? randomHex(16) {
+            let url = address.appendingPathComponent("identify")
+                .appending(queryItems: [URLQueryItem(name: "challenge", value: challenge)])
+            if let reply = try? await probe(url) {
+                return Self(address: address, network: network, supportsTailscalePair: reply.tailscalePair ?? false)
             }
-            guard status == 200, let reply = try JSONSerialization.jsonObject(with: body) as? JSONObject else { return false }
-            return reply.string("service") == "foveo" && reply["ok"] as? Bool == true
-        } catch { return false }
+        }
+        // Older machines may close the identify connection but still expose public health.
+        guard !Task.isCancelled, (try? await probe(address.appendingPathComponent("health"))) != nil else { return nil }
+        return Self(address: address, network: network)
     }
 }
 
 @MainActor @Observable
 final class PeerDiscovery: NSObject, @preconcurrency NetServiceDelegate {
+    private(set) var searching = false
     var machines: [NearbyMachine] = []
     private var browser: NWBrowser?
     private var resolving = [NetService]()
@@ -119,6 +131,7 @@ final class PeerDiscovery: NSObject, @preconcurrency NetServiceDelegate {
         stop()
         let search = NWBrowser(for: .bonjour(type: "_foveo._tcp", domain: nil), using: .tcp)
         browser = search
+        searching = true
         machines = []
         search.browseResultsChangedHandler = { [weak self, weak search] results, _ in
             Task { @MainActor in
@@ -138,10 +151,15 @@ final class PeerDiscovery: NSObject, @preconcurrency NetServiceDelegate {
         let candidates = await Task.detached(priority: .utility) { NearbyMachine.readTailscale() }.value
         guard !Task.isCancelled, browser === search else { return }
         probe(candidates)
-        try? await Task.sleep(for: .seconds(30))
+        // Give the initial probes and Bonjour a chance before offering manual entry.
+        try? await Task.sleep(for: .seconds(2))
+        guard !Task.isCancelled, browser === search else { return }
+        searching = false
+        try? await Task.sleep(for: .seconds(28))
     }
 
     private func stop() {
+        searching = false
         browser?.cancel()
         browser = nil
         resolving.forEach { $0.stop() }
@@ -158,7 +176,7 @@ final class PeerDiscovery: NSObject, @preconcurrency NetServiceDelegate {
     private func probe(_ candidates: [NearbyMachine]) {
         for machine in Set(candidates) {
             probes.append(Task {
-                guard await machine.available(), !Task.isCancelled else { return }
+                guard let machine = await machine.identified(), !Task.isCancelled else { return }
                 recordAvailable(machine)
             })
         }
@@ -167,7 +185,10 @@ final class PeerDiscovery: NSObject, @preconcurrency NetServiceDelegate {
     // Requests run concurrently. Keep the preferred verified endpoint even if it replied first.
     func recordAvailable(_ machine: NearbyMachine) {
         if let index = machines.firstIndex(where: { $0.id == machine.id }) {
-            if machine.portPreference < machines[index].portPreference { machines[index] = machine }
+            let current = machines[index]
+            if machine.canConnectDirectly != current.canConnectDirectly {
+                if machine.canConnectDirectly { machines[index] = machine }
+            } else if machine.portPreference < current.portPreference { machines[index] = machine }
         } else {
             machines.append(machine)
             machines.sort { $0.title < $1.title }

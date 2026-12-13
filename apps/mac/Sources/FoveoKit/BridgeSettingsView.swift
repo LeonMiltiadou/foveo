@@ -4,8 +4,16 @@ struct BridgeSettingsView: View {
     @State var setup = BridgeSetup()
 
     var body: some View {
-        ScrollView {
-            BridgeControls(setup: setup).padding(20)
+        ScrollViewReader { scroll in
+            ScrollView {
+                BridgeControls(setup: setup).padding(20)
+            }
+            .task(id: setup.remote && setup.manualExpanded) {
+                guard setup.remote, setup.manualExpanded else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation { scroll.scrollTo("manual", anchor: .bottom) }
+            }
         }
     }
 }
@@ -35,13 +43,11 @@ struct BridgeControls: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .bridgePaired)) { _ in
             guard !setup.checking else { return }
-            setup.load(BridgeSettings.address)
-            Task { await setup.refresh() }
+            setup.destinationChanged(BridgeSettings.address)
         }
         .onChange(of: savedAddress, initial: true) {
             guard !Outside.isInert, savedAddress != setup.saved else { return }
-            setup.load(savedAddress)
-            Task { await setup.refresh() }
+            setup.destinationChanged(savedAddress)
         }
         .onDisappear { setup.token = ""; setup.code = "" }
     }
@@ -105,79 +111,121 @@ struct BridgeControls: View {
     }
 
     @ViewBuilder private var remote: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Nearby & Tailscale Machines").font(.headline)
                 Spacer()
                 Button { refreshID += 1 } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless).help("Look again").accessibilityLabel("Refresh machines")
             }
-            if setup.discovery.machines.isEmpty {
-                Text("No machines found yet. You can also enter an HTTPS address.")
-                    .foregroundStyle(.secondary).font(.callout)
-            }
-            ForEach(setup.discovery.machines) { machine in
-                Button {
-                    setup.useToken = false
-                    setup.address = machine.address.absoluteString
-                    codeFocused = true
-                } label: {
-                    HStack {
-                        Label(machine.title, systemImage: "desktopcomputer").fontWeight(.medium)
-                        Spacer()
-                        Image(systemName: setup.address == machine.address.absoluteString ? "checkmark.circle.fill" : "chevron.right")
-                            .foregroundStyle(FoveoTheme.ink)
-                    }.padding(12).studioCard(radius: 9).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(machine.address.absoluteString)
-            }
-            Divider().padding(.vertical, 4)
-            HStack {
-                Text("Machine address")
-                TextField("https://your-machine.ts.net", text: $setup.address)
-                    .accessibilityLabel("Machine address")
-                    .onChange(of: setup.address) {
-                        setup.token = ""
-                        setup.code = ""
-                        if setup.address != setup.saved { setup.status = nil; setup.connected = false }
-                    }
-            }
-        }.textFieldStyle(.roundedBorder)
-            .task(id: refreshID) { await setup.discovery.run() }
-        Divider()
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Pair this machine").font(.headline)
-            if !setup.useToken {
-                Text("Ask your AI for a Foveo pairing link. Open the foveo://pair link in chat or enter its six-character code.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            HStack {
-                if setup.useToken {
-                    Text("Access token")
-                    SecureField("Paste your token", text: $setup.token).accessibilityLabel("Access token")
-                } else {
-                    Text("Pairing code")
-                    TextField("ABC-234", text: $setup.code).focused($codeFocused).font(.system(.body, design: .monospaced))
-                        .accessibilityLabel("Six-character pairing code").frame(width: 112)
+            if let host = setup.connectedHost {
+                HStack(spacing: 10) {
+                    Circle().fill(.green).frame(width: 8, height: 8)
+                    Text("Connected to \(InboxActivity.displayHost(host))").fontWeight(.semibold)
+                        .lineLimit(1).truncationMode(.middle).help(host)
                     Spacer()
+                    Button("Switch to This Mac") { Task { await setup.switchToMac() } }
+                        .buttonStyle(StudioButton(small: true))
+                }.padding(14).studioCard(fill: .green.opacity(0.1))
+            } else if setup.discovery.machines.isEmpty {
+                if setup.discovery.searching || (setup.checking && !setup.manualExpanded) {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(setup.checking ? "Checking connection…" : "Looking for machines…")
+                    }.foregroundStyle(.secondary)
+                } else {
+                    Text("No machines found. Check that the other machine is online or enter its address below.")
+                        .foregroundStyle(.secondary).font(.callout)
                 }
-                Button("Connect") { Task { await setup.check(.save) } }
-                    .buttonStyle(StudioButton(primary: true, small: true))
-                    .disabled(setup.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              (setup.useToken ? setup.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                              : PairLink.normalized(setup.code) == nil))
             }
-            .textFieldStyle(.roundedBorder)
+            ForEach(setup.discovery.machines.filter { $0.id != setup.connectedHost }) { machine in
+                machineRow(machine)
+            }
+            if let message = setup.status, !setup.checking {
+                Label(message, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+            }
+        }.task(id: refreshID) { await setup.discovery.run() }
+
+        Divider()
+        DisclosureGroup(isExpanded: $setup.manualExpanded) {
+            manual.padding(.top, 10).id("manual")
+        } label: {
+            Text("Connect another way").fontWeight(.medium)
+        }
+        .onChange(of: setup.manualHint) {
+            if setup.manualHint != nil { codeFocused = true }
+        }
+    }
+
+    private func machineRow(_ machine: NearbyMachine) -> some View {
+        Button {
+            Task { await setup.connect(machine) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "desktopcomputer").font(.title2).foregroundStyle(FoveoTheme.ink)
+                    .frame(width: 38, height: 38).background(FoveoTheme.cyan.opacity(0.1), in: RoundedRectangle(cornerRadius: 9))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(machine.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                    Text(machine.network).font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if setup.connecting == machine.id {
+                    ProgressView().controlSize(.small)
+                    Text("Connecting…").foregroundStyle(.secondary)
+                } else {
+                    Text("Connect").fontWeight(.semibold).fixedSize()
+                        .padding(.horizontal, 16).frame(height: 35)
+                        .foregroundStyle(machine.canConnectDirectly ? FoveoTheme.canvas : Color.primary)
+                        .background(machine.canConnectDirectly ? FoveoTheme.cyan : Color.primary.opacity(0.09), in: Capsule())
+                }
+            }.padding(14).studioCard().contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(machine.address.absoluteString)
+        .accessibilityLabel(setup.connecting == machine.id ? "Connecting to \(machine.name)" : "Connect to \(machine.name)")
+    }
+
+    private var manual: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !setup.useToken {
+                Text(setup.manualHint ?? "Open a pairing link from your AI chat or enter the machine address and 6-character code.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
+                GridRow {
+                    Text("Machine address")
+                    TextField("https://your-machine.ts.net", text: Binding(get: { setup.address }, set: setup.editAddress))
+                        .accessibilityLabel("Machine address")
+                }
+                GridRow {
+                    Text(setup.useToken ? "Access token" : "Pairing code")
+                    HStack {
+                        if setup.useToken {
+                            SecureField("Paste your token", text: $setup.token).accessibilityLabel("Access token")
+                        } else {
+                            TextField("ABC-234", text: $setup.code).focused($codeFocused).font(.system(.body, design: .monospaced))
+                                .accessibilityLabel("Six-character pairing code").frame(width: 112)
+                            Spacer()
+                        }
+                        if setup.checking && setup.connecting == nil { ProgressView().controlSize(.small) }
+                        Button("Connect") { Task { await setup.check(.save) } }
+                            .buttonStyle(StudioButton(primary: true, small: true))
+                            .disabled(setup.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                      (setup.useToken ? setup.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                                      : PairLink.normalized(setup.code) == nil))
+                    }
+                }
+            }.textFieldStyle(.roundedBorder)
             .onChange(of: setup.code + setup.token) {
-                if !setup.code.isEmpty || !setup.token.isEmpty { setup.status = nil; setup.connected = false }
+                if !setup.code.isEmpty || !setup.token.isEmpty { setup.status = nil; setup.manualExpanded = true }
             }
             Button(setup.useToken ? "Use a pairing code" : "Use a token instead") {
                 setup.useToken.toggle()
                 setup.code = ""
                 setup.token = ""
                 setup.status = nil
+                setup.manualExpanded = true
             }.buttonStyle(.link).font(.callout)
-            status
-        }
+        }.padding(14).studioCard()
     }
 
     @ViewBuilder private var status: some View {

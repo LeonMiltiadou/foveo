@@ -65,7 +65,13 @@ final class InboxActivity {
     }
 
     var openCount: Int { recent.filter { $0.status != .resolved }.count }
-    var location: String { remote ? (URL(string: destination)?.host ?? "Remote Machine") : "This Mac" }
+    static func displayHost(_ host: String) -> String {
+        host.hasSuffix(".ts.net") ? String(host.prefix { $0 != "." }) : host
+    }
+    var location: String {
+        remote ? (URL(string: destination)?.host.map(Self.displayHost) ?? "Remote Machine") : "This Mac"
+    }
+    var pillTitle: String { remote && ready ? "Ready · " + location : title }
     var remote: Bool { !BridgeSetup.isLocal(destination) }
     var ready: Bool { online && (remote || !clients.isEmpty) }
     var title: String {
@@ -141,11 +147,11 @@ struct ConnectPill: View {
                 Image(systemName: activity.ready ? "checkmark.circle.fill" : "link.circle")
                     .font(.title3).foregroundStyle(activity.ready ? Color.green : FoveoTheme.cyan)
             } else {
-                StatusPill(title: activity.title, ready: activity.ready)
+                StatusPill(title: activity.pillTitle, ready: activity.ready)
             }
         }
         .buttonStyle(.plain).help(([activity.title] + (activity.remote ? activity.clients : []) +
                                   ["AI & Chrome settings"]).joined(separator: " · "))
-        .accessibilityLabel(activity.title)
+        .accessibilityLabel(activity.pillTitle)
     }
 }
