@@ -8,6 +8,18 @@ struct NearbyMachine: Identifiable, Hashable, Sendable {
     var id: String { address.host ?? address.absoluteString }
     var title: String { (id.components(separatedBy: ".").first ?? id) + " · " + network }
 
+    private static let httpsPorts = [443, 8443, 8448]
+    private static let tailscalePorts = httpsPorts + [47832]
+
+    var portPreference: Int {
+        Self.tailscalePorts.firstIndex(of: address.port ?? 443) ?? Self.tailscalePorts.count
+    }
+
+    static func bonjour(_ host: String, advertisedPort: Int) -> [Self] {
+        let ports = [advertisedPort] + httpsPorts.filter { $0 != advertisedPort }
+        return candidates(host, network: "Nearby", ports: ports)
+    }
+
     static func candidates(_ dnsName: String, network: String, ports: [Int]) -> [Self] {
         let host = dnsName.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
         guard !host.isEmpty, host.utf8.count <= 253,
@@ -16,7 +28,8 @@ struct NearbyMachine: Identifiable, Hashable, Sendable {
                   $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
               }) else { return [] }
         return ports.compactMap { port in
-            guard let url = try? BridgeClient.endpoint("https://\(host):\(port)"), !BridgeClient.local(url) else { return nil }
+            let suffix = port == 443 ? "" : ":\(port)"
+            guard let url = try? BridgeClient.endpoint("https://\(host)\(suffix)"), !BridgeClient.local(url) else { return nil }
             return Self(address: url, network: network)
         }
     }
@@ -40,7 +53,7 @@ struct NearbyMachine: Identifiable, Hashable, Sendable {
             let name = labels(peer)
             guard name.count == own.count, !name[0].isEmpty, name[0] != own[0],
                   name.dropFirst() == own.dropFirst() else { return [] }
-            return candidates(peer.string("DNSName"), network: "Tailscale", ports: [8448, 47832])
+            return candidates(peer.string("DNSName"), network: "Tailscale", ports: tailscalePorts)
         }
     }
 
@@ -139,20 +152,25 @@ final class PeerDiscovery: NSObject, @preconcurrency NetServiceDelegate {
 
     func netServiceDidResolveAddress(_ sender: NetService) {
         guard resolving.contains(sender), let host = sender.hostName else { return }
-        probe(NearbyMachine.candidates(host, network: "Nearby", ports: Array(Set([sender.port, 8448]))))
+        probe(NearbyMachine.bonjour(host, advertisedPort: sender.port))
     }
 
     private func probe(_ candidates: [NearbyMachine]) {
         for machine in Set(candidates) {
             probes.append(Task {
                 guard await machine.available(), !Task.isCancelled else { return }
-                if let index = machines.firstIndex(where: { $0.id == machine.id }) {
-                    if machine.address.port == 8448 { machines[index] = machine }
-                } else {
-                    machines.append(machine)
-                    machines.sort { $0.title < $1.title }
-                }
+                recordAvailable(machine)
             })
+        }
+    }
+
+    // Requests run concurrently. Keep the preferred verified endpoint even if it replied first.
+    func recordAvailable(_ machine: NearbyMachine) {
+        if let index = machines.firstIndex(where: { $0.id == machine.id }) {
+            if machine.portPreference < machines[index].portPreference { machines[index] = machine }
+        } else {
+            machines.append(machine)
+            machines.sort { $0.title < $1.title }
         }
     }
 }

@@ -24,7 +24,8 @@ struct SetupTests {
           "e":{"Online":true,"UserID":41,"DNSName":"me.example.ts.net."}}}
         """.utf8)
         #expect(NearbyMachine.tailscale(data).map(\.address.absoluteString) ==
-                ["https://studio.example.ts.net:8448", "https://studio.example.ts.net:47832"])
+                ["https://studio.example.ts.net", "https://studio.example.ts.net:8443",
+                 "https://studio.example.ts.net:8448", "https://studio.example.ts.net:47832"])
         #expect(NearbyMachine.tailscale(Data()).isEmpty)
     }
 
@@ -42,10 +43,37 @@ struct SetupTests {
         """.utf8)
         let peers = NearbyMachine.tailscale(data)
         #expect(Set(peers.map(\.id)) == ["tagged.example.ts.net", "team.example.ts.net"])
-        #expect(peers.count == 4)
-        #expect(peers.allSatisfy { $0.address.scheme == "https" && [8448, 47832].contains($0.address.port) })
+        #expect(peers.count == 8)
+        #expect(peers.allSatisfy { $0.address.scheme == "https" && [443, 8443, 8448, 47832].contains($0.address.port ?? 443) })
         let missing = Data(#"{"Self":{},"Peer":{"a":{"Online":true,"DNSName":"unknown.example.ts.net."}}}"#.utf8)
         #expect(NearbyMachine.tailscale(missing).isEmpty)
+    }
+
+    @Test func verifiedEndpointsPreferStandardHTTPSRegardlessOfArrivalOrder() throws {
+        let data = Data("""
+        {"Self":{"DNSName":"me.example.ts.net."},"Peer":{
+          "a":{"Online":true,"DNSName":"studio.example.ts.net."}}}
+        """.utf8)
+        let peers = NearbyMachine.tailscale(data)
+        #expect(peers.map { $0.address.port ?? 443 } == [443, 8443, 8448, 47832])
+        let standard = try #require(peers.first)
+        #expect(standard.address.port == nil)
+        #expect(try BridgeClient.endpoint(standard.address.absoluteString).absoluteString == "https://studio.example.ts.net")
+        for start in peers.indices {
+            let discovery = PeerDiscovery()
+            for candidate in peers[start...].reversed() { discovery.recordAvailable(candidate) }
+            for candidate in peers[start...] { discovery.recordAvailable(candidate) }
+            #expect(discovery.machines == [peers[start]])
+        }
+    }
+
+    @Test func bonjourTriesAdvertisedPortAndUniqueHTTPSAlternatives() {
+        let custom = NearbyMachine.bonjour("studio.local.", advertisedPort: 9999)
+        #expect(custom.map { $0.address.port ?? 443 } == [9999, 443, 8443, 8448])
+        #expect(custom.allSatisfy { $0.address.scheme == "https" })
+        let common = NearbyMachine.bonjour("studio.local.", advertisedPort: 8443)
+        #expect(common.map(\.address.absoluteString) ==
+                ["https://studio.local:8443", "https://studio.local", "https://studio.local:8448"])
     }
 
     @Test func inertDiscoveryDoesNotStartBrowsing() async {

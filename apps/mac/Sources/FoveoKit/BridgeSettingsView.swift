@@ -133,7 +133,7 @@ struct BridgeControls: View {
             Divider().padding(.vertical, 4)
             HStack {
                 Text("Machine address")
-                TextField("https://your-host:8448", text: $setup.address)
+                TextField("https://your-machine.ts.net", text: $setup.address)
                     .accessibilityLabel("Machine address")
                     .onChange(of: setup.address) {
                         setup.token = ""

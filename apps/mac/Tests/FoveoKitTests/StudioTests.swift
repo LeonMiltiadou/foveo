@@ -422,6 +422,8 @@ extension StudioTests {
         let remote = try await studio("remote")
         #expect(local != remote)
         if output != nil {
+            setup.address = ""
+            _ = try await studio("remote-address")
             for section in SettingsSection.allCases where section != .bridge {
                 state.selectSection(section)
                 _ = try await studio(section.rawValue, compact: true)
