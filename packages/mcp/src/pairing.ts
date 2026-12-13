@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 
 export const DEFAULT_PAIR_TTL_MS = 60_000;
-const MAX_PENDING_NONCES = 32;
+export const DEFAULT_CODE_TTL_MS = 300_000;
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MAX_PENDING_PER_KIND = 32;
+const MAX_FAILURES = 5;
+const FAILURE_WINDOW_MS = 300_000;
 const NONCE_PATTERN = /^[a-f0-9]{16,128}$/i;
 
 export interface PairingNonceRecord {
@@ -13,14 +17,16 @@ export interface PairingNonceRecord {
 export interface PairingManagerOptions {
   ttlMs?: number;
   now?: () => number;
-  onRedeemed?: (nonce: string) => void;
+  onRedeemed?: (credential: string) => void;
 }
 
 export class PairingManager {
   private readonly ttlMs: number;
   private readonly now: () => number;
-  private readonly onRedeemed?: (nonce: string) => void;
+  private readonly onRedeemed?: (credential: string) => void;
   private readonly nonces = new Map<string, PairingNonceRecord>();
+  private readonly codes = new Map<string, number>();
+  private failures: number[] = [];
 
   constructor(options: PairingManagerOptions = {}) {
     this.ttlMs = options.ttlMs ?? DEFAULT_PAIR_TTL_MS;
@@ -29,6 +35,9 @@ export class PairingManager {
   }
 
   private pruneExpired(currentTime: number): void {
+    for (const [code, expiry] of this.codes) {
+      if (currentTime >= expiry) this.codes.delete(code);
+    }
     for (const [key, record] of this.nonces.entries()) {
       if (currentTime > record.expiresAt) {
         this.nonces.delete(key);
@@ -36,11 +45,43 @@ export class PairingManager {
     }
   }
 
+  public createCode(ttlMs = DEFAULT_CODE_TTL_MS) {
+    const now = this.now();
+    this.pruneExpired(now);
+    const expiresInMs = Math.max(30_000, Math.min(600_000, Math.trunc(ttlMs)));
+    const expiresAt = now + expiresInMs;
+    let key: string;
+    do {
+      key = Array.from({ length: 6 }, () => CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]).join('');
+    } while (this.codes.has(key));
+    if (this.codes.size >= MAX_PENDING_PER_KIND) {
+      this.codes.delete(this.codes.keys().next().value!);
+    }
+    this.codes.set(key, expiresAt);
+    return { code: key.slice(0, 3) + '-' + key.slice(3), expiresAt, expiresInMs };
+  }
+
+  public redeemCode(input: unknown): { ok: true } | { ok: false; reason: 'invalid' | 'rate_limited' } {
+    const now = this.now();
+    // One rolling budget across all clients and codes, including newly minted ones.
+    this.failures = this.failures.filter(time => now - time < FAILURE_WINDOW_MS);
+    if (this.failures.length >= MAX_FAILURES) return { ok: false, reason: 'rate_limited' };
+
+    this.pruneExpired(now);
+    const key = typeof input === 'string' && input.length <= 64 ? input.replace(/[-\s]/g, '').toUpperCase() : '';
+    if (!this.codes.delete(key)) {
+      this.failures.push(now);
+      return { ok: false, reason: 'invalid' };
+    }
+    this.onRedeemed?.(key);
+    return { ok: true };
+  }
+
   public createNonce(): { nonce: string; expiresAt: number; expiresInMs: number } {
     const currentTime = this.now();
     this.pruneExpired(currentTime);
 
-    while (this.nonces.size >= MAX_PENDING_NONCES) {
+    while (this.nonces.size >= MAX_PENDING_PER_KIND) {
       const oldestKey = this.nonces.keys().next().value;
       if (!oldestKey) break;
       this.nonces.delete(oldestKey);
@@ -91,7 +132,7 @@ export class PairingManager {
 
   public get pendingCount(): number {
     this.pruneExpired(this.now());
-    return this.nonces.size;
+    return this.nonces.size + this.codes.size;
   }
 }
 

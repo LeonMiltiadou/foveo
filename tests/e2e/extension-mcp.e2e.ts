@@ -614,6 +614,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await popupPage.bringToFront();
     await popupPage.reload({ waitUntil: 'domcontentloaded' });
     await popupPage.locator('#connection summary').click();
+    await popupPage.getByRole('button', { name: 'Use token instead' }).click();
     await popupPage.locator('#token-input').fill('wrong-token-value');
     await popupPage.locator('#save-btn').click();
     await expect(popupPage.locator('#status-badge')).toHaveText('Token mismatch');

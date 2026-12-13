@@ -1,34 +1,24 @@
-# Journey 04 - Always-On Daemon & Streamable HTTP `/mcp` with Custom Bridge URL
+# Journey 04 - Pair Chrome with a code from a running bridge
 
-## Persona & Goal
-You run your coding agents on a persistent dev box or across multiple concurrent sessions and want one always-on `--daemon` bridge serving Streamable HTTP `/mcp`, paired manually via the popup's **Bridge URL** and **Pairing token** fields.
+Act as someone whose coding agent runs on a different computer. Pair without reading or pasting the saved token. Follow the [isolation and visual checks](README.md). Never show a live code, pairing link or token in the report or screenshots.
 
-## Environment Setup (Isolated)
-1. Ensure the repo is freshly built: `npm run build:all`.
-2. Allocate an ephemeral free port (not `47832`) and isolated temp `FOVEO_DIR` and `HOME`.
-3. Spawn the real built daemon with stdin closed (`/dev/null` / `stdio: 'ignore'`):
-   `node packages/mcp/dist/cli.js --daemon --port <PORT>`
-4. Retrieve the generated token via `node packages/mcp/dist/cli.js --print-token`.
-5. Launch real Chromium with `--load-extension=<abs>/packages/extension/dist`.
+## Get a code
 
-## Steps to Execute
-1. **Verify daemon stays alive without stdin and enforces strict auth:**
-   - Send an unauthenticated `POST http://127.0.0.1:<PORT>/mcp` -> expect `401`.
-   - Send a wrong `Authorization: Bearer bad-token` request -> expect `401`.
-   - Send a cross-origin `Origin: https://evil.example` request with a valid token -> expect `403`.
-2. **Configure custom Bridge URL in the extension popup:**
-   - With an HTTP page active, open the Chrome toolbar popup.
-   - Expand **Manual / Remote HTTPS bridge**. Enter `http://127.0.0.1:<PORT>` into **Bridge URL** and an intentionally wrong token into **Pairing token**, then click **Save & Test**.
-   - Verify the badge turns amber/red **Token mismatch** with clear feedback.
-   - Replace the token with the real token from `--print-token`, click **Save & Test**, and verify the badge turns green **Connected**.
-   - Take a screenshot of the connected popup showing the custom Bridge URL.
-3. **Full pin -> Streamable HTTP `/mcp` -> resolve round-trip:**
-   - Open a local web page, activate Pin Mode, drop a pin, and click **Send to Agent**.
-   - Connect two concurrent `StreamableHTTPClientTransport` MCP clients (one authenticating via `Authorization: Bearer <token>`, the second via `X-Foveo-Token: <token>`).
-   - Call `get_pins` from Client A and verify the pin note, DOM selector, and annotated PNG image block.
-   - Call `resolve_pins` from Client B and verify Client A / `/health` and the browser overlay both reflect the resolved state.
-   - Shut down the daemon cleanly with `SIGTERM` and confirm exit code `0`.
+1. Start the built CLI with `--daemon --port <PORT>` and closed stdin. Use an ephemeral port, temporary home and store. Keep the daemon running. Read its config in memory only for the API checks.
+2. Run `node packages/mcp/dist/cli.js pair --url https://bridge.example.test/team --port <PORT> --no-open` with that same environment. Expect an immediate exit and no second listener. Check for a six-character code in two groups of three, the five-minute lifetime, a local Chrome link and a Mac link. Parse the Mac link locally. Check its URL and code match and the long-lived token is absent from both output streams. No connection to the example domain is needed.
+3. On the local daemon, verify a web Origin cannot redeem the code. Redeem it with no Origin as a native app would, using lowercase and a space instead of the dash. Check the returned token matches the config in memory. Replay must return 401. Count that failure plus four wrong codes and expect 429 on the next attempt. Verify the separate local Chrome link still works with a trusted Origin.
+4. Stop the test daemon and start a fresh one. Repeat the command with `http://localhost:<PORT>` as the target so the test uses a real reachable address that differs from the daemon's internal loopback URL.
 
-## Visual & UX Inspection Checklist
-- Inspect the popup screenshot for both the **Token mismatch** error state and the **Connected** custom-URL state.
-- Confirm the **Show/Hide** token button works cleanly and the form layout remains tidy without horizontal overflow.
+## Connect in the toolbar
+
+1. With an ordinary page active, open the unpacked extension from the toolbar. Expand **Manual / Remote HTTPS bridge**. Check **Pair & Connect** is visible and the token field is hidden. Enter the target URL. Capture the empty code form.
+2. Try a wrong code. Check for useful feedback and **Not paired**. Type the fresh code in lowercase without its dash and choose **Pair & Connect**. Confirm **Connected**, the entered URL and an empty code field. Capture the popup.
+3. Collapse the settings and stop the daemon. Confirm **Paired · Waiting** and the Copy Prompt hint. Capture the popup. Restart the daemon on the same port and store. Confirm automatic reconnection.
+4. In a separate profile check **Use token instead**, **Show** and **Hide** with a dummy value. **Save & Test** should show **Token mismatch** for a wrong token and **Connected** for the test token.
+
+## Send and resolve
+
+1. Check that unauthenticated and wrong-token requests to `/mcp` return 401 and an arbitrary web Origin returns 403 even with valid authentication.
+2. Start Pin Mode, click a button, add a note and choose **Send to Agent**. Connect two Streamable HTTP MCP clients, one with Bearer authentication and one with X-Foveo-Token.
+3. Use the first client's `get_pins` to check the note, selector and annotated PNG. Inspect the image. Use the second client's `resolve_pins` and check both the green pin and the resolved count on `/health`.
+4. Inspect the toolbar captures for clipped labels, scrollbars, contrast and any visible credentials. Shut down the test processes and remove the temporary profile and store.

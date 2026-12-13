@@ -16,7 +16,7 @@ You are a developer who just discovered Foveo. You have never configured it befo
    - With an HTTP page active, open the Chrome toolbar popup.
    - Take a screenshot.
    - Check for **Not paired**, **Start Pin Mode** and the explanation that **Copy Prompt** works without pairing.
-   - Check that optional pairing mentions Node.js 22 and npm and links to the repository’s local setup section. Open **Manual / Remote HTTPS bridge** and verify **Save & Test** fits without scrolling. Check **Show** and **Hide** with a dummy value. Close the popup.
+   - Check that optional pairing mentions Node.js 22 and npm and links to the repository’s local setup section. Open **Manual / Remote HTTPS bridge** and verify **Pair & Connect** fits without scrolling. Choose **Use token instead** and verify **Save & Test** fits too. Check **Show** and **Hide** with a dummy value. Close the popup.
 2. **Run universal `init`:**
    - Preview with `init --dry-run`, then run `init --no-skill --no-pair` on the isolated port. Check that neither creates a skill.
    - Run `node packages/mcp/dist/cli.js init --local --no-open --port <PORT>` inside the isolated `HOME` and `FOVEO_DIR`.

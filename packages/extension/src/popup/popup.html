@@ -41,15 +41,23 @@
         <form class="panel">
           <label for="server-url">Bridge URL</label>
           <input id="server-url" type="url" required spellcheck="false" autocomplete="off" />
-          <label for="token-input">Pairing token</label>
-          <div class="token-row">
-            <input id="token-input" type="password" placeholder="Paste pairing token" spellcheck="false" autocomplete="off" />
-            <button id="reveal-btn" type="button">Show</button>
+          <div id="code-fields">
+            <label for="code-input">Enter 6-character code</label>
+            <a class="code-help" href="https://github.com/LeonMiltiadou/foveo/tree/main/packages/mcp#pair-another-device" target="_blank" rel="noopener noreferrer">Get a code</a>
+            <input id="code-input" required placeholder="XXX-XXX" spellcheck="false" autocomplete="off" autocapitalize="characters" />
+          </div>
+          <div id="token-fields" hidden>
+            <label for="token-input">Pairing token</label>
+            <div class="token-row">
+              <input id="token-input" type="password" placeholder="Paste pairing token" spellcheck="false" autocomplete="off" />
+              <button id="reveal-btn" type="button">Show</button>
+            </div>
           </div>
           <div class="actions">
-            <button id="save-btn">Save &amp; Test</button>
-            <span id="save-feedback" role="status"></span>
+            <button id="save-btn">Pair &amp; Connect</button>
+            <button id="switch-method" type="button">Use token instead</button>
           </div>
+          <div id="save-feedback" role="status"></div>
         </form>
       </details>
     </section>

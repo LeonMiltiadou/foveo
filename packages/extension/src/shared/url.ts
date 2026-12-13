@@ -4,26 +4,20 @@ function isLoopbackHost(hostname: string): boolean {
   return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
 }
 
-export function normalizeServerUrl(url: string | undefined): string {
-  const trimmed = (url || DEFAULT_BRIDGE_URL).trim().replace(/\/+$/, '');
-  if (!trimmed) return DEFAULT_BRIDGE_URL;
+export function parseServerUrl(url: string): string | null {
   try {
-    const parsed = new URL(trimmed);
-    if (!parsed.hostname) {
-      return DEFAULT_BRIDGE_URL;
-    }
-    if (parsed.protocol === 'http:') {
-      if (!isLoopbackHost(parsed.hostname)) {
-        return DEFAULT_BRIDGE_URL;
-      }
-    } else if (parsed.protocol !== 'https:') {
-      return DEFAULT_BRIDGE_URL;
-    }
-    const cleanPath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
-    return `${parsed.protocol}//${parsed.host}${cleanPath}`;
+    const parsed = new URL(url);
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    if (parsed.protocol !== 'https:' &&
+        !(parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname))) return null;
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
   } catch {
-    return DEFAULT_BRIDGE_URL;
+    return null;
   }
+}
+
+export function normalizeServerUrl(url: string | undefined): string {
+  return parseServerUrl(url ?? '') ?? DEFAULT_BRIDGE_URL;
 }
 
 export function isLoopbackBridgeUrl(url: string | undefined): boolean {
