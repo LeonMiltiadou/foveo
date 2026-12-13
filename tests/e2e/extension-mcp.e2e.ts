@@ -289,7 +289,9 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await expect(popupPage.locator('#server-url')).toHaveValue(daemon.baseUrl);
     await expect(popupPage.locator('#inbox')).toBeHidden();
 
-    await expect(popupPage.locator('details[open]')).toHaveCount(0);
+    await expect(popupPage.locator('#config')).toBeHidden();
+    await popupPage.locator('#settings-btn').click();
+    await expect(popupPage.locator('#setup')).toHaveAttribute('open', '');
     await popupPage.locator('#connection summary').click();
     await expect(popupPage.locator('#code-input')).toBeEmpty();
     await popupPage.getByRole('button', { name: 'Use token instead' }).click();
@@ -297,7 +299,8 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     // Assert a boolean so a regression cannot print a credential in the failure report.
     expect(await popupPage.locator('#token-input').evaluate((input: HTMLInputElement) => !input.value)).toBe(true);
     await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
-    await popupPage.locator('#connection summary').click();
+    await popupPage.locator('#back-btn').click();
+    await expect(popupPage.locator('#config')).toBeHidden();
 
     // 5. Open the real sample app (light + dark sections + fake secret + console error)
     const appPage = await context.newPage();
@@ -625,6 +628,8 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     // 16. Verify manual Bridge URL + Save & Test in popup rejects wrong token and reconnects with valid token
     await popupPage.bringToFront();
     await popupPage.reload({ waitUntil: 'domcontentloaded' });
+    await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+    await popupPage.locator('#settings-btn').click();
     await popupPage.locator('#connection summary').click();
     await popupPage.getByRole('button', { name: 'Use token instead' }).click();
     await popupPage.locator('#token-input').fill('wrong-token-value');
