@@ -14,15 +14,15 @@ struct SendToAI: View {
     }
 
     var body: some View {
-        let title = placement == .header ? "Send All to AI" : "Send to AI"
+        let title = placement == .header ? "Send All to AI" : placement == .editor ? "Send" : "Send to AI"
         Button {
             guard Outside.allows("send-to-ai") else { return }
             showing = true
         } label: {
             HStack(spacing: 5) {
-                if placement != .header { Image(systemName: "paperplane.fill") }
+                if placement != .header { Image(systemName: "paperplane") }
                 Text(title)
-                if placement == .editor { Text("⌘↩").opacity(0.7) }
+                if placement == .editor { Keycap("⌘↩", inverted: true) }
             }
         }
         .buttonStyle(StudioButton(primary: placement != .tile, small: true))
@@ -67,7 +67,6 @@ final class SendPresentation: NSObject, NSPopoverDelegate {
     func prepare(_ session: SendPopover.Session, onClose: @escaping () -> Void) {
         self.session = session
         self.onClose = onClose
-        popover.appearance = NSAppearance(named: .darkAqua)
         popover.delegate = self
         popover.behavior = .transient
         let content = SendPopover(session: session) { [weak self] in
@@ -197,13 +196,13 @@ struct SendPopover: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 FoveoMark()
-                Text("Send to AI").font(.headline)
+                Text("Send to AI").font(.system(size: 15, weight: .semibold))
                 Spacer()
                 Text("\(shots.count) screenshot\(shots.count == 1 ? "" : "s")").foregroundStyle(.secondary)
             }
             switch session.state {
             case .sent(let message):
-                Label(message, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                HStack { Circle().fill(FoveoTheme.ready).frame(width: 6, height: 6); Text(message) }
             case .checking:
                 HStack {
                     ProgressView().controlSize(.small)
@@ -227,8 +226,8 @@ struct SendPopover: View {
                     }
                 }
             case .copied(let queued):
-                Label("Copied for AI · Connect an agent for 1-click send", systemImage: "checkmark.circle.fill")
-                    .font(.callout).foregroundStyle(FoveoTheme.cyan).fixedSize(horizontal: false, vertical: true)
+                Label("Copied. Connect an agent to send directly.", systemImage: "checkmark.circle.fill")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if !queued {
                     Text("Couldn’t save to the local inbox. Paste the copy into your chat.").foregroundStyle(.secondary)
                 }
@@ -240,7 +239,7 @@ struct SendPopover: View {
             case .connected(let targets):
                 if session.pinCount > 0 {
                     Label("\(session.pinCount) pin note\(session.pinCount == 1 ? "" : "s") attached",
-                          systemImage: "list.number").foregroundStyle(FoveoTheme.cyan).monospacedDigit()
+                          systemImage: "list.number").foregroundStyle(.secondary).monospacedDigit()
                 }
                 if !targets.isEmpty {
                     Picker("Send to", selection: $session.target) {
@@ -255,8 +254,8 @@ struct SendPopover: View {
                 }
                 TextField("Add instructions (optional)", text: $note, axis: .vertical)
                     .lineLimit(3...6).textFieldStyle(.plain).focused($focused)
-                    .padding(12).studioCard(radius: 10, fill: FoveoTheme.card)
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(focused ? FoveoTheme.cyan : .clear))
+                    .padding(12).studioCard(radius: 8, fill: FoveoTheme.canvas)
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(focused ? FoveoTheme.accent : .clear))
                     .onAppear { focused = true }
                     .disabled(sending)
                 Text(session.target == nil ? "Paste the copied prompt into your AI chat." : "A prompt will also be copied.")
@@ -272,7 +271,7 @@ struct SendPopover: View {
                 .disabled(sending)
             }
         }
-        .padding(16).frame(width: 348).studioChrome()
+        .padding(18).frame(width: 348).studioChrome(FoveoTheme.card)
         // Report the full ideal height to the popover even under its previous size proposal.
         .fixedSize(horizontal: false, vertical: true)
         .task {

@@ -2,6 +2,10 @@ import AppKit
 
 // Render the same vector mark as Chrome, with the inset used by macOS Dock icons.
 let mark = try String(contentsOfFile: "../../packages/extension/public/icons/foveo.svg", encoding: .utf8)
+    .replacingOccurrences(of: ##"<rect([^>]*?)fill="#[0-9a-fA-F]{6}""##, with: ##"<rect$1fill="#1D1D1F""##, options: .regularExpression)
+    .replacingOccurrences(of: ##"stroke="#[0-9a-fA-F]{6}""##, with: ##"stroke="#F5F5F7""##, options: .regularExpression)
+    .replacingOccurrences(of: ##"<circle([^>]*?)fill="#[0-9a-fA-F]{6}""##, with: ##"<circle$1fill="#E0523C""##, options: .regularExpression)
+
 func render(_ svg: String, size: Int, inset: CGFloat, path: String) throws {
     let image = NSImage(data: Data(svg.utf8))!
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
@@ -17,6 +21,6 @@ func render(_ svg: String, size: Int, inset: CGFloat, path: String) throws {
 
 try render(mark, size: 1024, inset: 100, path: CommandLine.arguments[1])
 let template = mark.replacingOccurrences(of: "<rect[^>]+/>", with: "", options: .regularExpression)
-    .replacingOccurrences(of: "#38bdf8", with: "#000000").replacingOccurrences(of: "#f8fafc", with: "#000000")
+    .replacingOccurrences(of: "#[0-9a-fA-F]{6}", with: "#000000", options: .regularExpression)
 try render(template, size: 36, inset: 0, path: "Resources/MenuBarTemplate@2x.png")
 try render(template, size: 18, inset: 0, path: "Resources/MenuBarTemplate.png")

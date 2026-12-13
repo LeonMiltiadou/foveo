@@ -14,7 +14,7 @@ struct BridgeTests {
         Usage.noteSource(CaptureSource(app: "Preview", window: "Layout"), for: url)
         let edits = Markup(items: [
             Annotation(tool: .redact, points: [.zero, CGPoint(x: 40, y: 20)], color: .redactFill, width: 4),
-            Annotation(tool: .counter, points: [CGPoint(x: 90, y: 80)], color: .sky, width: 4, text: note, number: 1),
+            Annotation(tool: .counter, points: [CGPoint(x: 90, y: 80)], color: .coral, width: 4, text: note, number: 1),
         ])
         #expect(edits.save(for: url))
         return url

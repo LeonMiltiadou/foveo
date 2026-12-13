@@ -142,7 +142,7 @@ private struct GhostCard: View {
         .clipShape(RoundedRectangle(cornerRadius: Layout.corner, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Layout.corner, style: .continuous)
-                .strokeBorder(.white.opacity(0.15), lineWidth: 1)
+                .strokeBorder(FoveoTheme.border, lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
     }
@@ -161,15 +161,16 @@ private struct MiniStack: View {
         } label: {
             HStack(spacing: 4) {
                 FoveoMark(size: 30)
-                Text("\(store.shots.count)").font(.headline.monospacedDigit()).foregroundStyle(.white)
+                Text("\(store.shots.count)").font(.headline.monospacedDigit()).foregroundStyle(FoveoTheme.ink)
             }
             .frame(width: Layout.miniW, height: Layout.miniH)
-            .studioCard(radius: 16, fill: FoveoTheme.canvas.opacity(0.96))
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(FoveoTheme.cyan.opacity(hover ? 1 : 0.35)))
+            .studioCard(radius: 12, fill: FoveoTheme.card)
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(hover ? FoveoTheme.border : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .stackTarget(.shrunk)
+        .compositingGroup()
         .scaleEffect(hover ? 1.06 : 1, anchor: .bottomLeading)
         .shadow(color: .black.opacity(0.3), radius: hover ? 10 : 6, y: 3)
         .animation(.easeOut(duration: 0.12), value: hover)
@@ -215,8 +216,7 @@ private struct ExpandedStack: View {
             .padding(.leading, 14)
             .padding(.trailing, 6)
             .frame(width: Layout.cardW, height: Layout.headerH)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1))
+            .studioCard(radius: 10)
             .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
             .padding(.horizontal, Layout.pad)
 

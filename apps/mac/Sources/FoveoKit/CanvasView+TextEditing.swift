@@ -43,13 +43,8 @@ extension CanvasView: NSTextFieldDelegate {
             field.usesSingleLineMode = true
             let remove = NSButton(image: NSImage(systemSymbolName: "trash", accessibilityDescription: "Delete pin")!,
                                   target: self, action: #selector(removePin))
-            remove.isBordered = false
-            remove.wantsLayer = true
-            remove.layer?.cornerRadius = 13
-            remove.layer?.backgroundColor = RGBA.slate.ns.cgColor
-            remove.layer?.borderWidth = 1
-            remove.layer?.borderColor = RGBA.white.ns.cgColor
-            remove.contentTintColor = .white
+            remove.bezelStyle = .circular
+            remove.contentTintColor = FoveoTheme.text
             remove.refusesFirstResponder = true
             remove.toolTip = "Delete pin"
             textEdit?.removeButton = remove

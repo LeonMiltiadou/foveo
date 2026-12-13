@@ -156,11 +156,10 @@ enum MarkupRenderer {
         let radius = a.counterRadius
         RGBA.white.ns.setFill()
         NSBezierPath(ovalIn: a.bounds).fill()
-        NSShadow().set()
-        for (fraction, color) in [(0.06, RGBA.sky), (0.19, RGBA.slate)] {
-            color.ns.setFill()
-            NSBezierPath(ovalIn: a.bounds.insetBy(dx: radius * fraction, dy: radius * fraction)).fill()
-        }
+        NSGraphicsContext.current?.cgContext.setShadow(offset: .zero, blur: 0, color: nil)
+        RGBA.coral.ns.setFill()
+        let collar = radius * 0.1
+        NSBezierPath(ovalIn: a.bounds.insetBy(dx: collar, dy: collar)).fill()
         drawNumber(a)
     }
 
@@ -216,7 +215,7 @@ enum MarkupRenderer {
         }
         let inset = pin.counterRadius * 0.2
         NSBezierPath(ovalIn: pin.bounds.insetBy(dx: inset, dy: inset)).addClip()
-        RGBA.slate.ns.setFill()
+        RGBA.coral.ns.setFill()
         pin.bounds.fill()
         drawNumber(pin)
     }

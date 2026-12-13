@@ -95,8 +95,7 @@ final class FoveoStudioWindow: NSWindowController, NSWindowDelegate {
             backing: .buffered, defer: false
         )
         window.title = "Foveo Studio"
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = RGBA.slate.ns
+        window.backgroundColor = FoveoTheme.background
         window.titlebarAppearsTransparent = true
         window.contentMinSize = NSSize(width: 900, height: 510)
         window.isReleasedWhenClosed = false
