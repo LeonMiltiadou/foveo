@@ -150,3 +150,6 @@ label { display: block; margin-bottom: 4px }
 #receipts button { font-size: 11px; padding: 3px 4px; background: #1e293b }
 .app:has(#connection[open]) #inbox,
 .app:has(#setup[open], #connection[open]) #counts-row { display: none }
+
+.actions[hidden], #switch-method[hidden] { display: none }
+#tailscale.is-ok { color: #67dfaf }

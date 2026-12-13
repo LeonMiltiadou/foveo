@@ -153,6 +153,7 @@ export type RuntimeMessage =
   | { type: 'GET_TARGETS' }
   | { type: 'GET_ORIGIN_TARGET'; origin: string }
   | { type: 'SET_ORIGIN_TARGET'; origin: string; targetId: string | null }
+  | { type: 'PAIR_WITH_TAILSCALE'; bridgeUrl: string }
   | { type: 'PAIR_WITH_CODE'; bridgeUrl: string; code: string }
   | { type: 'PAIR_WITH_NONCE'; bridgeUrl: string; nonce: string }
   | { type: 'CAPTURE_VIEWPORT' }

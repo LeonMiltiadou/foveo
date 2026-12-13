@@ -6,6 +6,7 @@ import { BRIDGE_HOST, SERVER_VERSION, verifyToken } from './config.js';
 import { DEFAULT_PAIR_TTL_MS, PairingManager, renderPairingPageHtml } from './pairing.js';
 import { InitializeRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Clients } from './clients.js';
+import { offersTailscalePair, verifyTailscale } from './tailscale.js';
 import { Devices } from './devices.js';
 import { createPinMcpServer, devicePairing } from './server.js';
 import type { PinStore } from './store.js';
@@ -341,6 +342,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
   const { store, token } = options;
   const clients = options.clients ?? new Clients();
   const devices = new Devices(store);
+  let tailscaleAttempts: number[] = [];
   const publicOrigin = options.publicUrl && new URL(options.publicUrl).origin;
   function authenticateDevice(provided?: string) {
     try {
@@ -389,6 +391,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           ok: true,
           service: 'foveo',
           proof: computeIdentifyProof(token, challenge),
+          tailscalePair: await offersTailscalePair(req, actualPort),
         },
         origin,
       );
@@ -414,7 +417,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       return;
     }
 
-    if (pathname === '/pair/redeem') {
+    if (pathname === '/pair/redeem' || pathname === '/pair/tailscale') {
       // Only a configured bridge origin is trusted, never a URL supplied in chat.
       const checkPairOrigin = (o?: string) => isAllowedPairRedeemOrigin(o, actualPort) || (!!o && o === publicOrigin);
       if (origin !== undefined && !checkPairOrigin(origin)) {
@@ -437,6 +440,29 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       }
 
       try {
+        if (pathname === '/pair/tailscale') {
+          const now = Date.now();
+          tailscaleAttempts = tailscaleAttempts.filter(time => now - time < 60_000);
+          if (tailscaleAttempts.length >= 20) {
+            res.setHeader('Retry-After', Math.ceil((tailscaleAttempts[0] + 60_000 - now) / 1000));
+            sendJson(res, 429, { ok: false, error: 'Too many attempts. Try again in a minute.' }, origin, checkPairOrigin);
+            return;
+          }
+          tailscaleAttempts.push(now);
+          const input = await readJsonBody(req) as { label?: string };
+          if (!input || typeof input !== 'object' || Array.isArray(input) ||
+              (input.label !== undefined && typeof input.label !== 'string')) {
+            throw new HttpError(400, 'Expected an optional device label.');
+          }
+          const peer = await verifyTailscale(req, actualPort, input.label);
+          if (!peer) {
+            throw new HttpError(403, 'Could not verify this device through Tailscale Serve. Use a pairing code instead.');
+          }
+          if (!res.destroyed) {
+            sendJson(res, 200, { ok: true, ...peer, ...devices.issue(peer.label) }, origin, checkPairOrigin);
+          }
+          return;
+        }
         const body = (await readJsonBody(req)) as { nonce?: string; code?: unknown };
         if (body?.code !== undefined) {
           const result = pairing.redeemCode(body.code);
@@ -445,7 +471,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
             return;
           }
           // The caller knows the remote URL. Our local address may point at a different machine.
-          sendJson(res, 200, { ok: true, token: result.invite ? devices.issue(result.invite.label) : token }, origin, checkPairOrigin);
+          sendJson(res, 200, { ok: true, token: result.invite ? devices.issue(result.invite.label).token : token }, origin, checkPairOrigin);
           return;
         }
 
@@ -462,7 +488,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           return;
         }
         sendJson(res, 200, {
-          ok: true, token: result.invite ? devices.issue(result.invite.label) : token,
+          ok: true, token: result.invite ? devices.issue(result.invite.label).token : token,
           bridgeUrl: result.invite?.url ?? bridgeUrl,
         }, origin, checkPairOrigin);
       } catch (err: unknown) {

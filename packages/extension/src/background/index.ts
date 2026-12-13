@@ -268,18 +268,22 @@ async function handleSendPins(payload: SendPinsPayload): Promise<SendPinsResult>
 
 async function handlePair(
   bridgeUrl: string,
-  credential: { nonce: string } | { code: string },
+  credential: { nonce: string } | { code: string } | 'tailscale',
 ): Promise<{ ok: boolean; bridgeUrl?: string; health?: BridgeHealthResult; error?: string }> {
   const normalizedBridgeUrl = parseServerUrl(bridgeUrl);
   if (!normalizedBridgeUrl) return { ok: false, error: 'Use an HTTPS or local bridge URL.' };
+  const tailscale = credential === 'tailscale';
+  if (tailscale && !normalizedBridgeUrl.startsWith('https://')) {
+    return { ok: false, error: 'Tailscale requires an HTTPS bridge.' };
+  }
   let response: Response;
   try {
-    response = await fetch(`${normalizedBridgeUrl}/pair/redeem`, {
+    response = await fetch(`${normalizedBridgeUrl}/pair/${tailscale ? 'tailscale' : 'redeem'}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(credential),
+      body: JSON.stringify(tailscale ? {} : credential),
       redirect: 'error',
       signal: AbortSignal.timeout(8000),
     });
@@ -294,6 +298,11 @@ async function handlePair(
   };
 
   if (!response.ok || !data?.ok || typeof data.token !== 'string' || !data.token.trim()) {
+    if (tailscale) {
+      return { ok: false, error: response.status === 429
+        ? 'Too many attempts. Try again in a minute.'
+        : 'Tailscale couldn’t verify this device. Try a code.' };
+    }
     if ('code' in credential) {
       const error = response.status === 429 ? 'Too many attempts. Try again in 5 minutes.'
         : response.status === 401 ? 'Invalid or expired code. Ask your agent for a new code.'
@@ -307,12 +316,12 @@ async function handlePair(
   }
 
   // A remote bridge may report its own loopback address behind an HTTPS proxy.
-  const saved = await saveSettings({
-    serverUrl: normalizedBridgeUrl,
-    token: data.token.trim(),
-  });
-
+  const saved = { serverUrl: normalizedBridgeUrl, token: data.token.trim() };
   const health = await checkBridgeHealth(saved);
+  if (tailscale && health.status !== 'connected') {
+    return { ok: false, error: 'Couldn’t confirm the connection. Try a code.' };
+  }
+  await saveSettings(saved);
   if (health.status !== 'connected') {
     return {
       ok: false,
@@ -431,6 +440,14 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         sendResponse({ ok: true });
         return;
       }
+
+      case 'PAIR_WITH_TAILSCALE':
+        if (sender.url !== chrome.runtime.getURL('popup.html')) {
+          sendResponse({ ok: false, error: 'Connect from the Foveo popup.' });
+          return;
+        }
+        sendResponse(await handlePair(message.bridgeUrl, 'tailscale'));
+        return;
 
       case 'PAIR_WITH_CODE':
       case 'PAIR_WITH_NONCE': {

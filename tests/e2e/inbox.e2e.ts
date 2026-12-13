@@ -1,5 +1,3 @@
-import { execFileSync } from 'node:child_process';
-import { createHash, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { request as forward } from 'node:http';
 import { createServer } from 'node:https';
@@ -11,7 +9,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { preview } from 'vite';
 import {
   type DaemonHandle, getFreePort, launchChromiumWithExtension, makeTempDir, removeDirSafe,
-  runBuiltCli, startBuiltDaemon, MINIMAL_PNG_DATA_URL,
+  runBuiltCli, startBuiltDaemon, MINIMAL_PNG_DATA_URL, testCertificate,
 } from './helpers.js';
 import { inspectPopup } from './toolbar.js';
 
@@ -201,16 +199,12 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
 
 test('Chrome asks before pairing through a real HTTPS reverse proxy and keeps its URL prefix', async () => {
   const home = makeTempDir('foveo-proxy-');
-  const key = join(home, 'key.pem');
-  const cert = join(home, 'cert.pem');
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-    '-subj', '/CN=localhost', '-keyout', key, '-out', cert], { stdio: 'ignore' });
-  const publicKey = new X509Certificate(readFileSync(cert)).publicKey.export({ type: 'spki', format: 'der' });
-  const browser = await launchChromiumWithExtension(join(home, 'profile'), 1, createHash('sha256').update(publicKey).digest('base64'));
+  const { tls, fingerprint } = testCertificate(home);
+  const browser = await launchChromiumWithExtension(join(home, 'profile'), 1, fingerprint);
   const daemon = await startBuiltDaemon({ homeDir: home, storeDir: join(home, 'store'), port: await getFreePort(),
     publicUrl: 'https://default.example.test' });
   const agent = await connect(daemon, 'Editor');
-  const proxy = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+  const proxy = createServer(tls, (req, res) => {
     if (!req.url?.startsWith('/team/')) return res.writeHead(404).end();
     const upstream = forward(daemon.baseUrl + req.url.slice('/team'.length), {
       method: req.method, headers: req.headers,
