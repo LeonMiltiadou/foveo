@@ -106,11 +106,17 @@ input {
 #reveal-btn { font-size: 11px; padding: 5px 7px }
 input { width: 100%; padding: 9px; font: 12px/16px Arial, sans-serif; display: block }
 label { display: block; margin-bottom: 4px }
-input + label { margin-top: 10px }
+#code-fields, #token-fields { margin-top: 9px }
+#code-fields:not([hidden]) { display: grid; grid-template-columns: 1fr auto }
+#code-input { grid-column: 1 / -1; font: 600 15px/16px ui-monospace, monospace; letter-spacing: 2px; text-transform: uppercase }
+#code-input::placeholder { color: #94a3b8 }
+#switch-method { background: none; border: 0; padding: 6px 3px; color: #bac9dc; font-weight: 500 }
+#switch-method:hover { text-decoration: underline }
+#save-feedback:not(:empty) { margin-top: 6px }
 .token-row { position: relative }
 #token-input { padding-right: 64px }
 #reveal-btn { position: absolute; right: 4px; top: 4px; background: #334155 }
 .actions { margin-top: 12px; gap: 12px }
-#save-btn { color: white }
-.is-err { color: #bae6fd }
+#save-btn { background: var(--accent); color: #0f172a; flex: 1 }
+.is-err { color: #ffca75 }
 @media (prefers-reduced-motion: reduce) { *, *::after { transition: none !important; animation: none !important } }

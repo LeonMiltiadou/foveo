@@ -31,10 +31,28 @@ Add flags to the last command as needed.
 | `node packages/mcp/dist/cli.js` | Start the stdio MCP server and localhost bridge (`127.0.0.1:47832`) |
 | `node packages/mcp/dist/cli.js init --local --no-open` | Configure detected agents and print the pairing link |
 | `node packages/mcp/dist/cli.js status` | Check bridge health, configured agents, installed skills and open batches |
-| `node packages/mcp/dist/cli.js pair --no-open` | Print a fresh pairing link |
+| `node packages/mcp/dist/cli.js pair --no-open` | Print a short code, Mac link and local Chrome link |
 | `node packages/mcp/dist/cli.js --daemon` | Run an HTTP-only bridge with Streamable HTTP MCP at `/mcp` |
 | `node packages/mcp/dist/cli.js --setup` | Print the private pairing token and manual configuration |
 | `node packages/mcp/dist/cli.js --print-token` | Print only the private pairing token |
+
+## Pair another device
+
+Run this in the source folder on the computer running the bridge. Replace the example address with the HTTPS address you already use to reach that bridge.
+
+```sh
+node packages/mcp/dist/cli.js pair --url https://bridge.example.com --no-open
+```
+
+If you installed the CLI, use `foveo pair` with the same flags. For a local connection, leave out `--url` or use HTTP with `127.0.0.1` or `localhost`. Use `--port` if your bridge runs on a different local port.
+
+- **Chrome** - open Foveo, expand **Manual / Remote HTTPS bridge** (or **Connection settings**), enter the bridge URL and the six-character code, then click **Pair & Connect**. Spaces, the dash and letter case are optional. **Use token instead** still accepts an existing token.
+- **Mac** - on a version that supports pairing links, open the printed `foveo://pair` link on your Mac. It contains the bridge URL and the same single-use code.
+- **Chrome on the bridge computer** - the separate local link works for 60 seconds. The CLI opens this link automatically unless you pass `--no-open` or `--url`.
+
+Keep the code and links private. A code works once for five minutes. Run the command again for each device. Five failed attempts in five minutes temporarily pause code pairing across the bridge. Existing connections and local Chrome links keep working.
+
+The CLI contacts the local bridge to create the code. `--url` sets the address the Mac will use. It doesn't expose the bridge or set up HTTPS. Without a running bridge, the command serves a temporary one until pairing succeeds or the code expires. Open your agent or start the daemon afterwards. Chrome shows **Paired · Waiting** while the bridge is offline.
 
 ## Persistent Daemon & Streamable HTTP `/mcp`
 
@@ -47,6 +65,12 @@ node packages/mcp/dist/cli.js --daemon
 - Serves Streamable HTTP MCP at `POST /mcp` (authenticate with `Authorization: Bearer <token>` or `X-Foveo-Token: <token>`).
 - Serves the Chrome extension bridge on the same port (`/health`, `/pins`, `/pins/resolve`, `/targets`, `/pair`).
 - Shares the same disk store (`~/.foveo`) and MCP tools (`get_pins`, `resolve_pins`, `clear_pins`) with numbered batch isolation (`#1`, `#2`, ...).
+
+### Pairing API
+
+Send an authenticated `POST /pair/code` with `X-Foveo-Token` or a Bearer token. The optional JSON field `ttlMs` defaults to 300000 and is limited to 30000 through 600000. The response includes `code`, `expiresAt` (Unix milliseconds) and `expiresInMs`. The bridge keeps the 32 newest pending codes in memory.
+
+Send `POST /pair/redeem` with JSON `{ "code": "<short code>" }` to exchange the code for the token. Keep the address you used to connect, as a proxy may forward requests to a different internal address. Native clients can omit Origin for codes. Browser clients must use the extension or local bridge origin. An invalid, expired or used code returns 401. A paused exchange returns 429 with `rate_limited`.
 
 ## Desktop and browser submissions
 

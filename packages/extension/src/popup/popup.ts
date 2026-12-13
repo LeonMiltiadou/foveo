@@ -1,4 +1,5 @@
-import { DEFAULT_BRIDGE_URL, type BridgeHealthResult, type ExtensionSettings } from '../shared/types';
+import { parseServerUrl } from '../shared/url';
+import { DEFAULT_BRIDGE_URL, type BridgeHealthResult } from '../shared/types';
 
 const statusBadge = document.getElementById('status-badge') as HTMLSpanElement;
 const toggleBtn = document.getElementById('toggle-btn') as HTMLButtonElement;
@@ -9,6 +10,10 @@ const countsRow = document.getElementById('counts-row') as HTMLDivElement;
 const openCountEl = document.getElementById('open-count') as HTMLElement;
 const resolvedCountEl = document.getElementById('resolved-count') as HTMLElement;
 const serverUrlInput = document.getElementById('server-url') as HTMLInputElement;
+const codeFields = document.getElementById('code-fields')!;
+const tokenFields = document.getElementById('token-fields')!;
+const codeInput = document.querySelector<HTMLInputElement>('#code-input')!;
+const switchMethod = document.querySelector<HTMLButtonElement>('#switch-method')!;
 const tokenInput = document.getElementById('token-input') as HTMLInputElement;
 const revealBtn = document.getElementById('reveal-btn') as HTMLButtonElement;
 const saveBtn = document.getElementById('save-btn') as HTMLButtonElement;
@@ -30,7 +35,7 @@ function renderHealth(health: BridgeHealthResult): void {
     pageHint.textContent = health.status === 'offline'
       ? 'Paired. Connects automatically when your agent session opens, or use Copy Prompt anytime.'
       : health.status === 'unauthorized'
-        ? 'Check your pairing token or pair again from source.'
+        ? 'Pair again with a fresh code or check your token.'
         : defaultHint;
   }
   connectionLabel.textContent = connected || health.status === 'offline' ? 'Connection settings' : 'Manual / Remote HTTPS bridge';
@@ -51,13 +56,6 @@ function renderHealth(health: BridgeHealthResult): void {
       batchCount.append(' · ', done, ' resolved');
     }
   }
-  saveFeedback.className = connected ? 'is-ok' : health.status === 'offline' ? 'is-offline' : 'is-err';
-  saveFeedback.textContent = {
-    connected: 'Bridge connected.',
-    unauthorized: 'Check the pairing token.',
-    unconfigured: tokenInput.value ? 'Paste your pairing token.' : '',
-    offline: 'Saved. Waiting for your agent.',
-  }[health.status];
 }
 
 async function refreshHealth(): Promise<void> {
@@ -67,12 +65,11 @@ async function refreshHealth(): Promise<void> {
 }
 
 async function init(): Promise<void> {
-  const [settings, tabState] = await Promise.all([
-    chrome.runtime.sendMessage({ type: 'GET_SETTINGS' }) as Promise<ExtensionSettings>,
+  const [serverUrl, tabState] = await Promise.all([
+    chrome.runtime.sendMessage({ type: 'GET_BRIDGE_URL' }) as Promise<string>,
     chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TAB_STATE' }),
   ]);
-  serverUrlInput.value = settings?.serverUrl || DEFAULT_BRIDGE_URL;
-  tokenInput.value = settings?.token || '';
+  serverUrlInput.value = serverUrl || DEFAULT_BRIDGE_URL;
   if (navigator.platform.includes('Mac')) toggleBtn.querySelector('kbd')!.textContent = 'Option+Shift+P';
   toggleBtn.disabled = !tabState?.supported;
   if (!tabState?.supported) {
@@ -88,6 +85,20 @@ async function init(): Promise<void> {
     if (!saveBtn.disabled) void refreshHealth();
   }, 4000);
 }
+
+switchMethod.addEventListener('click', () => {
+  const useToken = tokenFields.hidden;
+  tokenFields.hidden = !useToken;
+  codeFields.hidden = useToken;
+  codeInput.required = !useToken;
+  tokenInput.required = useToken;
+  switchMethod.textContent = useToken ? 'Use code instead' : 'Use token instead';
+  saveBtn.textContent = useToken ? 'Save & Test' : 'Pair & Connect';
+  saveFeedback.textContent = '';
+  tokenInput.type = 'password';
+  revealBtn.textContent = 'Show';
+  (useToken ? tokenInput : codeInput).focus();
+});
 
 connection.addEventListener('toggle', () => {
   tokenInput.type = 'password';
@@ -114,31 +125,55 @@ revealBtn.addEventListener('click', () => {
   revealBtn.textContent = isHidden ? 'Hide' : 'Show';
 });
 
-document.querySelector('form')!.addEventListener('submit', async (event) => {
+const form = document.querySelector('form')!;
+form.addEventListener('input', () => { saveFeedback.textContent = ''; });
+form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  ++healthRequest;
-  saveBtn.disabled = true;
-  saveFeedback.className = 'feedback';
-  saveFeedback.textContent = 'Checking...';
-  try {
-    const res = (await chrome.runtime.sendMessage({
-      type: 'SAVE_SETTINGS',
-      settings: {
-        serverUrl: serverUrlInput.value.trim() || DEFAULT_BRIDGE_URL,
-        token: tokenInput.value.trim(),
-      },
-    })) as { settings: ExtensionSettings; health: BridgeHealthResult };
+  if (saveBtn.disabled) return;
+  const serverUrl = parseServerUrl(serverUrlInput.value);
+  const useCode = tokenFields.hidden;
+  const code = codeInput.value.replace(/[-\s]/g, '').toUpperCase();
+  saveFeedback.className = 'is-err';
+  if (!serverUrl) {
+    saveFeedback.textContent = 'Use an HTTPS or local bridge URL.';
+    return;
+  }
+  if (!useCode && !tokenInput.value.trim()) {
+    saveFeedback.textContent = 'Paste your pairing token.';
+    return;
+  }
+  if (useCode && !/^[A-HJ-NP-Z2-9]{6}$/.test(code)) {
+    saveFeedback.textContent = 'Enter 6 characters without I, O, 1 or 0.';
+    return;
+  }
 
-    if (res?.settings) {
-      serverUrlInput.value = res.settings.serverUrl;
+  ++healthRequest;
+  saveBtn.disabled = switchMethod.disabled = true;
+  saveFeedback.className = '';
+  saveFeedback.textContent = 'Checking…';
+  try {
+    const result = await chrome.runtime.sendMessage(useCode
+      ? { type: 'PAIR_WITH_CODE', bridgeUrl: serverUrl, code }
+      : { type: 'SAVE_SETTINGS', settings: { serverUrl, token: tokenInput.value.trim() } }
+    ) as { health?: BridgeHealthResult; error?: string };
+    if (!result?.health) {
+      saveFeedback.className = 'is-err';
+      saveFeedback.textContent = result?.error || 'Pairing failed. Check the bridge URL.';
+      return;
     }
-    if (res?.health) {
-      renderHealth(res.health);
+    serverUrlInput.value = result.health.serverUrl;
+    codeInput.value = tokenInput.value = '';
+    saveFeedback.textContent = '';
+    renderHealth(result.health);
+    if (result.health.status === 'unauthorized') {
+      saveFeedback.className = 'is-err';
+      saveFeedback.textContent = 'Pair again or check your token.';
     }
   } catch {
+    saveFeedback.className = 'is-err';
     saveFeedback.textContent = 'Could not test the bridge.';
   } finally {
-    saveBtn.disabled = false;
+    saveBtn.disabled = switchMethod.disabled = false;
   }
 });
 

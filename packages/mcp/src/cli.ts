@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { probeExistingBridge, requestPairNonceFromRunningBridge, startBridge } from './bridge.js';
+import { probeExistingBridge, requestPairCodeFromRunningBridge, requestPairNonceFromRunningBridge, startBridge } from './bridge.js';
 import {
   BRIDGE_HOST,
   DEFAULT_PORT,
@@ -14,7 +14,7 @@ import {
   resolveTargetsUrl,
 } from './config.js';
 import { configuredAgents, configureAgents, formatInitSummary, installedSkills, openUrlInBrowser, serverEntry, upsertCodexTomlText } from './init.js';
-import { DEFAULT_PAIR_TTL_MS, pairCommand, PairingManager } from './pairing.js';
+import { DEFAULT_CODE_TTL_MS, DEFAULT_PAIR_TTL_MS, pairCommand, PairingManager } from './pairing.js';
 import { createPinMcpServer } from './server.js';
 import { PinStore } from './store.js';
 
@@ -27,7 +27,7 @@ function printHelp(): void {
       '  foveo                 Start the stdio MCP server and localhost bridge',
       '  foveo init [flags]    Auto-configure installed coding agents and pair Chrome extension',
       '  foveo status          Check the bridge, pairing, agents and open batches',
-      '  foveo pair [flags]    Open a 1-click pairing link for the Chrome extension',
+      '  foveo pair [flags]    Get a short pairing code, Mac link and local Chrome link',
       '  foveo --daemon        Run persistent HTTP bridge + Streamable HTTP /mcp endpoint (no stdio)',
       '  foveo --setup         Print pairing token and manual MCP config snippets',
       '  foveo --print-token   Print only the local pairing token',
@@ -37,6 +37,7 @@ function printHelp(): void {
       '  --dry-run                         Show detected agents and planned edits without writing files',
       '  --only <agents>                   Comma-separated list: claude-code,codex,gemini,antigravity,cursor,windsurf,claude-desktop,pi',
       '  --local                           Register this build (default in a source checkout)',
+      '  --url <url>                       Bridge address for the Mac link (pair only, HTTPS or loopback)',
       '  --no-open                         Print the pairing link without opening the browser',
       '  --no-skill                        Skip installing the foveo skill',
       '  --no-pair                         Configure agents only (skip browser pairing step)',
@@ -121,38 +122,58 @@ function parsePortOverride(args: string[]): number | undefined {
   return parsed;
 }
 
+function pairingTarget(raw: string): string {
+  const parsed = URL.canParse(raw) ? new URL(raw) : null;
+  if (!parsed || parsed.port === '0' || parsed.username || parsed.password || parsed.search || parsed.hash ||
+      !(parsed.protocol === 'https:' || (parsed.protocol === 'http:' &&
+        ['127.0.0.1', 'localhost'].includes(parsed.hostname)))) {
+    throw new Error('Use HTTPS or local HTTP (127.0.0.1 or localhost) with a valid port and no credentials, query or fragment.');
+  }
+  return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+}
+
 async function runPairFlow(options: {
   token: string;
   baseDir: string;
   port: number;
   noOpen: boolean;
-  timeoutMs?: number;
+  codeTarget?: string;
 }): Promise<boolean> {
   const host = BRIDGE_HOST;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_PAIR_TTL_MS;
+  const timeoutMs = options.codeTarget ? DEFAULT_CODE_TTL_MS : DEFAULT_PAIR_TTL_MS;
 
-  function showLink(pairUrl: string, expiresInMs: number): void {
-    process.stdout.write(`Pairing link (expires in ${Math.round(expiresInMs / 1000)}s):\n  ${pairUrl}\n`);
+  function showLinks(pairUrl: string, expiresInMs: number, code?: string): void {
+    if (options.codeTarget && code) {
+      const macLink = `foveo://pair?url=${encodeURIComponent(options.codeTarget)}&code=${code}`;
+      process.stdout.write(`Pairing code (valid 5 min): ${code}\n1-click Mac link: ${macLink}\n`);
+    }
+    process.stdout.write(`Local Chrome pairing link (expires in ${Math.round(expiresInMs / 1000)}s):\n  ${pairUrl}\n`);
     if (!options.noOpen) openUrlInBrowser(pairUrl);
-    process.stdout.write('Open the link in Chrome if it did not open there automatically.\n');
+    process.stdout.write('Use the Chrome link on this computer only.\n');
   }
 
-  // 1. Reuse an already-running bridge if one is listening on this port
-  const existing = await requestPairNonceFromRunningBridge(host, options.port, options.token);
-  if (existing.ok) {
+  async function reuseBridge(): Promise<boolean | undefined> {
+    const existing = await requestPairNonceFromRunningBridge(host, options.port, options.token);
+    if (!existing.ok) return undefined;
     process.stdout.write(`Reusing running bridge at http://${host}:${options.port}\n`);
-    showLink(existing.pairUrl, existing.expiresInMs);
-    return true;
+    const code = options.codeTarget ? await requestPairCodeFromRunningBridge(host, options.port, options.token) : undefined;
+    if (code === null) {
+      process.stderr.write('Could not create a code. Update and restart the running bridge to enable short codes.\n');
+    }
+    showLinks(existing.pairUrl, existing.expiresInMs, code ?? undefined);
+    return code !== null;
   }
 
-  // 2. Otherwise spin up a short-lived pairing server until redeemed or timed out
+  const reused = await reuseBridge();
+  if (reused !== undefined) return reused;
+
+  // Keep the temporary bridge alive for the longest advertised lifetime.
   let markPaired: (() => void) | null = null;
   const pairedPromise = new Promise<'paired'>((resolve) => {
     markPaired = () => resolve('paired');
   });
 
   const pairing = new PairingManager({
-    ttlMs: timeoutMs,
     onRedeemed: () => {
       markPaired?.();
     },
@@ -168,12 +189,7 @@ async function runPairFlow(options: {
   });
 
   if (bridge.mode === 'shared') {
-    const retry = await requestPairNonceFromRunningBridge(host, options.port, options.token);
-    if (retry.ok) {
-      process.stdout.write(`Reusing running bridge at http://${host}:${options.port}\n`);
-      showLink(retry.pairUrl, retry.expiresInMs);
-      return true;
-    }
+    return (await reuseBridge()) ?? false;
   }
 
   if (bridge.mode !== 'owner') {
@@ -185,7 +201,8 @@ async function runPairFlow(options: {
 
   const created = pairing.createNonce();
   const pairUrl = `http://${bridge.host}:${bridge.port}/pair#${created.nonce}`;
-  showLink(pairUrl, created.expiresInMs);
+  if (options.codeTarget) process.stdout.write('Choose one pairing method. The temporary bridge stops after pairing.\n');
+  showLinks(pairUrl, created.expiresInMs, options.codeTarget ? pairing.createCode().code : undefined);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancelWait: ((reason: 'cancelled') => void) | null = null;
@@ -206,12 +223,12 @@ async function runPairFlow(options: {
     if (outcome === 'paired') {
       // Allow the extension's immediate /health verification request to complete cleanly
       await new Promise((r) => setTimeout(r, 1200));
-      process.stdout.write('Chrome paired.\n');
+      process.stdout.write('Paired.\n');
       return true;
     }
     if (outcome === 'timeout') {
       process.stdout.write(
-        `Pairing link timed out. From the source folder run ${pairCommand(options.port)}\n`,
+        `Pairing timed out. From the source folder run ${pairCommand(options.port)}\n`,
       );
       return false;
     }
@@ -339,8 +356,11 @@ async function main(): Promise<void> {
   const { config, paths } = loadOrCreateConfig();
 
   if (subcommand === 'pair') {
-    const noOpen = args.includes('--no-open');
+    const target = getFlagValues(args, '--url').at(-1);
+    // A server-side browser must not consume the temporary bridge before the remote device pairs.
+    const noOpen = args.includes('--no-open') || target !== undefined;
     const ok = await runPairFlow({
+      codeTarget: pairingTarget(target ?? `http://${BRIDGE_HOST}:${port}`),
       token: config.token,
       baseDir: paths.baseDir,
       port,

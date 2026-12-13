@@ -146,12 +146,13 @@ export interface SendPinsPayload {
 export type RuntimeMessage =
   | { type: 'TOGGLE_ACTIVE_TAB' }
   | { type: 'GET_ACTIVE_TAB_STATE' }
-  | { type: 'GET_SETTINGS' }
+  | { type: 'GET_BRIDGE_URL' }
   | { type: 'SAVE_SETTINGS'; settings: ExtensionSettings }
   | { type: 'BRIDGE_HEALTH'; settings?: ExtensionSettings }
   | { type: 'GET_TARGETS' }
   | { type: 'GET_ORIGIN_TARGET'; origin: string }
   | { type: 'SET_ORIGIN_TARGET'; origin: string; targetId: string | null }
+  | { type: 'PAIR_WITH_CODE'; bridgeUrl: string; code: string }
   | { type: 'PAIR_WITH_NONCE'; bridgeUrl: string; nonce: string }
   | { type: 'CAPTURE_VIEWPORT' }
   | { type: 'SEND_PINS'; payload: SendPinsPayload }
