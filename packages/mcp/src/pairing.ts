@@ -185,6 +185,7 @@ export function pairCommand(port: number): string {
 }
 
 export function renderPairingPageHtml(bridgeUrl: string): string {
+  // The Mac app replaces “run this in the source folder” and its code block with its menu action.
   const retryCommand = pairCommand(Number(new URL(bridgeUrl).port));
   const escapedUrl = bridgeUrl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return `<!doctype html>
@@ -277,10 +278,10 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
       <h1 id="fvo-pair-title">Pairing extension…</h1>
       <p id="fvo-pair-message">Connecting Chrome to your bridge.</p>
       <div class="next">Open or reload your coding agent, then press<br><kbd id="shortcut">Alt+Shift+P</kbd> on a web page.</div>
-      <div class="help retry">Ask your agent for a new link, or run this from source<br><code>${retryCommand}</code></div>
+      <div class="help retry">Ask your agent for a new link, or run this in the source folder<br><code>${retryCommand}</code></div>
       <div id="fvo-pair-help" class="help" hidden>
         <button type="button" id="retry">Retry pairing</button>
-        <p class="help">Ask your agent for a new link, or run this from source<br><code>${retryCommand}</code></p>
+        <p class="help">Ask your agent for a new link, or run this in the source folder<br><code>${retryCommand}</code></p>
       </div>
       <footer id="fvo-pair-meta">${escapedUrl}</footer>
     </main>
