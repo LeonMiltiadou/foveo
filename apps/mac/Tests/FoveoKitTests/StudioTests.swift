@@ -280,3 +280,154 @@ struct StudioTests {
         }
     }
 }
+
+extension StudioTests {
+    @Test func studioNavigationAndShortcuts() throws {
+        Outside.makeInert()
+        let folder = try TempFolder()
+        let shot = try sample(folder, 0)
+        let preferences = try TestPreferences.make()
+        defer { preferences.remove() }
+        let state = StudioState(defaults: preferences.defaults)
+        let index = LibraryIndex()
+        let controller = FoveoStudioWindow(state: state, index: index)
+        let window = try #require(controller.window)
+        #expect(window.title == "Foveo Studio" && !window.isVisible)
+        #expect(state.page == .captures(.all))
+        state.navigate(.inbox)
+        #expect(state.page == .inbox)
+        state.edit(shot)
+        let canvas = try #require(state.editor)
+        #expect(canvas.model.tool == .counter && canvas.model.showsPins)
+        let first = try #require(canvas.model.markup.pins.first)
+        canvas.model.updateNote(first.id, text: "Keep this note")
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: KeyCode.escape))
+        window.sendEvent(escape)
+        #expect(state.editor == nil && state.page == .inbox)
+        #expect(Markup.load(for: shot.url)?.pins.first?.text == "Keep this note")
+        state.navigate(.captures(.starred))
+        state.query = "weekly"
+        state.edit(shot)
+        state.editor?.onDone()
+        #expect(state.page == .captures(.starred) && state.query == "weekly")
+        state.edit(shot)
+        let menu = NSMenu()
+        menu.addItem(MainMenu.settingsItem { state.navigate($0) })
+        #expect(menu.items.first?.keyEquivalent == ",")
+        menu.performActionForItem(at: 0)
+        #expect(state.page == .settings && state.editor == nil)
+        state.selectSection(.advanced)
+        state.navigate(.settings, section: .bridge)
+        #expect(state.section == .bridge)
+        #expect(StudioState(defaults: preferences.defaults).section == .bridge)
+        #expect(MainMenu.studioItem().keyEquivalent == "l")
+        var closed = false
+        let remote = MenuBarPanel(index: index, store: ShotStore(), close: { closed = true }, send: { _ in })
+        var presented = false
+        remote.openStudio { page in
+            #expect(closed)
+            presented = true
+            if let page { state.navigate(page) }
+        }
+        #expect(presented && state.page == .settings && controller.window === window)
+        #expect(!window.isVisible)
+    }
+
+    @Test func unifiedStudioSurfaces() async throws {
+        Outside.makeInert()
+        let folder = try TempFolder()
+        let index = LibraryIndex()
+        let activity = InboxActivity()
+        activity.online = true
+        activity.clients = ["Claude Code", "Cursor"]
+        let preferences = try TestPreferences.make()
+        defer { preferences.remove() }
+        let state = StudioState(defaults: preferences.defaults)
+        let setup = BridgeSetup(saved: BridgeSettings.defaultURL)
+        setup.connected = true
+        setup.status = "Ready on this Mac"
+        setup.agents = ["Claude Desktop", "Cursor", "Claude Code", "Codex"]
+        setup.enabled = ["Claude Code", "Cursor"]
+        setup.activeAgents = setup.enabled
+        let size = FoveoStudioWindow.size
+        let output = ProcessInfo.processInfo.environment["FOVEO_STUDIO_RENDERS"]
+
+        func render<V: View>(_ view: V, _ name: String, _ dimensions: CGSize) async throws -> Data {
+            let host = NSHostingView(rootView: view.frame(width: dimensions.width, height: dimensions.height)
+                .environment(\.controlActiveState, .key))
+            host.appearance = NSAppearance(named: .darkAqua)
+            host.setFrameSize(dimensions)
+            host.layoutSubtreeIfNeeded()
+            if output != nil { try await Task.sleep(for: .milliseconds(450)) }
+            let rep = try bitmap(host, dimensions)
+            #expect(!host.bounds.isEmpty && host.window?.isVisible != true)
+            let data = try #require(rep.representation(using: .png, properties: [:]))
+            if let output {
+                try data.write(to: URL(fileURLWithPath: output).appendingPathComponent(name + ".png"))
+            }
+            return data
+        }
+
+        func studio(_ name: String, compact: Bool = false) async throws -> Data {
+            let view = StudioView(index: index, state: state, activity: activity, setup: setup)
+            return try await render(view, name, compact ? CGSize(width: 900, height: 510) : size)
+        }
+        let empty = try await studio("empty")
+        state.navigate(.inbox)
+        let emptyInbox = try await studio("empty-inbox")
+        #expect(empty != emptyInbox)
+        let shots = try (0..<6).map { try sample(folder, $0) }
+        let store = LocalInboxStore(directory: folder.url.appendingPathComponent(".foveo"))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for shot in [shots[2], shots[1], shots[0]] {
+            let send = SendPopover.Session(shots: [shot]) { throw BridgeError.unreachable }
+            try await send.copyAndQueue(in: store, board: board)
+        }
+        try store.markRead(batchIDs: ["#2"], by: "cursor-ide")
+        _ = try store.resolve(["batchId": "#1"])
+        await activity.refreshReceipts {
+            try JSONDecoder().decode([BatchSummary].self, from: JSONSerialization.data(withJSONObject: store.read().summaries))
+        }
+        #expect(activity.recent.map(\.label) == ["Queued", "Read by Cursor", "Resolved"])
+        #expect(activity.openCount == 2)
+        Usage.setKeep(shots[1].url, true)
+        index.show(LibraryIndex.scan(roots: [folder.url], libraryRoot: folder.url, saveFolder: folder.url,
+                                     usedDays: 3, untouchedDays: 14))
+        let queued = try #require(activity.recent.first)
+        let originals = activity.captures(for: queued, in: index.items)
+        #expect(originals.map { $0.url.resolvingSymlinksInPath() } == [shots[0].url.resolvingSymlinksInPath()])
+        activity.destination = "https://studio.example.com"
+        #expect(activity.captures(for: queued, in: index.items).isEmpty)
+        activity.destination = BridgeSettings.defaultURL
+        let inbox = try await studio("inbox")
+        #expect(inbox != emptyInbox)
+        state.navigate(.captures(.all))
+        let grid = try await studio("captures")
+        #expect(grid != empty)
+        state.edit(shots[0])
+        let editor = try await studio("editor")
+        #expect(editor != grid)
+        if output != nil { _ = try await studio("compact-editor", compact: true) }
+        state.navigate(.settings, section: .bridge)
+        let local = try await studio("local")
+        setup.remote = true
+        setup.address = "https://studio.example.com"
+        setup.discovery.machines = [
+            NearbyMachine(address: try BridgeClient.endpoint(setup.address), network: "Tailscale"),
+            NearbyMachine(address: try BridgeClient.endpoint("https://office.local:8448"), network: "Nearby")
+        ]
+        let remote = try await studio("remote")
+        #expect(local != remote)
+        if output != nil {
+            for section in SettingsSection.allCases where section != .bridge {
+                state.selectSection(section)
+                _ = try await studio(section.rawValue, compact: true)
+            }
+            let menu = MenuBarPanel(index: index, store: ShotStore(), activity: activity, close: {}, send: { _ in })
+            _ = try await render(menu, "remote-menu", NSHostingView(rootView: menu).fittingSize)
+        }
+    }
+}

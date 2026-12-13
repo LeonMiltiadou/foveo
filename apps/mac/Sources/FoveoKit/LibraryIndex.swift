@@ -21,6 +21,7 @@ final class LibraryIndex: ObservableObject {
         var kept = false
         var annotated = false
         var sent = false
+        var receiptKeys: [String] = []
         var editsDate: Date?
         /// The app and window it was taken in, when Foveo saw it happen ("Xcode · Checkout.swift").
         var source: String? = nil
@@ -108,7 +109,7 @@ final class LibraryIndex: ObservableObject {
                                                 usedDays: usedDays, untouchedDays: untouchedDays) : nil
                 let source = [note.app, note.window].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                 items.append(Item(url: url, kind: kind, created: created, folder: folder, cleanup: plan, kept: note.keep,
-                                  annotated: annotated, sent: note.sentToAI != nil,
+                                  annotated: annotated, sent: note.sentToAI != nil, receiptKeys: note.receiptKeys ?? [],
                                   editsDate: annotated ? Markup.sidecarURL(for: url).modificationDate : nil,
                                   source: source.isEmpty ? nil : source))
             }

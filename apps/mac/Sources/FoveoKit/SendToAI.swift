@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SendToAI: View {
-    enum Placement { case header, editor, library }
+    enum Placement { case header, editor, library, tile }
 
     let shots: () -> [Shot]
     let placement: Placement
@@ -25,7 +25,7 @@ struct SendToAI: View {
                 if placement == .editor { Text("⌘↩").opacity(0.7) }
             }
         }
-        .buttonStyle(StudioButton(primary: true, small: true))
+        .buttonStyle(StudioButton(primary: placement != .tile, small: true))
         .keyboardShortcut(placement == .editor ? KeyboardShortcut(.return, modifiers: .command) : nil)
         .help(title)
         .background(SendAnchor(shots: shots, placement: placement, showing: $showing))
@@ -171,7 +171,8 @@ struct SendPopover: View {
             }
             board.clearContents()
             guard board.writeObjects(items) else { throw BridgeError.image }
-            shots.forEach { Usage.used($0.url, how: "send-to-ai") }
+            let receipt = id.map { Usage.receiptKey($0, destination: BridgeSettings.defaultURL) }
+            shots.forEach { Usage.used($0.url, how: "send-to-ai", receipt: receipt) }
             state = .copied(queued: id != nil)
         }
 
@@ -339,7 +340,8 @@ struct SendPopover: View {
                     return
                 }
                 Clipboard.write(string: result.prompt)
-                shots.forEach { Usage.used($0.url, how: "send-to-ai") }
+                let key = Usage.receiptKey(result.batchId, destination: bridge.base.absoluteString)
+                shots.forEach { Usage.used($0.url, how: "send-to-ai", receipt: key) }
                 LibraryIndex.shared.scheduleRescan()
                 ActivityLog.record(.sendToAI, ["count": shots.count, "pins": batch.pins.count])
                 if result.dispatched == true, let name = result.targetName ?? target?.name {

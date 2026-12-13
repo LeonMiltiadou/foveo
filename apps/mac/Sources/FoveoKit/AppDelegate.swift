@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Carbon
 
 /// What happens at launch, in order. Foveo Dev runs only the hidden stack: everything else touches
 /// the Mac you're using (menu bar, Dock, screenshot settings, files, global keys) or the real app's things.
@@ -120,11 +121,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    /// Clicking the Dock icon opens the library, like any Mac app's main window. Capturing stays on ⇧⌘4,
-    /// and the Dock icon's right-click menu has every capture option.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        FoveoStudioWindow.shared?.state.finish() == false ? .terminateCancel : .terminateNow
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        Log.app.info("dock.clicked action=open-library")
-        ActivityLog.via("dock") { LibraryWindowController.show() }
+        guard !dev else { return false }
+        ActivityLog.via("dock") {
+            if WelcomeWindow.isVisible { WelcomeWindow.show() }
+            else { FoveoStudioWindow.show() }
+        }
         return false
     }
 
@@ -203,7 +209,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showWelcomeOnce() {
-        guard !AppSettings.hasSeenWelcome else { return }
+        if AppSettings.hasSeenWelcome {
+            // Login items launch in the background. Direct launches open Studio.
+            let event = NSAppleEventManager.shared().currentAppleEvent
+            if event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue != keyAELaunchedAsLogInItem,
+               !pairing { FoveoStudioWindow.show() }
+            return
+        }
         AppSettings.hasSeenWelcome = true
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.welcomeDelay) { WelcomeWindow.show() }
     }

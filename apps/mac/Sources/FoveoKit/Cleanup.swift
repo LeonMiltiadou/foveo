@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 /// A small note Foveo keeps on each shot, inside the file's own metadata (an extended attribute, like
 /// the "this is a screenshot" flag macOS sets). It moves and renames with the file, so there's no separate
@@ -8,6 +9,9 @@ struct UsageNote: Codable, Equatable {
     var uses = 0
     var lastUsed: Date?
     var sentToAI: Date?
+    // A batch number is unique only within its inbox. Keep local file paths out of receipts
+    // and machine addresses out of image metadata.
+    var receiptKeys: [String]?
     /// You said to keep it: clean-up never touches it.
     var keep = false
     /// The app and window it was taken in.
@@ -56,12 +60,21 @@ enum Usage {
         write(note, to: url)
     }
 
-    /// The shot did its job: copied or dragged out. Restarts its clean-up clock.
-    static func used(_ url: URL, how: String, at date: Date = Date()) {
+    static func receiptKey(_ id: String, destination: String) -> String {
+        Data(SHA256.hash(data: Data((destination + "\n" + id).utf8))).base64EncodedString()
+    }
+
+    /// Copying, dragging or sending restarts the clean-up clock.
+    static func used(_ url: URL, how: String, at date: Date = Date(), receipt: String? = nil) {
         update(url) {
             $0.uses += 1
             $0.lastUsed = date
             if how == "send-to-ai" { $0.sentToAI = date }
+            if let receipt {
+                // Retain links for the inbox's twenty most recent receipts.
+                let keys = ($0.receiptKeys ?? []) + [receipt]
+                $0.receiptKeys = Array(keys.suffix(20))
+            }
         }
         Log.library.debug("usage.used how=\(how, privacy: .public)")
     }

@@ -9,7 +9,13 @@ struct BatchSummary: Decodable, Identifiable {
     let prompt: String
     let pinCount: Int
     let createdAt: String
+    var title: String? = nil
     var id: String { batchId }
+
+    var createdDate: Date? {
+        (try? Date(createdAt, strategy: .iso8601)) ??
+            (try? Date(createdAt, strategy: .iso8601.time(includingFractionalSeconds: true)))
+    }
 
     var label: String {
         switch status {
@@ -46,13 +52,20 @@ final class InboxActivity {
         do {
             let batches = try await fetch()
             try Task.checkCancellation()
-            recent = Array(batches.prefix(3))
+            recent = batches
             receiptsUnavailable = false
         } catch {
             if !Task.isCancelled { receiptsUnavailable = true }
         }
     }
 
+    func captures(for batch: BatchSummary, in items: [LibraryIndex.Item]) -> [LibraryIndex.Item] {
+        let key = Usage.receiptKey(batch.id, destination: destination)
+        return items.filter { $0.kind == .still && $0.receiptKeys.contains(key) }
+    }
+
+    var openCount: Int { recent.filter { $0.status != .resolved }.count }
+    var location: String { remote ? (URL(string: destination)?.host ?? "Remote Machine") : "This Mac" }
     var remote: Bool { !BridgeSetup.isLocal(destination) }
     var ready: Bool { online && (remote || !clients.isEmpty) }
     var title: String {
@@ -103,13 +116,14 @@ final class InboxActivity {
 struct ObserveInbox: ViewModifier {
     let activity: InboxActivity
     var showBatches = false
+    var enabled = true
     @AppStorage(BridgeSettings.urlKey) private var address = BridgeSettings.defaultURL
     @State private var repair = UUID()
 
     func body(content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .bridgePaired)) { _ in repair = UUID() }
-            .task(id: address + repair.uuidString) { await activity.follow(address, showBatches: showBatches) }
+            .task(id: address + repair.uuidString) { if enabled { await activity.follow(address, showBatches: showBatches) } }
     }
 }
 

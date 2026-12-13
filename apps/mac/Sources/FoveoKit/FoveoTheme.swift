@@ -109,20 +109,21 @@ extension HotKeys.Key {
 }
 
 struct CaptureTiles: View {
+    var compact = false
     let capture: (HotKeys.Key) -> Void
     @State private var hovered: HotKeys.Key?
 
     var body: some View {
         VStack(spacing: 8) {
             Button { capture(.pin) } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: compact ? 5 : 8) {
                     Image(systemName: "viewfinder")
-                    Text(HotKeys.Key.pin.title)
-                    Spacer()
+                    Text(compact ? "Capture & Pin" : HotKeys.Key.pin.title).fixedSize()
+                    Spacer(minLength: 0)
                     Keycap(HotKeys.Key.pin.label)
                 }
-                .font(.system(size: 16, weight: .semibold))
-                .padding(.horizontal, 16).frame(height: 48)
+                .font(.system(size: compact ? 13 : 16, weight: .semibold))
+                .padding(.horizontal, compact ? 10 : 16).frame(height: compact ? 42 : 48)
                 .foregroundStyle(FoveoTheme.canvas)
                 .background(FoveoTheme.cyan, in: RoundedRectangle(cornerRadius: 12))
                 .contentShape(Rectangle())
@@ -130,27 +131,17 @@ struct CaptureTiles: View {
             HStack(spacing: 7) {
                 ForEach([HotKeys.Key.four, .eight, .nine], id: \.self) { key in
                     Button { capture(key) } label: {
-                        HStack(spacing: 5) {
+                        let layout = compact ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 5))
+                        layout {
                             Image(systemName: key.symbol)
                             Text(key.title).fontWeight(.medium)
-                            Text(key.label).foregroundStyle(.secondary)
-                        }.font(.callout).frame(maxWidth: .infinity).frame(height: 36)
+                            if !compact { Text(key.label).foregroundStyle(.secondary) }
+                        }.font(compact ? .caption : .callout).frame(maxWidth: .infinity).frame(height: compact ? 46 : 36)
                             .studioCard(radius: 9, fill: hovered == key ? FoveoTheme.cyan.opacity(0.19) : FoveoTheme.card)
                             .contentShape(Rectangle())
-                    }.onHover { hovered = $0 ? key : nil }
+                    }.onHover { hovered = $0 ? key : nil }.help(key.summary + " " + key.label)
                 }
             }
         }.buttonStyle(.plain)
-    }
-}
-
-struct SidebarHeader: View {
-    let title: String
-    var body: some View {
-        HStack(spacing: 9) {
-            FoveoMark(size: 30)
-            Text(title).font(.title3.weight(.semibold))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(16)
     }
 }

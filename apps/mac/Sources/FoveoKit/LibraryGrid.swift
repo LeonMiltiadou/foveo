@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The recent tray's grid: clicks select, Return opens, ⌘C copies, and dragging out takes the selection.
+/// Click to edit, ⌘/⇧ click to select, ⌘C to copy, or drag out the selection.
 struct LibraryGrid: NSViewRepresentable {
     let items: [LibraryIndex.Item]
     @Binding var selection: Set<URL>
@@ -13,6 +13,9 @@ struct LibraryGrid: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let grid = LibraryCollectionView()
         grid.collectionViewLayout = Self.layout()
+        let click = NSClickGestureRecognizer(target: grid, action: #selector(LibraryCollectionView.openTile(_:)))
+        click.delaysPrimaryMouseButtonEvents = false
+        grid.addGestureRecognizer(click)
         grid.isSelectable = true
         grid.allowsMultipleSelection = true
         grid.allowsEmptySelection = true
@@ -35,8 +38,8 @@ struct LibraryGrid: NSViewRepresentable {
         context.coordinator.update(items: items, selection: selection)
     }
 
-    /// Tiles between ~180 and ~260 points wide, as many to a row as fit.
-    static let minimumTile: CGFloat = 190
+    /// Tiles wide enough for the inline actions, as many to a row as fit.
+    static let minimumTile: CGFloat = 246
     static let spacing: CGFloat = 16
     static let inset: CGFloat = 18
 
@@ -178,7 +181,7 @@ struct LibraryGrid: NSViewRepresentable {
 
 // MARK: - The collection view
 
-/// Adds the keys, double-click and right-click the recent tray's grid needs.
+/// Preserve Finder-style selection and dragging alongside single-click editing.
 final class LibraryCollectionView: NSCollectionView {
     weak var coordinator: LibraryGrid.Coordinator?
 
@@ -195,7 +198,17 @@ final class LibraryCollectionView: NSCollectionView {
             coordinator?.selectionChanged()
         }
         super.mouseDown(with: event)
-        if event.clickCount == 2, onTile { coordinator?.openSelection() }
+    }
+
+    @objc func openTile(_ click: NSClickGestureRecognizer) {
+        guard click.state == .ended, NSEvent.modifierFlags.isDisjoint(with: [.command, .shift, .control]),
+              let path = indexPathForItem(at: click.location(in: self)),
+              let cell = item(at: path) as? LibraryGridItem, let current = cell.current else { return }
+        // Buttons in the bottom row handle their own clicks.
+        let y = click.location(in: cell.view).y
+        let fromBottom = cell.view.isFlipped ? cell.view.bounds.height - y : y
+        guard fromBottom > LibraryTile.actionHeight else { return }
+        coordinator?.open(current)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -230,7 +243,7 @@ final class LibraryCollectionView: NSCollectionView {
 final class LibraryGridItem: NSCollectionViewItem {
     static let id = NSUserInterfaceItemIdentifier("LibraryGridItem")
     private var host: NSHostingView<LibraryTile>?
-    private var current: LibraryIndex.Item?
+    private(set) var current: LibraryIndex.Item?
 
     override func loadView() { view = NSView() }
 
