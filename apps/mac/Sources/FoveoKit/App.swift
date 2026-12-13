@@ -4,6 +4,12 @@ import ServiceManagement
 /// The app's front door. `main.swift` only calls `FoveoApp.run()`, so everything else can live in
 /// FoveoKit, where the tests can reach it.
 public enum FoveoApp {
+    // Preserve existing Claude Desktop entries until they switch to the standalone helper.
+    public static func serveDesktop() async throws {
+        guard !AppIdentity.current.isDev else { return }
+        try await BridgeClient.serveDesktop()
+    }
+
     @MainActor
     public static func run() {
         if AppIdentity.current.isDev { return DevCopy.run() }
@@ -41,18 +47,5 @@ enum Uninstall {
         print("• Put the macOS screenshot settings back the way they were")
         NativeShortcuts.restoreOriginal()
         print("• Gave ⇧⌘4 back to macOS")
-    }
-}
-
-extension FoveoApp {
-    public static func serveDesktop() async throws {
-        guard !AppIdentity.current.isDev else { return }
-        let client = try BridgeClient(url: BridgeClient.endpoint(BridgeSettings.defaultURL), manualToken: "")
-        try await client.verifyLocalBridge()
-        while let line = readLine() {
-            if let data = try await client.relay(line) {
-                try FileHandle.standardOutput.write(contentsOf: data + Data([10]))
-            }
-        }
     }
 }

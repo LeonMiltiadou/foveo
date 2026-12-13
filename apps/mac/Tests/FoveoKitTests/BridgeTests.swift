@@ -162,6 +162,7 @@ struct BridgeTests {
         let wrongToken = try BridgeClient(url: BridgeClient.endpoint("http://127.0.0.1:\(port)"), manualToken: UUID().uuidString)
         await #expect(throws: BridgeError.unauthorized) { try await wrongToken.targets() }
         #expect(try await client.connectedTargets().count == 1)
+        #expect(try await client.batches().isEmpty)
         let target = try #require(try await client.targets().first)
         #expect(target.name == "Review")
         let store = ShotStore()

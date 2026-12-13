@@ -255,7 +255,7 @@ final class StackPanelController {
         applyFrame(target)
         if hidden {
             showing = true
-        } else {
+        } else if Outside.allows("stack-panel") {
             panel.orderFrontRegardless()
         }
         setPolling(true)
@@ -324,7 +324,7 @@ final class StackPanelController {
     /// macOS sometimes pins the panel to a single desktop even though it's set to join all of them,
     /// and from then on it only shows up there. When that happens, swap in a fresh panel.
     private func rescueIfStranded() {
-        guard !hidden, panel.isVisible, !panel.isOnActiveSpace else { return }
+        guard !hidden, panel.isVisible, !panel.isOnActiveSpace, Outside.allows("stack-panel") else { return }
         Log.stack.notice("stranded.rescued")
         let old = panel
         let fresh = StackPanel()

@@ -155,6 +155,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     private func addCaptureItems(to menu: NSMenu) {
+        menu.addItem(ClosureMenuItem(title: HotKeys.Key.pin.summary, hint: HotKeys.Key.pin.label) {
+            CaptureController.shared.start(.area, pin: true)
+        })
         let areaHint = AppSettings.takeOverArea ? HotKeys.Key.four.label : nil
         menu.addItem(ClosureMenuItem(title: "Capture Area", hint: areaHint) { CaptureController.shared.start(.area) })
         menu.addItem(ClosureMenuItem(title: "Capture Window", hint: HotKeys.Key.eight.label) { CaptureController.shared.start(.window) })

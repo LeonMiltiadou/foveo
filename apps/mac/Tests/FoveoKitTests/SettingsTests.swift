@@ -23,7 +23,7 @@ import Testing
     }
 
     @Test func captureShortcutsReadLikeTheMenu() {
-        #expect(HotKeys.Key.allCases.map(\.label) == ["⇧⌘4", "⇧⌘8", "⇧⌘9"])
+        #expect(HotKeys.Key.allCases.map(\.label) == ["⇧⌘A", "⇧⌘4", "⇧⌘8", "⇧⌘9"])
         #expect(!HotKeys.Key.allCases.map(\.label).contains("⇧⌘7"))
     }
 
@@ -38,6 +38,7 @@ import Testing
         status.menuNeedsUpdate(menu)
         let titles = menu.items.map { $0.attributedTitle?.string ?? $0.title }
         let dock = status.dockMenu().items.map { $0.attributedTitle?.string ?? $0.title }
+        #expect(titles.contains { $0.hasPrefix("Capture & Pin for AI") && $0.contains("⇧⌘A") })
         #expect(titles.contains { $0.hasPrefix("Capture Area") })
         #expect(titles.contains { $0.hasPrefix("Capture Window") })
         #expect(titles.contains { $0.hasPrefix("Capture Full Screen") })
@@ -46,7 +47,7 @@ import Testing
         #expect(titles.contains { $0.hasPrefix("Clear Stack") })
         #expect(dock.contains { $0.hasPrefix("Clear Stack") })
         let removed = (titles + dock).filter { title in
-            ["Record", "Tidy", "Add to Stack", "Paste to Stack", "Pin"].contains { title.contains($0) }
+            title.hasPrefix("Pin") || ["Record", "Tidy", "Add to Stack", "Paste to Stack"].contains { title.contains($0) }
         }
         #expect(removed.isEmpty)
         #expect(!(titles + dock).contains { $0.contains("⇧⌘7") })

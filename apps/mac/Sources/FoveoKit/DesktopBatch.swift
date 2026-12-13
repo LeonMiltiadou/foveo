@@ -2,7 +2,13 @@ import AppKit
 
 struct DesktopBatch: Encodable, Sendable {
     struct Capture: Encodable {
-        let screenshotDataUrl: String
+        let png: Data
+        var screenshotDataUrl: String { "data:image/png;base64," + png.base64EncodedString() }
+
+        func encode(to encoder: Encoder) throws {
+            var value = encoder.singleValueContainer()
+            try value.encode(["screenshotDataUrl": screenshotDataUrl])
+        }
     }
 
     struct Pin: Codable, Equatable {
@@ -47,17 +53,13 @@ struct DesktopBatch: Encodable, Sendable {
         batchNote = note
         targetId = target?.id
         targetName = target?.name
-        var total = 0
         for (index, input) in inputs.enumerated() {
             try autoreleasepool {
                 let image = try Self.render(input, index: index, pins: &pins)
                 guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
                     throw BridgeError.image
                 }
-                guard png.count <= Self.pngLimit else { throw BridgeError.pngLimit }
-                total += ((png.count + 2) / 3) * 4
-                guard total < Self.requestLimit else { throw BridgeError.batchLimit }
-                captures.append(Capture(screenshotDataUrl: "data:image/png;base64," + png.base64EncodedString()))
+                captures.append(Capture(png: png))
             }
         }
     }
@@ -86,7 +88,14 @@ struct DesktopBatch: Encodable, Sendable {
         return image
     }
 
+    // The HTTP envelope limits do not apply to a local image or pasteboard.
     func encoded() throws -> Data {
+        var total = 0
+        for capture in captures {
+            guard capture.png.count <= Self.pngLimit else { throw BridgeError.pngLimit }
+            total += ((capture.png.count + 2) / 3) * 4
+            guard total < Self.requestLimit else { throw BridgeError.batchLimit }
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         let json = try encoder.encode(self)

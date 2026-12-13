@@ -54,7 +54,7 @@ final class EditorModel: ObservableObject {
     var imageSize: CGSize { CGSize(width: base.width, height: base.height) }
 
     @Published var markup: Markup
-    @Published var showsPins = false
+    @Published var showsPins = true
     @Published var sending = false
     private var editingNote: UUID?
     @Published var tool: Tool = .arrow {
@@ -81,7 +81,11 @@ final class EditorModel: ObservableObject {
         self.pixelScale = ImageFile.pixelScale(shot.url)
         do { self.markup = try Markup.read(for: shot.url) ?? Markup() }
         catch { shot.flashFailed("Couldn’t load edits"); return nil }
-        showsPins = !markup.pins.isEmpty
+    }
+
+    func startPinning() {
+        showsPins = true
+        tool = .counter
     }
 
     func selectPin(_ id: UUID) {

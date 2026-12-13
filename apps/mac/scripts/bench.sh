@@ -5,6 +5,10 @@
 set -e
 cd "$(dirname "$0")/.."
 out=$(mktemp -d)
-swiftc -O -target "$(uname -m)-apple-macosx14.0" -module-name FoveoKit Sources/FoveoKit/*.swift scripts/bench/main.swift -o "$out/bench"
+trap 'rm -rf "$out"' EXIT
+target="$(uname -m)-apple-macosx14.0"
+swiftc -O -target "$target" -package-name Foveo -module-name FoveoTransport -emit-module \
+  -emit-module-path "$out/FoveoTransport.swiftmodule" -emit-library -static Sources/FoveoTransport/*.swift -o "$out/libFoveoTransport.a"
+swiftc -O -target "$target" -package-name Foveo -module-name FoveoKit -I "$out" -L "$out" -lFoveoTransport \
+  Sources/FoveoKit/*.swift scripts/bench/main.swift -o "$out/bench"
 "$out/bench"
-rm -rf "$out"

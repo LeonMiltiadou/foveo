@@ -16,13 +16,16 @@ enum ScreenCapturePermission {
     }
 
     /// macOS only applies the permission to a fresh process, so: quit, and open again a moment later.
-    static func relaunch() {
+    static func relaunch(resumeWelcome: Bool = false) {
+        guard Outside.allows("relaunch") else { return }
         Log.app.notice("relaunch reason=screen-recording")
         let path = Bundle.main.bundlePath
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", path]
-        try? process.run()
+        do { try process.run() }
+        catch { Outside.alert(error); return }
+        if resumeWelcome { AppSettings.hasSeenWelcome = false }
         NSApp.terminate(nil)
     }
 

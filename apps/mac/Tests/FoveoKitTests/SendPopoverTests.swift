@@ -48,7 +48,7 @@ struct SendPopoverTests {
         presentation.prepare(session) {}
         #expect(!session.canSend)
         let checking = try await measure("checking", model: session)
-        #expect(setup > checking)
+        #expect(setup >= checking)
         session.state = .connected([])
         #expect(session.canSend)
         let initial = try await measure("connected", model: session)

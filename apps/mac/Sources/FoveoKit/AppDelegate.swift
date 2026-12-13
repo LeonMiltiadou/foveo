@@ -114,7 +114,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 _ = try await link.connect(save: BridgeSettings.save)
                 if !BridgeClient.local(link.url) { LocalInbox.shared.stop() }
                 SettingsWindowController.showBridge()
-                NotificationCenter.default.post(name: .bridgePaired, object: nil)
             } catch { Outside.alert(error) }
         }
     }
@@ -244,6 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keys.unregister(.four)
             NativeShortcuts.restoreOriginal()
         }
+        keys.register(.pin) { CaptureController.shared.start(.area, pin: true) }
         keys.register(.eight) { CaptureController.shared.start(.window) }
         keys.register(.nine) { CaptureController.shared.captureFullScreen() }
         Log.keys.notice("shortcuts.applied area=\(takeOver ? "foveo" : "macos", privacy: .public) permitted=\(permitted)")
