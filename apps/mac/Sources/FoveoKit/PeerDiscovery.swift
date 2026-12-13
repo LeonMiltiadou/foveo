@@ -23,40 +23,62 @@ struct NearbyMachine: Identifiable, Hashable, Sendable {
 
     static func tailscale(_ data: Data) -> [Self] {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? JSONObject,
-              let me = root["Self"] as? JSONObject, let user = me["UserID"] as? Int, user > 0,
+              let me = root["Self"] as? JSONObject,
               let peers = root["Peer"] as? [String: JSONObject] else { return [] }
+
+        // Tagged machines have synthetic owners. Match the full MagicDNS suffix after
+        // the machine label, so a shared node or a nested foreign domain cannot match.
+        func labels(_ machine: JSONObject) -> [Substring] {
+            var name = machine.string("DNSName").lowercased()
+            if name.hasSuffix(".") { name.removeLast() }
+            return name.split(separator: ".", omittingEmptySubsequences: false)
+        }
+        let own = labels(me)
+        guard own.count >= 3, own.allSatisfy({ !$0.isEmpty }) else { return [] }
         return peers.values.flatMap { peer -> [Self] in
-            guard peer["Online"] as? Bool == true, peer["UserID"] as? Int == user,
-                  peer.string("DNSName") != me.string("DNSName") else { return [] }
+            guard peer["Online"] as? Bool == true, peer["ShareeNode"] as? Bool != true else { return [] }
+            let name = labels(peer)
+            guard name.count == own.count, !name[0].isEmpty, name[0] != own[0],
+                  name.dropFirst() == own.dropFirst() else { return [] }
             return candidates(peer.string("DNSName"), network: "Tailscale", ports: [8448, 47832])
         }
     }
 
     static func readTailscale() -> [Self] {
-        let paths = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
-        guard let path = paths.first(where: FileManager.default.isExecutableFile(atPath:)) else { return [] }
+        let paths = ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale",
+                     "/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
+        for path in paths where FileManager.default.isExecutableFile(atPath: path) {
+            if let status = readStatus(at: path) { return tailscale(status) }
+        }
+        return []
+    }
+
+    private static func readStatus(at path: String) -> Data? {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = ["status", "--json"]
-        process.environment = ["TERM": "dumb"]
+        var environment = ProcessInfo.processInfo.environment
+        environment["TERM"] = "dumb"
+        process.environment = environment
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
-        do { try process.run() } catch { return [] }
+        do { try process.run() } catch { return nil }
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
             if process.isRunning { process.terminate() }
         }
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        return process.terminationStatus == 0 ? tailscale(output) : []
+        return process.terminationStatus == 0 && !output.isEmpty ? output : nil
     }
 
     // Never send credentials to a candidate. Older bridges require auth even for health.
     func available() async -> Bool {
+        guard address.scheme == "https" else { return false }
         func probe(_ url: URL) async throws -> (Data, Int) {
             var request = URLRequest(url: url, timeoutInterval: 2)
             request.cachePolicy = .reloadIgnoringLocalCacheData
-            let (data, response) = try await BridgeClient.session.data(for: request)
+            let (data, response) = try await BridgeClient.discoverySession.data(for: request)
             return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
         }
         do {

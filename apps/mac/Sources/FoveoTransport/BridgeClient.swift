@@ -44,6 +44,14 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
 
 package struct BridgeClient: Sendable {
     package static let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+    // A discovery request must never inherit a paired session's cookies or credentials.
+    package static let discoverySession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    }()
+
     package let base: URL
     package let token: String
 

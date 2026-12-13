@@ -14,18 +14,38 @@ struct SetupTests {
         #expect(BridgeSetup.detectedAgents(home: home) { _ in false }.isEmpty)
     }
 
-    @Test func onlyOnlineMachinesOwnedByTheSameUserAreCandidates() {
+    @Test func onlyOnlineUnsharedMachinesInTheTailnetAreCandidates() {
         let data = Data("""
         {"Self":{"UserID":41,"DNSName":"me.example.ts.net."},"Peer":{
           "a":{"Online":true,"UserID":41,"DNSName":"studio.example.ts.net."},
           "b":{"Online":false,"UserID":41,"DNSName":"sleeping.example.ts.net."},
-          "c":{"Online":true,"UserID":42,"DNSName":"guest.example.ts.net."},
+          "c":{"Online":true,"ShareeNode":true,"UserID":42,"DNSName":"guest.example.ts.net."},
           "d":{"Online":true,"UserID":41,"DNSName":"bad.example/path"},
           "e":{"Online":true,"UserID":41,"DNSName":"me.example.ts.net."}}}
         """.utf8)
         #expect(NearbyMachine.tailscale(data).map(\.address.absoluteString) ==
                 ["https://studio.example.ts.net:8448", "https://studio.example.ts.net:47832"])
         #expect(NearbyMachine.tailscale(Data()).isEmpty)
+    }
+
+    @Test func discoveryUsesMagicDNSInsteadOfOwnerForTaggedAndTeamMachines() {
+        let data = Data("""
+        {"Self":{"UserID":41,"DNSName":"Me.Example.ts.net."},"Peer":{
+          "a":{"Online":true,"UserID":99,"Tags":["tag:studio"],"DNSName":"tagged.example.ts.net."},
+          "b":{"Online":true,"UserID":42,"DNSName":"team.example.ts.net"},
+          "c":{"Online":true,"ShareeNode":true,"Tags":["tag:studio"],"DNSName":"shared.example.ts.net."},
+          "d":{"Online":true,"UserID":41,"DNSName":"same-owner.foreign.ts.net."},
+          "e":{"Online":true,"DNSName":"other.sub.example.ts.net."},
+          "f":{"Online":true,"DNSName":"me.example.ts.net"},
+          "g":{"Online":true,"DNSName":"other.notexample.ts.net."},
+          "h":{"Online":false,"Tags":["tag:studio"],"DNSName":"offline.example.ts.net."}}}
+        """.utf8)
+        let peers = NearbyMachine.tailscale(data)
+        #expect(Set(peers.map(\.id)) == ["tagged.example.ts.net", "team.example.ts.net"])
+        #expect(peers.count == 4)
+        #expect(peers.allSatisfy { $0.address.scheme == "https" && [8448, 47832].contains($0.address.port) })
+        let missing = Data(#"{"Self":{},"Peer":{"a":{"Online":true,"DNSName":"unknown.example.ts.net."}}}"#.utf8)
+        #expect(NearbyMachine.tailscale(missing).isEmpty)
     }
 
     @Test func inertDiscoveryDoesNotStartBrowsing() async {
