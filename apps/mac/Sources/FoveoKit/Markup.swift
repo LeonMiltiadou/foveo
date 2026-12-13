@@ -76,9 +76,9 @@ enum Tool: String, Codable, CaseIterable, Identifiable {
         case .rect: "r"
         case .ellipse: "o"
         case .line: "l"
-        case .pen: "p"
+        case .pen: "n"
         case .text: "t"
-        case .counter: "n"
+        case .counter: "p"
         case .highlighter: "h"
         case .redact: "x"
         }
@@ -224,6 +224,8 @@ struct Markup: Codable, Equatable {
         }
     }
 
+    var pins: [Annotation] { (flattenedPins ?? []) + items.filter { $0.tool == .counter } }
+
     var hasEditableMarks: Bool { !items.isEmpty || beautify.enabled }
     var isEmpty: Bool { !hasEditableMarks && flattenedPins == nil }
 
@@ -233,7 +235,7 @@ struct Markup: Codable, Equatable {
     }
 
     static func sidecarURL(for url: URL) -> URL {
-        url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).foveo")
+        url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).foveo", isDirectory: false)
     }
 
     /// The saved edits for an image, or nil if it has none or they can't be read.

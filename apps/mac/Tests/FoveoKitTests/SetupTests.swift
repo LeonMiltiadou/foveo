@@ -83,8 +83,8 @@ struct SetupTests {
             try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
         }
 
-        try render(WelcomeView(permitted: false, login: false, setup: local) { _ in }, "welcome", width: 600, height: 640)
-        try render(WelcomeView(permitted: true, login: false, setup: remote) { _ in }, "welcome-remote", width: 600, height: 640)
+        try render(WelcomeView(permitted: false, login: false, setup: local) { _ in }, "welcome", width: 600, height: 520)
+        try render(WelcomeView(permitted: true, login: false, setup: remote, step: .connect) { _ in }, "welcome-remote", width: 600, height: 520)
         try render(BridgeSettingsView(setup: local), "local", width: 494, height: 414)
         try render(BridgeSettingsView(setup: remote), "remote", width: 494, height: 414)
         await local.check(.refresh, read: { _ in UUID().uuidString },
@@ -97,11 +97,11 @@ struct SetupTests {
         local.status = "Ready on this Mac"
         local.enabled = ["Claude Code", "Cursor"]
         local.agents = ["Claude Code", "Codex", "Cursor", "Gemini"]
-        try render(WelcomeView(permitted: true, login: false, setup: local) { _ in }, "welcome-ready", width: 600, height: 640)
+        try render(WelcomeView(permitted: true, login: false, setup: local, step: .ready) { _ in }, "welcome-ready", width: 600, height: 520)
         try render(BridgeSettingsView(setup: local), "ready", width: 494, height: 414)
         local.connected = false
         local.status = nil
         local.agents = []
-        try render(WelcomeView(permitted: false, login: false, setup: local) { _ in }, "no-agents", width: 600, height: 640)
+        try render(WelcomeView(permitted: false, login: false, setup: local, step: .connect) { _ in }, "no-agents", width: 600, height: 520)
     }
 }

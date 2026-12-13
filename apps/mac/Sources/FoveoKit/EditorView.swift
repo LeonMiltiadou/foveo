@@ -8,7 +8,6 @@ struct EditorView: View {
     let copy: () -> Void
     let flatten: () -> Void
     let done: () -> Void
-    @State private var sending = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,18 +19,42 @@ struct EditorView: View {
             }
             .controlSize(.regular)
             .frame(maxWidth: .infinity)
-            .frame(height: 50)
-            .background(.bar)
+            .frame(height: 60)
+            .background(FoveoTheme.panel)
 
             Divider()
 
-            CanvasRepresentable(canvas: canvas)
+            HStack(spacing: 0) {
+                CanvasRepresentable(canvas: canvas)
+                if model.showsPins {
+                    Divider()
+                    PinSidebar(model: model, canvas: canvas)
+                        .frame(width: 248).background(FoveoTheme.panel)
+                }
+            }
+        }
+        .studioChrome()
+        .onChange(of: model.markup.pins.count) { before, after in
+            if after > before { model.showsPins = true }
+        }
+        .onChange(of: model.tool) {
+            canvas.commitText()
+            canvas.window?.makeFirstResponder(canvas)
         }
     }
 
     private func toolbar(compact: Bool, toolsMenu: Bool = false) -> some View {
         HStack(spacing: compact ? 6 : 10) {
             ToolsGroup(model: model, compact: toolsMenu)
+            Button {
+                canvas.commitText()
+                model.showsPins.toggle()
+                canvas.window?.makeFirstResponder(canvas)
+            } label: {
+                Image(systemName: "sidebar.right")
+                    .foregroundStyle(model.showsPins ? FoveoTheme.cyan : Color.primary)
+                    .frame(width: 26, height: 28).contentShape(Rectangle())
+            }.help("Pins & Notes").accessibilityLabel("Toggle Pins & Notes")
             Divider().frame(height: 22)
             PaletteGroup(model: model, compact: compact)
             Divider().frame(height: 22)
@@ -59,14 +82,14 @@ struct EditorView: View {
             Button(action: copy) {
                 if compact { Image(systemName: "doc.on.doc") } else { Label("Copy", systemImage: "doc.on.doc") }
             }
+            .buttonStyle(StudioButton(small: true))
             .help("Copy with annotations and close (⌘C)")
-            SendToAI(shots: [model.shot], placement: .editor, showing: $sending)
+            SendToAI(shots: [model.shot], placement: .editor, showing: $model.sending)
             Button("Done", action: done)
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.plain).foregroundStyle(.secondary)
                 .help("Keep edits and close (Return)")
         }
-        .padding(.horizontal, compact ? 8 : 12)
-        .fixedSize(horizontal: true, vertical: false)
+        .buttonStyle(.plain).padding(.horizontal, compact ? 8 : 14)
     }
 }
 
@@ -97,19 +120,23 @@ private struct ToolsGroup: View {
                     Button {
                         model.tool = tool
                     } label: {
-                        Image(systemName: tool.symbol)
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 28, height: 26)
-                            .foregroundStyle(model.tool == tool ? Color.white : Color.primary)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(model.tool == tool ? Color.accentColor : Color.clear))
-                            .contentShape(Rectangle())
+                        HStack(spacing: 4) {
+                            Image(systemName: tool.symbol)
+                            if tool == .counter { Text("Pin") }
+                        }
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: tool == .counter ? 58 : 31, height: 30)
+                        .foregroundStyle(model.tool == tool ? FoveoTheme.canvas : Color.primary)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(model.tool == tool ? FoveoTheme.cyan : Color.clear))
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(tool.title)
                     .help("\(tool.title) (\(tool.key.uppercased()))")
                 }
             }
             .padding(3)
-            .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.06)))
+            .studioCard(radius: 9, fill: FoveoTheme.card)
         }
     }
 }
@@ -124,7 +151,7 @@ private struct Swatch: View {
             .frame(width: 17, height: 17)
             .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
             .padding(2.5)
-            .overlay(Circle().strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2))
+            .overlay(Circle().strokeBorder(selected ? FoveoTheme.cyan : .clear, lineWidth: 2))
     }
 }
 
@@ -135,7 +162,7 @@ private struct PaletteGroup: View {
 
     var body: some View {
         if compact {
-            Button { open.toggle() } label: { Swatch(color: model.color, selected: true) }
+            Button { if Outside.allows("editor-palette") { open.toggle() } } label: { Swatch(color: model.color, selected: true) }
                 .buttonStyle(.plain)
                 .help("Colour")
                 .popover(isPresented: $open, arrowEdge: .bottom) {
@@ -179,5 +206,90 @@ private struct SizeGroup: View {
                 .help("\(size.title) (\(size.key))")
             }
         }
+    }
+}
+
+private struct PinSidebar: View {
+    @ObservedObject var model: EditorModel
+    let canvas: CanvasView
+    @FocusState private var editing: UUID?
+
+    var body: some View {
+        let pins = model.markup.pins
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Pins & Notes").font(.headline)
+                Text("\(pins.count)").monospacedDigit().foregroundStyle(.secondary)
+                Spacer()
+                Button { model.showsPins = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).help("Hide notes").accessibilityLabel("Hide notes")
+            }.padding(16)
+            Divider()
+            if pins.isEmpty {
+                ContentUnavailableView("No pins yet", systemImage: "1.circle",
+                                       description: Text("Press P and click the image to add a note."))
+            } else {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            ForEach(pins) { pin in row(pin).id(pin.id) }
+                        }.padding(12)
+                    }.onChange(of: model.selection) {
+                        if let id = model.selection { reader.scrollTo(id) }
+                    }
+                }
+            }
+            Divider()
+            HStack { Keycap("P"); Text("Add a pin").foregroundStyle(.secondary) }.padding(14)
+        }
+        .onChange(of: editing) {
+            model.endNoteEdit()
+            if let editing {
+                canvas.commitText()
+                model.selectPin(editing)
+            }
+        }
+    }
+
+    private func row(_ pin: Annotation) -> some View {
+        let locked = model.index(of: pin.id) == nil
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button {
+                    canvas.commitText()
+                    model.selectPin(pin.id)
+                    canvas.window?.makeFirstResponder(canvas)
+                } label: {
+                    HStack {
+                        Text("\(pin.number)").font(.headline.monospacedDigit()).foregroundStyle(FoveoTheme.canvas)
+                            .frame(width: 23, height: 23).background(FoveoTheme.cyan, in: Circle())
+                        Text(locked ? "Saved into image" : "Pin \(pin.number)").font(.callout.weight(.medium))
+                        Spacer()
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(locked)
+                if !locked {
+                    Button {
+                        canvas.commitText()
+                        guard model.index(of: pin.id) != nil else { return }
+                        model.selectPin(pin.id)
+                        model.deleteSelection()
+                        canvas.window?.makeFirstResponder(canvas)
+                    } label: { Image(systemName: "trash").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain).help("Delete pin \(pin.number)").accessibilityLabel("Delete pin \(pin.number)")
+                }
+            }
+            if locked { Text(pin.text).foregroundStyle(.secondary) }
+            else {
+                TextField("Add a note", text: Binding(
+                    get: { model.index(of: pin.id).map { model.markup.items[$0].text } ?? "" },
+                    set: { model.updateNote(pin.id, text: $0) }
+                ), axis: .vertical)
+                .textFieldStyle(.plain).lineLimit(1...8).focused($editing, equals: pin.id)
+                .accessibilityLabel("Note for pin \(pin.number)")
+                .onSubmit { canvas.window?.makeFirstResponder(canvas) }
+            }
+        }
+        .padding(12).studioCard(fill: FoveoTheme.card)
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(model.selection == pin.id ? FoveoTheme.cyan : .clear))
     }
 }

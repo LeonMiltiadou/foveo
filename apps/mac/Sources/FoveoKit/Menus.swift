@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// The app's menu bar menus: Foveo, Edit and Window.
 @MainActor
@@ -19,8 +20,6 @@ enum MainMenu {
         menu.addItem(.separator())
         menu.addItem(settingsItem())
         menu.addItem(libraryItem())
-        menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem(title: "Uninstall Foveo…") { Uninstaller.confirmAndRun() })
         menu.addItem(.separator())
         menu.addItem(withTitle: "Hide Foveo", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         menu.addItem(withTitle: "Quit Foveo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -90,6 +89,38 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     init(store: ShotStore) {
         self.store = store
+    }
+
+    private let panel = NSPopover()
+    private let send = SendPresentation()
+
+    @objc func clicked(_ button: NSStatusBarButton) {
+        guard Outside.allows("menubar-panel") else { return }
+        if send.popover.isShown { send.popover.performClose(nil); return }
+        if NSApp.currentEvent?.type == .rightMouseUp || NSEvent.modifierFlags.contains(.control) {
+            panel.close()
+            let menu = NSMenu()
+            menu.delegate = self
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
+            return
+        }
+        if panel.isShown { panel.close(); return }
+        LibraryIndex.shared.start()
+        let view = MenuBarPanel(index: .shared, store: store, close: { [weak self] in
+            self?.panel.close()
+        }, send: { [weak self, weak button] shot in
+            guard let self, let button, Outside.allows("send-to-ai") else { return }
+            panel.close()
+            send.prepare(.init(shots: [shot])) {}
+            send.popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        })
+        let host = NSHostingController(rootView: view)
+        panel.contentViewController = host
+        panel.contentSize = host.view.fittingSize
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.behavior = .transient
+        panel.animates = false
+        panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -204,7 +235,7 @@ final class ClosureMenuItem: NSMenuItem {
     @objc private func fire() { ActivityLog.via("menu") { handler() } }
 }
 
-/// Foveo › Uninstall Foveo…: removes the app and puts the Mac back the way it was, using the
+/// Settings › Advanced › Uninstall Foveo…: removes the app and puts the Mac back the way it was, using the
 /// same script as `scripts/uninstall.sh` (copied into the app when it's built). Screenshots stay put.
 @MainActor
 enum Uninstaller {

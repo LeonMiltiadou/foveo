@@ -7,8 +7,8 @@ struct StackView: View {
 
     var body: some View {
         Group {
-            if store.minimized, let top = store.shots.first {
-                MiniStack(store: store, top: top)
+            if store.minimized, !store.shots.isEmpty {
+                MiniStack(store: store)
                     .transition(.scale(scale: 0.4, anchor: .bottomLeading).combined(with: .opacity))
             } else if store.expanded {
                 ExpandedStack(store: store)
@@ -108,11 +108,8 @@ private struct MorePill: View {
                     Text("\(count) more")
                     Image(systemName: "chevron.up").font(.system(size: 9, weight: .bold))
                 }
-                .padding(.horizontal, 12)
-                .frame(height: Layout.pillH)
-                .contentShape(Capsule())
             }
-            .buttonStyle(PillButtonStyle())
+            .buttonStyle(StudioButton(small: true, floating: true))
             .stackTarget(.more)
             .help("Show the whole stack")
 
@@ -120,11 +117,8 @@ private struct MorePill: View {
                 store.clearAll()
             } label: {
                 Text("Clear all")
-                    .padding(.horizontal, 12)
-                    .frame(height: Layout.pillH)
-                    .contentShape(Capsule())
             }
-            .buttonStyle(PillButtonStyle())
+            .buttonStyle(StudioButton(small: true, floating: true))
             .help("Dismiss everything (files stay on disk)")
         }
         .font(.system(size: 12, weight: .semibold))
@@ -156,49 +150,22 @@ private struct GhostCard: View {
 
 // MARK: - Minimized
 
-/// The stack shrunk down after a quiet spell: the newest shot as a thumbnail, and how many there are.
+/// The stack shrunk down after a quiet spell: the Foveo mark and the number of shots.
 private struct MiniStack: View {
     @ObservedObject var store: ShotStore
-    @ObservedObject var top: Shot
     @State private var hover = false
 
     var body: some View {
         Button {
             StackTarget.shrunk.press(store)
         } label: {
-            ZStack {
-                Rectangle().fill(.regularMaterial)
-                if let image = top.thumbnail {
-                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
-                        .frame(width: Layout.miniW, height: Layout.miniH)
-                        .clipped()
-                }
-                if top.isVideo {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(Color.black.opacity(0.55)))
-                }
+            HStack(spacing: 4) {
+                FoveoMark(size: 30)
+                Text("\(store.shots.count)").font(.headline.monospacedDigit()).foregroundStyle(.white)
             }
             .frame(width: Layout.miniW, height: Layout.miniH)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(.white.opacity(hover ? 0.45 : 0.2), lineWidth: 1)
-            )
-            .overlay(alignment: .topTrailing) {
-                if store.shots.count > 1 {
-                    Text("\(store.shots.count)")
-                        .font(.system(size: 11, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 20, minHeight: 20)
-                        .background(Capsule().fill(Color.accentColor))
-                        .overlay(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 1))
-                        .offset(x: 7, y: -7)
-                }
-            }
+            .studioCard(radius: 16, fill: FoveoTheme.canvas.opacity(0.96))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(FoveoTheme.cyan.opacity(hover ? 1 : 0.35)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -220,7 +187,7 @@ private struct ExpandedStack: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Layout.headerSpacing) {
-            HStack(spacing: 8) {
+            HStack(spacing: 5) {
                 HStack(spacing: 6) {
                     AllShotsMenu(store: store)
                     Spacer()
@@ -234,15 +201,15 @@ private struct ExpandedStack: View {
                         .onDisappear { if sending { store.sendPopoverOpen = false } }
                 }
                 Button("Clear all") { store.clearAll() }
-                    .buttonStyle(PillButtonStyle(compact: true))
+                    .buttonStyle(StudioButton(small: true, floating: true))
                     .help("Dismiss everything (files stay on disk)")
                 Button {
                     store.toggleExpanded()
                 } label: {
                     Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
-                        .frame(width: 26, height: 22)
+                        .frame(width: 12, height: 22)
                 }
-                .buttonStyle(PillButtonStyle(compact: true))
+                .buttonStyle(StudioButton(small: true, floating: true))
                 .help("Collapse back into a stack")
             }
             .padding(.leading, 14)

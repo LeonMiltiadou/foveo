@@ -54,6 +54,9 @@ final class EditorModel: ObservableObject {
     var imageSize: CGSize { CGSize(width: base.width, height: base.height) }
 
     @Published var markup: Markup
+    @Published var showsPins = false
+    @Published var sending = false
+    private var editingNote: UUID?
     @Published var tool: Tool = .arrow {
         didSet {
             if tool != .select { selection = nil }
@@ -78,13 +81,29 @@ final class EditorModel: ObservableObject {
         self.pixelScale = ImageFile.pixelScale(shot.url)
         do { self.markup = try Markup.read(for: shot.url) ?? Markup() }
         catch { shot.flashFailed("Couldn’t load edits"); return nil }
+        showsPins = !markup.pins.isEmpty
     }
+
+    func selectPin(_ id: UUID) {
+        guard let i = index(of: id), markup.items[i].tool == .counter else { return }
+        selection = id
+        showsPins = true
+    }
+
+    func updateNote(_ id: UUID, text: String) {
+        guard let i = index(of: id), markup.items[i].tool == .counter, markup.items[i].text != text else { return }
+        if editingNote != id { checkpoint(); editingNote = id }
+        markup.items[i].text = text
+    }
+
+    func endNoteEdit() { editingNote = nil }
 
     var strokeWidth: CGFloat { strokeSize.width * pixelScale }
 
     // Undo
 
     func checkpoint() {
+        endNoteEdit()
         cancelledRedoStack = redoStack
         droppedUndo = nil
         undoStack.append(markup)
@@ -107,6 +126,7 @@ final class EditorModel: ObservableObject {
     }
 
     func undo() {
+        endNoteEdit()
         guard let last = undoStack.popLast() else { return }
         cancelledRedoStack = []
         droppedUndo = nil
@@ -119,6 +139,7 @@ final class EditorModel: ObservableObject {
     }
 
     func redo() {
+        endNoteEdit()
         guard let next = redoStack.popLast() else { return }
         cancelledRedoStack = []
         droppedUndo = nil

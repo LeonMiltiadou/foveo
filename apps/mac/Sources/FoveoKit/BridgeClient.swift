@@ -6,13 +6,13 @@ enum BridgeError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .address: "Check the address in Settings → Connect AI."
+        case .address: "Check the address in Settings → AI & Chrome."
         case .remoteAddress: "Enter the HTTPS address of the machine running Foveo."
         case .keychain: "Allow Keychain access so Foveo can connect to your AI."
-        case .notPaired(true): "Open Settings → Connect AI to set up your AI on this Mac."
-        case .notPaired(false): "Pair your remote machine in Settings → Connect AI."
-        case .unauthorized: "Reconnect your inbox in Settings → Connect AI."
-        case .unreachable: "Can’t reach your AI inbox. Check Settings → Connect AI."
+        case .notPaired(true): "Open Settings → AI & Chrome to set up your AI on this Mac."
+        case .notPaired(false): "Pair your remote machine in Settings → AI & Chrome."
+        case .unauthorized: "Reconnect your inbox in Settings → AI & Chrome."
+        case .unreachable: "Can’t reach your AI inbox. Check Settings → AI & Chrome."
         case .image: "Couldn’t read an image or its edits. Check each screenshot before sharing."
         case .pngLimit: "A PNG exceeds 18 MiB. Capture a smaller area."
         case .batchLimit: "The request exceeds 24 MiB. Send fewer or smaller screenshots."

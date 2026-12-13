@@ -42,9 +42,10 @@ final class Shot: ObservableObject, Identifiable {
     var isStill: Bool { !isVideo && !isGIF }
     var exists: Bool { FileManager.default.fileExists(atPath: url.path) }
 
-    init(url: URL, created: Date = Date()) {
+    init(url: URL, created: Date = Date(), loadPreview: Bool = true) {
         self.url = url
         self.created = created
+        guard loadPreview else { return }
         self.markup = Markup.load(for: url)
         self.editsModified = Markup.sidecarURL(for: url).modificationDate
         self.kept = Usage.read(url).keep
@@ -122,6 +123,8 @@ final class Shot: ObservableObject, Identifiable {
     }
 
     func refreshIfModified() {
+        let keep = Usage.read(url).keep
+        if kept != keep { kept = keep }
         let edits = Markup.sidecarURL(for: url).modificationDate
         if edits != editsModified {
             // Edited elsewhere (the library opens its own copy of a shot): pick up the new edits.
