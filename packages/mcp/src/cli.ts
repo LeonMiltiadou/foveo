@@ -124,10 +124,10 @@ function parsePortOverride(args: string[]): number | undefined {
 
 function pairingTarget(raw: string): string {
   const parsed = URL.canParse(raw) ? new URL(raw) : null;
-  if (!parsed || parsed.username || parsed.password || parsed.search || parsed.hash ||
+  if (!parsed || parsed.port === '0' || parsed.username || parsed.password || parsed.search || parsed.hash ||
       !(parsed.protocol === 'https:' || (parsed.protocol === 'http:' &&
-        ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)))) {
-    throw new Error('Use an HTTPS or local bridge URL without credentials, query or fragment.');
+        ['127.0.0.1', 'localhost'].includes(parsed.hostname)))) {
+    throw new Error('Use HTTPS or local HTTP (127.0.0.1 or localhost) with a valid port and no credentials, query or fragment.');
   }
   return parsed.origin + parsed.pathname.replace(/\/+$/, '');
 }

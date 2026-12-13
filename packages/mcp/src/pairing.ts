@@ -71,7 +71,7 @@ export class PairingManager {
     const key = typeof input === 'string' && input.length <= 64 ? input.replace(/[-\s]/g, '').toUpperCase() : '';
     if (!this.codes.delete(key)) {
       this.failures.push(now);
-      return { ok: false, reason: 'invalid' };
+      return { ok: false, reason: this.failures.length >= MAX_FAILURES ? 'rate_limited' : 'invalid' };
     }
     this.onRedeemed?.(key);
     return { ok: true };

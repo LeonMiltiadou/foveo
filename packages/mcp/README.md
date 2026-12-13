@@ -44,7 +44,7 @@ Run this in the source folder on the computer running the bridge. Replace the ex
 node packages/mcp/dist/cli.js pair --url https://bridge.example.com --no-open
 ```
 
-If you installed the CLI, use `foveo pair` with the same flags. For a local connection, leave out `--url`. Use `--port` if your bridge runs on a different local port.
+If you installed the CLI, use `foveo pair` with the same flags. For a local connection, leave out `--url` or use HTTP with `127.0.0.1` or `localhost`. Use `--port` if your bridge runs on a different local port.
 
 - **Chrome** - open Foveo, expand **Manual / Remote HTTPS bridge** (or **Connection settings**), enter the bridge URL and the six-character code, then click **Pair & Connect**. Spaces, the dash and letter case are optional. **Use token instead** still accepts an existing token.
 - **Mac** - on a version that supports pairing links, open the printed `foveo://pair` link on your Mac. It contains the bridge URL and the same single-use code.

@@ -7,7 +7,7 @@ function isLoopbackHost(hostname: string): boolean {
 export function parseServerUrl(url: string): string | null {
   try {
     const parsed = new URL(url);
-    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    if (parsed.port === '0' || parsed.username || parsed.password || parsed.search || parsed.hash) return null;
     if (parsed.protocol !== 'https:' &&
         !(parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname))) return null;
     return parsed.origin + parsed.pathname.replace(/\/+$/, '');

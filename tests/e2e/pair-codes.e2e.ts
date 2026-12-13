@@ -31,7 +31,10 @@ test('pair validates the target and serves a local Mac link without a daemon', a
   const env = { HOME: home, USERPROFILE: home, FOVEO_DIR: join(home, 'store'), FOVEO_PORT: port };
   const args = ['pair', '--no-open'];
   try {
-    for (const url of ['http://bridge.example.test', 'https://bridge.example.test/?secret=private']) {
+    for (const url of [
+      'http://bridge.example.test', 'https://bridge.example.test/?secret=private',
+      'http://localhost:0', 'http://[::1]:8080',
+    ]) {
       const invalid = await runBuiltCli([...args, '--url', url], env);
       expect(invalid.code).toBe(1);
       expect(invalid.stdout).toBe('');
@@ -87,7 +90,8 @@ test('live daemon issues private Mac links, accepts native codes once and limits
     expect(native.status).toBe(200);
     expect((await native.json()).token === daemon.token).toBe(true);
     expect((await post('/pair/redeem', { code })).status).toBe(401);
-    for (let i = 0; i < 4; i++) {
+    // The replay counts as the first failure. Both bridges report the limit on the fifth.
+    for (let i = 0; i < 3; i++) {
       expect((await post('/pair/redeem', { code: 'AAAAAA' })).status).toBe(401);
     }
     const limited = await post('/pair/redeem', { code: 'BBBBBB' });
