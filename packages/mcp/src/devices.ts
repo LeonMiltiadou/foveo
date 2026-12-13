@@ -39,10 +39,11 @@ export class Devices {
   issue(label: string) {
     return this.store.withLock(() => {
       const token = randomBytes(32).toString('hex');
+      const deviceId = randomUUID();
       this.save([...this.read(), {
-        id: randomUUID(), label, tokenHash: tokenHash(token), createdAt: new Date().toISOString(), lastUsedAt: null,
+        id: deviceId, label, tokenHash: tokenHash(token), createdAt: new Date().toISOString(), lastUsedAt: null,
       }]);
-      return token;
+      return { token, deviceId };
     });
   }
 

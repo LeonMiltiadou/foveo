@@ -25,6 +25,14 @@ const batchCount = document.getElementById('batch-count')!;
 const connectionLabel = document.getElementById('connection-label')!;
 let lastStatus: BridgeHealthResult['status'] | undefined;
 let healthRequest = 0;
+const tailscale = document.getElementById('tailscale')!;
+const actions = document.querySelector<HTMLElement>('.actions')!;
+let connectedUrl: string | undefined;
+let discovery = 0;
+let debounce: number;
+type Method = 'code' | 'token' | 'checking' | 'tailscale' | 'connected';
+let method: Method = 'code';
+let manualMethod: 'code' | 'token' = 'code';
 
 document.querySelector<HTMLAnchorElement>('#cursor')!.href = cursorInstall;
 document.querySelector<HTMLAnchorElement>('#vscode')!.href = vscodeInstall;
@@ -75,6 +83,10 @@ function renderReceipts(rows: Receipt[]) {
 
 function renderHealth(health: BridgeHealthResult): void {
   const connected = health.status === 'connected';
+  connectedUrl = connected ? health.serverUrl : undefined;
+  if (method === 'connected' || method === 'tailscale') {
+    setMethod(connectedUrl === parseServerUrl(serverUrlInput.value) ? 'connected' : 'tailscale');
+  }
   statusBadge.className = `badge is-${health.status}`;
   statusBadge.textContent = {
     connected: 'Connected', unauthorized: 'Token mismatch', unconfigured: 'Not paired', offline: 'Paired · Waiting',
@@ -123,7 +135,10 @@ async function init(): Promise<void> {
     chrome.runtime.sendMessage({ type: 'GET_BRIDGE_URL' }) as Promise<string>,
     chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TAB_STATE' }),
   ]);
-  serverUrlInput.value = serverUrl || DEFAULT_BRIDGE_URL;
+  if (!serverUrlInput.value) {
+    serverUrlInput.value = serverUrl || DEFAULT_BRIDGE_URL;
+    if (connection.open) discover();
+  }
   if (navigator.platform.includes('Mac')) toggleBtn.querySelector('kbd')!.textContent = 'Option+Shift+P';
   toggleBtn.disabled = !tabState?.supported;
   if (!tabState?.supported) {
@@ -140,23 +155,71 @@ async function init(): Promise<void> {
   }, 4000);
 }
 
-switchMethod.addEventListener('click', () => {
-  const useToken = tokenFields.hidden;
-  tokenFields.hidden = !useToken;
-  codeFields.hidden = useToken;
-  codeInput.required = !useToken;
-  tokenInput.required = useToken;
-  switchMethod.textContent = useToken ? 'Use code instead' : 'Use token instead';
-  saveBtn.textContent = useToken ? 'Save & Test' : 'Pair & Connect';
-  saveFeedback.textContent = '';
+function setMethod(next: Method) {
+  method = next;
+  if (next === 'code' || next === 'token') manualMethod = next;
+  codeFields.hidden = next !== 'code';
+  tokenFields.hidden = next !== 'token';
+  codeInput.required = next === 'code';
+  tokenInput.required = next === 'token';
+  tailscale.hidden = next === 'code' || next === 'token';
+  tailscale.textContent = next === 'checking' ? 'Checking for Tailscale…'
+    : next === 'connected' ? 'Connected via Tailscale' : 'Tailscale available · No code needed';
+  tailscale.className = next === 'connected' ? 'is-ok' : '';
+  actions.hidden = next === 'connected' || next === 'checking';
+  switchMethod.hidden = next === 'tailscale';
+  switchMethod.textContent = next === 'token' ? 'Use code instead' : 'Use token instead';
+  saveBtn.textContent = next === 'token' ? 'Save & Test' : next === 'tailscale' ? 'Connect' : 'Pair & Connect';
   tokenInput.type = 'password';
   revealBtn.textContent = 'Show';
-  (useToken ? tokenInput : codeInput).focus();
+}
+
+function discover() {
+  const request = ++discovery;
+  window.clearTimeout(debounce);
+  const url = parseServerUrl(serverUrlInput.value);
+  const fallback = manualMethod;
+  if (!url?.startsWith('https://')) {
+    setMethod(fallback);
+    return;
+  }
+  setMethod('checking');
+  debounce = window.setTimeout(async () => {
+    let available = false;
+    try {
+      const challenge = crypto.randomUUID().replaceAll('-', '');
+      const response = await fetch(`${url}/identify?challenge=${challenge}`, {
+        redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(2500),
+      });
+      const result = response.ok && await response.json();
+      available = result?.ok === true && result.service === 'foveo' && result.tailscalePair === true;
+    } catch {
+      // Older and unavailable bridges keep the manual pairing options.
+    }
+    if (request === discovery) {
+      setMethod(available ? (connectedUrl === url ? 'connected' : 'tailscale') : fallback);
+    }
+  }, 200);
+}
+
+serverUrlInput.addEventListener('input', () => {
+  codeInput.value = tokenInput.value = '';
+  discover();
+});
+
+switchMethod.addEventListener('click', () => {
+  setMethod(method === 'token' ? 'code' : 'token');
+  saveFeedback.textContent = '';
+  (method === 'token' ? tokenInput : codeInput).focus();
 });
 
 connection.addEventListener('toggle', () => {
   tokenInput.type = 'password';
   revealBtn.textContent = 'Show';
+  if (connection.open && !saveBtn.disabled) {
+    saveFeedback.textContent = '';
+    discover();
+  }
 });
 
 toggleBtn.addEventListener('click', async () => {
@@ -183,16 +246,17 @@ const form = document.querySelector('form')!;
 form.addEventListener('input', () => { saveFeedback.textContent = ''; });
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (saveBtn.disabled) return;
+  if (saveBtn.disabled || actions.hidden) return;
   const serverUrl = parseServerUrl(serverUrlInput.value);
-  const useCode = tokenFields.hidden;
+  const useCode = method === 'code';
+  const viaTailscale = method === 'tailscale';
   const code = codeInput.value.replace(/[-\s]/g, '').toUpperCase();
   saveFeedback.className = 'is-err';
   if (!serverUrl) {
     saveFeedback.textContent = 'Use an HTTPS or local bridge URL.';
     return;
   }
-  if (!useCode && !tokenInput.value.trim()) {
+  if (method === 'token' && !tokenInput.value.trim()) {
     saveFeedback.textContent = 'Paste your pairing token.';
     return;
   }
@@ -202,12 +266,13 @@ form.addEventListener('submit', async (event) => {
   }
 
   ++healthRequest;
-  saveBtn.disabled = switchMethod.disabled = true;
+  serverUrlInput.disabled = saveBtn.disabled = switchMethod.disabled = true;
   saveFeedback.className = '';
   saveFeedback.textContent = 'Checking…';
   try {
-    const result = await chrome.runtime.sendMessage(useCode
-      ? { type: 'PAIR_WITH_CODE', bridgeUrl: serverUrl, code }
+    const result = await chrome.runtime.sendMessage(viaTailscale
+      ? { type: 'PAIR_WITH_TAILSCALE', bridgeUrl: serverUrl }
+      : useCode ? { type: 'PAIR_WITH_CODE', bridgeUrl: serverUrl, code }
       : { type: 'SAVE_SETTINGS', settings: { serverUrl, token: tokenInput.value.trim() } }
     ) as { health?: BridgeHealthResult; error?: string };
     if (!result?.health) {
@@ -220,6 +285,7 @@ form.addEventListener('submit', async (event) => {
     saveFeedback.textContent = '';
     renderReceipts([]);
     renderHealth(result.health);
+    if (viaTailscale) setMethod('connected');
     if (result.health.status === 'connected') void refreshHealth();
     if (result.health.status === 'unauthorized') {
       saveFeedback.className = 'is-err';
@@ -229,7 +295,8 @@ form.addEventListener('submit', async (event) => {
     saveFeedback.className = 'is-err';
     saveFeedback.textContent = 'Could not test the bridge.';
   } finally {
-    saveBtn.disabled = switchMethod.disabled = false;
+    if (viaTailscale && method !== 'connected') setMethod('code');
+    serverUrlInput.disabled = saveBtn.disabled = switchMethod.disabled = false;
   }
 });
 
