@@ -156,7 +156,7 @@ struct SendPopover: View {
                     return (batch, nil)
                 }
             }.value
-            let title = id.map { "Review Foveo batch \($0)" } ?? "Review these screenshots"
+            let title = id.map { "Foveo batch \($0)" } ?? "Foveo screenshots"
             var lines = ["\(title) · \(batch.appName)"]
             if !note.isEmpty { lines.append(note) }
             for pin in batch.pins {

@@ -94,7 +94,7 @@ extension BridgeTests {
 
     @Test func unpairedSendCopiesRenderedPNGAndNotesAndQueuesLocally() async throws {
         let home = try TempFolder()
-        let shot = Shot(url: try picture(home, "feedback", note: "Tighten spacing"))
+        let shot = Shot(url: try picture(home, "feedback", note: "Is the spacing even?"))
         let session = SendPopover.Session(shots: [shot]) { throw BridgeError.notPaired(local: false) }
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -103,7 +103,9 @@ extension BridgeTests {
         let summary = try #require(store.read().summaries.first)
         #expect(summary.string("status") == "queued")
         let text = try #require(board.string(forType: .string))
-        #expect(text.contains("Pin #1") && text.contains("Tighten spacing"))
+        #expect(text.hasPrefix("Foveo batch #1 · "))
+        #expect(text.contains("Pin #1") && text.contains("Is the spacing even?"))
+        #expect(text.hasSuffix("Use the attached screenshots as context for the notes."))
         let png = try #require(board.data(forType: .png))
         let rendered = try DesktopBatch([.init(shot)], note: "")
         #expect("data:image/png;base64," + png.base64EncodedString() == rendered.captures[0].screenshotDataUrl)
@@ -142,6 +144,7 @@ extension BridgeTests {
         defer { board.releaseGlobally() }
         try await session.copyAndQueue(in: blocked, board: board)
         #expect(board.pasteboardItems?.count == 2)
+        #expect(board.string(forType: .string)?.hasPrefix("Foveo screenshots · ") == true)
         #expect(board.string(forType: .string)?.contains("Screenshot 2 · Pin #2") == true)
         if case .copied(queued: false) = session.state {} else { Issue.record("Should flag the failed save") }
     }
