@@ -69,6 +69,8 @@ export interface PinRecord extends Placement {
 }
 
 export interface BatchRecord {
+  readBy?: string;
+  readAt?: string;
   source?: 'browser' | 'desktop';
   appName?: string;
   windowTitle?: string;
@@ -89,7 +91,7 @@ export interface BatchRecord {
   targetName?: string;
 }
 
-export interface BatchSummary {
+export interface BatchSummary extends Pick<BatchRecord, 'readBy' | 'readAt'> {
   source?: 'browser' | 'desktop';
   shotStatus?: PinStatus;
   id: string;

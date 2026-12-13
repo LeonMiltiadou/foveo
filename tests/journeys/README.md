@@ -32,3 +32,4 @@ These prompts are real end-to-end QA scripts designed for an AI agent to run aga
 | 06 | [Try before setup](06-try-before-setup.md) | Download the extension, copy a pin, build and pair with the displayed commands, send, inspect and resolve the batch, then retry in reverse order. |
 | 07 | [Review a long page](07-review-a-long-page.md) | Check pairing while the agent is closed, region editing, multi-scroll screenshots, redaction and failed request privacy. |
 | 08 | [Review desktop captures](08-desktop-inbox.md) | Verify a note-only shot, a numbered stack and a mixed Chrome and desktop inbox. |
+| 09 | [Pair in chat and follow a batch](09-chat-inbox.md) | Check device revocation, HTTPS pairing, first-reader receipts, editor links and prompt copying in the toolbar. |

@@ -32,11 +32,25 @@ Add flags to the last command as needed.
 | `node packages/mcp/dist/cli.js init --local --no-open` | Configure detected agents and print the pairing link |
 | `node packages/mcp/dist/cli.js status` | Check bridge health, configured agents, installed skills and open batches |
 | `node packages/mcp/dist/cli.js pair --no-open` | Print a short code, Mac link and local Chrome link |
+| `node packages/mcp/dist/cli.js devices` | List devices paired in chat, with creation and last use times |
+| `node packages/mcp/dist/cli.js revoke <deviceId>` | Disconnect one of those devices |
 | `node packages/mcp/dist/cli.js --daemon` | Run an HTTP-only bridge with Streamable HTTP MCP at `/mcp` |
 | `node packages/mcp/dist/cli.js --setup` | Print the private pairing token and manual configuration |
 | `node packages/mcp/dist/cli.js --print-token` | Print only the private pairing token |
 
 ## Pair another device
+
+### From chat
+
+In an agent connected to the Node bridge as its owner, ask “Pair my Studio Mac with Foveo”. The agent can call `pair_device({ label: "Studio Mac" })`. Keep the reply private. Open either the Mac link or the Chrome link, or enter the bridge address and code in the extension. The invitation expires after 60 seconds. Using it once invalidates both links. Confirm the address in Chrome before connecting to an HTTPS bridge.
+
+For another computer, set `--public-url https://bridge.example.com` on the daemon or set `FOVEO_PUBLIC_URL`. A tool call can override this with `publicUrl`. The bridge defaults to loopback. These settings only change the advertised address. You supply the HTTPS proxy.
+
+Each invitation gives one device access to the shared inbox, including screenshots and deletion. The bridge keeps a SHA-256 hash in `devices.json` with owner-only permissions. It never gives that device the admin token. Run `devices` and `revoke <deviceId>` on the bridge computer with the bridge running. Use the same `--port` if you changed it. Only the owner can issue invitations or manage devices.
+
+### From the command line
+
+The older CLI setup and pairing links share the admin token. Use them only on trusted devices. Choose chat pairing if you need to revoke access individually.
 
 Run this in the source folder on the computer running the bridge. Replace the example address with the HTTPS address you already use to reach that bridge.
 
@@ -66,11 +80,19 @@ node packages/mcp/dist/cli.js --daemon
 - Serves the Chrome extension bridge on the same port (`/health`, `/pins`, `/pins/resolve`, `/targets`, `/pair`).
 - Shares the same disk store (`~/.foveo`) and MCP tools (`get_pins`, `resolve_pins`, `clear_pins`) with numbered batch isolation (`#1`, `#2`, ...).
 
+### Recent AI Inbox
+
+Chrome shows the last three batches and lets you copy their prompts again. Authenticated `GET /batches?limit=20` returns the newest first (default 20, maximum 100). Each entry includes `batchId`, `status`, `prompt`, `pinCount`, `source`, `title` and `createdAt`.
+
+A batch starts as `queued`. The first `get_pins` that returns open feedback records `readAt` and `readBy` and changes it to `read`. A directory listing and HTTP polling leave it alone. Resolving the last open pin or a desktop shot without pins changes it to `resolved`.
+
+The `connectedClients` array on authenticated `GET /health` shows MCP clients active in the last 30 minutes. Return the `Mcp-Session-Id` header from `initialize` on later requests so the receipt can show the client name. Without it, the receipt says “AI agent”. Client names are self-reported.
+
 ### Pairing API
 
-Send an authenticated `POST /pair/code` with `X-Foveo-Token` or a Bearer token. The optional JSON field `ttlMs` defaults to 300000 and is limited to 30000 through 600000. The response includes `code`, `expiresAt` (Unix milliseconds) and `expiresInMs`. The bridge keeps the 32 newest pending codes in memory.
+As the owner, send `POST /pair/code` with `X-Foveo-Token` or a Bearer token. The optional JSON field `ttlMs` defaults to 300000 and is limited to 30000 through 600000. The response includes `code`, `expiresAt` (Unix milliseconds) and `expiresInMs`. The bridge keeps the 32 newest pending codes in memory.
 
-Send `POST /pair/redeem` with JSON `{ "code": "<short code>" }` to exchange the code for the token. Keep the address you used to connect, as a proxy may forward requests to a different internal address. Native clients can omit Origin for codes. Browser clients must use the extension or local bridge origin. An invalid, expired or used code returns 401. A paused exchange returns 429 with `rate_limited`.
+Send `POST /pair/redeem` with JSON `{ "code": "<short code>" }` to exchange the code for the token. Keep the address you used to connect, as a proxy may forward requests to a different internal address. Native clients can omit Origin for codes. Browser clients must use the extension or exact bridge origin. An invalid, expired or used code returns 401. A paused exchange returns 429 with `rate_limited`.
 
 ## Desktop and browser submissions
 
@@ -109,6 +131,7 @@ Pass `--targets-url <base-url>` (or `FOVEO_TARGETS_URL`) and optional `--targets
 
 ## Environment Variables
 
+- `FOVEO_PUBLIC_URL` sets the address advertised in chat invitations.
 - `FOVEO_PORT`: localhost bridge port (default: `47832`)
 - `FOVEO_DIR` or `FOVEO_HOME` (in that order): store and config directory (default: `~/.foveo`)
 - `FOVEO_TARGETS_URL`: optional targets/dispatch webhook base URL

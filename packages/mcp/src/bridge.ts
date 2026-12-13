@@ -4,7 +4,10 @@ import http from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { BRIDGE_HOST, SERVER_VERSION, verifyToken } from './config.js';
 import { DEFAULT_PAIR_TTL_MS, PairingManager, renderPairingPageHtml } from './pairing.js';
-import { createPinMcpServer } from './server.js';
+import { InitializeRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { Clients } from './clients.js';
+import { Devices } from './devices.js';
+import { createPinMcpServer, devicePairing } from './server.js';
 import type { PinStore } from './store.js';
 import type {
   DispatchTarget,
@@ -177,6 +180,8 @@ export interface BridgeHandle {
 }
 
 export interface StartBridgeOptions {
+  publicUrl?: string;
+  clients?: Clients;
   store: PinStore;
   token: string;
   port: number;
@@ -188,7 +193,7 @@ export interface StartBridgeOptions {
 
 export function isExtensionOrigin(origin: string | undefined): boolean {
   if (!origin) return false;
-  return origin.startsWith('chrome-extension://') || origin.startsWith('moz-extension://');
+  return /^(chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(origin);
 }
 
 export function isLocalhostOrigin(origin: string | undefined): boolean {
@@ -332,16 +337,18 @@ export interface BridgeServerContext {
   closeTransports: () => Promise<void>;
 }
 
-export function createBridgeServerContext(options: {
-  store: PinStore;
-  token: string;
-  port: number;
-  host?: string;
-  pairing?: PairingManager;
-  targetsUrl?: string;
-  targetsToken?: string;
-}): BridgeServerContext {
+export function createBridgeServerContext(options: StartBridgeOptions): BridgeServerContext {
   const { store, token } = options;
+  const clients = options.clients ?? new Clients();
+  const devices = new Devices(store);
+  const publicOrigin = options.publicUrl && new URL(options.publicUrl).origin;
+  function authenticateDevice(provided?: string) {
+    try {
+      return devices.authenticate(provided);
+    } catch {
+      return false;
+    }
+  }
   const host = options.host || BRIDGE_HOST;
   const pairing = options.pairing ?? new PairingManager();
   const targetsUrl = options.targetsUrl?.trim() ? options.targetsUrl.trim().replace(/\/+$/, '') : undefined;
@@ -390,7 +397,7 @@ export function createBridgeServerContext(options: {
 
     // Route-specific origin rules
     if (pathname === '/pair' && req.method === 'GET') {
-      if (origin && !isLocalhostOrigin(origin)) {
+      if (origin && !isExactBridgeOrigin(origin, actualPort) && origin !== publicOrigin) {
         sendJson(res, 403, { ok: false, error: 'Origin not allowed' });
         return;
       }
@@ -408,7 +415,8 @@ export function createBridgeServerContext(options: {
     }
 
     if (pathname === '/pair/redeem') {
-      const checkPairOrigin = (o: string | undefined) => isAllowedPairRedeemOrigin(o, actualPort);
+      // Only a configured bridge origin is trusted, never a URL supplied in chat.
+      const checkPairOrigin = (o?: string) => isAllowedPairRedeemOrigin(o, actualPort) || (!!o && o === publicOrigin);
       if (origin !== undefined && !checkPairOrigin(origin)) {
         res.statusCode = 403;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -437,24 +445,26 @@ export function createBridgeServerContext(options: {
             return;
           }
           // The caller knows the remote URL. Our local address may point at a different machine.
-          sendJson(res, 200, { ok: true, token }, origin, checkPairOrigin);
+          sendJson(res, 200, { ok: true, token: result.invite ? devices.issue(result.invite.label) : token }, origin, checkPairOrigin);
           return;
         }
 
-        // Browser links still require an explicit, trusted Origin.
-        if (!checkPairOrigin(origin)) {
-          sendJson(res, 403, { ok: false, error: 'Origin required for pairing links' });
-          return;
-        }
-        const result = pairing.redeemNonce(body?.nonce);
+        const result = pairing.redeemNonce(body?.nonce, origin === undefined);
         if (!result.ok) {
+          if (result.reason === 'origin') {
+            sendJson(res, 403, { ok: false, error: 'Origin required for local links' });
+            return;
+          }
           const message = result.reason === 'expired'
-            ? 'Pairing link expired. Request a fresh link from the local CLI.'
+            ? 'Pairing link expired. Ask your agent for a new one.'
             : 'Invalid or already used pairing link.';
           sendJson(res, 401, { ok: false, error: message }, origin, checkPairOrigin);
           return;
         }
-        sendJson(res, 200, { ok: true, token, bridgeUrl }, origin, checkPairOrigin);
+        sendJson(res, 200, {
+          ok: true, token: result.invite ? devices.issue(result.invite.label) : token,
+          bridgeUrl: result.invite?.url ?? bridgeUrl,
+        }, origin, checkPairOrigin);
       } catch (err: unknown) {
         if (err instanceof HttpError) {
           sendJson(res, err.statusCode, { ok: false, error: err.message }, origin, checkPairOrigin);
@@ -481,7 +491,8 @@ export function createBridgeServerContext(options: {
       }
 
       const providedToken = extractAuthToken(req);
-      if (!verifyToken(token, providedToken)) {
+      const admin = verifyToken(token, providedToken);
+      if (!admin && !authenticateDevice(providedToken)) {
         sendJson(
           res,
           401,
@@ -511,7 +522,12 @@ export function createBridgeServerContext(options: {
         return;
       }
 
-      const mcpServer = createPinMcpServer(store);
+      const session = req.headers['mcp-session-id'];
+      let reader: string | undefined;
+      const mcpServer = createPinMcpServer(store, {
+        pairDevice: admin ? devicePairing(pairing, options.publicUrl ?? bridgeUrl) : undefined,
+        reader: () => reader,
+      });
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
       });
@@ -529,6 +545,19 @@ export function createBridgeServerContext(options: {
       res.once('close', cleanup);
 
       try {
+        // Observe only messages accepted by the HTTP transport. The SDK chains
+        // this listener when it connects the request-scoped server.
+        transport.onmessage = message => {
+          if ('method' in message && message.method === 'initialize' && 'id' in message) {
+            const init = InitializeRequestSchema.safeParse(message);
+            if (init.success) {
+              const id = clients.register(init.data.params.clientInfo, providedToken);
+              res.setHeader('Mcp-Session-Id', id);
+            }
+          } else if (typeof session === 'string') {
+            reader = clients.touch(session, providedToken);
+          }
+        };
         await mcpServer.connect(transport);
         await transport.handleRequest(req, res);
       } catch (err: unknown) {
@@ -569,7 +598,8 @@ export function createBridgeServerContext(options: {
     }
 
     const providedToken = extractAuthToken(req);
-    if (!verifyToken(token, providedToken)) {
+    const deviceRoute = ['/health', '/captures', '/pins', '/pins/resolve', '/batches', '/targets'].includes(pathname);
+    if (!verifyToken(token, providedToken) && !(deviceRoute && authenticateDevice(providedToken))) {
       sendJson(res, 401, { ok: false, error: 'Invalid or missing X-Foveo-Token header' }, origin);
       return;
     }
@@ -586,10 +616,32 @@ export function createBridgeServerContext(options: {
             version: SERVER_VERSION,
             port: actualPort,
             targetsEnabled: Boolean(targetsUrl),
+            connectedClients: clients.list(),
             ...stats,
           },
           origin,
         );
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/batches') {
+        const limit = Number(reqUrl.searchParams.get('limit') ?? 20);
+        if (!Number.isSafeInteger(limit) || limit < 1) {
+          sendJson(res, 400, { ok: false, error: 'Expected a positive limit' }, origin);
+          return;
+        }
+        sendJson(res, 200, { ok: true, batches: store.recentBatches(Math.min(limit, 100)) }, origin);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/devices') {
+        sendJson(res, 200, { ok: true, devices: devices.list() }, origin);
+        return;
+      }
+
+      if (req.method === 'DELETE' && pathname.startsWith('/devices/')) {
+        const ok = devices.revoke(pathname.slice('/devices/'.length));
+        sendJson(res, ok ? 200 : 404, { ok }, origin);
         return;
       }
 
@@ -740,15 +792,7 @@ export function createBridgeServerContext(options: {
   return { server, pairing, closeTransports };
 }
 
-export function createBridgeServer(options: {
-  store: PinStore;
-  token: string;
-  port: number;
-  host?: string;
-  pairing?: PairingManager;
-  targetsUrl?: string;
-  targetsToken?: string;
-}): http.Server {
+export function createBridgeServer(options: StartBridgeOptions): http.Server {
   return createBridgeServerContext(options).server;
 }
 
@@ -837,15 +881,7 @@ export async function requestPairCodeFromRunningBridge(host: string, port: numbe
 
 export async function startBridge(options: StartBridgeOptions): Promise<BridgeHandle> {
   const host = options.host || BRIDGE_HOST;
-  const ctx = createBridgeServerContext({
-    store: options.store,
-    token: options.token,
-    port: options.port,
-    host,
-    pairing: options.pairing,
-    targetsUrl: options.targetsUrl,
-    targetsToken: options.targetsToken,
-  });
+  const ctx = createBridgeServerContext(options);
 
   return new Promise((resolve, reject) => {
     const onError = async (err: NodeJS.ErrnoException) => {

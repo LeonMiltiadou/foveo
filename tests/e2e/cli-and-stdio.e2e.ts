@@ -358,7 +358,7 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
 
     try {
       const tools1 = await client1.listTools();
-      expect(tools1.tools.map((t) => t.name).sort()).toEqual(['clear_pins', 'get_pins', 'resolve_pins']);
+      expect(tools1.tools.map((t) => t.name).sort()).toEqual(['clear_pins', 'get_pins', 'pair_device', 'resolve_pins']);
 
       // Verify config.json was created with strict 0600 permissions
       const configPath = path.join(storeDir, 'config.json');
@@ -437,8 +437,22 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
 
       // Verify second process degraded cleanly into shared mode without EADDRINUSE crash
       const tools2 = await client2.listTools();
-      expect(tools2.tools.map((t) => t.name).sort()).toEqual(['clear_pins', 'get_pins', 'resolve_pins']);
+      expect(tools2.tools.map((t) => t.name).sort()).toEqual(['clear_pins', 'get_pins', 'pair_device', 'resolve_pins']);
       expect(stderr2).toContain('Sharing existing bridge');
+
+      const invitation = await client2.callTool({ name: 'pair_device', arguments: { label: 'Second editor' } });
+      const link = (invitation.content as { text: string }[])[0].text.match(/foveo:\/\/pair\?\S+/);
+      expect(Boolean(link)).toBe(true);
+      const exchange = await fetch(baseUrl + '/pair/redeem', {
+        method: 'POST', body: JSON.stringify({ code: new URL(link![0]).searchParams.get('code') }),
+      });
+      expect(exchange.status).toBe(200);
+      expect((await exchange.json()).token === token).toBe(false);
+      const adminHeaders = { 'X-Foveo-Token': token };
+      const health = await (await fetch(baseUrl + '/health', { headers: adminHeaders })).json();
+      expect(health.connectedClients.map((c: { name: string }) => c.name).sort()).toEqual(['stdio-client-1', 'stdio-client-2']);
+      const receipts = await (await fetch(baseUrl + '/batches', { headers: adminHeaders })).json();
+      expect(receipts.batches[0]).toMatchObject({ status: 'read', readBy: 'stdio-client-1' });
 
       // Second process sees the pins stored by the first process and resolves pin-1
       const get2 = await client2.callTool({

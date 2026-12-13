@@ -149,6 +149,7 @@ export type RuntimeMessage =
   | { type: 'GET_BRIDGE_URL' }
   | { type: 'SAVE_SETTINGS'; settings: ExtensionSettings }
   | { type: 'BRIDGE_HEALTH'; settings?: ExtensionSettings }
+  | { type: 'RECENT_BATCHES' }
   | { type: 'GET_TARGETS' }
   | { type: 'GET_ORIGIN_TARGET'; origin: string }
   | { type: 'SET_ORIGIN_TARGET'; origin: string; targetId: string | null }

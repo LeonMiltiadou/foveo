@@ -20,7 +20,9 @@ To build the extension yourself, use Node.js 22 with npm. From the repository ro
 
 ### Local setup
 
-**Optional pairing for Send to Agent.** Install Node.js 22 with npm and load the extension first. Download the [Foveo source ZIP](https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip) and unzip it, or use your checkout. Keep the source folder in place because your agent runs this build.
+**Already have Foveo in Applications?** Open **Pair an agent** in the Chrome popup to add Foveo to Cursor or VS Code. For a Node bridge configured in your editor, [ask your agent to pair a device](packages/mcp/README.md#from-chat). **Recent AI Inbox** shows when your agent reads or resolves each batch and lets you copy the prompt again.
+
+**Optional pairing from source.** Install Node.js 22 with npm and load the extension first. Download the [Foveo source ZIP](https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip) and unzip it, or use your checkout. Keep the source folder in place because your agent runs this build.
 
 Open a terminal in the source folder containing the root `package.json` and `package-lock.json`. These commands build the local bridge and configure detected agents. To preview changes, add `--dry-run` to the last command.
 
