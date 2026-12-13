@@ -19,14 +19,3 @@ export function parseServerUrl(url: string): string | null {
 export function normalizeServerUrl(url: string | undefined): string {
   return parseServerUrl(url ?? '') ?? DEFAULT_BRIDGE_URL;
 }
-
-export function isLoopbackBridgeUrl(url: string | undefined): boolean {
-  if (!url) return false;
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'http:') return false;
-    return isLoopbackHost(parsed.hostname);
-  } catch {
-    return false;
-  }
-}

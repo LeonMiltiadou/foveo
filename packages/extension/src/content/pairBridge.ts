@@ -43,7 +43,8 @@ async function runAutoPair(): Promise<void> {
   const isPairPage =
     document.documentElement.dataset.foveoPair === '1' ||
     Boolean(document.querySelector('#fvo-pair-root[data-foveo-pair="1"]'));
-  if (!isPairPage) return;
+  if (!isPairPage || !location.pathname.endsWith('/pair')) return;
+  const bridgeUrl = location.origin + location.pathname.slice(0, -'/pair'.length);
 
   document.getElementById('fvo-pair-root')?.setAttribute('data-state', 'connecting');
   const rawHash = window.location.hash.replace(/^#/, '').trim();
@@ -58,15 +59,23 @@ async function runAutoPair(): Promise<void> {
     updatePageUi(
       'error',
       'Missing pairing code',
-      'This page needs a single-use link from your terminal.',
+      'Ask your agent for a new Foveo pairing link.',
     );
+    return;
+  }
+
+  // A page on an arbitrary HTTPS host must never silently replace the user's bridge.
+  if (location.protocol === 'https:' && !window.confirm(
+    `Connect Foveo to ${bridgeUrl}? Future captures you send will go to this bridge. Only continue if you trust it.`,
+  )) {
+    updatePageUi('error', 'Pairing cancelled', 'Your connection is unchanged.');
     return;
   }
 
   try {
     const response = (await chrome.runtime.sendMessage({
       type: 'PAIR_WITH_NONCE',
-      bridgeUrl: window.location.origin,
+      bridgeUrl,
       nonce: rawHash,
     })) as PairResponse | undefined;
 

@@ -8,7 +8,25 @@ const MAX_FAILURES = 5;
 const FAILURE_WINDOW_MS = 300_000;
 const NONCE_PATTERN = /^[a-f0-9]{16,128}$/i;
 
+export function pairingTarget(raw: string): string {
+  const parsed = URL.canParse(raw) ? new URL(raw) : null;
+  if (!/^https?:\/\//i.test(raw) || !parsed || parsed.port === '0' || parsed.username || parsed.password || parsed.search || parsed.hash ||
+      !(parsed.protocol === 'https:' || (parsed.protocol === 'http:' &&
+        ['127.0.0.1', 'localhost'].includes(parsed.hostname)))) {
+    throw new Error('Use HTTPS or local HTTP (127.0.0.1 or localhost) with a valid port and no credentials, query or fragment.');
+  }
+  return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+}
+
+interface DeviceInvite {
+  label: string;
+  url: string;
+  codeKey: string;
+  nonce: string;
+}
+
 export interface PairingNonceRecord {
+  invite?: DeviceInvite;
   nonce: string;
   createdAt: number;
   expiresAt: number;
@@ -25,7 +43,7 @@ export class PairingManager {
   private readonly now: () => number;
   private readonly onRedeemed?: (credential: string) => void;
   private readonly nonces = new Map<string, PairingNonceRecord>();
-  private readonly codes = new Map<string, number>();
+  private readonly codes = new Map<string, { expiresAt: number; invite?: DeviceInvite }>();
   private failures: number[] = [];
 
   constructor(options: PairingManagerOptions = {}) {
@@ -36,13 +54,34 @@ export class PairingManager {
 
   private pruneExpired(currentTime: number): void {
     for (const [code, expiry] of this.codes) {
-      if (currentTime >= expiry) this.codes.delete(code);
+      if (currentTime >= expiry.expiresAt) this.codes.delete(code);
     }
     for (const [key, record] of this.nonces.entries()) {
-      if (currentTime > record.expiresAt) {
+      if (currentTime >= record.expiresAt) {
         this.nonces.delete(key);
       }
     }
+  }
+
+  public inviteDevice(label: string, url: string) {
+    const { code, expiresAt } = this.createCode(DEFAULT_PAIR_TTL_MS);
+    const { nonce } = this.createNonce();
+    const codeKey = code.replace('-', '');
+    const invite = { label, url, codeKey, nonce };
+    this.codes.get(codeKey)!.invite = invite;
+    const link = this.nonces.get(nonce)!;
+    link.invite = invite;
+    link.expiresAt = expiresAt;
+    return { code, nonce };
+  }
+
+  private consume(invite?: DeviceInvite) {
+    // The Mac code and Chrome link are two ways to redeem one invitation.
+    if (invite) {
+      this.nonces.delete(invite.nonce);
+      if (this.codes.get(invite.codeKey)?.invite === invite) this.codes.delete(invite.codeKey);
+    }
+    return { ok: true as const, invite };
   }
 
   public createCode(ttlMs = DEFAULT_CODE_TTL_MS) {
@@ -57,11 +96,11 @@ export class PairingManager {
     if (this.codes.size >= MAX_PENDING_PER_KIND) {
       this.codes.delete(this.codes.keys().next().value!);
     }
-    this.codes.set(key, expiresAt);
+    this.codes.set(key, { expiresAt });
     return { code: key.slice(0, 3) + '-' + key.slice(3), expiresAt, expiresInMs };
   }
 
-  public redeemCode(input: unknown): { ok: true } | { ok: false; reason: 'invalid' | 'rate_limited' } {
+  public redeemCode(input: unknown): { ok: true; invite?: DeviceInvite } | { ok: false; reason: 'invalid' | 'rate_limited' } {
     const now = this.now();
     // One rolling budget across all clients and codes, including newly minted ones.
     this.failures = this.failures.filter(time => now - time < FAILURE_WINDOW_MS);
@@ -69,12 +108,14 @@ export class PairingManager {
 
     this.pruneExpired(now);
     const key = typeof input === 'string' && input.length <= 64 ? input.replace(/[-\s]/g, '').toUpperCase() : '';
-    if (!this.codes.delete(key)) {
+    const record = this.codes.get(key);
+    if (!record) {
       this.failures.push(now);
       return { ok: false, reason: this.failures.length >= MAX_FAILURES ? 'rate_limited' : 'invalid' };
     }
+    this.codes.delete(key);
     this.onRedeemed?.(key);
-    return { ok: true };
+    return this.consume(record.invite);
   }
 
   public createNonce(): { nonce: string; expiresAt: number; expiresInMs: number } {
@@ -102,7 +143,7 @@ export class PairingManager {
     };
   }
 
-  public redeemNonce(nonce: string | undefined): { ok: true } | { ok: false; reason: 'invalid' | 'expired' } {
+  public redeemNonce(nonce: string | undefined, requireInvite = false): { ok: true; invite?: DeviceInvite } | { ok: false; reason: 'invalid' | 'expired' | 'origin' } {
     if (typeof nonce !== 'string') {
       return { ok: false, reason: 'invalid' };
     }
@@ -118,16 +159,19 @@ export class PairingManager {
       return { ok: false, reason: 'invalid' };
     }
 
+    if (requireInvite && !record.invite) {
+      return { ok: false, reason: 'origin' };
+    }
     // Single-use: always invalidate immediately on first redemption attempt
     this.nonces.delete(trimmed);
     this.pruneExpired(currentTime);
 
-    if (currentTime > record.expiresAt) {
+    if (currentTime >= record.expiresAt) {
       return { ok: false, reason: 'expired' };
     }
 
     this.onRedeemed?.(trimmed);
-    return { ok: true };
+    return this.consume(record.invite);
   }
 
   public get pendingCount(): number {
@@ -141,6 +185,7 @@ export function pairCommand(port: number): string {
 }
 
 export function renderPairingPageHtml(bridgeUrl: string): string {
+  // The Mac app replaces “run this in the source folder” and its code block with its menu action.
   const retryCommand = pairCommand(Number(new URL(bridgeUrl).port));
   const escapedUrl = bridgeUrl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return `<!doctype html>
@@ -231,12 +276,12 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
         <svg width="54" height="54" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="2" y="3" width="20" height="18" rx="4"/><path d="M2 9h20M6 6h.1M9 6h.1"/></svg>
       </div>
       <h1 id="fvo-pair-title">Pairing extension…</h1>
-      <p id="fvo-pair-message">Connecting Chrome to your local bridge.</p>
+      <p id="fvo-pair-message">Connecting Chrome to your bridge.</p>
       <div class="next">Open or reload your coding agent, then press<br><kbd id="shortcut">Alt+Shift+P</kbd> on a web page.</div>
-      <div class="help retry">For a fresh link, run this in the source folder<br><code>${retryCommand}</code></div>
+      <div class="help retry">Ask your agent for a new link, or run this in the source folder<br><code>${retryCommand}</code></div>
       <div id="fvo-pair-help" class="help" hidden>
         <button type="button" id="retry">Retry pairing</button>
-        <p class="help">Link expired? Run this in the source folder<br><code>${retryCommand}</code></p>
+        <p class="help">Ask your agent for a new link, or run this in the source folder<br><code>${retryCommand}</code></p>
       </div>
       <footer id="fvo-pair-meta">${escapedUrl}</footer>
     </main>
@@ -255,14 +300,14 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
         document.getElementById('retry').onclick = async function () {
           this.disabled = true;
           try {
-            const response = await fetch('/pair', { cache: 'no-store' });
+            const response = await fetch(location.pathname, { cache: 'no-store' });
             if (response.ok) return location.reload();
           } catch {}
           root.dataset.state = 'error';
           help.hidden = true;
           icon.textContent = '!';
           title.textContent = 'Pairing link expired';
-          message.textContent = 'Start pairing again in your terminal.';
+          message.textContent = 'Ask your agent for a new Foveo pairing link.';
         };
         setTimeout(function () {
           if (!root || root.getAttribute('data-state') !== 'waiting') return;
@@ -270,7 +315,7 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
             root.setAttribute('data-state', 'error');
             if (icon) icon.textContent = '!';
             if (title) title.textContent = 'Missing pairing code';
-            if (message) message.textContent = 'This page needs a single-use link from your terminal.';
+            if (message) message.textContent = 'Ask your agent for a new Foveo pairing link.';
           } else if (help) {
             root.dataset.state = 'missing';
             icon.textContent = '?';

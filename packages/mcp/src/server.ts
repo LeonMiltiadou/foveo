@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { pairingTarget, type PairingManager } from './pairing.js';
 import { SERVER_VERSION } from './config.js';
 import { normalizeBatchId, type PinStore } from './store.js';
 import type { BatchRecord, BatchSummary, PinRecord } from './types.js';
@@ -188,7 +189,7 @@ export function formatPinsForAgent(pins: PinRecord[], batches: Record<string, Ba
   return sections.join('\n\n');
 }
 
-export function createToolHandlers(store: PinStore) {
+export function createToolHandlers(store: PinStore, reader: () => string = () => 'AI agent') {
   return {
     getPins(args: {
       batchId?: string;
@@ -235,6 +236,11 @@ export function createToolHandlers(store: PinStore) {
         }
       }
 
+      const open = new Set(pins.filter(pin => pin.status === 'open' && pin.batchId).map(pin => pin.batchId!));
+      for (const batch of Object.values(batches)) {
+        if (batch.shotStatus === 'open') open.add(batch.id);
+      }
+      store.markRead(open, reader());
       return { content, structuredContent: {
         batches: Object.values(batches), pins,
         captures: captures.map(({ id, batchId, pinNumbers }) => ({ id, batchId, pinNumbers })),
@@ -319,13 +325,45 @@ export function createToolHandlers(store: PinStore) {
   };
 }
 
-export function createPinMcpServer(store: PinStore): McpServer {
+export type PairDevice = (args: { label?: string; publicUrl?: string }) => Promise<CallToolResult>;
+
+export function devicePairing(pairing: PairingManager, defaultUrl: string): PairDevice {
+  return async ({ label, publicUrl }) => {
+    const url = pairingTarget(publicUrl ?? defaultUrl);
+    const { code, nonce } = pairing.inviteDevice(label?.trim() || 'New device', url);
+    return { content: [{ type: 'text', text: [
+      'Choose one option within 60 seconds. This invitation works once. Keep it private.',
+      `Mac: foveo://pair?url=${encodeURIComponent(url)}&code=${code}`,
+      `Code: ${code} (bridge: ${url})`,
+      `Chrome: ${url}/pair#${nonce}`,
+    ].join('\n') }] };
+  };
+}
+
+export function createPinMcpServer(store: PinStore, options: {
+  pairDevice?: PairDevice;
+  reader?: () => string | undefined;
+} = {}): McpServer {
   const server = new McpServer({
     name: 'foveo',
     version: SERVER_VERSION,
   });
 
-  const handlers = createToolHandlers(store);
+  const handlers = createToolHandlers(store, () =>
+    options.reader?.() || server.server.getClientVersion()?.name.trim().slice(0, 100) || 'AI agent');
+
+  if (options.pairDevice) server.registerTool(
+    'pair_device',
+    {
+      title: 'Pair a device with Foveo',
+      description: 'Only when the user asks to pair a device, create one private invitation valid for 60 seconds.',
+      inputSchema: {
+        label: z.string().trim().max(80).regex(/^[^\p{Cc}\p{Cf}]*$/u).optional(),
+        publicUrl: z.string().max(2048).optional().describe('Trusted HTTPS or loopback bridge URL'),
+      },
+    },
+    options.pairDevice,
+  );
 
   server.registerTool(
     'get_pins',

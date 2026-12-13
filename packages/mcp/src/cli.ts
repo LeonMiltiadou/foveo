@@ -14,8 +14,11 @@ import {
   resolveTargetsUrl,
 } from './config.js';
 import { configuredAgents, configureAgents, formatInitSummary, installedSkills, openUrlInBrowser, serverEntry, upsertCodexTomlText } from './init.js';
-import { DEFAULT_CODE_TTL_MS, DEFAULT_PAIR_TTL_MS, pairCommand, PairingManager } from './pairing.js';
-import { createPinMcpServer } from './server.js';
+import { DEFAULT_CODE_TTL_MS, DEFAULT_PAIR_TTL_MS, pairCommand, pairingTarget, PairingManager } from './pairing.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Clients } from './clients.js';
+import { createPinMcpServer, devicePairing, type PairDevice } from './server.js';
 import { PinStore } from './store.js';
 
 function printHelp(): void {
@@ -28,6 +31,8 @@ function printHelp(): void {
       '  foveo init [flags]    Auto-configure installed coding agents and pair Chrome extension',
       '  foveo status          Check the bridge, pairing, agents and open batches',
       '  foveo pair [flags]    Get a short pairing code, Mac link and local Chrome link',
+      '  foveo devices         List paired devices on the running bridge',
+      '  foveo revoke <id>     Remove one paired device immediately',
       '  foveo --daemon        Run persistent HTTP bridge + Streamable HTTP /mcp endpoint (no stdio)',
       '  foveo --setup         Print pairing token and manual MCP config snippets',
       '  foveo --print-token   Print only the local pairing token',
@@ -45,12 +50,14 @@ function printHelp(): void {
       '',
       'Server / Daemon flags:',
       '  --port <port>                     Override localhost bridge port (default: 47832)',
+      '  --public-url <url>                HTTPS or loopback URL for chat pairing links',
       '  --targets-url <url>               Optional orchestrator/IDE targets webhook base URL',
       '  --targets-token <token>           Optional Bearer token sent to the targets webhook',
       '',
       'Environment variables:',
       '  FOVEO_PORT                Localhost bridge port (default: 47832)',
       '  FOVEO_DIR or FOVEO_HOME    Store directory (default: ~/.foveo)',
+      '  FOVEO_PUBLIC_URL          Public address for pair_device',
       '  FOVEO_TARGETS_URL         Optional orchestrator/IDE targets webhook base URL',
       '  FOVEO_TARGETS_TOKEN       Optional Bearer token sent to the targets webhook',
       '',
@@ -120,16 +127,6 @@ function parsePortOverride(args: string[]): number | undefined {
     throw new Error(`Invalid port value "${raw[raw.length - 1]}"`);
   }
   return parsed;
-}
-
-function pairingTarget(raw: string): string {
-  const parsed = URL.canParse(raw) ? new URL(raw) : null;
-  if (!parsed || parsed.port === '0' || parsed.username || parsed.password || parsed.search || parsed.hash ||
-      !(parsed.protocol === 'https:' || (parsed.protocol === 'http:' &&
-        ['127.0.0.1', 'localhost'].includes(parsed.hostname)))) {
-    throw new Error('Use HTTPS or local HTTP (127.0.0.1 or localhost) with a valid port and no credentials, query or fragment.');
-  }
-  return parsed.origin + parsed.pathname.replace(/\/+$/, '');
 }
 
 async function runPairFlow(options: {
@@ -242,6 +239,7 @@ async function runPairFlow(options: {
 }
 
 async function runDaemon(options: {
+  publicUrl?: string;
   port: number;
   token: string;
   baseDir: string;
@@ -253,6 +251,7 @@ async function runDaemon(options: {
     store,
     token: options.token,
     port: options.port,
+    publicUrl: options.publicUrl,
     targetsUrl: options.targetsUrl,
     targetsToken: options.targetsToken,
   });
@@ -298,6 +297,30 @@ async function main(): Promise<void> {
 
   const portOverride = parsePortOverride(args);
   const port = resolvePort(portOverride);
+
+  if (subcommand === 'devices' || subcommand === 'revoke') {
+    const id = subcommand === 'revoke' ? args[1] : undefined;
+    if (subcommand === 'revoke' && !id?.match(/^[a-f0-9-]{36}$/)) throw new Error('Use foveo revoke <deviceId>');
+    const config = readValidConfig(getRuntimePaths().configPath);
+    if (!config || !await probeExistingBridge(BRIDGE_HOST, port, config.token)) {
+      throw new Error('Start the local bridge and use its port to manage devices.');
+    }
+    const response = await fetch(`http://${BRIDGE_HOST}:${port}/devices${id ? '/' + id : ''}`, {
+      method: id ? 'DELETE' : 'GET', headers: { 'X-Foveo-Token': config.token },
+      redirect: 'error', signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) throw new Error(id && response.status === 404 ? 'Unknown device.' : 'Cannot manage devices.');
+    if (id) {
+      process.stdout.write('Device revoked.\n');
+    } else {
+      const { devices } = await response.json() as { devices: Record<string, string>[] };
+      process.stdout.write('ID\tLabel\tCreated\tLast used\n');
+      for (const device of devices) {
+        process.stdout.write([device.id, device.label, device.createdAt, device.lastUsedAt ?? 'never'].join('\t') + '\n');
+      }
+    }
+    return;
+  }
 
   if (subcommand === 'status') {
     const paths = getRuntimePaths();
@@ -389,8 +412,11 @@ async function main(): Promise<void> {
     targetsTokenValues.length > 0 ? targetsTokenValues[targetsTokenValues.length - 1] : undefined,
   );
 
+  const rawUrl = getFlagValues(args, '--public-url').at(-1) ?? process.env.FOVEO_PUBLIC_URL;
+  const publicUrl = rawUrl === undefined ? undefined : pairingTarget(rawUrl);
   if (args.includes('--daemon')) {
     await runDaemon({
+      publicUrl,
       port,
       token: config.token,
       baseDir: paths.baseDir,
@@ -401,7 +427,9 @@ async function main(): Promise<void> {
   }
 
   const store = new PinStore(paths.baseDir);
+  const clients = new Clients();
   const bridge = await startBridge({
+    clients, publicUrl,
     store,
     token: config.token,
     port,
@@ -421,7 +449,31 @@ async function main(): Promise<void> {
     );
   }
 
-  const mcpServer = createPinMcpServer(store);
+  const localUrl = `http://${bridge.host}:${bridge.port}`;
+  let session = '';
+  let shared: Promise<Client> | undefined;
+  const relayPair: PairDevice = async args => {
+    if (!shared) throw new Error('Start a Foveo bridge to pair a device.');
+    const client = await shared;
+    return await client.callTool({ name: 'pair_device', arguments: args }) as Awaited<ReturnType<PairDevice>>;
+  };
+  const mcpServer = createPinMcpServer(store, {
+    reader: () => clients.touch(session),
+    pairDevice: bridge.pairing ? devicePairing(bridge.pairing, publicUrl ?? localUrl) : relayPair,
+  });
+  mcpServer.server.oninitialized = () => {
+    const info = mcpServer.server.getClientVersion();
+    if (!info) return;
+    session = clients.register(info);
+    // A second stdio process shares storage, but invitations must live in the listening process.
+    if (bridge.mode === 'shared') {
+      const client = new Client(info);
+      shared = client.connect(new StreamableHTTPClientTransport(new URL(localUrl + '/mcp'), {
+        requestInit: { headers: { 'X-Foveo-Token': config.token }, redirect: 'error' },
+      })).then(() => client);
+      void shared.catch(() => {});
+    }
+  };
   const transport = new StdioServerTransport();
   await mcpServer.connect(transport);
 

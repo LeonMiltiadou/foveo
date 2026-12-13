@@ -23,6 +23,10 @@
       <div>Pins <b id="open-count">0</b> open · <b id="resolved-count">0</b> resolved</div>
       <div id="batch-count"></div>
     </div>
+    <aside id="inbox" hidden>
+      <h2>Recent AI Inbox</h2>
+      <div id="receipts" aria-live="polite"></div>
+    </aside>
     <section>
       <details id="setup" name="config">
         <summary>
@@ -30,7 +34,12 @@
           Pair an agent (optional)
         </summary>
         <div class="panel">
-          To send screenshots to your agent, use Node.js 22 and npm to <a href="https://github.com/LeonMiltiadou/foveo#local-setup" target="_blank" rel="noopener noreferrer">pair from source</a>.
+          Use the Mac app or <a href="https://github.com/LeonMiltiadou/foveo#local-setup" target="_blank" rel="noopener noreferrer">pair from source</a>.
+          <div class="editors">
+            <a id="cursor">Add to Cursor ↗</a>
+            <a id="vscode">Add to VS Code ↗</a>
+          </div>
+          Ask your agent to pair a device with Foveo.
         </div>
       </details>
       <details id="connection" name="config">

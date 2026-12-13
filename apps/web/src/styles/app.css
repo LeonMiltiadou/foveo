@@ -150,3 +150,9 @@ h2 svg { color: #036e9c; width: 21px }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important }
 }
+.mac-setup { padding: 14px 0 16px; border-top: 1px solid var(--line) }
+.mac-setup a { display: inline-flex; color: #03658f; font-weight: 650; gap: 4px }
+#install .mac-setup p { margin: 4px 0 11px }
+.mac-setup div { display: flex; gap: 8px }
+.mac-setup div a { flex: 1; justify-content: center; border: 1px solid #03658f40; border-radius: 8px; padding: 9px 0 }
+.mac-setup div a:hover { background: #03658f0a; text-decoration: none }

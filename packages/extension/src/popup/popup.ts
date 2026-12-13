@@ -1,3 +1,4 @@
+import { cursorInstall, vscodeInstall } from '../shared/install';
 import { parseServerUrl } from '../shared/url';
 import { DEFAULT_BRIDGE_URL, type BridgeHealthResult } from '../shared/types';
 
@@ -25,6 +26,53 @@ const connectionLabel = document.getElementById('connection-label')!;
 let lastStatus: BridgeHealthResult['status'] | undefined;
 let healthRequest = 0;
 
+document.querySelector<HTMLAnchorElement>('#cursor')!.href = cursorInstall;
+document.querySelector<HTMLAnchorElement>('#vscode')!.href = vscodeInstall;
+
+interface Receipt {
+  batchId: string;
+  title: string;
+  status: 'queued' | 'read' | 'resolved';
+  readBy?: string;
+  prompt: string;
+}
+
+const inbox = document.getElementById('inbox')!;
+const receipts = document.getElementById('receipts')!;
+let previous = '';
+
+function renderReceipts(rows: Receipt[]) {
+  const snapshot = JSON.stringify(rows);
+  if (snapshot === previous) return;
+  previous = snapshot;
+  receipts.replaceChildren();
+  for (const row of rows) {
+    if (!row?.batchId || typeof row.prompt !== 'string' || !['queued', 'read', 'resolved'].includes(row.status)) continue;
+    const item = document.createElement('div');
+    const title = document.createElement('span');
+    title.textContent = title.title = [row.batchId, row.title].join(' ');
+    const pill = document.createElement('span');
+    pill.className = 'pill ' + row.status;
+    pill.textContent = pill.title = row.status === 'read' ? 'Read by ' + (row.readBy || 'AI agent')
+      : row.status === 'resolved' ? 'Resolved' : 'Queued';
+    const copy = document.createElement('button');
+    copy.textContent = 'Copy Prompt';
+    copy.setAttribute('aria-label', 'Copy Prompt for ' + row.batchId);
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(row.prompt);
+        copy.textContent = 'Copied';
+      } catch {
+        copy.textContent = 'Try again';
+      }
+      window.setTimeout(() => { copy.textContent = 'Copy Prompt'; }, 1800);
+    };
+    item.append(title, pill, copy);
+    receipts.append(item);
+  }
+  inbox.hidden = !receipts.childElementCount;
+}
+
 function renderHealth(health: BridgeHealthResult): void {
   const connected = health.status === 'connected';
   statusBadge.className = `badge is-${health.status}`;
@@ -43,6 +91,7 @@ function renderHealth(health: BridgeHealthResult): void {
 
   lastStatus = health.status;
   countsRow.hidden = !connected;
+  if (!connected) renderReceipts([]);
   openCountEl.textContent = String(health.openCount);
   resolvedCountEl.textContent = String(health.resolvedCount);
   batchCount.replaceChildren();
@@ -61,7 +110,12 @@ function renderHealth(health: BridgeHealthResult): void {
 async function refreshHealth(): Promise<void> {
   const request = ++healthRequest;
   const health = await chrome.runtime.sendMessage({ type: 'BRIDGE_HEALTH' });
-  if (request === healthRequest && health) renderHealth(health);
+  if (request !== healthRequest || !health) return;
+  renderHealth(health);
+  if (health.status === 'connected') {
+    const rows = await chrome.runtime.sendMessage({ type: 'RECENT_BATCHES' });
+    if (request === healthRequest) renderReceipts(rows ?? []);
+  }
 }
 
 async function init(): Promise<void> {
@@ -164,7 +218,9 @@ form.addEventListener('submit', async (event) => {
     serverUrlInput.value = result.health.serverUrl;
     codeInput.value = tokenInput.value = '';
     saveFeedback.textContent = '';
+    renderReceipts([]);
     renderHealth(result.health);
+    if (result.health.status === 'connected') void refreshHealth();
     if (result.health.status === 'unauthorized') {
       saveFeedback.className = 'is-err';
       saveFeedback.textContent = 'Pair again or check your token.';

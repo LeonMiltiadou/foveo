@@ -71,12 +71,14 @@ export async function startBuiltDaemon(options: {
   port: number;
   storeDir: string;
   homeDir: string;
+  publicUrl?: string;
   targetsUrl?: string;
   targetsToken?: string;
 }): Promise<DaemonHandle> {
   assertBuiltArtifacts();
 
   const cliArgs = [MCP_CLI_PATH, '--daemon', '--port', String(options.port)];
+  if (options.publicUrl) cliArgs.push('--public-url', options.publicUrl);
   if (options.targetsUrl) {
     cliArgs.push('--targets-url', options.targetsUrl);
   }
@@ -91,6 +93,7 @@ export async function startBuiltDaemon(options: {
     FOVEO_DIR: options.storeDir,
     FOVEO_PORT: String(options.port),
   };
+  delete env.FOVEO_PUBLIC_URL;
   delete env.FOVEO_TARGETS_URL;
   delete env.FOVEO_TARGETS_TOKEN;
 
@@ -571,7 +574,7 @@ export interface ExtensionBrowserHandle {
   close: () => Promise<void>;
 }
 
-export async function launchChromiumWithExtension(userDataDir: string, deviceScaleFactor = 1): Promise<ExtensionBrowserHandle> {
+export async function launchChromiumWithExtension(userDataDir: string, deviceScaleFactor = 1, testCertificate?: string): Promise<ExtensionBrowserHandle> {
   assertBuiltArtifacts();
 
   const context = await chromium.launchPersistentContext(userDataDir, {
@@ -584,6 +587,7 @@ export async function launchChromiumWithExtension(userDataDir: string, deviceSca
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
+      ...(testCertificate ? ['--ignore-certificate-errors-spki-list=' + testCertificate] : []),
     ],
   });
 
