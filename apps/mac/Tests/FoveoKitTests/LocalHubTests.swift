@@ -242,7 +242,9 @@ extension BridgeTests {
         #expect(pin.string("note") == "Align the button")
         #expect(pin["number"] as? Int == 1)
         let blocks = try #require(result["content"] as? [JSONObject])
-        #expect(blocks.first?.string("text").contains("Align the button") == true)
+        let guidance = try #require(blocks.first?.string("text"))
+        #expect(guidance.contains("Align the button"))
+        #expect(guidance.contains("only the completed pinIds"))
         let image = try #require(blocks.first { $0.string("type") == "image" })
         #expect(image.string("mimeType") == "image/png")
         let identical = "data:image/png;base64," + image.string("data") == batch.captures[0].screenshotDataUrl

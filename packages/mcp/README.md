@@ -133,7 +133,7 @@ Only `source` and a non-empty `captures` array are required for desktop. For a q
 
 Omit `source` or use `browser` for the [Chrome format](src/types.ts). Chrome supplies a URL, viewport, pins with element context and up to four annotated views. The request size limit across both formats is 24 MiB including base64, with a limit of 18 MiB per decoded PNG.
 
-The response includes `batchId` and a `prompt` for the clipboard. Fetch the exact batch with `get_pins({ batchId: "#1" })`. Set `includeScreenshot: false` for text and structured data only. After answering the question or completing the request, call `resolve_pins` with the batch ID even when there are no numbered pins. Use `clear_pins` with the same ID to delete that batch. Omitting the ID from `clear_pins` deletes all batches.
+The response includes `batchId` and a `prompt` for the clipboard. Fetch the exact batch with `get_pins({ batchId: "#1" })`. Set `includeScreenshot: false` for text and structured data only. Call `resolve_pins` with the batch ID only when every question and request is addressed, including the batch note. This also works for screenshots without pins. For partial progress, pass only the completed `pinIds`. Use `clear_pins` with the same ID to delete that batch. Omitting the ID from `clear_pins` deletes all batches.
 
 ## Optional Targets & Dispatch Webhook
 

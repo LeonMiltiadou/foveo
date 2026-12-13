@@ -47,6 +47,7 @@ extension LocalInboxStore.Snapshot {
 struct InboxMCP {
     let store: LocalInboxStore
     var reader = "AI"
+    private static let resolutionGuidance = "Use batchId only after addressing every request and question in the batch, including the batch note. For partial progress, pass only the completed pinIds."
     static let tools: [JSONObject] = {
         let string = ["type": "string"], boolean = ["type": "boolean"]
         func tool(_ name: String, _ description: String, _ properties: JSONObject) -> JSONObject {
@@ -57,7 +58,7 @@ struct InboxMCP {
             tool("get_pins", "Read desktop or Chrome screenshots and notes for questions, design reviews, feature requests or bug fixes. Choose a batchId like #4 to isolate a project.",
                  ["batchId": string, "url": string, "includeScreenshot": boolean,
                   "status": ["type": "string", "enum": ["open", "resolved", "all"]] as JSONObject]),
-            tool("resolve_pins", "Mark the specified batch or pins resolved after addressing the request.",
+            tool("resolve_pins", "Mark completed requests resolved. " + resolutionGuidance,
                  ["batchId": string, "resolution": string, "all": boolean,
                   "pinIds": ["type": "array", "items": string] as JSONObject]),
             tool("clear_pins", "Delete a batch and its captures. Omitting batchId deletes the entire inbox.", ["batchId": string])
@@ -149,7 +150,7 @@ struct InboxMCP {
             lines.append(String(decoding: try JSONSerialization.data(withJSONObject: details, options: .withoutEscapingSlashes), as: UTF8.self))
         }
         if lines.isEmpty { lines.append("No matching pins found.") }
-        else { lines.append("After answering the question or completing the request, call resolve_pins with the matching batchId or pinIds and a resolution.") }
+        else { lines.append("Call resolve_pins with a short resolution. " + Self.resolutionGuidance) }
         var captures = [JSONObject]()
         var images = [JSONObject]()
         let ordered = batches.flatMap { $0["captureIds"] as? [String] ?? [] } + view.pins.flatMap(LocalInboxStore.Snapshot.ids)
