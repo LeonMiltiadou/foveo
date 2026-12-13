@@ -56,8 +56,7 @@ function Setup() {
     <details>
       <summary><Terminal size={16}/> Pair an agent from source <ChevronDown size={15}/></summary>
       <p>Connect Chrome to a local MCP inbox to send screenshots and see when your agent reads or resolves a note.</p>
-      <p>Install Node.js 22 with npm. Download the <a href={repo + '/archive/refs/heads/main.zip'}>Foveo source ZIP</a> and unzip it. Keep this folder for your agent.</p>
-      <p>In the source folder containing the root <code>package.json</code>, run these commands to configure detected agents.</p>
+      <p>Install Node.js 22 with npm, download the <a href={repo + '/archive/refs/heads/main.zip'}>Foveo source ZIP</a> and keep the unzipped folder for your agent. From its root (with <code>package.json</code>), run:</p>
       <div className="commands">
         <pre id="command">{commands}</pre>
         <button onClick={copy} aria-label="Copy setup commands">

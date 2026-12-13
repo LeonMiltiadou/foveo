@@ -126,6 +126,7 @@ class FoveoOverlay {
   private resolutionBanner!: HTMLDivElement;
   private popoverSaveBtn!: HTMLButtonElement;
   private dock!: HTMLDivElement;
+  private startHintEl!: HTMLDivElement;
   private statusDot!: HTMLSpanElement;
   private pinCountLabel!: HTMLSpanElement;
   private sendBtn!: HTMLButtonElement;
@@ -239,9 +240,9 @@ class FoveoOverlay {
     this.dock.className = 'fvo-dock';
     this.dock.innerHTML = `
       <div class="fvo-drag-handle" title="Drag Foveo toolbar">
-        <svg width="12" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="7" r="1.2"/><circle cx="8.5" cy="7" r="1.2"/><circle cx="3.5" cy="11" r="1.2"/><circle cx="8.5" cy="11" r="1.2"/></svg>
+        <svg width="10" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="7" r="1.2"/><circle cx="8.5" cy="7" r="1.2"/><circle cx="3.5" cy="11" r="1.2"/><circle cx="8.5" cy="11" r="1.2"/></svg>
       </div>
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-label="Foveo" role="img">
+      <svg class="fvo-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-label="Foveo" role="img">
         <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="2"/>
         <circle cx="12" cy="12" r="6" stroke="currentColor" stroke-width="2"/>
         <circle cx="12" cy="12" r="3" fill="var(--pin)"/>
@@ -250,31 +251,35 @@ class FoveoOverlay {
         <span class="fvo-dot"></span>
         <span class="fvo-count">0 pins</span>
       </div>
-      <span class="fvo-start-hint">Click to pin or drag a box · Esc to exit</span>
-      <div class="fvo-divider"></div>
-      <button type="button" class="fvo-dock-btn" data-tool="pin" title="Click an element or drag a region">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 3l16 9-7 1-3 7zM14 15l5 6"/></svg>
-        Pin
-      </button>
-      <button type="button" class="fvo-dock-btn" data-tool="region" title="Drag to pin a region">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3" stroke-dasharray="4 2"/></svg>
-        Region
-      </button>
-      <button type="button" data-tool="redact" class="fvo-dock-btn fvo-blur-btn" title="Drag to redact sensitive areas" aria-pressed="false">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="3" stroke-dasharray="3 3"/><path d="M7 12h10" stroke-width="4"/></svg>
-        Redact
-      </button>
+      <div class="fvo-tools" role="group" aria-label="Tools">
+        <button type="button" class="fvo-dock-btn" data-tool="pin" title="Click an element or drag a region">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 3l16 9-7 1-3 7zM14 15l5 6"/></svg>
+          Pin
+        </button>
+        <button type="button" class="fvo-dock-btn" data-tool="region" title="Drag to pin a region">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3" stroke-dasharray="4 2"/></svg>
+          Region
+        </button>
+        <button type="button" data-tool="redact" class="fvo-dock-btn fvo-blur-btn" title="Drag to redact sensitive areas" aria-pressed="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="3" stroke-dasharray="3 3"/><path d="M7 12h10" stroke-width="4"/></svg>
+          Redact
+        </button>
+      </div>
       <div class="fvo-divider"></div>
       <button type="button" class="fvo-dock-btn is-primary fvo-send-btn" disabled>Send to Agent</button>
       <button type="button" class="fvo-dock-btn fvo-copy-btn" title="Copy prompt with element details" disabled>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M16 5V4a2 2 0 0 0-2-2H5a3 3 0 0 0-3 3v9a2 2 0 0 0 2 2h1"/></svg>
         <span>Copy</span>
       </button>
-      <button type="button" class="fvo-dock-btn is-icon is-danger fvo-clear-btn" title="Clear pins" aria-label="Clear pins" disabled>
+      <button type="button" class="fvo-dock-btn is-icon is-danger fvo-clear-btn" title="Clear pins" aria-label="Clear pins" hidden disabled>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
       </button>
       <button type="button" class="fvo-dock-btn fvo-done-btn">Done</button>
     `;
+
+    this.startHintEl = document.createElement('div');
+    this.startHintEl.className = 'fvo-start-hint';
+    this.startHintEl.textContent = 'Click to pin or drag a box · Esc to exit';
 
     this.statusDot = this.dock.querySelector('.fvo-dot')!;
     this.pinCountLabel = this.dock.querySelector('.fvo-count')!;
@@ -345,6 +350,7 @@ class FoveoOverlay {
       this.pinsLayer,
       this.popover,
       this.dock,
+      this.startHintEl,
       this.toastEl,
     );
     this.shadow.appendChild(this.layer);
@@ -596,6 +602,9 @@ class FoveoOverlay {
       this.positionAccessory(this.targetMenuEl, this.targetTriggerBtn);
     }
     if (this.toastEl.classList.contains('is-visible')) this.positionAccessory(this.toastEl, this.dock);
+    const showHint = this.pins.length === 0 && this.tool === 'pin' && !this.targetMenuOpen && !this.toastEl.classList.contains('is-visible');
+    this.startHintEl.hidden = !showHint;
+    if (showHint) this.positionAccessory(this.startHintEl, this.dock);
   }
 
   private positionAccessory(panel: HTMLElement, anchor: HTMLElement): void {
@@ -969,12 +978,13 @@ class FoveoOverlay {
       button.classList.toggle('is-active', button.dataset.tool === this.tool);
       button.setAttribute('aria-pressed', String(button.dataset.tool === this.tool));
     });
-    this.dock.querySelector<HTMLElement>('.fvo-start-hint')!.hidden = this.pins.length > 0 || this.tool !== 'pin';
     const offline = this.bridgeState === 'offline';
     this.copyBtn.disabled = count === 0;
     this.copyBtn.classList.toggle('is-primary', this.needsPairing || offline);
     this.copyBtn.querySelector('span')!.textContent = this.needsPairing ? 'Copy Prompt' : offline ? 'Copy instead' : 'Copy';
-    this.clearBtn.disabled = count === 0 && this.redactions.length === 0;
+    const isEmpty = count === 0 && this.redactions.length === 0;
+    this.clearBtn.disabled = isEmpty;
+    this.clearBtn.hidden = isEmpty;
 
     if (this.bridgeState !== 'connected' && this.targetPickerEl) this.removeTargetPicker();
     if (!this.isSending) {
@@ -984,6 +994,7 @@ class FoveoOverlay {
       this.sendBtn.disabled = (count === 0 && !this.needsPairing) ||
         (this.bridgeState === 'connected' && !this.originTargetLoaded);
       this.sendBtn.classList.toggle('is-primary', this.bridgeState === 'connected');
+      this.sendBtn.classList.toggle('is-subtle', this.needsPairing || offline);
       if (this.needsPairing) {
         this.sendBtn.textContent = this.bridgeState === 'unauthorized' ? 'Reconnect MCP' : 'Connect MCP';
         this.sendBtn.title = 'Open the pairing guide on GitHub in a new tab';
@@ -1017,8 +1028,8 @@ class FoveoOverlay {
         this.hideToast();
         this.hideHover();
         this.commitActivePopover(true);
-        this.positionDock();
       }
+      this.positionDock();
     }
   }
 
@@ -1506,6 +1517,7 @@ class FoveoOverlay {
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
     this.toastTimer = null;
     this.toastEl.classList.remove('is-visible');
+    if (this.active) this.positionDock();
   }
 }
 

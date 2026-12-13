@@ -34,20 +34,20 @@ button {
   gap: 6px;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color .15s, color .15s, scale .15s, box-shadow .15s;
+  transition: scale .12s, box-shadow .15s;
 }
 button:disabled { opacity: .48; cursor: default }
 button:enabled:hover { background-color: var(--hover) }
 button:enabled:active { scale: .96 }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
-.fvo-dock, .fvo-popover, .fvo-target-menu, .fvo-hover-pill, .fvo-toast {
+.fvo-dock, .fvo-popover, .fvo-target-menu, .fvo-hover-pill, .fvo-toast, .fvo-start-hint {
   position: fixed;
   width: max-content;
   max-width: calc(100% - 16px);
   background: var(--surface);
   border: 1px solid var(--edge);
   box-shadow: var(--shadow);
-  border-radius: 15px;
+  border-radius: 14px;
 }
 .fvo-dock, .fvo-popover, .fvo-pin, .fvo-redact-box { pointer-events: auto }
 .fvo-hover-box, .fvo-pin-ring {
@@ -102,7 +102,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 .fvo-popover {
   display: none;
   z-index: 5;
-  width: 340px;
+  width: 328px;
   max-height: calc(100% - 16px);
   overflow: auto;
   overscroll-behavior: contain;
@@ -111,13 +111,13 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 .fvo-popover-head, .fvo-popover-foot, .fvo-popover-meta {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   justify-content: space-between;
   min-width: 0;
 }
 .fvo-popover-head { padding: 11px 11px 0 14px }
 .fvo-popover-num { flex: none; width: 22px; height: 22px; font-size: 12px }
-.fvo-popover-tag { background: var(--chrome); padding: 3px 7px; color: var(--muted); border-radius: 5px; font: 12px/16px var(--mono) }
+.fvo-popover-tag { background: var(--chrome); padding: 2px 7px; color: var(--muted); border-radius: 5px; font: 11px/16px var(--mono) }
 .fvo-icon-btn { color: var(--muted); width: 28px; height: 28px; flex: none; border-radius: 6px }
 .is-danger:enabled:hover { color: var(--pin); background: #ff686819 }
 .fvo-note-input {
@@ -157,33 +157,78 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
   justify-content: center;
   gap: 4px;
   flex-wrap: wrap;
-  padding: 7px;
+  padding: 6px;
   font-size: 12px;
 }
-.fvo-start-hint { padding: 0 6px; color: var(--muted) }
-.fvo-drag-handle { touch-action: none; cursor: grab; padding: 9px 5px; display: flex; color: var(--tertiary) }
+.fvo-mark { flex: none; margin-right: 2px }
+.fvo-start-hint {
+  z-index: 2;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(16px);
+  pointer-events: none;
+  animation: appear .16s ease-out;
+}
+.fvo-start-hint[hidden] { display: none !important }
+.fvo-drag-handle { touch-action: none; cursor: grab; padding: 8px 4px; display: flex; color: var(--tertiary) }
 .fvo-drag-handle:active { cursor: grabbing }
 .fvo-status-pill {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
-  padding: 6px 10px;
+  padding: 4px 8px 4px 4px;
 }
+.fvo-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+}
+.fvo-tools .fvo-dock-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-weight: 550;
+}
+.fvo-tools .fvo-dock-btn:enabled:hover { color: var(--ink); background: transparent }
+.fvo-tools .fvo-dock-btn.is-active, .fvo-tools .fvo-dock-btn.is-active:enabled:hover {
+  background: light-dark(var(--surface), #2f2f35);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 10%), 0 0 0 0.5px var(--line);
+}
+.fvo-tools .fvo-dock-btn.is-active svg { color: var(--accent) }
 .fvo-dot, .fvo-target-option-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tertiary); flex: none }
 .is-connected, .is-live { background: var(--green) }
 .is-unauthorized, .is-idle { background: var(--queued) }
-.fvo-divider { height: 20px; width: 1px; background: var(--line); margin: 0 4px }
-.fvo-dock-btn, .fvo-save-btn { height: 34px; padding: 0 10px; white-space: nowrap; border-radius: 9px }
-.fvo-dock-btn.is-icon { width: 34px; padding: 0; color: var(--muted) }
-.fvo-dock-btn.is-active { background: var(--hover); color: var(--accent) }
+.fvo-divider { height: 18px; width: 1px; background: var(--line); margin: 0 3px }
+.fvo-dock-btn, .fvo-save-btn { height: 32px; padding: 0 10px; white-space: nowrap; border-radius: 9px }
+.fvo-dock-btn.is-icon { width: 32px; padding: 0; color: var(--muted) }
+.fvo-dock-btn.is-subtle { color: var(--muted); font-weight: 550 }
+.fvo-dock-btn.is-subtle:enabled:hover { color: var(--ink) }
+.fvo-dock-btn[hidden] { display: none !important }
 .fvo-save-btn, .fvo-dock-btn.is-primary {
   background: var(--ink);
   color: var(--inverse);
   box-shadow: 0 1px 2px #0001;
+}
+.fvo-dock-btn.is-primary:disabled {
+  background: var(--hover);
+  color: var(--muted);
+  box-shadow: none;
+  opacity: 1;
 }
 .fvo-save-btn { height: 29px; font-size: 12px }
 .fvo-save-btn:enabled:hover, .fvo-dock-btn.is-primary:enabled:hover {
@@ -196,8 +241,9 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
   content: ''; width: 12px; height: 12px; border: 1.5px solid var(--tertiary);
   border-top-color: currentColor; border-radius: 50%; animation: spin .65s linear infinite;
 }
-.fvo-done-btn, .fvo-target-trigger { background-color: var(--chrome); border: 1px solid var(--line) }
-.fvo-copy-btn { min-width: 77px }
+.fvo-done-btn { background: transparent; border: 1px solid var(--line); color: var(--ink); font-weight: 550 }
+.fvo-target-trigger { background-color: var(--chrome); border: 1px solid var(--line) }
+.fvo-copy-btn { min-width: 74px }
 .fvo-layer.is-drawing { pointer-events: auto; cursor: crosshair }
 .fvo-redact-preview, .fvo-redact-box {
   position: fixed;
@@ -280,20 +326,14 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 .fvo-toast.is-success::before { background: var(--green) }
 @keyframes spin { to { rotate: 360deg } }
 @keyframes appear { from { opacity: 0; translate: 0 3px } }
-@media (max-width: 1180px) {
-  .fvo-dock:has(.fvo-target-picker) .fvo-start-hint { display: none }
-}
-@media (max-width: 1030px) {
-  .fvo-start-hint { display: none }
-}
-@media (max-width: 900px) {
+@media (max-width: 720px) {
   .fvo-dock-btn { padding: 0 7px }
   .fvo-dock-btn[data-tool] svg { display: none }
-  .fvo-status-pill { padding-inline: 5px }
+  .fvo-status-pill { padding-inline: 4px }
 }
-@media (max-width: 650px) {
+@media (max-width: 600px) {
   .fvo-dock { bottom: 8px; gap: 3px }
-  .fvo-divider { display: none }
+  .fvo-divider, .fvo-mark { display: none }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before { animation: none !important; transition: none !important }
