@@ -14,12 +14,27 @@ struct SetupTests {
         #expect(BridgeSetup.detectedAgents(home: home) { _ in false }.isEmpty)
     }
 
+    @Test func pairingCommandUsesTheDraftAddress() {
+        let model = BridgeSetup(saved: BridgeSettings.defaultURL)
+        model.remote = true
+        #expect(model.pairCommand == "node packages/mcp/dist/cli.js pair --url https://your-host:8448 --no-open")
+        model.address = " https://ai.example.com:8448 "
+        #expect(model.pairCommand == "node packages/mcp/dist/cli.js pair --url https://ai.example.com:8448 --no-open")
+        model.address = "https://ai.example.com/a'b"
+        #expect(model.pairCommand.hasSuffix(#" --url 'https://ai.example.com/a'\''b' --no-open"#))
+        #expect(model.usingLocal)
+    }
+
     @Test func switchingModesKeepsTheSavedEndpointUntilConnectionSucceeds() throws {
         let model = BridgeSetup(saved: "https://ai.example.com")
+        model.connected = true
+        model.code = "F7K-29M"
         model.remote = false
+        #expect(!model.connected && model.code.isEmpty)
         #expect(try model.endpoint().absoluteString == BridgeSettings.defaultURL)
         #expect(model.saved == "https://ai.example.com")
         model.remote = true
+        #expect(try model.endpoint().absoluteString == model.saved)
         for invalid in ["http://bridge.example.com", "https://localhost", "http://localhost:47832", "example.com"] {
             model.address = invalid
             #expect(throws: BridgeError.remoteAddress) { try model.endpoint() }

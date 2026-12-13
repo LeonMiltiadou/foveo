@@ -37,7 +37,31 @@ final class BridgeSetup {
         } catch { notice = "Couldn’t open Chrome. Check your inbox connection and try again." }
     }
 
-    var remote: Bool
+    var remote: Bool {
+        didSet {
+            guard oldValue != remote else { return }
+            connected = false
+            status = nil
+            code = ""
+            token = ""
+            notice = nil
+        }
+    }
+
+    var pairCommand: String {
+        let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = value.isEmpty ? "https://your-host:8448" : value
+        // Keep simple URLs readable and quote everything else as one shell argument.
+        let argument = target.range(of: "[^A-Za-z0-9._~:/%-]", options: .regularExpression) == nil
+            ? target : "'" + target.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        return "node packages/mcp/dist/cli.js pair --url \(argument) --no-open"
+    }
+
+    private func showConnection(_ count: Int) {
+        connected = true
+        status = "Connected · \(count) live target\(count == 1 ? "" : "s")"
+    }
+
     var address: String
     var token = ""
     var agents: [String] = []
@@ -88,8 +112,6 @@ final class BridgeSetup {
         status = nil
         if remote {
             guard !usingLocal, address == saved, token.isEmpty, code.isEmpty else { return }
-        } else if !usingLocal {
-            return
         }
         await check(.refresh)
     }
@@ -104,10 +126,10 @@ final class BridgeSetup {
             defer { checking = false }
             do {
                 let previous = saved
+                agents = connector.detected().map(\.rawValue)
                 let ready = try await LocalInbox.shared.ready()
                 guard !Task.isCancelled, !remote, previous == saved else { return }
                 client = ready
-                agents = connector.detected().map(\.rawValue)
                 enabled = Set(agents.filter { name in
                     guard let agent = AgentConnector.Agent(rawValue: name) else { return false }
                     return connector.configured(agent, token: ready.token)
@@ -131,14 +153,13 @@ final class BridgeSetup {
             do {
                 let link = try PairLink(url: BridgeClient.endpoint(address), code: code)
                 let previous = saved
-                _ = try await link.connect { url, value in
+                let count = try await link.connect { url, value in
                     guard previous == saved else { throw CancellationError() }
                     try BridgeSettings.save(url: url, token: value)
                 }
                 load(link.url.absoluteString)
                 if !usingLocal { LocalInbox.shared.stop() }
-                connected = true
-                status = "Connected to \(link.url.host ?? "your inbox")"
+                showConnection(count)
             } catch {
                 connected = false
                 status = error.localizedDescription
@@ -181,11 +202,11 @@ final class BridgeSetup {
                 let replacement = action == .useAutomatic ? "" : (remote && !entered.isEmpty ? entered : nil)
                 try persist(url, replacement)
                 saved = url.absoluteString
+                if remote { address = saved }
                 token = ""
             }
             rejectedLocalURL = nil
-            connected = true
-            status = count == 0 ? "Connected" : "Connected · \(count) destination\(count == 1 ? "" : "s")"
+            showConnection(count)
         } catch {
             guard saved == previous, !Task.isCancelled else { return }
             connected = false
