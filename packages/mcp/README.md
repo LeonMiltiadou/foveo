@@ -32,13 +32,24 @@ Add flags to the last command as needed.
 | `node packages/mcp/dist/cli.js init --local --no-open` | Configure detected agents and print the pairing link |
 | `node packages/mcp/dist/cli.js status` | Check bridge health, configured agents, installed skills and open batches |
 | `node packages/mcp/dist/cli.js pair --no-open` | Print a short code, Mac link and local Chrome link |
-| `node packages/mcp/dist/cli.js devices` | List devices paired in chat, with creation and last use times |
+| `node packages/mcp/dist/cli.js devices` | List devices paired through Tailscale or chat, with creation and last use times |
 | `node packages/mcp/dist/cli.js revoke <deviceId>` | Disconnect one of those devices |
 | `node packages/mcp/dist/cli.js --daemon` | Run an HTTP-only bridge with Streamable HTTP MCP at `/mcp` |
 | `node packages/mcp/dist/cli.js --setup` | Print the private pairing token and manual configuration |
 | `node packages/mcp/dist/cli.js --print-token` | Print only the private pairing token |
 
 ## Pair another device
+
+### Through Tailscale Serve
+
+- **Mac** - choose **Remote Machine** and click **Connect** next to your computer under **Nearby & Tailscale Machines**.
+- **Chrome** - open **Manual / Remote HTTPS bridge** (or **Connection settings**), enter your Serve HTTPS URL and click **Connect**.
+
+Foveo checks the address first. Only the click pairs a device. If Foveo can't verify Tailscale, use the code or token option.
+
+**Who gets access?** By default, any user on your tailnet who can reach that Serve listener from a personal device can pair and use the shared inbox, including reading and deleting screenshots. Restrict access to the listener with your tailnet policy or set `FOVEO_TRUST_TAILSCALE_LOGIN` on the bridge to allow a single login. Shared-in devices, tagged clients and public Funnel requests can't pair this way. Run `foveo devices` and `foveo revoke <deviceId>` to remove a token. To prevent pairing again, restrict access first.
+
+Run the bridge on Linux with Tailscale Serve proxying HTTPS directly to its loopback HTTP port. The bridge checks Serve's private listener and looks up the peer with the local Tailscale daemon. It also checks the connecting socket's owner in Linux procfs. The machine and the account running Tailscale (normally root) must be trusted. Don't run other proxies to the bridge under that account. The default LocalAPI socket is `/var/run/tailscale/tailscaled.sock`. Set `FOVEO_TAILSCALE_SOCKET` if yours is elsewhere.
 
 ### From chat
 

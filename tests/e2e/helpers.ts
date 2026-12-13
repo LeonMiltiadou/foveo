@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash, X509Certificate } from 'node:crypto';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -72,6 +73,8 @@ export async function startBuiltDaemon(options: {
   storeDir: string;
   homeDir: string;
   publicUrl?: string;
+  tailscaleSocket?: string;
+  trustedLogin?: string;
   targetsUrl?: string;
   targetsToken?: string;
 }): Promise<DaemonHandle> {
@@ -92,6 +95,8 @@ export async function startBuiltDaemon(options: {
     USERPROFILE: options.homeDir,
     FOVEO_DIR: options.storeDir,
     FOVEO_PORT: String(options.port),
+    FOVEO_TAILSCALE_SOCKET: options.tailscaleSocket ?? path.join(options.homeDir, 'no-tailscaled.sock'),
+    FOVEO_TRUST_TAILSCALE_LOGIN: options.trustedLogin,
   };
   delete env.FOVEO_PUBLIC_URL;
   delete env.FOVEO_TARGETS_URL;
@@ -565,6 +570,16 @@ export async function startMockTargetsWebhookServer(options: {
         server.close((err) => (err ? reject(err) : resolve()));
       }),
   };
+}
+
+export function testCertificate(home: string) {
+  const key = path.join(home, 'key.pem');
+  const cert = path.join(home, 'cert.pem');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-subj', '/CN=localhost', '-keyout', key, '-out', cert], { stdio: 'ignore' });
+  const tls = { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
+  const publicKey = new X509Certificate(tls.cert).publicKey.export({ type: 'spki', format: 'der' });
+  return { tls, fingerprint: createHash('sha256').update(publicKey).digest('base64') };
 }
 
 export interface ExtensionBrowserHandle {
