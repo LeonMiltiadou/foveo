@@ -1,0 +1,137 @@
+import SwiftUI
+
+struct BatchSummary: Decodable, Identifiable {
+    enum Status: String, Decodable { case queued, read, resolved }
+    let batchId: String
+    let status: Status
+    let readBy: String?
+    let readAt: String?
+    let prompt: String
+    let pinCount: Int
+    let createdAt: String
+    var id: String { batchId }
+
+    var label: String {
+        switch status {
+        case .queued: "Queued"
+        case .read: "Read by " + (readBy.map(AgentConnector.displayName) ?? "AI")
+        case .resolved: "Resolved"
+        }
+    }
+}
+
+extension AgentConnector {
+    static func displayName(_ client: String) -> String {
+        let key = client.lowercased().filter(\.isLetter)
+        switch key {
+        case "claude", "claudeai", "claudedesktop", "claudeaimcpclient": return "Claude Desktop"
+        case "claudecode", "claudecodecli": return "Claude Code"
+        case "codex", "codexcli", "codexmcpclient", "codexappserver": return "Codex"
+        case "geminicli": return "Gemini"
+        case "cursor", "cursoride", "cursormcpclient": return "Cursor"
+        default: return Agent.allCases.first { $0.rawValue.lowercased() == key }?.rawValue ?? client
+        }
+    }
+}
+
+@MainActor @Observable
+final class InboxActivity {
+    var destination = BridgeSettings.defaultURL
+    var online = false
+    var clients: [String] = []
+    var recent: [BatchSummary] = []
+    var receiptsUnavailable = false
+
+    func refreshReceipts(_ fetch: () async throws -> [BatchSummary]) async {
+        do {
+            let batches = try await fetch()
+            try Task.checkCancellation()
+            recent = Array(batches.prefix(3))
+            receiptsUnavailable = false
+        } catch {
+            if !Task.isCancelled { receiptsUnavailable = true }
+        }
+    }
+
+    var remote: Bool { !BridgeSetup.isLocal(destination) }
+    var ready: Bool { online && (remote || !clients.isEmpty) }
+    var title: String {
+        if remote, let host = URL(string: destination)?.host {
+            return (online ? "Connected · " : "Offline · ") + host
+        }
+        return ready ? "Ready · " + clients.joined(separator: ", ") : "Connect AI…"
+    }
+
+    func follow(_ address: String, showBatches: Bool = false) async {
+        guard Outside.allows("inbox-activity") else { return }
+        if address != destination {
+            recent = []
+            receiptsUnavailable = false
+        }
+        destination = address
+        clients = []
+        online = false
+        var current: BridgeClient?
+        while !Task.isCancelled {
+            do {
+                if current == nil {
+                    if address == BridgeSettings.defaultURL { current = try await LocalInbox.shared.ready() }
+                    else { current = try BridgeSettings.client() }
+                }
+                guard let client = current else { return }
+                let names = try await client.connectedClients()
+                try Task.checkCancellation()
+                clients = Array(Set(names.map(AgentConnector.displayName))).sorted()
+                online = true
+                if showBatches {
+                    await refreshReceipts { try await client.batches() }
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                online = false
+                receiptsUnavailable = showBatches
+                clients = []
+                // A denied Keychain read needs a user action, never a repeating prompt.
+                if case BridgeError.keychain = error { return }
+                current = nil
+            }
+            try? await Task.sleep(for: .seconds(4))
+        }
+    }
+}
+
+struct ObserveInbox: ViewModifier {
+    let activity: InboxActivity
+    var showBatches = false
+    @AppStorage(BridgeSettings.urlKey) private var address = BridgeSettings.defaultURL
+    @State private var repair = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: .bridgePaired)) { _ in repair = UUID() }
+            .task(id: address + repair.uuidString) { await activity.follow(address, showBatches: showBatches) }
+    }
+}
+
+struct ConnectPill: View {
+    let activity: InboxActivity
+    var compact = false
+    var close: () -> Void = {}
+
+    var body: some View {
+        Button {
+            close()
+            SettingsWindowController.showBridge()
+        } label: {
+            if compact {
+                Image(systemName: activity.ready ? "checkmark.circle.fill" : "link.circle")
+                    .font(.title3).foregroundStyle(activity.ready ? Color.green : FoveoTheme.cyan)
+            } else {
+                StatusPill(title: activity.title, ready: activity.ready)
+            }
+        }
+        .buttonStyle(.plain).help(([activity.title] + (activity.remote ? activity.clients : []) +
+                                  ["AI & Chrome settings"]).joined(separator: " · "))
+        .accessibilityLabel(activity.title)
+    }
+}

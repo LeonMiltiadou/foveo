@@ -91,14 +91,16 @@ struct StudioButton: ButtonStyle {
 extension HotKeys.Key {
     var title: String {
         switch self {
+        case .pin: summary
         case .four: "Area"
         case .eight: "Window"
-        case .nine: "Full Screen"
+        case .nine: "Screen"
         }
     }
 
     var symbol: String {
         switch self {
+        case .pin: "pin.fill"
         case .four: "viewfinder"
         case .eight: "macwindow"
         case .nine: "display"
@@ -107,27 +109,38 @@ extension HotKeys.Key {
 }
 
 struct CaptureTiles: View {
-    var capture: ((HotKeys.Key) -> Void)?
+    let capture: (HotKeys.Key) -> Void
     @State private var hovered: HotKeys.Key?
 
     var body: some View {
-        HStack(spacing: 10) {
-            ForEach(HotKeys.Key.allCases, id: \.self) { key in
-                let tile = VStack(spacing: 9) {
-                    Image(systemName: key.symbol).font(.system(size: 22, weight: .medium))
-                        .foregroundStyle(FoveoTheme.cyan).frame(height: 26)
-                    Text(key.title).font(.headline)
-                    Keycap(key.label).foregroundStyle(.secondary)
+        VStack(spacing: 8) {
+            Button { capture(.pin) } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "viewfinder")
+                    Text(HotKeys.Key.pin.title)
+                    Spacer()
+                    Keycap(HotKeys.Key.pin.label)
                 }
-                .frame(maxWidth: .infinity).padding(.vertical, capture == nil ? 22 : 14)
-                .studioCard(fill: hovered == key ? FoveoTheme.cyan.opacity(0.19) : FoveoTheme.card)
+                .font(.system(size: 16, weight: .semibold))
+                .padding(.horizontal, 16).frame(height: 48)
+                .foregroundStyle(FoveoTheme.canvas)
+                .background(FoveoTheme.cyan, in: RoundedRectangle(cornerRadius: 12))
                 .contentShape(Rectangle())
-                if let capture {
-                    Button { capture(key) } label: { tile }
-                        .buttonStyle(.plain).onHover { hovered = $0 ? key : nil }
-                } else { tile }
             }
-        }
+            HStack(spacing: 7) {
+                ForEach([HotKeys.Key.four, .eight, .nine], id: \.self) { key in
+                    Button { capture(key) } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: key.symbol)
+                            Text(key.title).fontWeight(.medium)
+                            Text(key.label).foregroundStyle(.secondary)
+                        }.font(.callout).frame(maxWidth: .infinity).frame(height: 36)
+                            .studioCard(radius: 9, fill: hovered == key ? FoveoTheme.cyan.opacity(0.19) : FoveoTheme.card)
+                            .contentShape(Rectangle())
+                    }.onHover { hovered = $0 ? key : nil }
+                }
+            }
+        }.buttonStyle(.plain)
     }
 }
 

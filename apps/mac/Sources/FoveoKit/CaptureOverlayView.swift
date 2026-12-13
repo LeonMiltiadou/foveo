@@ -68,7 +68,7 @@ final class CaptureOverlayView: NSView {
     private static let areaDimming: CGFloat = 0.32
     private static let windowDimming: CGFloat = 0.18
     /// How far up from the bottom of the screen the hint sits.
-    private static let hintInset: CGFloat = 60
+    private static let hintInset: CGFloat = 90
 
     private let frozen: FrozenScreen
     private let windows: [(window: PickableWindow, rect: CGRect)]
@@ -185,6 +185,7 @@ final class CaptureOverlayView: NSView {
 
     /// Draws the highlight, selection, hint and loupe onto the transparent sheet.
     private func drawOverlay(_ dirtyRect: NSRect) {
+        defer { if dirtyRect.intersects(hudFrame) { drawHUD() } }
         if mode == .window, let h = hovered {
             drawWindowHighlight(h)
             drawHint("Click a window to capture it  ·  ⌥ click for no shadow  ·  Space for area  ·  Esc to cancel")
@@ -330,6 +331,52 @@ final class CaptureOverlayView: NSView {
         return label
     }
 
+    var hudFrame: CGRect {
+        CGRect(x: bounds.midX - 186, y: bounds.height - 66, width: 372, height: 44)
+    }
+
+    func refreshHUD() { sheet.setNeedsDisplay(hudFrame) }
+
+    private var segments: [CGRect] {
+        let frame = hudFrame.insetBy(dx: 5, dy: 5)
+        var x = frame.minX
+        return [CGFloat(90), 140, 132].map { width in
+            defer { x += width }
+            return CGRect(x: x, y: frame.minY, width: width, height: frame.height)
+        }
+    }
+
+    func chooseHUD(at point: CGPoint) -> Bool {
+        guard hudFrame.contains(point) else { return false }
+        switch segments.firstIndex(where: { $0.contains(point) }) {
+        case 0:
+            controller.setPin(false)
+            controller.setMode(.area)
+        case 1: controller.setPin(!controller.pinOnCapture)
+        case 2: controller.setMode(mode == .area ? .window : .area)
+        default: break
+        }
+        return true
+    }
+
+    private func drawHUD() {
+        RGBA.slate.ns.setFill()
+        NSBezierPath(roundedRect: hudFrame, xRadius: 22, yRadius: 22).fill()
+        let active = [!controller.pinOnCapture && mode == .area, controller.pinOnCapture, mode == .window]
+        let labels = ["Capture", "Pin for AI  (Tab)", "Window  (Space)"]
+        for (i, frame) in segments.enumerated() {
+            if active[i] {
+                RGBA.sky.ns.setFill()
+                NSBezierPath(roundedRect: frame, xRadius: 17, yRadius: 17).fill()
+            }
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                .foregroundColor: active[i] ? RGBA.slate.ns : NSColor.white]
+            let title = labels[i] as NSString
+            let size = title.size(withAttributes: attrs)
+            title.draw(at: CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2), withAttributes: attrs)
+        }
+    }
+
     // MARK: Mouse
 
     private func updateHover() {
@@ -350,6 +397,7 @@ final class CaptureOverlayView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if chooseHUD(at: p) { return }
         mouse = p
         if mode == .window {
             updateHover()
@@ -401,6 +449,8 @@ final class CaptureOverlayView: NSView {
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
+        case KeyCode.tab:
+            if !event.isARepeat { controller.setPin(!controller.pinOnCapture) }
         case KeyCode.escape:
             controller.cancel()
         case KeyCode.space:

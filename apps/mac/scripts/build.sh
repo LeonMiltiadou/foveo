@@ -21,6 +21,7 @@ APP=build/Foveo.app
 rm -rf $APP
 mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
 cp $BIN $APP/Contents/MacOS/Foveo
+cp "${BIN:h}/foveo-mcp" $APP/Contents/MacOS/foveo-mcp
 cp Resources/Info.plist $APP/Contents/Info.plist
 # Release builds stamp the version from the tag (VERSION=v0.2.0 or 0.2.0) and the CI run number.
 # Local builds take the latest tag and the commit count, so About always says which build you're on.
@@ -56,8 +57,10 @@ else
 fi
 if [[ "$IDENTITY" == Developer\ ID* ]]; then
   # Hardened runtime and a secure timestamp are what Apple's notary service requires.
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" $APP/Contents/MacOS/foveo-mcp
   codesign --force --options runtime --timestamp --sign "$IDENTITY" $APP
 else
+  codesign --force --sign "${IDENTITY:--}" $APP/Contents/MacOS/foveo-mcp
   codesign --force --sign "${IDENTITY:--}" $APP
 fi
 if [ -n "$IDENTITY" ]; then echo "Built $APP (signed with a certificate)"; else echo "Built $APP (ad-hoc signed)"; fi

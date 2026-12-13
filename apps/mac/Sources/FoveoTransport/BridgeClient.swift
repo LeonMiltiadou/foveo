@@ -1,0 +1,188 @@
+import Foundation
+import CryptoKit
+
+package enum BridgeError: LocalizedError, Equatable {
+    case address, remoteAddress, keychain, notPaired(local: Bool), unauthorized, unreachable, image, pngLimit, batchLimit, rejected
+
+    package var errorDescription: String? {
+        switch self {
+        case .address: "Check the address in Settings → AI & Chrome."
+        case .remoteAddress: "Enter the HTTPS address of the machine running Foveo."
+        case .keychain: "Allow Keychain access so Foveo can connect to your AI."
+        case .notPaired(true): "Open Settings → AI & Chrome to set up your AI on this Mac."
+        case .notPaired(false): "Pair your remote machine in Settings → AI & Chrome."
+        case .unauthorized: "Reconnect your inbox in Settings → AI & Chrome."
+        case .unreachable: "Can’t reach your AI inbox. Check Settings → AI & Chrome."
+        case .image: "Couldn’t read an image or its edits. Check each screenshot before sharing."
+        case .pngLimit: "A PNG exceeds 18 MiB. Capture a smaller area."
+        case .batchLimit: "The request exceeds 24 MiB. Send fewer or smaller screenshots."
+        case .rejected: "Foveo couldn’t complete the request. Check your connection and try again."
+        }
+    }
+}
+
+package enum HubIdentity {
+    package static func proof(_ token: String, challenge: String) -> String {
+        HMAC<SHA256>.authenticationCode(for: Data("foveo-identify:\(challenge)".utf8),
+                                        using: SymmetricKey(data: Data(token.utf8)))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+
+    package static func matches(_ provided: String, _ expected: String) -> Bool {
+        guard provided.utf8.count == expected.utf8.count else { return false }
+        return zip(provided.utf8, expected.utf8).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+}
+
+/// Never forward custom authentication headers or captures through a redirect.
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+package struct BridgeClient: Sendable {
+    package static let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+    package let base: URL
+    package let token: String
+
+    package static func local(_ url: URL) -> Bool {
+        ["127.0.0.1", "localhost", "[::1]"].contains(url.host?.lowercased())
+    }
+
+    package static func endpoint(_ address: String) throws -> URL {
+        guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines), encodingInvalidCharacters: false),
+              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              (1...65535).contains(url.port ?? 80),
+              url.scheme == "https" || (url.scheme == "http" && local(url)) else { throw BridgeError.address }
+        return url
+    }
+
+    package init(url: URL, manualToken: String, config: URL = Self.directory
+        .appendingPathComponent("config.json")) throws {
+        base = try Self.endpoint(url.absoluteString)
+        var value = manualToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty && Self.local(url) {
+            struct Pairing: Decodable { let token: String }
+            if let data = try? Data(contentsOf: config), let pairing = try? JSONDecoder().decode(Pairing.self, from: data) {
+                value = pairing.token.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        guard !value.isEmpty, value.rangeOfCharacter(from: .controlCharacters) == nil else { throw BridgeError.notPaired(local: Self.local(url)) }
+        token = value
+    }
+
+    package func request(_ path: String, body: Data? = nil) -> URLRequest {
+        var request = URLRequest(url: base.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: body == nil ? 5 : 30)
+        request.setValue(token, forHTTPHeaderField: "X-Foveo-Token")
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+        }
+        return request
+    }
+
+    package static var directory: URL {
+        let env = ProcessInfo.processInfo.environment
+        if let path = [env["FOVEO_DIR"], env["FOVEO_HOME"]].compactMap({ $0 }).first(where: { !$0.isEmpty }) {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".foveo")
+    }
+
+    package func verifyLocalBridge() async throws {
+        let challenge = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        var request = URLRequest(url: base.appendingPathComponent("identify")
+            .appending(queryItems: [URLQueryItem(name: "challenge", value: challenge)]), timeoutInterval: 2)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await Self.session.data(for: request)
+        struct Identity: Decodable { let service: String; let proof: String }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let item = try? JSONDecoder().decode(Identity.self, from: data), item.service == "foveo",
+              HubIdentity.matches(item.proof, HubIdentity.proof(token, challenge: challenge))
+        else { throw BridgeError.unauthorized }
+    }
+
+    // A local Claude Desktop server uses newline-delimited JSON. No secrets in process arguments.
+    package func relay(_ line: String) async throws -> Data? {
+        var sessionID: String?
+        return try await relay(line, sessionID: &sessionID)
+    }
+
+    package func relay(_ line: String, sessionID: inout String?) async throws -> Data? {
+        var outbound = request("mcp", body: Data(line.utf8))
+        outbound.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
+        outbound.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        let (data, response) = try await Self.session.data(for: outbound)
+        if let next = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Mcp-Session-Id") {
+            sessionID = next
+        }
+        if (response as? HTTPURLResponse)?.statusCode == 202 { return nil }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BridgeError.rejected }
+        if response.mimeType == "text/event-stream" {
+            let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+            guard let event = lines.first(where: { $0.hasPrefix("data:") }) else { throw BridgeError.rejected }
+            return Data(event.dropFirst(5).utf8)
+        }
+        return data
+    }
+
+    package static func serveDesktop() async throws {
+        let port = ProcessInfo.processInfo.environment["FOVEO_PORT"].flatMap(UInt16.init) ?? 47832
+        let client = try BridgeClient(url: BridgeClient.endpoint("http://127.0.0.1:\(port)"), manualToken: "")
+        try await client.verifyLocalBridge()
+        try await client.runRelay()
+    }
+
+    private func runRelay() async throws {
+        var sessionID: String?
+        var heartbeat: Task<Void, Never>?
+        do {
+            while let line = readLine() {
+                let previous = sessionID
+                let data = try await relay(line, sessionID: &sessionID)
+                if let id = sessionID, id != previous {
+                    heartbeat?.cancel()
+                    if let previous { await closeSession(previous) }
+                    heartbeat = Task { await keepAlive(id) }
+                }
+                guard let data else { continue }
+                let reply = try JSONSerialization.jsonObject(with: data)
+                let compact = try JSONSerialization.data(withJSONObject: reply, options: .withoutEscapingSlashes)
+                try FileHandle.standardOutput.write(contentsOf: compact + Data([10]))
+            }
+        } catch {
+            heartbeat?.cancel()
+            if let sessionID { await closeSession(sessionID) }
+            throw error
+        }
+        heartbeat?.cancel()
+        if let sessionID { await closeSession(sessionID) }
+    }
+
+    // Keep the idle stdio client visible without writing heartbeat replies to its stdout.
+    package func keepAlive(_ id: String, interval: Duration = .seconds(300)) async {
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: interval) } catch { return }
+            var ping = request("mcp", body: Data(#"{"jsonrpc":"2.0","id":"foveo-heartbeat","method":"ping"}"#.utf8))
+            ping.setValue(id, forHTTPHeaderField: "Mcp-Session-Id")
+            ping.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+            do {
+                try await verifyLocalBridge()
+                _ = try await Self.session.data(for: ping)
+            } catch { continue }
+        }
+    }
+
+    private func closeSession(_ id: String) async {
+        var end = request("mcp")
+        end.httpMethod = "DELETE"
+        end.setValue(id, forHTTPHeaderField: "Mcp-Session-Id")
+        end.timeoutInterval = 2
+        _ = try? await Self.session.data(for: end)
+    }
+}

@@ -14,15 +14,26 @@ struct SetupTests {
         #expect(BridgeSetup.detectedAgents(home: home) { _ in false }.isEmpty)
     }
 
-    @Test func pairingCommandUsesTheDraftAddress() {
-        let model = BridgeSetup(saved: BridgeSettings.defaultURL)
-        model.remote = true
-        #expect(model.pairCommand == "node packages/mcp/dist/cli.js pair --url https://your-host:8448 --no-open")
-        model.address = " https://ai.example.com:8448 "
-        #expect(model.pairCommand == "node packages/mcp/dist/cli.js pair --url https://ai.example.com:8448 --no-open")
-        model.address = "https://ai.example.com/a'b"
-        #expect(model.pairCommand.hasSuffix(#" --url 'https://ai.example.com/a'\''b' --no-open"#))
-        #expect(model.usingLocal)
+    @Test func onlyOnlineMachinesOwnedByTheSameUserAreCandidates() {
+        let data = Data("""
+        {"Self":{"UserID":41,"DNSName":"me.example.ts.net."},"Peer":{
+          "a":{"Online":true,"UserID":41,"DNSName":"studio.example.ts.net."},
+          "b":{"Online":false,"UserID":41,"DNSName":"sleeping.example.ts.net."},
+          "c":{"Online":true,"UserID":42,"DNSName":"guest.example.ts.net."},
+          "d":{"Online":true,"UserID":41,"DNSName":"bad.example/path"},
+          "e":{"Online":true,"UserID":41,"DNSName":"me.example.ts.net."}}}
+        """.utf8)
+        #expect(NearbyMachine.tailscale(data).map(\.address.absoluteString) ==
+                ["https://studio.example.ts.net:8448", "https://studio.example.ts.net:47832"])
+        #expect(NearbyMachine.tailscale(Data()).isEmpty)
+    }
+
+    @Test func inertDiscoveryDoesNotStartBrowsing() async {
+        Outside.makeInert()
+        let discovery = PeerDiscovery()
+        await discovery.run()
+        #expect(Outside.blocked.last == "peer-discovery")
+        #expect(discovery.machines.isEmpty)
     }
 
     @Test func switchingModesKeepsTheSavedEndpointUntilConnectionSucceeds() throws {
@@ -75,6 +86,36 @@ struct SetupTests {
         #expect(writes == 1)
     }
 
+    @Test func failedAndOutdatedHealthChecksDoNotResetHandshakeState() async {
+        let setup = BridgeSetup(saved: BridgeSettings.defaultURL)
+        setup.enabled = ["Cursor"]
+        setup.connected = true
+        await setup.pollHandshakes { ["cursor-ide"] }
+        #expect(setup.agentStatus("Cursor") == "Connected")
+        await setup.pollHandshakes { throw BridgeError.unreachable }
+        #expect(setup.activeAgents == ["Cursor"])
+        #expect(setup.agentStatus("Cursor") == "Status unavailable")
+        await setup.pollHandshakes {
+            setup.load(BridgeSettings.defaultURL)
+            setup.connected = true
+            return ["Cursor"]
+        }
+        #expect(setup.activeAgents.isEmpty)
+        await setup.pollHandshakes { ["Cursor"] }
+        #expect(setup.agentStatus("Cursor") == "Connected")
+    }
+
+    @Test func receiptOutageKeepsTheLastPromptUntilAValidResponse() async {
+        let activity = InboxActivity()
+        let receipt = BatchSummary(batchId: "#1", status: .queued, readBy: nil, readAt: nil,
+                                   prompt: "Check layout", pinCount: 1, createdAt: Date().ISO8601Format())
+        await activity.refreshReceipts { [receipt] }
+        await activity.refreshReceipts { throw BridgeError.unreachable }
+        #expect(activity.receiptsUnavailable && activity.recent.first?.prompt == receipt.prompt)
+        await activity.refreshReceipts { [] }
+        #expect(!activity.receiptsUnavailable && activity.recent.isEmpty)
+    }
+
     @Test func setupScreens() async throws {
         Outside.makeInert()
         let local = BridgeSetup(saved: BridgeSettings.defaultURL)
@@ -98,8 +139,12 @@ struct SetupTests {
             try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
         }
 
-        try render(WelcomeView(permitted: false, login: false, setup: local) { _ in }, "welcome", width: 600, height: 520)
-        try render(WelcomeView(permitted: true, login: false, setup: remote, step: .connect) { _ in }, "welcome-remote", width: 600, height: 520)
+        try render(WelcomeView(permitted: false, login: false, requestedPermission: true, loginFailed: true) {},
+                   "welcome-recovery", width: 600, height: 520)
+        ScreenCapturePermission.relaunch(resumeWelcome: true)
+        #expect(Outside.blocked.last == "relaunch")
+        try render(WelcomeView(permitted: false, login: false) {}, "welcome", width: 600, height: 520)
+        try render(WelcomeView(permitted: true, login: false) {}, "welcome-remote", width: 600, height: 520)
         try render(BridgeSettingsView(setup: local), "local", width: 494, height: 414)
         try render(BridgeSettingsView(setup: remote), "remote", width: 494, height: 414)
         await local.check(.refresh, read: { _ in UUID().uuidString },
@@ -112,11 +157,11 @@ struct SetupTests {
         local.status = "Ready on this Mac"
         local.enabled = ["Claude Code", "Cursor"]
         local.agents = ["Claude Code", "Codex", "Cursor", "Gemini"]
-        try render(WelcomeView(permitted: true, login: false, setup: local, step: .ready) { _ in }, "welcome-ready", width: 600, height: 520)
+        try render(WelcomeView(permitted: true, login: false) {}, "welcome-ready", width: 600, height: 520)
         try render(BridgeSettingsView(setup: local), "ready", width: 494, height: 414)
         local.connected = false
         local.status = nil
         local.agents = []
-        try render(WelcomeView(permitted: false, login: false, setup: local, step: .connect) { _ in }, "no-agents", width: 600, height: 520)
+        try render(WelcomeView(permitted: false, login: false) {}, "no-agents", width: 600, height: 520)
     }
 }

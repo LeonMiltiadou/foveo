@@ -8,6 +8,7 @@ struct EditorView: View {
     let copy: () -> Void
     let flatten: () -> Void
     let done: () -> Void
+    @State var activity = InboxActivity()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,6 +35,7 @@ struct EditorView: View {
             }
         }
         .studioChrome()
+        .modifier(ObserveInbox(activity: activity))
         .onChange(of: model.markup.pins.count) { before, after in
             if after > before { model.showsPins = true }
         }
@@ -79,8 +81,9 @@ struct EditorView: View {
             .menuIndicator(.hidden)
             .fixedSize()
 
+            ConnectPill(activity: activity, compact: toolsMenu).frame(maxWidth: toolsMenu ? 22 : 152)
             Button(action: copy) {
-                if compact { Image(systemName: "doc.on.doc") } else { Label("Copy", systemImage: "doc.on.doc") }
+                if toolsMenu { Image(systemName: "doc.on.doc") } else { Text("Copy  ⌘C") }
             }
             .buttonStyle(StudioButton(small: true))
             .help("Copy with annotations and close (⌘C)")
@@ -226,8 +229,14 @@ private struct PinSidebar: View {
             }.padding(16)
             Divider()
             if pins.isEmpty {
-                ContentUnavailableView("No pins yet", systemImage: "1.circle",
-                                       description: Text("Press P and click the image to add a note."))
+                VStack(spacing: 14) {
+                    Image(systemName: "1.circle.fill").font(.system(size: 36)).foregroundStyle(FoveoTheme.cyan)
+                    Text("Click anywhere on the screenshot to drop Pin #1 for your AI")
+                        .font(.headline).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    if model.tool != .counter {
+                        Button("Choose Pin  P") { model.startPinning() }.buttonStyle(StudioButton(small: true))
+                    }
+                }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { reader in
                     ScrollView {

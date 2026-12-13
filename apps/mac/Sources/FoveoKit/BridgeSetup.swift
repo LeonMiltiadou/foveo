@@ -10,6 +10,35 @@ final class BridgeSetup {
     private let connector = AgentConnector()
     private var client: BridgeClient?
     var enabled = Set<String>()
+    var activeAgents = Set<String>()
+    private var connectionGeneration = UUID()
+    private var handshakeUnavailable = false
+    let discovery = PeerDiscovery()
+
+    func followHandshakes() async {
+        guard !Outside.isInert else { return }
+        while !Task.isCancelled && !remote {
+            if let client, connected {
+                await pollHandshakes { try await client.connectedClients() }
+            }
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    func pollHandshakes(_ fetch: () async throws -> [String]) async {
+        let generation = connectionGeneration
+        let names = try? await fetch()
+        guard !Task.isCancelled, generation == connectionGeneration, connected, !remote else { return }
+        handshakeUnavailable = names == nil
+        if let names { activeAgents = Set(names.map(AgentConnector.displayName)) }
+    }
+
+    func agentStatus(_ name: String) -> String? {
+        guard enabled.contains(name) else { return nil }
+        guard connected, !handshakeUnavailable else { return "Status unavailable" }
+        return activeAgents.contains(name) ? "Connected" : "Restart \(name) once to finish"
+    }
+
     var code = ""
     var useToken = false
     var notice: String?
@@ -20,7 +49,7 @@ final class BridgeSetup {
         do {
             try connector.set(agent, enabled: on, token: client.token)
             if on { enabled.insert(name) } else { enabled.remove(name) }
-            notice = "Restart \(name) to apply the change."
+            notice = on ? nil : "Restart \(name) to apply the change."
         } catch {
             notice = "Couldn’t update \(name). Check its settings file and try again."
         }
@@ -48,15 +77,6 @@ final class BridgeSetup {
         }
     }
 
-    var pairCommand: String {
-        let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        let target = value.isEmpty ? "https://your-host:8448" : value
-        // Keep simple URLs readable and quote everything else as one shell argument.
-        let argument = target.range(of: "[^A-Za-z0-9._~:/%-]", options: .regularExpression) == nil
-            ? target : "'" + target.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        return "node packages/mcp/dist/cli.js pair --url \(argument) --no-open"
-    }
-
     private func showConnection(_ count: Int) {
         connected = true
         status = "Connected · \(count) live target\(count == 1 ? "" : "s")"
@@ -67,7 +87,16 @@ final class BridgeSetup {
     var agents: [String] = []
     var checking = false
     private(set) var rejectedLocalURL: URL?
-    var connected = false
+    var connected = false {
+        didSet {
+            if !connected {
+                connectionGeneration = UUID()
+                activeAgents = []
+                handshakeUnavailable = false
+                client = nil
+            }
+        }
+    }
     var status: String?
     private(set) var saved: String
 

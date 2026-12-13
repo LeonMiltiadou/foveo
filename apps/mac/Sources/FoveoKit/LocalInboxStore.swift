@@ -41,13 +41,7 @@ enum PrivateFile {
 }
 
 struct LocalInboxStore {
-    static var directory: URL {
-        let env = ProcessInfo.processInfo.environment
-        if let path = [env["FOVEO_DIR"], env["FOVEO_HOME"]].compactMap({ $0 }).first(where: { !$0.isEmpty }) {
-            return URL(fileURLWithPath: path, isDirectory: true)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".foveo")
-    }
+    static var directory: URL { BridgeClient.directory }
 
     let directory: URL
     var config: URL { directory.appendingPathComponent("config.json") }
@@ -109,6 +103,19 @@ struct LocalInboxStore {
             ["version": 1, "nextBatchNumber": next, "batches": batches, "pins": pins, "captures": captures]
         }
 
+        var summaries: [JSONObject] {
+            let groups = Dictionary(grouping: pins, by: Self.key)
+            return batches.sorted { ($0.value["number"] as? Int ?? 0) > ($1.value["number"] as? Int ?? 0) }
+                .prefix(20).map { id, batch in
+                    let items = groups[id] ?? []
+                    let open = batch.string("shotStatus") == "open" || items.contains { $0.string("status") == "open" }
+                    let status = open ? (batch["readAt"] == nil ? "queued" : "read") : "resolved"
+                    return ["batchId": id, "status": status, "pinCount": items.count,
+                            "readBy": batch["readBy"] ?? NSNull(), "readAt": batch["readAt"] ?? NSNull(),
+                            "createdAt": batch.string("createdAt"), "prompt": LocalInboxStore.prompt(id)]
+                }
+        }
+
         static func batch(_ value: String) -> String {
             let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
             let digits = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
@@ -163,7 +170,10 @@ struct LocalInboxStore {
     }
 
     func submit(_ raw: JSONObject) throws -> JSONObject {
-        let input = try InboxSubmission(raw)
+        try submit(InboxSubmission(raw))
+    }
+
+    func submit(_ input: InboxSubmission) throws -> JSONObject {
         var written = [URL]()
         do {
             return try update { store in
@@ -198,7 +208,7 @@ struct LocalInboxStore {
                 var reply = batch.fields("origin", "source", "captureId")
                 reply["ok"] = true
                 reply["batchId"] = id
-                reply["prompt"] = "Check Foveo batch \(id) (get_pins) and fix the items."
+                reply["prompt"] = Self.prompt(id)
                 reply["captures"] = records
                 reply["count"] = pins.count
                 reply["pins"] = pins
@@ -207,6 +217,21 @@ struct LocalInboxStore {
         } catch {
             for url in written { try? FileManager.default.removeItem(at: url) }
             throw error
+        }
+    }
+
+    static func prompt(_ id: String) -> String {
+        "Check Foveo batch \(id) (get_pins) and fix the items."
+    }
+
+    func markRead(batchIDs: [String], by reader: String) throws {
+        guard !batchIDs.isEmpty else { return }
+        _ = try update { store in
+            for id in batchIDs where store.batches[id] != nil && store.batches[id]?["readAt"] == nil {
+                store.batches[id]?["readBy"] = reader
+                store.batches[id]?["readAt"] = Date().ISO8601Format()
+            }
+            return [:]
         }
     }
 

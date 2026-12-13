@@ -3,7 +3,8 @@ import SwiftUI
 struct MenuBarPanel: View {
     @ObservedObject var index: LibraryIndex
     @ObservedObject var store: ShotStore
-    @State var setup = BridgeSetup()
+    @State var activity = InboxActivity()
+    @State private var copied: String?
     var close: () -> Void
     var send: (Shot) -> Void
 
@@ -18,12 +19,49 @@ struct MenuBarPanel: View {
             .filter { seen.insert($0.url).inserted }.prefix(4))
     }
 
-    static func status(_ setup: BridgeSetup) -> String {
-        if setup.checking { return "Checking…" }
-        guard setup.connected else { return "Connect AI →" }
-        if setup.remote, let host = URL(string: setup.saved)?.host { return "Connected · \(host)" }
-        let names = setup.agents.filter(setup.enabled.contains)
-        return names.isEmpty ? "Connect AI →" : "Ready · " + names.joined(separator: ", ")
+    private var inbox: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Label("AI Inbox", systemImage: "tray").font(.headline)
+                if activity.receiptsUnavailable && !activity.recent.isEmpty {
+                    Text("Last known").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                ConnectPill(activity: activity, close: close)
+            }
+            VStack(spacing: 0) {
+                if activity.recent.isEmpty {
+                    Text(activity.receiptsUnavailable ? "Receipts unavailable. Retrying…" : "Send a capture to see when your AI reads it.")
+                        .foregroundStyle(.secondary).frame(maxHeight: .infinity)
+                }
+                ForEach(activity.recent.prefix(3)) { batch in
+                    HStack(spacing: 8) {
+                        Text(batch.batchId).bold()
+                        Text(batch.pinCount == 0 ? "Screenshot" : "\(batch.pinCount) pin\(batch.pinCount == 1 ? "" : "s")")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        let color = batch.status == .resolved ? Color.green : batch.status == .read ? FoveoTheme.cyan : .orange
+                        Text(batch.label).font(.callout.weight(.medium)).lineLimit(1).foregroundStyle(color)
+                            .padding(.horizontal, 9).frame(height: 22).background(color.opacity(0.12), in: Capsule())
+                        if batch.status != .resolved {
+                            Button {
+                                Clipboard.write(string: batch.prompt)
+                                copied = batch.id
+                            } label: {
+                                Image(systemName: copied == batch.id ? "checkmark" : "doc.on.doc").frame(width: 24, height: 26)
+                            }.buttonStyle(.plain).accessibilityLabel("Copy Prompt").help("Copy Prompt")
+                        } else { Color.clear.frame(width: 24, height: 26) }
+                    }.frame(height: 34)
+                }
+                Spacer(minLength: 0)
+            }.monospacedDigit().padding(.horizontal, 12).padding(.vertical, 5)
+                .frame(maxWidth: .infinity).frame(height: 112).studioCard(fill: FoveoTheme.panel)
+                .task(id: copied) {
+                    guard copied != nil else { return }
+                    try? await Task.sleep(for: .seconds(1.5))
+                    if !Task.isCancelled { copied = nil }
+                }
+        }
     }
 
     var body: some View {
@@ -32,24 +70,22 @@ struct MenuBarPanel: View {
             HStack {
                 FoveoMark(size: 26)
                 Text("Foveo").font(.title3.bold())
-                Spacer(minLength: 14)
-                Button {
-                    close()
-                    SettingsWindowController.showBridge()
-                } label: {
-                    StatusPill(title: Self.status(setup), ready: setup.connected && (setup.remote || !setup.enabled.isEmpty))
-                }.buttonStyle(.plain).help("AI & Chrome settings")
+                Spacer()
+                Text(activity.remote ? (activity.clients.isEmpty ? "Remote Machine" : activity.clients.joined(separator: ", ")) : "This Mac")
+                    .lineLimit(1).foregroundStyle(.secondary)
             }
             CaptureTiles { key in
                 close()
                 DispatchQueue.main.async {
                     switch key {
+                    case .pin: CaptureController.shared.start(.area, pin: true)
                     case .four: CaptureController.shared.start(.area)
                     case .eight: CaptureController.shared.start(.window)
                     case .nine: CaptureController.shared.captureFullScreen()
                     }
                 }
             }
+            inbox
             VStack(alignment: .leading, spacing: 9) {
                 Text("Recent Captures").font(.headline)
                 if items.isEmpty {
@@ -80,7 +116,7 @@ struct MenuBarPanel: View {
             .buttonStyle(.plain).font(.callout.weight(.medium))
         }
         .padding(18).frame(width: 428).studioChrome()
-        .task { await setup.refresh() }
+        .modifier(ObserveInbox(activity: activity, showBatches: true))
     }
 }
 

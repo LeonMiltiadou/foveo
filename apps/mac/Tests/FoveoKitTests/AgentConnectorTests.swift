@@ -7,7 +7,8 @@ struct AgentConnectorTests {
     func toggle(_ agent: AgentConnector.Agent) throws {
         let home = try TempFolder()
         defer { withExtendedLifetime(home) {} }
-        let connector = AgentConnector(homeURL: home.url)
+        let binary = home.url.appendingPathComponent("Foveo.app/Contents/MacOS/foveo-mcp")
+        let connector = AgentConnector(homeURL: home.url, executable: binary)
         let file = home.url.appendingPathComponent(agent.config)
         let original = agent == .codex ? """
         # Keep these comments
@@ -46,7 +47,9 @@ struct AgentConnectorTests {
             let servers = try #require(config["mcpServers"] as? JSONObject)
             let entry = try #require(servers["foveo"] as? JSONObject)
             if agent == .desktop {
-                #expect(entry["args"] as? [String] == ["--mcp-stdio"])
+                #expect(entry.count == 1)
+                #expect(entry.string("command") == binary.path)
+                #expect((servers["other"] as? JSONObject)?.string("command") == "other")
             } else {
                 let key = agent == .gemini ? "httpUrl" : ([.windsurf, .antigravity].contains(agent) ? "serverUrl" : "url")
                 #expect(entry.string(key) == BridgeSettings.defaultURL + "/mcp")

@@ -115,7 +115,10 @@ import Testing
         let size = StackPanelController.targetFrame(count: 4, expanded: false, minimized: false, origin: nil, visible: visible).size
         let (panel, host) = hiddenPanel(for: store, size: size)
         defer { withExtendedLifetime(panel) {} }
-        let aimed = StackPanelController.aim(at: NSPoint(x: size.width / 2, y: size.height - Layout.pad - 20), in: host, store: store)
+        // The lower strip now belongs to the persistent actions. Drag from the image itself.
+        let footer = StackPanelController.aim(at: NSPoint(x: size.width / 2, y: size.height - Layout.pad - 20), in: host, store: store)
+        #expect(footer.hit != nil && !(footer.hit is DragSurfaceView))
+        let aimed = StackPanelController.aim(at: NSPoint(x: size.width / 2, y: size.height - Layout.pad - Layout.cardH / 2), in: host, store: store)
         #expect(aimed.target == nil)
         #expect(aimed.hit is DragSurfaceView)
     }
