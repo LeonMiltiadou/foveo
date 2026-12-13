@@ -15,18 +15,15 @@ struct BridgeControls: View {
     let welcome: Bool
     @AppStorage(BridgeSettings.urlKey) private var savedAddress = BridgeSettings.defaultURL
 
+    @State private var copied = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: welcome ? 10 : 16) {
-            if !setup.remote { local; Divider() }
-            DisclosureGroup("Connect a remote machine", isExpanded: $setup.remote) {
-                VStack(alignment: .leading, spacing: 10) { remote }.padding(.top, 8)
-            }.fontWeight(.medium)
-            if setup.remote && !setup.usingLocal {
-                Button("Use This Mac") {
-                    setup.remote = false
-                    Task { await setup.check(.save) }
-                }
-            }
+        VStack(alignment: .leading, spacing: welcome ? 8 : 14) {
+            Picker("Destination", selection: $setup.remote) {
+                Text("This Mac").tag(false)
+                Text("Remote Machine").tag(true)
+            }.pickerStyle(.segmented).labelsHidden()
+            if setup.remote { remote } else { local }
         }
         .disabled(setup.checking)
         .task(id: setup.remote) { await setup.refresh() }
@@ -47,33 +44,38 @@ struct BridgeControls: View {
 
     @ViewBuilder private var local: some View {
         if !setup.usingLocal {
-            Text("Keep new screenshots and notes on this Mac. Your remote inbox will stay on the other machine.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button("Use This Mac") { Task { await setup.check(.save) } }.buttonStyle(StudioButton(primary: true, small: true))
-            if setup.checking || setup.status != nil { status }
-        } else {
             HStack {
-                status
+                Text("Currently connected to \(URL(string: setup.saved)?.host ?? setup.saved)")
+                    .lineLimit(1).truncationMode(.middle).help(setup.saved)
                 Spacer()
-                Button { Task { await setup.refresh() } } label: {
-                    Image(systemName: "arrow.clockwise")
-                }.buttonStyle(.borderless).help("Refresh connection and apps").accessibilityLabel("Refresh")
+                Button("Switch to This Mac") { Task { await setup.check(.save) } }
+                    .buttonStyle(StudioButton(primary: true, small: true))
+            }.padding(8).studioCard(radius: 9, fill: FoveoTheme.cyan.opacity(0.12))
+        }
+        HStack {
+            status
+            if setup.connected && (!setup.usingLocal || setup.saved == BridgeSettings.defaultURL) {
+                Text("Built-in inbox · No token needed").font(.callout).foregroundStyle(.secondary)
             }
+            Spacer()
+            Button { Task { await setup.refresh() } } label: {
+                Image(systemName: "arrow.clockwise")
+            }.buttonStyle(.borderless).help("Refresh connection and apps").accessibilityLabel("Refresh")
         }
         if setup.rejectedLocalURL != nil {
             Button("Use Automatic Setup on This Mac") { Task { await setup.check(.useAutomatic) } }
-        } else if setup.usingLocal && setup.saved == BridgeSettings.defaultURL {
+        } else if !setup.usingLocal || setup.saved == BridgeSettings.defaultURL {
             if setup.agents.isEmpty {
                 Text("Open your AI app once, then refresh to find it here.").foregroundStyle(.secondary)
             } else {
-                LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 7) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: welcome ? 3 : 2), spacing: 7) {
                     ForEach(setup.agents, id: \.self) { name in
                         Toggle(isOn: Binding(get: { setup.enabled.contains(name) },
                                              set: { setup.toggle(name, on: $0) })) {
                             Text(name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .toggleStyle(.switch).controlSize(.small)
-                        .padding(.horizontal, 12).frame(height: welcome ? 36 : 42)
+                        .padding(.horizontal, welcome ? 7 : 12).frame(height: welcome ? 32 : 42)
                         .studioCard(radius: 9, fill: setup.enabled.contains(name)
                                 ? FoveoTheme.cyan.opacity(0.13) : Color.primary.opacity(0.045))
                     }
@@ -93,46 +95,73 @@ struct BridgeControls: View {
     }
 
     @ViewBuilder private var remote: some View {
-        Text("Open the foveo://pair link on this Mac or enter the address and code below. Captures you send will go to that machine.")
-            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Machine address").fontWeight(.medium)
-            TextField("https://ai.example.com", text: $setup.address).accessibilityLabel("Machine address")
-                .onChange(of: setup.address) {
-                    setup.token = ""
-                    setup.code = ""
-                    if setup.address != setup.saved { setup.status = nil; setup.connected = false }
-                }
-        }.textFieldStyle(.roundedBorder)
-        VStack(alignment: .leading, spacing: 6) {
-            if setup.useToken {
-                Text("Access token").fontWeight(.medium)
-                SecureField("Paste your token", text: $setup.token).accessibilityLabel("Access token")
-            } else {
-                Text("Pairing code").fontWeight(.medium)
-                HStack {
-                    TextField("F7K-29M", text: $setup.code).font(.system(.body, design: .monospaced))
-                        .accessibilityLabel("Six-character pairing code").frame(width: 126)
-                    Text("Six characters · Valid for five minutes").font(.callout).foregroundStyle(.secondary)
-                }
+        VStack(alignment: .leading, spacing: welcome ? 5 : 8) {
+            Text("1. Enter the other machine’s address & get a code").font(.headline)
+            HStack {
+                Text("Machine address")
+                TextField("https://your-host:8448", text: $setup.address)
+                    .accessibilityLabel("Machine address")
+                    .onChange(of: setup.address) {
+                        copied = false
+                        setup.token = ""
+                        setup.code = ""
+                        if setup.address != setup.saved { setup.status = nil; setup.connected = false }
+                    }
             }
-        }
-        .textFieldStyle(.roundedBorder)
-        .onChange(of: setup.code + setup.token) {
-            if !setup.code.isEmpty || !setup.token.isEmpty { setup.status = nil; setup.connected = false }
-        }
-        HStack {
+            Text("Run this on the other machine to generate a 5-minute code and link:")
+                .font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Text(verbatim: setup.pairCommand).font(.system(size: 12, design: .monospaced))
+                    .lineLimit(welcome ? 3 : nil).textSelection(.enabled).help(setup.pairCommand)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(copied ? "Copied" : "Copy") {
+                    NSPasteboard.general.clearContents()
+                    copied = NSPasteboard.general.setString(setup.pairCommand, forType: .string)
+                }
+                .buttonStyle(StudioButton(small: true))
+                .task(id: copied) {
+                    guard copied else { return }
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Task.isCancelled { copied = false }
+                }
+            }.padding(9).studioCard(radius: 8)
+        }.textFieldStyle(.roundedBorder)
+        Divider()
+        VStack(alignment: .leading, spacing: welcome ? 5 : 8) {
+            Text("2. Connect").font(.headline)
+            if !setup.useToken {
+                Text("Click the foveo://pair link it prints, or enter the 6-character code:")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            HStack {
+                if setup.useToken {
+                    Text("Access token")
+                    SecureField("Paste your token", text: $setup.token).accessibilityLabel("Access token")
+                } else {
+                    Text("Pairing code")
+                    TextField("F7K-29M", text: $setup.code).font(.system(.body, design: .monospaced))
+                        .accessibilityLabel("Six-character pairing code").frame(width: 112)
+                    Text("Valid for 5 min").font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                Button("Connect") { Task { await setup.check(.save) } }
+                    .buttonStyle(StudioButton(primary: true, small: true))
+                    .disabled(setup.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                              (setup.useToken ? setup.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                              : PairLink.normalized(setup.code) == nil))
+            }
+            .textFieldStyle(.roundedBorder)
+            .onChange(of: setup.code + setup.token) {
+                if !setup.code.isEmpty || !setup.token.isEmpty { setup.status = nil; setup.connected = false }
+            }
             Button(setup.useToken ? "Use a pairing code" : "Use a token instead") {
                 setup.useToken.toggle()
                 setup.code = ""
                 setup.token = ""
                 setup.status = nil
-            }.buttonStyle(.link)
-            Spacer()
-            Button("Connect") { Task { await setup.check(.save) } }.buttonStyle(StudioButton(primary: true, small: true))
-                .disabled(setup.address.isEmpty || (setup.useToken ? setup.token.isEmpty : PairLink.normalized(setup.code) == nil))
+            }.buttonStyle(.link).font(.callout)
+            status
         }
-        status
     }
 
     @ViewBuilder private var status: some View {

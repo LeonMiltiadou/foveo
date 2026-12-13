@@ -72,17 +72,18 @@ struct StudioButton: ButtonStyle {
     @State private var hover = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let primaryFill = enabled ? FoveoTheme.cyan : Color.gray.opacity(0.45)
         configuration.label
             .font(.system(size: small ? 12 : 13, weight: .semibold))
             .lineLimit(1).fixedSize()
             .padding(.horizontal, small ? 10 : 16).frame(height: small ? 28 : 35)
-            .foregroundStyle(primary ? FoveoTheme.canvas : floating ? .white : Color.primary)
-            .background(primary ? FoveoTheme.cyan : floating ? FoveoTheme.canvas.opacity(0.9) : Color.primary.opacity(0.085),
+            .foregroundStyle(primary && enabled ? FoveoTheme.canvas : floating ? .white : Color.primary)
+            .background(primary ? primaryFill : floating ? FoveoTheme.canvas.opacity(0.9) : Color.primary.opacity(0.085),
                         in: Capsule())
             .overlay(Capsule().strokeBorder(primary ? .clear : FoveoTheme.line))
             .contentShape(Capsule())
             .overlay(Capsule().fill(.white.opacity(hover && enabled ? 0.10 : 0)).allowsHitTesting(false))
-            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
+            .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : (primary ? 1 : 0.45))
             .onHover { hover = $0 }
     }
 }

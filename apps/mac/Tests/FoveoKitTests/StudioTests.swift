@@ -188,6 +188,19 @@ struct StudioTests {
         allApps.connected = true
         let guide = WelcomeView(permitted: true, login: false, setup: allApps, step: .connect) { _ in }
         #expect(NSHostingView(rootView: guide.frame(width: 600)).fittingSize.height <= 520)
+        let remote = BridgeSetup(saved: "https://ai.example.com")
+        remote.status = "Connected · 2 live targets"
+        remote.connected = true
+        let pairing = WelcomeView(permitted: true, login: false, setup: remote, step: .connect) { _ in }
+        #expect(NSHostingView(rootView: pairing.frame(width: 600)).fittingSize.height <= 520)
+        let preview = BridgeSetup(saved: remote.saved)
+        preview.remote = false
+        preview.agents = allApps.agents
+        preview.enabled = setup.enabled
+        preview.status = setup.status
+        preview.connected = true
+        let switching = WelcomeView(permitted: true, login: false, setup: preview, step: .connect) { _ in }
+        #expect(NSHostingView(rootView: switching.frame(width: 600)).fittingSize.height <= 520)
         guard let dir = ProcessInfo.processInfo.environment["FOVEO_RENDERS"] else { return }
 
         func save<V: View>(_ view: V, _ name: String, _ size: CGSize, dark: Bool = false) async throws {
@@ -214,9 +227,12 @@ struct StudioTests {
                            "setup-\(step.rawValue)", CGSize(width: 600, height: 520), dark: true)
         }
         try await save(guide, "setup-all", CGSize(width: 600, height: 520), dark: true)
-        let remote = BridgeSetup(saved: "https://ai.example.com")
-        try await save(WelcomeView(permitted: true, login: false, setup: remote, step: .connect) { _ in },
-                       "setup-pair", CGSize(width: 600, height: 520), dark: true)
+        try await save(pairing, "setup-pair", CGSize(width: 600, height: 520), dark: true)
+        try await save(switching, "setup-switch", CGSize(width: 600, height: 520), dark: true)
+        for (name, model) in [("local", preview), ("remote", remote)] {
+            let settings = SettingsContent(model: SettingsModel(), section: .constant(.bridge), setup: model)
+            try await save(settings, "settings-bridge-\(name)", SettingsWindowController.size)
+        }
         let index = LibraryIndex()
         let shots = [shot] + (try (1..<6).map { try sample(folder, $0) })
         index.show(shots.enumerated().map { i, shot in
