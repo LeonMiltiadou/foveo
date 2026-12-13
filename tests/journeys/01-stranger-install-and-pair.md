@@ -34,7 +34,9 @@ You are a developer who just discovered Foveo. You have never configured it befo
    - Verify it fails cleanly with **"Pairing failed"** and an actionable recovery hint (never silently re-pairing).
 5. **Confirm green Connected badge in popup:**
    - Reopen the toolbar popup and take a screenshot.
-   - Verify the status badge is green **Connected** and both disclosure rows are closed. Open **Connection settings** and confirm the Bridge URL matches `http://127.0.0.1:<PORT>`, and the token field is auto-populated (masked by default, toggleable with **Show**) without ever manually pasting a token.
+   - Verify the badge is green **Connected** and both disclosure rows are closed.
+   - Open **Connection settings**. Check that the Bridge URL matches `http://127.0.0.1:<PORT>` and the code field is empty.
+   - Choose **Use token instead**. The token field should stay empty even when you click **Show**. Confirm the badge still says **Connected** without pasting anything.
 
 ## Visual & UX Inspection Checklist
 - Inspect every screenshot taken during the journey.

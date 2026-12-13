@@ -289,6 +289,16 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await expect(popupPage.locator('#server-url')).toHaveValue(daemon.baseUrl);
     await expect(popupPage.locator('#open-count')).toHaveText('0');
 
+    await expect(popupPage.locator('details[open]')).toHaveCount(0);
+    await popupPage.locator('#connection summary').click();
+    await expect(popupPage.locator('#code-input')).toBeEmpty();
+    await popupPage.getByRole('button', { name: 'Use token instead' }).click();
+    await popupPage.getByRole('button', { name: 'Show', exact: true }).click();
+    // Assert a boolean so a regression cannot print a credential in the failure report.
+    expect(await popupPage.locator('#token-input').evaluate((input: HTMLInputElement) => !input.value)).toBe(true);
+    await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+    await popupPage.locator('#connection summary').click();
+
     // 5. Open the real sample app (light + dark sections + fake secret + console error)
     const appPage = await context.newPage();
     await appPage.setViewportSize({ width: 1100, height: 600 });
