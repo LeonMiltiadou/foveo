@@ -1,0 +1,133 @@
+import Foundation
+
+final class HubRoutes {
+    let base: URL
+    let store: LocalInboxStore
+    private let token: String
+    private var pairing = HubPairing()
+
+    init(port: UInt16, store: LocalInboxStore, token: String) {
+        base = URL(string: "http://127.0.0.1:\(port)")!
+        self.store = store
+        self.token = token
+    }
+
+    func respond(to request: HubRequest) throws -> HubResponse {
+        let path = request.url.path
+        let method = request.method
+        let hosts = [base.host!, "localhost"].map { "\($0):\(base.port!)" }
+        guard let host = request.headers["host"], hosts.contains(host.lowercased()) else { return .error(403) }
+        let origin = request.headers["origin"]
+        if let origin {
+            let local = hosts.contains { "http://" + $0 == origin }
+            let browser = origin.range(of: #"^(chrome|moz)-extension://[a-zA-Z0-9-]+$"#, options: .regularExpression) != nil
+            let mcp = path == "/mcp" && (try? BridgeClient.endpoint(origin)).map(BridgeClient.local) == true
+            guard browser || mcp || (local && ["/pair", "/pair/redeem"].contains(path)) else { return .error(403) }
+            request.allowedOrigin = origin
+        }
+        if method == "OPTIONS" { return HubResponse(status: 204) }
+        var query = JSONObject()
+        for item in request.url.queryItems ?? [] { query[item.name] = item.value ?? "" }
+        switch (method, path) {
+        case ("GET", "/identify"):
+            let challenge = query.string("challenge")
+            guard challenge.range(of: "^[a-fA-F0-9]{16,128}$", options: .regularExpression) != nil else { return .error(400) }
+            return try .json(["ok": true, "service": "foveo", "proof": HubIdentity.proof(token, challenge: challenge)])
+        case ("GET", "/pair"):
+            return HubResponse(status: 200, body: try InboxResources.pairingPage(base), html: true)
+        case ("POST", "/pair/redeem"):
+            let body = try request.json()
+            guard body.count == 1 else { return .error(400) }
+            if let nonce = body["nonce"] as? String {
+                guard origin != nil else { return .error(403) }
+                guard pairing.consumeNonce(nonce) else { return .error(401) }
+            } else if let code = body["code"] as? String {
+                let status = pairing.consumeCode(code)
+                guard status == 200 else { return try .json(["error": status == 429 ? "rate_limited" : "invalid"], status) }
+                return try .json(["ok": true, "token": token])
+            } else { return .error(400) }
+            return try .json(["ok": true, "token": token, "bridgeUrl": base.absoluteString])
+        default: break
+        }
+
+        let auth = request.headers["authorization"] ?? ""
+        let bearer = auth.lowercased().hasPrefix("bearer ") ? String(auth.dropFirst(7)) : ""
+        let legacy = path == "/mcp" ? nil : request.headers["x-pin-token"]
+        let provided = request.headers["x-foveo-token"] ?? legacy ?? bearer
+        guard HubIdentity.matches(provided, token) else { return .error(401) }
+        switch (method, path) {
+        case ("GET", "/health"):
+            return try .json(["ok": true, "service": "foveo", "version": "0.1.0", "targetsEnabled": false])
+        case ("GET", "/targets"): return try .json(["enabled": false, "targets": []])
+        case ("POST", "/pair/create"):
+            let nonce = try pairing.createNonce()
+            return try .json(["ok": true, "nonce": nonce, "pairUrl": "\(base)/pair#\(nonce)", "expiresInMs": 60000], 201)
+        case ("POST", "/pair/code"):
+            let body = try request.json()
+            guard body["ttlMs"] == nil || body["ttlMs"] is Int else { return .error(400) }
+            return try .json(pairing.createCode(ttl: body["ttlMs"] as? Int ?? 300000))
+        case ("POST", "/captures"), ("POST", "/pins"):
+            return try .json(store.submit(request.json()), 201)
+        case ("GET", "/pins"):
+            let snapshot = try store.read()
+            if !["all", "open", "resolved"].contains(query.string("status")) { query["status"] = "all" }
+            let view = snapshot.matching(query)
+            return try .json(["ok": true, "pins": view.pins, "batches": view.batches, "openBatches": snapshot.openBatches])
+        case ("POST", "/pins/resolve"), ("DELETE", "/pins"):
+            var reply = try method == "DELETE" ? store.clear(query) : store.resolve(request.json())
+            reply["ok"] = true
+            return try .json(reply)
+        case ("POST", "/mcp"):
+            guard let reply = InboxMCP(store: store).handle(try request.json()) else { return HubResponse(status: 202) }
+            return try .json(reply)
+        case (_, "/mcp"): return .error(405)
+        default: return .error(404)
+        }
+    }
+}
+
+struct HubPairing {
+    private var nonces = [String: Date]()
+    private var codes = [String: Date]()
+    private var failures = [Date]()
+
+    private static func prune(_ pending: inout [String: Date], now: Date) {
+        pending = pending.filter { $0.value > now }
+        if pending.count >= 32, let oldest = pending.min(by: { $0.value < $1.value }) { pending[oldest.key] = nil }
+    }
+
+    mutating func createNonce(now: Date = Date()) throws -> String {
+        Self.prune(&nonces, now: now)
+        let nonce = try randomHex(16)
+        nonces[nonce] = now.addingTimeInterval(60)
+        return nonce
+    }
+
+    mutating func consumeNonce(_ nonce: String, now: Date = Date()) -> Bool {
+        guard let expiry = nonces.removeValue(forKey: nonce) else { return false }
+        return now < expiry
+    }
+
+    mutating func createCode(ttl: Int = 300000, now: Date = Date()) -> JSONObject {
+        Self.prune(&codes, now: now)
+        let duration = min(600000, max(30000, ttl))
+        let expiry = now.addingTimeInterval(Double(duration) / 1000)
+        var code: String
+        repeat {
+            code = String((0..<6).map { _ in PairLink.alphabet.randomElement()! })
+        } while codes[code] != nil
+        codes[code] = expiry
+        return ["ok": true, "code": String(code.prefix(3)) + "-" + code.suffix(3),
+                "expiresAt": Int(expiry.timeIntervalSince1970 * 1000), "expiresInMs": duration]
+    }
+
+    mutating func consumeCode(_ input: String, now: Date = Date()) -> Int {
+        failures.removeAll { now.timeIntervalSince($0) >= 300 }
+        guard failures.count < 5 else { return 429 }
+        guard let code = PairLink.normalized(input), let expiry = codes.removeValue(forKey: code), expiry > now else {
+            failures.append(now)
+            return failures.count >= 5 ? 429 : 401
+        }
+        return 200
+    }
+}

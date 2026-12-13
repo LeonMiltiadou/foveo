@@ -216,6 +216,7 @@ struct SendPopover: View {
         .task {
             guard !Outside.isInert, case .checking = session.state, let bridge = session.client else { return }
             do {
+                if bridge.isDefaultInbox { _ = try await LocalInbox.shared.ready() }
                 let targets = try await bridge.connectedTargets()
                 if !Task.isCancelled { session.state = .connected(targets) }
             } catch {
