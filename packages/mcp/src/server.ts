@@ -178,11 +178,11 @@ export function formatPinsForAgent(pins: PinRecord[], batches: Record<string, Ba
 
   if (singleBatchId) {
     sections.push(
-      `When the requested work is complete, call \`resolve_pins({ batchId: ${JSON.stringify(singleBatchId)}, resolution: "..." })\` (or pass specific \`pinIds\`) to mark the batch resolved without touching other projects' batches.`,
+      `After answering the question or completing the request, call \`resolve_pins({ batchId: ${JSON.stringify(singleBatchId)}, resolution: "..." })\` (or pass specific \`pinIds\`) to mark the batch resolved without touching other projects' batches.`,
     );
   } else {
     sections.push(
-      'When the requested work is complete, call `resolve_pins` with the matching `batchId` (e.g. `batchId: "#1"`) or specific `pinIds` and a short `resolution` note so other projects\' batches stay untouched.',
+      'After answering the question or completing the request, call `resolve_pins` with the matching `batchId` (e.g. `batchId: "#1"`) or specific `pinIds` and a short `resolution` note so other projects\' batches stay untouched.',
     );
   }
 
@@ -370,7 +370,7 @@ export function createPinMcpServer(store: PinStore, options: {
     {
       title: 'Get Foveo UI pins',
       description:
-        'Retrieve Foveo desktop stacks (including shots without pins), app, window and notes, or Chrome feedback with DOM selectors, React/Vue/Svelte component hints, computed styles, regions, console errors, failed requests, and annotated screenshots. Pass batchId (e.g. "#4" or "4") when working across multiple projects or chats.',
+        'Retrieve Foveo desktop stacks (including shots without pins), app, window and notes, or Chrome feedback with DOM selectors, React/Vue/Svelte component hints, computed styles, regions, console errors, failed requests, and annotated screenshots. Use the notes to distinguish questions, design reviews, feature requests and bug fixes. Pass batchId (e.g. "#4" or "4") when working across multiple projects or chats.',
       inputSchema: {
         batchId: z
           .string()
@@ -392,7 +392,7 @@ export function createPinMcpServer(store: PinStore, options: {
     {
       title: 'Resolve UI pins',
       description:
-        'Mark a desktop capture or batch of pins (recommended via batchId), specific pinIds, or all open pins as resolved after fixing them, with a short resolution note reflected in the Chrome extension.',
+        'Mark a desktop capture or batch of pins (recommended via batchId), specific pinIds, or all open pins as resolved after answering the question or completing the request, with a short resolution note reflected in the Chrome extension.',
       inputSchema: {
         batchId: z
           .string()

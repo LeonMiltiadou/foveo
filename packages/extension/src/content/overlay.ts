@@ -192,7 +192,7 @@ class FoveoOverlay {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
         </button>
       </div>
-      <textarea class="fvo-note-input" aria-label="Pin note" placeholder="What should change?"></textarea>
+      <textarea class="fvo-note-input" aria-label="Pin note" placeholder="Add a note or question"></textarea>
       <div class="fvo-resolution-banner" style="display:none"></div>
       <div class="fvo-popover-foot">
         <span class="fvo-hint"><b>Enter</b> save · <b>Shift+Enter</b> newline · <b>Esc</b> cancel</span>
@@ -1411,7 +1411,7 @@ class FoveoOverlay {
 
         if (!batchId) {
           // Backwards-compatible fallback when paired to a pre-batch bridge daemon
-          this.showToast(`Sent ${response.count ?? this.pins.length} pins to agent. Ask it to "fix my pins".`);
+          this.showToast(`Sent ${response.count ?? this.pins.length} pins to agent. Ask it to check your pins.`);
         } else {
           const pointer = batchPrompt(batchId);
           if (response.dispatched === true) {

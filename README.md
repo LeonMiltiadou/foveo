@@ -2,7 +2,7 @@
 
 Visual context for humans and AI agents.
 
-Pin a button in Chrome, add a note and send it to your agent. Foveo copies a short prompt like `Check Foveo batch #1 (get_pins) and fix the items.` The agent can pull the screenshot and the code context from your local inbox.
+Share a screenshot from your Mac or pin part of a page in Chrome. Use your notes to ask a question, get design feedback, request a feature or report a bug. Paste the copied prompt (for example, `Check Foveo batch #1 (get_pins).`) into chat and your agent can read the screenshot and notes from your inbox.
 
 - [Chrome](packages/extension) captures elements and regions across scrolls, with selectors, component hints, computed styles, console errors and failed requests. Copy a prompt without pairing, or send annotated PNGs through MCP.
 - [Foveo for Mac](apps/mac) freezes the screen, stacks screenshots and picks up macOS screen recordings. Mark up a shot, cover sensitive pixels, add numbered notes and send one image or a whole stack to your agent.
@@ -54,10 +54,15 @@ swift test
 scripts/build.sh
 ```
 
-Open `build/Foveo.app`. Foveo has its own preferences and library in `~/Pictures/Foveo`. It leaves Stackling’s library and preferences alone. macOS has one system screenshot destination and one set of global shortcuts. Quit other apps using those shortcuts before capturing. Use **Settings → Library** to choose where native captures and recordings land.
+Open `build/Foveo.app` and grant Screen Recording permission when prompted. Foveo Studio keeps your library in `~/Pictures/Foveo` by default. You can capture and annotate without connecting an agent.
 
-1. Open **Setup Guide…** from the menu bar to enable Screen Recording. AI setup is optional. In the guide or **Settings → Connect AI**, click **Copy Setup Command**. Run them from the source root and restart your agent. The Mac setup uses `--no-pair` to skip Chrome pairing. Foveo reads `~/.foveo/config.json` automatically. For a remote connection, expand **Remote machine (Advanced)**, enter its HTTPS address and access token, then click **Save & Connect**. Foveo checks the connection before saving the token in Keychain.
-2. Hover over a still and click **Edit**. Press **N** for Pin, click a spot, type a note and press Return. Click the badge to edit or delete it, or Command-drag to move it. Press **X** to cover sensitive pixels with a solid block.
+In Foveo Studio, open **AI & Chrome** and choose where your agent runs.
+
+- **This Mac** lets you toggle on each installed agent. Restart the agent to load Foveo. To send from the Chrome extension too, click **Pair Chrome**.
+- **Remote Machine** lists **Nearby & Tailscale Machines**. If your bridge uses [Tailscale Serve](packages/mcp/README.md#through-tailscale-serve), click **Connect** beside the computer to pair in one click.
+
+1. Press **⇧⌘A** for **Capture & Pin** and select an area. The editor opens with Pin active.
+2. Click a spot, type a question or note and press Return. Click the badge to edit or delete it, or Command-drag to move it. Press **X** to cover sensitive pixels with a solid block.
 3. Click **Send to AI** on a card or in the editor. **Send All to AI** sends the expanded stack’s stills oldest first, numbering pins across the batch. Add an optional note, choose a target if available and press Return. Paste the copied prompt into your agent.
 
 Foveo sends rendered PNGs, the first shot’s app and window title when available, and your notes and pin positions. Redaction only covers pixels. Review window titles and notes separately. Editable markup and pin instructions stay beside the original in hidden `.foveo` files. **Save Edits Into Image** permanently changes the image and keeps the pin instructions for later sends.

@@ -162,7 +162,7 @@ struct SendPopover: View {
             for pin in batch.pins {
                 lines.append("Screenshot \(pin.captureIndex + 1) · Pin #\(pin.number) (\(Int(pin.x)), \(Int(pin.y))) · \(pin.note)")
             }
-            lines.append("Use the attached screenshots to address the feedback and verify the changes.")
+            lines.append("Use the attached screenshots as context for the notes.")
             let items = try batch.captures.enumerated().map { index, capture in
                 let item = NSPasteboardItem()
                 guard item.setData(capture.png, forType: .png) else { throw BridgeError.image }

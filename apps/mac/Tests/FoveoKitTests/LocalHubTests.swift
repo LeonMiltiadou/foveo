@@ -227,7 +227,7 @@ extension BridgeTests {
         let batch = try DesktopBatch([.init(shot)], note: "Review")
         let receipt = try await inbox.client.send(batch)
         #expect(receipt.batchId == "#1")
-        #expect(receipt.prompt == "Check Foveo batch #1 (get_pins) and fix the items.")
+        #expect(receipt.prompt == "Check Foveo batch #1 (get_pins).")
         let initial = try await inbox.rpc("initialize", ["protocolVersion": "2025-03-26"])
         #expect(initial.string("protocolVersion") == "2025-03-26")
         _ = try await inbox.call("mcp", ["jsonrpc": "2.0", "method": "notifications/initialized"], status: 202)

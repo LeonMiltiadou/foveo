@@ -238,7 +238,7 @@ export interface StandalonePromptInput {
 
 export function formatStandalonePrompt(input: StandalonePromptInput): string {
   const lines: string[] = [];
-  lines.push(`# UI Feedback Pins`);
+  lines.push(`# Foveo Pins`);
   lines.push(`Page: ${input.title ? `${input.title} (${input.url})` : input.url}`);
   lines.push(`Viewport: ${input.viewport.width}x${input.viewport.height} @ ${input.viewport.dpr}x DPR`);
 
@@ -251,7 +251,7 @@ export function formatStandalonePrompt(input: StandalonePromptInput): string {
   }
 
   lines.push('');
-  lines.push('## Requested Changes');
+  lines.push('## Pin Notes');
 
   const sorted = [...input.pins].sort((a, b) => a.number - b.number);
   for (const pin of sorted) {

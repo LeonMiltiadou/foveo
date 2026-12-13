@@ -54,10 +54,10 @@ struct InboxMCP {
              "inputSchema": ["type": "object", "properties": properties, "additionalProperties": false] as JSONObject]
         }
         return [
-            tool("get_pins", "Read desktop or Chrome feedback and screenshots. Choose a batchId like #4 to isolate a project.",
+            tool("get_pins", "Read desktop or Chrome screenshots and notes for questions, design reviews, feature requests or bug fixes. Choose a batchId like #4 to isolate a project.",
                  ["batchId": string, "url": string, "includeScreenshot": boolean,
                   "status": ["type": "string", "enum": ["open", "resolved", "all"]] as JSONObject]),
-            tool("resolve_pins", "Mark the specified batch or pins resolved after verifying the changes.",
+            tool("resolve_pins", "Mark the specified batch or pins resolved after addressing the request.",
                  ["batchId": string, "resolution": string, "all": boolean,
                   "pinIds": ["type": "array", "items": string] as JSONObject]),
             tool("clear_pins", "Delete a batch and its captures. Omitting batchId deletes the entire inbox.", ["batchId": string])
@@ -149,7 +149,7 @@ struct InboxMCP {
             lines.append(String(decoding: try JSONSerialization.data(withJSONObject: details, options: .withoutEscapingSlashes), as: UTF8.self))
         }
         if lines.isEmpty { lines.append("No matching pins found.") }
-        else { lines.append("After verifying changes, call resolve_pins with the matching batchId or pinIds and a resolution.") }
+        else { lines.append("After answering the question or completing the request, call resolve_pins with the matching batchId or pinIds and a resolution.") }
         var captures = [JSONObject]()
         var images = [JSONObject]()
         let ordered = batches.flatMap { $0["captureIds"] as? [String] ?? [] } + view.pins.flatMap(LocalInboxStore.Snapshot.ids)

@@ -176,8 +176,8 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
       await expect(page.locator('.fvo-toast')).toBeVisible();
       const toast = (await page.locator('.fvo-toast').boundingBox())!;
       await page.locator('.fvo-send-btn').click();
-      await expect(page.locator('.fvo-toast')).toContainText('Check Foveo batch #1 (get_pins) and fix the items.');
-      expect(await clipboard()).toBe('Check Foveo batch #1 (get_pins) and fix the items.');
+      await expect(page.locator('.fvo-toast')).toContainText('Check Foveo batch #1 (get_pins).');
+      expect(await clipboard()).toBe('Check Foveo batch #1 (get_pins).');
       await page.screenshot({ path: test.info().outputPath('sent.png') });
       expect(status()).toContain('Open batches: 1');
       const result = await client.callTool({ name: 'get_pins', arguments: { batchId: '#1', includeScreenshot: true } });
@@ -267,7 +267,7 @@ async function tryDemo(page: Page) {
     await page.mouse.move(0, 0);
     await page.screenshot({ path: test.info().outputPath(name + '.png'), animations: 'disabled', fullPage: true });
   };
-  const prompt = 'Check Foveo batch #1 (get_pins) and fix the items.';
+  const prompt = 'Check Foveo batch #1 (get_pins).';
   await fits();
   await screenshot('landing');
   expect(await clipped()).toBe(true);

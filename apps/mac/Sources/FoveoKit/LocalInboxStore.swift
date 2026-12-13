@@ -221,7 +221,7 @@ struct LocalInboxStore {
     }
 
     static func prompt(_ id: String) -> String {
-        "Check Foveo batch \(id) (get_pins) and fix the items."
+        "Check Foveo batch \(id) (get_pins)."
     }
 
     func markRead(batchIDs: [String], by reader: String) throws {
