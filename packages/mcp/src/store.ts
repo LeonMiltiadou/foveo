@@ -1,3 +1,4 @@
+import { batchPrompt } from './prompt.js';
 import { parseDesktop } from './desktop.js';
 import { networkErrors } from './network.js';
 import crypto from 'node:crypto';
@@ -76,7 +77,7 @@ export class PinStore {
     this.paths = getRuntimePaths(overrideDir);
   }
 
-  private withLock<T>(fn: () => T): T {
+  public withLock<T>(fn: () => T): T {
     ensureDirectories(this.paths);
     const deadline = Date.now() + LOCK_TIMEOUT_MS;
     let lockFd: number | null = null;
@@ -424,6 +425,34 @@ export class PinStore {
     return { pins, captures, batches };
   }
 
+  public markRead(ids: Set<string>, readBy: string): void {
+    if (!ids.size) return;
+    this.withLock(() => {
+      const store = this.readStore();
+      const open = new Set(store.pins.filter(pin => pin.status === 'open').map(pin => pin.batchId));
+      let changed = false;
+      for (const id of ids) {
+        const batch = store.batches[id];
+        if (!batch || batch.readAt || !(batch.shotStatus === 'open' || open.has(id))) continue;
+        batch.readBy = readBy;
+        batch.readAt = new Date().toISOString();
+        changed = true;
+      }
+      if (changed) this.writeStoreAtomic(store);
+    });
+  }
+
+  public recentBatches(limit: number) {
+    // Derive resolution from the same pin and shot state as the MCP directory.
+    return this.getBatchSummaries('all').slice(0, limit).map(batch => ({
+      batchId: batch.id,
+      status: batch.openCount || batch.shotStatus === 'open' ? (batch.readAt ? 'read' : 'queued') : 'resolved',
+      readBy: batch.readBy, readAt: batch.readAt,
+      prompt: batchPrompt(batch.id), pinCount: batch.totalCount, source: batch.source ?? 'browser',
+      title: batch.title, createdAt: batch.createdAt,
+    }));
+  }
+
   public getBatchSummaries(status: PinStatus | 'all' = 'open'): BatchSummary[] {
     const store = this.readStore();
     const grouped = new Map<string, PinRecord[]>();
@@ -461,6 +490,8 @@ export class PinStore {
 
       summaries.push({
         source: batchRec?.source,
+        readAt: batchRec?.readAt,
+        readBy: batchRec?.readBy,
         id: batchRec?.id ?? key,
         number: batchRec?.number ?? parseBatchNumber(key),
         origin: batchRec?.origin ?? extractOrigin(sample.url),

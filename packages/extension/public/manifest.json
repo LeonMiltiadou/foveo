@@ -27,7 +27,11 @@
     {
       "matches": [
         "http://127.0.0.1/pair*",
-        "http://localhost/pair*"
+        "http://localhost/pair*",
+        "http://127.0.0.1/*/pair*",
+        "http://localhost/*/pair*",
+        "https://*/pair*",
+        "https://*/*/pair*"
       ],
       "js": [
         "pair-bridge.js"

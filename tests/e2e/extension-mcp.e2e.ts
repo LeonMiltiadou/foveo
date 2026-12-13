@@ -465,7 +465,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
 
     try {
       const listed = await client.listTools();
-      expect(listed.tools.map((t) => t.name).sort()).toEqual(['clear_pins', 'get_pins', 'resolve_pins']);
+      expect(listed.tools.map((t) => t.name).sort()).toEqual(['clear_pins', 'get_pins', 'pair_device', 'resolve_pins']);
 
       const getRes = await client.callTool({
         name: 'get_pins',
