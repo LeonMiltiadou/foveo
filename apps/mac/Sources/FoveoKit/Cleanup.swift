@@ -11,7 +11,7 @@ struct UsageNote: Codable, Equatable {
     var sentToAI: Date?
     // A batch number is unique only within its inbox. Keep local file paths out of receipts
     // and machine addresses out of image metadata.
-    var receiptKeys: [String]?
+    var receiptsByInbox: [String: [String]]?
     /// You said to keep it: clean-up never touches it.
     var keep = false
     /// The app and window it was taken in.
@@ -60,20 +60,36 @@ enum Usage {
         write(note, to: url)
     }
 
-    static func receiptKey(_ id: String, destination: String) -> String {
-        Data(SHA256.hash(data: Data((destination + "\n" + id).utf8))).base64EncodedString()
+    struct ReceiptKey {
+        let inbox: String
+        let batch: String
+    }
+
+    static func receiptKey(_ id: String, destination: String) -> ReceiptKey {
+        func digest(_ value: String) -> String {
+            Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
+        }
+        // Match the URL used to fetch receipts. A trailing slash on the base URL
+        // doesn't change that endpoint or the identity of the local fallback.
+        let endpoint = (try? BridgeClient.endpoint(destination))?.appendingPathComponent("batches")
+        let inbox = digest(endpoint?.absoluteString ?? destination)
+        return ReceiptKey(inbox: inbox, batch: digest(inbox + "\n" + id))
     }
 
     /// Copying, dragging or sending restarts the clean-up clock.
-    static func used(_ url: URL, how: String, at date: Date = Date(), receipt: String? = nil) {
+    static func used(_ url: URL, how: String, at date: Date = Date(), receipt: ReceiptKey? = nil) {
         update(url) {
             $0.uses += 1
             $0.lastUsed = date
             if how == "send-to-ai" { $0.sentToAI = date }
             if let receipt {
-                // Retain links for the inbox's twenty most recent receipts.
-                let keys = ($0.receiptKeys ?? []) + [receipt]
-                $0.receiptKeys = Array(keys.suffix(20))
+                // Each inbox returns its own twenty most recent receipts.
+                var history = $0.receiptsByInbox ?? [:]
+                var keys = history[receipt.inbox] ?? []
+                keys.removeAll { $0 == receipt.batch }
+                keys.append(receipt.batch)
+                history[receipt.inbox] = Array(keys.suffix(20))
+                $0.receiptsByInbox = history
             }
         }
         Log.library.debug("usage.used how=\(how, privacy: .public)")

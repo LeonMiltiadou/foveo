@@ -335,6 +335,32 @@ extension StudioTests {
         #expect(!window.isVisible)
     }
 
+    @Test func receiptHistoryIsIndependentForEachInbox() throws {
+        let folder = try TempFolder()
+        let url = try folder.file("Capture.png")
+        let local = BridgeSettings.defaultURL
+        let remote = "https://studio.example.com"
+        Usage.setKeep(url, true)
+        Usage.used(url, how: "send-to-ai", receipt: Usage.receiptKey("#1", destination: local))
+        for number in 1...21 {
+            Usage.used(url, how: "send-to-ai", receipt: Usage.receiptKey("#\(number)", destination: remote))
+        }
+        let items = LibraryIndex.scan(roots: [folder.url], libraryRoot: folder.url, saveFolder: folder.url,
+                                      usedDays: 3, untouchedDays: 14)
+        #expect(items.first?.kept == true)
+        let activity = InboxActivity()
+        func linked(_ number: Int) -> Bool {
+            let batch = BatchSummary(batchId: "#\(number)", status: .queued, readBy: nil, readAt: nil,
+                                     prompt: "Review", pinCount: 0, createdAt: Date().ISO8601Format())
+            return !activity.captures(for: batch, in: items).isEmpty
+        }
+        #expect(linked(1))
+        #expect(!linked(2))
+        activity.destination = remote
+        #expect(!linked(1))
+        #expect(linked(2) && linked(21))
+    }
+
     @Test func unifiedStudioSurfaces() async throws {
         Outside.makeInert()
         let folder = try TempFolder()
@@ -399,6 +425,8 @@ extension StudioTests {
         let queued = try #require(activity.recent.first)
         let originals = activity.captures(for: queued, in: index.items)
         #expect(originals.map { $0.url.resolvingSymlinksInPath() } == [shots[0].url.resolvingSymlinksInPath()])
+        activity.destination = BridgeSettings.defaultURL + "/"
+        #expect(activity.captures(for: queued, in: index.items) == originals)
         activity.destination = "https://studio.example.com"
         #expect(activity.captures(for: queued, in: index.items).isEmpty)
         activity.destination = BridgeSettings.defaultURL

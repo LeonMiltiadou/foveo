@@ -61,7 +61,7 @@ final class InboxActivity {
 
     func captures(for batch: BatchSummary, in items: [LibraryIndex.Item]) -> [LibraryIndex.Item] {
         let key = Usage.receiptKey(batch.id, destination: destination)
-        return items.filter { $0.kind == .still && $0.receiptKeys.contains(key) }
+        return items.filter { $0.kind == .still && $0.receiptsByInbox[key.inbox]?.contains(key.batch) == true }
     }
 
     var openCount: Int { recent.filter { $0.status != .resolved }.count }
