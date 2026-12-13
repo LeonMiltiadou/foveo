@@ -19,7 +19,7 @@ enum MainMenu {
         menu.addItem(withTitle: "About Foveo", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(settingsItem())
-        menu.addItem(libraryItem())
+        menu.addItem(studioItem())
         menu.addItem(.separator())
         menu.addItem(withTitle: "Hide Foveo", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         menu.addItem(withTitle: "Quit Foveo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -48,17 +48,16 @@ enum MainMenu {
         return menu
     }
 
-    /// "Settings…" with ⌘, as in every Mac app. Shared with the menu bar icon's menu.
-    /// Foveo's library window, ⌘L.
-    static func libraryItem() -> NSMenuItem {
-        let item = ClosureMenuItem(title: "Library") { LibraryWindowController.show() }
+    /// Shared Studio routes for app and Dock menus.
+    static func studioItem() -> NSMenuItem {
+        let item = ClosureMenuItem(title: "Open Studio") { FoveoStudioWindow.show() }
         item.keyEquivalent = "l"
         item.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
         return item
     }
 
-    static func settingsItem() -> NSMenuItem {
-        let item = ClosureMenuItem(title: "Settings…") { SettingsWindowController.show() }
+    static func settingsItem(open: @escaping @MainActor (StudioPage) -> Void = { FoveoStudioWindow.show($0) }) -> NSMenuItem {
+        let item = ClosureMenuItem(title: "Settings…") { open(.settings) }
         item.keyEquivalent = ","
         return item
     }
@@ -132,7 +131,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         addStackItems(to: menu)
         menu.addItem(recentlyDismissedItem())
         menu.addItem(.separator())
-        let library = ClosureMenuItem(title: "Open Library") { LibraryWindowController.show() }
+        menu.addItem(MainMenu.studioItem())
+        let library = ClosureMenuItem(title: "Open Library") { FoveoStudioWindow.show(.captures(.all)) }
         library.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
         library.toolTip = "Every shot, newest first, including ones already in folders."
         menu.addItem(library)
@@ -147,7 +147,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let menu = NSMenu()
         addCaptureItems(to: menu)
         menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem(title: "Open Library") { LibraryWindowController.show() })
+        menu.addItem(MainMenu.studioItem())
         if !store.shots.isEmpty {
             menu.addItem(ClosureMenuItem(title: "Clear Stack (\(store.shots.count))") { [weak self] in self?.store.clearAll() })
         }

@@ -4,6 +4,8 @@ import SwiftUI
 final class WelcomeWindow: NSWindowController, NSWindowDelegate {
     private static var shared: WelcomeWindow?
 
+    static var isVisible: Bool { shared?.window?.isVisible == true }
+
     static func show() {
         guard Outside.allows("welcome") else { return }
         let controller = shared ?? WelcomeWindow()

@@ -24,7 +24,6 @@ final class LocalHub: @unchecked Sendable {
             FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/")
         let allowed = await MainActor.run { Outside.allows("local-hub") }
         guard isolated || allowed else { throw BridgeError.unreachable }
-        let advertise = await MainActor.run { !isolated && Outside.allows("peer-discovery") }
         return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
@@ -47,8 +46,6 @@ final class LocalHub: @unchecked Sendable {
                             }
                             let routes = HubRoutes(port: port, store: self.store, token: token)
                             self.routes = routes
-                            // Start local service first. Discovery must never block local AI.
-                            if advertise { server?.service = NWListener.Service(name: nil, type: "_foveo._tcp") }
                             pending.resume(returning: routes.base)
                         case .failed, .cancelled, .waiting:
                             startup.pending = nil
