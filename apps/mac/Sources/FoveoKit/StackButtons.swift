@@ -21,7 +21,7 @@ struct MoveControls: View {
     }
 }
 
-/// A small dark circle with a symbol in it, as used along the top of a card.
+/// A small adaptive circle with a symbol in it, as used along the top of a card.
 struct RoundGlyph: View {
     let symbol: String
     var highlighted = false
@@ -29,10 +29,10 @@ struct RoundGlyph: View {
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: 11, weight: .bold))
-            .foregroundStyle(.white)
+            .foregroundStyle(FoveoTheme.ink)
             .frame(width: 26, height: 26)
-            .background(Circle().fill(FoveoTheme.canvas.opacity(highlighted ? 1 : 0.76)))
-            .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1))
+            .background(Circle().fill(FoveoTheme.card.opacity(highlighted ? 1 : 0.94)))
+            .overlay(Circle().strokeBorder(FoveoTheme.border, lineWidth: 1))
     }
 }
 

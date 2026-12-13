@@ -92,8 +92,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         )
         window.title = model.shot.url.deletingPathExtension().lastPathComponent
         window.subtitle = "\(model.base.width) × \(model.base.height)"
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = RGBA.slate.ns
+        window.backgroundColor = FoveoTheme.background
         window.titlebarAppearsTransparent = true
         window.minSize = CGSize(width: 700, height: 420)
         window.isReleasedWhenClosed = false

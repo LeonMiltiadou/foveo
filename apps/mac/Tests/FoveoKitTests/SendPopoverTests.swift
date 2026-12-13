@@ -83,7 +83,7 @@ struct SendPopoverTests {
         presentation.prepare(remote) {}
         let withoutPins = try await measure("remote-send", model: remote)
 
-        let edits = Markup(items: [Annotation(tool: .counter, points: [.zero], color: .sky,
+        let edits = Markup(items: [Annotation(tool: .counter, points: [.zero], color: .coral,
                                               width: 4, text: "Check alignment", number: 1)])
         #expect(edits.save(for: shots[0].url))
         let pinned = SendPopover.Session(shots: shots) { try #require(remote.client) }

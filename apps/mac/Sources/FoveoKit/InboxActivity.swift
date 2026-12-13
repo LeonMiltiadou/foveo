@@ -71,7 +71,7 @@ final class InboxActivity {
     var location: String {
         remote ? (URL(string: destination)?.host.map(Self.displayHost) ?? "Remote Machine") : "This Mac"
     }
-    var pillTitle: String { remote && ready ? "Ready · " + location : title }
+    var connectionTitle: String { remote && ready ? "Ready · " + location : title }
     var remote: Bool { !BridgeSetup.isLocal(destination) }
     var ready: Bool { online && (remote || !clients.isEmpty) }
     var title: String {
@@ -133,7 +133,7 @@ struct ObserveInbox: ViewModifier {
     }
 }
 
-struct ConnectPill: View {
+struct ConnectionButton: View {
     let activity: InboxActivity
     var compact = false
     var close: () -> Void = {}
@@ -145,13 +145,13 @@ struct ConnectPill: View {
         } label: {
             if compact {
                 Image(systemName: activity.ready ? "checkmark.circle.fill" : "link.circle")
-                    .font(.title3).foregroundStyle(activity.ready ? Color.green : FoveoTheme.cyan)
+                    .font(.title3).foregroundStyle(FoveoTheme.secondary)
             } else {
-                StatusPill(title: activity.pillTitle, ready: activity.ready)
+                StatusLabel(title: activity.connectionTitle, color: activity.ready ? FoveoTheme.ready : FoveoTheme.queued)
             }
         }
         .buttonStyle(.plain).help(([activity.title] + (activity.remote ? activity.clients : []) +
                                   ["AI & Chrome settings"]).joined(separator: " · "))
-        .accessibilityLabel(activity.pillTitle)
+        .accessibilityLabel(activity.connectionTitle)
     }
 }

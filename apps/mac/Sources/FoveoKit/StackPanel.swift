@@ -12,6 +12,7 @@ final class StackPanel: NSPanel {
             defer: false
         )
         isFloatingPanel = true
+        acceptsMouseMovedEvents = true
         // Keep the stack out of your own full-screen screenshots where the system allows it.
         let sharing: NSWindow.SharingType = ProcessInfo.processInfo.environment["FOVEO_DEBUG"] == nil ? .none : .readOnly
         configureAsOverlay(level: .floating, sharing: sharing)

@@ -16,16 +16,16 @@ struct ShotCard: View {
 
     var body: some View {
         ZStack {
-            Rectangle().fill(.regularMaterial)
-            Rectangle().fill(FoveoTheme.canvas.opacity(0.84))
+            Rectangle().fill(FoveoTheme.card)
+            FoveoTheme.panel.padding(.bottom, 46)
+            Hairline().frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 46)
 
             if let image = shot.thumbnail {
                 Image(nsImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 9))
-                    .padding(5).padding(.bottom, 42)
-                    .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
+                    .padding(6).padding(.bottom, 46)
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -58,25 +58,25 @@ struct ShotCard: View {
                     }.transition(.opacity)
                 }
                 Spacer()
-                HStack(spacing: 8) {
+                HStack(spacing: 0) {
                     if shot.isStill {
                         Button { EditorWindowController.open(shot, pin: true) } label: {
-                            Label("Pin for AI", systemImage: "pin.fill")
-                        }.buttonStyle(StudioButton(primary: true, small: true))
+                            Label("Pin", systemImage: "pin")
+                        }
                     }
                     Button { Actions.copy(shot) } label: { Label("Copy", systemImage: "doc.on.doc") }
                         .help("Copy and dismiss. Hold ⌥ to keep it on the stack")
                     if shot.isStill {
                         Button { Actions.edit(shot) } label: { Label("Annotate", systemImage: "pencil.tip") }
                     } else {
-                        Button("Open") { Actions.edit(shot) }
+                        Button { Actions.edit(shot) } label: { Label("Open", systemImage: "arrow.up.right.square") }
                     }
-                }.buttonStyle(StudioButton(small: true))
+                }.buttonStyle(QuietButton()).labelStyle(CardAction())
             }.padding(10)
 
             if hovering, let count = shot.markup?.pins.count, count > 0 {
                 Text("\(count) pin\(count == 1 ? "" : "s")").font(.caption.bold()).monospacedDigit()
-                    .foregroundStyle(FoveoTheme.cyan).padding(.horizontal, 9).frame(height: 23)
+                    .foregroundStyle(FoveoTheme.ink).padding(.horizontal, 9).frame(height: 23)
                     .background(FoveoTheme.canvas.opacity(0.94), in: Capsule())
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(.leading, 42).padding(.top, 11).allowsHitTesting(false)
@@ -86,14 +86,22 @@ struct ShotCard: View {
                 ToastView(toast: toast)
             }
         }
-        .environment(\.colorScheme, .dark)
+        .foregroundStyle(FoveoTheme.ink)
         .frame(width: Layout.cardW, height: Layout.cardH)
         .clipShape(RoundedRectangle(cornerRadius: Layout.corner, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Layout.corner, style: .continuous)
-                .strokeBorder(hovering ? FoveoTheme.cyan : .white.opacity(0.2), lineWidth: 1.5)
+                .strokeBorder(hovering ? FoveoTheme.border : FoveoTheme.line, lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.2), radius: 10, y: 5)
+    }
+}
+
+private struct CardAction: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) { configuration.icon; configuration.title }
+            .font(.system(size: 12, weight: .medium)).frame(maxWidth: .infinity).frame(height: 28)
     }
 }
 
