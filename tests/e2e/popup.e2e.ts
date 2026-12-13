@@ -21,6 +21,8 @@ test('Chrome action popup fits before and after setup', async () => {
     const popup = await inspectPopup(cdp, extensionId);
     const status = () => popup.evaluate('document.querySelector("#status-badge").textContent');
     await expect.poll(status).toBe('Not paired');
+    expect(await popup.evaluate('document.querySelector("#settings-btn").hidden')).toBe(true);
+    expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(false);
     expect(await popup.evaluate('document.querySelector("#setup").open')).toBe(true);
     await popup.fits('unpaired');
     expect(await popup.evaluate('document.querySelector("#setup a").href')).toBe('https://github.com/LeonMiltiadou/foveo#local-setup');
@@ -40,10 +42,21 @@ test('Chrome action popup fits before and after setup', async () => {
       document.querySelector('#token-input').value = ${JSON.stringify(daemon.token)};
       document.querySelector('#save-btn').click();`);
     await expect.poll(status).toBe('Connected');
+    expect(await popup.evaluate('document.querySelector("#back-btn").hidden')).toBe(false);
     await popup.fits('saved');
-    await popup.evaluate('document.querySelector("#connection summary").click()');
-    await expect.poll(() => popup.evaluate('innerHeight')).toBeLessThan(300);
+    await popup.evaluate('document.querySelector("#back-btn").click()');
+    await expect.poll(() => popup.evaluate('innerHeight')).toBeLessThan(180);
+    expect(await popup.evaluate('document.querySelector("#settings-btn").hidden')).toBe(false);
+    expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(true);
     await popup.fits('connected');
+    await popup.evaluate('document.querySelector("#settings-btn").click()');
+    expect(await popup.evaluate('document.querySelector("#back-btn").hidden')).toBe(false);
+    expect(await popup.evaluate('document.querySelector("#main-view").hidden')).toBe(true);
+    expect(await popup.evaluate('document.querySelector("#setup").open')).toBe(true);
+    await popup.fits('settings');
+    await popup.evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))');
+    expect(await popup.evaluate('document.querySelector("#back-btn").hidden')).toBe(true);
+    expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(true);
     await daemon.stop();
     await popup.evaluate('window.close()');
     await expect.poll(async () => (await cdp.send('Target.getTargets')).targetInfos
@@ -51,11 +64,15 @@ test('Chrome action popup fits before and after setup', async () => {
     await serviceWorker.evaluate(() => chrome.action.openPopup());
     const waiting = await inspectPopup(cdp, extensionId);
     await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent')).toBe('Offline');
+    expect(await waiting.evaluate('document.querySelector("#settings-btn").hidden')).toBe(true);
+    expect(await waiting.evaluate('document.querySelector("#config").hidden')).toBe(false);
     expect(await waiting.evaluate('document.body.innerText')).toContain(
       'Paired. Connects automatically when your agent session opens, or use Copy Prompt anytime.');
     await waiting.fits('waiting');
     daemon = await startBuiltDaemon({ homeDir: temp, storeDir: daemon.storeDir, port: daemon.port });
     await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent')).toBe('Connected');
+    expect(await waiting.evaluate('document.querySelector("#settings-btn").hidden')).toBe(false);
+    expect(await waiting.evaluate('document.querySelector("#config").hidden')).toBe(true);
     await waiting.fits('reconnected');
   } finally {
     await browser.close();
@@ -135,6 +152,113 @@ test('Chrome toolbar explains why a blank tab cannot be pinned', async () => {
     await popup.fits('restricted');
   } finally {
     await browser.close();
+    removeDirSafe(temp);
+  }
+});
+
+test('Pin Mode keeps note popovers on-screen across viewport edges, light and dark pages', async () => {
+  const temp = makeTempDir('fvo-pin-edges-');
+  const app = await startSampleAppServer();
+  const browser = await launchChromiumWithExtension(temp);
+  try {
+    const { context, extensionId, serviceWorker } = browser;
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.goto(app.url);
+    await page.setContent(`<!doctype html><html><head><style>
+      * { box-sizing: border-box }
+      body { margin: 0; font-family: system-ui, sans-serif; min-height: 100vh; background: #fbfbfd; color: #1d1d1f }
+      .corner { position: fixed; padding: 10px 16px; border-radius: 8px; border: 1px solid #d1d1d6; background: #fff; color: inherit; cursor: pointer }
+      #tl { top: 8px; left: 8px }
+      #tr { top: 8px; right: 8px }
+      #bl { bottom: 8px; left: 8px }
+      #br { bottom: 8px; right: 8px }
+      #wide-bar { position: fixed; left: 24px; right: 24px; bottom: 180px; padding: 14px 20px; border-radius: 10px; border: 1px solid #d1d1d6; background: #fff }
+      .card { margin: 96px auto 0; max-width: 640px; padding: 24px; border-radius: 14px; border: 1px solid #e5e5ea; background: #fff }
+      .secret { display: inline-block; margin-top: 12px; padding: 6px 10px; border-radius: 6px; font-family: monospace; background: rgba(128,128,128,.12) }
+      @media (prefers-color-scheme: dark) {
+        body { background: #141416; color: #f5f5f7 }
+        .card, #wide-bar { background: #1f1f23; border-color: rgba(255,255,255,.12) }
+        .corner { background: #26262b; border-color: rgba(255,255,255,.16) }
+      }
+    </style></head><body>
+      <button id="tl" class="corner">Top Left</button>
+      <button id="tr" class="corner">Top Right</button>
+      <main class="card">
+        <h1>Pin Mode Edge Audit</h1>
+        <p>Verify popovers, region boxes, redactions, and dock positioning across viewport edges.</p>
+        <div id="secret-line" class="secret">sk_live_example_123456789</div>
+      </main>
+      <div id="wide-bar">Full-width status bar above the dock</div>
+      <button id="bl" class="corner">Bottom Left</button>
+      <button id="br" class="corner">Bottom Right</button>
+    </body></html>`);
+
+    const cdp = await context.newCDPSession(page);
+    await serviceWorker.evaluate(() => chrome.action.openPopup());
+    const popup = await inspectPopup(cdp, extensionId);
+    await expect.poll(() => popup.evaluate('document.querySelector("#toggle-btn").disabled')).toBe(false);
+    await popup.evaluate('document.querySelector("#toggle-btn").click()');
+    await expect(page.locator('.fvo-dock')).toBeVisible();
+    await expect(page.locator('.fvo-start-hint')).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('pin-empty-light.png'), animations: 'disabled' });
+
+    const assertPopoverOnScreen = async () => {
+      const box = (await page.locator('.fvo-popover').boundingBox())!;
+      expect(box).toBeTruthy();
+      expect(box.x).toBeGreaterThanOrEqual(4);
+      expect(box.y).toBeGreaterThanOrEqual(4);
+      expect(box.x + box.width).toBeLessThanOrEqual(1276);
+      expect(box.y + box.height).toBeLessThanOrEqual(816);
+      return box;
+    };
+
+    const note = page.getByRole('textbox', { name: 'Pin note' });
+    for (const id of ['#tl', '#tr', '#bl', '#br']) {
+      await page.locator(id).click();
+      await expect(note).toBeVisible();
+      await assertPopoverOnScreen();
+      await note.fill(`Check ${id} edge alignment`);
+      await assertPopoverOnScreen();
+      await note.press('Enter');
+    }
+
+    // Wide bar above the dock: popover must stay on-screen and not collide with the dock when room exists above
+    await page.locator('#wide-bar').click();
+    await expect(note).toBeVisible();
+    const wideBox = await assertPopoverOnScreen();
+    const dockBox = (await page.locator('.fvo-dock').boundingBox())!;
+    expect(wideBox.y + wideBox.height).toBeLessThanOrEqual(dockBox.y);
+    await note.press('Escape');
+
+    // Region box + Redaction box
+    await page.getByRole('button', { name: 'Region', exact: true }).click();
+    await page.mouse.move(340, 120);
+    await page.mouse.down();
+    await page.mouse.move(620, 190, { steps: 5 });
+    await page.mouse.up();
+    await expect(note).toBeVisible();
+    await note.fill('Tighten card header spacing');
+    await note.press('Enter');
+
+    const secret = (await page.locator('#secret-line').boundingBox())!;
+    await page.getByRole('button', { name: 'Redact', exact: true }).click();
+    await page.mouse.move(secret.x - 4, secret.y - 4);
+    await page.mouse.down();
+    await page.mouse.move(secret.x + secret.width + 4, secret.y + secret.height + 4, { steps: 5 });
+    await page.mouse.up();
+    await page.keyboard.press('Escape');
+
+    // Open a corner popover to photograph populated Light and Dark Pin Mode states
+    await page.getByRole('button', { name: 'Edit pin 2' }).click();
+    await assertPopoverOnScreen();
+    await page.screenshot({ path: test.info().outputPath('pin-edges-light.png'), animations: 'disabled' });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect(page.locator('.fvo-popover')).toHaveCSS('background-color', 'rgb(34, 34, 38)');
+    await page.screenshot({ path: test.info().outputPath('pin-edges-dark.png'), animations: 'disabled' });
+  } finally {
+    await browser.close();
+    await app.close();
     removeDirSafe(temp);
   }
 });

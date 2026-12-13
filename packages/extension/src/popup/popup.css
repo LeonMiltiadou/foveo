@@ -7,16 +7,27 @@
 * { box-sizing: border-box }
 body, h1, p { margin: 0 }
 .app { width: 360px; padding: 16px }
-header, button, summary, .actions, .editors, .badge {
+header, .brand, button, summary, .actions, .editors, .badge {
   display: flex;
   align-items: center;
   gap: 9px;
 }
 [hidden] { display: none !important }
 svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
-header { margin-bottom: 15px }
+header { gap: 8px; min-height: 28px; margin-bottom: 15px }
 h1 { font-size: 18px; font-weight: 650; letter-spacing: -.7px }
 .badge { margin-left: auto; gap: 6px }
+#settings-btn, #back-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+  color: var(--muted);
+  height: 28px;
+  border-radius: 7px;
+}
+#settings-btn { width: 28px; padding: 0; flex: none }
+#back-btn { padding: 0 8px 0 4px; margin-left: -4px; gap: 3px; font-weight: 550 }
+#settings-btn:enabled:hover, #back-btn:enabled:hover { background: var(--hover); color: var(--ink) }
 .badge, p, .panel, .receipt-status { color: var(--muted); font-size: 12px }
 .badge::before, .receipt-status::before, .is-ok::before {
   content: '';
@@ -73,9 +84,10 @@ kbd {
 }
 p { margin: 10px 2px 0 }
 #toggle-btn[hidden] + #page-hint { margin-top: 0 }
-.app:has(.is-connected, #connection[open]) #toggle-btn:enabled + p:not([role]),
-.app:has(#connection[open]) #inbox { display: none }
-section { margin-top: 14px; border: 1px solid var(--line); background: var(--surface); border-radius: 12px }
+.app:has(.is-connected, #connection[open]) #toggle-btn:enabled + p:not([role]) { display: none }
+#config { margin-top: 14px }
+.app.is-settings #config { margin-top: 0 }
+#config .card { border: 1px solid var(--line); background: var(--surface); border-radius: 12px }
 details + details, #receipts > div + div { border-top: 1px solid var(--line) }
 summary { padding: 11px 13px; list-style: none; border-radius: 10px }
 summary svg { color: var(--muted) }
@@ -116,23 +128,12 @@ label { display: block; margin-bottom: 4px }
 #save-btn { flex: 1 }
 .is-err { color: light-dark(#ae3022, #ff9587) }
 #inbox { margin: 14px 0 0 }
-#inbox h2 { font-size: 12px; margin: 0 2px 6px; font-weight: 600; color: var(--muted) }
+#inbox h2, #settings-heading { font-size: 12px; margin: 0 2px 6px; font-weight: 600; color: var(--muted) }
 #receipts { border: 1px solid var(--line); background: var(--surface); border-radius: 12px; overflow: hidden }
 #receipts > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 11px }
-.receipt-main { min-width: 0; display: grid; gap: 2px }
+.receipt-main { flex: 1; min-width: 0; display: grid; gap: 2px }
 .receipt-title { font-size: 12.5px; font-weight: 550; line-height: 16px; color: var(--ink); overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 #receipts .receipt-status { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; line-height: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 #receipts button { flex: none; font-size: 11px; padding: 4px 10px; min-width: 56px; background: var(--chrome); border-color: var(--line); box-shadow: none }
 #receipts button:enabled:hover { background: var(--hover) }
-.app:has(#setup[open]) #inbox { margin-top: 10px }
-.app:has(#setup[open]) #inbox h2 { margin-bottom: 4px }
-.app:has(#setup[open]) #receipts > div { padding: 4px 10px; gap: 8px }
-.app:has(#setup[open]) .receipt-main { flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px }
-.app:has(#setup[open]) .receipt-title { flex: 1; font-size: 12px }
-.app:has(#setup[open]) #receipts .receipt-status { flex: none; max-width: 108px }
-.app:has(#setup[open]) #receipts button { padding: 2px 8px; min-width: 48px }
-.app:has(#setup[open]) section { margin-top: 10px }
-.app:has(#setup[open]) summary { padding: 9px 13px }
-.app:has(#setup[open]) .panel { padding: 0 13px 10px }
-.app:has(#setup[open]) .editors { margin: 6px 0 }
 @media (prefers-reduced-motion: reduce) { * { transition: none } }

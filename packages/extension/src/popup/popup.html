@@ -10,63 +10,77 @@
 <body>
   <main class="app">
     <header>
-      <img src="icons/foveo.svg" alt="" width="26" height="26"/>
-      <h1>Foveo</h1>
+      <div class="brand">
+        <img src="icons/foveo.svg" alt="" width="26" height="26"/>
+        <h1>Foveo</h1>
+      </div>
+      <button id="back-btn" type="button" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        Back
+      </button>
       <span id="status-badge" class="badge" role="status">Checking…</span>
+      <button id="settings-btn" type="button" aria-label="Settings" title="Settings" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
     </header>
-    <button id="toggle-btn" disabled>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l16 9-7 1-3 7zM14 15l5 6"/></svg>
-      <span id="toggle-label">Start Pin Mode</span>
-      <kbd>Alt+Shift+P</kbd>
-    </button>
-    <p id="page-hint">Click or drag to add a note. Copy Prompt works without pairing.</p>
-    <aside id="inbox" hidden>
-      <h2>Recent AI Inbox</h2>
-      <div id="receipts" aria-live="polite"></div>
-    </aside>
-    <section>
-      <details id="setup" name="config">
-        <summary>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
-          Pair an agent
-        </summary>
-        <div class="panel">
-          Connect a Mac editor, or <a href="https://github.com/LeonMiltiadou/foveo#local-setup" target="_blank" rel="noopener noreferrer">pair from source</a>.
-          <div class="editors">
-            <a id="cursor">Add to Cursor ↗</a>
-            <a id="vscode">Add to VS Code ↗</a>
-          </div>
-          Ask your agent to pair this browser.
-        </div>
-      </details>
-      <details id="connection" name="config">
-        <summary>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M15 10a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg>
-          Connection settings
-        </summary>
-        <form class="panel">
-          <label for="server-url">Bridge URL</label>
-          <input id="server-url" type="url" required spellcheck="false" autocomplete="off" />
-          <p id="tailscale" role="status" hidden></p>
-          <div id="code-fields">
-            <label for="code-input">Enter 6-character code</label>
-            <a class="code-help" href="https://github.com/LeonMiltiadou/foveo/tree/main/packages/mcp#pair-another-device" target="_blank" rel="noopener noreferrer">Get a code</a>
-            <input id="code-input" required placeholder="XXX-XXX" spellcheck="false" autocomplete="off" autocapitalize="characters" />
-          </div>
-          <div id="token-fields" hidden>
-            <label for="token-input">Pairing token</label>
-            <div class="token-row">
-              <input id="token-input" type="password" placeholder="Paste pairing token" spellcheck="false" autocomplete="off" />
-              <button id="reveal-btn" type="button">Show</button>
+    <div id="main-view">
+      <button id="toggle-btn" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l16 9-7 1-3 7zM14 15l5 6"/></svg>
+        <span id="toggle-label">Start Pin Mode</span>
+        <kbd>Alt+Shift+P</kbd>
+      </button>
+      <p id="page-hint">Click or drag to add a note. Copy Prompt works without pairing.</p>
+      <aside id="inbox" hidden>
+        <h2>Recent AI Inbox</h2>
+        <div id="receipts" aria-live="polite"></div>
+      </aside>
+    </div>
+    <section id="config" hidden>
+      <h2 id="settings-heading" hidden>Settings</h2>
+      <div class="card">
+        <details id="setup" name="config">
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+            Pair an agent
+          </summary>
+          <div class="panel">
+            Connect a Mac editor, or <a href="https://github.com/LeonMiltiadou/foveo#local-setup" target="_blank" rel="noopener noreferrer">pair from source</a>.
+            <div class="editors">
+              <a id="cursor">Add to Cursor ↗</a>
+              <a id="vscode">Add to VS Code ↗</a>
             </div>
+            Ask your agent to pair this browser.
           </div>
-          <div class="actions">
-            <button id="save-btn">Pair &amp; Connect</button>
-            <button id="switch-method" type="button">Use token instead</button>
-          </div>
-          <div id="save-feedback" role="status"></div>
-        </form>
-      </details>
+        </details>
+        <details id="connection" name="config">
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M15 10a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg>
+            Connection settings
+          </summary>
+          <form class="panel">
+            <label for="server-url">Bridge URL</label>
+            <input id="server-url" type="url" required spellcheck="false" autocomplete="off" />
+            <p id="tailscale" role="status" hidden></p>
+            <div id="code-fields">
+              <label for="code-input">Enter 6-character code</label>
+              <a class="code-help" href="https://github.com/LeonMiltiadou/foveo/tree/main/packages/mcp#pair-another-device" target="_blank" rel="noopener noreferrer">Get a code</a>
+              <input id="code-input" required placeholder="XXX-XXX" spellcheck="false" autocomplete="off" autocapitalize="characters" />
+            </div>
+            <div id="token-fields" hidden>
+              <label for="token-input">Pairing token</label>
+              <div class="token-row">
+                <input id="token-input" type="password" placeholder="Paste pairing token" spellcheck="false" autocomplete="off" />
+                <button id="reveal-btn" type="button">Show</button>
+              </div>
+            </div>
+            <div class="actions">
+              <button id="save-btn">Pair &amp; Connect</button>
+              <button id="switch-method" type="button">Use token instead</button>
+            </div>
+            <div id="save-feedback" role="status"></div>
+          </form>
+        </details>
+      </div>
     </section>
   </main>
   <script src="popup.js"></script>
