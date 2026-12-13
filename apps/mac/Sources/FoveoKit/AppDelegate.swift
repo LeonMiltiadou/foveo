@@ -6,11 +6,11 @@ import Combine
 enum LaunchStep: CaseIterable {
     case mainMenu, stackPanel, statusItem, dockBadge, nativeThumbnail, adoptDesktopShots
     case restoreStack, watchScreenshots, tidying, libraryIndex, warmUpGrabber, observeSettings, excludeStackFromCaptures
-    case shortcuts, welcome
+    case shortcuts, localInbox, welcome
 
     static let touchesTheMac: Set<LaunchStep> = [
         .statusItem, .dockBadge, .nativeThumbnail, .adoptDesktopShots, .watchScreenshots,
-        .tidying, .libraryIndex, .warmUpGrabber, .observeSettings, .shortcuts, .welcome,
+        .tidying, .libraryIndex, .warmUpGrabber, .observeSettings, .shortcuts, .localInbox, .welcome,
     ]
 
     static func plan(dev: Bool) -> [LaunchStep] { dev ? [.stackPanel] : allCases }
@@ -84,7 +84,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 [self?.panel.windowNumberToExclude].compactMap { $0 }
             }
         case .shortcuts: applyShortcuts()
+        case .localInbox:
+            if BridgeSettings.address == BridgeSettings.defaultURL {
+                Task { _ = try? await LocalInbox.shared.ready() }
+            }
         case .welcome: showWelcomeOnce()
+        }
+    }
+
+    private var pairing = false
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !dev, !pairing, Outside.allows("remote-pair"), urls.count == 1,
+              let incoming = urls.first else { return }
+        guard let link = try? PairLink(incoming), let host = link.url.host else {
+            Outside.alert(PairLink.PairError.invalid)
+            return
+        }
+        pairing = true
+        let alert = NSAlert()
+        alert.messageText = "Connect Foveo to \(host)?"
+        alert.informativeText = "Screenshots and notes you send to AI will go to \(link.url.absoluteString). Only connect to a machine you trust."
+        alert.addButton(withTitle: "Connect")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { pairing = false; return }
+        Task {
+            defer { pairing = false }
+            do {
+                _ = try await link.connect(save: BridgeSettings.save)
+                if !BridgeClient.local(link.url) { LocalInbox.shared.stop() }
+                SettingsWindowController.showBridge()
+                NotificationCenter.default.post(name: .bridgePaired, object: nil)
+            } catch { Outside.alert(error) }
         }
     }
 
@@ -181,6 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Hands ⇧⌘4 back to macOS while Foveo isn't running (quit, log out, restart), so it never goes dead.
     /// Launch takes it over again.
     func applicationWillTerminate(_ notification: Notification) {
+        if !dev { LocalInbox.shared.stop() }
         for step in QuitStep.plan(dev: dev) {
             switch step {
             case .handBackAreaShortcut:
