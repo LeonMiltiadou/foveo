@@ -20,8 +20,13 @@ final class BridgeSetup {
     private(set) var manualHint: String?
 
     var manualExpanded: Bool {
-        get { manualChoice ?? (discovery.machines.isEmpty && !discovery.searching && !connected && !checking) }
+        get { manualChoice ?? (remote && discovery.machines.isEmpty && !discovery.searching && !connected && !checking) }
         set { manualChoice = newValue }
+    }
+
+    var activeRemoteHost: String? {
+        guard !usingLocal else { return nil }
+        return URL(string: saved)?.host
     }
 
     var connectedHost: String? {
@@ -57,7 +62,7 @@ final class BridgeSetup {
 
     func connect(_ machine: NearbyMachine, pair: (URL, String) async throws -> BridgeClient,
                  save: (URL, String) throws -> Void) async {
-        guard remote, !checking, machine.address.scheme == "https", !BridgeClient.local(machine.address) else { return }
+        guard !checking, machine.address.scheme == "https", !BridgeClient.local(machine.address) else { return }
         guard machine.canConnectDirectly else { offerManual(machine); return }
         let generation = connectionGeneration
         checking = true
@@ -83,6 +88,43 @@ final class BridgeSetup {
         guard !checking else { return }
         remote = false
         await check(.save)
+    }
+
+    func connectManual() async {
+        guard !Outside.isInert, !checking else { return }
+        let previous = saved
+        checking = true
+        status = nil
+        defer { checking = false }
+        do {
+            let url = try BridgeClient.endpoint(address)
+            guard url.scheme == "https", !BridgeClient.local(url) else { throw BridgeError.remoteAddress }
+            if useToken {
+                let entered = token.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !entered.isEmpty else { throw BridgeError.notPaired(local: false) }
+                let remoteClient = try BridgeClient(url: url, manualToken: entered)
+                try await remoteClient.checkHealth()
+                try Task.checkCancellation()
+                guard saved == previous else { return }
+                try BridgeSettings.save(url: url, token: entered)
+                load(url.absoluteString)
+                LocalInbox.shared.stop()
+                client = remoteClient
+                showConnection(0)
+            } else {
+                let link = try PairLink(url: url, code: code)
+                let count = try await link.connect { targetURL, value in
+                    guard previous == saved else { throw CancellationError() }
+                    try BridgeSettings.save(url: targetURL, token: value)
+                }
+                load(link.url.absoluteString)
+                if !usingLocal { LocalInbox.shared.stop() }
+                showConnection(count)
+            }
+        } catch {
+            guard saved == previous, !Task.isCancelled else { return }
+            status = error.localizedDescription
+        }
     }
 
     func followHandshakes() async {
@@ -126,9 +168,10 @@ final class BridgeSetup {
     }
 
     func pairChrome() async {
-        guard Outside.allows("pair-chrome"), let client, connected else { return }
+        guard Outside.allows("pair-chrome"), connected else { return }
         do {
-            let link = try await client.chromePairURL()
+            let active = try client ?? BridgeSettings.client()
+            let link = try await active.chromePairURL()
             if let chrome = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
                 _ = try await NSWorkspace.shared.open([link], withApplicationAt: chrome, configuration: .init())
             } else if !NSWorkspace.shared.open(link) { throw BridgeError.unreachable }

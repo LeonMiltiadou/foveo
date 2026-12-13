@@ -212,7 +212,7 @@ struct PairLink {
 
 extension BridgeClient {
     func chromePairURL() async throws -> URL {
-        try await verifyLocalBridge()
+        if Self.local(base) { try await verifyLocalBridge() }
         struct Pair: Decodable { let nonce: String }
         let pair: Pair = try await fetch("pair/create", body: Data("{}".utf8))
         guard pair.nonce.range(of: "^[a-fA-F0-9]{16,128}$", options: .regularExpression) != nil,

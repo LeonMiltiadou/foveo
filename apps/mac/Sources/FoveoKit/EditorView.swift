@@ -67,8 +67,6 @@ struct EditorView: View {
             if formatTool != .counter && formatTool != .redact {
                 Hairline(vertical: true).frame(height: 20)
                 PaletteGroup(model: model, compact: compact)
-            }
-            if formatTool != .redact {
                 Hairline(vertical: true).frame(height: 20)
                 SizeGroup(model: model)
             }

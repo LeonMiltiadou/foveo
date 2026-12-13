@@ -178,31 +178,29 @@ extension HotKeys.Key {
 }
 
 struct CaptureTiles: View {
-    var compact = false
     let capture: (HotKeys.Key) -> Void
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 7) {
             Button { capture(.pin) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "viewfinder").font(.system(size: 15, weight: .medium))
-                    Text(compact ? "Capture" : HotKeys.Key.pin.title)
+                    Text(HotKeys.Key.pin.title)
                     Spacer(minLength: 0)
                     Keycap(HotKeys.Key.pin.label, inverted: true)
                 }
             }.buttonStyle(StudioButton(primary: true, wide: true)).help("Capture & Pin ⇧⌘A")
-            HStack(spacing: compact ? 4 : 6) {
+            HStack(spacing: 6) {
                 ForEach([HotKeys.Key.four, .eight, .nine], id: \.self) { key in
                     Button { capture(key) } label: {
-                        let layout = compact ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 5))
-                        layout {
-                            Image(systemName: key.symbol).font(.system(size: compact ? 14 : 12)).frame(height: 16)
-                            Text(key.title).font(compact ? .caption : .callout.weight(.medium)).lineLimit(1)
-                            if !compact { Keycap(key.label) }
+                        HStack(spacing: 5) {
+                            Image(systemName: key.symbol).font(.system(size: 12)).frame(height: 16)
+                            Text(key.title).font(.callout.weight(.medium)).lineLimit(1)
+                            Keycap(key.label)
                         }
-                        .frame(maxWidth: .infinity).frame(height: compact ? 46 : 32)
-                        .background(compact ? .clear : FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(compact ? .clear : FoveoTheme.line))
+                        .frame(maxWidth: .infinity).frame(height: 32)
+                        .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(FoveoTheme.line))
                     }.buttonStyle(QuietButton()).help(key.summary + " " + key.label)
                 }
             }

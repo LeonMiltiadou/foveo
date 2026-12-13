@@ -48,51 +48,54 @@ struct StudioView: View {
     }
 
     private func sidebar(compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let folders = Set(index.items.compactMap(\.folder)).sorted()
+        let capturesSelected: Bool = if case .captures(let filter) = state.page { !filter.isFolder } else { false }
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 9) {
                 FoveoMark(size: 26)
                 Text("Foveo").font(.system(size: 17, weight: .semibold))
             }.padding(.leading, 6).padding(.vertical, compact ? 2 : 6).padding(.bottom, compact ? 8 : 12)
-            CaptureTiles(compact: true, capture: FoveoStudioWindow.capture)
+            SplitCaptureButton(capture: FoveoStudioWindow.capture)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    Hairline().padding(.vertical, compact ? 6 : 12)
-                    row("AI Inbox", "tray", .inbox, count: activity.openCount > 0 ? activity.openCount : nil)
-                    ForEach(LibraryFilter.sections, id: \.self) { filter in
-                        let total = filter == .all && !index.items.isEmpty ? index.items.count : nil
-                        row(filter.title, filter.symbol, .captures(filter), count: total)
-                    }
-                    let folders = Set(index.items.compactMap(\.folder)).sorted()
+                    Hairline().padding(.vertical, compact ? 8 : 14)
+                    row("Captures", "square.grid.2x2", .captures(.all),
+                        selected: capturesSelected,
+                        count: index.items.isEmpty ? nil : index.items.count)
+                    row("AI Inbox", "tray", .inbox,
+                        selected: state.page == .inbox,
+                        count: activity.openCount > 0 ? activity.openCount : nil)
                     if !folders.isEmpty {
                         heading("Folders")
-                        ForEach(folders, id: \.self) { row($0, "folder", .captures(.folder($0))) }
+                        ForEach(folders, id: \.self) { folder in
+                            let dest = StudioPage.captures(.folder(folder))
+                            row(folder, "folder", dest, selected: state.page == dest)
+                        }
                     }
                 }
             }
-            Hairline().padding(.bottom, compact ? 4 : 10)
-            StudioConnection(activity: activity, state: state).padding(.bottom, 4)
-            row("Settings", "gearshape", .settings)
+            Hairline().padding(.bottom, compact ? 6 : 10)
+            StudioConnection(activity: activity, state: state, showShortcut: true)
         }
         .padding(.horizontal, 14).padding(.vertical, compact ? 8 : 14).frame(maxHeight: .infinity).background(FoveoTheme.panel)
     }
 
     private func heading(_ title: String) -> some View {
         Text(title).font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.secondary).padding(.leading, 10).padding(.top, 24).padding(.bottom, 6)
+            .foregroundStyle(.secondary).padding(.leading, 10).padding(.top, 22).padding(.bottom, 6)
     }
 
-    private func row(_ title: String, _ symbol: String, _ destination: StudioPage, count: Int? = nil) -> some View {
-        let selected = destination == state.page
-        return Button { state.navigate(destination) } label: {
+    private func row(_ title: String, _ symbol: String, _ destination: StudioPage, selected: Bool, count: Int? = nil) -> some View {
+        Button { state.navigate(destination) } label: {
             HStack(spacing: 10) {
                 Image(systemName: symbol).frame(width: 19).foregroundStyle(selected ? FoveoTheme.accent : FoveoTheme.secondary)
                 Text(title).fontWeight(selected ? .semibold : .regular).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
                 if let count {
                     Text("\(count)").monospacedDigit().font(.callout).foregroundStyle(.secondary)
-                } else if destination == .settings { Keycap("⌘,") }
+                }
             }
-            .padding(.horizontal, 10).frame(height: 35)
+            .padding(.horizontal, 10).frame(height: 36)
         }.buttonStyle(QuietButton(selected: selected)).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -107,20 +110,91 @@ struct StudioView: View {
 
 typealias LibraryView = StudioView
 
+private struct SplitCaptureButton: View {
+    let capture: (HotKeys.Key) -> Void
+    @State private var hoverPrimary = false
+    @State private var hoverMenu = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9)
+        HStack(spacing: 0) {
+            Button { capture(.pin) } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "viewfinder").font(.system(size: 14, weight: .medium))
+                    Text("Capture").font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Keycap(HotKeys.Key.pin.label, inverted: true)
+                }
+                .padding(.leading, 12).padding(.trailing, 10)
+                .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38)
+                .background(FoveoTheme.onInk.opacity(hoverPrimary ? 0.08 : 0))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Capture & Pin \(HotKeys.Key.pin.label)")
+            .onHover { hoverPrimary = $0 }
+
+            FoveoTheme.onInk.opacity(0.18).frame(width: 1, height: 18)
+
+            Menu {
+                ForEach([HotKeys.Key.four, .eight, .nine], id: \.self) { key in
+                    Button { capture(key) } label: {
+                        Label("\(key.title)  \(key.label)", systemImage: key.symbol)
+                    }
+                }
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(FoveoTheme.onInk)
+                    .frame(width: 30, height: 38)
+                    .background(FoveoTheme.onInk.opacity(hoverMenu ? 0.08 : 0))
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .tint(FoveoTheme.onInk)
+            .fixedSize()
+            .help("More capture modes")
+            .accessibilityLabel("More capture modes")
+            .onHover { hoverMenu = $0 }
+        }
+        .foregroundStyle(FoveoTheme.onInk)
+        .background(FoveoTheme.ink, in: shape)
+        .clipShape(shape)
+        .shadow(color: .black.opacity(0.06), radius: 1, y: 1)
+    }
+}
+
 struct StudioConnection: View {
     let activity: InboxActivity
     let state: StudioState
+    var showShortcut = false
 
     var body: some View {
-        Button { state.navigate(.settings, section: .bridge) } label: {
+        let selected = showShortcut && state.page == .settings
+        Button { state.navigate(.settings, section: .connections) } label: {
             HStack(spacing: 9) {
-                StatusLabel(title: activity.ready ? "Ready · \(activity.location)" : "Connect AI",
-                            color: activity.ready ? FoveoTheme.ready : FoveoTheme.queued).truncationMode(.middle)
-                Spacer(minLength: 2)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-            }.padding(.horizontal, 12).frame(height: 34)
-                .contentShape(Rectangle())
-        }.buttonStyle(QuietButton()).help("AI & Chrome · \(activity.title)")
+                Circle()
+                    .fill(activity.ready ? FoveoTheme.ready : FoveoTheme.queued)
+                    .frame(width: 7, height: 7)
+                Text(activity.ready ? activity.location : "Connect AI")
+                    .font(.callout.weight(selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? FoveoTheme.ink : FoveoTheme.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if showShortcut {
+                    Keycap("⌘,")
+                } else {
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 10).frame(height: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(QuietButton(selected: selected))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help("Connections & Settings · \(activity.title)")
     }
 }
 
