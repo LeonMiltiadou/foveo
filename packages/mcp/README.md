@@ -42,7 +42,10 @@ Add flags to the last command as needed.
 
 ### Through Tailscale Serve
 
-In Chrome, open **Manual / Remote HTTPS bridge** (or **Connection settings**), enter your Serve HTTPS URL and click **Connect**. Foveo checks the address first. Only the click pairs a device. If Foveo can't verify Tailscale, use the code or token option.
+- **Mac** - choose **Remote Machine** and click **Connect** next to your computer under **Nearby & Tailscale Machines**.
+- **Chrome** - open **Manual / Remote HTTPS bridge** (or **Connection settings**), enter your Serve HTTPS URL and click **Connect**.
+
+Foveo checks the address first. Only the click pairs a device. If Foveo can't verify Tailscale, use the code or token option.
 
 **Who gets access?** By default, any user on your tailnet who can reach that Serve listener from a personal device can pair and use the shared inbox, including reading and deleting screenshots. Restrict access to the listener with your tailnet policy or set `FOVEO_TRUST_TAILSCALE_LOGIN` on the bridge to allow a single login. Shared-in devices, tagged clients and public Funnel requests can't pair this way. Run `foveo devices` and `foveo revoke <deviceId>` to remove a token. To prevent pairing again, restrict access first.
 

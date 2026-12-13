@@ -56,8 +56,10 @@ async function startTailnet(trustedLogin?: string) {
     fetch(daemon.baseUrl + '/pair/tailscale', {
       method: 'POST', headers: { ...headers, ...extra }, body: label && JSON.stringify({ label }),
     });
-  const identify = async () => {
-    const result = await fetch(daemon.baseUrl + '/identify?challenge=0123456789abcdef');
+  const identify = async (forwardedHost?: string) => {
+    const result = await fetch(daemon.baseUrl + '/identify?challenge=0123456789abcdef', {
+      headers: forwardedHost ? { ...headers, 'x-forwarded-host': forwardedHost } : {},
+    });
     return (await result.json()).tailscalePair;
   };
   const close = async () => {
@@ -69,7 +71,7 @@ async function startTailnet(trustedLogin?: string) {
 }
 
 test('Serve issues a scoped device, accepts a capture and honors CLI revocation immediately', async () => {
-  const { daemon, identify, pair, url, env, profile, close } = await startTailnet('ADA@example.test');
+  const { daemon, identify, pair, url, env, profile, config, authority, close } = await startTailnet('ADA@example.test');
   try {
     expect(await identify()).toBe(true);
     const response = await pair();
@@ -92,11 +94,24 @@ test('Serve issues a scoped device, accepts a capture and honors CLI revocation 
     expect((await runBuiltCli(['devices'], env)).stdout).toContain(deviceId + '\tLaptop\t');
     expect((await runBuiltCli(['revoke', deviceId], env)).code).toBe(0);
     expect((await get('/health')).status).toBe(401);
-    const second = await pair({ 'x-forwarded-for': 'fd7a:115c:a1e0::3' }, '  Studio\nMac  ');
+    // Mac discovery omits :443. A public port on the same host must stay separate.
+    const host = new URL(url).hostname;
+    config.TCP[443] = { HTTPS: true };
+    config.Web[host + ':443'] = config.Web[authority];
+    config.AllowFunnel[authority] = true;
+    expect(await identify(authority)).toBe(false);
+    expect((await pair()).status).toBe(403);
+    expect(await identify(host)).toBe(true);
+    const second = await pair({
+      'x-forwarded-host': host, 'x-forwarded-for': 'fd7a:115c:a1e0::3', 'content-type': 'application/json',
+    }, '  Studio\nMac  ');
     expect(second.status).toBe(200);
-    expect((await second.json()).label).toBe('Studio Mac');
+    const mac = await second.json();
+    expect(mac.label).toBe('Studio Mac');
+    expect(mac.url).toBe('https://' + host);
+    expect(mac.ok && Boolean(mac.token) && mac.token !== token && mac.token !== daemon.token).toBe(true);
     profile.LoginName = 'different@example.test';
-    expect((await pair({ 'tailscale-user-login': profile.LoginName })).status).toBe(403);
+    expect((await pair({ 'x-forwarded-host': host, 'tailscale-user-login': profile.LoginName })).status).toBe(403);
   } finally {
     await close();
   }
