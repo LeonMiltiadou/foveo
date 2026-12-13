@@ -2,6 +2,13 @@ import { cursorInstall, vscodeInstall } from '../shared/install';
 import { parseServerUrl } from '../shared/url';
 import { DEFAULT_BRIDGE_URL, type BridgeHealthResult } from '../shared/types';
 
+const app = document.querySelector<HTMLElement>('.app')!;
+const brand = document.querySelector<HTMLElement>('.brand')!;
+const backBtn = document.getElementById('back-btn') as HTMLButtonElement;
+const settingsBtn = document.getElementById('settings-btn') as HTMLButtonElement;
+const mainView = document.getElementById('main-view')!;
+const configSection = document.getElementById('config')!;
+const settingsHeading = document.getElementById('settings-heading')!;
 const statusBadge = document.getElementById('status-badge') as HTMLSpanElement;
 const toggleBtn = document.getElementById('toggle-btn') as HTMLButtonElement;
 const toggleLabel = document.getElementById('toggle-label') as HTMLSpanElement;
@@ -19,6 +26,7 @@ const saveFeedback = document.getElementById('save-feedback') as HTMLSpanElement
 const setup = document.querySelector<HTMLDetailsElement>('#setup')!;
 const connection = document.querySelector<HTMLDetailsElement>('#connection')!;
 let lastStatus: BridgeHealthResult['status'] | undefined;
+let settingsOpen = false;
 let healthRequest = 0;
 const tailscale = document.getElementById('tailscale')!;
 const actions = document.querySelector<HTMLElement>('.actions')!;
@@ -62,22 +70,57 @@ function renderReceipts(rows: Receipt[]) {
     status.textContent = status.title = row.status === 'read' ? 'Read by ' + (row.readBy || 'AI agent')
       : row.status === 'resolved' ? 'Resolved' : 'Queued';
     main.append(title, status);
-    const copy = document.createElement('button');
-    copy.textContent = 'Copy';
-    copy.setAttribute('aria-label', 'Copy Prompt for ' + row.batchId);
-    copy.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(row.prompt);
-        copy.textContent = 'Copied';
-      } catch {
-        copy.textContent = 'Try again';
-      }
-      window.setTimeout(() => { copy.textContent = 'Copy'; }, 1800);
-    };
-    item.append(main, copy);
+    if (row.status !== 'resolved') {
+      const copy = document.createElement('button');
+      copy.textContent = 'Copy';
+      copy.setAttribute('aria-label', 'Copy Prompt for ' + row.batchId);
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(row.prompt);
+          copy.textContent = 'Copied';
+        } catch {
+          copy.textContent = 'Try again';
+        }
+        window.setTimeout(() => { copy.textContent = 'Copy'; }, 1800);
+      };
+      item.append(main, copy);
+    } else {
+      item.append(main);
+    }
     receipts.append(item);
   }
   inbox.hidden = !receipts.childElementCount;
+}
+
+function syncView(): void {
+  const connected = lastStatus === 'connected';
+  const known = lastStatus !== undefined;
+  const inSettings = settingsOpen;
+  app.classList.toggle('is-settings', inSettings);
+  brand.hidden = inSettings;
+  backBtn.hidden = !inSettings;
+  settingsBtn.hidden = !connected || inSettings;
+  mainView.hidden = inSettings;
+  configSection.hidden = !known || (connected && !inSettings);
+  settingsHeading.hidden = !inSettings;
+}
+
+function openSettings(moveFocus = false): void {
+  settingsOpen = true;
+  connection.open = false;
+  setup.open = true;
+  syncView();
+  if (moveFocus) backBtn.focus({ preventScroll: true });
+}
+
+function closeSettings(moveFocus = false): void {
+  if (!settingsOpen) return;
+  settingsOpen = false;
+  connection.open = false;
+  tokenInput.type = 'password';
+  revealBtn.textContent = 'Show';
+  syncView();
+  if (moveFocus && !settingsBtn.hidden) settingsBtn.focus({ preventScroll: true });
 }
 
 function renderHealth(health: BridgeHealthResult): void {
@@ -100,6 +143,7 @@ function renderHealth(health: BridgeHealthResult): void {
   if (!lastStatus && !connection.open) setup.open = health.status === 'unconfigured';
 
   lastStatus = health.status;
+  syncView();
   if (!connected) renderReceipts([]);
 }
 
@@ -206,6 +250,15 @@ connection.addEventListener('toggle', () => {
   }
 });
 
+settingsBtn.addEventListener('click', () => openSettings(settingsBtn.matches(':focus-visible')));
+backBtn.addEventListener('click', () => closeSettings(backBtn.matches(':focus-visible')));
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && settingsOpen && !event.isComposing) {
+    event.preventDefault();
+    closeSettings(true);
+  }
+});
+
 toggleBtn.addEventListener('click', async () => {
   const res = (await chrome.runtime.sendMessage({ type: 'TOGGLE_ACTIVE_TAB' })) as {
     ok?: boolean;
@@ -267,6 +320,7 @@ form.addEventListener('submit', async (event) => {
     serverUrlInput.value = result.health.serverUrl;
     codeInput.value = tokenInput.value = '';
     saveFeedback.textContent = '';
+    if (result.health.status === 'connected') settingsOpen = true;
     renderReceipts([]);
     renderHealth(result.health);
     if (viaTailscale) setMethod('connected');

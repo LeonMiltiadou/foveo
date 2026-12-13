@@ -174,7 +174,7 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
     expect((await batches())[0].status).toBe('resolved');
     await expect.poll(states).toEqual(['Resolved']);
     await capture('Pricing');
-    await capture('Navigation');
+    const latest = await capture('Navigation');
     const limited = await (await request('/batches?limit=1')).json();
     expect(limited.batches.map((b: { batchId: string }) => b.batchId)).toEqual(['#3']);
     await call(other, 'get_pins');
@@ -182,25 +182,33 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
     await call(cursor, 'get_pins', { batchId: '#2' });
     await call(other, 'get_pins', { batchId: '#2' });
     await expect.poll(states).toEqual(['Queued', 'Read by Cursor', 'Resolved']);
+    expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(true);
+    expect(await popup.evaluate('document.querySelector("#settings-btn").hidden')).toBe(false);
+    expect(await popup.evaluate('Array.from(document.querySelectorAll("#receipts > div"), row => row.querySelectorAll("button").length)'))
+      .toEqual([1, 1, 0]);
     await popup.fits('inbox');
-    await popup.evaluate('document.querySelector("#setup summary").click()');
-    await popup.fits('editors');
     expect(await popup.evaluate('getComputedStyle(document.querySelector("#toggle-btn")).backgroundColor'))
       .toBe('rgb(29, 29, 31)');
+    await popup.evaluate('document.querySelector("#settings-btn").click()');
+    expect(await popup.evaluate('document.querySelector("#main-view").hidden')).toBe(true);
+    expect(await popup.evaluate('document.querySelector("#setup").open')).toBe(true);
+    await popup.fits('editors');
     const [cursorLink, vscode] = await popup.evaluate('Array.from(document.querySelectorAll(".editors a"), a => a.href)');
     expect(await page.locator('.mac-setup a[href^="cursor:"]').getAttribute('href')).toBe(cursorLink);
     expect(await page.locator('.mac-setup a[href^="vscode:"]').getAttribute('href')).toBe(vscode);
     const relay = { command: '/Applications/Foveo.app/Contents/MacOS/Foveo', args: ['--mcp-stdio'] };
     expect(JSON.parse(atob(new URL(cursorLink).searchParams.get('config')!))).toEqual(relay);
     expect(JSON.parse(decodeURIComponent(vscode.split('?')[1]))).toEqual({ name: 'Foveo', type: 'stdio', ...relay });
-    await popup.evaluate('document.querySelectorAll("#receipts button")[2].click()');
-    await expect.poll(() => popup.evaluate('document.querySelectorAll("#receipts button")[2].textContent')).toBe('Copied');
+    await popup.evaluate('document.querySelector("#back-btn").click()');
+    expect(await popup.evaluate('document.querySelector("#main-view").hidden')).toBe(false);
+    await popup.evaluate('document.querySelectorAll("#receipts button")[0].click()');
+    await expect.poll(() => popup.evaluate('document.querySelectorAll("#receipts button")[0].textContent')).toBe('Copied');
     await popup.evaluate('window.close()');
     await page.bringToFront();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(first.prompt);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(latest.prompt);
 
     // Check the actual toolbar under Chromium's dark appearance, including
-    // the same live receipts and the inverted primary action.
+    // the same live receipts, Settings sub-view and the inverted primary action.
     const dark = await launchChromiumWithExtension(join(home, 'dark-profile'), 1, undefined, true);
     try {
       const tab = await dark.context.newPage();
@@ -215,7 +223,11 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
       expect(await view.evaluate('getComputedStyle(document.documentElement).backgroundColor')).toBe('rgb(22, 22, 24)');
       expect(await view.evaluate('getComputedStyle(document.querySelector("#toggle-btn")).backgroundColor'))
         .toBe('rgb(245, 245, 247)');
+      expect(await view.evaluate('Array.from(document.querySelectorAll("#receipts > div"), row => row.querySelectorAll("button").length)'))
+        .toEqual([1, 1, 0]);
       await view.fits('inbox-dark');
+      await view.evaluate('document.querySelector("#settings-btn").click()');
+      await view.fits('settings-dark');
     } finally {
       await dark.close();
     }

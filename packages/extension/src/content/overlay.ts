@@ -772,11 +772,16 @@ class FoveoOverlay {
     const above = Math.min(box.y - 12, pin.y - gap) - height;
     const maxLeft = this.layer.clientWidth - width - 8;
     const maxTop = this.layer.clientHeight - height - 8;
+    const dock = this.dock.getBoundingClientRect();
     let left = pin.x - width / 2;
     let top = pin.y - 36;
+    const centeredLeft = clamp(left, width, this.layer.clientWidth);
+    const hitsDockBelow = dock.width > 0
+      && centeredLeft < dock.right + 8 && centeredLeft + width > dock.left - 8
+      && below + height > dock.top - 8 && below < dock.bottom + 8;
     if (right <= maxLeft) left = right;
     else if (leftEdge >= 8) left = leftEdge;
-    else if (below <= maxTop) top = below;
+    else if (below <= maxTop && (!hitsDockBelow || above < 8)) top = below;
     else if (above >= 8) top = above;
     else if (pin.x + gap <= maxLeft) left = pin.x + gap;
     else if (pin.x - gap - width >= 8) left = pin.x - gap - width;

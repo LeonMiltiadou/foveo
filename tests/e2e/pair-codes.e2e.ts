@@ -144,7 +144,7 @@ test('pair in the Chrome toolbar with a short code, reconnect and resolve a real
     expect(await popup.evaluate('document.querySelector("#server-url").value')).toBe(target);
     expect(await popup.evaluate('!document.querySelector("#code-input").value')).toBe(true);
     await popup.fits('code-connected');
-    await popup.evaluate('document.querySelector("#connection summary").click()');
+    await popup.evaluate('document.querySelector("#back-btn").click()');
     expect(await daemon.stop()).toBe(0);
     await expect.poll(status).toBe('Offline');
     await popup.fits('code-waiting');
