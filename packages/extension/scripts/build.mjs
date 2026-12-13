@@ -16,6 +16,7 @@ fs.mkdirSync(distDir, { recursive: true });
 fs.cpSync(publicDir, distDir, { recursive: true });
 
 // Copy popup HTML & CSS
+fs.copyFileSync(path.join(rootDir, 'src', 'shared', 'studio.css'), path.join(distDir, 'studio.css'));
 fs.copyFileSync(path.join(popupDir, 'popup.html'), path.join(distDir, 'popup.html'));
 fs.copyFileSync(path.join(popupDir, 'popup.css'), path.join(distDir, 'popup.css'));
 
@@ -34,6 +35,7 @@ await Promise.all([
   build({
     entryPoints: [path.join(rootDir, 'src', 'content', 'overlay.ts')],
     outfile: path.join(distDir, 'content.js'),
+    loader: { '.css': 'text' },
     bundle: true,
     format: 'iife',
     target: 'chrome120',

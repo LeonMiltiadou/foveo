@@ -589,7 +589,7 @@ export interface ExtensionBrowserHandle {
   close: () => Promise<void>;
 }
 
-export async function launchChromiumWithExtension(userDataDir: string, deviceScaleFactor = 1, testCertificate?: string): Promise<ExtensionBrowserHandle> {
+export async function launchChromiumWithExtension(userDataDir: string, deviceScaleFactor = 1, testCertificate?: string, darkMode = false): Promise<ExtensionBrowserHandle> {
   assertBuiltArtifacts();
 
   const context = await chromium.launchPersistentContext(userDataDir, {
@@ -602,6 +602,7 @@ export async function launchChromiumWithExtension(userDataDir: string, deviceSca
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
+      ...(darkMode ? ['--force-dark-mode'] : []),
       ...(testCertificate ? ['--ignore-certificate-errors-spki-list=' + testCertificate] : []),
     ],
   });

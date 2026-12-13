@@ -22,7 +22,6 @@ const saveFeedback = document.getElementById('save-feedback') as HTMLSpanElement
 const setup = document.querySelector<HTMLDetailsElement>('#setup')!;
 const connection = document.querySelector<HTMLDetailsElement>('#connection')!;
 const batchCount = document.getElementById('batch-count')!;
-const connectionLabel = document.getElementById('connection-label')!;
 let lastStatus: BridgeHealthResult['status'] | undefined;
 let healthRequest = 0;
 const tailscale = document.getElementById('tailscale')!;
@@ -59,9 +58,9 @@ function renderReceipts(rows: Receipt[]) {
     const item = document.createElement('div');
     const title = document.createElement('span');
     title.textContent = title.title = [row.batchId, row.title].join(' ');
-    const pill = document.createElement('span');
-    pill.className = 'pill ' + row.status;
-    pill.textContent = pill.title = row.status === 'read' ? 'Read by ' + (row.readBy || 'AI agent')
+    const status = document.createElement('span');
+    status.className = 'receipt-status ' + row.status;
+    status.textContent = status.title = row.status === 'read' ? 'Read by ' + (row.readBy || 'AI agent')
       : row.status === 'resolved' ? 'Resolved' : 'Queued';
     const copy = document.createElement('button');
     copy.textContent = 'Copy Prompt';
@@ -75,7 +74,7 @@ function renderReceipts(rows: Receipt[]) {
       }
       window.setTimeout(() => { copy.textContent = 'Copy Prompt'; }, 1800);
     };
-    item.append(title, pill, copy);
+    item.append(title, status, copy);
     receipts.append(item);
   }
   inbox.hidden = !receipts.childElementCount;
@@ -89,7 +88,7 @@ function renderHealth(health: BridgeHealthResult): void {
   }
   statusBadge.className = `badge is-${health.status}`;
   statusBadge.textContent = {
-    connected: 'Connected', unauthorized: 'Token mismatch', unconfigured: 'Not paired', offline: 'Paired · Waiting',
+    connected: 'Connected', unauthorized: 'Token mismatch', unconfigured: 'Not paired', offline: 'Offline',
   }[health.status];
   if (!toggleBtn.disabled) {
     pageHint.textContent = health.status === 'offline'
@@ -98,7 +97,6 @@ function renderHealth(health: BridgeHealthResult): void {
         ? 'Pair again with a fresh code or check your token.'
         : defaultHint;
   }
-  connectionLabel.textContent = connected || health.status === 'offline' ? 'Connection settings' : 'Manual / Remote HTTPS bridge';
   if (!lastStatus && !connection.open) setup.open = health.status === 'unconfigured';
 
   lastStatus = health.status;

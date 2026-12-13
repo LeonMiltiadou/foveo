@@ -199,19 +199,19 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
           await img.decode();
           const ctx = new OffscreenCanvas(img.width, img.height).getContext('2d')!;
           ctx.drawImage(img, 0, 0);
-          const count = (x: number, y: number, w: number, h: number, color: 'cyan' | 'amber') => {
+          const count = (x: number, y: number, w: number, h: number, color: 'vermilion' | 'amber') => {
             const rgba = ctx.getImageData(x, y, w, h).data;
             let n = 0;
             for (let i = 0; i < rgba.length; i += 4) {
-              if (color === 'cyan' ? rgba[i] === 56 && rgba[i+1] === 189 && rgba[i+2] === 248
+              if (color === 'vermilion' ? rgba[i] === 224 && rgba[i+1] === 82 && rgba[i+2] === 60
                 : rgba[i] > 190 && rgba[i+1] > 110 && rgba[i+1] < 200 && rgba[i+2] < 60) n++;
             }
             return n;
           };
           return {
-            badge: count(31, 62, 26, 26, 'cyan'),
-            line: count(65, 74, 390, 2, 'cyan'),
-            footer: count(600, 0, 300, 240, 'cyan'),
+            badge: count(31, 62, 26, 26, 'vermilion'),
+            line: count(65, 74, 390, 2, 'vermilion'),
+            footer: count(600, 0, 300, 240, 'vermilion'),
             redaction: count(0, 160, 500, 165, 'amber'),
           };
         }, image.data);
@@ -528,7 +528,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
           }
           const center = ctx.getImageData(Math.ceil(box.x * scaleX), Math.ceil(box.y * scaleY),
             Math.floor(box.width * scaleX), Math.floor(box.height * scaleY)).data;
-          const solid = center.every((value, i) => value === [15, 23, 42, 255][i % 4]);
+          const solid = center.every((value, i) => value === [29, 29, 31, 255][i % 4]);
           return { amberPixels, solid };
         },
         { dataUrl: `data:image/png;base64,${content[1].data!}`, box: secretBox! },

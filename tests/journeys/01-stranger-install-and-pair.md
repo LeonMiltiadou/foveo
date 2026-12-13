@@ -16,7 +16,7 @@ You are a developer who just discovered Foveo. You have never configured it befo
    - With an HTTP page active, open the Chrome toolbar popup.
    - Take a screenshot.
    - Check for **Not paired**, **Start Pin Mode** and the explanation that **Copy Prompt** works without pairing.
-   - Check that optional pairing mentions Node.js 22 and npm and links to the repository’s local setup section. Open **Manual / Remote HTTPS bridge** and verify **Pair & Connect** fits without scrolling. Choose **Use token instead** and verify **Save & Test** fits too. Check **Show** and **Hide** with a dummy value. Close the popup.
+   - Check the Mac editor buttons and the source link to the repository’s local setup section. Open **Connection settings** and verify **Pair & Connect** fits without scrolling. Choose **Use token instead** and verify **Save & Test** fits too. Check **Show** and **Hide** with a dummy value. Close the popup.
 2. **Run universal `init`:**
    - Preview with `init --dry-run`, then run `init --no-skill --no-pair` on the isolated port. Check that neither creates a skill.
    - Run `node packages/mcp/dist/cli.js init --local --no-open --port <PORT>` inside the isolated `HOME` and `FOVEO_DIR`.
@@ -32,9 +32,9 @@ You are a developer who just discovered Foveo. You have never configured it befo
 4. **Verify single-use replay rejection:**
    - Open the exact same `/pair#<nonce>` URL a second time in a new tab.
    - Verify it fails cleanly with **"Pairing failed"** and an actionable recovery hint (never silently re-pairing).
-5. **Confirm green Connected badge in popup:**
+5. **Confirm the Connected indicator in popup:**
    - Reopen the toolbar popup and take a screenshot.
-   - Verify the badge is green **Connected** and both disclosure rows are closed.
+   - Verify a green dot sits beside **Connected** and both disclosure rows are closed.
    - Open **Connection settings**. Check that the Bridge URL matches `http://127.0.0.1:<PORT>` and the code field is empty.
    - Choose **Use token instead**. The token field should stay empty even when you click **Show**. Confirm the badge still says **Connected** without pasting anything.
 

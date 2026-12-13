@@ -158,7 +158,7 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
     const cdp = await browser.context.newCDPSession(page);
     await browser.serviceWorker.evaluate(() => chrome.action.openPopup());
     const popup = await inspectPopup(cdp, browser.extensionId);
-    const states = () => popup.evaluate('Array.from(document.querySelectorAll(".pill"), el => el.textContent)');
+    const states = () => popup.evaluate('Array.from(document.querySelectorAll(".receipt-status"), el => el.textContent)');
     const first = await capture('Checkout');
     expect(await batches()).toMatchObject([{
       batchId: '#1', status: 'queued', pinCount: 0, prompt: first.prompt,
@@ -185,6 +185,8 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
     await popup.fits('inbox');
     await popup.evaluate('document.querySelector("#setup summary").click()');
     await popup.fits('editors');
+    expect(await popup.evaluate('getComputedStyle(document.querySelector("#toggle-btn")).backgroundColor'))
+      .toBe('rgb(29, 29, 31)');
     const [cursorLink, vscode] = await popup.evaluate('Array.from(document.querySelectorAll(".editors a"), a => a.href)');
     expect(await page.locator('.mac-setup a[href^="cursor:"]').getAttribute('href')).toBe(cursorLink);
     expect(await page.locator('.mac-setup a[href^="vscode:"]').getAttribute('href')).toBe(vscode);
@@ -196,6 +198,27 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
     await popup.evaluate('window.close()');
     await page.bringToFront();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(first.prompt);
+
+    // Check the actual toolbar under Chromium's dark appearance, including
+    // the same live receipts and the inverted primary action.
+    const dark = await launchChromiumWithExtension(join(home, 'dark-profile'), 1, undefined, true);
+    try {
+      const tab = await dark.context.newPage();
+      const invitation = await invite(cursor, daemon, daemon.baseUrl);
+      await tab.goto(daemon.baseUrl + '/pair#' + invitation.nonce);
+      await expect(tab.locator('#fvo-pair-root')).toHaveAttribute('data-state', 'paired');
+      await tab.goto(siteUrl);
+      const session = await dark.context.newCDPSession(tab);
+      await dark.serviceWorker.evaluate(() => chrome.action.openPopup());
+      const view = await inspectPopup(session, dark.extensionId);
+      await expect.poll(() => view.evaluate('document.querySelectorAll(".receipt-status").length')).toBe(3);
+      expect(await view.evaluate('getComputedStyle(document.documentElement).backgroundColor')).toBe('rgb(22, 22, 24)');
+      expect(await view.evaluate('getComputedStyle(document.querySelector("#toggle-btn")).backgroundColor'))
+        .toBe('rgb(245, 245, 247)');
+      await view.fits('inbox-dark');
+    } finally {
+      await dark.close();
+    }
   } finally {
     await Promise.all([cursor.close(), other.close(), browser.close(), daemon.stop()]);
     site.httpServer.close();

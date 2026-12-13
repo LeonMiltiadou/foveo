@@ -1,9 +1,8 @@
 import { batchPrompt } from '../../../packages/mcp/src/prompt';
 import { useEffect, useState, type ComponentProps } from 'react';
-import { Check, ChevronDown, CornerDownLeft, Disc3, LockKeyhole, MousePointer2, RotateCcw, Send, ShoppingBag, X } from 'lucide-react';
+import { ArrowDown, Check, ChevronDown, CornerDownLeft, Disc3, LockKeyhole, MousePointer2, RotateCcw, Send, ShoppingBag, X } from 'lucide-react';
 import { extractElementContext } from '../../../packages/extension/src/content/domContext';
 import { RecordSleeve } from './Record';
-import './styles/demo.css';
 
 const prompt = batchPrompt('#1');
 
@@ -69,7 +68,6 @@ export function Demo() {
   const [copied, setCopied] = useState(false);
   const [hover, setHover] = useState<Target>();
   const [size, setSize] = useState('');
-  const [started, setStarted] = useState(false);
   const pinCount = pins.length + (draft && !pins.some(pin => pin.id === draft.id) ? 1 : 0);
 
   useEffect(() => {
@@ -96,8 +94,16 @@ export function Demo() {
     setResolved(0);
     setRedacted(false);
     setCopied(false);
-    setStarted(false);
-    requestAnimationFrame(() => document.getElementById('checkout')?.focus({ preventScroll: true }));
+  }
+
+  function start() {
+    if (sent) {
+      reset();
+      setDraft({ id: 'checkout', note: targets.checkout.note });
+    } else {
+      edit('checkout');
+    }
+    document.getElementById('demo')?.scrollIntoView({ block: 'center' });
   }
 
   function send() {
@@ -116,24 +122,25 @@ export function Demo() {
     if (draft) document.getElementById(draft.id)?.focus({ preventScroll: true });
   }
 
+  function edit(id: Target) {
+    setDraft(pins.find(pin => pin.id === id) ?? { id, note: targets[id].note });
+  }
+
   function target(id: Target) {
-    const { Button, note } = targets[id];
+    const { Button } = targets[id];
     const index = pins.findIndex(p => p.id === id);
     const editing = draft?.id === id;
     const pinned = index >= 0 || editing;
     const fixed = index >= 0 && index < resolved;
     const inspect = hover === id && !draft && !sent;
-    const hint = id === 'checkout' && !started && !hover;
+    const hint = id === 'checkout' && !pins.length && !draft && (!hover || hover === id) && !redacted;
 
     return <div className={'target ' + id} data-fixed={fixed} data-highlight={inspect || pinned || hint}>
       <Button id={id} disabled={!!sent}
         onPointerEnter={event => { if (event.pointerType !== 'touch') setHover(id); }}
         onPointerLeave={() => setHover(undefined)}
-        onClick={() => {
-          setStarted(true);
-          setDraft(pins[index] ?? { id, note });
-        }}/>
-      {hint && <MousePointer2 className="pointer" size={30} fill="currentColor" stroke="white"/>}
+        onClick={() => edit(id)}/>
+      {hint && <button className="cue" aria-label="Pin Checkout" onClick={() => edit(id)}>+</button>}
       {inspect && <code className="pill">&lt;{Button.displayName} /&gt; <span>{size}</span></code>}
       {pinned && <span className="pin" aria-label={fixed ? 'Resolved' : undefined}>
         {fixed ? <Check size={16} strokeWidth={3}/> : index >= 0 ? index + 1 : pins.length + 1}
@@ -142,61 +149,86 @@ export function Demo() {
     </div>;
   }
 
-  return <section className="demo" aria-label="Interactive demo">
-    <div className="demo-heading">
-      <span><i/> Live demo</span>
-      {!started && <span className="cue">Try clicking Checkout</span>}
-      {started && <span>Simulated handoff</span>}
-    </div>
-    <div className="browser">
-      <div className="bar">
-        <span className="lights" aria-hidden="true"><i/><i/><i/></span>
-        <code><LockKeyhole size={12}/>localhost:3000/cart</code>
-        <button onClick={reset}><RotateCcw size={14}/> Reset</button>
+  return <div className="hero">
+    <section className="intro">
+      <h1>Show exactly<br/>what you mean.</h1>
+      <p>Pin a note to a screenshot or a web page. Ask a teammate or an AI agent a question, review a design or flag a bug.</p>
+      <div className="actions">
+        <a className="button primary" href="#install">Get Foveo <ArrowDown size={16}/></a>
+        <button onClick={start}>
+          <MousePointer2 size={16}/> Try the demo
+        </button>
       </div>
-      <div className="shop">
-        <div className="store"><b><Disc3 size={24}/> Needle</b><span><ShoppingBag size={16}/> Cart (1)</span></div>
-        <div className="album">
-          <RecordSleeve/>
-          <div className="info">
-            <strong>Blue Hour</strong>
-            <span>Luna Vale · 12″ vinyl</span>
-            {target('edition')}
-            {target('price')}
+      <small>Free and open source for Mac and Chrome</small>
+    </section>
+    <section id="demo" className="demo" aria-label="Interactive demo">
+      <div className="demo-heading">
+        <span><i/> Live demo</span>
+        <button onClick={() => {
+          reset();
+          requestAnimationFrame(() => document.getElementById('checkout')?.focus({ preventScroll: true }));
+        }}><RotateCcw size={14}/> Reset</button>
+      </div>
+      <div className="browser">
+        <div className="bar">
+          <span className="lights" aria-hidden="true"><i/><i/><i/></span>
+          <code><LockKeyhole size={11}/>needle.example/cart</code>
+        </div>
+        <div className="shop">
+          <div className="store"><b><Disc3 size={24}/> Needle</b><span><ShoppingBag size={16}/> Cart (1)</span></div>
+          <div className="album">
+            <RecordSleeve/>
+            <div className="info">
+              <strong>Blue Hour</strong>
+              <span>Luna Vale · 12″ vinyl</span>
+              {target('edition')}
+              {target('price')}
+            </div>
+          </div>
+          <div className="checkout-row">
+            <div className="key">Private note{redacted ? <PixelMask/> : <code>SAMPLE ONLY</code>}</div>
+            {target('checkout')}
           </div>
         </div>
-        <div className="checkout-row">
-          <div className="key">Private note{redacted ? <PixelMask/> : <code>SAMPLE ONLY</code>}</div>
-          {target('checkout')}
+        {!sent && pins.length > 0 && <div className="notes">
+          {pins.map((pin, index) => <button key={pin.id} onClick={() => edit(pin.id)}>
+            <b>{index + 1}</b><span>{pin.note}</span> Edit
+          </button>)}
+        </div>}
+        <div className="toolbar">
+          {!sent ? <>
+            <span className="mode" role="status"><MousePointer2 size={16} fill="currentColor"/>
+              {pinCount ? pinCount + (pinCount === 1 ? ' pin' : ' pins') : 'Pin mode'}
+            </span>
+            <button className="redact" aria-pressed={redacted} onClick={() => {
+              setRedacted(!redacted);
+            }}><i/> Redact</button>
+            <button className="send" disabled={!pins.length || !!draft} onClick={send}>Send to Agent <Send size={15}/></button>
+          </> : <>
+            <span role="status" className={resolved === sent.length ? 'done' : 'reading'}>
+              {resolved === sent.length
+                ? <><Check size={17}/> {resolved} Resolved</>
+                : resolved ? 'Reviewing pin ' + (resolved + 1) + '…' : 'Reading pins…'}
+            </span>
+            <small>Simulated response</small>
+          </>}
         </div>
+        {sent && <div className="result">
+          <span>{copied ? 'Prompt copied' : 'Copy this prompt'}</span>
+          <code>{prompt}</code>
+          <details>
+            <summary>MCP payload <ChevronDown size={14}/></summary>
+            <pre>{JSON.stringify({ redacted, pins: sent }, null, 2)}</pre>
+          </details>
+        </div>}
       </div>
-      <div className="toolbar">
-        {!sent ? <>
-          <span className="mode" role="status"><MousePointer2 size={16} fill="currentColor"/>
-            {pinCount ? pinCount + (pinCount === 1 ? ' pin' : ' pins') : 'Pin mode'}
-          </span>
-          <button className="redact" aria-pressed={redacted} onClick={() => {
-            setStarted(true);
-            setRedacted(!redacted);
-          }}><i/> Redact</button>
-          <button className="send" disabled={!pins.length || !!draft} onClick={send}>Send to Agent <Send size={15}/></button>
-        </> : <>
-          <span role="status" className={resolved === sent.length ? 'done' : 'reading'}>
-            {resolved === sent.length
-              ? <><Check size={17}/> {resolved} Resolved</>
-              : resolved ? 'Reviewing pin ' + (resolved + 1) + '…' : 'Reading pins…'}
-          </span>
-          <small>Simulated response</small>
-        </>}
-      </div>
-      {sent && <div className="result">
-        <span>{copied ? 'Prompt copied' : 'Copy this prompt'}</span>
-        <code>{prompt}</code>
-        <details>
-          <summary>MCP payload <ChevronDown size={14}/></summary>
-          <pre>{JSON.stringify({ redacted, pins: sent }, null, 2)}</pre>
-        </details>
-      </div>}
-    </div>
-  </section>;
+      {!sent && <p className="guide" aria-live="polite">
+        {draft ? 'Edit the note, then press Enter to save.' : pins.length
+          ? 'Send to Agent simulates a reply on this page.'
+          : 'Try clicking Checkout, the price or the Limited badge.'}
+      </p>}
+    </section>
+  </div>;
 }
+
+Demo.displayName = 'Demo';
