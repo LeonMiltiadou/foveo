@@ -23,7 +23,7 @@ export async function compositeAnnotatedScreenshot(
     const y = pin.y + dy;
     const box = pin.element.boundingBox;
     if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) return [];
-    return [{ number: pin.number, kind: pin.kind, x, y,
+    return [{ number: pin.number, x, y,
       boundingBox: { ...box, x: box.x + dx, y: box.y + dy } }];
   });
   const response = await fetch(rawDataUrl);
@@ -52,7 +52,7 @@ export async function compositeAnnotatedScreenshot(
       if (rw <= 0 || rh <= 0) continue;
 
       ctx.save();
-      ctx.fillStyle = '#0f172a';
+      ctx.fillStyle = '#1d1d1f';
       ctx.fillRect(rx, ry, rw, rh);
       ctx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
       ctx.lineWidth = Math.max(2, Math.round(2 * scale));
@@ -70,7 +70,7 @@ export async function compositeAnnotatedScreenshot(
       const bh = b.height * scaleY;
 
       ctx.save();
-      ctx.strokeStyle = pin.kind === 'region' ? '#38bdf8' : 'rgba(14, 165, 233, 0.9)';
+      ctx.strokeStyle = '#e0523c';
       ctx.lineWidth = Math.max(2, Math.round(2 * scale));
       ctx.setLineDash([6 * scale, 4 * scale]);
       ctx.strokeRect(bx, by, bw, bh);
@@ -93,13 +93,13 @@ export async function compositeAnnotatedScreenshot(
         ctx.fillStyle = color;
         ctx.fill();
       };
-      circle(outer, '#0f172a');
+      circle(outer, '#0001');
       ctx.shadowColor = 'transparent';
       circle(radius + Math.round(2 * scale), '#fff');
-      circle(radius, '#38bdf8');
+      circle(radius, '#e0523c');
 
-      ctx.fillStyle = '#0f172a';
-      ctx.font = `700 ${Math.round(13 * scale)}px Arial, sans-serif`;
+      ctx.fillStyle = '#fff';
+      ctx.font = `700 ${Math.round(13 * scale)}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
       const text = String(pin.number);
       const metrics = ctx.measureText(text);

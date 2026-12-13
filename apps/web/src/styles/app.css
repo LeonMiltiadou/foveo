@@ -1,158 +1,151 @@
+@import '../../../../packages/extension/src/shared/studio.css';
 @import '@fontsource/instrument-serif/latin-400-italic.css';
-@font-face {
-  font-family: 'DM Sans';
-  src: url('@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2');
-  font-weight: 100 1000;
-  font-display: swap;
-}
+@import './demo.css';
+
 :root {
-  --ink: #0f172a;
-  --paper: #f8f7f2;
-  --sky: #38bdf8;
-  --line: #d7d5cc;
-  --muted: #526174;
-  --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
   color: var(--ink);
   background: var(--paper);
-  font: 16px/1.45 'DM Sans', Arial, sans-serif;
+  font: 16px/1.5 var(--studio-font);
   -webkit-font-smoothing: antialiased;
 }
 * { box-sizing: border-box }
-body, h1, p { margin: 0 }
-#root {
-  margin: auto;
-  width: min(1216px, 89%);
-  min-height: 100svh;
-  display: flex;
-  flex-direction: column;
-}
+body, h1, h2, h3, p { margin: 0 }
+#root { margin: auto; width: min(1120px, 88%) }
 button, a, summary { cursor: pointer; color: inherit; font: inherit }
 button { border: 0; background: none; padding: 0 }
 button:disabled { cursor: default }
 a { text-decoration: none }
-a:hover, summary:hover { text-decoration: underline; text-underline-offset: 3px }
-code, pre { font-family: var(--mono) }
-:focus-visible { outline: 3px solid #3963de; outline-offset: 4px }
+a:hover, summary:hover, .intro button:hover, .demo-heading button:hover { color: var(--accent) }
+button:enabled:active, .button:active { scale: .98 }
+code, pre, kbd { font-family: var(--mono) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
 summary { list-style: none }
 summary::-webkit-details-marker { display: none }
-details[open] summary svg { transform: rotate(180deg) }
-header, header strong, a, button, summary, footer {
+details[open] summary svg:last-child { transform: rotate(180deg) }
+header, header strong, nav, a, button, summary, footer, .actions, h3, .editors {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-header, footer { font-size: 14px; font-weight: 600 }
-header { padding: 23px 0; border-bottom: 1px solid var(--line); justify-content: space-between }
-header strong { font-size: 27px; letter-spacing: -1.2px; font-weight: 800 }
+header, footer { font-size: 14px; font-weight: 500 }
+header { padding: 25px 0; justify-content: space-between }
+header strong { font-size: 22px; letter-spacing: -1px; font-weight: 680; gap: 10px }
+nav { gap: 28px }
+nav a, footer a { gap: 5px }
 footer {
-  padding: 24px 0;
+  padding: 22px 0 36px;
   border-top: 1px solid var(--line);
-  gap: 14px;
+  gap: 20px;
   color: var(--muted);
   font-size: 13px;
-  font-weight: 500;
 }
-footer a, summary, .source { gap: 4px }
-main {
+footer span { margin-right: auto; color: var(--ink); font-weight: 650 }
+.hero {
   display: grid;
-  grid-template-columns: minmax(0, .83fr) minmax(0, 1fr);
-  column-gap: 5%;
-  row-gap: 26px;
-  align-content: center;
-  flex: 1;
-  padding: 52px 0 58px;
+  grid-template-columns: minmax(0, .95fr) minmax(0, 1fr);
+  column-gap: 6%;
+  align-items: start;
+  padding: clamp(32px, 4vw, 64px) 0 clamp(58px, 8vw, 108px);
 }
-.intro { align-self: end }
+.intro { padding-top: min(8vw, 106px) }
 h1 {
-  font-size: clamp(60px, 6.25vw, 86px);
-  letter-spacing: -.068em;
-  font-weight: 690;
-  line-height: 1;
-}
-h1 em {
-  font: italic 1.15em/.98 'Instrument Serif', Georgia, serif;
-  letter-spacing: -.035em;
-  color: #036e9c;
+  font-size: min(4.78vw, 61px);
+  letter-spacing: -.065em;
+  font-weight: 620;
+  line-height: 1.07;
 }
 .intro p {
-  margin-top: 20px;
-  font-size: clamp(17px, 1.48vw, 20px);
+  margin: 24px 0 30px;
   max-width: 22em;
-  letter-spacing: -.022em;
+  letter-spacing: -.02em;
+  font-size: clamp(17px, 1.5vw, 19px);
   color: var(--muted);
   text-wrap: pretty;
 }
-#install {
-  width: min(100%, 410px);
-  align-self: start;
-  color: var(--muted);
-  font-size: 14px;
-}
-.download {
-  height: 55px;
+.actions { gap: 23px; font-weight: 550; font-size: 15px }
+.button {
+  width: fit-content;
+  justify-content: center;
+  padding: 0 16px;
+  height: 41px;
   border-radius: 10px;
-  padding: 0 17px;
-  gap: 9px;
-  font-weight: 700;
-  font-size: 17px;
-  letter-spacing: -.02em;
-  background: var(--ink);
-  color: white;
+  border: 1px solid var(--edge);
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 580;
+  box-shadow: 0 1px 2px #0000000a;
+  transition: background .15s, scale .12s;
 }
-.download:hover { text-decoration: none; background: #1e3952 }
-.download svg:last-child, #install summary svg:last-child { margin-left: auto }
-#install ol { margin: 15px 0; padding-left: 1.35em }
+.button:hover { background: var(--chrome); color: var(--ink) }
+.primary { height: 46px; gap: 12px; padding: 0 20px; color: var(--inverse); background: var(--ink) }
+.primary:hover { color: white; background: #333336 }
+.intro small { display: block; margin-top: 18px; color: var(--muted); font-size: 13px }
+#install { border-top: 1px solid var(--line); padding: 60px 0 76px; color: var(--muted); font-size: 15px }
+h2 { color: var(--ink); letter-spacing: -.05em; font-weight: 620; font-size: 36px; margin-bottom: 24px }
+.platforms { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px }
+article, #install details {
+  padding: clamp(22px, 3vw, 36px);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+  box-shadow: 0 2px 6px #00000003;
+}
+article { display: grid; grid-row: span 5; grid-template-rows: subgrid; align-content: start; gap: 16px }
+h3 { color: var(--ink); gap: 10px; font-size: 21px; font-weight: 620; letter-spacing: -.04em }
+kbd {
+  margin-left: auto;
+  font-size: 12px;
+  letter-spacing: 0;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+article .button { margin: 4px 0 }
+#install ol { padding-left: 1.2em; margin: 0; grid-row: span 2 }
 #install li + li { margin-top: 8px }
-#install li::marker { color: #03658f; font-weight: 700 }
-#install b { color: var(--ink); font-weight: 650 }
-#install summary { padding-top: 13px; border-top: 1px solid var(--line); font-weight: 650; color: var(--ink); gap: 8px }
-#install p, .commands, .source { margin-top: 12px }
-#install p a, .source { color: #03658f; font-weight: 650 }
+#install b { color: var(--ink); font-weight: 550 }
+#install code { font-size: .9em; user-select: all }
+.editors { gap: 16px; flex-wrap: wrap }
+.editors a, .source, #install p a { color: var(--accent); font-size: 14px; font-weight: 500; gap: 4px }
+#install details { margin-top: 18px; padding-block: 20px }
+#install summary { font-weight: 550; color: var(--ink); gap: 10px }
+#install summary svg:last-child { margin-left: auto }
+#install details p, .commands, .source { margin-top: 14px }
 #install p a { display: inline; text-decoration: underline }
-.commands { background: var(--ink); color: white; border-radius: 10px; padding: 13px }
-.commands pre { font-size: 12px; line-height: 1.6; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere }
-.commands button { color: var(--sky); margin: 6px 0 0 auto; font-size: 13px; font-weight: 650 }
-
-nav, .label, h2 { display: flex; align-items: center }
-nav { gap: 26px }
-.label { color: #075e86; font-size: 14px; font-weight: 650; gap: 8px; margin-bottom: 20px }
-.download svg:first-child { color: var(--sky) }
-.tools { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--line); padding: 38px 0 }
-article { padding: 0 10%; border-left: 1px solid var(--line); font-size: 15px; color: var(--muted) }
-article:first-child { padding-left: 0; border: 0 }
-article:last-child { padding-right: 0 }
-article a { width: fit-content; color: #03658f; font-size: 14px; font-weight: 650; margin-top: 14px; gap: 4px }
-h2 { color: var(--ink); gap: 10px; font-size: 21px; letter-spacing: -.04em; margin: 0 0 10px }
-h2 svg { color: #036e9c; width: 21px }
-@media (max-width: 1080px) {
-  #root { width: 92% }
-  main { column-gap: 4% }
-}
-@media (max-width: 900px) {
+.commands { background: var(--chrome); color: var(--ink); border-radius: 10px; padding: 16px; display: flex; align-items: start; gap: 12px }
+.commands pre { font-size: 13px; line-height: 1.7; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere }
+.commands button { margin-left: auto; font-size: 13px; font-weight: 550 }
+@media (max-width: 960px) {
   #root { width: min(90%, 570px) }
   header { padding: 18px 0 }
-  header strong { font-size: 19px; gap: 6px }
+  header strong { font-size: 19px; gap: 7px }
   header strong img { width: 28px; height: 28px }
-  nav { gap: 16px }
-  .label { justify-content: center; font-size: 12px; margin-bottom: 14px }
-  .tools { grid-template-columns: 1fr; gap: 28px }
-  article { padding: 0; border: 0 }
-  main { display: flex; flex-direction: column; padding: 38px 0; gap: 32px }
-  .intro, #install { align-self: center }
-  .intro { text-align: center }
-  .intro p { margin: 16px auto 0; font-size: 16px }
-  h1 { font-size: clamp(42px, 13vw, 76px) }
-  footer { justify-content: center }
+  nav { gap: 17px }
+  .hero { display: flex; flex-direction: column; padding: 36px 0 48px; gap: 38px }
+  .intro { padding-top: 0; text-align: center }
+  .intro p { margin: 16px auto 22px; font-size: 16px }
+  h1 { font-size: clamp(32px, 10.7vw, 60px) }
+  .actions { justify-content: center; gap: 18px; font-size: 14px }
+  .intro small { margin-top: 12px; font-size: 12px }
+  article { grid-row: auto; grid-template-rows: auto }
+  .platforms { grid-template-columns: 1fr; gap: 14px }
+  #install { font-size: 14px; padding: 32px 0 }
+  h2 { font-size: 30px; margin-bottom: 18px }
+  h3 { font-size: clamp(16px, 4.7vw, 20px); gap: 7px }
+  h3 svg { width: 20px }
+  kbd { font-size: 10px }
+  .commands { display: block }
+  .commands pre { font-size: 12px }
+  .commands button { margin-top: 12px }
 }
-@media (max-width: 420px) {
-  .download { padding: 0 12px; gap: 8px; font-size: clamp(14px, 4vw, 17px) }
+@media (max-width: 360px) {
+  kbd { display: none }
+  footer { gap: 10px; font-size: 12px }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important }
 }
-.mac-setup { padding: 14px 0 16px; border-top: 1px solid var(--line) }
-.mac-setup a { display: inline-flex; color: #03658f; font-weight: 650; gap: 4px }
-#install .mac-setup p { margin: 4px 0 11px }
-.mac-setup div { display: flex; gap: 8px }
-.mac-setup div a { flex: 1; justify-content: center; border: 1px solid #03658f40; border-radius: 8px; padding: 9px 0 }
-.mac-setup div a:hover { background: #03658f0a; text-decoration: none }
