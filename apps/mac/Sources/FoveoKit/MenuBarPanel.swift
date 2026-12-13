@@ -25,42 +25,49 @@ struct MenuBarPanel: View {
     }
 
     private var inbox: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 7) {
             HStack {
                 Button { close(); FoveoStudioWindow.show(.inbox) } label: {
-                    Label("AI Inbox", systemImage: "tray").font(.headline)
+                    HStack(spacing: 5) {
+                        Image(systemName: "tray").font(.callout)
+                        Text("AI Inbox").font(.callout.weight(.semibold))
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                    }
                 }.buttonStyle(.plain).help("Open AI Inbox")
+                Spacer()
                 if activity.receiptsUnavailable && !activity.recent.isEmpty {
                     Text("Last known").font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer()
-                ConnectionButton(activity: activity, close: close)
             }
             VStack(spacing: 0) {
                 if activity.recent.isEmpty {
-                    Text(activity.receiptsUnavailable ? "Receipts unavailable. Retrying…" : "Send a capture to see when your AI reads it.")
-                        .foregroundStyle(.secondary).frame(maxHeight: .infinity)
+                    Text(activity.receiptsUnavailable ? "Receipts unavailable. Retrying…" : "Sent captures appear here with read receipts.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity).frame(height: 44)
+                } else {
+                    let rows = Array(activity.recent.prefix(3))
+                    ForEach(rows) { batch in
+                        if batch.id != rows.first?.id { Hairline() }
+                        HStack(spacing: 8) {
+                            Text(batch.batchId).fontWeight(.medium).frame(minWidth: 28, alignment: .leading)
+                            Text(batch.pinCount == 0 ? "Screenshot" : "\(batch.pinCount) pin\(batch.pinCount == 1 ? "" : "s")")
+                                .font(.callout).foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            StatusLabel(title: batch.label, color: batch.statusColor)
+                            if batch.status != .resolved {
+                                Button {
+                                    Clipboard.write(string: batch.prompt)
+                                    copied = batch.id
+                                } label: {
+                                    Image(systemName: copied == batch.id ? "checkmark" : "doc.on.doc")
+                                        .font(.caption).frame(width: 24, height: 24)
+                                }.buttonStyle(QuietButton()).accessibilityLabel("Copy Prompt").help("Copy Prompt")
+                            }
+                        }.frame(height: 36)
+                    }
                 }
-                ForEach(activity.recent.prefix(3)) { batch in
-                    HStack(spacing: 8) {
-                        Text(batch.batchId).fontWeight(.medium).frame(minWidth: 30, alignment: .leading)
-                        Text(batch.pinCount == 0 ? "Screenshot" : "\(batch.pinCount) pin\(batch.pinCount == 1 ? "" : "s")")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        StatusLabel(title: batch.label, color: batch.statusColor)
-                        if batch.status != .resolved {
-                            Button {
-                                Clipboard.write(string: batch.prompt)
-                                copied = batch.id
-                            } label: {
-                                Image(systemName: copied == batch.id ? "checkmark" : "doc.on.doc").frame(width: 24, height: 26)
-                            }.buttonStyle(QuietButton()).accessibilityLabel("Copy Prompt").help("Copy Prompt")
-                        } else { Color.clear.frame(width: 24, height: 26) }
-                    }.frame(height: 36)
-                }
-                Spacer(minLength: 0)
-            }.monospacedDigit().padding(.horizontal, 12).padding(.vertical, 5)
-                .frame(maxWidth: .infinity).frame(height: 118).studioCard(fill: FoveoTheme.panel)
+            }.monospacedDigit().padding(.horizontal, 12).padding(.vertical, 2)
+                .frame(maxWidth: .infinity).studioCard(fill: FoveoTheme.panel)
                 .task(id: copied) {
                     guard copied != nil else { return }
                     try? await Task.sleep(for: .seconds(1.5))
@@ -71,15 +78,12 @@ struct MenuBarPanel: View {
 
     var body: some View {
         let items = Self.recent(index.items, stack: store.shots + store.recent)
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                FoveoMark(size: 26)
-                Text("Foveo").font(.system(size: 16, weight: .semibold))
-                Button { close(); WelcomeWindow.show() } label: { Image(systemName: "questionmark.circle") }
-                    .buttonStyle(.plain).help("Setup Guide").accessibilityLabel("Setup Guide")
-                Spacer()
-                Text(activity.remote ? (activity.clients.isEmpty ? "Remote Machine" : activity.clients.joined(separator: ", ")) : "This Mac")
-                    .lineLimit(1).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                FoveoMark(size: 24)
+                Text("Foveo").font(.system(size: 15, weight: .semibold))
+                Spacer(minLength: 8)
+                ConnectionButton(activity: activity, close: close)
             }
             CaptureTiles { key in
                 close()
@@ -88,11 +92,11 @@ struct MenuBarPanel: View {
                 }
             }
             inbox
-            VStack(alignment: .leading, spacing: 9) {
-                Text("Recent Captures").font(.headline)
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Recent Captures").font(.callout.weight(.semibold))
                 if items.isEmpty {
-                    Text("Your recent screenshots will appear here.").foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity).frame(height: 64).studioCard()
+                    Text("Your recent captures will appear here.").font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity).frame(height: 54).studioCard(fill: FoveoTheme.panel)
                 } else {
                     HStack(spacing: 8) {
                         ForEach(items) { item in
@@ -102,20 +106,24 @@ struct MenuBarPanel: View {
                 }
             }
             Hairline()
-            HStack(spacing: 12) {
+            HStack(spacing: 6) {
                 Button { openStudio() } label: {
-                    HStack(spacing: 4) { Text("Open Studio"); Keycap("⌘L") }
+                    HStack(spacing: 5) { Text("Open Studio"); Keycap("⌘L") }
+                        .padding(.horizontal, 8).frame(height: 28)
                 }.keyboardShortcut("l")
                 Spacer()
                 Button { close(); SettingsWindowController.show() } label: {
-                    HStack(spacing: 4) { Text("Settings"); Keycap("⌘,") }
+                    HStack(spacing: 5) { Text("Settings"); Keycap("⌘,") }
+                        .padding(.horizontal, 8).frame(height: 28)
                 }.keyboardShortcut(",")
                 Spacer()
-                Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
+                Button { NSApp.terminate(nil) } label: {
+                    Text("Quit").padding(.horizontal, 8).frame(height: 28)
+                }.keyboardShortcut("q")
             }
-            .buttonStyle(.plain).font(.callout.weight(.medium))
+            .buttonStyle(QuietButton()).font(.callout.weight(.medium))
         }
-        .padding(18).frame(width: 428).studioChrome(FoveoTheme.card)
+        .padding(16).frame(width: 380).studioChrome(FoveoTheme.card)
         .modifier(ObserveInbox(activity: activity, showBatches: true))
     }
 }
@@ -134,7 +142,7 @@ private struct RecentCapture: View {
                 LibraryActions.open(item)
             } label: {
                 CaptureThumbnail(item: item, mode: .fill)
-                    .frame(width: 92, height: 64).clipped().contentShape(Rectangle())
+                    .frame(width: 81, height: 54).clipped().contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel("Annotate \(item.shortName)")
             if hover {
                 HStack {

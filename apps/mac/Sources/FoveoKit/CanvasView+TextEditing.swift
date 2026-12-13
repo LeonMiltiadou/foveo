@@ -41,12 +41,7 @@ extension CanvasView: NSTextFieldDelegate {
             field.font = .systemFont(ofSize: 13)
             field.placeholderString = "Note for pin \(a.number)"
             field.usesSingleLineMode = true
-            let remove = NSButton(image: NSImage(systemSymbolName: "trash", accessibilityDescription: "Delete pin")!,
-                                  target: self, action: #selector(removePin))
-            remove.bezelStyle = .circular
-            remove.contentTintColor = FoveoTheme.text
-            remove.refusesFirstResponder = true
-            remove.toolTip = "Delete pin"
+            let remove = PinRemoveButton(target: self, action: #selector(removePin))
             textEdit?.removeButton = remove
             addSubview(remove)
         }
@@ -138,5 +133,32 @@ extension CanvasView: NSTextFieldDelegate {
             }
         }
         needsDisplay = true
+    }
+}
+
+private final class PinRemoveButton: NSButton {
+    init(target: AnyObject?, action: Selector?) {
+        super.init(frame: .zero)
+        image = NSImage(systemSymbolName: "trash", accessibilityDescription: "Delete pin")
+        self.target = target
+        self.action = action
+        isBordered = false
+        wantsLayer = true
+        refusesFirstResponder = true
+        toolTip = "Delete pin"
+        contentTintColor = FoveoTheme.text
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.cornerRadius = bounds.height / 2
+            layer?.borderWidth = 1
+            layer?.backgroundColor = FoveoTheme.surface.cgColor
+            layer?.borderColor = FoveoTheme.edge.cgColor
+        }
     }
 }
