@@ -101,6 +101,8 @@ struct Annotation: Codable, Identifiable, Equatable {
     var solid: Bool?
     /// Only on flattened pins. A nonzero byte means a later mark covers that badge pixel.
     var covered: Data?
+    /// The face actually drawn into the screenshot, independent of the selected drawing colour.
+    var flattenedFace: RGBA?
 
     var start: CGPoint { points.first ?? .zero }
     var end: CGPoint { points.last ?? .zero }
@@ -209,7 +211,9 @@ struct Markup: Codable, Equatable {
         }
         for pin in flattenedPins ?? [] { try keep(pin, beneath: items[...]) }
         for i in items.indices where items[i].tool == .counter {
-            try keep(items[i], beneath: items[(i + 1)...])
+            var pin = items[i]
+            pin.flattenedFace = .coral
+            try keep(pin, beneath: items[(i + 1)...])
         }
         return Markup(flattenedPins: pins.isEmpty ? nil : pins)
     }

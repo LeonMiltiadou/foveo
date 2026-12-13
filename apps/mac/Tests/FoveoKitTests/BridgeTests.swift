@@ -71,6 +71,30 @@ struct BridgeTests {
         #expect(shot.markup?.hasEditableMarks == false)
     }
 
+    @Test func batchRenumberingKeepsEachFlattenedPinFace() throws {
+        let folder = try TempFolder()
+        let url = try picture(folder, "mixed", note: "First")
+        // Older sidecars recorded the drawing colour, but the rendered pin face was always slate.
+        let old = Annotation(tool: .counter, points: [CGPoint(x: 90, y: 80)], color: .white,
+                             width: 4, text: "First", number: 1)
+        let new = Annotation(tool: .counter, points: [CGPoint(x: 190, y: 80)], color: .white,
+                             width: 4, text: "Second", number: 2)
+        #expect(Markup(items: [new], flattenedPins: [old]).save(for: url))
+        Actions.flatten(Shot(url: url))
+
+        var pins = [DesktopBatch.Pin(number: 1, note: "Previous shot", captureIndex: 0, x: 0, y: 0)]
+        let result = try DesktopBatch.render(.init(Shot(url: url)), index: 1, pins: &pins)
+        #expect(pins.map(\.number) == [1, 2, 3])
+        let image = NSBitmapImageRep(cgImage: result)
+        // Inside the repainted area but clear of the numbers.
+        for (x, face) in [(77, RGBA(15 / 255, 23 / 255, 42 / 255)), (177, RGBA.coral)] {
+            let pixel = try #require(image.colorAt(x: x, y: 80)?.usingColorSpace(.sRGB))
+            #expect(abs(pixel.redComponent - face.r) < 0.02)
+            #expect(abs(pixel.greenComponent - face.g) < 0.02)
+            #expect(abs(pixel.blueComponent - face.b) < 0.02)
+        }
+    }
+
     @Test func batchRenumberingRespectsLaterFlattenedMarks() throws {
         let folder = try TempFolder()
         let shot = Shot(url: try picture(folder, "layered", note: "Align"))

@@ -215,7 +215,9 @@ enum MarkupRenderer {
         }
         let inset = pin.counterRadius * 0.2
         NSBezierPath(ovalIn: pin.bounds.insetBy(dx: inset, dy: inset)).addClip()
-        RGBA.coral.ns.setFill()
+        // Sidecars written before face colours were recorded have a slate centre.
+        let face = pin.flattenedFace ?? RGBA(15 / 255, 23 / 255, 42 / 255)
+        face.ns.setFill()
         pin.bounds.fill()
         drawNumber(pin)
     }
