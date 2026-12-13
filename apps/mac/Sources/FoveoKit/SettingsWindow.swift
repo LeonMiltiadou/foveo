@@ -178,9 +178,22 @@ struct SettingsContent: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 SidebarHeader(title: "Foveo")
-                List(SettingsSection.allCases, id: \.self, selection: $section) { option in
-                    Label(option.title, systemImage: option.symbol).padding(.vertical, 5)
-                }.listStyle(.sidebar).scrollContentBackground(.hidden)
+                ForEach(SettingsSection.allCases, id: \.self) { option in
+                    Button { section = option } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: option.symbol).frame(width: 20)
+                            Text(option.title)
+                            Spacer()
+                        }.padding(.horizontal, 11).frame(height: 34)
+                            .foregroundStyle(section == option ? FoveoTheme.ink : Color.primary)
+                            .background(section == option ? FoveoTheme.cyan.opacity(0.16) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 8))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).padding(.horizontal, 10)
+                    .accessibilityAddTraits(section == option ? .isSelected : [])
+                }
+                Spacer()
             }
             .frame(width: 202).background(Color.primary.opacity(0.035))
             Divider()

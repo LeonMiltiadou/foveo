@@ -54,7 +54,8 @@ struct AgentConnector {
          skill: URL? = nil, executable: URL? = nil) {
         self.homeURL = homeURL
         self.skill = skill ?? InboxResources.file("SKILL.md", source: "SKILL.md")
-        self.executable = executable ?? Bundle.main.executableURL ?? URL(fileURLWithPath: "/Applications/Foveo.app/Contents/MacOS/Foveo")
+        self.executable = executable ?? Bundle.main.executableURL?.deletingLastPathComponent()
+            .appendingPathComponent("foveo-mcp") ?? URL(fileURLWithPath: "/Applications/Foveo.app/Contents/MacOS/foveo-mcp")
     }
 
     func detected(exists: (String) -> Bool = FileManager.default.fileExists(atPath:)) -> [Agent] {
@@ -79,7 +80,7 @@ struct AgentConnector {
         case .windsurf, .antigravity: return ["serverUrl": url, "headers": headers]
         case .desktop:
             // Claude Desktop launches local servers over stdio. Relay to the same authenticated inbox.
-            return ["command": executable.path, "args": ["--mcp-stdio"]]
+            return ["command": executable.path]
         case .cursor, .codex: return ["url": url, "headers": headers]
         }
     }

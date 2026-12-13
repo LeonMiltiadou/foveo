@@ -17,7 +17,16 @@ final class CaptureController {
     private var isCapturing = false
     // MARK: Entry points
 
-    func start(_ mode: Mode) {
+    private(set) var pinOnCapture = false
+
+    func setPin(_ pin: Bool) {
+        pinOnCapture = pin
+        for case let view as CaptureOverlayView in overlays.compactMap(\.contentView) {
+            view.refreshHUD()
+        }
+    }
+
+    func start(_ mode: Mode, pin: Bool = false) {
         guard !isCapturing else {
             Log.capture.debug("start.ignored reason=already-capturing")
             return
@@ -26,6 +35,7 @@ final class CaptureController {
         isCapturing = true
         Log.capture.info("start mode=\(mode.rawValue, privacy: .public)")
         ActivityLog.record(.captureStart, ["mode": mode.rawValue])
+        pinOnCapture = pin
         startedAt = Date()
         rememberFrontApp()
         Task {
@@ -73,6 +83,7 @@ final class CaptureController {
     // MARK: Overlay
 
     private func showOverlays(frozen: [FrozenScreen], windows: [PickableWindow], mode: Mode) {
+        guard Outside.allows("capture-overlay") else { finish(); return }
         NSApp.activate()
         let mouse = NSScreen.underMouse
         for f in frozen {
@@ -123,13 +134,14 @@ final class CaptureController {
             Log.capture.error("area.crop-failed")
             return
         }
-        ScreenshotSaver.save(crop, pixelScale: frozen.screen.backingScaleFactor)
+        ScreenshotSaver.save(crop, pixelScale: frozen.screen.backingScaleFactor, pin: pinOnCapture)
     }
 
     func finishWindow(_ window: PickableWindow, frozen: FrozenScreen, pixelRect: CGRect, withShadow: Bool) {
         finish()
         Log.capture.info("window.chosen app=\(window.app, privacy: .public) size=\(Int(pixelRect.width))x\(Int(pixelRect.height)) shadow=\(withShadow)")
         noteChosen("window")
+        let pin = pinOnCapture
         let scale = frozen.screen.backingScaleFactor
         Task {
             var image: CGImage
@@ -151,7 +163,7 @@ final class CaptureController {
                     Log.capture.error("window.shadow-failed")
                 }
             }
-            ScreenshotSaver.save(image, pixelScale: scale, source: CaptureSource(app: window.app, window: window.title))
+            ScreenshotSaver.save(image, pixelScale: scale, source: CaptureSource(app: window.app, window: window.title), pin: pin)
         }
     }
 

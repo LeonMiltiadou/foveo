@@ -5,10 +5,9 @@ import Testing
 @MainActor
 struct StudioTests {
     @Test func setupAndSettingsNavigation() {
-        #expect(WelcomeStep.welcome.previous == nil)
-        #expect(WelcomeStep.welcome.next?.next == .ready)
-        #expect(WelcomeStep.ready.previous == .connect)
-        #expect(WelcomeStep.ready.next == nil)
+        #expect(WelcomeStep.allCases == [.permission, .capture])
+        #expect(WelcomeStep(permitted: false) == .permission)
+        #expect(WelcomeStep(permitted: true) == .capture)
         #expect(SettingsSection(rawValue: "bridge") == .bridge)
         #expect(SettingsSection.allCases.map(\.title) == ["General", "AI & Chrome", "Library & Cleanup", "Shortcuts", "Advanced"])
     }
@@ -26,15 +25,13 @@ struct StudioTests {
         let recent = MenuBarPanel.recent(items, stack: store.shots)
         #expect(recent.map(\.name) == ["5", "0", "1", "2"])
         #expect(MenuBarPanel.recent([], stack: []).isEmpty)
-        let setup = BridgeSetup(saved: BridgeSettings.defaultURL)
-        #expect(MenuBarPanel.status(setup) == "Connect AI →")
-        setup.connected = true
-        setup.agents = ["Claude Code", "Cursor"]
-        setup.enabled = ["Cursor"]
-        #expect(MenuBarPanel.status(setup) == "Ready · Cursor")
-        setup.load("https://ai.example.com")
-        setup.connected = true
-        #expect(MenuBarPanel.status(setup) == "Connected · ai.example.com")
+        let activity = InboxActivity()
+        activity.online = true
+        #expect(activity.title == "Connect AI…")
+        activity.clients = ["Cursor"]
+        #expect(activity.title == "Ready · Cursor")
+        activity.destination = "https://ai.example.com"
+        #expect(activity.title == "Connected · ai.example.com")
         StatusMenu(store: store).clicked(NSStatusBarButton())
         #expect(Outside.blocked.last == "menubar-panel")
     }
@@ -182,37 +179,52 @@ struct StudioTests {
         #expect(session.pinCount == 2)
         let sendSize = NSHostingView(rootView: SendPopover(session: session)).fittingSize
         #expect(sendSize.width == 348)
-        let allApps = BridgeSetup(saved: BridgeSettings.defaultURL)
-        allApps.agents = AgentConnector.Agent.allCases.map(\.rawValue)
-        allApps.status = "Ready on this Mac"
-        allApps.connected = true
-        let guide = WelcomeView(permitted: true, login: false, setup: allApps, step: .connect) { _ in }
-        #expect(NSHostingView(rootView: guide.frame(width: 600)).fittingSize.height <= 520)
-        let remote = BridgeSetup(saved: "https://ai.example.com")
-        remote.status = "Connected · 2 live targets"
-        remote.connected = true
-        let pairing = WelcomeView(permitted: true, login: false, setup: remote, step: .connect) { _ in }
-        #expect(NSHostingView(rootView: pairing.frame(width: 600)).fittingSize.height <= 520)
-        let preview = BridgeSetup(saved: remote.saved)
-        preview.remote = false
-        preview.agents = allApps.agents
-        preview.enabled = setup.enabled
-        preview.status = setup.status
-        preview.connected = true
-        let switching = WelcomeView(permitted: true, login: false, setup: preview, step: .connect) { _ in }
-        #expect(NSHostingView(rootView: switching.frame(width: 600)).fittingSize.height <= 520)
+        let activity = InboxActivity()
+        activity.online = true
+        activity.clients = ["Cursor"]
+        activity.recent = [BatchSummary.Status.queued, .read, .resolved].enumerated().map { i, status in
+            BatchSummary(batchId: "#\(18 - i)", status: status, readBy: i == 0 ? nil : "Cursor",
+                         readAt: nil, prompt: "Review this capture", pinCount: i + 1, createdAt: Date().ISO8601Format())
+        }
+        #expect(activity.recent.map(\.label) == ["Queued", "Read by Cursor", "Resolved"])
+        setup.agents = ["Claude Desktop", "Cursor", "Claude Code", "Codex"]
+        setup.enabled = ["Claude Desktop", "Cursor"]
+        setup.activeAgents = ["Cursor"]
+        #expect(setup.agentStatus("Claude Desktop") == "Restart Claude Desktop once to finish")
+        #expect(setup.agentStatus("Cursor") == "Connected")
+        let remote = BridgeSetup(saved: BridgeSettings.defaultURL)
+        remote.remote = true
+        remote.address = "https://studio.example.ts.net:8448"
+        remote.discovery.machines = [
+            NearbyMachine(address: try BridgeClient.endpoint(remote.address), network: "Tailscale"),
+            NearbyMachine(address: try BridgeClient.endpoint("https://office.local:8448"), network: "Nearby")
+        ]
+        let blank = try sample(folder, 1)
+        let first = try #require(EditorModel(shot: blank))
+        #expect(first.showsPins)
+        first.startPinning()
+        #expect(first.showsPins && first.markup.pins.isEmpty && first.tool == .counter)
+        let controller = CaptureController()
+        let frozen = FrozenScreen(screen: try #require(NSScreen.main), image: first.base)
+        let overlay = CaptureOverlayView(frozen: frozen, windows: [], mode: .area, controller: controller)
+        let tab = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
+            isARepeat: false, keyCode: KeyCode.tab))
+        overlay.keyDown(with: tab)
+        #expect(controller.pinOnCapture)
+        #expect(overlay.chooseHUD(at: CGPoint(x: overlay.hudFrame.midX, y: overlay.hudFrame.midY)))
+        #expect(!controller.pinOnCapture)
+        controller.setPin(true)
+        let card = ShotCard(shot: shot, store: store)
+        #expect(NSHostingView(rootView: card).fittingSize == CGSize(width: Layout.cardW, height: Layout.cardH))
+        let panel = MenuBarPanel(index: LibraryIndex(), store: store, activity: activity, close: {}, send: { _ in })
+        #expect(NSHostingView(rootView: panel).fittingSize.width == 428)
         guard let dir = ProcessInfo.processInfo.environment["FOVEO_RENDERS"] else { return }
 
         func save<V: View>(_ view: V, _ name: String, _ size: CGSize, dark: Bool = false) async throws {
             let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
                 .background(Color(nsColor: .windowBackgroundColor)).environment(\.controlActiveState, .key))
             host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            // Native lists need a window for layout. It is never ordered onto a screen.
-            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
-                                  backing: .buffered, defer: true)
-            window.isReleasedWhenClosed = false
-            window.contentView = host
-            defer { window.contentView = nil }
             host.setFrameSize(size)
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(320))
@@ -223,33 +235,42 @@ struct StudioTests {
         }
 
         for step in WelcomeStep.allCases {
-            try await save(WelcomeView(permitted: false, login: false, setup: setup, step: step) { _ in },
+            try await save(WelcomeView(permitted: step == .capture, login: false) {},
                            "setup-\(step.rawValue)", CGSize(width: 600, height: 520), dark: true)
         }
-        try await save(guide, "setup-all", CGSize(width: 600, height: 520), dark: true)
-        try await save(pairing, "setup-pair", CGSize(width: 600, height: 520), dark: true)
-        try await save(switching, "setup-switch", CGSize(width: 600, height: 520), dark: true)
-        for (name, model) in [("local", preview), ("remote", remote)] {
-            let settings = SettingsContent(model: SettingsModel(), section: .constant(.bridge), setup: model)
+        for (name, state) in [("local", setup), ("remote", remote)] {
+            let settings = SettingsContent(model: SettingsModel(), section: .constant(.bridge), setup: state)
             try await save(settings, "settings-bridge-\(name)", SettingsWindowController.size)
         }
+        struct OverlayHost: NSViewRepresentable {
+            let overlay: CaptureOverlayView
+            func makeNSView(context: Context) -> CaptureOverlayView { overlay }
+            func updateNSView(_ view: CaptureOverlayView, context: Context) {}
+        }
+        try await save(OverlayHost(overlay: overlay), "overlay", CGSize(width: 840, height: 530))
+        let emptyEditor = EditorView(model: first, canvas: CanvasView(model: first), copy: {}, flatten: {},
+                                     done: {}, activity: activity)
+        try await save(emptyEditor, "pin-editor", CGSize(width: 1150, height: 655), dark: true)
         let index = LibraryIndex()
         let shots = [shot] + (try (1..<6).map { try sample(folder, $0) })
         index.show(shots.enumerated().map { i, shot in
             LibraryIndex.Item(url: shot.url, kind: .still, created: Date().addingTimeInterval(Double(-i * 3600)),
                               folder: i == 2 ? "Research" : i == 4 ? "Design" : nil, kept: i == 1, annotated: i == 0, sent: i == 2)
         })
-        let panel = MenuBarPanel(index: index, store: store, setup: setup, close: {}, send: { _ in })
-        try await save(panel, "menu", NSHostingView(rootView: panel).fittingSize, dark: true)
+        let menu = MenuBarPanel(index: index, store: store, activity: activity, close: {}, send: { _ in })
+        try await save(menu, "menu", NSHostingView(rootView: menu).fittingSize, dark: true)
         let editor = EditorView(model: model, canvas: CanvasView(model: model), copy: {}, flatten: {}, done: {})
         try await save(editor, "editor", CGSize(width: 1150, height: 655), dark: true)
         try await save(editor, "compact", CGSize(width: 700, height: 430), dark: true)
-        try await save(ShotCard(shot: shot, store: store, hovering: true), "stack",
+        try await save(card, "stack",
                        CGSize(width: Layout.cardW, height: Layout.cardH), dark: true)
         store.restoreSaved(shots: shots.prefix(3).map(\.url), recent: [])
         try await save(StackView(store: store), "badge", CGSize(width: Layout.miniW + 40, height: Layout.miniH + 40), dark: true)
         try await save(SendPopover(session: session), "send", sendSize, dark: true)
         let offline = SendPopover.Session(shots: [shot]) { throw BridgeError.notPaired(local: false) }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        try await offline.copyAndQueue(in: LocalInboxStore(directory: folder.url.appendingPathComponent(".foveo")), board: board)
         let unpaired = SendPopover(session: offline)
         try await save(unpaired, "send-setup", NSHostingView(rootView: unpaired).fittingSize, dark: true)
         try await save(LibraryView(index: index, selection: [shot.url]), "library", LibraryWindowController.size)

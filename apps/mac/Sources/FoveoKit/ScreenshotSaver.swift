@@ -9,7 +9,7 @@ enum ScreenshotSaver {
     /// Plays the shutter straight away, writes `image` as a PNG named and tagged the way macOS does, then
     /// adds it to the stack. The PNG is encoded off the main thread: a full Retina screen takes ~90 ms, and
     /// the shutter shouldn't wait for it.
-    static func save(_ image: CGImage, pixelScale: CGFloat, source: CaptureSource? = CaptureSource.frontmost()) {
+    static func save(_ image: CGImage, pixelScale: CGFloat, source: CaptureSource? = CaptureSource.frontmost(), pin: Bool = false) {
         NSSound(contentsOfFile: shutterSoundPath, byReference: true)?.play()
         let url = CaptureFile.newURL(.screenshot, ext: "png")
         let started = CFAbsoluteTimeGetCurrent()
@@ -22,6 +22,10 @@ enum ScreenshotSaver {
                 let ms = Int((CFAbsoluteTimeGetCurrent() - started) * 1000)
                 Log.capture.info("saved file=\(url.lastPathComponent, privacy: .public) pixels=\(image.width)x\(image.height) ms=\(ms)")
                 ShotStore.shared.addCapture(url, source: source)
+                if pin {
+                    let shot = ShotStore.shared.shots.first { $0.url == url } ?? Shot(url: url)
+                    EditorWindowController.open(shot, pin: true)
+                }
             } catch {
                 Log.capture.error("save.failed error=\(error.localizedDescription, privacy: .public)")
                 NSSound.beep()

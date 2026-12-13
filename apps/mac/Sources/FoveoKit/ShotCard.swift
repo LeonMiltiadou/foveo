@@ -1,12 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// One card: the thumbnail, a little info chip, and the controls that appear while you point at it.
+/// Keep the actions visible without covering the capture.
 struct ShotCard: View {
     @ObservedObject var shot: Shot
     let store: ShotStore
     @State private var hovering: Bool
-    @State private var sending = false
 
     /// `hovering` starts a card already showing its buttons, for rendering demos of it.
     init(shot: Shot, store: ShotStore, hovering: Bool = false) {
@@ -25,7 +24,7 @@ struct ShotCard: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 9))
-                    .padding(5)
+                    .padding(5).padding(.bottom, 42)
                     .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
             } else {
                 ProgressView().controlSize(.small)
@@ -48,23 +47,39 @@ struct ShotCard: View {
                 }
             )
 
-            if hovering || sending {
-                CardControls(shot: shot, store: store, sending: $sending)
-                    .transition(.opacity)
-            } else {
-                InfoChip(shot: shot)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(10)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
+            VStack {
+                if hovering {
+                    HStack {
+                        RoundIcon(symbol: "xmark", help: "Dismiss. The file stays on disk") { store.dismissByHand(shot) }
+                        Spacer()
+                        MoveControls(store: store)
+                        Spacer()
+                        RoundIcon(symbol: "trash", help: "Move to Trash") { store.trash(shot) }
+                    }.transition(.opacity)
+                }
+                Spacer()
+                HStack(spacing: 8) {
+                    if shot.isStill {
+                        Button { EditorWindowController.open(shot, pin: true) } label: {
+                            Label("Pin for AI", systemImage: "pin.fill")
+                        }.buttonStyle(StudioButton(primary: true, small: true))
+                    }
+                    Button { Actions.copy(shot) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                        .help("Copy and dismiss. Hold ⌥ to keep it on the stack")
+                    if shot.isStill {
+                        Button { Actions.edit(shot) } label: { Label("Annotate", systemImage: "pencil.tip") }
+                    } else {
+                        Button("Open") { Actions.edit(shot) }
+                    }
+                }.buttonStyle(StudioButton(small: true))
+            }.padding(10)
 
-            if let count = shot.markup?.pins.count, count > 0 {
+            if hovering, let count = shot.markup?.pins.count, count > 0 {
                 Text("\(count) pin\(count == 1 ? "" : "s")").font(.caption.bold()).monospacedDigit()
                     .foregroundStyle(FoveoTheme.cyan).padding(.horizontal, 9).frame(height: 23)
                     .background(FoveoTheme.canvas.opacity(0.94), in: Capsule())
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(.leading, hovering || sending ? 42 : 10).padding(.top, 11).allowsHitTesting(false)
+                    .padding(.leading, 42).padding(.top, 11).allowsHitTesting(false)
             }
 
             if let toast = shot.toast {
@@ -72,13 +87,11 @@ struct ShotCard: View {
             }
         }
         .environment(\.colorScheme, .dark)
-        .onChange(of: sending) { store.sendPopoverOpen = sending }
-        .onDisappear { if sending { store.sendPopoverOpen = false } }
         .frame(width: Layout.cardW, height: Layout.cardH)
         .clipShape(RoundedRectangle(cornerRadius: Layout.corner, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Layout.corner, style: .continuous)
-                .strokeBorder(hovering || sending ? FoveoTheme.cyan : .white.opacity(0.2), lineWidth: 1.5)
+                .strokeBorder(hovering ? FoveoTheme.cyan : .white.opacity(0.2), lineWidth: 1.5)
         )
         .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
     }
@@ -103,86 +116,5 @@ private struct ToastView: View {
         .shadow(radius: 8)
         .transition(.scale(scale: 0.8).combined(with: .opacity))
         .allowsHitTesting(false)
-    }
-}
-
-private struct InfoChip: View {
-    @ObservedObject var shot: Shot
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            HStack(spacing: 5) {
-                if shot.isVideo { Image(systemName: "video.fill") }
-                if shot.isVideo, let seconds = shot.duration {
-                    Text(formatDuration(seconds))
-                    Text("·").opacity(0.6)
-                }
-                if shot.kept { Image(systemName: "star.fill").foregroundStyle(.yellow) }
-                if shot.hasMarkup { Image(systemName: "pencil.tip") }
-                if let size = shot.pixelSize {
-                    Text("\(Int(size.width)) × \(Int(size.height))")
-                }
-                Text("·").opacity(0.6)
-                Text(ago(shot.created, now: context.date))
-            }
-            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-            .foregroundStyle(.white)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Color.black.opacity(0.55), in: Capsule())
-        }
-    }
-
-    private func ago(_ date: Date, now: Date) -> String {
-        let s = Int(now.timeIntervalSince(date))
-        if s < 60 { return "just now" }
-        if s < 3600 { return "\(s / 60)m ago" }
-        if s < 86400 { return "\(s / 3600)h ago" }
-        return "\(s / 86400)d ago"
-    }
-}
-
-private struct CardControls: View {
-    @ObservedObject var shot: Shot
-    let store: ShotStore
-    @Binding var sending: Bool
-
-    var body: some View {
-        ZStack {
-            LinearGradient(
-                stops: [
-                    .init(color: .black.opacity(0.5), location: 0),
-                    .init(color: .clear, location: 0.3),
-                    .init(color: .clear, location: 0.6),
-                    .init(color: .black.opacity(0.6), location: 1),
-                ],
-                startPoint: .top, endPoint: .bottom
-            )
-            .allowsHitTesting(false)
-
-            VStack {
-                HStack {
-                    RoundIcon(symbol: "xmark", help: "Dismiss. The file stays on disk") { store.dismissByHand(shot) }
-                    Spacer()
-                    MoveControls(store: store)
-                    Spacer()
-                    RoundIcon(symbol: "trash", help: "Move to Trash") { store.trash(shot) }
-                }
-                Spacer()
-                HStack(spacing: 6) {
-                    Button { Actions.copy(shot) } label: { Label("Copy", systemImage: "doc.on.doc") }
-                        .help("Copy and dismiss. Hold ⌥ to keep it on the stack")
-                    if shot.isStill {
-                        Button { Actions.edit(shot) } label: { Label("Annotate", systemImage: "pencil.tip") }
-                            .help("Open the markup editor")
-                    }
-                    Spacer(minLength: 0)
-                    if shot.isStill {
-                        SendToAI(shots: [shot], placement: .card, showing: $sending)
-                    }
-                }.buttonStyle(StudioButton(small: true, floating: true))
-            }
-            .padding(10)
-        }
     }
 }

@@ -29,9 +29,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         return editor.model
     }
 
-    static func open(_ shot: Shot) {
+    static func open(_ shot: Shot, pin: Bool = false) {
         guard Outside.allows("editor") else { return }
         if let existing = openEditors[key(shot)] {
+            if pin {
+                existing.canvas.commitText()
+                existing.model.startPinning()
+                existing.window?.makeFirstResponder(existing.canvas)
+            }
             Log.editor.debug("open.existing file=\(shot.url.lastPathComponent, privacy: .public)")
             NSApp.activate()
             existing.window?.makeKeyAndOrderFront(nil)
@@ -42,6 +47,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         Log.editor.info("open file=\(shot.url.lastPathComponent, privacy: .public) items=\(model.markup.items.count)")
+        if pin { model.startPinning() }
         let controller = EditorWindowController(model: model)
         openEditors[key(shot)] = controller
         let front = NSWorkspace.shared.frontmostApplication

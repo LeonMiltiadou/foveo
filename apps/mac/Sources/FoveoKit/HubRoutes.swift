@@ -5,6 +5,15 @@ final class HubRoutes {
     let store: LocalInboxStore
     private let token: String
     private var pairing = HubPairing()
+    // Accessed only on the hub queue. Never infer a reader from the most recent handshake.
+    private var sessions: [String: (name: String, seen: Date)] = [:]
+
+    private var clients: [JSONObject] {
+        let active = sessions.values.filter { $0.seen.timeIntervalSinceNow > -900 }
+        return Dictionary(grouping: active, by: \.name).map { name, visits in
+            ["name": name, "lastSeenAt": visits.map(\.seen).max()!.ISO8601Format()]
+        }.sorted { $0.string("name") < $1.string("name") }
+    }
 
     init(port: UInt16, store: LocalInboxStore, token: String) {
         base = URL(string: "http://127.0.0.1:\(port)")!
@@ -57,7 +66,10 @@ final class HubRoutes {
         guard HubIdentity.matches(provided, token) else { return .error(401) }
         switch (method, path) {
         case ("GET", "/health"):
-            return try .json(["ok": true, "service": "foveo", "version": "0.1.0", "targetsEnabled": false])
+            return try .json(["ok": true, "service": "foveo", "version": "0.1.0", "targetsEnabled": false,
+                              "connectedClients": clients])
+        case ("GET", "/batches"):
+            return try .json(["ok": true, "batches": store.read().summaries])
         case ("GET", "/targets"): return try .json(["enabled": false, "targets": []])
         case ("POST", "/pair/create"):
             let nonce = try pairing.createNonce()
@@ -78,8 +90,28 @@ final class HubRoutes {
             reply["ok"] = true
             return try .json(reply)
         case ("POST", "/mcp"):
-            guard let reply = InboxMCP(store: store).handle(try request.json()) else { return HubResponse(status: 202) }
-            return try .json(reply)
+            let message = try request.json()
+            let id = request.headers["mcp-session-id"] ?? ""
+            if sessions[id] != nil { sessions[id]?.seen = Date() }
+            let mcp = InboxMCP(store: store, reader: sessions[id]?.name ?? "AI")
+            guard let reply = mcp.handle(message) else { return HubResponse(status: 202) }
+            var response = try HubResponse.json(reply)
+            if message.string("method") == "initialize", reply["result"] != nil,
+               let params = message["params"] as? JSONObject, let info = params["clientInfo"] as? JSONObject {
+                let name = String(info.trimmed("name").prefix(80))
+                if !name.isEmpty && name.rangeOfCharacter(from: .controlCharacters) == nil {
+                    if sessions.count >= 128, let oldest = sessions.min(by: { $0.value.seen < $1.value.seen }) {
+                        sessions[oldest.key] = nil
+                    }
+                    let key = UUID().uuidString
+                    sessions[key] = (name, Date())
+                    response.sessionID = key
+                }
+            }
+            return response
+        case ("DELETE", "/mcp"):
+            if let id = request.headers["mcp-session-id"] { sessions[id] = nil }
+            return HubResponse(status: 204)
         case (_, "/mcp"): return .error(405)
         default: return .error(404)
         }

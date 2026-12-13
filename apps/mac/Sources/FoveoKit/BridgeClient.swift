@@ -1,25 +1,10 @@
 import Foundation
 import Security
+import FoveoTransport
 
-enum BridgeError: LocalizedError, Equatable {
-    case address, remoteAddress, keychain, notPaired(local: Bool), unauthorized, unreachable, image, pngLimit, batchLimit, rejected
-
-    var errorDescription: String? {
-        switch self {
-        case .address: "Check the address in Settings → AI & Chrome."
-        case .remoteAddress: "Enter the HTTPS address of the machine running Foveo."
-        case .keychain: "Allow Keychain access so Foveo can connect to your AI."
-        case .notPaired(true): "Open Settings → AI & Chrome to set up your AI on this Mac."
-        case .notPaired(false): "Pair your remote machine in Settings → AI & Chrome."
-        case .unauthorized: "Reconnect your inbox in Settings → AI & Chrome."
-        case .unreachable: "Can’t reach your AI inbox. Check Settings → AI & Chrome."
-        case .image: "Couldn’t read an image or its edits. Check each screenshot before sharing."
-        case .pngLimit: "A PNG exceeds 18 MiB. Capture a smaller area."
-        case .batchLimit: "The request exceeds 24 MiB. Send fewer or smaller screenshots."
-        case .rejected: "Foveo couldn’t complete the request. Check your connection and try again."
-        }
-    }
-}
+typealias BridgeClient = FoveoTransport.BridgeClient
+typealias BridgeError = FoveoTransport.BridgeError
+typealias HubIdentity = FoveoTransport.HubIdentity
 
 /// A manual pairing belongs to one endpoint. Changing the URL cannot forward another bridge's token.
 enum BridgeSettings {
@@ -86,59 +71,8 @@ struct BridgeReceipt: Decodable {
     let targetName: String?
 }
 
-/// Never forward custom authentication headers or captures through a redirect.
-private final class NoRedirects: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
-struct BridgeClient: Sendable {
-    static let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
-    private let base: URL
-    let token: String
-
-    static func local(_ url: URL) -> Bool {
-        ["127.0.0.1", "localhost", "[::1]"].contains(url.host?.lowercased())
-    }
-
-    static func endpoint(_ address: String) throws -> URL {
-        guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines), encodingInvalidCharacters: false),
-              let host = url.host, !host.isEmpty, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-              (1...65535).contains(url.port ?? 80),
-              url.scheme == "https" || (url.scheme == "http" && local(url)) else { throw BridgeError.address }
-        return url
-    }
-
-    init(url: URL, manualToken: String, config: URL = LocalInboxStore.directory
-        .appendingPathComponent("config.json")) throws {
-        base = try Self.endpoint(url.absoluteString)
-        var value = manualToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.isEmpty && Self.local(url) {
-            struct Pairing: Decodable { let token: String }
-            if let data = try? Data(contentsOf: config), let pairing = try? JSONDecoder().decode(Pairing.self, from: data) {
-                value = pairing.token.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-        }
-        guard !value.isEmpty, value.rangeOfCharacter(from: .controlCharacters) == nil else { throw BridgeError.notPaired(local: Self.local(url)) }
-        token = value
-    }
-
-    func request(_ path: String, body: Data? = nil) -> URLRequest {
-        var request = URLRequest(url: base.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData,
-                                 timeoutInterval: body == nil ? 5 : 30)
-        request.setValue(token, forHTTPHeaderField: "X-Foveo-Token")
-        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        if let body {
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = body
-        }
-        return request
-    }
-
-    private func fetch<T: Decodable>(_ path: String, body: Data? = nil) async throws -> T {
+extension BridgeClient {
+    private func fetch<T: Decodable>(_ path: String, body: Data? = nil, missing: T? = nil) async throws -> T {
         let result: (Data, URLResponse)
         do { result = try await Self.session.data(for: request(path, body: body)) }
         catch { throw BridgeError.unreachable }
@@ -146,6 +80,9 @@ struct BridgeClient: Sendable {
         case 200, 201:
             guard let value = try? JSONDecoder().decode(T.self, from: result.0) else { throw BridgeError.rejected }
             return value
+        case 404:
+            if let missing { return missing }
+            throw BridgeError.rejected
         case 413: throw BridgeError.batchLimit
         case 401, 403: throw BridgeError.unauthorized
         default: throw BridgeError.rejected
@@ -162,10 +99,31 @@ struct BridgeClient: Sendable {
         Self.local(base) ? "this Mac" : (base.host ?? "the remote machine")
     }
 
-    func checkHealth() async throws {
-        struct Health: Decodable { let ok: Bool; let service: String }
+    func checkHealth() async throws { _ = try await connectedClients() }
+
+    func connectedClients() async throws -> [String] {
+        struct Health: Decodable {
+            struct Client: Decodable {
+                let name: String
+                enum Fields: String, CodingKey { case name }
+                init(from decoder: Decoder) throws {
+                    if let text = try? decoder.singleValueContainer().decode(String.self) { name = text }
+                    else { name = try decoder.container(keyedBy: Fields.self).decode(String.self, forKey: .name) }
+                }
+            }
+            let ok: Bool
+            let service: String
+            let connectedClients: [Client]?
+        }
         let health: Health = try await fetch("health")
         guard health.ok, health.service == "foveo" else { throw BridgeError.rejected }
+        return health.connectedClients?.map(\.name) ?? []
+    }
+
+    func batches() async throws -> [BatchSummary] {
+        struct List: Decodable { let batches: [BatchSummary] }
+        let result: List = try await fetch("batches", missing: List(batches: []))
+        return result.batches
     }
 
     func connectedTargets() async throws -> [BridgeTarget] {
@@ -173,6 +131,7 @@ struct BridgeClient: Sendable {
         return try await targets()
     }
 
+    var isLocalInbox: Bool { Self.local(base) }
     var isDefaultInbox: Bool { base.absoluteString == BridgeSettings.defaultURL }
 
     func send(_ batch: DesktopBatch) async throws -> BridgeReceipt {
@@ -251,19 +210,6 @@ struct PairLink {
 }
 
 extension BridgeClient {
-    func verifyLocalBridge() async throws {
-        let challenge = try randomHex(16)
-        var request = URLRequest(url: base.appendingPathComponent("identify")
-            .appending(queryItems: [URLQueryItem(name: "challenge", value: challenge)]), timeoutInterval: 2)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        let (data, response) = try await Self.session.data(for: request)
-        struct Identity: Decodable { let service: String; let proof: String }
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let item = try? JSONDecoder().decode(Identity.self, from: data), item.service == "foveo",
-              HubIdentity.matches(item.proof, HubIdentity.proof(token, challenge: challenge))
-        else { throw BridgeError.unauthorized }
-    }
-
     func chromePairURL() async throws -> URL {
         try await verifyLocalBridge()
         struct Pair: Decodable { let nonce: String }
@@ -274,22 +220,5 @@ extension BridgeClient {
         parts.fragment = pair.nonce
         guard let url = parts.url else { throw BridgeError.address }
         return url
-    }
-}
-
-extension BridgeClient {
-    // A local Claude Desktop server uses newline-delimited JSON. No secrets in process arguments.
-    func relay(_ line: String) async throws -> Data? {
-        var outbound = request("mcp", body: Data(line.utf8))
-        outbound.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
-        let (data, response) = try await Self.session.data(for: outbound)
-        if (response as? HTTPURLResponse)?.statusCode == 202 { return nil }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BridgeError.rejected }
-        if response.mimeType == "text/event-stream" {
-            let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
-            guard let event = lines.first(where: { $0.hasPrefix("data:") }) else { throw BridgeError.rejected }
-            return Data(event.dropFirst(5).utf8)
-        }
-        return data
     }
 }

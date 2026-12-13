@@ -5,20 +5,20 @@ struct BridgeSettingsView: View {
 
     var body: some View {
         ScrollView {
-            BridgeControls(setup: setup, welcome: false).padding(20)
+            BridgeControls(setup: setup).padding(20)
         }
     }
 }
 
 struct BridgeControls: View {
     @Bindable var setup: BridgeSetup
-    let welcome: Bool
     @AppStorage(BridgeSettings.urlKey) private var savedAddress = BridgeSettings.defaultURL
 
-    @State private var copied = false
+    @State private var refreshID = 0
+    @FocusState private var codeFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: welcome ? 8 : 14) {
+        VStack(alignment: .leading, spacing: 14) {
             Picker("Destination", selection: $setup.remote) {
                 Text("This Mac").tag(false)
                 Text("Remote Machine").tag(true)
@@ -26,7 +26,10 @@ struct BridgeControls: View {
             if setup.remote { remote } else { local }
         }
         .disabled(setup.checking)
-        .task(id: setup.remote) { await setup.refresh() }
+        .task(id: setup.remote) {
+            await setup.refresh()
+            if !setup.remote { await setup.followHandshakes() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if setup.token.isEmpty && setup.code.isEmpty { Task { await setup.refresh() } }
         }
@@ -68,14 +71,20 @@ struct BridgeControls: View {
             if setup.agents.isEmpty {
                 Text("Open your AI app once, then refresh to find it here.").foregroundStyle(.secondary)
             } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: welcome ? 3 : 2), spacing: 7) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 2), spacing: 7) {
                     ForEach(setup.agents, id: \.self) { name in
                         Toggle(isOn: Binding(get: { setup.enabled.contains(name) },
                                              set: { setup.toggle(name, on: $0) })) {
-                            Text(name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(name).fontWeight(.medium)
+                                if let message = setup.agentStatus(name) {
+                                    Text(message).font(.caption).foregroundStyle(setup.activeAgents.contains(name)
+                                        ? Color(nsColor: .systemGreen) : .secondary).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .toggleStyle(.switch).controlSize(.small)
-                        .padding(.horizontal, welcome ? 7 : 12).frame(height: welcome ? 32 : 42)
+                        .padding(.horizontal, 10).frame(minHeight: 54)
                         .studioCard(radius: 9, fill: setup.enabled.contains(name)
                                 ? FoveoTheme.cyan.opacity(0.13) : Color.primary.opacity(0.045))
                     }
@@ -95,42 +104,49 @@ struct BridgeControls: View {
     }
 
     @ViewBuilder private var remote: some View {
-        VStack(alignment: .leading, spacing: welcome ? 5 : 8) {
-            Text("1. Enter the other machine’s address & get a code").font(.headline)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Nearby & Tailscale Machines").font(.headline)
+                Spacer()
+                Button { refreshID += 1 } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless).help("Look again").accessibilityLabel("Refresh machines")
+            }
+            if setup.discovery.machines.isEmpty {
+                Text("No machines found yet. You can also enter an HTTPS address.")
+                    .foregroundStyle(.secondary).font(.callout)
+            }
+            ForEach(setup.discovery.machines) { machine in
+                Button {
+                    setup.useToken = false
+                    setup.address = machine.address.absoluteString
+                    codeFocused = true
+                } label: {
+                    HStack {
+                        Label(machine.title, systemImage: "desktopcomputer").fontWeight(.medium)
+                        Spacer()
+                        Image(systemName: setup.address == machine.address.absoluteString ? "checkmark.circle.fill" : "chevron.right")
+                            .foregroundStyle(FoveoTheme.ink)
+                    }.padding(12).studioCard(radius: 9).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(machine.address.absoluteString)
+            }
+            Divider().padding(.vertical, 4)
             HStack {
                 Text("Machine address")
                 TextField("https://your-host:8448", text: $setup.address)
                     .accessibilityLabel("Machine address")
                     .onChange(of: setup.address) {
-                        copied = false
                         setup.token = ""
                         setup.code = ""
                         if setup.address != setup.saved { setup.status = nil; setup.connected = false }
                     }
             }
-            Text("Run this on the other machine to generate a 5-minute code and link:")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                Text(verbatim: setup.pairCommand).font(.system(size: 12, design: .monospaced))
-                    .lineLimit(welcome ? 3 : nil).textSelection(.enabled).help(setup.pairCommand)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button(copied ? "Copied" : "Copy") {
-                    NSPasteboard.general.clearContents()
-                    copied = NSPasteboard.general.setString(setup.pairCommand, forType: .string)
-                }
-                .buttonStyle(StudioButton(small: true))
-                .task(id: copied) {
-                    guard copied else { return }
-                    try? await Task.sleep(for: .seconds(2))
-                    if !Task.isCancelled { copied = false }
-                }
-            }.padding(9).studioCard(radius: 8)
         }.textFieldStyle(.roundedBorder)
+            .task(id: refreshID) { await setup.discovery.run() }
         Divider()
-        VStack(alignment: .leading, spacing: welcome ? 5 : 8) {
-            Text("2. Connect").font(.headline)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Pair this machine").font(.headline)
             if !setup.useToken {
-                Text("Click the foveo://pair link it prints, or enter the 6-character code:")
+                Text("Ask your AI for a Foveo pairing link. Open the foveo://pair link in chat or enter its six-character code.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             HStack {
@@ -139,9 +155,8 @@ struct BridgeControls: View {
                     SecureField("Paste your token", text: $setup.token).accessibilityLabel("Access token")
                 } else {
                     Text("Pairing code")
-                    TextField("F7K-29M", text: $setup.code).font(.system(.body, design: .monospaced))
+                    TextField("ABC-234", text: $setup.code).focused($codeFocused).font(.system(.body, design: .monospaced))
                         .accessibilityLabel("Six-character pairing code").frame(width: 112)
-                    Text("Valid for 5 min").font(.callout).foregroundStyle(.secondary)
                     Spacer()
                 }
                 Button("Connect") { Task { await setup.check(.save) } }
@@ -171,7 +186,7 @@ struct BridgeControls: View {
             if setup.connected {
                 StatusPill(title: message).help(message)
             } else {
-                Label(message, systemImage: "info.circle").lineLimit(welcome ? 2 : nil).help(message)
+                Label(message, systemImage: "info.circle").help(message)
             }
         } else if !setup.remote {
             Label("Checking inbox…", systemImage: "circle.dotted")

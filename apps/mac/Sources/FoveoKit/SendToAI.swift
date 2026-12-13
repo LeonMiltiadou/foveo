@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SendToAI: View {
-    enum Placement { case card, header, editor, library }
+    enum Placement { case header, editor, library }
 
     let shots: () -> [Shot]
     let placement: Placement
@@ -104,7 +104,8 @@ struct SendPopover: View {
         let pinCount: Int
         enum State {
             case checking
-            case needsSetup(String)
+            case fallback
+            case copied
             case connected([BridgeTarget])
             case sent(String)
         }
@@ -130,18 +131,50 @@ struct SendPopover: View {
                 state = .checking
             } catch {
                 client = nil
-                if case BridgeError.notPaired = error {
-                    state = .needsSetup("Connect an AI app to send screenshots and notes. You can also paste the image into any chat.")
-                } else {
-                    state = .needsSetup(error.localizedDescription)
-                }
+                state = .fallback
             }
+        }
+
+        // Use the exact rendered bytes for the inbox and clipboard, including redactions.
+        func copyAndQueue(in store: LocalInboxStore, board: NSPasteboard, note: String = "",
+                          rendered: DesktopBatch? = nil) async throws {
+            guard !sending else { return }
+            sending = true
+            defer { sending = false }
+            let inputs = shots.map(DesktopBatch.Input.init)
+            let (batch, id) = try await Task.detached(priority: .userInitiated) {
+                let batch = try rendered ?? DesktopBatch(inputs, note: note)
+                _ = try store.prepare()
+                guard var json = try JSONSerialization.jsonObject(with: batch.encoded()) as? JSONObject else {
+                    throw BridgeError.image
+                }
+                json["targetId"] = nil
+                json["targetName"] = nil
+                return (batch, try store.submit(json).string("batchId"))
+            }.value
+            var lines = ["Review Foveo batch \(id) · \(batch.appName)"]
+            if !note.isEmpty { lines.append(note) }
+            for pin in batch.pins {
+                lines.append("Screenshot \(pin.captureIndex + 1) · Pin #\(pin.number) (\(Int(pin.x)), \(Int(pin.y))) · \(pin.note)")
+            }
+            lines.append("Use the attached screenshots to address the feedback and verify the changes.")
+            let items = try batch.captures.enumerated().map { index, capture in
+                let item = NSPasteboardItem()
+                guard let bytes = Data(base64Encoded: String(capture.screenshotDataUrl.dropFirst("data:image/png;base64,".count))),
+                      item.setData(bytes, forType: .png) else { throw BridgeError.image }
+                if index == 0 { item.setString(lines.joined(separator: "\n"), forType: .string) }
+                return item
+            }
+            board.clearContents()
+            guard board.writeObjects(items) else { throw BridgeError.image }
+            shots.forEach { Usage.used($0.url, how: "send-to-ai") }
+            state = .copied
         }
 
         func sendFailed(_ error: Error) {
             switch error as? BridgeError {
             case .unauthorized, .unreachable, .notPaired, .rejected:
-                state = .needsSetup(error.localizedDescription)
+                state = .fallback
             default:
                 errorMessage = error.localizedDescription
             }
@@ -173,19 +206,30 @@ struct SendPopover: View {
                     Spacer()
                     cancelButton
                 }
-            case .needsSetup(let message):
-                Text(message).foregroundStyle(.secondary).padding(12).studioCard(fill: FoveoTheme.panel)
-                if let error = session.errorMessage { Text(error).foregroundStyle(.secondary) }
+            case .fallback:
+                if let error = session.errorMessage {
+                    Text(error).foregroundStyle(.secondary)
+                    HStack {
+                        Button("Try Again") { Task { await fallback() } }
+                        cancelButton
+                    }
+                } else {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("Preparing your screenshot and prompt…")
+                    }
+                }
+            case .copied:
+                Label("Copied for AI · Connect an agent for 1-click send", systemImage: "checkmark.circle.fill")
+                    .font(.callout).foregroundStyle(FoveoTheme.cyan).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button("Connect AI…") {
                         dismiss()
                         SettingsWindowController.showBridge()
-                    }.buttonStyle(StudioButton(primary: true, small: true)).keyboardShortcut(.defaultAction)
-                    Button(shots.count > 1 ? "Copy Images Instead" : "Copy Image Instead", action: copyImages)
-                        .buttonStyle(StudioButton(small: true))
+                    }.buttonStyle(.link)
                     Spacer()
+                    Button("Done", action: dismiss).buttonStyle(.plain)
                 }
-                HStack { Spacer(); cancelButton }
             case .connected(let targets):
                 if session.pinCount > 0 {
                     Label("\(session.pinCount) pin note\(session.pinCount == 1 ? "" : "s") attached",
@@ -225,13 +269,18 @@ struct SendPopover: View {
         // Report the full ideal height to the popover even under its previous size proposal.
         .fixedSize(horizontal: false, vertical: true)
         .task {
-            guard !Outside.isInert, case .checking = session.state, let bridge = session.client else { return }
+            guard Outside.allows("send-to-ai") else { return }
+            if case .fallback = session.state { return await fallback() }
+            guard case .checking = session.state, let bridge = session.client else { return }
             do {
                 if bridge.isDefaultInbox { _ = try await LocalInbox.shared.ready() }
-                let targets = try await bridge.connectedTargets()
+                let clients = try await bridge.connectedClients()
+                try Task.checkCancellation()
+                let targets = try await bridge.targets()
+                if bridge.isLocalInbox && clients.isEmpty && targets.isEmpty && !Task.isCancelled { return await fallback() }
                 if !Task.isCancelled { session.state = .connected(targets) }
             } catch {
-                if !Task.isCancelled { session.state = .needsSetup(error.localizedDescription) }
+                if !Task.isCancelled { await fallback() }
             }
         }
     }
@@ -240,18 +289,18 @@ struct SendPopover: View {
         Button("Cancel") { dismiss() }.buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(.cancelAction)
     }
 
-    private func copyImages() {
+    private func fallback(_ rendered: DesktopBatch? = nil) async {
+        session.errorMessage = nil
+        session.state = .fallback
         do {
-            var pins: [DesktopBatch.Pin] = []
-            let items = try shots.enumerated().map { index, shot in
-                let image = try DesktopBatch.render(.init(shot), index: index, pins: &pins)
-                return NSImage(cgImage: image, size: .zero)
-            }
-            Clipboard.board.clearContents()
-            guard Clipboard.board.writeObjects(items) else { throw BridgeError.image }
-            shots.forEach { Usage.used($0.url, how: "copy") }
+            try await session.copyAndQueue(in: LocalInboxStore(directory: LocalInboxStore.directory),
+                                           board: Clipboard.board, note: note, rendered: rendered)
+            LibraryIndex.shared.scheduleRescan()
+            try await Task.sleep(for: .seconds(5))
             dismiss()
-        } catch { session.errorMessage = error.localizedDescription }
+        } catch {
+            if !Task.isCancelled { session.errorMessage = error.localizedDescription }
+        }
     }
 
     private func send() {
@@ -266,7 +315,16 @@ struct SendPopover: View {
                 let batch = try await Task.detached(priority: .userInitiated) {
                     try DesktopBatch(inputs, note: note, target: target)
                 }.value
-                let result = try await bridge.send(batch)
+                let result: BridgeReceipt
+                do { result = try await bridge.send(batch) }
+                catch {
+                    session.sendFailed(error)
+                    if case .fallback = session.state {
+                        session.sending = false
+                        await fallback(batch)
+                    }
+                    return
+                }
                 Clipboard.write(string: result.prompt)
                 shots.forEach { Usage.used($0.url, how: "send-to-ai") }
                 LibraryIndex.shared.scheduleRescan()

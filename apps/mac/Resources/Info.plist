@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSBonjourServices</key><array><string>_foveo._tcp</string></array>
+    <key>NSLocalNetworkUsageDescription</key><string>Find nearby Foveo machines for pairing and announce this Mac to other Foveo users.</string>
     <key>CFBundleURLTypes</key>
     <array><dict>
         <key>CFBundleURLName</key><string>io.github.leonmiltiadou.foveo.pair</string>

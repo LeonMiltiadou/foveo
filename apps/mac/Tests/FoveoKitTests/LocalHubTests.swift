@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import FoveoKit
 
@@ -46,6 +46,70 @@ private struct TestInbox {
 }
 
 extension BridgeTests {
+    @Test(.timeLimit(.minutes(1))) func compiledProxyTracksRealReceipts() async throws {
+        let inbox = try await TestInbox()
+        defer { inbox.hub.stop() }
+        _ = try await inbox.call("batches", status: 401, auth: nil)
+        let shot = Shot(url: try picture(inbox.folder, "batch", note: "Align"))
+        _ = try await inbox.client.send(DesktopBatch([.init(shot)], note: "Review"))
+        #expect(try await inbox.client.batches().first?.status == .queued)
+        let process = Process()
+        process.executableURL = DevApp.root.appendingPathComponent(".build/debug/foveo-mcp")
+        process.environment = ["FOVEO_HOME": inbox.hub.store.directory.path, "FOVEO_PORT": String(try #require(inbox.url.port))]
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        func rpc(_ id: Int, _ method: String, _ params: JSONObject = [:]) throws -> JSONObject {
+            let message: JSONObject = ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
+            try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data([10]))
+            var data = Data()
+            while data.last != 10 {
+                let chunk = output.fileHandleForReading.availableData
+                try #require(!chunk.isEmpty)
+                data.append(chunk)
+            }
+            let reply = try #require(JSONSerialization.jsonObject(with: data) as? JSONObject)
+            #expect(reply["id"] as? Int == id)
+            return try #require(reply["result"] as? JSONObject)
+        }
+        _ = try rpc(1, "initialize", ["clientInfo": ["name": "Cursor", "version": "1"]])
+        #expect(try await inbox.client.connectedClients() == ["Cursor"])
+        try input.fileHandleForWriting.write(contentsOf: Data("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".utf8))
+        let list = try rpc(2, "tools/list")
+        #expect((list["tools"] as? [JSONObject])?.count == 3)
+        _ = try await inbox.rpc("initialize", ["clientInfo": ["name": "Codex"]])
+        _ = try rpc(3, "tools/call", ["name": "get_pins", "arguments": ["batchId": "#1"]])
+        let batch = try #require(try await inbox.client.batches().first)
+        #expect(batch.status == .read && batch.readBy == "Cursor" && batch.readAt != nil)
+        #expect(batch.pinCount == 1 && !batch.prompt.isEmpty && !batch.createdAt.isEmpty)
+        _ = try rpc(4, "tools/call", ["name": "resolve_pins", "arguments": ["batchId": "#1"]])
+        #expect(try await inbox.client.batches().first?.status == .resolved)
+        try input.fileHandleForWriting.close()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        #expect(try await inbox.client.connectedClients() == ["Codex"])
+    }
+
+    @Test func unpairedSendCopiesRenderedPNGAndNotesAndQueuesLocally() async throws {
+        let home = try TempFolder()
+        let shot = Shot(url: try picture(home, "feedback", note: "Tighten spacing"))
+        let session = SendPopover.Session(shots: [shot]) { throw BridgeError.notPaired(local: false) }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let store = LocalInboxStore(directory: home.url.appendingPathComponent(".foveo"))
+        try await session.copyAndQueue(in: store, board: board)
+        let summary = try #require(store.read().summaries.first)
+        #expect(summary.string("status") == "queued")
+        let text = try #require(board.string(forType: .string))
+        #expect(text.contains("Pin #1") && text.contains("Tighten spacing"))
+        let png = try #require(board.data(forType: .png))
+        let rendered = try DesktopBatch([.init(shot)], note: "")
+        #expect("data:image/png;base64," + png.base64EncodedString() == rendered.captures[0].screenshotDataUrl)
+        if case .copied = session.state {} else { Issue.record("Missing copy confirmation") }
+    }
+
     @Test(.timeLimit(.minutes(1))) func cliAndSDKReadTheSameInbox() async throws {
         let inbox = try await TestInbox()
         defer { inbox.hub.stop() }
@@ -110,6 +174,8 @@ extension BridgeTests {
                                    "screenshotDataUrl": batch.captures[0].screenshotDataUrl]
         _ = try await inbox.call("pins", browser, status: 201, auth: "X-Pin-Token", origin: "chrome-extension://example")
         let directory = try await inbox.tool("get_pins")
+        let unread = try await inbox.client.batches()
+        #expect(unread.map(\.status) == [.queued, .queued])
         #expect(directory["structuredContent"] == nil)
         #expect((directory["content"] as? [JSONObject])?.count == 1)
         let chrome = try await inbox.tool("get_pins", ["batchId": "#3"])

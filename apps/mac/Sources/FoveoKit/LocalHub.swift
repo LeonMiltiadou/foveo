@@ -1,6 +1,5 @@
 import Foundation
 import Network
-import CryptoKit
 
 /// One request per connection. The listener, connections, pairing state and store operations
 /// all run on the same queue. No capture decoding, file locking or I/O on the main actor.
@@ -20,7 +19,13 @@ final class LocalHub: @unchecked Sendable {
     }
 
     func start(port: UInt16 = 0, preparedToken: String? = nil) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
+        // Tests may only create an isolated, ephemeral loopback listener.
+        let isolated = port == 0 && store.directory.resolvingSymlinksInPath().path.hasPrefix(
+            FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/")
+        let allowed = await MainActor.run { Outside.allows("local-hub") }
+        guard isolated || allowed else { throw BridgeError.unreachable }
+        let advertise = await MainActor.run { !isolated && Outside.allows("peer-discovery") }
+        return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
                     guard self.listener == nil else { throw InboxError.busy }
@@ -42,6 +47,8 @@ final class LocalHub: @unchecked Sendable {
                             }
                             let routes = HubRoutes(port: port, store: self.store, token: token)
                             self.routes = routes
+                            // Start local service first. Discovery must never block local AI.
+                            if advertise { server?.service = NWListener.Service(name: nil, type: "_foveo._tcp") }
                             pending.resume(returning: routes.base)
                         case .failed, .cancelled, .waiting:
                             startup.pending = nil
@@ -153,6 +160,7 @@ struct HubResponse {
     let status: Int
     var body = Data()
     var html = false
+    var sessionID: String?
 
     static func json(_ value: JSONObject, _ status: Int = 200) throws -> Self {
         try Self(status: status, body: JSONSerialization.data(withJSONObject: value, options: .withoutEscapingSlashes))
@@ -168,6 +176,7 @@ struct HubResponse {
                      "Content-Length: \(body.count)", "Connection: close", "Cache-Control: no-store",
                      "Content-Type: \(html ? "text/html" : "application/json"); charset=utf-8",
                      "Referrer-Policy: no-referrer", "X-Frame-Options: DENY", "X-Content-Type-Options: nosniff"]
+        if let sessionID { lines.append("Mcp-Session-Id: \(sessionID)") }
         if html { lines.append("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'") }
         if let origin {
             lines += ["Access-Control-Allow-Origin: \(origin)", "Vary: Origin",
@@ -175,18 +184,5 @@ struct HubResponse {
                       "Access-Control-Allow-Headers: Content-Type, X-Foveo-Token, X-Pin-Token, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID"]
         }
         return Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8) + body
-    }
-}
-
-enum HubIdentity {
-    static func proof(_ token: String, challenge: String) -> String {
-        HMAC<SHA256>.authenticationCode(for: Data("foveo-identify:\(challenge)".utf8),
-                                        using: SymmetricKey(data: Data(token.utf8)))
-            .map { String(format: "%02x", $0) }.joined()
-    }
-
-    static func matches(_ provided: String, _ expected: String) -> Bool {
-        guard provided.utf8.count == expected.utf8.count else { return false }
-        return zip(provided.utf8, expected.utf8).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
     }
 }

@@ -46,6 +46,7 @@ extension LocalInboxStore.Snapshot {
 
 struct InboxMCP {
     let store: LocalInboxStore
+    var reader = "AI"
     static let tools: [JSONObject] = {
         let string = ["type": "string"], boolean = ["type": "boolean"]
         func tool(_ name: String, _ description: String, _ properties: JSONObject) -> JSONObject {
@@ -162,6 +163,8 @@ struct InboxMCP {
             lines.append("Screenshot \(images.count + 1) (Batch \(record.string("batchId"))) \(labels)")
             images.append(["type": "image", "mimeType": "image/png", "data": png.base64EncodedString()])
         }
+        let unread = view.batches.compactMap { id, batch in batch["readAt"] == nil ? id : nil }
+        try store.markRead(batchIDs: unread, by: reader)
         let info: JSONObject = ["pins": view.pins, "batches": batches, "captures": captures]
         return ["content": [["type": "text", "text": lines.joined(separator: "\n")]] + images, "structuredContent": info]
     }

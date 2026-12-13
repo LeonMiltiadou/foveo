@@ -10,12 +10,13 @@ final class HotKeys {
     private var handlers: [UInt32: () -> Void] = [:]
     private var installed = false
 
-    /// Foveo's capture shortcuts, all ⇧⌘ plus a digit. Listed in the order Settings shows them.
+    /// Foveo's capture shortcuts, all ⇧⌘ plus a key. Listed in the order Settings shows them.
     enum Key: CaseIterable {
-        case four, eight, nine
+        case pin, four, eight, nine
 
         var keyCode: UInt32 {
             switch self {
+            case .pin: UInt32(kVK_ANSI_A)
             case .four: UInt32(kVK_ANSI_4)
             case .eight: UInt32(kVK_ANSI_8)
             case .nine: UInt32(kVK_ANSI_9)
@@ -28,6 +29,7 @@ final class HotKeys {
         /// How the shortcut is written in menus and Settings, e.g. "⇧⌘4".
         var label: String {
             switch self {
+            case .pin: "⇧⌘A"
             case .four: "⇧⌘4"
             case .eight: "⇧⌘8"
             case .nine: "⇧⌘9"
@@ -37,6 +39,7 @@ final class HotKeys {
         /// What it does, as Settings lists it.
         var summary: String {
             switch self {
+            case .pin: "Capture & Pin for AI"
             case .four: "Area, on a frozen screen"
             case .eight: "Window"
             case .nine: "Full screen"
