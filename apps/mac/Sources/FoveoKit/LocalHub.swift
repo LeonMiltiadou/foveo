@@ -157,10 +157,15 @@ struct HubResponse {
     let status: Int
     var body = Data()
     var html = false
+    var contentType: String?
     var sessionID: String?
 
     static func json(_ value: JSONObject, _ status: Int = 200) throws -> Self {
         try Self(status: status, body: JSONSerialization.data(withJSONObject: value, options: .withoutEscapingSlashes))
+    }
+
+    static func png(_ data: Data) -> Self {
+        Self(status: 200, body: data, contentType: "image/png")
     }
 
     static func error(_ status: Int) -> Self {
@@ -169,9 +174,10 @@ struct HubResponse {
     }
 
     func bytes(origin: String?) -> Data {
+        let mime = contentType ?? "\(html ? "text/html" : "application/json"); charset=utf-8"
         var lines = ["HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))",
                      "Content-Length: \(body.count)", "Connection: close", "Cache-Control: no-store",
-                     "Content-Type: \(html ? "text/html" : "application/json"); charset=utf-8",
+                     "Content-Type: \(mime)",
                      "Referrer-Policy: no-referrer", "X-Frame-Options: DENY", "X-Content-Type-Options: nosniff"]
         if let sessionID { lines.append("Mcp-Session-Id: \(sessionID)") }
         if html { lines.append("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'") }

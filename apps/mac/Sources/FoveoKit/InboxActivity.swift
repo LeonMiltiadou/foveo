@@ -1,21 +1,41 @@
+import AppKit
 import SwiftUI
 
-struct BatchSummary: Decodable, Identifiable {
+struct BatchPin: Codable, Identifiable, Equatable, Hashable {
+    let id: String
+    var number: Int
+    var note: String
+    var status: String
+}
+
+struct BatchSummary: Decodable, Identifiable, Equatable {
     enum Status: String, Decodable { case queued, read, resolved }
     let batchId: String
-    let status: Status
+    var status: Status
     let readBy: String?
     let readAt: String?
     let prompt: String
     let pinCount: Int
     let createdAt: String
     var title: String? = nil
+    var source: String? = nil
+    var sourceLabel: String? = nil
+    var pageUrl: String? = nil
+    var note: String? = nil
+    var targetName: String? = nil
+    var resolvedAt: String? = nil
+    var hasThumbnail: Bool? = nil
+    var pins: [BatchPin]? = nil
     var id: String { batchId }
 
-    var createdDate: Date? {
-        (try? Date(createdAt, strategy: .iso8601)) ??
-            (try? Date(createdAt, strategy: .iso8601.time(includingFractionalSeconds: true)))
+    static func parseISO8601(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        return LocalInboxStore.parseDate(value)
     }
+
+    var createdDate: Date? { Self.parseISO8601(createdAt) }
+    var readDate: Date? { Self.parseISO8601(readAt) }
+    var resolvedDate: Date? { Self.parseISO8601(resolvedAt) }
 
     var label: String {
         switch status {
@@ -47,6 +67,67 @@ final class InboxActivity {
     var clients: [String] = []
     var recent: [BatchSummary] = []
     var receiptsUnavailable = false
+    @ObservationIgnored var clientProvider: (() throws -> BridgeClient)?
+    @ObservationIgnored private var thumbnailCache: [String: NSImage] = [:]
+    @ObservationIgnored private var thumbnailOrder: [String] = []
+    @ObservationIgnored private var inFlightThumbnails: [String: Task<NSImage?, Never>] = [:]
+
+    private func normalizedDestination(_ value: String) -> String {
+        var trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.count > 1 && trimmed.hasSuffix("/") { trimmed.removeLast() }
+        return trimmed
+    }
+
+    private func thumbnailKey(_ batchId: String) -> String {
+        normalizedDestination(destination) + "|" + batchId
+    }
+
+    func cachedThumbnail(for batchId: String) -> NSImage? {
+        thumbnailCache[thumbnailKey(batchId)]
+    }
+
+    func cacheThumbnail(_ image: NSImage, for batchId: String) {
+        let key = thumbnailKey(batchId)
+        if thumbnailCache[key] == nil {
+            thumbnailOrder.append(key)
+            if thumbnailOrder.count > 120 {
+                let evicted = thumbnailOrder.removeFirst()
+                thumbnailCache.removeValue(forKey: evicted)
+            }
+        }
+        thumbnailCache[key] = image
+    }
+
+    private func resolveClient(connect: (() throws -> BridgeClient)? = nil) async throws -> BridgeClient {
+        if let explicit = connect ?? clientProvider { return try explicit() }
+        if normalizedDestination(destination) == BridgeSettings.defaultURL {
+            return try await LocalInbox.shared.ready()
+        }
+        return try BridgeSettings.client()
+    }
+
+    func loadThumbnail(for batch: BatchSummary, connect: (() throws -> BridgeClient)? = nil) async -> NSImage? {
+        if let hit = cachedThumbnail(for: batch.batchId) { return hit }
+        guard batch.hasThumbnail == true else { return nil }
+        let provider = connect ?? clientProvider
+        guard provider != nil || Outside.allows("inbox-activity") else { return nil }
+        let key = thumbnailKey(batch.batchId)
+        if let existing = inFlightThumbnails[key] {
+            return await existing.value
+        }
+        let batchId = batch.batchId
+        let task = Task<NSImage?, Never> { @MainActor [weak self] in
+            guard let self else { return nil }
+            defer { self.inFlightThumbnails.removeValue(forKey: key) }
+            guard let client = try? await self.resolveClient(connect: provider),
+                  let data = try? await client.thumbnailData(for: batchId),
+                  let image = NSImage(data: data) else { return nil }
+            self.cacheThumbnail(image, for: batchId)
+            return image
+        }
+        inFlightThumbnails[key] = task
+        return await task.value
+    }
 
     func refreshReceipts(_ fetch: () async throws -> [BatchSummary]) async {
         do {
@@ -60,19 +141,74 @@ final class InboxActivity {
     }
 
     func refreshNow(connect: (() throws -> BridgeClient)? = nil) async {
-        guard connect != nil || Outside.allows("inbox-activity") else { return }
+        let provider = connect ?? clientProvider
+        guard provider != nil || Outside.allows("inbox-activity") else { return }
         do {
-            let client: BridgeClient
-            if let connect {
-                client = try connect()
-            } else if destination == BridgeSettings.defaultURL {
-                client = try await LocalInbox.shared.ready()
-            } else {
-                client = try BridgeSettings.client()
-            }
+            let client = try await resolveClient(connect: provider)
             await refreshReceipts { try await client.batches() }
         } catch {
             if !Task.isCancelled { receiptsUnavailable = true }
+        }
+    }
+
+    func resolveBatch(_ batchId: String, connect: (() throws -> BridgeClient)? = nil) async throws {
+        let provider = connect ?? clientProvider
+        guard provider != nil || Outside.allows("inbox-activity") else { return }
+        let previous = recent
+        let now = Date().ISO8601Format()
+        if let index = recent.firstIndex(where: { $0.batchId == batchId }) {
+            recent[index].status = .resolved
+            recent[index].resolvedAt = now
+            if var pins = recent[index].pins {
+                for i in pins.indices { pins[i].status = "resolved" }
+                recent[index].pins = pins
+            }
+        }
+        do {
+            let client = try await resolveClient(connect: provider)
+            try await client.resolveBatch(batchId)
+            await refreshReceipts { try await client.batches() }
+        } catch {
+            recent = previous
+            throw error
+        }
+    }
+
+    func reopenBatch(_ batchId: String, connect: (() throws -> BridgeClient)? = nil) async throws {
+        let provider = connect ?? clientProvider
+        guard provider != nil || Outside.allows("inbox-activity") else { return }
+        let previous = recent
+        if let index = recent.firstIndex(where: { $0.batchId == batchId }) {
+            let wasRead = recent[index].readAt?.isEmpty == false
+            recent[index].status = wasRead ? .read : .queued
+            recent[index].resolvedAt = nil
+            if var pins = recent[index].pins {
+                for i in pins.indices { pins[i].status = "open" }
+                recent[index].pins = pins
+            }
+        }
+        do {
+            let client = try await resolveClient(connect: provider)
+            try await client.reopenBatch(batchId)
+            await refreshReceipts { try await client.batches() }
+        } catch {
+            recent = previous
+            throw error
+        }
+    }
+
+    func clearResolvedBatches(connect: (() throws -> BridgeClient)? = nil) async throws {
+        let provider = connect ?? clientProvider
+        guard provider != nil || Outside.allows("inbox-activity") else { return }
+        let previous = recent
+        recent.removeAll { $0.status == .resolved }
+        do {
+            let client = try await resolveClient(connect: provider)
+            try await client.clearResolvedBatches()
+            await refreshReceipts { try await client.batches() }
+        } catch {
+            recent = previous
+            throw error
         }
     }
 
@@ -82,6 +218,7 @@ final class InboxActivity {
     }
 
     var openCount: Int { recent.filter { $0.status != .resolved }.count }
+    var resolvedCount: Int { recent.filter { $0.status == .resolved }.count }
     static func displayHost(_ host: String) -> String {
         host.hasSuffix(".ts.net") ? String(host.prefix { $0 != "." }) : host
     }

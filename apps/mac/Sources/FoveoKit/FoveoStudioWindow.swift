@@ -10,6 +10,9 @@ final class StudioState {
     private(set) var page = StudioPage.captures(.all)
     private(set) var editor: CanvasView?
     var query = ""
+    var inboxFilter = StudioInbox.Filter.open
+    var inboxQuery = ""
+    var inboxSelectedID: String?
     private(set) var section: SettingsSection
     private let defaults: UserDefaults
 
@@ -25,7 +28,10 @@ final class StudioState {
 
     func navigate(_ destination: StudioPage, section: SettingsSection? = nil) {
         guard finish() else { return }
-        if destination != page { query = "" }
+        if destination != page {
+            query = ""
+            inboxQuery = ""
+        }
         page = destination
         if let section { selectSection(section) }
     }

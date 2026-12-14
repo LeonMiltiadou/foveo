@@ -90,10 +90,11 @@ struct StudioTests {
         func names(_ filter: LibraryFilter, _ query: String = "") -> [String] {
             items.filter { filter.matches($0, query: query) }.map(\.url.lastPathComponent)
         }
+        #expect(LibraryFilter.pills == [.all, .starred])
         #expect(names(.all).count == 2)
+        #expect(names(.all, "preview") == [two.lastPathComponent])
         #expect(names(.starred, "atlas") == [one.lastPathComponent])
-        #expect(names(.sent, "preview") == [two.lastPathComponent])
-        #expect(names(.sent, "Atlas").isEmpty)
+        #expect(names(.starred, "preview").isEmpty)
         let item = LibraryIndex.Item(url: two, kind: .still, created: Date(), folder: "Art/Maps")
         #expect(LibraryFilter.folder("Art").matches(item, query: "maps"))
         #expect(!LibraryFilter.folder("A").matches(item, query: ""))
@@ -504,14 +505,11 @@ extension StudioTests {
         state.navigate(.captures(.starred))
         let emptyStarred = try await studio("empty-starred")
         #expect(emptyStarred != empty && emptyStarred != grid)
-        index.show(index.items.map { item in
-            var copy = item
-            copy.sent = false
-            return copy
-        })
-        state.navigate(.captures(.sent))
-        let emptySent = try await studio("empty-sent")
-        #expect(emptySent != emptyStarred && emptySent != grid)
+        state.navigate(.inbox)
+        state.inboxFilter = .resolved
+        let resolvedInbox = try await studio("inbox-resolved")
+        #expect(resolvedInbox != inbox && resolvedInbox != emptyInbox)
+        state.inboxFilter = .open
         state.navigate(.captures(.all))
         state.query = "no-such-capture"
         let emptySearch = try await studio("empty-search")
@@ -635,7 +633,7 @@ extension StudioTests {
             }
         }
 
-        for filter in [LibraryFilter.starred, .sent, .folder("Design")] {
+        for filter in [LibraryFilter.starred, .folder("Design")] {
             try checkCase("empty-\(filter.title)", configure: { index, state, _, _ in
                 index.show([plainItem])
                 state.navigate(.captures(filter))
