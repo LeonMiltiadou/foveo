@@ -26,7 +26,7 @@ function CaptureView() {
           <div className="kpis">
             <div className="kpi"><span>Revenue</span><b>$48.2k</b><small>+12.4% vs Nov</small></div>
             <div className="kpi"><span>Active users</span><b>3,914</b><small>+318</small></div>
-            <div className="kpi"><span>Churn</span><b>1.8%</b><small>-0.3 pts</small></div>
+            <div className="kpi"><span>Churn</span><b>1.84%</b><small>-0.3 pts</small></div>
           </div>
           <div className="chart">
             <div className="ct">Revenue by week</div>
@@ -43,11 +43,11 @@ function CaptureView() {
         </div>
       </div>
     </div>
-    <div className="selr"><span className="c c1"/><span className="c c2"/><span className="c c3"/><span className="c c4"/><span className="sz">520 × 280</span></div>
-    <div className="pin d1" style={{ left: 828, top: 236 }}><span className="n">1</span></div>
-    <div className="nb d1" style={{ left: 690, top: 268 }}><code>&lt;ChartLegend /&gt;</code>Legend covers the line</div>
-    <div className="pin d2" style={{ left: 560, top: 180 }}><span className="n">2</span></div>
-    <div className="nb d2" style={{ left: 420, top: 198 }}><code>&lt;KpiCard /&gt;</code>Use 1 decimal here</div>
+    <div className="selr"><span className="c c1"/><span className="c c2"/><span className="c c3"/><span className="c c4"/><span className="sz">706 × 336</span></div>
+    <div className="pin d1" style={{ left: 736, top: 295 }}><span className="n">1</span></div>
+    <div className="nb d1" style={{ left: 564, top: 274 }}><code>&lt;ChartLegend /&gt;</code>Legend covers the line</div>
+    <div className="pin d2" style={{ left: 793, top: 164 }}><span className="n">2</span></div>
+    <div className="nb d2" style={{ left: 808, top: 148 }}><code>&lt;KpiCard /&gt;</code>Use 1 decimal here</div>
     <div className="hud">
       <span className="on"><I name="region"/>Region</span>
       <span><I name="window"/>Window</span>
@@ -101,11 +101,17 @@ function EditorView() {
   </div>;
 }
 
-function InboxView({ playing }: { playing: boolean }) {
-  const [state, setState] = useState(rows.map(() => ({ res: false, gone: false })));
+function InboxView({ playing, reduced }: { playing: boolean; reduced: boolean }) {
+  const [state, setState] = useState(() => rows.map(() => ({ res: reduced, gone: reduced })));
   const [notice, setNotice] = useState<string>();
-  const [zero, setZero] = useState(false);
+  const [zero, setZero] = useState(reduced);
   useEffect(() => {
+    if (reduced) {
+      setState(rows.map(() => ({ res: true, gone: true })));
+      setZero(true);
+      setNotice(undefined);
+      return;
+    }
     setState(rows.map(() => ({ res: false, gone: false })));
     setZero(false);
     setNotice(undefined);
@@ -122,7 +128,7 @@ function InboxView({ playing }: { playing: boolean }) {
     at(1500 + 2 * 1050 + 300, () => setZero(true));
     at(1500 + 2 * 1050 + 1400, () => setNotice(undefined));
     return () => timers.forEach(clearTimeout);
-  }, [playing]);
+  }, [playing, reduced]);
   const open = state.filter(r => !r.gone).length;
 
   return <>
@@ -160,9 +166,23 @@ export function MacShowcase() {
   const scene = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
   const [active, setActive] = useState(0);
-  const [auto, setAuto] = useState(true);
+  const [reduced, setReduced] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  );
+  const [auto, setAuto] = useState(() => !reduced);
   const [play, setPlay] = useState(0);
   const [menu, setMenu] = useState(false);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = () => {
+      setReduced(mq.matches);
+      if (mq.matches) setAuto(false);
+    };
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   useLayoutEffect(() => {
     const el = wrap.current!;
@@ -211,6 +231,8 @@ export function MacShowcase() {
     setActive(i);
     setPlay(p => p + 1);
   };
+  const isPlaying = reduced || play > 0;
+  const isAuto = !reduced && auto && play > 0;
 
   return <section className="sec" id="mac">
     <div className="wrap">
@@ -225,9 +247,9 @@ export function MacShowcase() {
 
       <div className="tabs" role="tablist" aria-label="Foveo for Mac">
         {tabs.map((tab, i) => <button type="button" key={tab.title} role="tab" id={'mac-tab-' + i} aria-controls="mac-scene"
-          aria-selected={active === i} className={'tab' + (auto && active === i && play ? ' auto' : '')} onClick={() => show(i, true)}>
+          aria-selected={active === i} className={'tab' + (isAuto && active === i ? ' auto' : '')} onClick={() => show(i, true)}>
           <span className="tn">0{i + 1}</span><h3>{tab.title}</h3><p>{tab.text}</p>
-          <span className="pb"><i key={play} onAnimationEnd={() => { if (auto && active === i) show((i + 1) % tabs.length, false); }}/></span>
+          <span className="pb"><i key={play} onAnimationEnd={() => { if (!reduced && auto && active === i) show((i + 1) % tabs.length, false); }}/></span>
         </button>)}
       </div>
 
@@ -253,8 +275,8 @@ export function MacShowcase() {
             <div className="r">Studio<kbd>⌘L</kbd></div>
             <div className="r">Settings…<kbd>⌘,</kbd></div>
           </div>
-          {[<CaptureView key="c"/>, <EditorView key="e"/>, <InboxView key="i" playing={active === 2 && play > 0}/>].map((view, i) =>
-            <div key={i + (active === i ? '-' + play : '')} className={'view' + (active === i ? ' on' : '') + (active === i && play ? ' play' : '')}
+          {[<CaptureView key="c"/>, <EditorView key="e"/>, <InboxView key="i" playing={active === 2 && isPlaying} reduced={reduced}/>].map((view, i) =>
+            <div key={i + (active === i && !reduced ? '-' + play : '')} className={'view' + (active === i ? ' on' : '') + (active === i && isPlaying ? ' play' : '')}
               aria-hidden={active !== i}>{view}</div>)}
         </div>
       </div>
