@@ -21,6 +21,10 @@ struct StudioView: View {
         Group {
             if let editor = state.editor {
                 inlineEditor(editor).id(ObjectIdentifier(editor))
+            } else if let video = state.video {
+                VideoEditorView(model: video, backTitle: state.page == .inbox ? "Inbox" : "Captures",
+                                done: { state.finish() }, sent: { _ = state.completeSend() })
+                    .id(ObjectIdentifier(video))
             } else {
                 HStack(spacing: 0) {
                     sidebar.frame(width: Self.sidebarWidth)

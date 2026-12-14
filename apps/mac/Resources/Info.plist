@@ -23,6 +23,8 @@
     <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Leon Miltiadou. MIT License.</string>
     <key>NSDesktopFolderUsageDescription</key><string>Foveo watches your screenshot folder so new screenshots appear in the stack.</string>
     <key>NSDocumentsFolderUsageDescription</key><string>Foveo watches your screenshot folder so new screenshots appear in the stack.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Only when you turn on the mic in the Video Review editor: Foveo writes down what you say about a recording, on this Mac. Audio is never saved or sent.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Foveo turns your voice note about a recording into text on this Mac (on-device only). Audio is never saved or sent.</string>
     <key>NSDownloadsFolderUsageDescription</key><string>Foveo watches your screenshot folder so new screenshots appear in the stack.</string>
     <key>SUFeedURL</key><string>https://usefoveo.com/appcast.xml</string>
     <key>SUPublicEDKey</key><string>I+x4kDRG3OsjiXdApxpRylijMa4C3/fSg50PTjEltbk=</string>

@@ -9,6 +9,8 @@ enum StudioPage: Equatable {
 final class StudioState {
     private(set) var page = StudioPage.captures(.all)
     private(set) var editor: CanvasView?
+    /// A screen recording open in the Video Review & Pin editor.
+    private(set) var video: VideoEditorModel?
     var query = ""
     var inboxQuery = ""
     var inboxSelectedID: String?
@@ -25,6 +27,7 @@ final class StudioState {
     }
 
     func edit(_ shot: Shot, pin: Bool = true) {
+        if shot.isVideo { return review(shot) }
         if let editor, editor.model.shot.url.standardizedFileURL == shot.url.standardizedFileURL {
             editor.commitText()
             if pin { editor.model.startPinning() }
@@ -43,6 +46,16 @@ final class StudioState {
         canvas.onFlatten = { [weak self] in self?.finish(then: Actions.flatten) }
         canvas.onSend = { [weak self] in Task { await self?.sendNow() } }
         editor = canvas
+    }
+
+    /// Opens a recording in the Video Review & Pin editor, taking over an open window's edits.
+    func review(_ shot: Shot) {
+        if let video, video.shot.url.standardizedFileURL == shot.url.standardizedFileURL { return }
+        guard finish() else { return }
+        let model = VideoEditorWindowController.takeModel(for: shot) ?? VideoEditorModel(shot: shot)
+        model.attach()
+        video = model
+        Log.editor.info("video.open inline=true file=\(shot.url.lastPathComponent, privacy: .public)")
     }
 
     @discardableResult
@@ -83,6 +96,14 @@ final class StudioState {
 
     @discardableResult
     func finish(then action: ((Shot) -> Void)? = nil) -> Bool {
+        if let video {
+            video.voice.stop()
+            guard video.saveOrWarn() else { return false }
+            video.detach()
+            self.video = nil
+            if let action { ActivityLog.via("editor") { action(video.shot) } }
+            return true
+        }
         guard let editor else { return true }
         guard editor.saveEdits() else { return false }
         self.editor = nil
@@ -153,11 +174,16 @@ final class FoveoStudioWindow: NSWindowController, NSWindowDelegate {
 
 private final class StudioNSWindow: NSWindow {
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, event.keyCode == KeyCode.escape,
-           !(firstResponder is NSTextView), let editor = (windowController as? FoveoStudioWindow)?.state.editor,
-           !editor.model.sending {
-            editor.onDone()
-            return
+        if event.type == .keyDown, event.keyCode == KeyCode.escape, !(firstResponder is NSTextView),
+           let state = (windowController as? FoveoStudioWindow)?.state {
+            if let editor = state.editor, !editor.model.sending {
+                editor.onDone()
+                return
+            }
+            if let video = state.video, !video.sending {
+                state.finish()
+                return
+            }
         }
         super.sendEvent(event)
     }

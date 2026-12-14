@@ -129,6 +129,12 @@ if [[ -n "$SIGN_IDENTITY" && -z "$NOTARY_PROFILE" && "$SKIP_NOTARIZE" -eq 0 ]]; 
   exit 1
 fi
 
+ENTITLEMENTS="$MAC_DIR/Resources/Foveo.entitlements"
+if [[ ! -f "$ENTITLEMENTS" ]]; then
+  echo "Error: missing $ENTITLEMENTS" >&2
+  exit 1
+fi
+
 OUT_DIR="$MAC_DIR/.build/release-dmg"
 mkdir -p "$OUT_DIR"
 
@@ -191,7 +197,8 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
   codesign "${sign_flags[@]}" "$SPARKLE_B/Updater.app"
   codesign "${sign_flags[@]}" "$STAGE_APP/Contents/Frameworks/Sparkle.framework"
   codesign "${sign_flags[@]}" "$STAGE_APP/Contents/MacOS/foveo-mcp"
-  codesign "${sign_flags[@]}" "$STAGE_APP"
+  # The app's own entitlements (mic for the optional on-device voice note) go on the app alone.
+  codesign "${sign_flags[@]}" --entitlements "$ENTITLEMENTS" "$STAGE_APP"
   codesign --verify --deep --strict --verbose=2 "$STAGE_APP"
 
   sign_details="$(codesign -dv --verbose=4 "$STAGE_APP" 2>&1)"
@@ -203,6 +210,10 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
     echo "Error: Hardened Runtime flag missing on Foveo.app signature" >&2
     exit 1
   fi
+  if ! codesign -d --entitlements - "$STAGE_APP" 2>/dev/null | grep -q "com.apple.security.device.audio-input"; then
+    echo "Error: Foveo.app is missing its audio-input entitlement" >&2
+    exit 1
+  fi
 else
   echo "==> Dry-run mode: applying local ad-hoc signature without accessing Keychain"
   # Apple Silicon refuses to execute Mach-O binaries whose bundle Info.plist changed after linker signing unless re-signed.
@@ -212,7 +223,7 @@ else
   codesign --force --sign - "$SPARKLE_B/Updater.app"
   codesign --force --sign - "$STAGE_APP/Contents/Frameworks/Sparkle.framework"
   codesign --force --sign - "$STAGE_APP/Contents/MacOS/foveo-mcp"
-  codesign --force --sign - "$STAGE_APP"
+  codesign --force --sign - --entitlements "$ENTITLEMENTS" "$STAGE_APP"
   codesign --verify --deep --strict "$STAGE_APP"
 fi
 

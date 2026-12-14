@@ -107,7 +107,7 @@ final class LibraryIndex: ObservableObject {
                 let loose = isLibrary && folder == nil && CaptureFile.isCapture(url)
                     && saveFolder.standardizedFileURL == libraryRoot.standardizedFileURL
                 let annotated = Markup.hasEdits(url)
-                let pinCount = annotated ? (Markup.load(for: url)?.pins.count ?? 0) : 0
+                let pinCount = annotated ? (Markup.load(for: url)?.pinCount ?? 0) : 0
                 let plan = loose ? Cleanup.plan(note: note, created: created, edited: annotated,
                                                 usedDays: usedDays, untouchedDays: untouchedDays) : nil
                 let source = [note.app, note.window].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")

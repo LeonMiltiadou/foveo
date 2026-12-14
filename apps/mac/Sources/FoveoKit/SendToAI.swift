@@ -386,8 +386,9 @@ struct SendPopover: View {
         init(shots: [Shot], connect: () throws -> BridgeClient = BridgeSettings.client) {
             self.shots = shots
             pinCount = shots.reduce(0) { total, shot in
-                let edits = EditorWindowController.currentModel(for: shot)?.markup ?? Markup.load(for: shot.url)
-                return total + (edits?.pins.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count ?? 0)
+                let edits = DesktopBatch.Input.currentEdits(for: shot)
+                let notes = (edits?.pins.map(\.text) ?? []) + (edits?.video?.pins.map(\.note) ?? [])
+                return total + notes.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
             }
             do {
                 client = try connect()
@@ -416,9 +417,16 @@ struct SendPopover: View {
                     return (batch, nil)
                 }
             }.value
-            let title = id.map { "Foveo batch \($0)" } ?? "Foveo screenshots"
+            try Self.write(batch, title: id.map { "Foveo batch \($0)" } ?? "Foveo screenshots", to: board)
+            let receipt = id.map { Usage.receiptKey($0, destination: BridgeSettings.defaultURL) }
+            shots.forEach { Usage.used($0.url, how: "send-to-ai", receipt: receipt) }
+            state = .copied(queued: id != nil)
+        }
+
+        /// The batch's PNGs on the clipboard, oldest first, with the prompt as text on the first one.
+        static func write(_ batch: DesktopBatch, title: String, to board: NSPasteboard) throws {
             var lines = ["\(title) · \(batch.appName)"]
-            if !note.isEmpty { lines.append(note) }
+            if !batch.batchNote.isEmpty { lines.append(batch.batchNote) }
             for pin in batch.pins {
                 let place = pin.x.flatMap { x in pin.y.map { " (\(Int(x)), \(Int($0)))" } } ?? ""
                 lines.append("Screenshot \(pin.captureIndex + 1) · Pin #\(pin.number)\(place) · \(pin.note)")
@@ -432,9 +440,6 @@ struct SendPopover: View {
             }
             board.clearContents()
             guard board.writeObjects(items) else { throw BridgeError.image }
-            let receipt = id.map { Usage.receiptKey($0, destination: BridgeSettings.defaultURL) }
-            shots.forEach { Usage.used($0.url, how: "send-to-ai", receipt: receipt) }
-            state = .copied(queued: id != nil)
         }
 
         func deliver(

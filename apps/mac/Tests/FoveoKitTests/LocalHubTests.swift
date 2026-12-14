@@ -2,7 +2,7 @@ import AppKit
 import Testing
 @testable import FoveoKit
 
-private struct TestInbox {
+struct TestInbox {
     let folder: TempFolder
     let hub: LocalHub
     let url: URL

@@ -56,6 +56,18 @@ final class DragSurfaceView: NSView, NSDraggingSource {
     private static let hoverCheckInterval: TimeInterval = 0.25
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// A recording's secondary actions, beside Review and Send on the card.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let shot, shot.isVideo else { return super.menu(for: event) }
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem(title: "Review & Pin") { Actions.edit(shot) })
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem(title: "Open in Default App") { Actions.openInDefaultApp(shot) })
+        menu.addItem(ClosureMenuItem(title: "Reveal in Finder") { Actions.reveal(shot) })
+        menu.addItem(ClosureMenuItem(title: "Copy File") { Actions.copy(shot) })
+        return menu
+    }
     override var mouseDownCanMoveWindow: Bool { false }
 
     override func updateTrackingAreas() {

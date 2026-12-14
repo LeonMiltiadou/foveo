@@ -174,6 +174,77 @@ struct MacDesignProofTests {
         }
     }
 
+    /// The Video Review & Pin editor on a real recording: an upgrade popover that clips and flickers.
+    @Test func renderVideoEditor() async throws {
+        guard let output = ProcessInfo.processInfo.environment["FOVEO_MAC_PROOFS"], !output.isEmpty else { return }
+        Outside.makeInert()
+        let folder = try TempFolder()
+        let url = folder.url.appendingPathComponent("Upgrade modal flicker.mov")
+        let page = try ProofPage.render(.checkout, size: CGSize(width: 1440, height: 900))
+        try SyntheticMovie.make(url, size: CGSize(width: 1440, height: 900), fps: 10, duration: 6.4) { context, t in
+            context.saveGState()
+            context.translateBy(x: 0, y: 900)
+            context.scaleBy(x: 1, y: -1)
+            context.draw(page, in: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            context.restoreGState()
+            guard t >= 2.1 && t < 5.0 else { return }
+            // "Choose a plan" opens behind the sticky header, and flickers before it closes.
+            let flicker = t >= 3.6 && t < 4.15
+            let card = CGRect(x: 980, y: flicker ? 40 : 56, width: 300, height: 250)
+            context.setShadow(offset: CGSize(width: 0, height: 14), blur: 36, color: CGColor(gray: 0, alpha: 0.22))
+            context.setFillColor(CGColor(gray: 1, alpha: flicker ? 0.45 : 1))
+            context.addPath(CGPath(roundedRect: card, cornerWidth: 16, cornerHeight: 16, transform: nil))
+            context.fillPath()
+            context.setShadow(offset: .zero, blur: 0)
+            context.setFillColor(CGColor(red: 0.08, green: 0.08, blue: 0.09, alpha: flicker ? 0.4 : 1))
+            context.fill(CGRect(x: card.minX + 22, y: card.maxY - 62, width: card.width - 44, height: 44))
+            context.setStrokeColor(CGColor(gray: 0.85, alpha: 1))
+            context.setLineWidth(2)
+            for row in 0..<2 { context.stroke(CGRect(x: card.minX + 22, y: card.minY + 70 + CGFloat(row) * 58, width: card.width - 44, height: 46)) }
+            // The sticky header is drawn over the top of the popover: the bug.
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 1440, height: 80))
+        }
+        let shot = Shot(url: url)
+        var edits = VideoEdits()
+        edits.addPin(at: 2.1, x: 0.785, y: 0.12, note: "Popover opens behind the sticky header, so its title and first plan are cut off. It should sit above the header or flip below the button.")
+        edits.addPin(at: 3.8, x: 0.78, y: 0.2, note: "Flickers again before it closes.")
+        edits.addRedaction(from: CGPoint(x: 0.622, y: 0.492), to: CGPoint(x: 0.907, y: 0.55))
+        edits.voice = [.init(time: 1.4, text: "When I click Upgrade,"), .init(time: 2.1, text: "the popover flashes behind the sticky bar"),
+                       .init(time: 3.8, text: "and flickers again before it closes.")]
+        #expect(Markup(video: edits).save(for: url))
+
+        let activity = InboxActivity()
+        activity.online = true
+        activity.clients = ["Claude Code"]
+        let model = VideoEditorModel(shot: shot)
+        model.attach()
+        defer { model.detach() }
+        await model.load()
+        if let extra = model.edits.frames.first(where: { !model.edits.isLocked($0) && $0.reason == .change }) {
+            model.edits.toggle(extra.id)
+        }
+        model.seek(2.1)
+        try await Task.sleep(for: .milliseconds(600))
+        try await render(VideoEditorView(model: model, done: {}), "video-editor", CGSize(width: 1220, height: 760), output)
+        try await render(VideoEditorView(model: model, done: {}), "video-editor-compact", CGSize(width: 900, height: 600), output)
+
+        let index = LibraryIndex()
+        index.show(LibraryIndex.scan(roots: [folder.url], libraryRoot: folder.url, saveFolder: folder.url, usedDays: 3, untouchedDays: 14))
+        let preferences = try TestPreferences.make()
+        defer { preferences.remove() }
+        let state = StudioState(defaults: preferences.defaults)
+        state.edit(shot)
+        let inline = try #require(state.video)
+        await inline.load()
+        inline.seek(3.8)
+        inline.tool = .redact
+        try await Task.sleep(for: .milliseconds(600))
+        try await render(StudioView(index: index, state: state, activity: activity), "video-editor-inline",
+                         CGSize(width: 1220, height: 760), output)
+        state.finish()
+    }
+
     private func render<V: View>(_ view: V, _ name: String, _ size: CGSize, _ output: String) async throws {
         for dark in [true, false] {
             let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
