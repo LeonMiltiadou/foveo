@@ -64,7 +64,7 @@ Upload these exact-dimension 24-bit RGB PNGs from `release/chrome-web-store/`:
 
 ### Additional URLs
 
-- **Official URL / Homepage:** `https://foveo-ten.vercel.app` *(swap to your custom domain once connected)*
+- **Official URL / Homepage:** `https://usefoveo.com`
 - **Support URL:** `https://github.com/LeonMiltiadou/foveo/issues`
 
 ---
@@ -124,6 +124,6 @@ Developers use Foveo to review UI bugs and layouts across arbitrary production d
 ### Privacy Policy URL
 
 ```text
-https://foveo-ten.vercel.app/privacy
+https://usefoveo.com/privacy
 ```
-*(Note: deploy the latest `main` build to Vercel before clicking Submit for Review so `/privacy` is live, and swap `foveo-ten.vercel.app` if you attach a custom domain first.)*
+*(Note: confirm `https://usefoveo.com/privacy` returns `200 OK` on the latest deployed build before clicking Submit for Review.)*
