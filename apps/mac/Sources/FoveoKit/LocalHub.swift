@@ -106,16 +106,24 @@ final class LocalHub: @unchecked Sendable {
 }
 
 final class HubRequest {
+    private static let singleValueHeaders: Set<String> = [
+        "host", "authorization", "x-foveo-token", "x-pin-token",
+        "content-length", "transfer-encoding", "origin", "mcp-session-id"
+    ]
+
     private(set) var headers = [String: String]()
     private(set) var method = ""
     private(set) var url = URLComponents()
     private var data = Data()
+    private var rawChunked = Data()
+    private var headersParsed = false
+    private var isChunked = false
     private var length: Int?
     var allowedOrigin: String?
 
     func append(_ chunk: Data) throws -> Bool {
-        data.append(chunk)
-        if length == nil {
+        if !headersParsed {
+            data.append(chunk)
             guard let split = data.range(of: Data("\r\n\r\n".utf8)) else {
                 guard data.count <= 16384 else { throw InboxError.invalid }
                 return false
@@ -132,18 +140,78 @@ final class HubRequest {
                 guard let index = line.firstIndex(of: ":") else { throw InboxError.invalid }
                 let key = line[..<index].lowercased()
                 let value = line[line.index(after: index)...].trimmingCharacters(in: .whitespaces)
-                guard !key.isEmpty, headers[key] == nil, !key.contains(" "),
+                guard !key.isEmpty, !key.contains(" "),
                       value.rangeOfCharacter(from: .controlCharacters) == nil else { throw InboxError.invalid }
-                headers[key] = value
+                if let existing = headers[key] {
+                    guard !Self.singleValueHeaders.contains(key) else { throw InboxError.invalid }
+                    headers[key] = existing + ", " + value
+                } else {
+                    headers[key] = value
+                }
             }
-            guard headers["transfer-encoding"] == nil, let size = Int(headers["content-length"] ?? "0"),
-                  size >= 0 else { throw InboxError.invalid }
+            headersParsed = true
+            let remainder = Data(data[split.upperBound...])
+            if let te = headers["transfer-encoding"] {
+                guard headers["content-length"] == nil,
+                      te.trimmingCharacters(in: .whitespaces).lowercased() == "chunked" else { throw InboxError.invalid }
+                isChunked = true
+                data = Data()
+                rawChunked = remainder
+                return try decodeChunked()
+            }
+            guard let size = Int(headers["content-length"] ?? "0"), size >= 0 else { throw InboxError.invalid }
             guard size <= DesktopBatch.requestLimit else { throw BridgeError.batchLimit }
             length = size
-            data = Data(data[split.upperBound...])
+            data = remainder
+        } else if isChunked {
+            rawChunked.append(chunk)
+            return try decodeChunked()
+        } else {
+            data.append(chunk)
         }
         guard let length, data.count <= length else { throw InboxError.invalid }
         return data.count == length
+    }
+
+    private func decodeChunked() throws -> Bool {
+        let crlf = Data("\r\n".utf8)
+        while true {
+            guard let lineEnd = rawChunked.range(of: crlf) else {
+                guard rawChunked.count <= 1024 else { throw InboxError.invalid }
+                return false
+            }
+            guard let sizeLine = String(data: rawChunked[..<lineEnd.lowerBound], encoding: .ascii) else {
+                throw InboxError.invalid
+            }
+            let sizeHex = sizeLine.split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !sizeHex.isEmpty, let chunkSize = Int(sizeHex, radix: 16), chunkSize >= 0 else {
+                throw InboxError.invalid
+            }
+            if chunkSize == 0 {
+                let afterZero = rawChunked[lineEnd.upperBound...]
+                if afterZero.starts(with: crlf) {
+                    guard afterZero.count == 2 else { throw InboxError.invalid }
+                    rawChunked.removeAll()
+                    return true
+                }
+                // Optional trailer headers terminated by \r\n\r\n
+                if let trailerEnd = afterZero.range(of: Data("\r\n\r\n".utf8)) {
+                    guard trailerEnd.upperBound == afterZero.endIndex else { throw InboxError.invalid }
+                    rawChunked.removeAll()
+                    return true
+                }
+                guard afterZero.count <= 4096 else { throw InboxError.invalid }
+                return false
+            }
+            guard data.count + chunkSize <= DesktopBatch.requestLimit else { throw BridgeError.batchLimit }
+            let bodyStart = lineEnd.upperBound
+            let bodyEnd = bodyStart + chunkSize
+            let chunkEnd = bodyEnd + 2
+            guard rawChunked.endIndex >= chunkEnd else { return false }
+            guard rawChunked[bodyEnd..<chunkEnd] == crlf else { throw InboxError.invalid }
+            data.append(rawChunked[bodyStart..<bodyEnd])
+            rawChunked = Data(rawChunked[chunkEnd...])
+        }
     }
 
     func json() throws -> JSONObject {

@@ -10,9 +10,18 @@ final class HotKeys {
     private var handlers: [UInt32: () -> Void] = [:]
     private var installed = false
 
-    /// Foveo's capture shortcuts, all ⇧⌘ plus a key. Listed in the order Settings shows them.
+    /// Foveo's capture shortcuts. Listed in the order Settings shows them.
     enum Key: CaseIterable {
         case pin, four, eight, nine
+
+        var storageKey: String {
+            switch self {
+            case .pin: "pin"
+            case .four: "four"
+            case .eight: "eight"
+            case .nine: "nine"
+            }
+        }
 
         var keyCode: UInt32 {
             switch self {
@@ -23,13 +32,20 @@ final class HotKeys {
             }
         }
 
+        var modifiers: UInt32 {
+            switch self {
+            case .pin: UInt32(controlKey | shiftKey)
+            case .four, .eight, .nine: UInt32(cmdKey | shiftKey)
+            }
+        }
+
         /// The hot key id. The key code doubles as the id.
         var id: UInt32 { keyCode }
 
-        /// How the shortcut is written in menus and Settings, e.g. "⇧⌘4".
+        /// How the shortcut is written in menus and Settings, e.g. "⌃⇧A" or "⇧⌘4".
         var label: String {
             switch self {
-            case .pin: "⇧⌘A"
+            case .pin: "⌃⇧A"
             case .four: "⇧⌘4"
             case .eight: "⇧⌘8"
             case .nine: "⇧⌘9"
@@ -63,9 +79,9 @@ final class HotKeys {
         }, 1, &spec, nil, nil)
     }
 
-    /// ⇧⌘ + key.
+    /// Registers a capture shortcut with its default modifiers.
     func register(_ key: Key, _ handler: @escaping () -> Void) {
-        register(id: key.id, keyCode: key.keyCode, modifiers: UInt32(cmdKey | shiftKey), handler)
+        register(id: key.id, keyCode: key.keyCode, modifiers: key.modifiers, handler)
     }
 
     func unregister(_ key: Key) { unregister(id: key.id) }

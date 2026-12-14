@@ -47,6 +47,7 @@ extension LocalInboxStore.Snapshot {
 struct InboxMCP {
     let store: LocalInboxStore
     var reader = "AI"
+    var createPairURL: (() throws -> (url: String, expiresInMs: Int))? = nil
     private static let resolutionGuidance = "Use batchId only after addressing every request and question in the batch, including the batch note. For partial progress, pass only the completed pinIds."
     static let tools: [JSONObject] = {
         let string = ["type": "string"], boolean = ["type": "boolean"]
@@ -61,7 +62,8 @@ struct InboxMCP {
             tool("resolve_pins", "Mark completed requests resolved. " + resolutionGuidance,
                  ["batchId": string, "resolution": string, "all": boolean,
                   "pinIds": ["type": "array", "items": string] as JSONObject]),
-            tool("clear_pins", "Delete a batch and its captures. Omitting batchId deletes the entire inbox.", ["batchId": string])
+            tool("clear_pins", "Delete a batch and its captures. Omitting batchId deletes the entire inbox.", ["batchId": string]),
+            tool("pair_device", "Generate a short-lived local pairing link to connect the Foveo browser extension on this Mac.", [:])
         ]
     }()
 
@@ -106,6 +108,18 @@ struct InboxMCP {
                     let info = try store.resolve(args)
                     let count = (info["resolvedIds"] as? [String] ?? []).count
                     result = report("Resolved \(count) pins and \(info["resolvedShots"] as? Int ?? 0) desktop submissions. Remaining open pins: \(info["remainingOpen"] as? Int ?? 0).", info)
+                case "pair_device":
+                    guard let createPairURL else {
+                        result = ["isError": true, "content": [["type": "text", "text": "Pairing is only available while Foveo's local inbox is running."]]]
+                        break
+                    }
+                    let pair = try createPairURL()
+                    let minutes = max(1, pair.expiresInMs / 60_000)
+                    let unit = minutes == 1 ? "minute" : "minutes"
+                    result = report(
+                        "Open this link in your browser to pair the Foveo extension (expires in \(minutes) \(unit)):\n\(pair.url)",
+                        ["ok": true, "pairUrl": pair.url, "expiresInMs": pair.expiresInMs]
+                    )
                 default:
                     let info = try store.clear(args)
                     result = report("Cleared \(info["clearedPins"] as? Int ?? 0) pins and \(info["clearedCaptures"] as? Int ?? 0) captures.", info)

@@ -9,18 +9,9 @@ import AppKit
 enum Library {
     nonisolated static var root: URL { AppIdentity.current.libraryRoot }
 
-    /// First launch of a version with a library: screenshots stop landing on the Desktop.
-    /// Only moves the save location if it was still the macOS default.
-    static func adoptIfOnDesktop() {
+    /// Ensures Foveo's own library folder exists without silently altering macOS's screenshot location.
+    static func ensureRoot() {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        guard !AppSettings.libraryAdopted else { return }
-        AppSettings.libraryAdopted = true
-        guard ScreenshotPrefs.macOSFolder.standardizedFileURL == ScreenshotPrefs.desktop.standardizedFileURL else {
-            Log.library.notice("adopt.skipped reason=custom-save-folder")
-            return
-        }
-        ScreenshotPrefs.setScreenshotFolder(root)
-        Log.library.notice("adopt path=\(root.path, privacy: .public)")
     }
 
     // MARK: Moving files

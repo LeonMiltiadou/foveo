@@ -599,8 +599,8 @@ struct InboxSplitInspectorTests {
             createdAt: tenMinsAgo.ISO8601Format(),
             title: "Foveo — Pricing",
             source: "browser",
-            sourceLabel: "Dia · foveo-ten.vercel.app/pricing",
-            pageUrl: "https://foveo-ten.vercel.app/pricing",
+            sourceLabel: "Chrome · usefoveo.com/pricing",
+            pageUrl: "https://usefoveo.com/pricing",
             note: "Check primary CTA alignment and Chrome badge spacing at 2x Retina.",
             targetName: "Web Polish",
             hasThumbnail: true,
@@ -640,8 +640,8 @@ struct InboxSplitInspectorTests {
             createdAt: yesterday.addingTimeInterval(-3600).ISO8601Format(),
             title: "Pair Browser in Foveo",
             source: "browser",
-            sourceLabel: "Dia · foveo-ten.vercel.app/pair",
-            pageUrl: "https://foveo-ten.vercel.app/pair",
+            sourceLabel: "Chrome · usefoveo.com/pair",
+            pageUrl: "https://usefoveo.com/pair",
             resolvedAt: yesterday.addingTimeInterval(-900).ISO8601Format(),
             hasThumbnail: true,
             pins: [
@@ -747,5 +747,105 @@ struct InboxSplitInspectorTests {
         state.navigate(.captures(.all))
         try await snapshot("captures-all-starred-1120x720", size: standard)
         try await snapshot("captures-all-starred-900x510", size: compact)
+    }
+
+    @Test func offlineEmptyStateAndConfiguredAgentStatusLine() {
+        let activity = InboxActivity()
+        activity.destination = BridgeSettings.defaultURL
+        activity.online = true
+        activity.clients = []
+        activity.configuredAgents = ["Claude Code", "VS Code"]
+        #expect(activity.ready)
+        #expect(activity.title == "Ready · Claude Code, VS Code")
+        let configuredStatus = StudioInbox.statusLine(for: activity)
+        #expect(configuredStatus.ready)
+        #expect(configuredStatus.text == "Configured: Claude Code, VS Code")
+
+        activity.online = false
+        activity.configuredAgents = []
+        activity.receiptsUnavailable = true
+        activity.recent = []
+        #expect(!activity.ready)
+        let offlineStatus = StudioInbox.statusLine(for: activity)
+        #expect(!offlineStatus.ready)
+        #expect(offlineStatus.text == "No AI clients connected")
+    }
+
+    @Test func renderOnboardingAuditVisualProofs() async throws {
+        guard let outputDir = ProcessInfo.processInfo.environment["FOVEO_AUDIT_PROOFS"], !outputDir.isEmpty else { return }
+        Outside.makeInert()
+
+        func render<V: View>(_ view: V, name: String, size: CGSize) async throws {
+            for dark in [false, true] {
+                let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                let content = view
+                    .frame(width: size.width, height: size.height)
+                    .environment(\.colorScheme, dark ? .dark : .light)
+                let host = NSHostingView(rootView: content)
+                host.appearance = appearance
+                host.frame = CGRect(origin: .zero, size: size)
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(30))
+                host.layoutSubtreeIfNeeded()
+                let rep = try #require(NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: Int(size.width * 2),
+                    pixelsHigh: Int(size.height * 2),
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
+                rep.size = size
+                host.cacheDisplay(in: host.bounds, to: rep)
+                let png = try #require(rep.representation(using: .png, properties: [:]))
+                let dir = URL(fileURLWithPath: outputDir).appendingPathComponent(dark ? "dark" : "light")
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try png.write(to: dir.appendingPathComponent(name + ".png"))
+            }
+        }
+
+        // 1. Welcome Step 2 (showing ⌃⇧A)
+        try await render(
+            WelcomeView(permitted: true, login: false, finish: {}),
+            name: "welcome",
+            size: CGSize(width: 560, height: 436)
+        )
+
+        // 2. Settings -> Connections (with VS Code + Copy link + Get extension)
+        let setup = BridgeSetup(saved: BridgeSettings.defaultURL)
+        setup.connected = true
+        setup.agents = ["Claude Code", "Codex", "Cursor", "VS Code"]
+        setup.enabled = ["Claude Code", "VS Code"]
+        setup.activeAgents = ["Claude Code"]
+        try await render(
+            SettingsContent(model: SettingsModel(), section: .constant(.connections), setup: setup),
+            name: "settings-connections",
+            size: CGSize(width: 780, height: 580)
+        )
+
+        // 3. StudioInbox offline empty state
+        let offlineActivity = InboxActivity()
+        offlineActivity.destination = BridgeSettings.defaultURL
+        offlineActivity.online = false
+        offlineActivity.receiptsUnavailable = true
+        offlineActivity.recent = []
+        let state = StudioState()
+        state.navigate(.inbox)
+        try await render(
+            StudioInbox(activity: offlineActivity, items: [], state: state),
+            name: "inbox-offline",
+            size: CGSize(width: 920, height: 540)
+        )
+
+        // 4. Settings -> Preferences (shortcuts with toggles + ⌃⇧A)
+        try await render(
+            SettingsContent(model: SettingsModel(), section: .constant(.preferences), setup: setup),
+            name: "settings-preferences",
+            size: CGSize(width: 780, height: 640)
+        )
     }
 }

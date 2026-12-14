@@ -22,7 +22,7 @@ struct AgentConnectorTests {
         [projects."test"]
         trust_level = "trusted"
 
-        """ : #"{"other":42,"mcpServers":{"other":{"command":"other"}}}"#
+        """ : #"{"other":42,"\#(agent.serversKey)":{"other":{"command":"other"}}}"#
         try PrivateFile.write(Data(original.utf8), to: file)
         let token = UUID().uuidString
         #expect(connector.detected(exists: { $0 == file.path }).contains(agent))
@@ -44,7 +44,7 @@ struct AgentConnectorTests {
             #expect(correct)
         } else {
             let config = try #require(JSONSerialization.jsonObject(with: first) as? JSONObject)
-            let servers = try #require(config["mcpServers"] as? JSONObject)
+            let servers = try #require(config[agent.serversKey] as? JSONObject)
             let entry = try #require(servers["foveo"] as? JSONObject)
             if agent == .desktop {
                 #expect(entry.count == 1)
@@ -84,5 +84,81 @@ struct AgentConnectorTests {
             #expect(throws: (any Error).self) { try connector.set(.claude, enabled: true, token: token) }
             #expect(try String(contentsOf: config, encoding: .utf8) == bad)
         }
+    }
+
+    @Test func supportsJSONCCommentsTrailingCommasAndMultilineTOML() throws {
+        let home = try TempFolder()
+        let connector = AgentConnector(homeURL: home.url)
+        let token = UUID().uuidString
+
+        // JSONC with // comments, /* */ comments, URLs inside strings, and trailing commas (VS Code style)
+        let vscodeFile = home.url.appendingPathComponent(AgentConnector.Agent.vscode.config)
+        let jsonc = """
+        {
+          // VS Code MCP config
+          "servers": {
+            /* Existing server with https://url inside string */
+            "other": {
+              "type": "http",
+              "url": "https://example.com/mcp",
+            },
+          },
+        }
+        """
+        try PrivateFile.write(Data(jsonc.utf8), to: vscodeFile)
+        try connector.set(.vscode, enabled: true, token: token)
+        #expect(connector.configured(.vscode, token: token))
+        #expect(connector.configuredAgents(token: token).contains(.vscode))
+
+        // Multiline basic and literal strings in ~/.codex/config.toml (including fake [mcp_servers.foveo] inside string)
+        let codexFile = home.url.appendingPathComponent(AgentConnector.Agent.codex.config)
+        let toml = """
+        model = "gpt-5"
+        instructions = \"\"\"
+        Keep this block verbatim.
+        [mcp_servers.foveo]
+        not_a_section = true
+        \"\"\"
+        notes = '''
+        Another multiline string
+        with 'single quotes'
+        '''
+        [mcp_servers.other]
+        command = "other"
+
+        """
+        try PrivateFile.write(Data(toml.utf8), to: codexFile)
+        try connector.set(.codex, enabled: true, token: token)
+        #expect(connector.configured(.codex, token: token))
+        let updated = try String(contentsOf: codexFile, encoding: .utf8)
+        #expect(updated.hasPrefix(toml))
+        #expect(updated.contains("[mcp_servers.foveo]"))
+        try connector.set(.codex, enabled: false, token: token)
+        #expect(try String(contentsOf: codexFile, encoding: .utf8) == toml)
+    }
+
+    @Test func symlinkAndUnwritableConfigReturnReadableErrorsAndSnippet() throws {
+        let home = try TempFolder()
+        let connector = AgentConnector(homeURL: home.url)
+        let token = UUID().uuidString
+
+        let target = home.url.appendingPathComponent("real-claude.json")
+        try Data("{}".utf8).write(to: target)
+        let link = home.url.appendingPathComponent(AgentConnector.Agent.claude.config)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        do {
+            try connector.set(.claude, enabled: true, token: token)
+            Issue.record("Expected symlink error")
+        } catch let error as AgentConfigError {
+            #expect(error.localizedDescription.contains("symlink"))
+        }
+
+        let snippet = connector.configSnippet(for: .vscode, token: token)
+        #expect(snippet.contains("\"servers\""))
+        #expect(snippet.contains("\"foveo\""))
+        #expect(snippet.contains(token))
+        let codexSnippet = connector.configSnippet(for: .codex, token: token)
+        #expect(codexSnippet.contains("[mcp_servers.foveo]"))
     }
 }

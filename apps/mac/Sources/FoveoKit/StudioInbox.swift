@@ -99,6 +99,9 @@ struct StudioInbox: View {
         if !activity.clients.isEmpty {
             return (true, "Connected: " + activity.clients.joined(separator: ", "))
         }
+        if activity.online && !activity.configuredAgents.isEmpty {
+            return (true, "Configured: " + activity.configuredAgents.joined(separator: ", "))
+        }
         return (false, "No AI clients connected")
     }
 
@@ -560,7 +563,26 @@ struct StudioInbox: View {
     private func emptyState(compact: Bool) -> some View {
         let searching = !state.inboxQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if activity.receiptsUnavailable && activity.recent.isEmpty {
-            Spacer()
+            VStack(spacing: 12) {
+                Image(systemName: "wifi.slash")
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundStyle(FoveoTheme.secondary)
+                    .frame(width: 64, height: 58)
+                    .studioCard(radius: 12)
+                Text("Inbox offline")
+                    .font(.system(size: 18, weight: .semibold))
+                Text("Can’t reach \(activity.location) right now. Foveo will reconnect automatically.")
+                    .font(.callout)
+                    .foregroundStyle(FoveoTheme.secondary)
+                    .frame(maxWidth: 360)
+                Button("Open Connections") {
+                    state.navigate(.settings, section: .connections)
+                }
+                .buttonStyle(StudioButton(primary: true, small: true))
+                .padding(.top, 4)
+            }
+            .multilineTextAlignment(.center)
+            .padding(24)
         } else if searching {
             VStack(spacing: 12) {
                 Image(systemName: "magnifyingglass")
@@ -1045,7 +1067,7 @@ private struct InboxDetailInspector: View {
                     copied = batch.id
                 } label: {
                     Label(
-                        copied == batch.id ? "Copied" : (wide ? "Copy" : "Copy"),
+                        copied == batch.id ? "Copied" : "Copy Prompt",
                         systemImage: copied == batch.id ? "checkmark" : "doc.on.doc"
                     )
                 }

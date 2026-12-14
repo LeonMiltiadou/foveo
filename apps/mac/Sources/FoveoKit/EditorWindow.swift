@@ -158,8 +158,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
             board: board
         )
         switch result.outcome {
-        case .sent:
+        case .sent(let receipt):
             completeSend()
+            SendHUD.show(batchId: receipt.batchId)
         case .copiedFallback, .failed:
             model.preparedSend = result.session
             model.sending = true

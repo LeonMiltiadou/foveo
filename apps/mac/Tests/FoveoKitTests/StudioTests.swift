@@ -537,7 +537,7 @@ extension StudioTests {
         state.navigate(.settings, section: .connections)
         let studioMac = NearbyMachine(address: try BridgeClient.endpoint("https://studio.example.ts.net"),
                                       network: "Tailscale", supportsTailscalePair: true)
-        let office = NearbyMachine(address: try BridgeClient.endpoint("https://office.local:8448"), network: "Nearby")
+        let office = NearbyMachine(address: try BridgeClient.endpoint("https://office.local:8443"), network: "Nearby")
         setup.discovery.machines = [studioMac, office]
         let local = try await studio("connections-local")
         #expect(!setup.manualExpanded)

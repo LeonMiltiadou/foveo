@@ -11,6 +11,7 @@ enum ScreenCapturePermission {
     static func openSettings() {
         // Asking is what puts Foveo in the list; without it there'd be nothing to switch on.
         guard Outside.allows("system-settings") else { return }
+        UserDefaults.standard.set(true, forKey: DefaultsKey.askedScreenRecording)
         CGRequestScreenCaptureAccess()
         NSWorkspace.shared.open(settingsURL)
     }

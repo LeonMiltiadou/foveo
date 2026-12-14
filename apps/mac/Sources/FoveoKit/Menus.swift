@@ -150,13 +150,16 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     private func addCaptureItems(to menu: NSMenu) {
-        menu.addItem(ClosureMenuItem(title: HotKeys.Key.pin.summary, hint: HotKeys.Key.pin.label) {
+        let pinHint = AppSettings.isShortcutEnabled(.pin) ? HotKeys.Key.pin.label : nil
+        menu.addItem(ClosureMenuItem(title: HotKeys.Key.pin.summary, hint: pinHint) {
             CaptureController.shared.start(.area, pin: true)
         })
         let areaHint = AppSettings.takeOverArea ? HotKeys.Key.four.label : nil
         menu.addItem(ClosureMenuItem(title: "Capture Area", hint: areaHint) { CaptureController.shared.start(.area) })
-        menu.addItem(ClosureMenuItem(title: "Capture Window", hint: HotKeys.Key.eight.label) { CaptureController.shared.start(.window) })
-        menu.addItem(ClosureMenuItem(title: "Capture Full Screen", hint: HotKeys.Key.nine.label) { CaptureController.shared.captureFullScreen() })
+        let windowHint = AppSettings.isShortcutEnabled(.eight) ? HotKeys.Key.eight.label : nil
+        menu.addItem(ClosureMenuItem(title: "Capture Window", hint: windowHint) { CaptureController.shared.start(.window) })
+        let screenHint = AppSettings.isShortcutEnabled(.nine) ? HotKeys.Key.nine.label : nil
+        menu.addItem(ClosureMenuItem(title: "Capture Full Screen", hint: screenHint) { CaptureController.shared.captureFullScreen() })
         menu.addItem(ClosureMenuItem(title: "macOS Screenshot Toolbar…", hint: "⇧⌘5") { SystemScreenshotToolbar.open() })
     }
 
