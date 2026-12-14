@@ -102,6 +102,10 @@ summary::after {
 }
 [open] summary::after { transform: translateY(3px) rotate(225deg) }
 .panel { padding: 2px 13px 13px }
+.panel p:first-child { margin-top: 0 }
+.panel b { color: var(--ink); font-weight: 600 }
+.panel code { font-family: var(--mono); font-size: 11px; background: var(--chrome); padding: 1px 4px; border-radius: 4px; color: var(--ink) }
+.setup-foot { margin-top: 6px }
 .editors { margin: 8px 0 }
 .editors a { flex: 1; text-align: center; color: var(--ink); text-decoration: none }
 input {

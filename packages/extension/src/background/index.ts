@@ -345,15 +345,30 @@ function canPin(url?: string): boolean {
     !(hostname === 'chrome.google.com' && pathname.startsWith('/webstore'));
 }
 
+async function flashRestrictedBadge(tabId?: number): Promise<void> {
+  try {
+    const details = tabId !== undefined ? { tabId } : {};
+    await chrome.action.setBadgeBackgroundColor({ ...details, color: '#e0523c' });
+    await chrome.action.setBadgeText({ ...details, text: '!' });
+    setTimeout(() => {
+      void chrome.action.setBadgeText({ ...details, text: '' }).catch(() => {});
+    }, 2000);
+  } catch {
+    // Ignore if tab closed or action badge unavailable
+  }
+}
+
 chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'toggle-pin-mode') return;
   const tab = await getActiveTab();
   if (!tab?.id || !canPin(tab.url)) {
+    void flashRestrictedBadge(tab?.id);
     return;
   }
   try {
     await togglePinModeOnTab(tab.id);
   } catch (err) {
+    void flashRestrictedBadge(tab.id);
     console.warn('[Foveo] Failed to toggle Pin Mode:', err);
   }
 });

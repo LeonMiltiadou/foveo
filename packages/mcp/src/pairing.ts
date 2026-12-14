@@ -1,7 +1,14 @@
 import crypto from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { DEFAULT_PORT } from './config.js';
 
-export const DEFAULT_PAIR_TTL_MS = 60_000;
+export const DEFAULT_PAIR_TTL_MS = 300_000;
 export const DEFAULT_CODE_TTL_MS = 300_000;
+const INVITE_TTL_MS = 60_000;
+
+export function isSourceCheckout(): boolean {
+  return existsSync(new URL('../src/cli.ts', import.meta.url));
+}
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAX_PENDING_PER_KIND = 32;
 const MAX_FAILURES = 5;
@@ -64,7 +71,7 @@ export class PairingManager {
   }
 
   public inviteDevice(label: string, url: string) {
-    const { code, expiresAt } = this.createCode(DEFAULT_PAIR_TTL_MS);
+    const { code, expiresAt } = this.createCode(INVITE_TTL_MS);
     const { nonce } = this.createNonce();
     const codeKey = code.replace('-', '');
     const invite = { label, url, codeKey, nonce };
@@ -180,15 +187,20 @@ export class PairingManager {
   }
 }
 
-export function pairCommand(port: number): string {
-  return `node packages/mcp/dist/cli.js pair --no-open --port ${port}`;
+export function pairCommand(port: number, source = isSourceCheckout()): string {
+  const portArg = port === DEFAULT_PORT ? '' : ` --port ${port}`;
+  return source
+    ? `node packages/mcp/dist/cli.js pair --no-open${portArg}`
+    : `npx foveo pair --no-open${portArg}`;
 }
 
-export function renderPairingPageHtml(bridgeUrl: string): string {
-  // The Mac app replaces “run this in the source folder” and its code block with its menu action.
-  const retryCommand = pairCommand(Number(new URL(bridgeUrl).port));
+export function renderPairingPageHtml(bridgeUrl: string, source = isSourceCheckout()): string {
+  // The Mac app extracts the literal HTML template below and replaces the source-folder
+  // retry snippet with its menu action. Keep that literal snippet intact in the template.
+  const parsedPort = Number(new URL(bridgeUrl).port) || DEFAULT_PORT;
+  const retryCommand = pairCommand(parsedPort, source);
   const escapedUrl = bridgeUrl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return `<!doctype html>
+  const html = `<!doctype html>
 <html lang="en" data-foveo-pair="1">
   <head>
     <meta charset="UTF-8" />
@@ -320,7 +332,7 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
             root.dataset.state = 'missing';
             icon.textContent = '?';
             title.textContent = 'Extension not detected yet';
-            message.innerHTML = '<a href="https://github.com/LeonMiltiadou/foveo#install" target="_blank" rel="noopener noreferrer">Install Foveo in Chrome</a>, then return here and retry pairing.';
+            message.innerHTML = '<a href="https://usefoveo.com/#install" target="_blank" rel="noopener noreferrer">Install Foveo in Chrome</a>, then return here and retry pairing.';
             help.hidden = false;
           }
         }, 1500);
@@ -329,4 +341,5 @@ export function renderPairingPageHtml(bridgeUrl: string): string {
   </body>
 </html>
 `;
+  return source ? html : html.replaceAll('run this in the source folder<br>', 'run<br>');
 }

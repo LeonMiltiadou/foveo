@@ -761,18 +761,20 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await noteInput.fill('Added during confirmation delay');
     await noteInput.press('Enter');
 
-    // Wait past the 1.2s auto-exit delay: Pin Mode must stay open with both pins intact
-    await appPage.waitForTimeout(1_600);
+    // Wait past the 2.6s auto-exit delay: Pin Mode must stay open with both pins intact
+    await appPage.waitForTimeout(3_000);
     await expect(dock).toBeVisible();
     await expect(appPage.locator('#foveo-root .fvo-pin')).toHaveCount(2);
     await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('2 pins');
     await expect(sendBtn).toBeEnabled();
     await expect(sendBtn).toHaveText('Send to Agent');
 
-    // Sending again dispatches Batch #3 and then auto-exits cleanly
+    // Sending again dispatches Batch #3, keeps confirmation readable past 1.5s, then auto-exits cleanly
     await sendBtn.click();
     await expect(toast).toContainText('Sent as #3');
-    await expect(dock).toBeHidden({ timeout: 4_000 });
+    await appPage.waitForTimeout(1_400);
+    await expect(dock).toBeVisible();
+    await expect(dock).toBeHidden({ timeout: 5_000 });
     expect(await getTabState()).toEqual({ active: false, pinCount: 0, supported: true });
 
     // 4. Manual Esc exit during the confirmation window also clears sent pins for next entry

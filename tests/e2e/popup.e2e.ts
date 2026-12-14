@@ -25,9 +25,9 @@ test('Chrome action popup fits before and after setup', async () => {
     expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(false);
     expect(await popup.evaluate('document.querySelector("#setup").open')).toBe(true);
     await popup.fits('unpaired');
-    expect(await popup.evaluate('document.querySelector("#setup a").href')).toBe('https://github.com/LeonMiltiadou/foveo#local-setup');
+    expect(await popup.evaluate('document.querySelector("#setup .setup-foot a").href')).toBe('https://usefoveo.com/#install');
     expect(await popup.evaluate('document.body.innerText')).toContain('Copy Prompt works without pairing');
-    expect(await popup.evaluate('document.body.innerText')).not.toContain('npx');
+    expect(await popup.evaluate('document.body.innerText')).toContain('npx foveo init');
     await popup.evaluate('document.querySelector("#connection summary").click()');
     await expect.poll(() => popup.evaluate('document.querySelector("#save-btn").offsetHeight')).toBeGreaterThan(0);
     await popup.fits('manual');
@@ -107,12 +107,12 @@ test('Start Pin Mode and copy feedback from the toolbar without pairing', async 
     await expect.poll(() => reopened.evaluate('document.querySelector("#toggle-btn").disabled')).toBe(false);
     await reopened.evaluate('document.querySelector("#toggle-btn").click()');
     // Check where the button sends visitors without fetching a public page in CI.
-    await context.route('https://github.com/**', route => route.abort());
+    await context.route('https://usefoveo.com/**', route => route.abort());
     await cdp.send('Page.enable');
     await page.evaluate(() => navigator.clipboard.writeText('Existing feedback'));
     const opened = once(cdp, 'Page.windowOpen');
     await page.getByRole('button', { name: 'Connect MCP' }).click();
-    expect((await opened)[0].url).toBe('https://github.com/LeonMiltiadou/foveo#local-setup');
+    expect((await opened)[0].url).toBe('https://usefoveo.com/#install');
     await page.bringToFront();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Existing feedback');
     await expect(page.locator('.fvo-target-picker')).toHaveCount(0);
@@ -129,6 +129,14 @@ test('Start Pin Mode and copy feedback from the toolbar without pairing', async 
     for (const text of [app.url, 'Viewport:', 'Align the button', 'Increase the contrast', '#upgrade-btn', '#dark-webhook-btn']) {
       expect(prompt).toContain(text);
     }
+    // When redaction boxes exist, Copy Prompt clarifies redactions only apply to screenshots.
+    await page.locator('[data-tool="redact"]').click();
+    await page.mouse.move(40, 40);
+    await page.mouse.down();
+    await page.mouse.move(140, 100, { steps: 3 });
+    await page.mouse.up();
+    await page.getByRole('button', { name: 'Copy Prompt' }).click();
+    await expect(page.locator('.fvo-toast')).toHaveText('Copied text prompt (redactions apply to screenshots only)');
     await page.getByRole('button', { name: 'Done' }).click();
     await expect(page.locator('.fvo-dock')).toBeHidden();
   } finally {
