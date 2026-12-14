@@ -7,22 +7,25 @@ extension Notification.Name {
 
 struct SendToAI: View {
     enum Placement {
-        case header, editor, library, tile, card, inbox
+        /// `quick` is the capture card's hover bar.
+        case header, editor, library, tile, quick, card, inbox
 
         var isSplit: Bool {
             switch self {
             case .card, .header, .editor, .inbox: true
-            case .library, .tile: false
+            case .library, .tile, .quick: false
             }
         }
 
         var isPrimary: Bool {
             switch self {
             case .card, .header, .editor, .library: true
-            case .tile, .inbox: false
+            case .tile, .quick, .inbox: false
             }
         }
     }
+
+    @Environment(\.quickBarLabels) private var quickBarLabels
 
     let shots: () -> [Shot]
     let placement: Placement
@@ -77,6 +80,7 @@ struct SendToAI: View {
         case .header: "Send All"
         case .card: "Send"
         case .editor, .library, .tile: "Send to agent"
+        case .quick: "Send to AI"
         case .inbox: confirmed ? "Sent" : "Send Again"
         }
     }
@@ -99,7 +103,7 @@ struct SendToAI: View {
         case .header: return "Send all\(destination) and dismiss. Hold ⌥ to keep them on the stack"
         case .editor: return "Send\(destination) and close (⌘↩)"
         case .inbox: return "Send again as a new batch"
-        case .library, .tile: return title
+        case .library, .tile, .quick: return title
         }
     }
 
@@ -117,6 +121,15 @@ struct SendToAI: View {
                     onPrimary: triggerDirectSend,
                     onOptions: triggerOptionsPopover
                 )
+            } else if placement == .quick {
+                Button(action: triggerOptionsPopover) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "paperplane")
+                        if quickBarLabels { Text(title) }
+                    }
+                }
+                .buttonStyle(QuickBarButton())
+                .help(title).accessibilityLabel(title)
             } else {
                 Button(action: triggerOptionsPopover) {
                     HStack(spacing: 5) {

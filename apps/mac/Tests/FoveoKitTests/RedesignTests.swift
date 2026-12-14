@@ -49,8 +49,8 @@ struct RedesignTests {
         let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
             .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
         #expect(files.count > 20)
-        let retired = ["\"AI Inbox", "Copy Prompt", "\"Send to AI", "\"Read by", "Foveo Studio\"", "Connect AI",
-                       "\"Studio\"", "Open Studio"]
+        // "AI Inbox", "Send to AI", "Studio" and "Open Studio" came back with the Studio rail and menu bar upgrade.
+        let retired = ["Copy Prompt", "\"Read by", "Foveo Studio\"", "Connect AI"]
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
             for blue in ["2563EB", "3B82F6", "systemBlue", "Color.blue", ".foregroundStyle(.blue"] {

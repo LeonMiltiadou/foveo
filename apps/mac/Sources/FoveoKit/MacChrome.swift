@@ -51,7 +51,167 @@ enum MacChrome {
     static let coralTint2 = Color(nsColor: hex(0xE0523C, 0.2))
     static let coralGradient = LinearGradient(colors: [Color(nsColor: hex(0xEA634C)), Color(nsColor: hex(0xD9472F))],
                                               startPoint: .top, endPoint: .bottom)
+    /// The menu bar's hero Capture & Pin card: the same coral, lit from the top left.
+    static let coralCardGradient = LinearGradient(colors: [Color(nsColor: hex(0xEC6A52)), Color(nsColor: hex(0xD6452D))],
+                                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+    /// The dark edge round coral controls, so they sit crisply on any surface.
+    static let coralEdge = Color(nsColor: hex(0x8C2814, 0.7))
     static let mono = Font.system(size: 11, weight: .medium, design: .monospaced)
+    /// The 1px light catching the top edge of raised cards and buttons.
+    static let specular = tone(white(0.95), white(0.075))
+    /// The warm coral glow in the corner of the Captures canvas.
+    static let vignette = tone(hex(0xE0523C, 0.075), hex(0xE0523C, 0.085))
+    /// The header wash over the canvas: the window tone fading out.
+    static let headerWash = tone(white(1), hex(0x19191C, 0.7))
+    /// Frosted bars laid over screenshots: the card quick actions and the Inbox callout.
+    static let overlayGlass = tone(hex(0xFBFAF8, 0.9), hex(0x1E1E22, 0.88))
+    /// Raised cards' soft drop shadow, warm in light and deep in dark.
+    static let cardShadow = tone(hex(0x462D19, 0.22), NSColor(white: 0, alpha: 0.55))
+    /// Dots on the Inbox preview's ground.
+    static let dot = tone(ink(0.10), white(0.075))
+    /// Starred captures: a warm amber, kept apart from coral (action) and emerald (resolved).
+    static let star = Color(nsColor: hex(0xE9A23B))
+}
+
+extension View {
+    /// A card raised off its surface: the raised fill, a hairline edge, light on the top edge and a soft shadow.
+    func raisedCard(radius: CGFloat = 12, fill: Color = MacChrome.raised, lifted: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        return background(fill, in: shape)
+            .overlay(shape.strokeBorder(lifted ? MacChrome.line2 : MacChrome.line, lineWidth: 0.5))
+            .overlay(alignment: .top) {
+                MacChrome.specular.frame(height: 1).padding(.horizontal, radius * 0.75).allowsHitTesting(false)
+            }
+            .shadow(color: MacChrome.cardShadow, radius: lifted ? 14 : 7, y: lifted ? 9 : 4)
+    }
+}
+
+/// The canvas behind Captures: a calm surface with a warm coral glow in the top right and a soft lift bottom left.
+struct CanvasBackdrop: View {
+    var body: some View {
+        ZStack {
+            MacChrome.canvas
+            GeometryReader { geometry in
+                let size = geometry.size
+                EllipticalGradient(colors: [MacChrome.vignette, .clear], center: UnitPoint(x: 0.88, y: -0.08),
+                                   startRadiusFraction: 0, endRadiusFraction: 0.62)
+                    .frame(width: size.width, height: size.height)
+                EllipticalGradient(colors: [MacChrome.fill, .clear], center: UnitPoint(x: 0, y: 1.05),
+                                   startRadiusFraction: 0, endRadiusFraction: 0.7)
+                    .frame(width: size.width, height: size.height)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// A batch's status as a soft pill: coral while an agent reads, neutral while open, emerald once resolved.
+struct StatusPill: View {
+    let status: BatchSummary.Status
+    /// "Reading · Claude Code" in the detail; just "Reading" in a narrow row.
+    var agent: String? = nil
+
+    static func title(_ status: BatchSummary.Status, agent: String? = nil) -> String {
+        switch status {
+        case .queued: "Open"
+        case .read: agent.map { "Reading · \($0)" } ?? "Reading"
+        case .resolved: "Resolved"
+        }
+    }
+
+    var body: some View {
+        let (fill, ink): (Color, Color) = switch status {
+        case .queued: (MacChrome.fill2, FoveoTheme.secondary)
+        case .read: (FoveoTheme.accentSoft, MacChrome.coralText)
+        case .resolved: (FoveoTheme.readySoft, FoveoTheme.ready)
+        }
+        HStack(spacing: 5) {
+            if status == .read { BlinkDot(color: ink, size: 5) }
+            Text(Self.title(status, agent: agent)).lineLimit(1)
+        }
+        .font(.system(size: 10.5, weight: .semibold))
+        .foregroundStyle(ink)
+        .padding(.horizontal, 7).frame(height: 18)
+        .background(fill, in: Capsule())
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A small dot that breathes while something is live (an agent reading).
+struct BlinkDot: View {
+    var color: Color = FoveoTheme.accent
+    var size: CGFloat = 5
+    var live = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dim = false
+
+    var body: some View {
+        Circle().fill(color).frame(width: size, height: size)
+            .opacity(live && dim ? 0.35 : 1)
+            .onAppear {
+                guard live, !reduceMotion, !Outside.isInert else { return }
+                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { dim = true }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// A shortcut written on a coral surface: plain white type, no cap.
+struct CoralKeys: View {
+    let keys: String
+    var boxed = false
+
+    var body: some View {
+        Text(keys).font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, boxed ? 5 : 0).frame(height: 18)
+            .background(boxed ? Color.white.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(boxed ? .white.opacity(0.2) : .clear, lineWidth: 0.5))
+            .fixedSize()
+    }
+}
+
+/// The tactile coral button: a lit gradient, a dark hairline edge and a warm glow under it.
+struct CoralButton: ButtonStyle {
+    var radius: CGFloat = 9
+    @State private var hover = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        configuration.label
+            .foregroundStyle(.white)
+            .background(MacChrome.coralGradient, in: shape)
+            .overlay(alignment: .top) { Color.white.opacity(0.3).frame(height: 1).padding(.horizontal, radius * 0.6) }
+            .overlay(shape.strokeBorder(MacChrome.coralEdge, lineWidth: 0.5))
+            .brightness(configuration.isPressed ? -0.05 : hover ? 0.04 : 0)
+            .shadow(color: FoveoTheme.accent.opacity(0.45), radius: 6, y: 4)
+            .contentShape(shape)
+            .offset(y: configuration.isPressed ? 0.5 : 0)
+            .onHover { hover = $0 }
+            .animation(.easeOut(duration: FoveoThemeTokens.Motion.hoverMs / 1000), value: hover)
+    }
+}
+
+/// A raised, tactile secondary button: raised fill, light on its top edge, a small shadow.
+struct RaisedButton: ButtonStyle {
+    var radius: CGFloat = 9
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        configuration.label
+            .background(hover && enabled ? MacChrome.fill3 : MacChrome.raised, in: shape)
+            .overlay(alignment: .top) { MacChrome.specular.frame(height: 1).padding(.horizontal, radius * 0.6) }
+            .overlay(shape.strokeBorder(MacChrome.line2, lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
+            .overlay(shape.fill(Color.black.opacity(configuration.isPressed ? 0.08 : 0)).allowsHitTesting(false))
+            .contentShape(shape)
+            .opacity(enabled ? 1 : 0.45)
+            .onHover { hover = $0 }
+            .animation(.easeOut(duration: FoveoThemeTokens.Motion.hoverMs / 1000), value: hover)
+    }
 }
 
 /// The coral switch used across Settings and Welcome: a 32×19 track, white knob.
@@ -89,40 +249,48 @@ extension ToggleStyle where Self == CoralSwitch {
 struct ChromeSearchField: View {
     let prompt: String
     @Binding var text: String
-    var width: CGFloat = 200
+    /// Nil fills the width it's given.
+    var width: CGFloat? = 200
     /// Takes the keyboard each time this changes (⌘F).
     var focusRequest = 0
+    /// The shortcut that focuses it, shown while it's empty and idle.
+    var keycap: String? = nil
     @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(MacChrome.faint)
-            TextField(prompt, text: $text).textFieldStyle(.plain).font(.system(size: 13)).focused($focused)
+            TextField(prompt, text: $text).textFieldStyle(.plain).font(.system(size: 12.5)).focused($focused)
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(MacChrome.faint)
                 }
                 .buttonStyle(.plain).accessibilityLabel("Clear search")
+            } else if let keycap, !focused {
+                Keycap(keycap)
             }
         }
-        .padding(.horizontal, 9).frame(width: width, height: 28)
-        .background(MacChrome.fill, in: RoundedRectangle(cornerRadius: 7))
-        .overlay(RoundedRectangle(cornerRadius: 7)
+        .padding(.leading, 9).padding(.trailing, 6).frame(width: width, height: 30)
+        .frame(maxWidth: width == nil ? .infinity : nil)
+        .background(MacChrome.fill, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8)
             .strokeBorder(focused ? FoveoTheme.accent : MacChrome.line, lineWidth: focused ? 1 : 0.5))
+        .background(RoundedRectangle(cornerRadius: 8).fill(focused ? FoveoTheme.accentSoft : .clear).padding(-3))
         .onChange(of: focusRequest) { focused = true }
     }
 }
 
-/// A small coral dot with a slow ring, for a running Hub.
+/// A small ink dot with a slow ring, for a running Hub. Neutral on purpose: coral means action and
+/// emerald means resolved.
 struct LiveDot: View {
     var size: CGFloat = 8
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
 
     var body: some View {
-        Circle().fill(FoveoTheme.accent).frame(width: size, height: size)
+        Circle().fill(FoveoTheme.ink).frame(width: size, height: size)
             .background {
-                Circle().strokeBorder(FoveoTheme.accent, lineWidth: 1.5)
+                Circle().strokeBorder(FoveoTheme.ink, lineWidth: 1.5)
                     .frame(width: size + 8, height: size + 8)
                     .scaleEffect(pulse ? 1.15 : 0.5).opacity(pulse ? 0 : 0.7)
             }
@@ -294,79 +462,5 @@ struct ChromeIconButton: View {
         .buttonStyle(.plain).opacity(enabled ? 1 : 0.35)
         .onHover { hover = $0 }
         .help(help).accessibilityLabel(help)
-    }
-}
-
-/// The Foveo window's coral Capture button, with a quiet split menu for the other capture modes.
-struct CaptureSplitButton: View {
-    let capture: (HotKeys.Key) -> Void
-    var compact = false
-    @State private var hoverPrimary = false
-    @State private var hoverMenu = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 7)
-        HStack(spacing: 0) {
-            Button { capture(.pin) } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "mappin.and.ellipse").font(.system(size: 12.5, weight: .semibold))
-                    if !compact { Text("Capture").font(.system(size: 13, weight: .semibold)).lineLimit(1) }
-                }
-                .padding(.leading, 11).padding(.trailing, 9).frame(height: 28)
-                .background(Color.white.opacity(hoverPrimary ? 0.1 : 0))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Capture & Pin \(HotKeys.Key.pin.label)")
-            .accessibilityLabel("Capture & Pin")
-            .onHover { hoverPrimary = $0 }
-
-            Color.black.opacity(0.16).frame(width: 1, height: 28)
-
-            Menu {
-                ForEach([HotKeys.Key.four, .eight, .nine], id: \.self) { key in
-                    Button { capture(key) } label: { Label("\(key.title)  \(key.label)", systemImage: key.symbol) }
-                }
-                Divider()
-                Button { SystemScreenshotToolbar.open() } label: {
-                    Label("Recording…  ⇧⌘5", systemImage: "record.circle")
-                }
-            } label: {
-                Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(.white).frame(width: 24, height: 28)
-                    .background(Color.white.opacity(hoverMenu ? 0.1 : 0))
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(.white).fixedSize()
-            .help("More capture modes")
-            .accessibilityLabel("More capture modes")
-            .onHover { hoverMenu = $0 }
-        }
-        .foregroundStyle(.white)
-        .background(FoveoTheme.accent, in: shape)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(Color(red: 0.59, green: 0.16, blue: 0.08).opacity(0.5), lineWidth: 0.5))
-        .shadow(color: FoveoTheme.accent.opacity(0.35), radius: 1.5, y: 1)
-        .fixedSize()
-    }
-}
-
-/// The Foveo window's top bar: "Foveo" over a quiet subtitle, then whatever controls the page needs.
-struct ChromeTopBar<Trailing: View>: View {
-    let subtitle: String
-    @ViewBuilder let trailing: Trailing
-
-    var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Foveo").font(.system(size: 13, weight: .semibold))
-                Text(subtitle).font(.system(size: 11)).foregroundStyle(FoveoTheme.secondary).monospacedDigit()
-            }
-            .lineLimit(1).fixedSize()
-            Spacer(minLength: 8)
-            trailing
-        }
-        .padding(.leading, 18).padding(.trailing, 14).frame(height: 52)
-        .background(WindowDragArea())
     }
 }

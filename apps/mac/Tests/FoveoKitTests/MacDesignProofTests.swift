@@ -97,6 +97,32 @@ struct MacDesignProofTests {
             try FileManager.default.setAttributes([.creationDate: now.addingTimeInterval(-spec.ago)], ofItemAtPath: url.path)
             shots.append(Shot(url: url))
         }
+        // A redacted live key on the API keys shot.
+        var keys = Markup.load(for: shots[2].url) ?? Markup()
+        keys.items.append(Annotation(tool: .redact, points: [CGPoint(x: 600, y: 190), CGPoint(x: 900, y: 230)], color: .coral,
+                                     width: StrokeSize.medium.width))
+        #expect(keys.save(for: shots[2].url))
+        // The newest capture: a screen recording with keyframes, two timed pins and a redaction.
+        let movie = folder.url.appendingPathComponent("Billing flow bug.mov")
+        let moviePage = try ProofPage.render(.settings, size: CGSize(width: 1440, height: 900))
+        try SyntheticMovie.make(movie, size: CGSize(width: 1440, height: 900), fps: 10, duration: 6.4) { context, t in
+            context.saveGState()
+            context.translateBy(x: 0, y: 900)
+            context.scaleBy(x: 1, y: -1)
+            context.draw(moviePage, in: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            context.restoreGState()
+            guard t >= 2 else { return }
+            context.setFillColor(CGColor(red: 0.88, green: 0.32, blue: 0.24, alpha: 1))
+            context.fill(CGRect(x: 980, y: 760, width: 400, height: 70))
+        }
+        var recording = VideoEdits()
+        recording.frames = [0, 2, 3.7, 5.1, 6.4].map { VideoEdits.Frame(time: $0, reason: $0 == 0 ? .start : $0 == 6.4 ? .end : .change) }
+        recording.addPin(at: 2.0, x: 0.8, y: 0.12, note: "Confirm button label is cut off.")
+        recording.addPin(at: 5.1, x: 0.7, y: 0.2, note: "The 502 toast says retry, but there is no Retry button.")
+        recording.addRedaction(from: CGPoint(x: 0.45, y: 0.5), to: CGPoint(x: 0.7, y: 0.56))
+        #expect(Markup(video: recording).save(for: movie))
+        Usage.update(movie) { $0.window = "Billing flow bug" }
+        try FileManager.default.setAttributes([.creationDate: now.addingTimeInterval(-30)], ofItemAtPath: movie.path)
         let local = BridgeSettings.defaultURL
         for (i, batch) in ["#3", "#2", "#4", "#1"].enumerated() {
             Usage.used(shots[[0, 1, 2, 3][i]].url, how: "send-to-ai", receipt: Usage.receiptKey(batch, destination: local))
@@ -104,7 +130,11 @@ struct MacDesignProofTests {
         let index = LibraryIndex()
         index.show(LibraryIndex.scan(roots: [folder.url], libraryRoot: folder.url, saveFolder: folder.url,
                                      usedDays: 3, untouchedDays: 14))
-        #expect(index.items.first?.pinCount == 3 && index.items.first?.title == "Checkout button clip")
+        #expect(index.items.first?.kind == .video && index.items.first?.keyframes.count == 5)
+        #expect(index.items.first?.pinTimes == [2.0, 5.1] && index.items.first?.redactionCount == 1)
+        #expect(index.items.first?.app == "Screen")
+        #expect(index.items[1].pinCount == 3 && index.items[1].title == "Checkout button clip")
+        #expect(index.items.first { $0.title == "API key redaction" }?.redactionCount == 1)
 
         func pins(_ notes: [String], done: Int = 0) -> [BatchPin] {
             notes.enumerated().map { BatchPin(id: "\($0)", number: $0 + 1, note: $1, status: $0 < done ? "resolved" : "open") }
@@ -142,15 +172,22 @@ struct MacDesignProofTests {
         ]
 
         let state = StudioState(defaults: preferences.defaults)
-        try await render(MenuBarProof(index: index, activity: activity), "menubar", CGSize(width: 380, height: 420), output)
-        try await render(StudioView(index: index, state: state, activity: activity, setup: setup), "studio",
-                         CGSize(width: 1220, height: 760), output)
+        try await render(MenuBarProof(index: index, activity: activity), "menubar", CGSize(width: 380, height: 470), output)
+        func studio(_ name: String, _ size: CGSize = CGSize(width: 1220, height: 760)) async throws {
+            try await render(StudioView(index: index, state: state, activity: activity, setup: setup, version: "0.1.2"),
+                             name, size, output)
+        }
+        try await studio("studio")
+        try await studio("studio-min", FoveoStudioWindow.size)
+        state.navigate(.captures(.videos))
+        try await studio("studio-videos")
+        state.navigate(.captures(.all))
         state.navigate(.inbox)
+        state.inboxSelectedID = "#2"
+        try await studio("inbox")
         state.inboxSelectedID = "#3"
-        try await render(StudioView(index: index, state: state, activity: activity, setup: setup), "inbox",
-                         CGSize(width: 1220, height: 760), output)
-        try await render(StudioView(index: index, state: state, activity: activity, setup: setup), "inbox-compact",
-                         CGSize(width: 900, height: 560), output)
+        try await studio("inbox-open")
+        try await studio("inbox-compact", CGSize(width: 900, height: 560))
 
         let model = try #require(EditorModel(shot: shots[0]))
         model.tool = .counter

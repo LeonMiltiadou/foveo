@@ -63,7 +63,7 @@ struct StudioTests {
         store.add(items[0].url, created: items[0].created)
         store.add(items[5].url, created: .distantFuture)
         let recent = MenuBarPanel.recent(items, stack: store.shots)
-        #expect(recent.map(\.name) == ["5", "0", "1"])
+        #expect(recent.map(\.name) == ["5", "0", "1", "2"])
         #expect(MenuBarPanel.recent([], stack: []).isEmpty)
         let activity = InboxActivity()
         activity.online = true
@@ -91,7 +91,7 @@ struct StudioTests {
         func names(_ filter: LibraryFilter, _ query: String = "") -> [String] {
             items.filter { filter.matches($0, query: query) }.map(\.url.lastPathComponent)
         }
-        #expect(LibraryFilter.pills == [.all, .starred])
+        #expect(LibraryFilter.pills == [.all, .screenshots, .videos, .pinned])
         #expect(names(.all).count == 2)
         #expect(names(.all, "preview") == [two.lastPathComponent])
         #expect(names(.starred, "atlas") == [one.lastPathComponent])
@@ -294,8 +294,8 @@ struct StudioTests {
         #expect(NSHostingView(rootView: card).fittingSize == CGSize(width: Layout.cardW, height: Layout.cardH))
         let panel = MenuBarPanel(index: LibraryIndex(), store: store, activity: activity, close: {}, send: { _ in })
         let panelSize = NSHostingView(rootView: panel).fittingSize
-        #expect(panelSize.width == 340)
-        #expect(panelSize.height < 360)
+        #expect(panelSize.width == MenuBarPanel.width)
+        #expect(panelSize.height < 420)
         guard let dir = ProcessInfo.processInfo.environment["FOVEO_RENDERS"] else { return }
 
         func save<V: View>(_ view: V, _ name: String, _ size: CGSize) async throws {
@@ -600,6 +600,20 @@ extension StudioTests {
             return hits
         }
 
+        /// Pixels that differ from their neighbour 2pt to the right or below: text and shapes, never a smooth glow.
+        func countEdges(in rep: NSBitmapImageRep, rect: CGRect, threshold: CGFloat) -> Int {
+            var hits = 0
+            for py in stride(from: Int(rect.minY * 2), to: Int(rect.maxY * 2), by: 2) {
+                for px in stride(from: Int(rect.minX * 2), to: Int(rect.maxX * 2), by: 2) {
+                    guard let pixel = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB),
+                          let right = rep.colorAt(x: px + 4, y: py)?.usingColorSpace(.sRGB),
+                          let below = rep.colorAt(x: px, y: py + 4)?.usingColorSpace(.sRGB) else { continue }
+                    if distance(pixel, right) > threshold || distance(pixel, below) > threshold { hits += 1 }
+                }
+            }
+            return hits
+        }
+
         func checkCase(_ label: String, configure: (LibraryIndex, StudioState, InboxActivity, BridgeSetup) -> Void,
                        emptyCapturesBody: Bool = false) throws {
             for dark in [false, true] {
@@ -630,8 +644,7 @@ extension StudioTests {
                     let searchHits = countContrast(in: rep, rect: CGRect(x: 860, y: 14, width: 236, height: 40),
                                                    background: background, threshold: 0.01)
                     #expect(searchHits > 30, "Search bar drifted away from top in \(label) (\(mode)): \(searchHits) pixels")
-                    let upperGapHits = countContrast(in: rep, rect: CGRect(x: 240, y: 90, width: 860, height: 110),
-                                                     background: background, threshold: 0.03)
+                    let upperGapHits = countEdges(in: rep, rect: CGRect(x: 240, y: 100, width: 860, height: 110), threshold: 0.03)
                     #expect(upperGapHits == 0, "Unexpected content in upper empty space in \(label) (\(mode)): \(upperGapHits) pixels")
                     let centerEmptyHits = countContrast(in: rep, rect: CGRect(x: 450, y: 290, width: 440, height: 210),
                                                         background: background, threshold: 0.15)
