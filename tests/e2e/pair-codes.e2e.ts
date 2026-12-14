@@ -6,7 +6,7 @@ import { expect, test } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
-  type DaemonHandle, MCP_CLI_PATH, getFreePort, launchChromiumWithExtension, makeTempDir, removeDirSafe,
+  type DaemonHandle, MCP_CLI_PATH, MINIMAL_PNG_DATA_URL, getFreePort, launchChromiumWithExtension, makeTempDir, removeDirSafe,
   runBuiltCli, startBuiltDaemon, startSampleAppServer,
 } from './helpers.js';
 import { inspectPopup } from './toolbar.js';
@@ -185,6 +185,117 @@ test('pair in the Chrome toolbar with a short code, reconnect and resolve a real
     await browser.close();
     await daemon.stop();
     await app.close();
+    removeDirSafe(home);
+  }
+});
+
+test('paired remote device mints a 5-minute scoped browser invite pointing at publicUrl', async () => {
+  const home = makeTempDir('fvo-remote-pair-');
+  const publicUrl = 'https://example-hub.ts.net:8448';
+  const daemon = await startBuiltDaemon({
+    homeDir: home,
+    storeDir: join(home, 'store'),
+    port: await getFreePort(),
+    publicUrl,
+  });
+  const admin = new Client({ name: 'admin', version: '1' });
+  try {
+    await admin.connect(new StreamableHTTPClientTransport(new URL(daemon.baseUrl + '/mcp'), {
+      requestInit: { headers: { 'X-Foveo-Token': daemon.token } },
+    }));
+    const invite = await admin.callTool({ name: 'pair_device', arguments: { label: 'Remote Mac' } });
+    const text = (invite.content as Array<{ text?: string }>)[0]?.text ?? '';
+    const code = text.match(/([A-HJ-NP-Z2-9]{3}-[A-HJ-NP-Z2-9]{3})/)?.[1];
+    expect(Boolean(code)).toBe(true);
+
+    const macRedeem = await fetch(daemon.baseUrl + '/pair/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+    expect(macRedeem.status).toBe(200);
+    const { token: macToken } = (await macRedeem.json()) as { ok: boolean; token: string };
+    expect(macToken).toBeTruthy();
+    expect(macToken).not.toBe(daemon.token);
+
+    // Paired remote device calls POST /pair/create with ONLY its scoped device token
+    const createRes = await fetch(daemon.baseUrl + '/pair/create', {
+      method: 'POST',
+      headers: { 'X-Foveo-Token': macToken, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      ok: boolean;
+      nonce: string;
+      pairUrl: string;
+      expiresInMs: number;
+    };
+    expect(created.ok).toBe(true);
+    expect(created.nonce).toMatch(/^[a-f0-9]{32}$/);
+    expect(created.pairUrl).toBe(`${publicUrl}/pair#${created.nonce}`);
+    expect(created.expiresInMs).toBe(300_000);
+
+    // GET /pair renders publicUrl in #fvo-pair-meta while keeping the retry command on the local listener port
+    const pairPageRes = await fetch(daemon.baseUrl + '/pair');
+    expect(pairPageRes.status).toBe(200);
+    const pairHtml = await pairPageRes.text();
+    expect(pairHtml).toContain(`<span id="fvo-pair-meta">${publicUrl}</span>`);
+    expect(pairHtml).toContain(`--port ${daemon.port}`);
+    expect(pairHtml).not.toContain('--port 8448');
+
+    // Redeeming the browser invite returns publicUrl and a scoped device token (never admin token)
+    const redeemRes = await fetch(daemon.baseUrl + '/pair/redeem', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'chrome-extension://example',
+      },
+      body: JSON.stringify({ nonce: created.nonce }),
+    });
+    expect(redeemRes.status).toBe(200);
+    const redeemed = (await redeemRes.json()) as { ok: boolean; token: string; bridgeUrl: string };
+    expect(redeemed.ok).toBe(true);
+    expect(redeemed.bridgeUrl).toBe(publicUrl);
+    expect(redeemed.token).toBeTruthy();
+    expect(redeemed.token).not.toBe(daemon.token);
+    expect(redeemed.token).not.toBe(macToken);
+
+    // Nonce is single-use
+    const replayRes = await fetch(daemon.baseUrl + '/pair/redeem', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'chrome-extension://example',
+      },
+      body: JSON.stringify({ nonce: created.nonce }),
+    });
+    expect(replayRes.status).toBe(401);
+
+    // Returned browser token works on device routes (/health, /captures) and is rejected on admin-only routes
+    const browserHeaders = { 'X-Foveo-Token': redeemed.token, 'Content-Type': 'application/json' };
+    expect((await fetch(daemon.baseUrl + '/health', { headers: browserHeaders })).status).toBe(200);
+    const captureRes = await fetch(daemon.baseUrl + '/captures', {
+      method: 'POST',
+      headers: browserHeaders,
+      body: JSON.stringify({
+        source: 'desktop',
+        appName: 'Browser',
+        windowTitle: 'Test',
+        captures: [{ screenshotDataUrl: MINIMAL_PNG_DATA_URL }],
+        pins: [],
+      }),
+    });
+    expect(captureRes.status).toBe(201);
+    expect((await fetch(daemon.baseUrl + '/devices', { headers: browserHeaders })).status).toBe(401);
+    expect((await fetch(daemon.baseUrl + '/pair/code', {
+      method: 'POST',
+      headers: browserHeaders,
+      body: '{}',
+    })).status).toBe(401);
+  } finally {
+    await admin.close();
+    await daemon.stop();
     removeDirSafe(home);
   }
 });

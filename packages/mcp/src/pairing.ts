@@ -28,7 +28,7 @@ export function pairingTarget(raw: string): string {
 interface DeviceInvite {
   label: string;
   url: string;
-  codeKey: string;
+  codeKey?: string;
   nonce: string;
 }
 
@@ -82,11 +82,20 @@ export class PairingManager {
     return { code, nonce };
   }
 
+  public createBrowserInvite(label: string, url: string) {
+    const created = this.createNonce();
+    const invite: DeviceInvite = { label, url, nonce: created.nonce };
+    this.nonces.get(created.nonce)!.invite = invite;
+    return created;
+  }
+
   private consume(invite?: DeviceInvite) {
     // The Mac code and Chrome link are two ways to redeem one invitation.
     if (invite) {
       this.nonces.delete(invite.nonce);
-      if (this.codes.get(invite.codeKey)?.invite === invite) this.codes.delete(invite.codeKey);
+      if (invite.codeKey && this.codes.get(invite.codeKey)?.invite === invite) {
+        this.codes.delete(invite.codeKey);
+      }
     }
     return { ok: true as const, invite };
   }
@@ -194,11 +203,14 @@ export function pairCommand(port: number, source = isSourceCheckout()): string {
     : `npx foveo pair --no-open${portArg}`;
 }
 
-export function renderPairingPageHtml(bridgeUrl: string, source = isSourceCheckout()): string {
+export function renderPairingPageHtml(
+  bridgeUrl: string,
+  source = isSourceCheckout(),
+  port = Number(new URL(bridgeUrl).port) || DEFAULT_PORT,
+): string {
   // The Mac app extracts the literal HTML template below and replaces the source-folder
   // retry snippet with its menu action. Keep that literal snippet intact in the template.
-  const parsedPort = Number(new URL(bridgeUrl).port) || DEFAULT_PORT;
-  const retryCommand = pairCommand(parsedPort, source);
+  const retryCommand = pairCommand(port, source);
   const escapedUrl = bridgeUrl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   // No other interpolation, backslash or backtick may appear in this template: the Mac app
   // serves the raw text, so anything TypeScript would rewrite would ship broken on Mac.

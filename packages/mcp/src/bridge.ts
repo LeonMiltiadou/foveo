@@ -413,7 +413,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         'Content-Security-Policy',
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'",
       );
-      res.end(renderPairingPageHtml(bridgeUrl));
+      res.end(renderPairingPageHtml(options.publicUrl ?? bridgeUrl, undefined, actualPort));
       return;
     }
 
@@ -624,6 +624,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
     }
 
     const providedToken = extractAuthToken(req);
+    const isAdmin = verifyToken(token, providedToken);
     const deviceRoute = [
       '/health',
       '/captures',
@@ -635,8 +636,9 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       '/batches/reopen',
       '/batches/clear-resolved',
       '/targets',
+      '/pair/create',
     ].includes(pathname);
-    if (!verifyToken(token, providedToken) && !(deviceRoute && authenticateDevice(providedToken))) {
+    if (!isAdmin && !(deviceRoute && authenticateDevice(providedToken))) {
       sendJson(res, 401, { ok: false, error: 'Invalid or missing X-Foveo-Token header' }, origin);
       return;
     }
@@ -770,14 +772,17 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       }
 
       if (req.method === 'POST' && pathname === '/pair/create') {
-        const created = pairing.createNonce();
+        const targetUrl = options.publicUrl ?? bridgeUrl;
+        const created = !isAdmin || options.publicUrl
+          ? pairing.createBrowserInvite('Browser', targetUrl)
+          : pairing.createNonce();
         sendJson(
           res,
           201,
           {
             ok: true,
             nonce: created.nonce,
-            pairUrl: `${bridgeUrl}/pair#${created.nonce}`,
+            pairUrl: `${targetUrl}/pair#${created.nonce}`,
             expiresInMs: created.expiresInMs,
           },
           origin,
