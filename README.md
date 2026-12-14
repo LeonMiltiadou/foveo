@@ -22,9 +22,20 @@ To build the extension yourself, use Node.js 22 with npm. From the repository ro
 
 **Already have Foveo in Applications?** Open **Pair an agent** in the Chrome popup to add Foveo to Cursor or VS Code. For a Node bridge configured in your editor, [ask your agent to pair a device](packages/mcp/README.md#from-chat). **Recent AI Inbox** shows when your agent reads or resolves each batch and lets you copy the prompt again.
 
-**Optional pairing from source.** Install Node.js 22 with npm and load the extension first. Download the [Foveo source ZIP](https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip) and unzip it, or use your checkout. Keep the source folder in place because your agent runs this build.
+**Pair an AI agent (MCP).** Install Node.js 22 or later and load the Chrome extension first. Run the [`foveo` package on npm](https://www.npmjs.com/package/foveo) to configure detected agents and start pairing (add `--dry-run` to preview changes):
 
-Open a terminal in the source folder containing the root `package.json` and `package-lock.json`. These commands build the local bridge and configure detected agents. To preview changes, add `--dry-run` to the last command.
+```sh
+npx foveo init
+```
+
+1. Open the private link printed in the terminal in the Chrome profile with Foveo installed. It expires in 60 seconds. For a fresh link, run `npx foveo pair`.
+2. Open or reload your agent. If setup found no agents, add the printed MCP configuration to your client first.
+3. Save a pin, choose **Send to Agent** and paste the copied batch prompt into chat. The pins turn green when your agent calls `resolve_pins`. If the agent is offline, **Copy instead** still works.
+
+<details>
+<summary>From source (contributors)</summary>
+
+Download the [Foveo source ZIP](https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip) and unzip it, or use your checkout. Keep the folder in place because your agent runs the local build:
 
 ```sh
 npm ci
@@ -32,9 +43,9 @@ npm run build:mcp
 node packages/mcp/dist/cli.js init --local --no-open
 ```
 
-1. Open the private link printed in the terminal in the Chrome profile with Foveo installed. It expires in 60 seconds. For a fresh link, run `node packages/mcp/dist/cli.js pair --no-open` from the same folder.
-2. Open or reload your agent. If setup found no agents, add the printed MCP configuration to your client first.
-3. Save a pin, choose **Send to Agent** and paste the copied batch prompt into chat. The pins turn green when your agent calls `resolve_pins`. If the agent is offline, **Copy instead** still works.
+For a fresh pairing link from source, run `node packages/mcp/dist/cli.js pair --no-open`.
+
+</details>
 
 **Using a remote bridge?** Open **Connection settings** in Chrome and enter its HTTPS address. Over [Tailscale Serve](packages/mcp/README.md#through-tailscale-serve), choose **Connect** to pair in one click. Otherwise [get a one-time code](packages/mcp/README.md#pair-another-device) on the bridge computer, enter it, and choose **Pair & Connect**.
 
@@ -58,7 +69,7 @@ Open `build/Foveo.app` and grant Screen Recording permission when prompted. Fove
 
 In Foveo Studio, open **AI & Chrome** and choose where your agent runs.
 
-- **This Mac** lets you toggle on each installed agent. Restart the agent to load Foveo. To send from the Chrome extension too, click **Pair Chrome**.
+- **This Mac** lets you toggle on each installed agent. Restart the agent to load Foveo. To send from the Chrome extension too, click **Pair Browser**.
 - **Remote Machine** lists **Nearby & Tailscale Machines**. If your bridge uses [Tailscale Serve](packages/mcp/README.md#through-tailscale-serve), click **Connect** beside the computer to pair in one click.
 
 1. Press **⇧⌘A** for **Capture & Pin** and select an area. The editor opens with Pin active.
