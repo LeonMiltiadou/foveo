@@ -570,7 +570,7 @@ struct StudioInbox: View {
             InboxZero(title: "Inbox zero",
                       message: activity.resolvedCount > 0 || !activity.recent.isEmpty
                         ? "Every pin has been resolved. New feedback you send to an agent lands here until it’s done."
-                        : "Send a capture or pin a web page in Chrome. It lands here until your agent resolves it.",
+                        : "Send a capture or pin a web page in your browser. It lands here until your agent resolves it.",
                       art: true) {
                 VStack(spacing: 10) {
                     Button { FoveoStudioWindow.capture(.pin) } label: {

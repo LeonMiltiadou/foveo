@@ -195,8 +195,10 @@ struct SetupTests {
         request.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
         let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-        #expect(lines.contains("Foveo for Chrome"))
-        #expect(lines.contains("Pair Chrome"))
+        #expect(lines.contains("Browser Extension"))
+        #expect(lines.contains("Pair Browser"))
+        #expect(!lines.contains("Foveo for Chrome"))
+        #expect(!lines.contains("Pair Chrome"))
         #expect(lines.contains("Built-in Hub"))
         #expect(!lines.contains { $0.localizedCaseInsensitiveContains("bridge") || $0.localizedCaseInsensitiveContains("daemon") })
     }

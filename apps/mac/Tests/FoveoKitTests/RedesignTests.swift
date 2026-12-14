@@ -97,7 +97,8 @@ struct RedesignTests {
 
         #expect(BridgeControls.chromeStatus(.notPaired, hub: "This Mac") == "Pin live web pages into the same Inbox.")
         #expect(BridgeControls.chromeStatus(.sameHub, hub: "studio").contains("same Hub as this Mac"))
-        #expect(BridgeControls.chromeStatus(.otherHub("This Mac"), hub: "studio").contains("Pair again"))
+        #expect(BridgeControls.chromeStatus(.otherHub("This Mac"), hub: "studio")
+                == "Last paired with This Mac. Pair again so your browser follows studio.")
     }
 
     @Test func recordingsOfferFileActionsInsteadOfSend() throws {
