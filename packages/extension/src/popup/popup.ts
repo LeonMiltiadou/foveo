@@ -102,6 +102,49 @@ function rowStatus(row: Receipt): string {
   return row.targetName ? `Queued for ${row.targetName}` : 'Queued';
 }
 
+// A tiny page sketch for batches without a usable screenshot: four layouts, each with
+// up to three pin spots. Pins are hollow while queued, coral once read, green when resolved.
+const SKETCHES: Array<[string, Array<[number, number]>]> = [
+  ['<rect width="9" height="30" class="b1"/><rect x="12" y="4" width="14" height="10" rx="1.5" class="b1"/><rect x="28" y="4" width="9" height="10" rx="1.5" class="b1"/><rect x="12" y="17" width="25" height="9" rx="1.5" class="b1"/>',
+    [[23, 12], [31, 21], [17, 22]]],
+  ['<rect x="3" y="3" width="34" height="24" rx="1" class="b2" opacity=".5"/><rect x="9" y="7" width="22" height="16" rx="2" class="b1"/><rect x="12" y="18" width="16" height="3" rx="1" class="b2"/>',
+    [[27, 19], [14, 11], [24, 11]]],
+  ['<rect x="5" y="5" width="30" height="3" rx="1.5" class="b2"/><rect x="5" y="5" width="18" height="3" rx="1.5" class="b3"/><rect x="5" y="12" width="30" height="13" rx="2" class="b1"/>',
+    [[11, 15], [28, 20], [19, 23]]],
+  ['<rect x="4" y="4" width="9" height="22" rx="1.5" class="b1"/><rect x="15.5" y="4" width="9" height="22" rx="1.5" class="b1"/><rect x="27" y="4" width="9" height="22" rx="1.5" class="b1"/>',
+    [[20, 9], [8, 18], [31, 14]]],
+];
+
+function sketch(row: Receipt): string {
+  let hash = 0;
+  for (const ch of row.batchId) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  const [shapes, spots] = SKETCHES[hash % SKETCHES.length];
+  const pins = spots.slice(0, Math.min(Number(row.pinCount) || 0, spots.length))
+    .map(([x, y]) => `<circle cx="${x}" cy="${y}" r="${row.status === 'queued' ? 2.3 : 2.7}" class="pd ${row.status}"/>`).join('');
+  return `<svg viewBox="0 0 40 30" aria-hidden="true"><rect width="40" height="30" class="b0"/>${shapes}${pins}</svg>`;
+}
+
+// The sketch shows at once; a real screenshot replaces it once the hub serves one.
+// Thumbnails come through the background worker, which holds the pairing token.
+function thumbFor(row: Receipt): HTMLElement {
+  const thumb = document.createElement('span');
+  thumb.className = 'th';
+  thumb.innerHTML = sketch(row);
+  if (!row.hasThumbnail) return thumb;
+  if (!thumbs.has(row.batchId)) {
+    thumbs.set(row.batchId, chrome.runtime.sendMessage({ type: 'BATCH_THUMBNAIL', batchId: row.batchId }).catch(() => null));
+  }
+  void thumbs.get(row.batchId)!.then(src => {
+    if (!src) return;
+    const img = new Image();
+    img.alt = '';
+    // A 1px placeholder is no preview: keep the sketch.
+    img.onload = () => { if (img.naturalWidth >= 16) thumb.replaceChildren(img); };
+    img.src = src;
+  });
+  return thumb;
+}
+
 const inbox = document.getElementById('inbox')!;
 const receipts = document.getElementById('receipts')!;
 let previous = '';
@@ -118,15 +161,7 @@ function renderReceipts(rows: Receipt[]) {
     item.type = 'button';
     item.className = 'row';
     item.title = 'Copy the prompt for this batch';
-    const thumb = document.createElement('img');
-    thumb.className = 'th';
-    thumb.alt = '';
-    if (row.hasThumbnail) {
-      if (!thumbs.has(row.batchId)) {
-        thumbs.set(row.batchId, chrome.runtime.sendMessage({ type: 'BATCH_THUMBNAIL', batchId: row.batchId }).catch(() => null));
-      }
-      void thumbs.get(row.batchId)!.then(src => { if (src) thumb.src = src; });
-    }
+    const thumb = thumbFor(row);
     const text = document.createElement('span');
     text.className = 'rt';
     const title = document.createElement('b');

@@ -66,6 +66,10 @@ test('Chrome action popup fits before and after setup', async () => {
     expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(true);
     await expect.poll(() => popup.evaluate('innerHeight')).toBeLessThan(240);
     expect(await popup.evaluate('document.body.innerText')).toContain('Pins go straight to your agent.');
+    // Green means resolved and nothing else: a ready hub is a neutral ink dot.
+    const dot = await popup.evaluate('getComputedStyle(document.querySelector("#status-dot")).backgroundColor');
+    expect(['rgb(24, 163, 102)', 'rgb(50, 213, 131)', 'rgb(47, 168, 90)']).not.toContain(dot);
+    expect(dot).toBe(await popup.evaluate('getComputedStyle(document.documentElement).color'));
     await popup.fits('connected');
     await popup.evaluate('document.querySelector("#settings-btn").click()');
     expect(await popup.evaluate('document.querySelector("#back-btn").hidden')).toBe(false);
