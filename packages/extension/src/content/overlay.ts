@@ -75,6 +75,8 @@ function queryMainBridgeErrors() {
 }
 
 class FoveoOverlay {
+  private static readonly AUTO_EXIT_DELAY_MS = 1200;
+
   private active = false;
   private tool: 'pin' | 'region' | 'redact' = 'pin';
   private bridgeState: BridgeConnectionState = 'unconfigured';
@@ -85,6 +87,8 @@ class FoveoOverlay {
   private hoverRaf: number | null = null;
   private syncTimer: number | null = null;
   private toastTimer: number | null = null;
+  private autoExitTimer: number | null = null;
+  private annotationEpoch = 0;
   private sentToBridge = false;
   private isSending = false;
   private pendingCaptures = 0;
@@ -220,6 +224,8 @@ class FoveoOverlay {
     });
 
     this.noteInput.addEventListener('input', () => {
+      this.annotationEpoch++;
+      this.cancelAutoExit();
       const pin = this.pins.find(p => p.id === this.activePinId);
       if (pin) this.fitNote(pin);
     });
@@ -292,6 +298,8 @@ class FoveoOverlay {
     dragHandle.addEventListener('pointerdown', (event) => {
       if (event.button !== 0 || !event.isPrimary) return;
       event.preventDefault();
+      this.annotationEpoch++;
+      this.cancelAutoExit();
       // Keep the release (and resulting click) on the grip even past a clamped edge.
       dragHandle.setPointerCapture(event.pointerId);
       this.setTargetMenuOpen(false);
@@ -401,6 +409,11 @@ class FoveoOverlay {
 
   public deactivate(): void {
     if (!this.active) return;
+    const pendingPostSendExit = this.autoExitTimer !== null;
+    this.cancelAutoExit(false);
+    if (pendingPostSendExit) {
+      this.resetAnnotations();
+    }
     this.active = false;
     this.tool = 'pin';
     this.setTargetMenuOpen(false);
@@ -437,6 +450,8 @@ class FoveoOverlay {
   }
 
   private selectTool(tool: 'pin' | 'region' | 'redact'): void {
+    this.annotationEpoch++;
+    this.cancelAutoExit(false);
     this.commitActivePopover(true);
     this.hideHover();
     this.dragStart = null;
@@ -488,6 +503,8 @@ class FoveoOverlay {
     event.stopPropagation();
 
     if (!event.isTrusted || this.targetMenuOpen) return;
+    this.annotationEpoch++;
+    this.cancelAutoExit();
     if (this.activePinId) {
       this.commitActivePopover(true);
       return;
@@ -521,6 +538,8 @@ class FoveoOverlay {
         this.dropPin({ x, y, width, height }, x, y);
       }
     } else if (width >= 10 && height >= 10) {
+      this.annotationEpoch++;
+      this.cancelAutoExit(false);
       this.redactions.push({
         id: `red_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         x: x + window.scrollX,
@@ -681,6 +700,8 @@ class FoveoOverlay {
   }
 
   private dropPin(target: Element | BoundingBox, clientX: number, clientY: number): void {
+    this.annotationEpoch++;
+    this.cancelAutoExit(false);
     this.hideHover();
     const context = target instanceof Element
       ? extractElementContext(target, queryMainBridgeComponent(target))
@@ -728,6 +749,8 @@ class FoveoOverlay {
     const pin = this.pins.find((p) => p.id === pinId);
     if (!pin) return;
 
+    this.annotationEpoch++;
+    this.cancelAutoExit();
     this.setTargetMenuOpen(false);
     this.activePinId = pin.id;
     this.hideHover();
@@ -830,6 +853,8 @@ class FoveoOverlay {
   }
 
   private deletePin(pinId: string): void {
+    this.annotationEpoch++;
+    this.cancelAutoExit(false);
     this.pins = this.pins.filter((p) => p.id !== pinId);
     this.pins.forEach((p, idx) => {
       p.number = idx + 1;
@@ -841,13 +866,33 @@ class FoveoOverlay {
     this.updateDockState();
   }
 
-  private clearAll(): void {
+  private resetAnnotations(): void {
     this.pins = [];
     this.redactions = [];
     this.sentToBridge = false;
     this.closePopover();
     this.renderPins();
     this.renderRedactions();
+  }
+
+  private cancelAutoExit(refreshDock = true): void {
+    if (this.autoExitTimer === null) return;
+    window.clearTimeout(this.autoExitTimer);
+    this.autoExitTimer = null;
+    if (this.sendBtn) {
+      this.sendBtn.classList.remove('is-success');
+      this.sendBtn.style.width = '';
+      this.sendBtn.removeAttribute('aria-label');
+    }
+    if (refreshDock && this.active) {
+      this.updateDockState();
+    }
+  }
+
+  private clearAll(): void {
+    this.annotationEpoch++;
+    this.cancelAutoExit(false);
+    this.resetAnnotations();
     this.updateDockState();
     this.showToast('Cleared pins');
   }
@@ -941,6 +986,8 @@ class FoveoOverlay {
       rm.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
+        this.annotationEpoch++;
+        this.cancelAutoExit(false);
         this.redactions = this.redactions.filter((r) => r.id !== box.id);
         this.renderRedactions();
         this.updateDockState();
@@ -992,7 +1039,7 @@ class FoveoOverlay {
     this.clearBtn.hidden = isEmpty;
 
     if (this.bridgeState !== 'connected' && this.targetPickerEl) this.removeTargetPicker();
-    if (!this.isSending) {
+    if (!this.isSending && this.autoExitTimer === null) {
       this.sendBtn.style.width = '';
       this.sendBtn.removeAttribute('aria-label');
       const activeTarget = this.bridgeState === 'connected' && this.getSelectedTarget();
@@ -1020,6 +1067,10 @@ class FoveoOverlay {
   }
 
   private setTargetMenuOpen(open: boolean): void {
+    if (open) {
+      this.annotationEpoch++;
+      this.cancelAutoExit();
+    }
     this.targetMenuOpen = open;
     if (this.targetPickerEl) {
       this.targetPickerEl.classList.toggle('is-open', open);
@@ -1233,6 +1284,8 @@ class FoveoOverlay {
   }
 
   private selectTarget(targetId: string | null): void {
+    this.annotationEpoch++;
+    this.cancelAutoExit(false);
     this.selectedTargetId = targetId;
     this.originTargetLoaded = true;
     this.setTargetMenuOpen(false);
@@ -1374,6 +1427,8 @@ class FoveoOverlay {
     }
 
     const sentPins = [...this.pins];
+    const sendAnnotationEpoch = this.annotationEpoch;
+    this.cancelAutoExit(false);
     this.isSending = true;
     this.sendBtn.style.width = `${this.sendBtn.offsetWidth}px`;
     this.sendBtn.setAttribute('aria-busy', 'true');
@@ -1428,42 +1483,64 @@ class FoveoOverlay {
         }
 
         const batchId = typeof response.batchId === 'string' && response.batchId.trim() ? response.batchId.trim() : null;
-        this.sentToBridge = true;
+        const pointer = batchId ? batchPrompt(batchId) : null;
+        const copied = pointer && response.dispatched !== true ? await this.copyTextToClipboard(pointer) : false;
+
+        this.isSending = false;
         this.sendBtn.removeAttribute('aria-busy');
-        this.sendBtn.setAttribute('aria-label', 'Sent');
-        this.sendBtn.classList.add('is-success');
-        this.sendBtn.textContent = selectedTarget ? '✓' : 'Sent ✓';
+
+        if (!this.active) {
+          this.sendBtn.classList.remove('is-success');
+          this.sendBtn.style.width = '';
+          this.sendBtn.removeAttribute('aria-label');
+          if (this.annotationEpoch === sendAnnotationEpoch) {
+            this.resetAnnotations();
+          }
+          return;
+        }
+
+        this.sentToBridge = true;
 
         if (!batchId) {
           // Backwards-compatible fallback when paired to a pre-batch bridge daemon
-          this.showToast(`Sent ${response.count ?? this.pins.length} pins to agent. Ask it to check your pins.`);
+          this.showToast(`Sent ${response.count ?? sentPins.length} pins to agent. Ask it to check your pins.`);
+        } else if (response.dispatched === true) {
+          const targetLabel = response.targetName || selectedTarget?.name || 'target';
+          this.showToast(`Sent ${batchId} → ${targetLabel}`);
+        } else if (response.dispatched === false) {
+          this.showToast(
+            copied
+              ? `Saved as ${batchId} (dispatch failed) · Copied "${pointer}"`
+              : `Saved as ${batchId} (dispatch failed) · Use "${pointer}"`,
+          );
         } else {
-          const pointer = batchPrompt(batchId);
-          if (response.dispatched === true) {
-            const targetLabel = response.targetName || selectedTarget?.name || 'target';
-            this.showToast(`Sent ${batchId} → ${targetLabel}`);
-          } else if (response.dispatched === false) {
-            const copied = await this.copyTextToClipboard(pointer);
-            this.showToast(
-              copied
-                ? `Saved as ${batchId} (dispatch failed) · Copied "${pointer}"`
-                : `Saved as ${batchId} (dispatch failed) · Use "${pointer}"`,
-            );
-          } else {
-            const copied = await this.copyTextToClipboard(pointer);
-            this.showToast(
-              copied
-                ? `Sent as ${batchId} · Copied "${pointer}"`
-                : `Sent as ${batchId} · Tell your agent: "${pointer}"`,
-            );
-          }
+          this.showToast(
+            copied
+              ? `Sent as ${batchId} · Copied "${pointer}"`
+              : `Sent as ${batchId} · Tell your agent: "${pointer}"`,
+          );
         }
 
-        window.setTimeout(() => {
+        if (this.annotationEpoch !== sendAnnotationEpoch || this.activePinId !== null) {
           this.sendBtn.classList.remove('is-success');
-          this.isSending = false;
           this.updateDockState();
-        }, 1800);
+          return;
+        }
+
+        this.sendBtn.setAttribute('aria-label', 'Sent');
+        this.sendBtn.classList.add('is-success');
+        this.sendBtn.textContent = selectedTarget ? '✓' : 'Sent ✓';
+        this.sendBtn.disabled = true;
+
+        this.autoExitTimer = window.setTimeout(() => {
+          this.autoExitTimer = null;
+          this.sendBtn.classList.remove('is-success');
+          this.sendBtn.style.width = '';
+          this.sendBtn.removeAttribute('aria-label');
+          this.resetAnnotations();
+          this.updateDockState();
+          this.deactivate();
+        }, FoveoOverlay.AUTO_EXIT_DELAY_MS);
         return;
       }
     } catch {
@@ -1483,6 +1560,8 @@ class FoveoOverlay {
   }
 
   private async handleCopyPrompt(): Promise<void> {
+    this.annotationEpoch++;
+    this.cancelAutoExit();
     if (this.activePinId) {
       this.commitActivePopover(false);
     }

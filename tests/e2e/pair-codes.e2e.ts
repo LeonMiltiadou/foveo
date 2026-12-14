@@ -158,6 +158,7 @@ test('pair in the Chrome toolbar with a short code, reconnect and resolve a real
     await note.press('Enter');
     await page.locator('.fvo-send-btn').click();
     await expect(page.locator('.fvo-toast')).toContainText('Sent as #1');
+    await expect(page.locator('.fvo-dock')).toBeHidden();
 
     const mcp = new URL(daemon.baseUrl + '/mcp');
     await reader.connect(new StreamableHTTPClientTransport(mcp, {
@@ -173,7 +174,9 @@ test('pair in the Chrome toolbar with a short code, reconnect and resolve a real
     expect(image.mimeType).toBe('image/png');
     writeFileSync(test.info().outputPath('code-batch.png'), Buffer.from(image.data, 'base64'));
     await resolver.callTool({ name: 'resolve_pins', arguments: { batchId: '#1', resolution: 'Aligned' } });
-    await expect(page.locator('.fvo-pin.is-resolved')).toHaveCount(1);
+    await serviceWorker.evaluate(() => chrome.action.openPopup());
+    const resolvedPopup = await inspectPopup(cdp, extensionId);
+    await expect.poll(() => resolvedPopup.evaluate('document.querySelector(".receipt-status")?.textContent')).toBe('Resolved');
     const health = await fetch(daemon.baseUrl + '/health', { headers: { 'X-Foveo-Token': daemon.token } });
     expect((await health.json()).resolvedCount).toBe(1);
   } finally {

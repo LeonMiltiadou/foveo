@@ -146,6 +146,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await pageA.locator('#foveo-root .fvo-send-btn').click();
     await expect(pageA.locator('#foveo-root .fvo-toast')).toContainText('Sent as #1 · Copied "Check Foveo batch #1 (get_pins)."');
     expect(await pageA.evaluate(() => navigator.clipboard.readText())).toBe('Check Foveo batch #1 (get_pins).');
+    await expect(pageA.locator('#foveo-root .fvo-dock')).toBeHidden();
 
     // 2. Submit Batch #2 from Site B (distinct origin)
     const pageB = await context.newPage();
@@ -162,6 +163,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await pageB.locator('#foveo-root .fvo-send-btn').click();
     await expect(pageB.locator('#foveo-root .fvo-toast')).toContainText('Sent as #2 · Copied "Check Foveo batch #2 (get_pins)."');
     expect(await pageB.evaluate(() => navigator.clipboard.readText())).toBe('Check Foveo batch #2 (get_pins).');
+    await expect(pageB.locator('#foveo-root .fvo-dock')).toBeHidden();
 
     // 3. Connect real Streamable HTTP MCP client and verify multi-project routing & isolation
     const client = new Client({ name: 'e2e-batch-client', version: '1.0.0' });
@@ -225,9 +227,13 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
       expect(resolve1Text).toContain('Resolved 1 pin in batch #1');
       expect(resolve1Text).toContain('Remaining open pins: 1');
 
-      // Verify Site A shows resolved checkmark while Site B stays open
-      await expect(pageA.locator('#foveo-root .fvo-pin.is-resolved')).toHaveCount(1, { timeout: 12_000 });
-      await expect(pageB.locator('#foveo-root .fvo-pin.is-resolved')).toHaveCount(0);
+      // Verify popup inbox reflects Batch #1 resolved while Batch #2 stays queued
+      await popupPage.reload({ waitUntil: 'domcontentloaded' });
+      await expect(popupPage.locator('#receipts > div')).toHaveCount(2);
+      await expect(popupPage.locator('#receipts > div').nth(0)).toContainText('#2');
+      await expect(popupPage.locator('#receipts > div').nth(0).locator('.receipt-status')).toHaveText('Queued');
+      await expect(popupPage.locator('#receipts > div').nth(1)).toContainText('#1');
+      await expect(popupPage.locator('#receipts > div').nth(1).locator('.receipt-status')).toHaveText('Resolved');
 
       // 3e. Now that only 1 open batch remains (#2), unfiltered get_pins() returns #2 directly with screenshot!
       const singleOpenRes = await client.callTool({
@@ -260,14 +266,16 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
         'Make Export CSV button primary indigo in Analytics Studio',
       );
 
-      // 3g. Re-sending from Site B after adding a second pin creates Batch #3 without destroying Batch #2
-      await pageB.bringToFront();
+      // 3g. Re-opening Pin Mode on Site B starts clean and sending a new pin creates Batch #3 without destroying Batch #2
+      await activatePinModeOnPage(popupPage, pageB);
+      await expect(pageB.locator('#foveo-root .fvo-count')).toHaveText('0 pins');
       await pageB.locator('#dark-webhook-btn').click();
       await expect(noteInputB).toBeVisible();
       await noteInputB.fill('Second pin added on Analytics Studio');
       await noteInputB.press('Enter');
       await pageB.locator('#foveo-root .fvo-send-btn').click();
       await expect(pageB.locator('#foveo-root .fvo-toast')).toContainText('Sent as #3 · Copied "Check Foveo batch #3 (get_pins)."');
+      await expect(pageB.locator('#foveo-root .fvo-dock')).toBeHidden();
 
       const preservedBatch2 = await client.callTool({
         name: 'get_pins',
@@ -414,6 +422,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
 
     await appPage.locator('#foveo-root .fvo-send-btn').click();
     await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText('Sent #1 → Billing Frontend');
+    await expect(appPage.locator('#foveo-root .fvo-dock')).toBeHidden();
 
     // 4. Verify live webhook received POST /dispatch with expected Bearer token & structured batch payload
     expect(webhook.dispatches).toHaveLength(1);
@@ -468,6 +477,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
         'Saved as #2 (dispatch failed) · Copied "Check Foveo batch #2 (get_pins)."',
       );
       expect(await appPage.evaluate(() => navigator.clipboard.readText())).toBe('Check Foveo batch #2 (get_pins).');
+      await expect(appPage.locator('#foveo-root .fvo-dock')).toBeHidden();
 
       const getBatch2 = await client.callTool({
         name: 'get_pins',
@@ -480,7 +490,14 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
       await client.close();
     }
 
-    // Reconnect while the destination list fails. No new batch until an explicit choice.
+    // Re-enter Pin Mode, drop a fresh pin, then reconnect while the destination list fails. No new batch until an explicit choice.
+    await activatePinModeOnPage(popupPage, appPage);
+    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('0 pins');
+    await appPage.locator('#upgrade-btn').click();
+    await expect(noteInput).toBeVisible();
+    await noteInput.fill('Confirm destination after target outage');
+    await noteInput.press('Enter');
+
     await daemon.stop();
     await expect(appPage.getByRole('button', { name: 'Copy instead' })).toBeVisible();
     webhook.setFailDispatch(false);
@@ -505,6 +522,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await send.click();
     await expect(appPage.locator('.fvo-toast')).toContainText('Sent as #3');
     expect(await appPage.evaluate(() => navigator.clipboard.readText())).toBe('Check Foveo batch #3 (get_pins).');
+    await expect(appPage.locator('.fvo-dock')).toBeHidden();
     expect(webhook.dispatches).toHaveLength(1);
   });
 });

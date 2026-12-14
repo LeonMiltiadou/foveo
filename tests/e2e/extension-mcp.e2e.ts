@@ -420,12 +420,16 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     const sendBtn = appPage.locator('#foveo-root .fvo-send-btn');
     await expect(sendBtn).toBeEnabled();
     await sendBtn.click();
+    await expect(sendBtn).toHaveAttribute('aria-label', 'Sent');
+    await expect(sendBtn).toHaveText('Sent ✓');
     await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText('Sent as #1 · Copied "Check Foveo batch #1 (get_pins)."');
     const autoCopiedPointer = await appPage.evaluate(() => navigator.clipboard.readText());
     expect(autoCopiedPointer).toBe('Check Foveo batch #1 (get_pins).');
 
     await capture('sent');
     await appPage.locator('.fvo-toast').screenshot({ path: test.info().outputPath('toast.png'), animations: 'disabled' });
+    await expect(dock).toBeHidden();
+    await expect(appPage.locator('#foveo-root .fvo-pin')).toHaveCount(0);
     // 11. Verify /mcp enforces auth (401 without valid auth) and rejects evil cross-origin (403)
     const unauthMcp = await fetch(`${daemon.baseUrl}/mcp`, {
       method: 'POST',
@@ -539,7 +543,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       expect(redaction.amberPixels).toBeGreaterThan(50);
       expect(redaction.solid).toBe(true);
 
-      // 13. Call resolve_pins via MCP and verify browser overlay updates to green resolved state
+      // 13. Call resolve_pins via MCP and verify popup reflects resolved state while page stays clean out of Pin Mode
       const resolveRes = await client.callTool({
         name: 'resolve_pins',
         arguments: { all: true, resolution: 'Centered CTA and bumped dark webhook button contrast' },
@@ -547,11 +551,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       const resolveText = (resolveRes.content as Array<{ text?: string }>)[0]?.text || '';
       expect(resolveText).toContain('Resolved 2 pins');
 
-      // Overlay polls bridge every 4s and updates badges to .is-resolved with checkmarks
-      await expect(appPage.locator('#foveo-root .fvo-pin.is-resolved')).toHaveCount(2, { timeout: 12_000 });
-      await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('2 resolved');
-
-      await capture('resolved');
+      await expect(dock).toBeHidden();
       // Confirm popup reflects the resolved batch in Recent AI Inbox
       await popupPage.reload({ waitUntil: 'domcontentloaded' });
       await expect(popupPage.locator('#inbox')).toBeVisible();
@@ -573,10 +573,20 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       await client.close();
     }
 
-    // 15. Exercise standalone 1-click Copy fallback cleanly without MCP
+    // 15. Re-open Pin Mode cleanly without stale sent pins and exercise standalone 1-click Copy fallback without MCP
     await appPage.bringToFront();
-    await appPage.locator('#foveo-root .fvo-clear-btn').click();
+    const reopenRes = await popupPage.evaluate(async () => {
+      return (await chrome.runtime.sendMessage({ type: 'TOGGLE_ACTIVE_TAB' })) as {
+        ok?: boolean;
+        active?: boolean;
+        pinCount?: number;
+      };
+    });
+    expect(reopenRes).toMatchObject({ ok: true, active: true, pinCount: 0 });
+    await expect(dock).toBeVisible();
     await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('0 pins');
+    await expect(appPage.locator('#foveo-root .fvo-pin')).toHaveCount(0);
+    await expect(appPage.locator('#foveo-root .fvo-redact-box')).toHaveCount(0);
 
     await appPage.locator('#upgrade-btn').click({ position: { x: 5, y: 5 } });
     await expect(noteInput).toBeVisible();
@@ -640,5 +650,144 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await popupPage.locator('#token-input').fill(daemon.token);
     await popupPage.locator('#save-btn').click();
     await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+  });
+
+  test('auto-exits Pin Mode after Send, starts clean on re-entry, and cancels auto-exit when adding a pin during the confirmation delay', async () => {
+    const port = await getFreePort();
+    const homeDir = `${tempRoot}/home`;
+    const storeDir = `${tempRoot}/store`;
+    const userDataDir = `${tempRoot}/chrome-profile`;
+
+    sampleApp = await startSampleAppServer();
+    daemon = await startBuiltDaemon({ port, storeDir, homeDir });
+    browser = await launchChromiumWithExtension(userDataDir, 2);
+
+    const { context, extensionId } = browser;
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], {
+      origin: new URL(sampleApp.url).origin,
+    });
+
+    const pairRes = await fetch(`${daemon.baseUrl}/pair/create`, {
+      method: 'POST',
+      headers: { 'X-Foveo-Token': daemon.token },
+    });
+    const { pairUrl } = (await pairRes.json()) as { pairUrl: string };
+    const pairPage = await context.newPage();
+    await pairPage.goto(pairUrl, { waitUntil: 'domcontentloaded' });
+    await expect(pairPage.locator('#fvo-pair-root')).toHaveAttribute('data-state', 'paired');
+    await pairPage.close();
+
+    const popupPage = await context.newPage();
+    await popupPage.goto(`chrome-extension://${extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
+    await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+
+    const appPage = await context.newPage();
+    await appPage.setViewportSize({ width: 1100, height: 620 });
+    await appPage.goto(sampleApp.url, { waitUntil: 'load' });
+
+    const togglePinMode = async () => {
+      await appPage.bringToFront();
+      return (await popupPage.evaluate(async () => {
+        return await chrome.runtime.sendMessage({ type: 'TOGGLE_ACTIVE_TAB' });
+      })) as { ok?: boolean; active?: boolean; pinCount?: number };
+    };
+    const getTabState = async () => {
+      await appPage.bringToFront();
+      return (await popupPage.evaluate(async () => {
+        return await chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TAB_STATE' });
+      })) as { active: boolean; pinCount: number; supported: boolean };
+    };
+
+    // 1. Drop a pin + redaction and click Send -> shows Sent confirmation, then automatically exits Pin Mode
+    expect(await togglePinMode()).toMatchObject({ ok: true, active: true, pinCount: 0 });
+    const dock = appPage.locator('#foveo-root .fvo-dock');
+    const sendBtn = appPage.locator('#foveo-root .fvo-send-btn');
+    const noteInput = appPage.locator('#foveo-root .fvo-note-input');
+    const toast = appPage.locator('#foveo-root .fvo-toast');
+
+    await expect(dock).toBeVisible();
+    await expect(appPage.locator('#foveo-root .fvo-dot.is-connected')).toBeVisible();
+
+    await appPage.locator('#upgrade-btn').click({ position: { x: 5, y: 5 } });
+    await expect(noteInput).toBeVisible();
+    await noteInput.fill('Tighten primary button padding');
+    await noteInput.press('Enter');
+    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('1 pin');
+
+    const secretBox = (await appPage.locator('#secret-api-key').boundingBox())!;
+    await appPage.locator('#foveo-root .fvo-blur-btn').click();
+    await appPage.mouse.move(secretBox.x - 4, secretBox.y - 4);
+    await appPage.mouse.down();
+    await appPage.mouse.move(secretBox.x + secretBox.width + 4, secretBox.y + secretBox.height + 4, { steps: 4 });
+    await appPage.mouse.up();
+    await appPage.locator('#foveo-root .fvo-blur-btn').click();
+    await expect(appPage.locator('#foveo-root .fvo-redact-box')).toHaveCount(1);
+
+    await sendBtn.click();
+    await expect(sendBtn).toHaveAttribute('aria-label', 'Sent');
+    await expect(sendBtn).toHaveText('Sent ✓');
+    await expect(toast).toContainText('Sent as #1 · Copied "Check Foveo batch #1 (get_pins)."');
+    await appPage.screenshot({ path: test.info().outputPath('auto-exit-confirm.png'), animations: 'disabled' });
+
+    await expect(dock).toBeHidden({ timeout: 4_000 });
+    await expect(appPage.locator('#foveo-root')).toHaveAttribute('hidden', '');
+    await expect(appPage.locator('#foveo-root .fvo-pin')).toHaveCount(0);
+    await expect(appPage.locator('#foveo-root .fvo-redact-box')).toHaveCount(0);
+    expect(await getTabState()).toEqual({ active: false, pinCount: 0, supported: true });
+    await appPage.screenshot({ path: test.info().outputPath('auto-exit-clean.png'), animations: 'disabled' });
+
+    // 2. Re-opening Pin Mode starts fresh without stale sent pins or redactions
+    expect(await togglePinMode()).toMatchObject({ ok: true, active: true, pinCount: 0 });
+    await expect(dock).toBeVisible();
+    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('0 pins');
+    await expect(appPage.locator('#foveo-root .fvo-start-hint')).toBeVisible();
+    await expect(appPage.locator('#foveo-root .fvo-pin')).toHaveCount(0);
+    await expect(appPage.locator('#foveo-root .fvo-redact-box')).toHaveCount(0);
+    await expect(sendBtn).toBeDisabled();
+
+    // 3. Adding a pin during the brief confirmation delay cancels auto-exit so pins are never lost
+    await appPage.locator('#upgrade-btn').click({ position: { x: 5, y: 5 } });
+    await expect(noteInput).toBeVisible();
+    await noteInput.fill('First batch note');
+    await noteInput.press('Enter');
+
+    await sendBtn.click();
+    await expect(sendBtn).toHaveText('Sent ✓');
+    await expect(toast).toContainText('Sent as #2');
+
+    // Start placing a second pin while the confirmation window is still active
+    await appPage.locator('#dark-webhook-btn').click({ position: { x: 5, y: 5 } });
+    await expect(noteInput).toBeVisible();
+    await noteInput.fill('Added during confirmation delay');
+    await noteInput.press('Enter');
+
+    // Wait past the 1.2s auto-exit delay: Pin Mode must stay open with both pins intact
+    await appPage.waitForTimeout(1_600);
+    await expect(dock).toBeVisible();
+    await expect(appPage.locator('#foveo-root .fvo-pin')).toHaveCount(2);
+    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('2 pins');
+    await expect(sendBtn).toBeEnabled();
+    await expect(sendBtn).toHaveText('Send to Agent');
+
+    // Sending again dispatches Batch #3 and then auto-exits cleanly
+    await sendBtn.click();
+    await expect(toast).toContainText('Sent as #3');
+    await expect(dock).toBeHidden({ timeout: 4_000 });
+    expect(await getTabState()).toEqual({ active: false, pinCount: 0, supported: true });
+
+    // 4. Manual Esc exit during the confirmation window also clears sent pins for next entry
+    expect(await togglePinMode()).toMatchObject({ ok: true, active: true, pinCount: 0 });
+    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('0 pins');
+    await appPage.locator('#upgrade-btn').click({ position: { x: 5, y: 5 } });
+    await noteInput.fill('Manual fast exit after send');
+    await noteInput.press('Enter');
+    await sendBtn.click();
+    await expect(toast).toContainText('Sent as #4');
+    await appPage.keyboard.press('Escape');
+    await expect(dock).toBeHidden();
+
+    expect(await togglePinMode()).toMatchObject({ ok: true, active: true, pinCount: 0 });
+    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('0 pins');
+    await expect(appPage.locator('#foveo-root .fvo-pin')).toHaveCount(0);
   });
 });
