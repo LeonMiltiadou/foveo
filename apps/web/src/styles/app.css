@@ -36,6 +36,8 @@ footer {
   padding: 22px 0 36px;
   border-top: 1px solid var(--line);
   gap: 20px;
+  flex-wrap: wrap;
+  row-gap: 10px;
   color: var(--muted);
   font-size: 13px;
 }
