@@ -26,11 +26,21 @@ final class VideoEditorModel: ObservableObject {
     /// The pin whose note should take the keyboard (a pin just dropped).
     @Published var focusPin: UUID?
     @Published var sending = false
+    /// The pin or redaction that Delete removes.
+    @Published var selection: UUID?
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
     @Published var preparedSend: SendPopover.Session?
     @Published var isSendingDirect = false
     let voice = VoiceNote()
 
+    static let maxUndoSteps = 100
+
     private var saved: VideoEdits
+    private var undoStack: [VideoEdits] = []
+    private var redoStack: [VideoEdits] = []
+    /// The note being typed into, so one visit to a field is one undo step.
+    private var typing: String?
     private var player: AVPlayer?
     private var observer: Any?
     private var stillTask: Task<Void, Never>?
@@ -87,7 +97,7 @@ final class VideoEditorModel: ObservableObject {
                     try VideoFrames.keyframes(url, duration: clip.duration)
                 }.value
                 analyzing = false
-                edits.merge(keyframes: frames)
+                adopt(keyframes: frames)
             }
             if let first = edits.frames.first(where: { edits.isSent($0) }) { time = first.time }
             await showStill(at: time)
@@ -128,6 +138,7 @@ final class VideoEditorModel: ObservableObject {
     func seek(_ to: Double) {
         let t = min(max(0, to), VideoFrames.lastTime(duration))
         time = t
+        if let pin = edits.pins.first(where: { $0.id == selection }), abs(pin.time - t) >= 0.25 { selection = nil }
         if playing {
             player?.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         } else {
@@ -139,6 +150,14 @@ final class VideoEditorModel: ObservableObject {
     func step(_ by: Double) {
         pause()
         seek(VideoEdits.round(time + by))
+    }
+
+    /// The previous (-1) or next (+1) keyframe in the filmstrip.
+    func jumpFrame(_ direction: Int) {
+        pause()
+        let times = edits.frames.map(\.time)
+        let target = direction < 0 ? times.last { $0 < time - 0.05 } : times.first { $0 > time + 0.05 }
+        if let target { seek(target) }
     }
 
     private func showStill(at t: Double) async {
@@ -155,6 +174,7 @@ final class VideoEditorModel: ObservableObject {
 
     func play() {
         guard Outside.allows("video-playback"), duration > 0 else { return }
+        if edits.pins.contains(where: { $0.id == selection }) { selection = nil }
         if time >= VideoFrames.lastTime(duration) - 0.05 { time = 0 }
         let player = self.player ?? makePlayer()
         player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -190,10 +210,69 @@ final class VideoEditorModel: ObservableObject {
 
     // MARK: Edits
 
+    /// Every change to the edits goes through here, so it can be undone. Changes sharing a `typing`
+    /// group (one note field) are a single step.
+    private func change(typing group: String? = nil, _ body: (inout VideoEdits) -> Void) {
+        var next = edits
+        body(&next)
+        guard next != edits else { return }
+        if group == nil || group != typing {
+            undoStack.append(edits)
+            if undoStack.count > Self.maxUndoSteps { undoStack.removeFirst() }
+        }
+        typing = group
+        redoStack.removeAll()
+        edits = next
+        updateHistory()
+    }
+
+    /// The next keystroke in a note starts a new undo step.
+    func endTyping() { typing = nil }
+
+    func undo() {
+        endTyping()
+        guard let last = undoStack.popLast() else { return }
+        redoStack.append(edits)
+        restore(last)
+        ActivityLog.record(.editorUndo)
+    }
+
+    func redo() {
+        endTyping()
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(edits)
+        restore(next)
+    }
+
+    private func restore(_ snapshot: VideoEdits) {
+        edits = snapshot
+        focusPin = nil
+        if !edits.pins.contains(where: { $0.id == selection }) && !edits.redactions.contains(where: { $0.id == selection }) {
+            selection = nil
+        }
+        updateHistory()
+        refreshThumbnailsSoon()
+    }
+
+    private func updateHistory() {
+        canUndo = !undoStack.isEmpty
+        canRedo = !redoStack.isEmpty
+    }
+
+    /// Keyframes picked after the editor opened aren't an edit of yours, so undo must never take them away.
+    func adopt(keyframes: [VideoEdits.Frame]) {
+        edits.merge(keyframes: keyframes)
+        for i in undoStack.indices { undoStack[i].merge(keyframes: keyframes) }
+        for i in redoStack.indices { redoStack[i].merge(keyframes: keyframes) }
+    }
+
     /// "+ Frame": keeps the moment at the playhead.
     func addFrame() {
         pause()
-        let (frame, added) = edits.ensureFrame(at: time, reason: .manual)
+        var result: (frame: VideoEdits.Frame, added: Bool)?
+        let at = time
+        change { result = $0.ensureFrame(at: at, reason: .manual) }
+        guard let (frame, added) = result else { return }
         flash(added ? "Frame captured at \(VideoEdits.stamp(frame.time))" : "\(VideoEdits.stamp(frame.time)) is already a frame, now included")
         if added { refreshThumbnailsSoon() }
     }
@@ -202,42 +281,73 @@ final class VideoEditorModel: ObservableObject {
     func dropPin(x: Double, y: Double) {
         pause()
         let before = edits.frames.count
-        let pin = edits.addPin(at: time, x: x, y: y)
-        focusPin = pin.id
+        let at = time
+        var dropped: UUID?
+        change { dropped = $0.addPin(at: at, x: x, y: y).id }
+        selection = dropped
+        focusPin = dropped
         if edits.frames.count > before { refreshThumbnailsSoon() }
     }
 
-    func deletePin(_ id: UUID) { edits.deletePin(id) }
+    func deletePin(_ id: UUID) {
+        change { $0.deletePin(id) }
+        if selection == id { selection = nil }
+    }
 
-    func updateNote(_ id: UUID, _ text: String) { edits.updateNote(id, text) }
+    func updateNote(_ id: UUID, _ text: String) { change(typing: "pin-\(id)") { $0.updateNote(id, text) } }
 
     /// A redaction box (frame fractions) that covers every frame sent.
     func redact(from a: CGPoint, to b: CGPoint) {
-        if edits.addRedaction(from: a, to: b) != nil { flash("Blacked out in every frame") }
+        var added = false
+        change { added = $0.addRedaction(from: a, to: b) != nil }
+        if added { flash("Blacked out in every frame") }
     }
 
-    func deleteRedaction(_ id: UUID) { edits.deleteRedaction(id) }
+    func deleteRedaction(_ id: UUID) {
+        change { $0.deleteRedaction(id) }
+        if selection == id { selection = nil }
+    }
+
+    /// Removes the selected pin or redaction.
+    func deleteSelection() {
+        guard let id = selection else { return }
+        if edits.pins.contains(where: { $0.id == id }) { deletePin(id) } else { deleteRedaction(id) }
+    }
+
+    /// Lets go of the selected pin or redaction. False when nothing was selected.
+    @discardableResult
+    func deselect() -> Bool {
+        guard selection != nil else { return false }
+        selection = nil
+        return true
+    }
 
     func toggleFrame(_ id: UUID) {
         guard let frame = edits.frames.first(where: { $0.id == id }) else { return }
         if edits.isLocked(frame) { return flash("Has a pin, always sent") }
-        edits.toggle(id)
+        change { $0.toggle(id) }
     }
 
     func updateVoice(_ id: UUID, _ text: String) {
-        guard let i = edits.voice.firstIndex(where: { $0.id == id }) else { return }
-        edits.voice[i].text = text
+        change(typing: "voice-\(id)") { edits in
+            guard let i = edits.voice.firstIndex(where: { $0.id == id }) else { return }
+            edits.voice[i].text = text
+        }
     }
 
-    func deleteVoice(_ id: UUID) { edits.voice.removeAll { $0.id == id } }
+    func deleteVoice(_ id: UUID) { change { $0.voice.removeAll { $0.id == id } } }
+
+    /// Adds what the mic heard.
+    func addVoice(_ phrases: [VideoEdits.VoiceSegment]) {
+        change { $0.voice = ($0.voice + phrases).sorted { $0.time < $1.time } }
+    }
 
     /// The mic toggle: talk while you replay, and the words land in the voice note.
     func toggleMic() {
         if voice.isOn { return voice.stop() }
         Task {
             await voice.start(playhead: { [weak self] in self?.time ?? 0 }) { [weak self] phrases in
-                guard let self else { return }
-                self.edits.voice = (self.edits.voice + phrases).sorted { $0.time < $1.time }
+                self?.addVoice(phrases)
             }
         }
     }

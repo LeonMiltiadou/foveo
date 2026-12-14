@@ -22,6 +22,7 @@ enum MainMenu {
         menu.addItem(.separator())
         menu.addItem(settingsItem())
         menu.addItem(studioItem())
+        menu.addItem(shortcutsItem())
         menu.addItem(.separator())
         menu.addItem(withTitle: "Hide Foveo", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         menu.addItem(withTitle: "Quit Foveo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -79,6 +80,12 @@ enum MainMenu {
     static func settingsItem(open: @escaping @MainActor () -> Void = { SettingsWindowController.show() }) -> NSMenuItem {
         let item = ClosureMenuItem(title: "Settings…") { open() }
         item.keyEquivalent = ","
+        return item
+    }
+
+    static func shortcutsItem() -> NSMenuItem {
+        let item = ClosureMenuItem(title: "Keyboard Shortcuts…") { KeyboardShortcuts.shared.toggle() }
+        item.keyEquivalent = "/"
         return item
     }
 
@@ -170,6 +177,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(MainMenu.checkForUpdatesItem())
         menu.addItem(ClosureMenuItem(title: "Setup Guide…") { WelcomeWindow.show() })
+        menu.addItem(MainMenu.shortcutsItem())
         menu.addItem(ClosureMenuItem(title: "Quit Foveo") { NSApp.terminate(nil) })
     }
 

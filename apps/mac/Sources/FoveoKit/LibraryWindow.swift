@@ -65,7 +65,7 @@ struct CapturesPane: View {
         let chosen = items.filter { selection.contains($0.url) }
         VStack(spacing: 0) {
             ChromeTopBar(subtitle: subtitle(count: items.count)) {
-                ChromeSearchField(prompt: "Search captures", text: $query)
+                ChromeSearchField(prompt: "Search captures", text: $query, focusRequest: state.searchFocusRequest)
                 if !filter.isFolder { starredToggle }
                 CaptureSplitButton(capture: FoveoStudioWindow.capture)
             }

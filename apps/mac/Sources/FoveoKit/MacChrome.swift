@@ -90,6 +90,8 @@ struct ChromeSearchField: View {
     let prompt: String
     @Binding var text: String
     var width: CGFloat = 200
+    /// Takes the keyboard each time this changes (⌘F).
+    var focusRequest = 0
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -107,6 +109,7 @@ struct ChromeSearchField: View {
         .background(MacChrome.fill, in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7)
             .strokeBorder(focused ? FoveoTheme.accent : MacChrome.line, lineWidth: focused ? 1 : 0.5))
+        .onChange(of: focusRequest) { focused = true }
     }
 }
 

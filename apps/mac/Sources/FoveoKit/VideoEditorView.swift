@@ -10,7 +10,6 @@ struct VideoEditorView: View {
     let done: () -> Void
     var sent: (() -> Void)? = nil
     @State private var showsNotes = true
-    @FocusState private var keys: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,16 +28,12 @@ struct VideoEditorView: View {
                 }
                 if showsNotes {
                     Hairline(vertical: true)
-                    VideoNotesSidebar(model: model, keys: $keys).frame(width: 264).background(MacChrome.window)
+                    VideoNotesSidebar(model: model).frame(width: 264).background(MacChrome.window)
                 }
             }
         }
         .studioChrome(MacChrome.window)
-        .focusable()
-        .focusEffectDisabled()
-        .focused($keys)
-        .onKeyPress(phases: .down) { press in handle(press) }
-        .onAppear { keys = true }
+        .onAppear { DispatchQueue.main.async { leaveTextField() } }
         .task { await model.load() }
     }
 
@@ -78,7 +73,6 @@ struct VideoEditorView: View {
                     .padding(.horizontal, 8).frame(height: 28)
                 }
                 .buttonStyle(QuietButton())
-                .keyboardShortcut("[")
                 .help("Back to \(backTitle) (⌘[)")
             } else {
                 Color.clear.frame(width: 64, height: 1)  // The window's traffic lights.
@@ -89,7 +83,7 @@ struct VideoEditorView: View {
             }
             .padding(2)
             .background(MacChrome.fill, in: RoundedRectangle(cornerRadius: 8))
-            Button { model.addFrame(); keys = true } label: {
+            Button { leaveTextField(); model.addFrame() } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "plus.viewfinder").font(.system(size: 13))
                     if !compact { Text("+ Frame") }
@@ -100,6 +94,13 @@ struct VideoEditorView: View {
             .buttonStyle(QuietButton())
             .help("Keep the frame at the playhead (F)")
             .accessibilityLabel("Add frame")
+
+            HStack(spacing: 0) {
+                ChromeIconButton(symbol: "arrow.uturn.backward", help: "Undo (⌘Z)") { leaveTextField(); model.undo() }
+                    .disabled(!model.canUndo)
+                ChromeIconButton(symbol: "arrow.uturn.forward", help: "Redo (⇧⌘Z)") { leaveTextField(); model.redo() }
+                    .disabled(!model.canRedo)
+            }
 
             Spacer(minLength: 12)
             if !compact {
@@ -118,7 +119,7 @@ struct VideoEditorView: View {
                 }
             }
             .buttonStyle(StudioButton(ghost: true))
-            .help("Copy the keyframes and a prompt with the frame list")
+            .help("Copy the keyframes and a prompt with the frame list (⌘C)")
             .accessibilityLabel("Copy")
             SendToAI(
                 shots: [model.shot],
@@ -141,7 +142,7 @@ struct VideoEditorView: View {
                             compact: Bool) -> some View {
         let active = model.tool == tool
         let coral = tool == .pin
-        return Button { model.tool = tool; keys = true } label: {
+        return Button { leaveTextField(); model.tool = tool } label: {
             HStack(spacing: 6) {
                 Image(systemName: symbol).font(.system(size: 13, weight: active ? .semibold : .regular))
                 if !compact { Text(title).font(.system(size: 12.5, weight: .medium)) }
@@ -161,7 +162,7 @@ struct VideoEditorView: View {
 
     private var review: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VideoCanvas(model: model) { keys = true }
+            VideoCanvas(model: model)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             controls.padding(.top, 12)
             if let notice = model.voice.notice {
@@ -179,7 +180,7 @@ struct VideoEditorView: View {
                 .padding(.top, 8)
             }
             stripHeader.padding(.top, 12)
-            Filmstrip(model: model) { keys = true }.padding(.top, 7)
+            Filmstrip(model: model).padding(.top, 7)
         }
         .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
         .background(DotGrid())
@@ -187,7 +188,7 @@ struct VideoEditorView: View {
 
     private var controls: some View {
         HStack(spacing: 10) {
-            Button { model.togglePlay(); keys = true } label: {
+            Button { leaveTextField(); model.togglePlay() } label: {
                 Image(systemName: model.playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 11.5, weight: .bold))
                     .foregroundStyle(MacChrome.window)
@@ -203,7 +204,7 @@ struct VideoEditorView: View {
                 .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                 .lineLimit(1).fixedSize()
                 .frame(minWidth: 82, alignment: .leading)
-            Scrubber(model: model) { keys = true }.frame(height: 26)
+            Scrubber(model: model).frame(height: 26)
             MicToggle(voice: model.voice) { model.toggleMic() }
         }
     }
@@ -252,13 +253,18 @@ struct VideoEditorView: View {
     }
 }
 
+/// Takes the keyboard back from a note, so the editor's shortcuts apply again.
+@MainActor private func leaveTextField() {
+    guard let window = NSApp?.keyWindow, window.firstResponder is NSText else { return }
+    window.makeFirstResponder(nil)
+}
+
 // MARK: - Canvas
 
 /// The recording at the playhead, with redactions over it and the pins of this moment.
 /// Click to pin (Pin) or drag to black out (Redact).
 private struct VideoCanvas: View {
     @ObservedObject var model: VideoEditorModel
-    let focusKeys: () -> Void
     @State private var drag: (start: CGPoint, end: CGPoint)?
 
     var body: some View {
@@ -311,7 +317,7 @@ private struct VideoCanvas: View {
                         drag = (value.startLocation, value.location)
                     }
                     .onEnded { value in
-                        focusKeys()
+                        leaveTextField()
                         drag = nil
                         let a = CGPoint(x: value.startLocation.x / size.width, y: value.startLocation.y / size.height)
                         let b = CGPoint(x: value.location.x / size.width, y: value.location.y / size.height)
@@ -319,6 +325,7 @@ private struct VideoCanvas: View {
                         case .pin: model.dropPin(x: a.x, y: a.y)
                         case .redact:
                             if hypot(value.translation.width, value.translation.height) < 4 {
+                                model.selection = nil
                                 model.flash("Drag over anything private to black it out")
                             } else {
                                 model.redact(from: a, to: b)
@@ -326,7 +333,8 @@ private struct VideoCanvas: View {
                         }
                     })
             ForEach(model.edits.redactions) { box in
-                RedactionBlock(editing: model.tool == .redact) { model.deleteRedaction(box.id) }
+                RedactionBlock(editing: model.tool == .redact, selected: model.selection == box.id,
+                               select: { leaveTextField(); model.selection = box.id }) { model.deleteRedaction(box.id) }
                     .frame(width: box.width * size.width, height: box.height * size.height)
                     .offset(x: box.x * size.width, y: box.y * size.height)
             }
@@ -341,8 +349,9 @@ private struct VideoCanvas: View {
             }
             let size22: CGFloat = 24
             ForEach(model.edits.pins.filter { abs($0.time - model.time) < 0.25 }) { pin in
-                Button { model.focusPin = pin.id } label: {
+                Button { leaveTextField(); model.selection = pin.id } label: {
                     PinBadge(number: model.edits.number(of: pin.id) ?? 0, size: size22)
+                        .overlay { if model.selection == pin.id { Circle().strokeBorder(FoveoTheme.accent, lineWidth: 2).padding(-5) } }
                 }
                 .buttonStyle(.plain)
                 .help("Pin \(model.edits.number(of: pin.id) ?? 0) at \(VideoEdits.stamp(pin.time))")
@@ -388,6 +397,8 @@ private struct VideoCanvas: View {
 /// A solid black block. In Redact mode it shows a small remove button.
 private struct RedactionBlock: View {
     let editing: Bool
+    let selected: Bool
+    let select: () -> Void
     let remove: () -> Void
     @State private var hover = false
 
@@ -402,6 +413,8 @@ private struct RedactionBlock: View {
                     .buttonStyle(.plain).padding(4).help("Remove this redaction")
                 }
             }
+            .overlay { if selected { Rectangle().strokeBorder(FoveoTheme.accent, lineWidth: 2) } }
+            .onTapGesture(perform: select)
             .onHover { hover = $0 }
             .contextMenu { Button("Remove Redaction", action: remove) }
             .accessibilityLabel("Redaction")
@@ -449,7 +462,6 @@ struct DotGrid: View {
 /// The scrubber: a rail with coral ticks for keyframes (grey when left out) and dots for pins.
 private struct Scrubber: View {
     @ObservedObject var model: VideoEditorModel
-    let focusKeys: () -> Void
 
     var body: some View {
         GeometryReader { proxy in
@@ -481,7 +493,7 @@ private struct Scrubber: View {
             .gesture(DragGesture(minimumDistance: 0).onChanged { value in
                 model.pause()
                 model.seek(Double(min(max(value.location.x / max(w, 1), 0), 1)) * d)
-            }.onEnded { _ in focusKeys() })
+            }.onEnded { _ in leaveTextField() })
         }
         .accessibilityElement()
         .accessibilityLabel("Scrub")
@@ -527,7 +539,6 @@ private struct MicToggle: View {
 
 private struct Filmstrip: View {
     @ObservedObject var model: VideoEditorModel
-    let focusKeys: () -> Void
 
     var body: some View {
         let width = Self.tileWidth
@@ -538,7 +549,7 @@ private struct Filmstrip: View {
                         FrameTile(model: model, frame: frame, width: width) {
                             model.pause()
                             model.seek(frame.time)
-                            focusKeys()
+                            leaveTextField()
                         }
                         .id(frame.id)
                     }
@@ -640,8 +651,8 @@ private struct FrameTile: View {
 /// Pin notes with their moment, and the editable voice note.
 private struct VideoNotesSidebar: View {
     @ObservedObject var model: VideoEditorModel
-    var keys: FocusState<Bool>.Binding
     @FocusState private var editing: UUID?
+    @FocusState private var speaking: UUID?
 
     var body: some View {
         let pins = model.edits.pins
@@ -668,6 +679,15 @@ private struct VideoNotesSidebar: View {
                     editing = id
                     model.focusPin = nil
                 }
+                .onChange(of: model.selection) {
+                    if let id = model.selection, pins.contains(where: { $0.id == id }) { reader.scrollTo(id) }
+                }
+                // Each visit to a note is its own undo step.
+                .onChange(of: editing) {
+                    model.endTyping()
+                    if let editing { model.selection = editing }
+                }
+                .onChange(of: speaking) { model.endTyping() }
             }
         }
     }
@@ -685,14 +705,15 @@ private struct VideoNotesSidebar: View {
     private func card(_ pin: VideoEdits.Pin) -> some View {
         let number = model.edits.number(of: pin.id) ?? 0
         let here = abs(pin.time - model.time) < 0.06
+        let picked = editing == pin.id || model.selection == pin.id
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 PinBadge(number: number, size: 22)
                 TimeChip(time: pin.time) { model.pause(); model.seek(pin.time) }
                 Spacer(minLength: 0)
                 ChromeIconButton(symbol: "trash", help: "Delete pin \(number)", size: 24) {
+                    leaveTextField()
                     model.deletePin(pin.id)
-                    keys.wrappedValue = true
                 }
             }
             TextField("What should change here?", text: Binding(
@@ -702,12 +723,19 @@ private struct VideoNotesSidebar: View {
             .textFieldStyle(.plain).lineLimit(1...8).focused($editing, equals: pin.id)
             .font(.system(size: 13)).lineSpacing(2)
             .accessibilityLabel("Note for pin \(number)")
-            .onSubmit { keys.wrappedValue = true }
+            .onSubmit { leaveTextField() }
         }
         .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 12)
         .background(here ? MacChrome.selection : MacChrome.group, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10)
-            .strokeBorder(editing == pin.id ? FoveoTheme.accent.opacity(0.7) : MacChrome.line, lineWidth: editing == pin.id ? 1.5 : 1))
+            .strokeBorder(picked ? FoveoTheme.accent.opacity(0.7) : MacChrome.line, lineWidth: picked ? 1.5 : 1))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            leaveTextField()
+            model.pause()
+            model.seek(pin.time)
+            model.selection = pin.id
+        }
     }
 
     private var voiceCard: some View {
@@ -728,7 +756,7 @@ private struct VideoNotesSidebar: View {
                         get: { model.edits.voice.first { $0.id == segment.id }?.text ?? "" },
                         set: { model.updateVoice(segment.id, $0) }
                     ), axis: .vertical)
-                    .textFieldStyle(.plain).lineLimit(1...6)
+                    .textFieldStyle(.plain).lineLimit(1...6).focused($speaking, equals: segment.id)
                     .font(.system(size: 12.5)).lineSpacing(3)
                     .foregroundStyle(i == now ? FoveoTheme.ink : FoveoTheme.secondary)
                     .accessibilityLabel("Voice note at \(VideoEdits.stamp(segment.time))")
