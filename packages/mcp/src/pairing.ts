@@ -28,7 +28,7 @@ export function pairingTarget(raw: string): string {
 interface DeviceInvite {
   label: string;
   url: string;
-  codeKey: string;
+  codeKey?: string;
   nonce: string;
 }
 
@@ -82,11 +82,20 @@ export class PairingManager {
     return { code, nonce };
   }
 
+  public createBrowserInvite(label: string, url: string) {
+    const created = this.createNonce();
+    const invite: DeviceInvite = { label, url, nonce: created.nonce };
+    this.nonces.get(created.nonce)!.invite = invite;
+    return created;
+  }
+
   private consume(invite?: DeviceInvite) {
     // The Mac code and Chrome link are two ways to redeem one invitation.
     if (invite) {
       this.nonces.delete(invite.nonce);
-      if (this.codes.get(invite.codeKey)?.invite === invite) this.codes.delete(invite.codeKey);
+      if (invite.codeKey && this.codes.get(invite.codeKey)?.invite === invite) {
+        this.codes.delete(invite.codeKey);
+      }
     }
     return { ok: true as const, invite };
   }

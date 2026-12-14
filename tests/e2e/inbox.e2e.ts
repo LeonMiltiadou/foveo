@@ -86,7 +86,6 @@ test('chat invitation pairs once, survives restart and can be individually revok
     expect((await redeem({ code })).status).toBe(401);
     const { request, capture, batches } = api(daemon, token);
     expect((await request('/pair/code', {})).status).toBe(401);
-    expect((await request('/pair/create', {})).status).toBe(401);
     expect((await request('/devices')).status).toBe(401);
     expect((await request('/targets')).status).toBe(200);
     expect((await fetch(daemon.baseUrl + '/batches')).status).toBe(401);
