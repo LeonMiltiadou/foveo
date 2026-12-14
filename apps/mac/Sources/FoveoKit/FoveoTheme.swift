@@ -233,10 +233,11 @@ struct Keycap: View {
     init(_ keys: String, inverted: Bool = false) { self.keys = keys; self.inverted = inverted }
 
     var body: some View {
-        let color = inverted ? Color.white : FoveoTheme.secondary
-        Text(keys).font(.system(size: 11, weight: .medium, design: .rounded)).monospacedDigit()
-            .foregroundStyle(color.opacity(inverted ? 0.92 : 1)).padding(.horizontal, 5).frame(height: 18)
-            .background(color.opacity(inverted ? 0.18 : 0.08), in: RoundedRectangle(cornerRadius: 5))
+        Text(keys).font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            .foregroundStyle(inverted ? Color.white.opacity(0.9) : FoveoTheme.secondary)
+            .padding(.horizontal, 5).frame(height: 18)
+            .background(inverted ? Color.white.opacity(0.18) : MacChrome.kbd, in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(inverted ? .clear : MacChrome.line2, lineWidth: 0.5))
             .fixedSize()
     }
 }
@@ -273,31 +274,36 @@ extension BatchSummary {
     }
 }
 
+/// The one button style: raised, coral primary, or ghost. 28pt (24pt small), as in the Mac design.
 struct StudioButton: ButtonStyle {
     var primary = false
     var small = false
     var floating = false
     var wide = false
+    var ghost = false
     @Environment(\.isEnabled) private var enabled
     @State private var hover = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8)
-        let fill = primary ? (hover && enabled ? FoveoTheme.accentHover : FoveoTheme.accent) : FoveoTheme.card
+        let shape = RoundedRectangle(cornerRadius: small ? 6 : 7)
+        let fill: Color = primary ? (hover && enabled ? FoveoTheme.accentHover : FoveoTheme.accent)
+            : ghost ? (hover && enabled ? MacChrome.fill2 : .clear)
+            : (hover && enabled ? MacChrome.fill2 : MacChrome.raised)
         configuration.label
             .font(.system(size: small ? 12 : 13, weight: primary ? .semibold : .medium))
             .lineLimit(1).fixedSize(horizontal: !wide, vertical: true)
-            .padding(.horizontal, small ? 10 : 14)
-            .frame(maxWidth: wide ? .infinity : nil).frame(height: wide ? 40 : small ? 28 : 35)
-            .foregroundStyle(primary ? FoveoTheme.onAccent : FoveoTheme.ink)
+            .padding(.horizontal, small ? 9 : 12)
+            .frame(maxWidth: wide ? .infinity : nil).frame(height: wide ? 34 : small ? 24 : 28)
+            .foregroundStyle(primary ? FoveoTheme.onAccent : ghost && !hover ? FoveoTheme.secondary : FoveoTheme.ink)
             .background(fill, in: shape)
-            .overlay(shape.strokeBorder(primary ? .clear : floating ? FoveoTheme.border : FoveoTheme.line))
+            .overlay(shape.strokeBorder(primary ? Color.black.opacity(0.18) : ghost ? .clear : MacChrome.line2,
+                                        lineWidth: 0.5))
             .compositingGroup()
-            .shadow(color: .black.opacity(floating ? 0.14 : 0.05), radius: floating ? 3 : 1, y: 1)
-            .overlay(shape.fill((primary ? Color.black : FoveoTheme.ink)
-                .opacity(configuration.isPressed ? 0.12 : !primary && hover && enabled ? 0.05 : 0)).allowsHitTesting(false))
+            .shadow(color: primary ? FoveoTheme.accent.opacity(0.3) : .black.opacity(ghost ? 0 : floating ? 0.14 : 0.07),
+                    radius: primary ? 1.5 : 1, y: 1)
+            .overlay(shape.fill(Color.black.opacity(configuration.isPressed ? 0.12 : 0)).allowsHitTesting(false))
             .contentShape(shape)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
             .opacity(enabled ? 1 : 0.45)
             .animation(.easeOut(duration: FoveoThemeTokens.Motion.hoverMs / 1000), value: hover)
             .onHover { hover = $0 }
@@ -312,9 +318,9 @@ struct QuietButton: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(selected || configuration.isPressed ? FoveoTheme.inset :
-                            hover && enabled ? FoveoTheme.ink.opacity(0.055) : .clear,
-                        in: RoundedRectangle(cornerRadius: 8))
+            .background(selected || configuration.isPressed ? MacChrome.selection :
+                            hover && enabled ? MacChrome.fill : .clear,
+                        in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
             .opacity(enabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
             .onHover { hover = $0 }
@@ -341,56 +347,69 @@ extension HotKeys.Key {
     }
 }
 
-/// The menu bar's capture controls: one confident Capture & Pin tile, then a quiet row of
-/// Area, Window and Open Foveo whose shortcuts appear on hover.
+/// The menu bar's capture controls: a raised Capture & Pin card with a coral pin tile, then a quiet
+/// borderless row of Area, Window and Open Foveo whose shortcuts appear on hover.
 struct CaptureTiles: View {
     let capture: (HotKeys.Key) -> Void
     var openFoveo: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 8) {
-            Button { capture(.pin) } label: {
-                HStack(spacing: 11) {
-                    PinBadge(number: 1, size: 26)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(HotKeys.Key.pin.title).font(.system(size: 14, weight: .semibold))
-                        Text("Select, pin, send to your agent").font(.system(size: 11.5))
-                            .foregroundStyle(.white.opacity(0.82))
-                    }
-                    Spacer(minLength: 0)
-                    Keycap(HotKeys.Key.pin.label, inverted: true)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12).frame(height: 54)
-                .background(LinearGradient(colors: [FoveoTheme.accent, FoveoTheme.accentHover],
-                                           startPoint: .top, endPoint: .bottom),
-                            in: RoundedRectangle(cornerRadius: FoveoThemeTokens.Radius.md))
-                .contentShape(RoundedRectangle(cornerRadius: FoveoThemeTokens.Radius.md))
-            }
-            .buttonStyle(PressScale())
-            .help("Capture & Pin \(HotKeys.Key.pin.label)")
-            .accessibilityLabel("Capture & Pin")
-
-            HStack(spacing: 6) {
+            CapturePinCard { capture(.pin) }
+            HStack(spacing: 4) {
                 SecondaryTile(title: HotKeys.Key.four.title, symbol: "viewfinder",
                               shortcut: HotKeys.Key.four.label) { capture(.four) }
                 SecondaryTile(title: HotKeys.Key.eight.title, symbol: "macwindow",
                               shortcut: HotKeys.Key.eight.label) { capture(.eight) }
-                SecondaryTile(title: "Open Foveo", symbol: "square.grid.2x2", shortcut: "⌘L", action: openFoveo)
+                SecondaryTile(title: "Open Foveo", symbol: "sidebar.left", shortcut: "⌘L", action: openFoveo)
             }
+            .padding(.bottom, 4)
         }
     }
 }
 
-private struct PressScale: ButtonStyle {
+private struct CapturePinCard: View {
+    let action: () -> Void
     @State private var hover = false
 
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 11)
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: "mappin.and.ellipse")
+                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(MacChrome.coralGradient, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                    .shadow(color: FoveoTheme.accent.opacity(0.4), radius: 3, y: 2)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(HotKeys.Key.pin.title).font(.system(size: 14, weight: .semibold))
+                    Text("Select, pin, send to your agent").font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
+                }
+                .lineLimit(1)
+                Spacer(minLength: 0)
+                Keycap(HotKeys.Key.pin.label)
+            }
+            .foregroundStyle(FoveoTheme.ink)
+            .padding(.horizontal, 12).padding(.vertical, 11)
+            .background(MacChrome.raised, in: shape)
+            .overlay(shape.strokeBorder(hover ? FoveoTheme.accent.opacity(0.45) : MacChrome.line2, lineWidth: hover ? 1 : 0.5))
+            .shadow(color: .black.opacity(0.12), radius: 7, y: 3)
+            .contentShape(shape)
+        }
+        .buttonStyle(PressScale())
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: FoveoThemeTokens.Motion.hoverMs / 1000), value: hover)
+        .help("Capture & Pin \(HotKeys.Key.pin.label)")
+        .accessibilityLabel("Capture & Pin")
+    }
+}
+
+private struct PressScale: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .brightness(hover ? 0.03 : 0)
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .scaleEffect(configuration.isPressed ? 0.99 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-            .onHover { hover = $0 }
     }
 }
 
@@ -404,16 +423,16 @@ private struct SecondaryTile: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                Image(systemName: symbol).font(.system(size: 15, weight: .regular)).frame(height: 18)
-                ZStack {
-                    Text(title).opacity(hover ? 0 : 1)
-                    Text(shortcut).monospacedDigit().foregroundStyle(FoveoTheme.secondary).opacity(hover ? 1 : 0)
-                }
-                .font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+                Image(systemName: symbol).font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(hover ? FoveoTheme.accent : FoveoTheme.secondary).frame(height: 21)
+                Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(FoveoTheme.ink).lineLimit(1)
+                Text(shortcut).font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(MacChrome.faint).frame(height: 13)
+                    .opacity(hover ? 1 : 0).offset(y: hover ? 0 : -2)
             }
-            .frame(maxWidth: .infinity).frame(height: 52)
-            .background(hover ? FoveoTheme.inset : FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .frame(maxWidth: .infinity).padding(.top, 9).padding(.bottom, 4)
+            .background(hover ? MacChrome.fill2 : .clear, in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
             .animation(.easeOut(duration: FoveoThemeTokens.Motion.hoverMs / 1000), value: hover)
         }
         .buttonStyle(.plain)

@@ -731,7 +731,6 @@ struct InboxSplitInspectorTests {
         let compact = CGSize(width: 900, height: 510)
 
         state.navigate(.inbox)
-        state.inboxFilter = .open
         state.inboxSelectedID = "#15"
         try await snapshot("inbox-open-browser-1120x720", size: standard)
         try await snapshot("inbox-open-browser-900x510", size: compact)
@@ -740,13 +739,11 @@ struct InboxSplitInspectorTests {
         try await snapshot("inbox-open-mac-1120x720", size: standard)
         try await snapshot("inbox-open-mac-900x510", size: compact)
 
-        state.inboxFilter = .resolved
         state.inboxSelectedID = "#13"
         try await snapshot("inbox-resolved-1120x720", size: standard)
         try await snapshot("inbox-resolved-900x510", size: compact)
 
         activity.recent = [resolvedBrowserBatch, resolvedMacBatch]
-        state.inboxFilter = .open
         state.inboxSelectedID = nil
         try await snapshot("inbox-empty-open-1120x720", size: standard)
         try await snapshot("inbox-empty-open-900x510", size: compact)

@@ -64,21 +64,11 @@ struct CapturesPane: View {
         let items = index.items.filter { filter.matches($0, query: search) }
         let chosen = items.filter { selection.contains($0.url) }
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(filter.isFolder ? filter.title : "Captures").font(FoveoTheme.title).lineLimit(1)
-                Spacer(minLength: 8)
-                if !filter.isFolder {
-                    filterPills
-                }
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search captures", text: $query).textFieldStyle(.plain)
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain).accessibilityLabel("Clear search")
-                    }
-                }.padding(.horizontal, 10).frame(height: 34).frame(maxWidth: 228).studioCard(radius: 8)
-            }.padding(.horizontal, LibraryGrid.inset).frame(height: 68)
+            ChromeTopBar(subtitle: subtitle(count: items.count)) {
+                ChromeSearchField(prompt: "Search captures", text: $query)
+                if !filter.isFolder { starredToggle }
+                CaptureSplitButton(capture: FoveoStudioWindow.capture)
+            }
             Hairline()
             if items.isEmpty {
                 if index.isScanning {
@@ -92,6 +82,7 @@ struct CapturesPane: View {
                 }
             } else {
                 LibraryGrid(items: items, selection: $selection, notify: show)
+                    .background(MacChrome.window)
             }
             if !chosen.isEmpty {
                 Hairline()
@@ -99,13 +90,16 @@ struct CapturesPane: View {
                     actions(chosen, compact: false)
                     actions(chosen, compact: true)
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10).background(FoveoTheme.panel)
+                .padding(.horizontal, 16).padding(.vertical, 10).background(MacChrome.sidebar)
             }
         }
         .frame(minWidth: 450, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .bottom) {
             if let notice {
-                Text(notice).padding(10).studioCard()
+                Text(notice).font(.system(size: 12.5, weight: .medium)).padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(MacChrome.raised, in: Capsule())
+                    .overlay(Capsule().strokeBorder(MacChrome.line2, lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
                     .padding(.bottom, 62).allowsHitTesting(false)
             }
         }
@@ -153,28 +147,28 @@ struct CapturesPane: View {
         .labelStyle(LibraryActionLabel(compact: compact))
     }
 
-    private var filterPills: some View {
-        HStack(spacing: 2) {
-            ForEach(LibraryFilter.pills, id: \.self) { option in
-                let selected = filter == option
-                Button { state.navigate(.captures(option)) } label: {
-                    Text(option.pillTitle)
-                        .font(.callout.weight(selected ? .semibold : .medium))
-                        .foregroundStyle(selected ? FoveoTheme.ink : FoveoTheme.secondary)
-                        .lineLimit(1).fixedSize()
-                        .padding(.horizontal, 11).frame(height: 28)
-                        .background(selected ? FoveoTheme.card : .clear, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? FoveoTheme.line : .clear))
-                        .shadow(color: selected ? .black.opacity(0.05) : .clear, radius: 1, y: 0.5)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
+    private func subtitle(count: Int) -> String {
+        switch filter {
+        case .all: "Captures · \(index.items.count)"
+        case .starred: "Starred · \(count)"
+        case .folder(let path): "\(path) · \(count)"
         }
-        .padding(3)
-        .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(FoveoTheme.line))
+    }
+
+    /// A quiet star that filters to starred captures; coral only while it is filtering.
+    private var starredToggle: some View {
+        let on = filter == .starred
+        return Button { state.navigate(.captures(on ? .all : .starred)) } label: {
+            Image(systemName: on ? "star.fill" : "star").font(.system(size: 13))
+                .foregroundStyle(on ? FoveoTheme.accent : FoveoTheme.secondary)
+                .frame(width: 28, height: 28)
+                .background(on ? MacChrome.coralTint : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(QuietButton())
+        .help(on ? "Show all captures" : "Show starred captures")
+        .accessibilityLabel("Starred")
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func show(_ message: String) {
@@ -225,6 +219,16 @@ extension LibraryIndex.Item {
         return name.replacingCharacters(in: range, with: "")
     }
 
+    /// What a card calls it: the window it was taken in, else the app, else the short file name.
+    var title: String {
+        if let source {
+            let parts = source.components(separatedBy: " · ")
+            if let window = parts.dropFirst().joined(separator: " · ").nilIfBlank { return window }
+            if let app = parts.first?.nilIfBlank { return app }
+        }
+        return shortName
+    }
+
     /// Clean-up will clear it within the next couple of days.
     func isLeavingSoon(now: Date = Date()) -> Bool {
         guard let plan = cleanup else { return false }
@@ -232,10 +236,19 @@ extension LibraryIndex.Item {
     }
 }
 
+extension String {
+    var nilIfBlank: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// One capture card: a crisp rounded 16:10 shot, its title, and "3 pins · 2 min ago". Hover swaps the
+/// caption for Pin, Send and Star.
 struct LibraryTile: View {
-    /// Room under the picture for the name and one line of detail.
-    static let actionHeight: CGFloat = 52
-    static let captionHeight: CGFloat = actionHeight + 4
+    /// Room under the picture for the title and one line of detail.
+    static let actionHeight: CGFloat = 42
+    static let captionHeight: CGFloat = actionHeight + 9
 
     let item: LibraryIndex.Item
     let selected: Bool
@@ -244,10 +257,10 @@ struct LibraryTile: View {
     @State private var sending = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 9) {
             ZStack(alignment: .topTrailing) {
-                RoundedRectangle(cornerRadius: 12).fill(FoveoTheme.panel)
-                CaptureThumbnail(item: item, mode: .fit).clipShape(RoundedRectangle(cornerRadius: 8)).padding(5)
+                Color.white
+                CaptureThumbnail(item: item, mode: .fill)
                 if item.kind != .still {
                     Label(item.kind == .video ? "Video" : "GIF", systemImage: item.kind == .video ? "play.fill" : "sparkles")
                         .font(.system(size: 10, weight: .bold))
@@ -258,30 +271,36 @@ struct LibraryTile: View {
                 }
             }
             .aspectRatio(16 / 10, contentMode: .fit)
-            .overlay(RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(selected ? FoveoTheme.accent : hovered ? FoveoTheme.border : FoveoTheme.line,
-                              lineWidth: selected ? 2 : 1))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(selected ? FoveoTheme.accent : MacChrome.line2, lineWidth: selected ? 2 : 0.5))
+            .shadow(color: .black.opacity(hovered ? 0.3 : 0.15), radius: hovered ? 13 : 4, y: hovered ? 7 : 1.5)
+            .offset(y: hovered ? -3 : 0)
+            .animation(.spring(response: 0.3, dampingFraction: 0.75), value: hovered)
             Group {
                 if hovered || sending || voiceOver {
                     actions
                 } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.shortName).font(.body.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                        HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+                        HStack(spacing: 5) {
                             if let plan = item.cleanup, item.isLeavingSoon() {
-                                Label("Goes \(Cleanup.when(plan.date)) · \(plan.reason == .used ? "used" : "never used")", systemImage: "hourglass")
+                                Label("Goes \(Cleanup.when(plan.date)) · \(plan.reason == .used ? "used" : "never used")",
+                                      systemImage: "hourglass")
                                     .help("Cleanup clears this loose inbox shot soon")
                             } else {
-                                if item.kept { Image(systemName: "star.fill").foregroundStyle(FoveoTheme.ink).help("Starred") }
-                                if item.annotated { Image(systemName: "pencil.tip") }
-                                if item.sent { Image(systemName: "paperplane") }
-                                if let folder = item.folder { Label(folder, systemImage: "folder") }
-                                Text(item.created, format: .dateTime.day().month().hour().minute())
+                                if item.kept { Image(systemName: "star.fill").foregroundStyle(FoveoTheme.accent).help("Starred") }
+                                if item.sent { Image(systemName: "paperplane").help("Sent to your agent") }
+                                Text(RelativeStamp.caption(pins: item.pinCount, date: item.created))
+                                if let folder = item.folder { Text("· \(folder)") }
                             }
-                        }.font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    }.padding(.horizontal, 4)
+                        }
+                        .font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary).lineLimit(1)
+                        .help(item.created.formatted(date: .abbreviated, time: .shortened))
+                    }
                 }
-            }.frame(height: Self.actionHeight)
+            }
+            .frame(height: Self.actionHeight, alignment: .top)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .contentShape(Rectangle())
@@ -293,7 +312,7 @@ struct LibraryTile: View {
     private var actions: some View {
         HStack(spacing: 5) {
             Button { LibraryActions.open(item) } label: {
-                Label(item.kind == .still ? "Pin" : "Open", systemImage: item.kind == .still ? "pin" : "play")
+                Label(item.kind == .still ? "Pin" : "Open", systemImage: item.kind == .still ? "mappin.and.ellipse" : "play")
             }.buttonStyle(StudioButton(small: true))
             if item.kind == .still {
                 SendToAI(shots: [Shot(url: item.url, created: item.created, loadPreview: false)],
@@ -304,10 +323,11 @@ struct LibraryTile: View {
                 LibraryActions.star([item], keep: !item.kept, index: .shared)
             } label: {
                 Image(systemName: item.kept ? "star.fill" : "star")
-                    .foregroundStyle(item.kept ? FoveoTheme.ink : FoveoTheme.secondary)
-                    .frame(width: 28, height: 28).contentShape(Rectangle())
+                    .foregroundStyle(item.kept ? FoveoTheme.accent : FoveoTheme.secondary)
+                    .frame(width: 26, height: 26).contentShape(Rectangle())
             }.buttonStyle(QuietButton()).help(item.kept ? "Unstar" : "Star").accessibilityLabel(item.kept ? "Unstar" : "Star")
         }
+        .padding(.top, 2)
     }
 }
 

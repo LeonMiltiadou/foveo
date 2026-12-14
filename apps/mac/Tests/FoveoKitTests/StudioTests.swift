@@ -39,9 +39,9 @@ struct StudioTests {
     }
 
     @Test func setupAndSettingsNavigation() {
-        #expect(WelcomeStep.allCases == [.permission, .capture])
-        #expect(WelcomeStep(permitted: false) == .permission)
-        #expect(WelcomeStep(permitted: true) == .capture)
+        #expect(WelcomeStep.allCases == [.intro, .permission])
+        #expect(WelcomeStep(permitted: false) == .intro)
+        #expect(WelcomeStep(permitted: true) == .permission)
         #expect(SettingsSection(stored: "bridge") == .connections)
         #expect(SettingsSection(stored: "connections") == .connections)
         #expect(SettingsSection(stored: "general") == .general)
@@ -63,7 +63,7 @@ struct StudioTests {
         store.add(items[0].url, created: items[0].created)
         store.add(items[5].url, created: .distantFuture)
         let recent = MenuBarPanel.recent(items, stack: store.shots)
-        #expect(recent.map(\.name) == ["5", "0", "1", "2"])
+        #expect(recent.map(\.name) == ["5", "0", "1"])
         #expect(MenuBarPanel.recent([], stack: []).isEmpty)
         let activity = InboxActivity()
         activity.online = true
@@ -294,7 +294,7 @@ struct StudioTests {
         #expect(NSHostingView(rootView: card).fittingSize == CGSize(width: Layout.cardW, height: Layout.cardH))
         let panel = MenuBarPanel(index: LibraryIndex(), store: store, activity: activity, close: {}, send: { _ in })
         let panelSize = NSHostingView(rootView: panel).fittingSize
-        #expect(panelSize.width == 372)
+        #expect(panelSize.width == 340)
         #expect(panelSize.height < 360)
         guard let dir = ProcessInfo.processInfo.environment["FOVEO_RENDERS"] else { return }
 
@@ -303,8 +303,8 @@ struct StudioTests {
         }
 
         for step in WelcomeStep.allCases {
-            try await save(WelcomeView(permitted: step == .capture, login: false) {},
-                           "setup-\(step.rawValue)", CGSize(width: 560, height: 436))
+            try await save(WelcomeView(permitted: step == .permission, login: false) {},
+                           "setup-\(step.rawValue)", WelcomeWindow.size)
         }
         struct OverlayHost: NSViewRepresentable {
             let overlay: CaptureOverlayView
@@ -312,7 +312,7 @@ struct StudioTests {
             func updateNSView(_ view: CaptureOverlayView, context: Context) {}
         }
         try await save(OverlayHost(overlay: overlay), "overlay", CGSize(width: 840, height: 530))
-        let emptyEditor = EditorView(model: first, canvas: CanvasView(model: first), copy: {}, flatten: {},
+        let emptyEditor = EditorView(model: first, canvas: CanvasView(model: first), copy: {},
                                      done: {}, activity: activity)
         try await save(emptyEditor, "pin-editor", CGSize(width: 1150, height: 655))
         let index = LibraryIndex()
@@ -323,7 +323,7 @@ struct StudioTests {
         })
         let menu = MenuBarPanel(index: index, store: store, activity: activity, close: {}, send: { _ in })
         try await save(menu, "menu", NSHostingView(rootView: menu).fittingSize)
-        let editor = EditorView(model: model, canvas: CanvasView(model: model), copy: {}, flatten: {}, done: {}, activity: activity)
+        let editor = EditorView(model: model, canvas: CanvasView(model: model), copy: {}, done: {}, activity: activity)
         try await save(editor, "standalone", CGSize(width: 1150, height: 655))
         try await save(editor, "standalone-compact", CGSize(width: 700, height: 430))
         if let pin = model.markup.pins.first {
@@ -514,10 +514,10 @@ extension StudioTests {
         let emptyStarred = try await studio("empty-starred")
         #expect(emptyStarred != empty && emptyStarred != grid)
         state.navigate(.inbox)
-        state.inboxFilter = .resolved
+        state.inboxSelectedID = "#1"
         let resolvedInbox = try await studio("inbox-resolved")
         #expect(resolvedInbox != inbox && resolvedInbox != emptyInbox)
-        state.inboxFilter = .open
+        state.inboxSelectedID = nil
         state.navigate(.captures(.all))
         state.query = "no-such-capture"
         let emptySearch = try await studio("empty-search")
@@ -610,7 +610,7 @@ extension StudioTests {
                 configure(index, state, activity, setup)
                 let appearance = try #require(NSAppearance(named: dark ? .darkAqua : .aqua))
                 var bg: NSColor?
-                appearance.performAsCurrentDrawingAppearance { bg = FoveoTheme.background.usingColorSpace(.sRGB) }
+                appearance.performAsCurrentDrawingAppearance { bg = MacChrome.windowNS.usingColorSpace(.sRGB) }
                 let background = try #require(bg)
                 let host = NSHostingView(rootView: StudioView(index: index, state: state, activity: activity, setup: setup)
                     .frame(width: size.width, height: size.height)

@@ -104,6 +104,13 @@ final class EditorModel: ObservableObject {
 
     func endNoteEdit() { editingNote = nil }
 
+    /// Ticks a pin off in the notes list, or back on.
+    func toggleDone(_ id: UUID) {
+        guard let i = index(of: id), markup.items[i].tool == .counter else { return }
+        checkpoint()
+        markup.items[i].done = markup.items[i].done == true ? nil : true
+    }
+
     var strokeWidth: CGFloat { strokeSize.width * pixelScale }
 
     // Undo

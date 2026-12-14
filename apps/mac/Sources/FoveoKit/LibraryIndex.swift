@@ -25,6 +25,8 @@ final class LibraryIndex: ObservableObject {
         var editsDate: Date?
         /// The app and window it was taken in, when Foveo saw it happen ("Xcode · Checkout.swift").
         var source: String? = nil
+        /// Pins on it that can still be edited, for "3 pins · 2 min ago".
+        var pinCount = 0
 
         var id: URL { url }
         var name: String { url.deletingPathExtension().lastPathComponent }
@@ -105,6 +107,7 @@ final class LibraryIndex: ObservableObject {
                 let loose = isLibrary && folder == nil && CaptureFile.isCapture(url)
                     && saveFolder.standardizedFileURL == libraryRoot.standardizedFileURL
                 let annotated = Markup.hasEdits(url)
+                let pinCount = annotated ? (Markup.load(for: url)?.pins.count ?? 0) : 0
                 let plan = loose ? Cleanup.plan(note: note, created: created, edited: annotated,
                                                 usedDays: usedDays, untouchedDays: untouchedDays) : nil
                 let source = [note.app, note.window].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
@@ -112,7 +115,7 @@ final class LibraryIndex: ObservableObject {
                                   annotated: annotated, sent: note.sentToAI != nil,
                                   receiptsByInbox: note.receiptsByInbox ?? [:],
                                   editsDate: annotated ? Markup.sidecarURL(for: url).modificationDate : nil,
-                                  source: source.isEmpty ? nil : source))
+                                  source: source.isEmpty ? nil : source, pinCount: pinCount))
             }
         }
         return items.sorted { $0.created > $1.created }

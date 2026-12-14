@@ -15,15 +15,15 @@ struct StudioView: View {
         _activity = State(initialValue: activity ?? InboxActivity())
     }
 
+    static let sidebarWidth: CGFloat = 210
+
     var body: some View {
         Group {
             if let editor = state.editor {
                 inlineEditor(editor).id(ObjectIdentifier(editor))
             } else {
                 HStack(spacing: 0) {
-                    GeometryReader { geometry in
-                        sidebar(compact: geometry.size.height < 560)
-                    }.frame(width: 220)
+                    sidebar.frame(width: Self.sidebarWidth)
                     Hairline(vertical: true)
                     Group {
                         switch state.page {
@@ -33,56 +33,61 @@ struct StudioView: View {
                             CapturesPane(index: index, selection: $selection, filter: filter,
                                          query: $state.query, activity: activity, state: state)
                         }
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .background(MacChrome.window)
                 }
             }
         }
-        .studioChrome()
+        .studioChrome(MacChrome.window)
         .modifier(ObserveInbox(activity: activity, showBatches: true))
         .onChange(of: state.page) { selection.removeAll() }
     }
 
-    private func sidebar(compact: Bool) -> some View {
+    /// Just two quiet places, Captures and Inbox, under the window's traffic lights, with the Hub at the foot.
+    private var sidebar: some View {
         let capturesSelected: Bool = if case .captures = state.page { true } else { false }
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 9) {
-                FoveoMark(size: 26)
-                Text("Foveo").font(.system(size: 17, weight: .semibold))
-            }.padding(.leading, 6).padding(.vertical, compact ? 2 : 6).padding(.bottom, compact ? 8 : 12)
-            SplitCaptureButton(capture: FoveoStudioWindow.capture)
-            VStack(alignment: .leading, spacing: 2) {
-                row("Captures", "photo.on.rectangle", .captures(.all),
-                    selected: capturesSelected,
-                    count: index.items.isEmpty ? nil : index.items.count)
-                row("Inbox", "tray", .inbox,
-                    selected: state.page == .inbox,
-                    count: activity.openCount > 0 ? activity.openCount : nil,
-                    prominent: true)
+        return VStack(alignment: .leading, spacing: 2) {
+            Color.clear.frame(height: 40).background(WindowDragArea())
+            row("Captures", "photo.on.rectangle.angled", .captures(.all), selected: capturesSelected) {
+                Text("\(index.items.count)").font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(MacChrome.faint).opacity(index.items.isEmpty ? 0 : 1)
             }
-            .padding(.top, compact ? 12 : 18)
+            row("Inbox", "tray", .inbox, selected: state.page == .inbox) {
+                if activity.openCount > 0 {
+                    Text("\(activity.openCount)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced)).foregroundStyle(.white)
+                        .padding(.horizontal, 6).frame(minWidth: 19, minHeight: 17)
+                        .background(FoveoTheme.accent, in: Capsule())
+                        .fixedSize()
+                }
+            }
             Spacer(minLength: 0)
-            Hairline().padding(.bottom, compact ? 6 : 10)
             StudioConnection(activity: activity, showShortcut: true)
         }
-        .padding(.horizontal, 14).padding(.vertical, compact ? 8 : 14).frame(maxHeight: .infinity).background(FoveoTheme.panel)
+        .padding(.horizontal, 10).padding(.bottom, 10)
+        .frame(maxHeight: .infinity)
+        .background(MacChrome.sidebar)
     }
 
-    private func row(_ title: String, _ symbol: String, _ destination: StudioPage, selected: Bool,
-                     count: Int? = nil, prominent: Bool = false) -> some View {
+    private func row<Trailing: View>(_ title: String, _ symbol: String, _ destination: StudioPage, selected: Bool,
+                                     @ViewBuilder trailing: () -> Trailing) -> some View {
         Button { state.navigate(destination) } label: {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).frame(width: 19).foregroundStyle(selected ? FoveoTheme.ink : FoveoTheme.secondary)
-                Text(title).fontWeight(selected ? .semibold : .regular).lineLimit(1)
+            HStack(spacing: 9) {
+                Image(systemName: symbol).font(.system(size: 14))
+                    .foregroundStyle(selected ? FoveoTheme.accent : FoveoTheme.secondary).frame(width: 20)
+                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(FoveoTheme.ink).lineLimit(1)
                 Spacer(minLength: 0)
-                if let count { CountPill(count: count, prominent: prominent) }
+                trailing()
             }
-            .padding(.horizontal, 10).frame(height: 34)
-        }.buttonStyle(QuietButton(selected: selected)).accessibilityAddTraits(selected ? .isSelected : [])
+            .padding(.leading, 10).padding(.trailing, 8).frame(height: 30)
+        }
+        .buttonStyle(QuietButton(selected: selected))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func inlineEditor(_ canvas: CanvasView) -> some View {
-        EditorView(model: canvas.model, canvas: canvas, copy: canvas.onCopy,
-                   flatten: { state.finish(then: Actions.flatten) }, done: canvas.onDone,
+        EditorView(model: canvas.model, canvas: canvas, copy: canvas.onCopy, done: canvas.onDone,
                    activity: activity, inline: true,
                    backTitle: state.page == .inbox ? "Inbox" : "Captures",
                    sent: { _ = state.completeSend() })
@@ -92,91 +97,39 @@ struct StudioView: View {
 
 typealias LibraryView = StudioView
 
-private struct SplitCaptureButton: View {
-    let capture: (HotKeys.Key) -> Void
-    @State private var hoverPrimary = false
-    @State private var hoverMenu = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 9)
-        HStack(spacing: 0) {
-            Button { capture(.pin) } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "viewfinder").font(.system(size: 14, weight: .medium))
-                    Text("Capture").font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    Spacer(minLength: 0)
-                    Keycap(HotKeys.Key.pin.label, inverted: true)
-                }
-                .padding(.leading, 12).padding(.trailing, 10)
-                .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38)
-                .background(Color.black.opacity(hoverPrimary ? 0.08 : 0))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Capture & Pin \(HotKeys.Key.pin.label)")
-            .onHover { hoverPrimary = $0 }
-
-            Color.white.opacity(0.28).frame(width: 1, height: 18)
-
-            Menu {
-                ForEach([HotKeys.Key.four, .eight, .nine], id: \.self) { key in
-                    Button { capture(key) } label: {
-                        Label("\(key.title)  \(key.label)", systemImage: key.symbol)
-                    }
-                }
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 38)
-                    .background(Color.black.opacity(hoverMenu ? 0.08 : 0))
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .tint(.white)
-            .fixedSize()
-            .help("More capture modes")
-            .accessibilityLabel("More capture modes")
-            .onHover { hoverMenu = $0 }
-        }
-        .foregroundStyle(.white)
-        .background(FoveoTheme.accent, in: shape)
-        .clipShape(shape)
-        .shadow(color: .black.opacity(0.06), radius: 1, y: 1)
-    }
-}
-
-/// The Hub line at the foot of the sidebar: calm when connected, an invitation when not.
+/// The Hub line at the foot of the sidebar: "● Hub active · 2 agents" and ⌘, on one line, never
+/// truncated. An invitation when nothing is connected.
 struct StudioConnection: View {
     let activity: InboxActivity
     var showShortcut = false
 
     var body: some View {
         Button { SettingsWindowController.show(.connections) } label: {
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 if activity.ready {
-                    Circle().fill(FoveoTheme.accent).frame(width: 7, height: 7)
+                    LiveDot()
                 } else {
-                    Image(systemName: "link").font(.system(size: 11, weight: .semibold)).foregroundStyle(FoveoTheme.accent)
+                    Image(systemName: "powerplug").font(.system(size: 10.5))
+                        .foregroundStyle(FoveoTheme.secondary)
+                        .frame(width: 18, height: 18).background(MacChrome.fill2, in: RoundedRectangle(cornerRadius: 5))
                 }
-                Text(activity.hubStatus)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(activity.ready ? FoveoTheme.secondary : FoveoTheme.ink)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 4)
-                if showShortcut {
-                    Keycap("⌘,")
-                } else {
-                    Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    label(activity.ready ? "Hub active · \(activity.shortTarget)" : "No agent yet")
+                    label(activity.ready ? "Hub active" : "Connect")
                 }
+                Spacer(minLength: 2)
+                if showShortcut { Text("⌘,").font(MacChrome.mono).foregroundStyle(MacChrome.faint).fixedSize() }
             }
-            .padding(.horizontal, 10).frame(height: 36)
+            .padding(.horizontal, 8).frame(height: 32)
             .contentShape(Rectangle())
         }
         .buttonStyle(QuietButton())
         .help("Settings → Connections · \(activity.title)")
+        .accessibilityLabel(activity.ready ? "Hub active, \(activity.shortTarget)" : "Connect an agent")
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text).font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary).lineLimit(1).fixedSize()
     }
 }
 
@@ -186,18 +139,52 @@ struct StudioEmpty: View {
     let state: StudioState
 
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: inbox ? "tray" : "viewfinder")
-                .font(.system(size: 36, weight: .light)).foregroundStyle(.secondary)
-                .frame(width: 72, height: 64).studioCard()
-            Text(inbox ? "Your Inbox is empty" : "Take your first capture").font(FoveoTheme.title)
+        VStack(spacing: 0) {
+            ZeroArt(resolved: false).padding(.bottom, 22)
+            Text(inbox ? "Your Inbox is empty" : "Take your first capture")
+                .font(.system(size: 17, weight: .semibold))
             Text(inbox ? "Send a capture to see when your agent reads and resolves it." :
                     "Drag over an area, then click to pin a note.")
-                .foregroundStyle(.secondary)
+                .font(.system(size: 13)).foregroundStyle(FoveoTheme.secondary).frame(maxWidth: 300)
+                .padding(.top, 6).padding(.bottom, 18)
             Button { FoveoStudioWindow.capture(.pin) } label: {
-                HStack { Text("Capture & Pin"); Keycap(HotKeys.Key.pin.label, inverted: true) }
-            }.buttonStyle(StudioButton(primary: true)).padding(.top, 8)
-            if !activity.ready { StudioConnection(activity: activity).frame(width: 190) }
-        }.multilineTextAlignment(.center).padding(24)
+                HStack(spacing: 7) {
+                    Image(systemName: "mappin.and.ellipse")
+                    Text("Capture & Pin")
+                    Keycap(HotKeys.Key.pin.label)
+                }
+            }.buttonStyle(StudioButton())
+            if !activity.ready { StudioConnection(activity: activity).frame(width: 190).padding(.top, 10) }
+        }.multilineTextAlignment(.center).padding(30)
+    }
+}
+
+/// Three stacked cards with a pin dropping onto the top one: the quiet picture for empty states.
+struct ZeroArt: View {
+    var resolved = false
+
+    var body: some View {
+        ZStack {
+            card.rotationEffect(.degrees(-7)).scaleEffect(0.88).offset(y: -12).opacity(0.5)
+            card.rotationEffect(.degrees(5)).scaleEffect(0.94).offset(y: -6).opacity(0.75)
+            card.overlay(alignment: .topLeading) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Capsule().fill(MacChrome.fill2).frame(width: 58, height: 6)
+                    Capsule().fill(MacChrome.fill2).frame(width: 58, height: 6)
+                    Capsule().fill(MacChrome.fill).frame(width: 58, height: 6)
+                }.padding(.leading, 12).padding(.top, 16)
+            }
+            .offset(y: 4)
+            PinBadge(number: 1, resolved: resolved).offset(x: 40, y: -6)
+        }
+        .frame(width: 150, height: 110)
+        .accessibilityHidden(true)
+    }
+
+    private var card: some View {
+        RoundedRectangle(cornerRadius: 10).fill(MacChrome.window)
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(MacChrome.line2, lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 6)
+            .frame(width: 110, height: 70)
     }
 }
