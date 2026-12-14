@@ -85,6 +85,7 @@ export default function App() {
     </main>
     <footer>
       <span>Foveo</span>
+      <a href="/privacy">Privacy</a>
       <a href={repo + '/blob/main/LICENSE'}>MIT license</a>
       <a href={repo + '#what-gets-shared'}>What gets shared <ArrowUpRight size={14}/></a>
     </footer>
