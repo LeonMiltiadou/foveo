@@ -14,6 +14,7 @@
     "build:mcp": "npm --workspace=packages/mcp run build",
     "build:extension": "npm --workspace=packages/extension run build",
     "package:extension": "npm --workspace=packages/extension run package",
+    "build:cws": "node release/chrome-web-store/build-cws.mjs",
     "build:all": "npm run build && npm run build:mcp",
     "preview": "npm --workspace=@foveo/web run preview",
     "test": "npm run test:e2e",
