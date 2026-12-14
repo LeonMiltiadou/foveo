@@ -6,7 +6,7 @@ import { extractElementContext } from '../../../packages/extension/src/content/d
 import { RecordSleeve } from './Record';
 
 const prompt = batchPrompt('#1');
-const macDownload = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.0/Foveo-0.1.0.dmg';
+const macDownload = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.1/Foveo-0.1.1.dmg';
 
 function CheckoutButton(props: ComponentProps<'button'>) {
   return <button {...props}>Checkout</button>;

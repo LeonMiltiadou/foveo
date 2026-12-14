@@ -5,7 +5,7 @@ import extensionZip from '../../../packages/extension/foveo-extension.zip?url';
 import { Demo } from './Demo';
 
 const repo = 'https://github.com/LeonMiltiadou/foveo';
-const macDownload = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.0/Foveo-0.1.0.dmg';
+const macDownload = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.1/Foveo-0.1.1.dmg';
 const npmPackage = 'https://www.npmjs.com/package/foveo';
 const command = 'npx foveo init';
 

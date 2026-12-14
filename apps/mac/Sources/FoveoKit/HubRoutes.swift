@@ -69,7 +69,7 @@ final class HubRoutes {
         guard HubIdentity.matches(provided, token) else { return .error(401) }
         switch (method, path) {
         case ("GET", "/health"):
-            return try .json(["ok": true, "service": "foveo", "version": "0.1.0", "targetsEnabled": false,
+            return try .json(["ok": true, "service": "foveo", "version": "0.1.1", "targetsEnabled": false,
                               "connectedClients": clients])
         case ("GET", "/batches"):
             var limit = 50

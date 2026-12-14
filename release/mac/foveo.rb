@@ -1,6 +1,6 @@
 cask "foveo" do
-  version "0.1.0"
-  sha256 "2588928b6260e8fd68b4898126b890cf7e11d3088e05d1d3cd22b201e84a948e"
+  version "0.1.1"
+  sha256 "2f64ce2e1076cc159b6b15235cac4eae2fdbef856ae60e273716b12d943f5228"
 
   url "https://github.com/LeonMiltiadou/foveo/releases/download/v#{version}/Foveo-#{version}.dmg"
   name "Foveo"

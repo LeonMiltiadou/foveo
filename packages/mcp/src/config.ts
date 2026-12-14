@@ -6,7 +6,7 @@ import type { BridgeConfig, RuntimePaths } from './types.js';
 
 export const DEFAULT_PORT = 47832;
 export const BRIDGE_HOST = '127.0.0.1';
-export const SERVER_VERSION = '0.1.0';
+export const SERVER_VERSION = '0.1.1';
 export const DEFAULT_RETENTION_DAYS = 7;
 
 export function resolveBaseDir(overrideDir?: string): string {

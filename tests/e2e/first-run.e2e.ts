@@ -45,7 +45,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await expect(page.locator('meta[name="twitter:image"]')).toHaveAttribute('content', 'https://usefoveo.com/og-image.png');
     await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', /^\.?\/apple-touch-icon\.png$/);
     await expect(page.locator('link[rel="icon"][href$="favicon.ico"]')).toHaveCount(1);
-    const macDmgUrl = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.0/Foveo-0.1.0.dmg';
+    const macDmgUrl = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.1/Foveo-0.1.1.dmg';
     if (process.platform === 'darwin') {
       await expect(page.locator('.intro').getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
     } else {
