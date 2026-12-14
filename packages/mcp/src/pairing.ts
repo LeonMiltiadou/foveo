@@ -195,13 +195,12 @@ export function pairCommand(port: number, source = isSourceCheckout()): string {
 }
 
 export function renderPairingPageHtml(bridgeUrl: string, source = isSourceCheckout()): string {
+  // The Mac app extracts the literal HTML template below and replaces the source-folder
+  // retry snippet with its menu action. Keep that literal snippet intact in the template.
   const parsedPort = Number(new URL(bridgeUrl).port) || DEFAULT_PORT;
   const retryCommand = pairCommand(parsedPort, source);
-  const retryPrompt = source
-    ? 'In Foveo for Mac click Pair Browser, ask your agent for a new link, or run this from the source folder'
-    : 'In Foveo for Mac click Pair Browser, ask your agent for a new link, or run';
   const escapedUrl = bridgeUrl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return `<!doctype html>
+  const html = `<!doctype html>
 <html lang="en" data-foveo-pair="1">
   <head>
     <meta charset="UTF-8" />
@@ -291,10 +290,10 @@ export function renderPairingPageHtml(bridgeUrl: string, source = isSourceChecko
       <h1 id="fvo-pair-title">Pairing extension…</h1>
       <p id="fvo-pair-message">Connecting Chrome to your bridge.</p>
       <div class="next">Open or reload your coding agent, then press<br><kbd id="shortcut">Alt+Shift+P</kbd> on a web page.</div>
-      <div class="help retry">${retryPrompt}<br><code>${retryCommand}</code></div>
+      <div class="help retry">Ask your agent for a new link, or run this in the source folder<br><code>${retryCommand}</code></div>
       <div id="fvo-pair-help" class="help" hidden>
         <button type="button" id="retry">Retry pairing</button>
-        <p class="help">${retryPrompt}<br><code>${retryCommand}</code></p>
+        <p class="help">Ask your agent for a new link, or run this in the source folder<br><code>${retryCommand}</code></p>
       </div>
       <footer id="fvo-pair-meta">${escapedUrl}</footer>
     </main>
@@ -342,4 +341,5 @@ export function renderPairingPageHtml(bridgeUrl: string, source = isSourceChecko
   </body>
 </html>
 `;
+  return source ? html : html.replaceAll('run this in the source folder<br>', 'run<br>');
 }
