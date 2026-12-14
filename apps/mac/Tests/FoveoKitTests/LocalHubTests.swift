@@ -334,13 +334,13 @@ extension BridgeTests {
         }
         let link = try #require(opened)
         #expect(link.path == "/pair")
-        #expect(setup.notice == "Finish in the Chrome tab that just opened. The link works for five minutes.")
+        #expect(setup.notice == "Finish in the browser tab that just opened. The link works for five minutes.")
         let nonce = try #require(link.fragment)
         let redeemed = try await inbox.call("pair/redeem", ["nonce": nonce], auth: nil, origin: "chrome-extension://example")
         #expect(redeemed.string("token") == inbox.client.token)
 
         await setup.pairBrowser { _ in false }
-        #expect(setup.notice == "Couldn’t open Chrome. Check your Hub connection and try again.")
+        #expect(setup.notice == "Couldn’t open your browser. Check your Hub connection and try again.")
 
         inbox.hub.stop()
         stopped = true
@@ -349,7 +349,30 @@ extension BridgeTests {
             Issue.record("Unreachable inbox opened a browser link")
             return false
         }
-        #expect(setup.notice == "Couldn’t open Chrome. Check your Hub connection and try again.")
+        #expect(setup.notice == "Couldn’t open your browser. Check your Hub connection and try again.")
+    }
+
+    @Test func pairBrowserUsesDefaultBrowserAndNeverForcesChrome() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/FoveoKit", isDirectory: true)
+        let files = try FileManager.default.contentsOfDirectory(at: sourcesDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" }
+        #expect(!files.isEmpty)
+
+        var bridgeSetupSource: String?
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            #expect(!text.contains("com.google.Chrome"), "Forced Chrome bundle ID found in \(file.lastPathComponent)")
+            #expect(!text.contains("openPreferringChrome"), "Chrome-forcing helper found in \(file.lastPathComponent)")
+            if file.lastPathComponent == "BridgeSetup.swift" {
+                bridgeSetupSource = text
+            }
+        }
+        let setupText = try #require(bridgeSetupSource)
+        #expect(setupText.contains("await pairBrowser(open: NSWorkspace.shared.open)"))
     }
 
     @Test func preservesAnExistingCLITokenAndUnnumberedShots() async throws {

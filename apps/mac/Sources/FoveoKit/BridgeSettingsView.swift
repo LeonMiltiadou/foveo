@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Settings → Connections: one Hub that your agents read from (this Mac, or another machine over
-/// Tailscale), and Chrome paired to that same Hub.
+/// Tailscale), and the browser extension paired to that same Hub.
 struct BridgeSettingsView: View {
     @State var setup = BridgeSetup()
 
@@ -249,12 +249,12 @@ struct BridgeControls: View {
 
     private static let extensionInstallURL = URL(string: "https://usefoveo.com/#install")!
 
-    /// What the Chrome card says about Chrome and this Mac's Hub.
+    /// What the Browser card says about the browser extension and this Mac's Hub.
     static func chromeStatus(_ sync: ChromePairing.Sync, hub: String) -> String {
         switch sync {
         case .notPaired: "Pin live web pages into the same Inbox."
         case .sameHub: "Paired with \(hub), the same Hub as this Mac."
-        case .otherHub(let other): "Last paired with \(other). Pair again so Chrome follows \(hub)."
+        case .otherHub(let other): "Last paired with \(other). Pair again so your browser follows \(hub)."
         }
     }
 
@@ -264,7 +264,7 @@ struct BridgeControls: View {
         let drifted: Bool = if case .otherHub = sync { true } else { false }
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                SectionLabel("Chrome")
+                SectionLabel("Browser")
                 Text("· pin live web pages into the same Inbox").font(.system(size: 12)).foregroundStyle(MacChrome.faint)
             }
             .padding(.horizontal, 4)
@@ -272,7 +272,7 @@ struct BridgeControls: View {
             HStack(spacing: 12) {
                 machineIcon("globe", active: sync == .sameHub)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Foveo for Chrome").font(.system(size: 13, weight: .medium))
+                    Text("Browser Extension").font(.system(size: 13, weight: .medium))
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         if drifted {
                             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
@@ -284,10 +284,10 @@ struct BridgeControls: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Button(sync == .sameHub ? "Pair Again" : "Pair Chrome") { Task { await setup.pairBrowser() } }
+                Button(sync == .sameHub ? "Pair Again" : "Pair Browser") { Task { await setup.pairBrowser() } }
                     .buttonStyle(StudioButton(primary: sync != .sameHub, small: true))
                     .disabled(!setup.connected)
-                    .help("Opens a one-time pairing link for \(hub) in Chrome")
+                    .help("Opens a one-time pairing link for \(hub) in your default browser")
                 Menu {
                     Button("Copy Pairing Link") { Task { await setup.copyPairLink() } }
                         .disabled(!setup.connected)
@@ -300,8 +300,8 @@ struct BridgeControls: View {
                     Image(systemName: "ellipsis").foregroundStyle(FoveoTheme.secondary).frame(width: 24, height: 24)
                 }
                 .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-                .help("More Chrome options")
-                .accessibilityLabel("More Chrome options")
+                .help("More browser options")
+                .accessibilityLabel("More browser options")
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             }

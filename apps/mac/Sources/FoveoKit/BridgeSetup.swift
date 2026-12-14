@@ -9,7 +9,7 @@ final class BridgeSetup {
 
     private let connector = AgentConnector()
     var client: BridgeClient?
-    /// The Hub Chrome was last paired with from this Mac.
+    /// The Hub the browser extension was last paired with from this Mac.
     var chromePairedHub: String? = ChromePairing.hub()
     var enabled = Set<String>()
     var activeAgents = Set<String>()
@@ -189,11 +189,11 @@ final class BridgeSetup {
 
     func pairBrowser() async {
         guard Outside.allows("pair-browser"), connected else { return }
-        await pairBrowser(open: BrowserOpener.openPreferringChrome)
+        await pairBrowser(open: NSWorkspace.shared.open)
     }
 
-    /// Pairs Chrome with the Hub this Mac is using right now, so Mac and Chrome never drift to
-    /// different Hubs. The link is minted by that Hub and opened in Chrome when it's installed.
+    /// Pairs the browser extension with the Hub this Mac is using right now, so Mac and browser
+    /// never drift to different Hubs. The link is minted by that Hub and opened in the default browser.
     func pairBrowser(open: (URL) -> Bool, defaults: UserDefaults = .standard) async {
         guard connected else { return }
         failedConfigSnippet = nil
@@ -204,11 +204,11 @@ final class BridgeSetup {
             guard open(link) else { throw BridgeError.unreachable }
             ChromePairing.record(hub: saved, defaults: defaults)
             chromePairedHub = ChromePairing.hub(defaults: defaults)
-            notice = "Finish in the Chrome tab that just opened. The link works for five minutes."
-        } catch { notice = "Couldn’t open Chrome. Check your Hub connection and try again." }
+            notice = "Finish in the browser tab that just opened. The link works for five minutes."
+        } catch { notice = "Couldn’t open your browser. Check your Hub connection and try again." }
     }
 
-    /// Whether Chrome was last paired with the Hub this Mac uses.
+    /// Whether the browser extension was last paired with the Hub this Mac uses.
     var chromeSync: ChromePairing.Sync { ChromePairing.sync(current: saved, pairedTo: chromePairedHub) }
 
     func copyPairLink() async {
@@ -221,7 +221,7 @@ final class BridgeSetup {
             Clipboard.write(string: link.absoluteString)
             ChromePairing.record(hub: saved)
             chromePairedHub = ChromePairing.hub()
-            notice = "Pairing link copied. Paste it into Chrome within five minutes."
+            notice = "Pairing link copied. Paste it into your browser within five minutes."
         } catch {
             notice = "Couldn’t create a pairing link. Check your Hub connection and try again."
         }
@@ -461,8 +461,8 @@ extension Notification.Name {
     static let bridgePaired = Notification.Name("FoveoBridgePaired")
 }
 
-/// Remembers which Hub Chrome was paired with from this Mac, so Settings can say whether Mac and
-/// Chrome send to the same place.
+/// Remembers which Hub the browser extension was last paired with from this Mac, so Settings can
+/// say whether Mac and browser send to the same place.
 @MainActor
 enum ChromePairing {
     static let key = "chrome.pairedHub"
@@ -484,24 +484,5 @@ enum ChromePairing {
         if TargetMemory.hubKey(current) == TargetMemory.hubKey(pairedTo) { return .sameHub }
         let host = BridgeSetup.isLocal(pairedTo) ? "This Mac" : (URL(string: pairedTo)?.host.map(InboxActivity.displayHost) ?? pairedTo)
         return .otherHub(host)
-    }
-}
-
-/// Opens pairing links in Google Chrome when it's installed, so the extension that gets paired is
-/// the one in Chrome, not whatever the default browser happens to be.
-@MainActor
-enum BrowserOpener {
-    static let chromeBundleIDs = ["com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev",
-                                  "com.google.Chrome.canary"]
-
-    static func openPreferringChrome(_ url: URL) -> Bool {
-        let workspace = NSWorkspace.shared
-        guard let chrome = chromeBundleIDs.lazy.compactMap({ workspace.urlForApplication(withBundleIdentifier: $0) }).first else {
-            return workspace.open(url)
-        }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
-        workspace.open([url], withApplicationAt: chrome, configuration: configuration)
-        return true
     }
 }
