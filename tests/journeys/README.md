@@ -24,12 +24,12 @@ These prompts are real end-to-end QA scripts designed for an AI agent to run aga
 
 | # | Journey | Focus |
 |---|---|---|
-| 01 | [`01-stranger-install-and-pair.md`](01-stranger-install-and-pair.md) | First-time stranger installs unpacked extension, runs `init`, completes 1-click `/pair#<nonce>` pairing, verifies green dot next to **Connected** without manual token copy-paste. |
+| 01 | [`01-stranger-install-and-pair.md`](01-stranger-install-and-pair.md) | First-time stranger installs unpacked extension, runs `init`, completes 1-click `/pair#<nonce>` pairing, verifies **Hub ready** in the popup without manual token copy-paste. |
 | 02 | [`02-pin-redact-and-fix-via-mcp.md`](02-pin-redact-and-fix-via-mcp.md) | Developer enables Pin Mode on a light/dark app, pins 2 issues, tests `Esc` accidental-click cancel, masks a secret, sends to agent, calls `get_pins`, visually inspects the annotated PNG, calls `resolve_pins`, confirms green resolved badges in Chrome. |
 | 03 | [`03-standalone-copy-no-mcp.md`](03-standalone-copy-no-mcp.md) | User tries Pin Mode before wiring MCP, drops pins, uses 1-click **Copy**, verifies clean structured Markdown prompt with DOM context and zero format-tab clutter. |
 | 04 | [`04-remote-daemon-http-mcp.md`](04-remote-daemon-http-mcp.md) | Developer runs persistent `--daemon` with Streamable HTTP `/mcp`, pairs Chrome by short code, verifies the Mac link and native exchange, checks reconnection, and completes a full `get_pins` + `resolve_pins` round-trip. |
 | 05 | [`05-multi-project-batch-routing.md`](05-multi-project-batch-routing.md) | Developer pins across two separate apps to verify isolated numbered batches (`#1`, `#2`), auto-copied `Check Foveo batch #<n> (get_pins).` pointers, multi-batch `get_pins` directory + `batchId` resolution, and the opt-in `--targets-url` Chrome target picker & dispatch webhook. |
-| 06 | [Try before setup](06-try-before-setup.md) | Play the browser demo, download the Chrome extension, copy a pin, verify the `Pair an agent` (`npx foveo init`) flow, pair and resolve a batch, then retry in reverse order. |
+| 06 | [Try before setup](06-try-before-setup.md) | Watch the self-playing demo, then pin, redact, copy and send in it yourself; switch the OS-aware install track, download the Chrome extension, copy a pin, run `npx foveo init`, pair and resolve a batch, then retry in reverse order. |
 | 07 | [Review a long page](07-review-a-long-page.md) | Check pairing while the agent is closed, region editing, multi-scroll screenshots, redaction and failed request privacy. |
 | 08 | [Review desktop captures](08-desktop-inbox.md) | Verify a note-only shot, a numbered stack and a mixed Chrome and desktop inbox. |
 | 09 | [Pair in chat and follow a batch](09-chat-inbox.md) | Check device revocation, HTTPS pairing, first-reader receipts, editor links and prompt copying in the toolbar. |

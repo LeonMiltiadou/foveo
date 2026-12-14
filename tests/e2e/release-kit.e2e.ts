@@ -47,6 +47,13 @@ test('public /privacy page renders cleanly in light and dark modes with zero err
     await expect(page.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeVisible();
     await expect(page.locator('#retention-and-open-source')).toContainText('Foveo for Mac captures');
     await expect(page.locator('#retention-and-open-source')).not.toContainText('Mac Studio captures');
+    await expect(page.locator('#where-data-goes')).toContainText('Copy (standalone)');
+    await expect(page.locator('#where-data-goes')).toContainText('Send to agent (paired MCP bridge)');
+    await expect(page.locator('#redaction')).toContainText('[REDACTED]');
+    // The shared site header and footer, and a neutral marker: emerald is only for resolved pins.
+    await expect(page.locator('header.nav .brand')).toHaveText('Foveo');
+    await expect(page.locator('footer.site-foot').getByRole('link', { name: 'Privacy' })).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('.eyebrow i')).not.toHaveCSS('background-color', 'rgb(47, 168, 90)');
 
     // Verify SEO and favicon assets exist in apps/web/dist and are served with HTTP 200
     for (const asset of ['apple-touch-icon.png', 'favicon.ico', 'robots.txt', 'sitemap.xml']) {
@@ -66,9 +73,13 @@ test('public /privacy page renders cleanly in light and dark modes with zero err
       Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' });
     });
     await macPage.goto(baseUrl + '/');
-    await expect(macPage.locator('.intro').getByRole('link', { name: 'Download for Mac' })).toBeVisible();
+    await expect(macPage.locator('.hero').getByRole('link', { name: 'Download for Mac' })).toBeVisible();
+    await expect(macPage.locator('.hero')).toContainText('6 MB');
+    await expect(macPage.locator('#install .mac-setup')).toBeVisible();
+    await expect(macPage.locator('#install .cli-setup')).toBeHidden();
     await expect(macPage.locator('#install .mac-setup')).toContainText('Built-in local MCP hub - no Node or CLI required');
-    await expect(macPage.locator('#install summary')).toContainText('Using Linux, Windows, or Chrome only?');
+    await expect(macPage.locator('#install .mac-setup .keys')).toHaveText('⌃⇧A');
+    await expect(macPage.locator('#install .mac-setup summary')).toContainText('Want pins on web pages too?');
     const macCursor = await macPage.locator('#install .mac-setup a[href^="cursor:"]').getAttribute('href');
     expect(macCursor).toContain('name=foveo');
     expect(JSON.parse(atob(new URL(macCursor!).searchParams.get('config')!))).toEqual({
@@ -81,14 +92,25 @@ test('public /privacy page renders cleanly in light and dark modes with zero err
       await expect(page.locator('#chrome-permissions')).toContainText(perm);
     }
 
-    // Check warm paper light & adaptive graphite dark themes
+    // The shared design tokens: warm paper light and near-black dark.
     await page.emulateMedia({ colorScheme: 'light' });
-    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(251, 251, 253)');
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(250, 249, 247)');
     await page.screenshot({ path: test.info().outputPath('privacy-light.png'), fullPage: true });
 
     await page.emulateMedia({ colorScheme: 'dark' });
-    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(22, 22, 24)');
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(13, 13, 15)');
     await page.screenshot({ path: test.info().outputPath('privacy-dark.png'), fullPage: true });
+
+    // The header toggle overrides the system and is remembered; choosing the system's theme again forgets it.
+    const toggle = page.getByRole('button', { name: 'Switch light or dark' });
+    await toggle.click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(250, 249, 247)');
+    await page.reload();
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(250, 249, 247)');
+    await page.getByRole('button', { name: 'Switch light or dark' }).click();
+    await expect(page.locator('html')).not.toHaveAttribute('data-theme', /./);
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(13, 13, 15)');
 
     // Mobile responsive check on /privacy
     await page.setViewportSize({ width: 360, height: 740 });
@@ -104,6 +126,13 @@ test('public /privacy page renders cleanly in light and dark modes with zero err
 test('Chrome Web Store release kit and npm tarball pass packaging and CLI smoke checks', async () => {
   const temp = makeTempDir('fvo-release-kit-');
   try {
+    // 0. Every surface reads the same design tokens: the generated files must match tokens.json.
+    const tokensOut = execFileSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'generate-tokens.mjs'), '--check'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+    expect(tokensOut).toContain('Design tokens are up to date.');
+
     // 1. Run build:cws and verify output archive + store asset dimensions
     const cwsOut = execFileSync(process.execPath, [path.join(REPO_ROOT, 'release', 'chrome-web-store', 'build-cws.mjs')], {
       cwd: REPO_ROOT,
@@ -152,8 +181,10 @@ test('Chrome Web Store release kit and npm tarball pass packaging and CLI smoke 
     expect(fs.existsSync(path.join(installedPkgDir, 'src'))).toBe(false);
 
     const binCli = path.join(installedPkgDir, 'dist', 'cli.js');
+    // A consumer's plain pipe: no colour forced by the test runner.
     const cleanEnv = {
       ...process.env,
+      FORCE_COLOR: undefined,
       HOME: consumer,
       USERPROFILE: consumer,
       FOVEO_DIR: path.join(consumer, '.foveo'),

@@ -1,4 +1,3 @@
-import { once } from 'node:events';
 import { inspectPopup } from './toolbar.js';
 import { test, expect } from '@playwright/test';
 import { join } from 'node:path';
@@ -20,14 +19,34 @@ test('Chrome action popup fits before and after setup', async () => {
     await serviceWorker.evaluate(() => chrome.action.openPopup());
     const popup = await inspectPopup(cdp, extensionId);
     const status = () => popup.evaluate('document.querySelector("#status-badge").textContent');
-    await expect.poll(status).toBe('Not paired');
-    expect(await popup.evaluate('document.querySelector("#settings-btn").hidden')).toBe(true);
-    expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(false);
-    expect(await popup.evaluate('document.querySelector("#setup").open')).toBe(true);
+    await expect.poll(status).toBe('Not connected');
+    // Unpaired is not a gate: Pin Mode and Copy come first, connecting is one link away.
+    expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(true);
+    expect(await popup.evaluate('document.querySelector("#toggle-btn").hidden')).toBe(false);
+    expect(await popup.evaluate('getComputedStyle(document.querySelector("#toggle-btn")).backgroundColor')).toBe('rgb(224, 82, 60)');
+    const isMac = process.platform === 'darwin';
+    expect(await popup.evaluate('document.querySelector("#shortcut").textContent')).toBe(isMac ? '⌥⇧P' : 'Alt+Shift+P');
+    expect(await popup.evaluate('document.body.innerText')).toContain('Works now with Copy.');
+    expect(await popup.evaluate('document.body.innerText')).toContain('No account, no upload.');
     await popup.fits('unpaired');
-    expect(await popup.evaluate('document.querySelector("#setup .setup-foot a").href')).toBe('https://usefoveo.com/#install');
-    expect(await popup.evaluate('document.body.innerText')).toContain('Copy Prompt works without pairing');
+    await popup.evaluate('document.querySelector("#connect-link").click()');
+    expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(false);
+    expect(await popup.evaluate('document.querySelector("#back-label").textContent')).toBe('Connect an agent');
+    // Three plain choices. The Mac app option only shows on a Mac.
+    expect(await popup.evaluate('document.querySelector("#opt-mac").hidden')).toBe(!isMac);
+    expect(await popup.evaluate(isMac ? 'document.querySelector("#opt-mac").open' : 'document.querySelector("#opt-cli").open')).toBe(true);
+    if (isMac) {
+      await popup.evaluate('document.querySelector("#opt-cli summary").click()');
+      expect(await popup.evaluate('document.querySelector("#opt-cli").open')).toBe(true);
+    }
+    expect(await popup.evaluate('document.querySelector(".setup-foot a").href')).toBe('https://usefoveo.com/#install');
     expect(await popup.evaluate('document.body.innerText')).toContain('npx foveo init');
+    expect(await popup.evaluate('document.querySelector("#cursor").href')).toContain('cursor://anysphere.cursor-deeplink/mcp/install?name=foveo');
+    await popup.fits('connect');
+    await popup.evaluate('document.querySelector("#opt-cursor summary").click()');
+    expect(await popup.evaluate('document.querySelector("#opt-cli").open')).toBe(false);
+    await popup.fits('cursor');
+    // Bridge URL, code and token sit under Advanced.
     await popup.evaluate('document.querySelector("#connection summary").click()');
     await expect.poll(() => popup.evaluate('document.querySelector("#save-btn").offsetHeight')).toBeGreaterThan(0);
     await popup.fits('manual');
@@ -41,19 +60,26 @@ test('Chrome action popup fits before and after setup', async () => {
     await popup.evaluate(`document.querySelector('#server-url').value = ${JSON.stringify(daemon.baseUrl)};
       document.querySelector('#token-input').value = ${JSON.stringify(daemon.token)};
       document.querySelector('#save-btn').click();`);
-    await expect.poll(status).toBe('Connected');
-    expect(await popup.evaluate('document.querySelector("#back-btn").hidden')).toBe(false);
-    await popup.fits('saved');
-    await popup.evaluate('document.querySelector("#back-btn").click()');
-    await expect.poll(() => popup.evaluate('innerHeight')).toBeLessThan(180);
-    expect(await popup.evaluate('document.querySelector("#settings-btn").hidden')).toBe(false);
+    await expect.poll(status).toBe('Hub ready');
+    // Paired: straight back to the main view, where Start Pin Mode is the next step.
+    expect(await popup.evaluate('document.querySelector("#back-btn").hidden')).toBe(true);
     expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(true);
+    await expect.poll(() => popup.evaluate('innerHeight')).toBeLessThan(240);
+    expect(await popup.evaluate('document.body.innerText')).toContain('Pins go straight to your agent.');
     await popup.fits('connected');
     await popup.evaluate('document.querySelector("#settings-btn").click()');
     expect(await popup.evaluate('document.querySelector("#back-btn").hidden')).toBe(false);
+    expect(await popup.evaluate('document.querySelector("#back-label").textContent')).toBe('Connections');
     expect(await popup.evaluate('document.querySelector("#main-view").hidden')).toBe(true);
-    expect(await popup.evaluate('document.querySelector("#setup").open')).toBe(true);
+    expect(await popup.evaluate('document.querySelector("#current").hidden')).toBe(false);
     await popup.fits('settings');
+    // Disconnect is two-step: neutral first, red to confirm.
+    await popup.evaluate('document.querySelector("#disconnect-btn").click()');
+    expect(await popup.evaluate('document.querySelector("#disconnect-btn").textContent')).toBe('Disconnect?');
+    await expect.poll(() => popup.evaluate('getComputedStyle(document.querySelector("#disconnect-btn")).backgroundColor')).toBe('rgb(220, 38, 38)');
+    await popup.evaluate('document.querySelector("#back-btn").click()');
+    await popup.evaluate('document.querySelector("#settings-btn").click()');
+    expect(await popup.evaluate('document.querySelector("#disconnect-btn").textContent')).toBe('Disconnect');
     await popup.evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))');
     expect(await popup.evaluate('document.querySelector("#back-btn").hidden')).toBe(true);
     expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(true);
@@ -63,15 +89,16 @@ test('Chrome action popup fits before and after setup', async () => {
       .some(t => t.url === `chrome-extension://${extensionId}/popup.html`)).toBe(false);
     await serviceWorker.evaluate(() => chrome.action.openPopup());
     const waiting = await inspectPopup(cdp, extensionId);
-    await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent')).toBe('Offline');
-    expect(await waiting.evaluate('document.querySelector("#settings-btn").hidden')).toBe(true);
-    expect(await waiting.evaluate('document.querySelector("#config").hidden')).toBe(false);
-    expect(await waiting.evaluate('document.body.innerText')).toContain(
-      'Paired. Connects automatically when your agent session opens, or use Copy Prompt anytime.');
+    await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent')).toBe('Hub offline');
+    expect(await waiting.evaluate('document.querySelector("#config").hidden')).toBe(true);
+    expect(await waiting.evaluate('document.querySelector("#offline-row").hidden')).toBe(false);
+    expect(await waiting.evaluate('document.body.innerText')).toContain('Hub offline. Copy still works.');
+    await waiting.evaluate('document.querySelector("#retry-btn").click()');
+    await expect.poll(() => waiting.evaluate('document.querySelector("#retry-btn").textContent')).toBe('Retry');
     await waiting.fits('waiting');
     daemon = await startBuiltDaemon({ homeDir: temp, storeDir: daemon.storeDir, port: daemon.port });
-    await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent')).toBe('Connected');
-    expect(await waiting.evaluate('document.querySelector("#settings-btn").hidden')).toBe(false);
+    await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent')).toBe('Hub ready');
+    expect(await waiting.evaluate('document.querySelector("#offline-row").hidden')).toBe(true);
     expect(await waiting.evaluate('document.querySelector("#config").hidden')).toBe(true);
     await waiting.fits('reconnected');
   } finally {
@@ -82,7 +109,7 @@ test('Chrome action popup fits before and after setup', async () => {
   }
 });
 
-test('Start Pin Mode and copy feedback from the toolbar without pairing', async () => {
+test('Start Pin Mode and copy a redacted screenshot plus scrubbed prompt without pairing', async () => {
   const temp = makeTempDir('fvo-standalone-');
   const app = await startSampleAppServer();
   const browser = await launchChromiumWithExtension(temp);
@@ -96,9 +123,12 @@ test('Start Pin Mode and copy feedback from the toolbar without pairing', async 
     const popup = await inspectPopup(cdp, extensionId);
     await expect.poll(() => popup.evaluate('document.querySelector("#toggle-btn").disabled')).toBe(false);
     await popup.evaluate('document.querySelector("#toggle-btn").click()');
-    const hint = page.getByText('Click to pin or drag a box · Esc to exit');
-    await expect(hint).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Copy Prompt' })).toBeDisabled();
+    const hint = page.locator('.fvo-start-hint');
+    await expect(hint).toHaveText('Click to pin · drag for a region · Esc to exit');
+    await expect(page.getByRole('button', { name: 'Copy', exact: true })).toBeDisabled();
+    await expect(page.locator('.fvo-count')).toHaveText('No pins');
+    // No separate Region tool: Pin covers click and drag.
+    await expect(page.locator('[data-tool]')).toHaveCount(2);
     await page.locator('.fvo-dock').screenshot({ path: test.info().outputPath('first-pin.png') });
     await page.keyboard.press('Escape');
     await expect(page.locator('.fvo-dock')).toBeHidden();
@@ -106,13 +136,16 @@ test('Start Pin Mode and copy feedback from the toolbar without pairing', async 
     const reopened = await inspectPopup(cdp, extensionId);
     await expect.poll(() => reopened.evaluate('document.querySelector("#toggle-btn").disabled')).toBe(false);
     await reopened.evaluate('document.querySelector("#toggle-btn").click()');
-    // Check where the button sends visitors without fetching a public page in CI.
-    await context.route('https://usefoveo.com/**', route => route.abort());
-    await cdp.send('Page.enable');
+    // Unpaired, Send becomes "Connect agent" and opens the popup on its connect choices.
     await page.evaluate(() => navigator.clipboard.writeText('Existing feedback'));
-    const opened = once(cdp, 'Page.windowOpen');
-    await page.getByRole('button', { name: 'Connect MCP' }).click();
-    expect((await opened)[0].url).toBe('https://usefoveo.com/#install');
+    await page.getByRole('button', { name: 'Connect agent' }).click();
+    await expect.poll(async () => (await cdp.send('Target.getTargets')).targetInfos
+      .map(t => t.url).filter(url => url.includes(extensionId) && url.includes('popup'))).toEqual([`chrome-extension://${extensionId}/popup.html`]);
+    const connect = await inspectPopup(cdp, extensionId);
+    const isMac = process.platform === 'darwin';
+    await expect.poll(() => connect.evaluate('document.querySelector("#config").hidden')).toBe(false);
+    expect(await connect.evaluate(isMac ? 'document.querySelector("#opt-mac").open' : 'document.querySelector("#opt-cli").open')).toBe(true);
+    await connect.evaluate('window.close()');
     await page.bringToFront();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Existing feedback');
     await expect(page.locator('.fvo-target-picker')).toHaveCount(0);
@@ -123,21 +156,75 @@ test('Start Pin Mode and copy feedback from the toolbar without pairing', async 
       await input.fill(note);
       await input.press('Enter');
     }
-    await page.getByRole('button', { name: 'Copy Prompt' }).click();
-    await expect(page.locator('.fvo-toast')).toHaveText('Copied prompt');
+    await page.getByRole('button', { name: 'Copy', exact: true }).click();
+    await expect(page.locator('.fvo-toast')).toHaveText('Copied prompt + screenshot');
     const prompt = await page.evaluate(() => navigator.clipboard.readText());
-    for (const text of [app.url, 'Viewport:', 'Align the button', 'Increase the contrast', '#upgrade-btn', '#dark-webhook-btn']) {
+    for (const text of [app.url, 'Viewport:', 'Align the button', 'Increase the contrast', '#upgrade-btn', '#dark-webhook-btn',
+      'Upgrade to Pro', 'Screenshot: attached']) {
       expect(prompt).toContain(text);
     }
-    // When redaction boxes exist, Copy Prompt clarifies redactions only apply to screenshots.
-    await page.locator('[data-tool="redact"]').click();
-    await page.mouse.move(40, 40);
+    // Redacting the button hides its words from the prompt too, not only its pixels.
+    const button = (await page.locator('#upgrade-btn').boundingBox())!;
+    await page.keyboard.press('r');
+    await expect(page.locator('[data-tool="redact"]')).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.move(button.x - 4, button.y - 4);
     await page.mouse.down();
-    await page.mouse.move(140, 100, { steps: 3 });
+    await page.mouse.move(button.x + button.width + 4, button.y + button.height + 4, { steps: 3 });
     await page.mouse.up();
-    await page.getByRole('button', { name: 'Copy Prompt' }).click();
-    await expect(page.locator('.fvo-toast')).toHaveText('Copied text prompt (redactions apply to screenshots only)');
-    await page.getByRole('button', { name: 'Done' }).click();
+    await expect(page.locator('.fvo-redact-box')).toHaveCount(1);
+    await page.keyboard.press('p');
+    await page.getByRole('button', { name: 'Copy', exact: true }).click();
+    await expect(page.locator('.fvo-toast')).toHaveText('Copied prompt + screenshot');
+    const items = await page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      const text = await (await item.getType('text/plain')).text();
+      const png = await item.getType('image/png');
+      const bitmap = await createImageBitmap(png);
+      return { types: [...item.types].sort(), text, width: bitmap.width };
+    });
+    expect(items.types).toEqual(['image/png', 'text/plain']);
+    expect(items.width).toBeGreaterThan(600);
+    expect(items.text).not.toContain('Upgrade to Pro');
+    expect(items.text).toContain('[REDACTED]');
+    expect(items.text).toContain('Redacted: 1 area');
+    // The person's own notes are never scrubbed.
+    expect(items.text).toContain('Align the button');
+    expect(items.text).not.toContain('redactions apply to screenshots only');
+
+    // Short covered values (<4 chars) and redacted text later removed from the DOM stay scrubbed.
+    await page.evaluate(() => {
+      const btn = document.createElement('button');
+      btn.id = 'short-code-btn';
+      btn.textContent = '123';
+      btn.style.cssText = 'position:fixed;left:24px;top:24px;padding:8px 14px;z-index:10;';
+      document.body.appendChild(btn);
+    });
+    await page.locator('#short-code-btn').click();
+    const shortInput = page.getByRole('textbox', { name: 'Pin note' });
+    await shortInput.fill('Check code');
+    await shortInput.press('Enter');
+    const shortRect = (await page.locator('#short-code-btn').boundingBox())!;
+    await page.locator('[data-tool="redact"]').click();
+    await expect(page.locator('[data-tool="redact"]')).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.move(shortRect.x - 4, shortRect.y - 4);
+    await page.mouse.down();
+    await page.mouse.move(shortRect.x + shortRect.width + 4, shortRect.y + shortRect.height + 4, { steps: 3 });
+    await page.mouse.up();
+    await expect(page.locator('.fvo-redact-box')).toHaveCount(2);
+    await page.evaluate(() => {
+      document.querySelector('#upgrade-btn')?.remove();
+      document.querySelector('#short-code-btn')?.remove();
+    });
+    await page.locator('[data-tool="pin"]').click();
+    await page.getByRole('button', { name: 'Copy', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('Check code');
+    const afterRemove = await page.evaluate(() => navigator.clipboard.readText());
+    expect(afterRemove).toContain('Redacted: 2 areas');
+    expect(afterRemove).not.toContain('Upgrade to Pro');
+    expect(afterRemove).not.toContain('"123"');
+    expect(afterRemove).toContain('#short-code-btn');
+
+    await page.getByRole('button', { name: 'Exit Pin Mode' }).click();
     await expect(page.locator('.fvo-dock')).toBeHidden();
   } finally {
     await browser.close();
@@ -240,7 +327,7 @@ test('Pin Mode keeps note popovers on-screen across viewport edges, light and da
     await note.press('Escape');
 
     // Region box + Redaction box
-    await page.getByRole('button', { name: 'Region', exact: true }).click();
+    // Dragging with the Pin tool marks a region.
     await page.mouse.move(340, 120);
     await page.mouse.down();
     await page.mouse.move(620, 190, { steps: 5 });
@@ -262,7 +349,7 @@ test('Pin Mode keeps note popovers on-screen across viewport edges, light and da
     await assertPopoverOnScreen();
     await page.screenshot({ path: test.info().outputPath('pin-edges-light.png'), animations: 'disabled' });
     await page.emulateMedia({ colorScheme: 'dark' });
-    await expect(page.locator('.fvo-popover')).toHaveCSS('background-color', 'rgb(34, 34, 38)');
+    await expect(page.locator('.fvo-popover')).toHaveCSS('background-color', 'rgb(21, 21, 24)');
     await page.screenshot({ path: test.info().outputPath('pin-edges-dark.png'), animations: 'disabled' });
   } finally {
     await browser.close();

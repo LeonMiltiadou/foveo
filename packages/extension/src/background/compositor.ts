@@ -43,20 +43,18 @@ export async function compositeAnnotatedScreenshot(
 
     // 1. Replace the entire selected area with opaque pixels before annotation
     for (const box of redactions) {
-      const left = box.x - scrollX;
-      const top = box.y - scrollY;
+      const left = box.positioning === 'fixed' && box.viewportX !== undefined ? box.viewportX : box.x - scrollX;
+      const top = box.positioning === 'fixed' && box.viewportY !== undefined ? box.viewportY : box.y - scrollY;
       const rx = Math.max(0, Math.floor(left * scaleX));
       const ry = Math.max(0, Math.floor(top * scaleY));
       const rw = Math.min(bitmap.width, Math.ceil((left + box.width) * scaleX)) - rx;
       const rh = Math.min(bitmap.height, Math.ceil((top + box.height) * scaleY)) - ry;
       if (rw <= 0 || rh <= 0) continue;
 
+      // Solid ink, the same block the page shows: nothing of the secret survives.
       ctx.save();
-      ctx.fillStyle = '#1d1d1f';
+      ctx.fillStyle = '#141416';
       ctx.fillRect(rx, ry, rw, rh);
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
-      ctx.lineWidth = Math.max(2, Math.round(2 * scale));
-      ctx.strokeRect(rx, ry, rw, rh);
       ctx.restore();
     }
 
@@ -70,36 +68,41 @@ export async function compositeAnnotatedScreenshot(
       const bh = b.height * scaleY;
 
       ctx.save();
-      ctx.strokeStyle = '#e0523c';
+      ctx.fillStyle = 'rgba(224, 82, 60, 0.08)';
+      ctx.strokeStyle = '#E0523C';
+      // Whole device pixels keep the outline crisp at any zoom.
       ctx.lineWidth = Math.max(2, Math.round(2 * scale));
-      ctx.setLineDash([6 * scale, 4 * scale]);
-      ctx.strokeRect(bx, by, bw, bh);
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 6 * scale);
+      ctx.fill();
+      ctx.stroke();
       ctx.restore();
     }
 
-    // 3. Crisp numbered circular badges (high contrast on light & dark backgrounds)
-    const radius = Math.round(13 * scale);
-    const outer = radius + Math.round(3 * scale);
+    // 3. The unified 24px pin: coral disc, 2px white ring, hairline, soft shadow, mono numeral.
+    const radius = Math.round(12 * scale);
+    const ring = Math.round(2 * scale);
+    const outer = radius + ring + Math.max(1, Math.round(scale));
     for (const pin of pins) {
       const cx = Math.min(bitmap.width - outer, Math.max(outer, Math.round(pin.x * scaleX)));
       const cy = Math.min(bitmap.height - outer, Math.max(outer, Math.round(pin.y * scaleY)));
       ctx.save();
-      ctx.shadowColor = '#0005';
-      ctx.shadowBlur = 9 * scale;
-      ctx.shadowOffsetY = 3 * scale;
       const circle = (r: number, color: string) => {
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fillStyle = color;
         ctx.fill();
       };
-      circle(outer, '#0001');
+      ctx.shadowColor = 'rgba(224, 82, 60, 0.45)';
+      ctx.shadowBlur = 10 * scale;
+      ctx.shadowOffsetY = 4 * scale;
+      circle(outer, 'rgba(0, 0, 0, 0.22)');
       ctx.shadowColor = 'transparent';
-      circle(radius + Math.round(2 * scale), '#fff');
-      circle(radius, '#e0523c');
+      circle(radius + ring, '#FFFFFF');
+      circle(radius, '#E0523C');
 
-      ctx.fillStyle = '#fff';
-      ctx.font = `700 ${Math.round(13 * scale)}px system-ui, sans-serif`;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `600 ${Math.round(11.5 * scale)}px ui-monospace, "SF Mono", Menlo, monospace`;
       ctx.textAlign = 'center';
       const text = String(pin.number);
       const metrics = ctx.measureText(text);
@@ -117,5 +120,30 @@ export async function compositeAnnotatedScreenshot(
     };
   } finally {
     bitmap.close();
+  }
+}
+
+/** Stack several annotated views into one PNG for the clipboard. */
+export async function stackScreenshots(dataUrls: string[]): Promise<string> {
+  if (dataUrls.length === 1) return dataUrls[0];
+  const bitmaps = await Promise.all(dataUrls.map(async url => createImageBitmap(await (await fetch(url)).blob())));
+  try {
+    const gap = 16;
+    const width = Math.max(...bitmaps.map(b => b.width));
+    const height = bitmaps.reduce((sum, b) => sum + b.height, 0) + gap * (bitmaps.length - 1);
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return dataUrls[0];
+    ctx.fillStyle = '#FAF9F7';
+    ctx.fillRect(0, 0, width, height);
+    let y = 0;
+    for (const bitmap of bitmaps) {
+      ctx.drawImage(bitmap, 0, y);
+      y += bitmap.height + gap;
+    }
+    const blob = await canvas.convertToBlob({ type: 'image/png' });
+    return `data:image/png;base64,${arrayBufferToBase64(await blob.arrayBuffer())}`;
+  } finally {
+    for (const bitmap of bitmaps) bitmap.close();
   }
 }

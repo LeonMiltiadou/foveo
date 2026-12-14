@@ -3,7 +3,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_PORT } from './config.js';
+import { DEFAULT_PORT, SERVER_VERSION } from './config.js';
+import { header, pad, paint, SYMBOL } from './terminal.js';
 
 export type AgentId =
   | 'claude-code'
@@ -785,49 +786,79 @@ export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConf
   return results;
 }
 
-export function formatInitSummary(
-  results: AgentConfigResult[],
-  options: ConfigureAgentsOptions,
-): string {
-  const lines: string[] = [];
+export interface InitSummaryOptions extends ConfigureAgentsOptions {
+  verbose?: boolean;
+  color?: boolean;
+}
+
+const STATUS_WORDS: Record<AgentConfigStatus, string> = {
+  configured: 'connected',
+  'already-configured': 'already connected',
+  'would-configure': 'will connect',
+  'not-detected': 'not installed',
+  error: 'couldn’t write its config',
+};
+
+function tildify(file: string, homeDir = os.homedir()): string {
+  return homeDir && file.startsWith(homeDir + path.sep) ? '~' + file.slice(homeDir.length) : file;
+}
+
+// One plain fix for the agent that failed, instead of a raw stack of error text.
+function fixHint(item: AgentConfigResult, homeDir?: string): string {
+  const where = tildify(item.configPath, homeDir);
+  const error = item.error ?? '';
+  if (/EACCES|EPERM|permission/i.test(error)) return `Fix: chmod u+w ${where}, then run init again`;
+  if (/malformed|Expected JSON object/i.test(error)) return `Fix: ${where} isn’t valid JSON. Repair or move it, then run init again`;
+  return `Fix: ${error || 'check ' + where}, then run init again`;
+}
+
+export function formatInitSummary(results: AgentConfigResult[], options: InitSummaryOptions): string {
+  const p = paint(options.color);
+  const detailed = Boolean(options.verbose || options.dryRun);
   const spec = serverEntry(options);
-  lines.push(options.dryRun ? 'Foveo (dry run)' : 'Foveo');
-  lines.push(`Server command: ${[spec.command, ...spec.args].join(' ')}`, '');
+  const lines: string[] = [
+    header(p, 'Foveo', `v${SERVER_VERSION}${options.dryRun ? ' · dry run' : ''}`),
+    p.dim(options.dryRun
+      ? 'Point, don’t explain. Showing what init would change. Nothing is written.'
+      : 'Point, don’t explain. Setting up your coding agents and Chrome.'),
+    '',
+  ];
 
-  const configured = results.filter(
-    (r) => r.status === 'configured' || r.status === 'already-configured' || r.status === 'would-configure',
-  );
-  const errors = results.filter((r) => r.status === 'error');
-
-  if (configured.length === 0 && errors.length === 0) {
-    lines.push('No supported coding agents were auto-detected on this machine.');
-    lines.push('Add this server to your agent’s MCP configuration, then restart the agent:');
+  const found = results.filter((r) => r.status !== 'not-detected');
+  if (found.length === 0) {
+    lines.push('No coding agents found on this machine.');
+    lines.push('Add this server to your agent’s MCP config, then restart the agent:');
     lines.push(JSON.stringify({ mcpServers: { 'foveo': spec } }, null, 2));
   } else {
-    for (const item of configured) {
-      const badge =
-        item.status === 'configured'
-          ? '[configured]'
-          : item.status === 'would-configure'
-            ? '[would configure]'
-            : '[up to date]';
-      lines.push(`  ${badge.padEnd(18)} ${item.label}${options.dryRun ? '  ' + item.configPath : ''}`);
-      if (item.skill) lines.push(`    ${item.skill}`);
-    }
-    for (const item of errors) {
-      lines.push(`  ${'[error]'.padEnd(18)} ${item.label.padEnd(15)} ${item.configPath} (${item.error})`);
+    lines.push(p.dim('Coding agents'));
+    const label = Math.max(...results.map((r) => r.label.length)) + 3;
+    for (const item of results) {
+      const icon = item.status === 'error' ? p.danger(SYMBOL.fail)
+        : item.status === 'not-detected' ? p.dim(SYMBOL.skip) : p.emerald(SYMBOL.ok);
+      const word = item.status === 'error' ? p.danger(STATUS_WORDS[item.status])
+        : item.status === 'not-detected' ? p.dim(STATUS_WORDS[item.status]) : STATUS_WORDS[item.status];
+      lines.push(`  ${icon} ${pad(item.label, label)}${word}`);
+      const sub = (text: string) => lines.push(`    ${' '.repeat(label)}${text}`);
+      if (item.status === 'error') sub(fixHint(item, options.homeDir));
+      if (item.status === 'not-detected') continue;
+      if (detailed) sub(p.dim(tildify(item.configPath, options.homeDir)));
+      if (item.skill && (detailed || item.skill.includes('kept'))) sub(p.dim(item.skill));
     }
   }
 
-  if (configured.length && !options.dryRun) {
-    const first = configured.find(item => item.agent === 'cursor') ?? configured[0];
-    const shortcut = process.platform === 'darwin' ? 'Option+Shift+P' : 'Alt+Shift+P';
-    lines.push(`\nAfter pairing, open or reload ${first.label}, then press ${shortcut} on a web page in Chrome.`);
-    lines.push('The local Foveo bridge starts automatically whenever your coding agent runs.');
+  if (detailed) {
+    lines.push('', p.dim('Details'));
+    lines.push(`  ${p.dim('Server command:')} ${[spec.command, ...spec.args].join(' ')}`);
+    lines.push(`  ${p.dim('Hub:')} http://127.0.0.1:${options.port ?? DEFAULT_PORT}`);
   }
-
   lines.push('');
   return lines.join('\n');
+}
+
+// The agent to name in the closing line: Cursor first, since it needs a reload to see new servers.
+export function nextAgentLabel(results: AgentConfigResult[]): string | undefined {
+  const ready = results.filter((r) => ['configured', 'already-configured'].includes(r.status));
+  return (ready.find((r) => r.agent === 'cursor') ?? ready[0])?.label;
 }
 
 export function openUrlInBrowser(url: string, platform: NodeJS.Platform = process.platform): boolean {

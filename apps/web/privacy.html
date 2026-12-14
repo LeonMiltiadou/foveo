@@ -19,19 +19,35 @@
     <link rel="icon" type="image/x-icon" href="/favicon.ico" sizes="32x32" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="stylesheet" href="/src/styles/privacy.css" />
+    <script src="/theme.js"></script>
   </head>
   <body>
-    <div class="shell">
-      <header>
-        <a class="brand" href="/"><img src="/favicon.svg" width="32" height="32" alt="" />Foveo</a>
-        <nav aria-label="Primary">
-          <a href="/">Home</a>
-          <a href="https://github.com/LeonMiltiadou/foveo">GitHub ↗</a>
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+      <defs>
+        <symbol id="mark" viewBox="0 0 64 64"><path d="M6 21V13Q6 6 13 6H21M43 6H51Q58 6 58 13V21M58 43V51Q58 58 51 58H43M21 58H13Q6 58 6 51V43" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="32" r="13" fill="#fff"/><circle cx="32" cy="32" r="10.5" fill="#E0523C"/></symbol>
+        <symbol id="i-ur" viewBox="0 0 24 24"><path d="M7.5 16.5l9-9M9 7.5h7.5V15"/></symbol>
+        <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/></symbol>
+        <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+      </defs>
+    </svg>
+    <header class="nav">
+      <div class="wrap">
+        <a class="brand" href="/" aria-label="Foveo home"><svg aria-hidden="true"><use href="#mark"/></svg>Foveo</a>
+        <nav class="nav-links" aria-label="Primary">
+          <a href="/#demo">Demo</a>
+          <a href="/#mac">Mac app</a>
+          <a href="/#install">Install</a>
+          <a href="https://github.com/LeonMiltiadou/foveo" target="_blank" rel="noopener">GitHub<svg class="i" aria-hidden="true"><use href="#i-ur"/></svg></a>
         </nav>
-      </header>
+        <div class="nav-r">
+          <button type="button" class="icon-btn theme-btn" data-theme-toggle aria-label="Switch light or dark" title="Switch light or dark"><svg class="i i-sun" aria-hidden="true"><use href="#i-sun"/></svg><svg class="i i-moon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+          <a class="btn btn-primary btn-sm" href="/">Try the demo</a>
+        </div>
+      </div>
+    </header>
 
-      <main>
-        <div class="eyebrow"><i aria-hidden="true"></i> Last updated December 2026</div>
+    <main class="wrap doc">
+        <div class="eyebrow"><i aria-hidden="true"></i>Last updated December 2026</div>
         <h1>Privacy Policy</h1>
         <p class="lede">
           Foveo does not operate cloud servers, user accounts, or analytics. Every screenshot, pin, and redaction stays in your browser, on your Mac, or on the private MCP bridge you explicitly choose to connect.
@@ -48,7 +64,7 @@
           </div>
           <div class="pillar">
             <strong>Pre-export redaction</strong>
-            <p>Opaque redaction blocks paint over pixels permanently before an image leaves the tab or app.</p>
+            <p>Solid blocks black out pixels before an image leaves the tab or app, and the text under them is sent as <code>[REDACTED]</code>.</p>
           </div>
         </div>
 
@@ -65,20 +81,23 @@
             Nothing is captured or transmitted passively while you browse. Foveo acts only when you explicitly start a capture or toggle Pin Mode:
           </p>
           <ul>
-            <li><b>Copy Prompt (standalone):</b> formats your pinned notes and element context locally inside the active tab and writes Markdown straight to your system clipboard. No network request is made.</li>
-            <li><b>Send to Agent (paired MCP bridge):</b> sends annotated PNGs, pin positions, notes, and page context directly to the bridge URL you paired (by default <code>http://127.0.0.1:47832</code> storing batches in <code>~/.foveo</code> on your own computer, or a private HTTPS bridge you explicitly confirm, such as your own machine over Tailscale Serve).</li>
+            <li><b>Copy (standalone):</b> formats your pinned notes and element context locally inside the active tab and writes the prompt, plus the annotated screenshot where your browser allows it, straight to your system clipboard. No network request is made.</li>
+            <li><b>Send to agent (paired MCP bridge):</b> sends annotated PNGs, pin positions, notes, and page context directly to the bridge URL you paired (by default <code>http://127.0.0.1:47832</code> storing batches in <code>~/.foveo</code> on your own computer, or a private HTTPS bridge you explicitly confirm, such as your own machine over Tailscale Serve).</li>
             <li><b>Page diagnostics scope:</b> browser submissions include the active page URL, title, viewport dimensions, pinned element selectors/styles/framework component hints, recent console error text, and failed request method, path, and status code. Query strings, URL fragments, credentials, request headers, and request/response bodies are stripped from failed network entries.</li>
             <li><b>Optional dispatch webhook:</b> if you start your own bridge with <code>--targets-url</code>, batch metadata is forwarded only to that self-configured endpoint when you select a target.</li>
           </ul>
         </section>
 
         <section id="redaction">
-          <h2>Irreversible pixel redaction</h2>
+          <h2>Irreversible redaction</h2>
           <p>
-            When you draw a redaction box in Chrome or Foveo for Mac, Foveo composites solid opaque blocks onto a new bitmap before exporting or posting the PNG. Raw unredacted viewport captures are never sent to the bridge.
+            When you draw a redaction box in Chrome or Foveo for Mac, Foveo composites a solid opaque block onto a new bitmap before exporting or posting the PNG. Raw unredacted captures are never sent to the bridge.
           </p>
           <p>
-            Redaction covers image pixels only. Review page URLs, window titles, pinned DOM text, console errors, and your written notes before sharing a batch with an AI agent or teammate.
+            In Chrome, Foveo also scrubs the page text the box covers. Any of that text that would otherwise appear in the prompt or payload, such as an element's visible text, HTML excerpt, form value or link, is replaced with <code>[REDACTED]</code> before it is copied or sent. Your own written notes are never altered.
+          </p>
+          <p>
+            Text outside your redaction boxes is shared as is. Review page URLs, window titles, console errors, and your notes before sharing a batch with an AI agent or teammate.
           </p>
         </section>
 
@@ -94,7 +113,7 @@
             </div>
             <div class="perm-row">
               <dt><code>scripting</code></dt>
-              <dd>Injects the Pin Mode overlay and component inspector on demand when you toggle Pin Mode, instead of running heavy content scripts across every page you visit.</dd>
+              <dd>Injects the Pin Mode overlay and component inspector on demand when you start Pin Mode, instead of running heavy content scripts across every page you visit.</dd>
             </div>
             <div class="perm-row">
               <dt><code>storage</code></dt>
@@ -122,12 +141,17 @@
         </section>
       </main>
 
-      <footer>
-        <span>Foveo</span>
-        <a href="/privacy" aria-current="page">Privacy</a>
-        <a href="https://github.com/LeonMiltiadou/foveo/blob/main/LICENSE">MIT license</a>
-        <a href="https://github.com/LeonMiltiadou/foveo#what-gets-shared">What gets shared ↗</a>
-      </footer>
-    </div>
+    <footer class="site-foot">
+      <div class="wrap">
+        <a class="brand" href="/"><svg aria-hidden="true"><use href="#mark"/></svg>Foveo</a>
+        <span class="tl">Point, don't <em>explain</em>.</span>
+        <nav aria-label="Footer">
+          <a href="/privacy" aria-current="page">Privacy</a>
+          <a href="https://github.com/LeonMiltiadou/foveo#what-gets-shared" target="_blank" rel="noopener">What gets shared<svg class="i" aria-hidden="true"><use href="#i-ur"/></svg></a>
+          <a href="https://github.com/LeonMiltiadou/foveo" target="_blank" rel="noopener">GitHub<svg class="i" aria-hidden="true"><use href="#i-ur"/></svg></a>
+          <a href="https://github.com/LeonMiltiadou/foveo/blob/main/LICENSE" target="_blank" rel="noopener">MIT license</a>
+        </nav>
+      </div>
+    </footer>
   </body>
 </html>

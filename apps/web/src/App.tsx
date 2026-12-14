@@ -1,133 +1,103 @@
-import { getEditorInstallLinks, isMacOS } from '../../../packages/extension/src/shared/install';
-import { useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowUpRight, Check, ChevronDown, Chrome, Copy, Github, Terminal, Monitor } from 'lucide-react';
-import extensionZip from '../../../packages/extension/foveo-extension.zip?url';
+import { useEffect, useState } from 'react';
 import { Demo } from './Demo';
+import { I, Mark, Sprite } from './icons';
+import { Install } from './Install';
+import { macDownload, repo } from './links';
+import { MacShowcase } from './MacShowcase';
+import { copyDesktopLink } from './toast';
 
-const repo = 'https://github.com/LeonMiltiadou/foveo';
-const macDownload = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.1/Foveo-0.1.1.dmg';
-const npmPackage = 'https://www.npmjs.com/package/foveo';
-const command = 'npx foveo init';
-
-function Setup() {
-  const mac = isMacOS();
-  const { cursorInstall, vscodeInstall } = getEditorInstallLinks(mac);
-  const [result, setResult] = useState('Copy');
-  const resetTimer = useRef<number>();
-  useEffect(() => () => window.clearTimeout(resetTimer.current), []);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(command);
-      setResult('Copied');
-    } catch {
-      window.getSelection()?.selectAllChildren(document.getElementById('command')!);
-      setResult('Copy manually');
-    }
-    window.clearTimeout(resetTimer.current);
-    resetTimer.current = window.setTimeout(() => setResult('Copy'), 2500);
-  }
-
-  const chromeCard = (
-    <article className="chrome-setup">
-      <h3><Chrome/> Foveo for Chrome <kbd>{mac ? 'Option+Shift+P' : 'Alt+Shift+P'}</kbd></h3>
-      <p>Pin an element or drag across a page. Copy Prompt works without pairing and includes page details.</p>
-      <a className={mac ? 'button' : 'button primary'} href={extensionZip} download="foveo-extension.zip">
-        Get the Chrome extension <ArrowDownToLine size={16}/>
-      </a>
-      <p className="trust-note">Chrome Web Store review in progress - keep the unzipped folder in place after loading.</p>
-      <ol>
-        <li>Unzip the file. Open <code>chrome://extensions</code> and turn on <b>Developer mode</b>.</li>
-        <li>Choose <b>Load unpacked</b> and select the folder. On any site, open Foveo and click <b>Start Pin Mode</b>.</li>
-      </ol>
-    </article>
-  );
-
-  const cliBody = <>
-    <p>Connect Chrome to a local MCP inbox to send screenshots and see when your agent reads or resolves a note.</p>
-    <p>Requires Node.js 20 or later. Configure detected agents and pair with <a href={npmPackage}>foveo</a> on npm:</p>
-    <div className="commands">
-      <pre id="command">{command}</pre>
-      <button onClick={copy} aria-label="Copy setup command">
-        {result === 'Copied' ? <Check size={15}/> : <Copy size={15}/>}
-        <span role="status">{result}</span>
-      </button>
+function Nav() {
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const onScroll = () => setScrolled(scrollY > 40);
+    onScroll();
+    addEventListener('scroll', onScroll, { passive: true });
+    return () => removeEventListener('scroll', onScroll);
+  }, []);
+  return <header className={'nav' + (scrolled ? ' scrolled' : '')}>
+    <div className="wrap">
+      <a className="brand" href="#top" aria-label="Foveo home"><Mark/>Foveo</a>
+      <nav className="nav-links" aria-label="Primary">
+        <a href="#demo">Demo</a>
+        <a href="#mac">Mac app</a>
+        <a href="#install">Install</a>
+        <a href={repo} target="_blank" rel="noopener">GitHub<I name="ur"/></a>
+      </nav>
+      <div className="nav-r">
+        <button type="button" className="icon-btn theme-btn" data-theme-toggle aria-label="Switch light or dark" title="Switch light or dark">
+          <I name="sun" className="i-sun"/><I name="moon" className="i-moon"/>
+        </button>
+        <a className="btn btn-primary btn-sm os-mac" href={macDownload}><I name="down"/>Download<span className="lg">&nbsp;for Mac</span></a>
+        <a className="btn btn-primary btn-sm os-linux" href="#install">Get started</a>
+        <a className="btn btn-primary btn-sm os-mobile" href="#demo">Try demo</a>
+      </div>
     </div>
-    <p>Open the printed link in this Chrome profile within 5 minutes. Reload your agent, click <b>Send to Agent</b> and paste the copied prompt into chat.</p>
-  </>;
+  </header>;
+}
 
-  return <section id="install" aria-label="Install Foveo">
-    <h2>Get Foveo</h2>
-    <p className="install-subtitle">Mac app = desktop capture + built-in MCP hub. Chrome extension = webpage pinning, works standalone via Copy or paired with Mac / CLI.</p>
-    {mac ? (
-      <>
-        <div className="platforms">
-          <article className="mac-setup">
-            <h3><Monitor/> Foveo for Mac <kbd>⇧⌘A</kbd></h3>
-            <p>Capture any window or region. Mark up a single shot or send a stack with numbered notes.</p>
-            <a className="button primary" href={macDownload}>
-              Download for Mac <ArrowDownToLine size={16}/>
-            </a>
-            <p>Built-in local MCP hub - no Node or CLI required. macOS 14+ · Universal · Signed &amp; Notarized · 5 MB. Drag to Applications, open Foveo, and toggle your AI apps inside <b>Settings &rarr; Connections</b>.</p>
-            <div className="editors">
-              <a href={cursorInstall}>Add to Cursor <ArrowUpRight size={14}/></a>
-              <a href={vscodeInstall}>Add to VS Code <ArrowUpRight size={14}/></a>
-              <a href={repo + '#mac'}>Build from source <ArrowUpRight size={14}/></a>
-            </div>
-          </article>
-          {chromeCard}
-        </div>
-        <details>
-          <summary><Terminal size={16}/> Using Linux, Windows, or Chrome only? <ChevronDown size={15}/></summary>
-          {cliBody}
-          <a className="source" href={repo + '#local-setup'}>Setup and pairing help <ArrowUpRight size={14}/></a>
-        </details>
-      </>
-    ) : (
-      <>
-        <div className="platforms">
-          {chromeCard}
-          <article className="cli-setup">
-            <h3><Terminal/> Pair an agent (CLI &amp; MCP)</h3>
-            {cliBody}
-            <div className="editors">
-              <a href={cursorInstall}>Add to Cursor <ArrowUpRight size={14}/></a>
-              <a href={vscodeInstall}>Add to VS Code <ArrowUpRight size={14}/></a>
-              <a href={repo + '#local-setup'}>Setup help <ArrowUpRight size={14}/></a>
-            </div>
-          </article>
-        </div>
-        <details className="mac-setup">
-          <summary><Monitor size={16}/> Using macOS? <ChevronDown size={15}/></summary>
-          <p>Foveo for Mac captures any desktop window or region and includes a built-in local MCP hub - no Node or CLI required.</p>
-          <p>macOS 14+ · Universal · Signed &amp; Notarized · 5 MB. Drag to Applications, open Foveo, and toggle your AI apps inside <b>Settings &rarr; Connections</b>.</p>
-          <a className="button" href={macDownload} style={{ marginTop: 14 }}>
-            Download for Mac <ArrowDownToLine size={16}/>
-          </a>
-        </details>
-      </>
-    )}
+function Hero() {
+  const [pinned, setPinned] = useState(false);
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    const t = window.setTimeout(() => setPinned(true), matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 650);
+    return () => window.clearTimeout(t);
+  }, []);
+  return <section className="hero">
+    <div className="wrap">
+      <a className="eyebrow-chip" href="#mac"><b>New</b>Foveo for Mac 0.1.1 - capture any window<I name="send"/></a>
+      <h1>
+        {/* A toy pin on the headline: click it to resolve it. Decorative: screen readers skip it and its
+            number is drawn by CSS, so the heading's text stays "Point at it." */}
+        Point at <span className="it">it<span className={'pin hero-pin' + (pinned ? ' in' : '') + (done ? ' done' : '')}
+          aria-hidden="true" onClick={() => setDone(!done)}>
+          <span className="n" data-n="1"/><svg className="ck" viewBox="0 0 24 24"><path d="M7 12.5l3.3 3.3L17.2 9"/></svg>
+        </span></span>.{' '}
+        <span className="l2">Your agent gets the code.</span>
+      </h1>
+      <p className="sub">Show exactly what you <em>mean</em>.</p>
+      <p className="lede">Pin, box or black out anything on a web page or your Mac screen. Your AI coding agent gets the component, selector, styles and a redacted screenshot, over MCP.</p>
+
+      <div className="cta-row os-mac">
+        <a className="btn btn-primary" href={macDownload}><I name="down"/>Download for Mac</a>
+        <a className="btn-link" href="#demo">Try it below<I name="arrow-dn"/></a>
+      </div>
+      <div className="cta-row os-linux">
+        <a className="btn btn-primary" href="#install"><I name="ext"/>Get Chrome &amp; CLI</a>
+        <a className="btn-link" href="#demo">Try it below<I name="arrow-dn"/></a>
+      </div>
+      <div className="cta-row os-mobile">
+        <a className="btn btn-primary" href="#demo"><I name="play"/>Try interactive demo</a>
+        <button type="button" className="btn btn-ghost" onClick={copyDesktopLink}><I name="link"/>Copy desktop link</button>
+      </div>
+
+      <div className="trust os-mac"><span>macOS 14+</span><span>Universal</span><span>Signed &amp; Notarized</span><span>6 MB</span><span>Free &amp; open source</span></div>
+      <div className="trust os-linux"><span>Chrome extension</span><span>Node 20+</span><span>Local-only MCP</span><span>Linux, Windows &amp; macOS</span><span>Free &amp; open source</span></div>
+      <div className="trust os-mobile"><span>Foveo runs on your desktop</span><span>macOS, Linux &amp; Windows</span><span>Free &amp; open source</span></div>
+    </div>
   </section>;
 }
 
 export default function App() {
   return <>
-    <header>
-      <strong><img src="/favicon.svg" width="32" height="32" alt=""/>Foveo</strong>
-      <nav>
-        <a href={repo + '#install'}>Docs</a>
-        <a href={repo}><Github size={16}/> GitHub <ArrowUpRight size={14}/></a>
-      </nav>
-    </header>
-    <main>
+    <Sprite/>
+    <Nav/>
+    <main id="top">
+      <Hero/>
       <Demo/>
-      <Setup/>
+      <MacShowcase/>
+      <Install/>
     </main>
-    <footer>
-      <span>Foveo</span>
-      <a href="/privacy">Privacy</a>
-      <a href={repo + '/blob/main/LICENSE'}>MIT license</a>
-      <a href={repo + '#what-gets-shared'}>What gets shared <ArrowUpRight size={14}/></a>
+    <footer className="site-foot">
+      <div className="wrap">
+        <a className="brand" href="#top"><Mark/>Foveo</a>
+        <span className="tl">Point, don't <em>explain</em>.</span>
+        <nav aria-label="Footer">
+          <a href="/privacy">Privacy</a>
+          <a href={repo + '#what-gets-shared'} target="_blank" rel="noopener">What gets shared<I name="ur"/></a>
+          <a href={repo} target="_blank" rel="noopener">GitHub<I name="ur"/></a>
+          <a href={repo + '/blob/main/LICENSE'} target="_blank" rel="noopener">MIT license</a>
+        </nav>
+      </div>
     </footer>
   </>;
 }

@@ -1,0 +1,154 @@
+/* Shared by every page of usefoveo.com: tokens, fonts, header, footer and buttons.
+   Colours come from studio.css (scripts/tokens.json); the few site-only values below are
+   mixed from those tokens so light and dark stay in step. */
+@import '../../../../packages/extension/src/shared/studio.css';
+
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 100 1000;
+  font-display: swap;
+  src: url('../../../../node_modules/@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2') format('woff2-variations');
+}
+@font-face {
+  font-family: 'Instrument Serif';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../../../../node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-italic.woff2') format('woff2');
+}
+
+:root {
+  --seg: color-mix(in srgb, var(--ink) 6.5%, transparent);
+  --seg-on: light-dark(#FFFFFF, rgba(255,255,255,.13));
+  --glass-strong: color-mix(in srgb, var(--surface) 94%, transparent);
+  --glass-line: color-mix(in srgb, var(--ink) 10%, transparent);
+  --btn: var(--ink);
+  --btn-ink: var(--on-ink);
+  --btn-hover: color-mix(in srgb, var(--ink) 86%, var(--bg));
+  --sh: light-dark(rgba(20,20,22,.07), rgba(0,0,0,.45));
+  --sh-deep: light-dark(rgba(20,20,22,.2), rgba(0,0,0,.65));
+  --shadow-sm: 0 1px 2px var(--sh), 0 2px 6px -2px var(--sh);
+  --shadow-card: 0 1px 2px var(--sh), 0 10px 30px -10px var(--sh-deep), 0 30px 70px -30px var(--sh-deep);
+  --shadow-float: 0 0 0 .5px var(--sh), 0 2px 4px var(--sh), 0 12px 32px -8px var(--sh-deep);
+  --blur: blur(20px) saturate(160%);
+  --r: 14px;
+  --wrap: 1240px;
+  background: var(--bg);
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0 }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 80px }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 16px/1.55 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  transition: background-color .3s var(--ease), color .3s var(--ease);
+  overflow-x: hidden;
+}
+::selection { background: var(--coral-soft); color: inherit }
+a { color: inherit; text-decoration: none }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent }
+button:disabled { cursor: default }
+:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; border-radius: 8px }
+input, textarea { accent-color: var(--coral); caret-color: var(--coral) }
+code, kbd, pre, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums }
+em, .serif { font-family: var(--font-serif); font-style: italic; font-weight: 400; letter-spacing: 0 }
+svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 28px }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap }
+
+/* Brand mark: viewfinder corners in ink, a coral pin in the middle. */
+.brand { display: flex; align-items: center; gap: 9px; font: 650 18px/1 var(--font-sans); letter-spacing: -.02em }
+.brand svg { width: 26px; height: 26px; flex: none }
+
+/* ---------- Header ---------- */
+.nav {
+  position: sticky; top: 0; z-index: 50;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
+  border-bottom: 1px solid transparent;
+  transition: border-color .3s, background-color .3s;
+}
+.nav.scrolled { border-bottom-color: var(--border) }
+.nav .wrap { display: flex; align-items: center; height: 64px; gap: 28px }
+.nav-links { display: flex; gap: 4px; margin-left: 8px }
+.nav-links a {
+  font-size: 14px; font-weight: 500; color: var(--secondary);
+  padding: 8px 12px; border-radius: 9px;
+  display: inline-flex; align-items: center; gap: 4px;
+  transition: color .2s, background-color .2s;
+}
+.nav-links a:hover, .nav-links a[aria-current="page"] { color: var(--ink); background: var(--seg) }
+.nav-links a svg.i { width: 13px; height: 13px }
+.nav-r { margin-left: auto; display: flex; align-items: center; gap: 8px }
+.icon-btn {
+  width: 36px; height: 36px; border-radius: 10px;
+  display: grid; place-items: center; color: var(--secondary);
+  transition: background-color .2s, color .2s;
+}
+.icon-btn:hover { background: var(--seg); color: var(--ink) }
+/* The toggle shows the theme in use: a sun in light, a moon in dark. */
+.theme-btn .i-moon, :root[data-theme="dark"] .theme-btn .i-sun { display: none }
+:root[data-theme="dark"] .theme-btn .i-moon { display: block }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .theme-btn .i-sun { display: none }
+  :root:not([data-theme="light"]) .theme-btn .i-moon { display: block }
+}
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+  height: 48px; padding: 0 22px; border-radius: 12px;
+  font: 600 15px/1 var(--font-sans); letter-spacing: -.01em; white-space: nowrap;
+  transition: transform .15s var(--ease), background-color .2s, box-shadow .2s, color .2s;
+}
+.btn:active { transform: scale(.98) }
+.btn-primary {
+  background: var(--btn); color: var(--btn-ink);
+  box-shadow: 0 1px 0 rgba(255,255,255,.1) inset, 0 1px 2px var(--sh), 0 8px 22px -8px var(--sh-deep);
+}
+.btn-primary:hover { background: var(--btn-hover) }
+.btn-ghost { color: var(--ink); background: var(--surface); box-shadow: inset 0 0 0 1px var(--border-strong) }
+.btn-ghost:hover { box-shadow: inset 0 0 0 1px var(--tertiary) }
+.btn-link { color: var(--secondary); height: 48px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; font: 500 15px/1 var(--font-sans); transition: color .2s }
+.btn-link:hover { color: var(--ink) }
+.btn-sm { height: 36px; padding: 0 14px; border-radius: 10px; font-size: 13.5px; gap: 7px }
+kbd.k {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 22px; height: 22px; padding: 0 6px; border-radius: 6px;
+  font-size: 11.5px; color: var(--secondary); background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border-strong), 0 1px 0 var(--border-strong);
+}
+
+/* ---------- Footer ---------- */
+.site-foot { border-top: 1px solid var(--border); margin-top: 40px }
+.site-foot .wrap { display: flex; align-items: center; gap: 18px; padding-top: 28px; padding-bottom: 40px; flex-wrap: wrap }
+.site-foot .brand { font-size: 15px }
+.site-foot .brand svg { width: 22px; height: 22px }
+.site-foot .tl { color: var(--tertiary); font-size: 14px }
+.site-foot .tl em { color: var(--secondary); font-size: 16px }
+.site-foot nav { margin-left: auto; display: flex; gap: 4px; flex-wrap: wrap }
+.site-foot nav a {
+  font-size: 13.5px; color: var(--secondary); padding: 6px 10px; border-radius: 8px;
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.site-foot nav a:hover, .site-foot nav a[aria-current="page"] { color: var(--ink); background: var(--seg) }
+.site-foot nav a svg.i { width: 12px; height: 12px }
+
+@media (max-width: 860px) {
+  .nav-links { display: none }
+}
+@media (max-width: 640px) {
+  .wrap { padding: 0 16px }
+  .nav .wrap { height: 58px; gap: 12px }
+  .nav-r .btn-sm .lg { display: none }
+  .site-foot nav { margin-left: 0 }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto }
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important }
+}

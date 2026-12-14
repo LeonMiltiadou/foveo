@@ -16,6 +16,8 @@ export interface BridgeHealthResult {
   resolvedBatchCount?: number;
   openCount: number;
   resolvedCount: number;
+  /** Agents seen on the hub in the last half hour, by handshake name. */
+  clients?: string[];
   error?: string;
 }
 
@@ -69,6 +71,10 @@ export interface RedactionBox {
   y: number;
   width: number;
   height: number;
+  positioning?: 'document' | 'fixed' | 'sticky';
+  viewportX?: number;
+  viewportY?: number;
+  drawnView?: ViewPosition;
 }
 
 export interface ViewPosition {
@@ -159,7 +165,24 @@ export type RuntimeMessage =
   | { type: 'CAPTURE_VIEWPORT' }
   | { type: 'SEND_PINS'; payload: SendPinsPayload }
   | { type: 'GET_BRIDGE_PINS'; url?: string }
-  | { type: 'CLEAR_BRIDGE_PINS' };
+  | { type: 'CLEAR_BRIDGE_PINS' }
+  | { type: 'OPEN_CONNECT' }
+  | { type: 'BATCH_STATUS'; batchId: string }
+  | { type: 'BATCH_THUMBNAIL'; batchId: string }
+  | { type: 'COMPOSITE_CAPTURES'; captures: SendPinsPayload['captures']; pins: SendPinsPayload['pins']; redactions: SendPinsPayload['redactions'] }
+  | { type: 'CLOSE_PAIR_TAB' }
+  | { type: 'DISCONNECT' };
+
+/** What the post-send pill needs from the hub about one batch. */
+export interface BatchStatusResult {
+  ok: boolean;
+  status?: 'queued' | 'read' | 'resolved';
+  readBy?: string;
+  pins?: Array<{ id: string; number: number; status: 'open' | 'resolved' }>;
+}
+
+/** Opening the connect choices from Pin Mode marks the popup's first view. */
+export const OPEN_CONNECT_KEY = 'foveoOpenConnect';
 
 export type ContentMessage =
   | { type: 'TOGGLE_PIN_MODE'; force?: boolean }

@@ -1,4 +1,6 @@
 import {
+  OPEN_CONNECT_KEY,
+  type BatchStatusResult,
   type BridgeHealthResult,
   type BridgeTargetsResult,
   type DispatchTarget,
@@ -8,7 +10,7 @@ import {
   type SendPinsResult,
 } from '../shared/types';
 import { normalizeServerUrl, parseServerUrl } from '../shared/url';
-import { compositeAnnotatedScreenshot } from './compositor';
+import { compositeAnnotatedScreenshot, stackScreenshots } from './compositor';
 
 const STORAGE_KEY = 'foveoSettings';
 const ORIGIN_TARGET_KEY_PREFIX = 'foveoOriginTarget:';
@@ -82,6 +84,7 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
       resolvedBatchCount?: number;
       openCount?: number;
       resolvedCount?: number;
+      connectedClients?: Array<{ name?: string }>;
     };
 
     return {
@@ -91,6 +94,9 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
       resolvedBatchCount: data.resolvedBatchCount,
       openCount: Number(data.openCount) || 0,
       resolvedCount: Number(data.resolvedCount) || 0,
+      clients: Array.isArray(data.connectedClients)
+        ? data.connectedClients.flatMap(c => typeof c?.name === 'string' ? [c.name] : [])
+        : [],
     };
   } catch {
     return {
@@ -338,6 +344,12 @@ async function handlePair(
   };
 }
 
+/** The popup, either in Chrome's action bubble or opened as a tab (#connect). */
+function isPopup(url?: string): boolean {
+  const popup = chrome.runtime.getURL('popup.html');
+  return url === popup || Boolean(url?.startsWith(popup + '#'));
+}
+
 function canPin(url?: string): boolean {
   if (!url || !/^https?:\/\//.test(url)) return false;
   const { hostname, pathname } = new URL(url);
@@ -427,11 +439,11 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         const settings = await loadSettings();
         if (!settings.token) return sendResponse([]);
         try {
-          const res = await fetch(settings.serverUrl + '/batches?limit=3', {
+          const res = await fetch(settings.serverUrl + '/batches?limit=4', {
             headers: { 'X-Foveo-Token': settings.token }, redirect: 'error', signal: AbortSignal.timeout(2500),
           });
           const data = res.ok ? await res.json() : null;
-          sendResponse(Array.isArray(data?.batches) ? data.batches.slice(0, 3) : []);
+          sendResponse(Array.isArray(data?.batches) ? data.batches.slice(0, 4) : []);
         } catch {
           sendResponse([]);
         }
@@ -457,7 +469,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
       }
 
       case 'PAIR_WITH_TAILSCALE':
-        if (sender.url !== chrome.runtime.getURL('popup.html')) {
+        if (!isPopup(sender.url)) {
           sendResponse({ ok: false, error: 'Connect from the Foveo popup.' });
           return;
         }
@@ -505,6 +517,88 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         }
         const data = (await res.json()) as { ok: boolean; pins: unknown[] };
         sendResponse(data);
+        return;
+      }
+
+      case 'OPEN_CONNECT': {
+        // Pin Mode's "Connect agent" opens the popup on its connect choices.
+        await chrome.storage.local.set({ [OPEN_CONNECT_KEY]: Date.now() });
+        try {
+          await chrome.action.openPopup();
+          sendResponse({ ok: true, via: 'popup' });
+        } catch {
+          await chrome.tabs.create({ url: chrome.runtime.getURL('popup.html#connect'), openerTabId: sender.tab?.id });
+          sendResponse({ ok: true, via: 'tab' });
+        }
+        return;
+      }
+
+      case 'BATCH_STATUS': {
+        const settings = await loadSettings();
+        const result: BatchStatusResult = { ok: false };
+        if (!settings.token) return sendResponse(result);
+        try {
+          const res = await fetch(settings.serverUrl + '/batches?limit=20', {
+            headers: { 'X-Foveo-Token': settings.token }, redirect: 'error', signal: AbortSignal.timeout(2500),
+          });
+          const data = res.ok ? await res.json() as { batches?: Array<BatchStatusResult & { batchId: string }> } : null;
+          const batch = data?.batches?.find(b => b.batchId === message.batchId);
+          sendResponse(batch ? { ok: true, status: batch.status, readBy: batch.readBy, pins: batch.pins } : result);
+        } catch {
+          sendResponse(result);
+        }
+        return;
+      }
+
+      case 'BATCH_THUMBNAIL': {
+        const settings = await loadSettings();
+        if (!settings.token) return sendResponse(null);
+        try {
+          const res = await fetch(`${settings.serverUrl}/batches/thumbnail?batchId=${encodeURIComponent(message.batchId)}`, {
+            headers: { 'X-Foveo-Token': settings.token }, redirect: 'error', signal: AbortSignal.timeout(2500),
+          });
+          if (!res.ok) return sendResponse(null);
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          let binary = '';
+          for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          sendResponse(`data:image/png;base64,${btoa(binary)}`);
+        } catch {
+          sendResponse(null);
+        }
+        return;
+      }
+
+      case 'COMPOSITE_CAPTURES': {
+        // Copy mode: the same redacted, annotated pixels Send would post, as one image.
+        const shots = [];
+        for (const view of message.captures) {
+          shots.push((await compositeAnnotatedScreenshot(view, message.pins, message.redactions)).screenshotDataUrl);
+        }
+        sendResponse({ ok: shots.length > 0, dataUrl: shots.length ? await stackScreenshots(shots) : undefined });
+        return;
+      }
+
+      case 'DISCONNECT': {
+        // Forget the pairing token on this browser. The hub keeps working for agents.
+        if (!isPopup(sender.url)) {
+          sendResponse({ ok: false });
+          return;
+        }
+        const current = await loadSettings();
+        await saveSettings({ serverUrl: current.serverUrl, token: '' });
+        sendResponse({ ok: true, health: await checkBridgeHealth() });
+        return;
+      }
+
+      case 'CLOSE_PAIR_TAB': {
+        // Only the pairing page may close itself, after it showed "Paired."
+        const tabId = sender.tab?.id;
+        if (tabId === undefined || !sender.url || new URL(sender.url).pathname !== '/pair') {
+          sendResponse({ ok: false });
+          return;
+        }
+        await chrome.tabs.remove(tabId);
+        sendResponse({ ok: true });
         return;
       }
 

@@ -6,13 +6,13 @@ Paste the copied prompt, such as `Check Foveo batch #1 (get_pins).`, into your c
 
 ## Quick setup
 
-Requires **Node.js 20+**. For Chrome feedback without an agent, use **Copy Prompt**. To pair Chrome with your coding agents, install the extension from [usefoveo.com/#install](https://usefoveo.com/#install) and run:
+Requires **Node.js 20+**. For Chrome feedback without an agent, use **Copy**. To pair Chrome with your coding agents, install the extension from [usefoveo.com/#install](https://usefoveo.com/#install) and run:
 
 ```sh
 npx foveo init
 ```
 
-Setup adds a local MCP entry for detected agents (Claude Code, Codex, Gemini, Antigravity, Cursor, VS Code, Windsurf, Claude Desktop and Pi). Open the printed link in the Chrome profile with the extension within 5 minutes, then open or reload your agent. The local Foveo bridge starts automatically whenever your coding agent runs.
+Setup adds a local MCP entry for detected agents (Claude Code, Codex, Gemini, Antigravity, Cursor, VS Code, Windsurf, Claude Desktop and Pi). Open the printed link in the Chrome profile with the extension within 5 minutes, then reload your agent. The hub starts by itself whenever your agent runs; check it any time with `foveo status`.
 
 If the link expires, run `npx foveo pair`.
 

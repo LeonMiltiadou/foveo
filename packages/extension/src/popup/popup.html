@@ -11,77 +11,96 @@
   <main class="app">
     <header>
       <div class="brand">
-        <img src="icons/foveo.svg" alt="" width="26" height="26"/>
+        <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M6 21V13Q6 6 13 6H21M43 6H51Q58 6 58 13V21M58 43V51Q58 58 51 58H43M21 58H13Q6 58 6 51V43"/><circle cx="32" cy="32" r="13" class="ring"/><circle cx="32" cy="32" r="10.5" class="dot"/></svg>
         <h1>Foveo</h1>
       </div>
       <button id="back-btn" type="button" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-        Back
+        <span id="back-label">Connect an agent</span>
       </button>
-      <span id="status-badge" class="badge" role="status">Checking…</span>
-      <button id="settings-btn" type="button" aria-label="Settings" title="Settings" hidden>
+      <span class="chip" role="status"><i id="status-dot"></i><span id="status-badge">Checking…</span></span>
+      <button id="settings-btn" type="button" aria-label="Connections" title="Connections">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
       </button>
     </header>
+
     <div id="main-view">
-      <button id="toggle-btn" disabled>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l16 9-7 1-3 7zM14 15l5 6"/></svg>
+      <button id="toggle-btn" class="hero" disabled>
+        <svg class="pin" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg>
+        <span class="stopsq" aria-hidden="true"></span>
         <span id="toggle-label">Start Pin Mode</span>
-        <kbd>Alt+Shift+P</kbd>
+        <kbd id="shortcut">Alt+Shift+P</kbd>
       </button>
-      <p id="page-hint">Click or drag to add a note. Copy Prompt works without pairing.</p>
+      <div id="offline-row" class="offrow" hidden>
+        <i class="cdot"></i><span><b>Hub offline.</b> Copy still works.</span>
+        <button id="retry-btn" type="button" class="sbtn">Retry</button>
+      </div>
+      <p id="page-hint" class="lead"><span id="hint-text">Click to pin, drag for a region.</span> <button id="connect-link" type="button" class="go" hidden>Connect an agent to send directly →</button></p>
       <aside id="inbox" hidden>
-        <h2>Recent AI Inbox</h2>
+        <div class="ibh"><span>Recent</span><span id="inbox-count"></span></div>
         <div id="receipts" aria-live="polite"></div>
       </aside>
     </div>
+
     <section id="config" hidden>
-      <h2 id="settings-heading" hidden>Settings</h2>
-      <div class="card">
-        <details id="setup" name="config">
-          <summary>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
-            Pair an agent
-          </summary>
-          <div class="panel">
-            <p id="setup-copy">On Mac, click <b>Pair Browser</b> in Foveo Studio &rarr; Connections, or add an editor below. On Windows/Linux, run <code>npx foveo init</code>.</p>
-            <div class="editors">
-              <a id="cursor">Add to Cursor ↗</a>
-              <a id="vscode">Add to VS Code ↗</a>
-            </div>
-            <p class="setup-foot">Need help? <a href="https://usefoveo.com/#install" target="_blank" rel="noopener noreferrer">Setup guide ↗</a></p>
+      <div id="current" class="cur" hidden>
+        <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M15 10a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg></span>
+        <span class="mt"><b id="current-name">Foveo hub</b><span id="current-sub">Connected on this device</span></span>
+        <button id="disconnect-btn" type="button" class="sbtn">Disconnect</button>
+      </div>
+      <p id="setup-copy" class="intro">Pins go straight to your agent. Copy keeps working either way.</p>
+      <div id="setup" class="opts">
+        <details id="opt-mac" name="connect">
+          <summary><span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><span class="mt"><b>Mac app <span class="rec">Easiest</span></b><span>One click from Foveo for Mac</span></span><svg class="cv" viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></svg></summary>
+          <div class="ob"><span>In Foveo for Mac, open <b>Connections</b> and click <b>Pair Browser</b>. This popup connects by itself.</span></div>
+        </details>
+        <details id="opt-cli" name="connect">
+          <summary><span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg></span><span class="mt"><b>CLI setup</b><span>Windows, Linux or any terminal</span></span><svg class="cv" viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></svg></summary>
+          <div class="ob">
+            <div class="cmd"><code>npx foveo init</code><button id="cli-copy" type="button" aria-label="Copy command" title="Copy command"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="12" height="12" rx="2.5"/><path d="M15.5 8.5V6A2.5 2.5 0 0 0 13 3.5H6A2.5 2.5 0 0 0 3.5 6v7A2.5 2.5 0 0 0 6 15.5h2.5"/></svg></button></div>
+            <span>It sets up your agents and opens a pairing tab here. Another computer? Use a code under Advanced.</span>
           </div>
         </details>
-        <details id="connection" name="config">
-          <summary>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M15 10a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg>
-            Connection settings
-          </summary>
-          <form class="panel">
-            <label for="server-url">Bridge URL</label>
-            <input id="server-url" type="url" required spellcheck="false" autocomplete="off" />
-            <p id="tailscale" role="status" hidden></p>
-            <div id="code-fields">
-              <label for="code-input">Enter 6-character code</label>
-              <a class="code-help" href="https://github.com/LeonMiltiadou/foveo/tree/main/packages/mcp#pair-another-device" target="_blank" rel="noopener noreferrer">Get a code</a>
-              <input id="code-input" required placeholder="XXX-XXX" spellcheck="false" autocomplete="off" autocapitalize="characters" />
-            </div>
-            <div id="token-fields" hidden>
-              <label for="token-input">Pairing token</label>
-              <div class="token-row">
-                <input id="token-input" type="password" placeholder="Paste pairing token" spellcheck="false" autocomplete="off" />
-                <button id="reveal-btn" type="button">Show</button>
-              </div>
-            </div>
-            <div class="actions">
-              <button id="save-btn">Pair &amp; Connect</button>
-              <button id="switch-method" type="button">Use token instead</button>
-            </div>
-            <div id="save-feedback" role="status"></div>
-          </form>
+        <details id="opt-cursor" name="connect">
+          <summary><span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7z"/><path d="M3.5 7 12 12l8.5-5M12 12v9.5"/></svg></span><span class="mt"><b>Cursor</b><span>Add Foveo as an MCP server</span></span><svg class="cv" viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></svg></summary>
+          <div class="ob">
+            <span>Adds Foveo to Cursor. Then ask Cursor to <b>“pair Foveo with Chrome”</b>.</span>
+            <div class="row-btns"><a id="cursor" class="sbtn ink" target="_blank" rel="noopener noreferrer">Add to Cursor</a><a id="vscode" class="sbtn" target="_blank" rel="noopener noreferrer">VS Code</a></div>
+          </div>
         </details>
       </div>
+      <details id="connection" class="adv" name="connect">
+        <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>Advanced</summary>
+        <form class="panel">
+          <label for="server-url">Bridge URL</label>
+          <input id="server-url" type="url" required spellcheck="false" autocomplete="off" />
+          <p id="tailscale" role="status" hidden></p>
+          <div id="code-fields">
+            <label for="code-input">6-character code</label>
+            <a class="code-help" href="https://github.com/LeonMiltiadou/foveo/tree/main/packages/mcp#pair-another-device" target="_blank" rel="noopener noreferrer">Get a code</a>
+            <input id="code-input" required placeholder="XXX-XXX" spellcheck="false" autocomplete="off" autocapitalize="characters" />
+          </div>
+          <div id="token-fields" hidden>
+            <label for="token-input">Pairing token</label>
+            <div class="token-row">
+              <input id="token-input" type="password" placeholder="Paste pairing token" spellcheck="false" autocomplete="off" />
+              <button id="reveal-btn" type="button" class="sbtn">Show</button>
+            </div>
+          </div>
+          <div class="actions">
+            <button id="save-btn" class="sbtn ink">Pair &amp; connect</button>
+            <button id="switch-method" type="button" class="linkbtn">Use token instead</button>
+          </div>
+          <div id="save-feedback" role="status"></div>
+        </form>
+      </details>
+      <p class="setup-foot">Stuck? <a href="https://usefoveo.com/#install" target="_blank" rel="noopener noreferrer">Setup guide ↗</a></p>
     </section>
+
+    <footer id="foot">
+      <span id="foot-text">No account, no upload. Runs on this device.</span>
+      <span id="version" class="mono"></span>
+    </footer>
   </main>
   <script src="popup.js"></script>
 </body>

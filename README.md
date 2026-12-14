@@ -5,21 +5,21 @@ Visual context for humans and AI agents. Try the live interactive demo in your b
 ![Foveo Pin Mode showing numbered visual pins and note popover on a live web page](release/chrome-web-store/screenshots/01-pin-mode.png)
 ![Foveo irreversible pixel redaction masking API secrets alongside a pin note](release/chrome-web-store/screenshots/02-redaction.png)
 
-**How the pieces fit together:** **Foveo for Mac** is a standalone desktop capture app with a built-in MCP hub; **Foveo for Chrome** pins live web pages and works standalone via **Copy Prompt** or paired with Foveo for Mac / `npx foveo init`.
+**How the pieces fit together:** **Foveo for Mac** is a standalone desktop capture app with a built-in MCP hub; **Foveo for Chrome** pins live web pages and works standalone via **Copy** or paired with Foveo for Mac / `npx foveo init`.
 
 Share a screenshot from your Mac or pin part of a page in Chrome. Use your notes to ask a question, get design feedback, request a feature, or report a bug. Paste the copied prompt (for example, `Check Foveo batch #1 (get_pins).`) into chat and your agent reads the annotated screenshot and notes straight from your local inbox.
 
 - **[Foveo for Mac](apps/mac)** freezes the screen, stacks screenshots, and picks up macOS screen recordings. Mark up a shot, cover sensitive pixels, add numbered notes, and send one image or a whole stack to your agent.
 - **[Foveo for Chrome](packages/extension)** captures elements and regions across scrolls with CSS selectors, framework component hints, computed styles, console errors, and failed requests. Copy a prompt without pairing, or send annotated PNGs over MCP.
 - **[Local MCP bridge & CLI](packages/mcp)** accepts both desktop shots/stacks and Chrome batches in one local `~/.foveo` inbox, and configures detected AI agents in one command.
-- **[Interactive demo](https://usefoveo.com)** ([source](apps/web)) lets you pin the clipped Checkout button in a playable record shop, redact a private note, and watch **Send to Agent** play out locally.
+- **[Interactive demo](https://usefoveo.com)** ([source](apps/web)) plays itself once, then hands you a checkout page with three real bugs and a live API key: pin what's wrong, black out the key, **Copy** the prompt or choose **Send to agent** and watch a simulated agent read the pins, fix the code and resolve them.
 
 ## Install
 
-**Copy Prompt works without an agent or Node.js.**
+**Copy works without an agent or Node.js.**
 
 1. Choose **Get the Chrome extension** on [usefoveo.com](https://usefoveo.com/#install) and unzip the download. In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the folder containing `manifest.json`.
-2. On a regular web page, open Foveo and click **Start Pin Mode**. Click an element or drag a box, type a note, and press Enter. Choose **Copy Prompt** and paste it into any chat.
+2. On a regular web page, open Foveo and click **Start Pin Mode**. Click an element or drag a box, type a note, and press Enter. Choose **Copy** and paste the prompt and screenshot into any chat.
 
 To build the extension yourself, use Node.js 20+ with npm. From the repository root, run `npm ci` and `npm run build:extension`, then load `packages/extension/dist` unpacked.
 
@@ -35,7 +35,7 @@ npx foveo init
 
 1. Open the private link printed in the terminal in the Chrome profile with Foveo installed. It expires in 60 seconds. For a fresh link, run `npx foveo pair`.
 2. Open or reload your agent. If setup found no agents, add the printed MCP configuration to your client first.
-3. Save a pin, choose **Send to Agent**, and paste the copied batch prompt into chat. The pins turn green when your agent calls `resolve_pins`. If the agent is offline, **Copy instead** still works.
+3. Save a pin, choose **Send to agent**, and paste the copied batch prompt into chat. A small receipt follows the batch, and the pins turn green when your agent calls `resolve_pins`. If the hub is offline, **Copy** still works.
 
 <details>
 <summary>From source (contributors)</summary>
@@ -86,7 +86,7 @@ In Foveo for Mac, open **AI & Chrome** and choose where your agent runs.
 - **This Mac** lets you toggle on each installed agent. Restart the agent to load Foveo. To send from the Chrome extension too, click **Pair Browser**.
 - **Remote Machine** lists **Nearby & Tailscale Machines**. If your bridge uses [Tailscale Serve](packages/mcp/README.md#through-tailscale-serve), click **Connect** beside the computer to pair in one click.
 
-1. Press **⇧⌘A** for **Capture & Pin** and select an area. The editor opens with Pin active.
+1. Press **⌃⇧A** for **Capture & Pin** and select an area. The editor opens with Pin active.
 2. Click a spot, type a question or note, and press Return. Click the badge to edit or delete it, or Command-drag to move it. Press **X** to cover sensitive pixels with a solid block.
 3. Click **Send to AI** on a card or in the editor. **Send All to AI** sends the expanded stack's stills oldest first, numbering pins across the batch. Add an optional note, choose a target if available, and press Return. Paste the copied prompt into your agent.
 

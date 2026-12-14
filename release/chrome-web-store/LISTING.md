@@ -30,8 +30,8 @@ Point at any web page, drop numbered pins or drag a region box, redact secrets b
 
 Foveo works in two modes out of the box:
 
-1. Standalone Copy Prompt (zero setup, no server required)
-Toggle Pin Mode with Alt+Shift+P (or from the toolbar icon), click any UI element or drag across a section, write a short note, and click Copy Prompt. Foveo copies clean Markdown containing your numbered notes alongside the page URL, viewport dimensions, CSS selectors, computed styles, framework component hints (React, Vue, and Svelte), recent console errors, and failed request paths. Paste straight into Claude, ChatGPT, Cursor, Codex, Gemini, or a GitHub pull request.
+1. Standalone Copy (zero setup, no server required)
+Toggle Pin Mode with Alt+Shift+P (or from the toolbar icon), click any UI element or drag across a section, write a short note, and click Copy. Foveo copies the annotated screenshot and clean Markdown containing your numbered notes alongside the page URL, viewport dimensions, CSS selectors, computed styles, framework component hints (React, Vue, and Svelte), recent console errors, and failed request paths. Paste straight into Claude, ChatGPT, Cursor, Codex, Gemini, or a GitHub pull request.
 
 2. Live MCP Inbox (optional local or private bridge)
 Pair Chrome in one click with Foveo's open-source local MCP server (`npx foveo init`) or Foveo for Mac. Clicking Send composites your numbered pins and opaque redaction blocks onto PNG screenshots, saves an isolated batch (`#1`, `#2`, ...) to your local `~/.foveo` inbox, and copies a short pointer (`Check Foveo batch #1 (get_pins).`) to your clipboard. Your AI coding agent (Claude Code, Cursor, Codex, Gemini CLI, Windsurf, Claude Desktop, and more) reads the annotated PNGs and DOM diagnostics over MCP and turns your pins green as each item is resolved.
@@ -40,7 +40,7 @@ Key capabilities:
 - Element & region pinning across multi-scroll pages (up to four distinct annotated viewport captures per batch).
 - Automatic DOM context: CSS selectors, bounding boxes, key computed styles, React/Vue/Svelte component names, console errors, and sanitized failed request statuses.
 - Irreversible pixel redaction: solid redaction blocks paint permanently over sensitive pixels on an offscreen bitmap before any screenshot is exported or posted.
-- Recent AI Inbox in the toolbar popup: see whether your latest batches are Queued, Read by your agent, or Resolved, and re-copy any batch prompt in one click.
+- Recent AI Inbox in the toolbar popup: see whether your latest batches are Queued, being read by your agent, or Resolved, and re-copy any batch prompt in one click.
 - Remote & Tailscale Serve support: pair securely with a development machine on `127.0.0.1` or over your private HTTPS Tailscale Serve listener using single-use pairing codes.
 
 100% local-first & open source (MIT):

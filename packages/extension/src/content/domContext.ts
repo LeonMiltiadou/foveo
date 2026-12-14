@@ -221,7 +221,7 @@ export function formatElementPill(el: Element, componentName?: string): string {
     .map((c) => `.${c}`)
     .join('');
   const domLabel = `${tag}${idPart || cls}`;
-  return componentName ? `${componentName} · ${domLabel}` : domLabel;
+  return componentName ? `<${componentName} /> ${domLabel}` : domLabel;
 }
 
 export interface StandalonePromptInput {
@@ -234,6 +234,10 @@ export interface StandalonePromptInput {
     note: string;
     element: ElementContext;
   }>;
+  /** Areas the person blacked out; their text is already [REDACTED] here. */
+  redactedAreas?: number;
+  /** The annotated, redacted screenshot rides along on the clipboard. */
+  screenshotAttached?: boolean;
 }
 
 export function formatStandalonePrompt(input: StandalonePromptInput): string {
@@ -241,6 +245,10 @@ export function formatStandalonePrompt(input: StandalonePromptInput): string {
   lines.push(`# Foveo Pins`);
   lines.push(`Page: ${input.title ? `${input.title} (${input.url})` : input.url}`);
   lines.push(`Viewport: ${input.viewport.width}x${input.viewport.height} @ ${input.viewport.dpr}x DPR`);
+  if (input.screenshotAttached) lines.push('Screenshot: attached (numbered pins, redactions blacked out)');
+  if (input.redactedAreas) {
+    lines.push(`Redacted: ${input.redactedAreas} ${input.redactedAreas === 1 ? 'area' : 'areas'} (hidden text shows as [REDACTED])`);
+  }
 
   if (input.consoleErrors.length > 0) {
     lines.push('');

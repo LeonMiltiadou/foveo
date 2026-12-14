@@ -1,8 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <rect x="1" y="1" width="126" height="126" rx="33" fill="#1d1d1f" stroke="#ffffff40" stroke-width="2"/>
-  <g fill="none" stroke="#fbfbfd" stroke-width="7">
-    <circle cx="64" cy="64" r="44"/>
-    <circle cx="64" cy="64" r="27"/>
-  </g>
-  <circle cx="64" cy="64" r="13" fill="#e0523c"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><style>g{stroke:#141416}@media (prefers-color-scheme:dark){g{stroke:#F5F5F7}}</style><g fill="none" stroke="#141416" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 21V13Q6 6 13 6H21M43 6H51Q58 6 58 13V21M58 43V51Q58 58 51 58H43M21 58H13Q6 58 6 51V43"/></g><circle cx="32" cy="32" r="13" fill="#fff"/><circle cx="32" cy="32" r="10.5" fill="#E0523C"/></svg>

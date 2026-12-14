@@ -1,6 +1,7 @@
-import { getEditorInstallLinks } from '../shared/install';
+import { agentName } from '../shared/agentName';
+import { getEditorInstallLinks, isMacOS } from '../shared/install';
 import { parseServerUrl } from '../shared/url';
-import { DEFAULT_BRIDGE_URL, type BridgeHealthResult } from '../shared/types';
+import { DEFAULT_BRIDGE_URL, OPEN_CONNECT_KEY, type BridgeHealthResult } from '../shared/types';
 
 const app = document.querySelector<HTMLElement>('.app')!;
 const brand = document.querySelector<HTMLElement>('.brand')!;
@@ -8,12 +9,27 @@ const backBtn = document.getElementById('back-btn') as HTMLButtonElement;
 const settingsBtn = document.getElementById('settings-btn') as HTMLButtonElement;
 const mainView = document.getElementById('main-view')!;
 const configSection = document.getElementById('config')!;
-const settingsHeading = document.getElementById('settings-heading')!;
+const backLabel = document.getElementById('back-label')!;
 const statusBadge = document.getElementById('status-badge') as HTMLSpanElement;
+const statusChip = statusBadge.parentElement!;
 const toggleBtn = document.getElementById('toggle-btn') as HTMLButtonElement;
 const toggleLabel = document.getElementById('toggle-label') as HTMLSpanElement;
 const pageHint = document.getElementById('page-hint') as HTMLParagraphElement;
-const defaultHint = pageHint.textContent;
+const hintText = document.getElementById('hint-text')!;
+const connectLink = document.getElementById('connect-link') as HTMLButtonElement;
+const offlineRow = document.getElementById('offline-row')!;
+const retryBtn = document.getElementById('retry-btn') as HTMLButtonElement;
+const footText = document.getElementById('foot-text')!;
+const foot = document.getElementById('foot')!;
+const current = document.getElementById('current')!;
+const currentName = document.getElementById('current-name')!;
+const currentSub = document.getElementById('current-sub')!;
+const disconnectBtn = document.getElementById('disconnect-btn') as HTMLButtonElement;
+const setupCopy = document.getElementById('setup-copy')!;
+const optMac = document.getElementById('opt-mac') as HTMLDetailsElement;
+const optCli = document.getElementById('opt-cli') as HTMLDetailsElement;
+const mac = isMacOS();
+let supported = false;
 const serverUrlInput = document.getElementById('server-url') as HTMLInputElement;
 const codeFields = document.getElementById('code-fields')!;
 const tokenFields = document.getElementById('token-fields')!;
@@ -23,7 +39,6 @@ const tokenInput = document.getElementById('token-input') as HTMLInputElement;
 const revealBtn = document.getElementById('reveal-btn') as HTMLButtonElement;
 const saveBtn = document.getElementById('save-btn') as HTMLButtonElement;
 const saveFeedback = document.getElementById('save-feedback') as HTMLSpanElement;
-const setup = document.querySelector<HTMLDetailsElement>('#setup')!;
 const connection = document.querySelector<HTMLDetailsElement>('#connection')!;
 let lastStatus: BridgeHealthResult['status'] | undefined;
 let settingsOpen = false;
@@ -37,9 +52,13 @@ type Method = 'code' | 'token' | 'checking' | 'tailscale' | 'connected';
 let method: Method = 'code';
 let manualMethod: 'code' | 'token' = 'code';
 
-const { cursorInstall, vscodeInstall } = getEditorInstallLinks();
+// Cursor and VS Code start the cross-platform relay; the Mac app has its own option.
+const { cursorInstall, vscodeInstall } = getEditorInstallLinks(false);
 document.querySelector<HTMLAnchorElement>('#cursor')!.href = cursorInstall;
 document.querySelector<HTMLAnchorElement>('#vscode')!.href = vscodeInstall;
+optMac.hidden = !mac;
+document.getElementById('shortcut')!.textContent = mac ? '⌥⇧P' : 'Alt+Shift+P';
+document.getElementById('version')!.textContent = `v${chrome.runtime.getManifest().version}`;
 
 interface Receipt {
   batchId: string;
@@ -47,6 +66,40 @@ interface Receipt {
   status: 'queued' | 'read' | 'resolved';
   readBy?: string;
   prompt: string;
+  pinCount?: number;
+  sourceLabel?: string;
+  pageUrl?: string;
+  targetName?: string;
+  resolvedAt?: string;
+  hasThumbnail?: boolean;
+}
+
+const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+const thumbs = new Map<string, Promise<string | null>>();
+
+function ago(iso?: string): string {
+  const ms = iso ? Date.now() - Date.parse(iso) : NaN;
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const min = Math.round(ms / 60_000);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  const h = Math.round(min / 60);
+  return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
+}
+
+function rowLabel(row: Receipt): string {
+  if (row.title?.trim()) return row.title.trim();
+  try {
+    return row.pageUrl ? new URL(row.pageUrl).host : row.sourceLabel || 'Untitled page';
+  } catch {
+    return row.sourceLabel || 'Untitled page';
+  }
+}
+
+function rowStatus(row: Receipt): string {
+  if (row.status === 'resolved') return ['Resolved', ago(row.resolvedAt)].filter(Boolean).join(' · ');
+  if (row.status === 'read') return `${agentName(row.readBy)} is reading`;
+  return row.targetName ? `Queued for ${row.targetName}` : 'Queued';
 }
 
 const inbox = document.getElementById('inbox')!;
@@ -60,56 +113,72 @@ function renderReceipts(rows: Receipt[]) {
   receipts.replaceChildren();
   for (const row of rows) {
     if (!row?.batchId || typeof row.prompt !== 'string' || !['queued', 'read', 'resolved'].includes(row.status)) continue;
-    const item = document.createElement('div');
-    const main = document.createElement('div');
-    main.className = 'receipt-main';
-    const title = document.createElement('span');
-    title.className = 'receipt-title';
-    title.textContent = title.title = [row.batchId, row.title].join(' ');
-    const status = document.createElement('span');
-    status.className = 'receipt-status ' + row.status;
-    status.textContent = status.title = row.status === 'read' ? 'Read by ' + (row.readBy || 'AI agent')
-      : row.status === 'resolved' ? 'Resolved' : 'Queued';
-    main.append(title, status);
-    if (row.status !== 'resolved') {
-      const copy = document.createElement('button');
-      copy.textContent = 'Copy';
-      copy.setAttribute('aria-label', 'Copy Prompt for ' + row.batchId);
-      copy.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(row.prompt);
-          copy.textContent = 'Copied';
-        } catch {
-          copy.textContent = 'Try again';
-        }
-        window.setTimeout(() => { copy.textContent = 'Copy'; }, 1800);
-      };
-      item.append(main, copy);
-    } else {
-      item.append(main);
+    // Human labels first: the page, its pins, and what the agent did. No batch ids up top.
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'row';
+    item.title = 'Copy the prompt for this batch';
+    const thumb = document.createElement('img');
+    thumb.className = 'th';
+    thumb.alt = '';
+    if (row.hasThumbnail) {
+      if (!thumbs.has(row.batchId)) {
+        thumbs.set(row.batchId, chrome.runtime.sendMessage({ type: 'BATCH_THUMBNAIL', batchId: row.batchId }).catch(() => null));
+      }
+      void thumbs.get(row.batchId)!.then(src => { if (src) thumb.src = src; });
     }
+    const text = document.createElement('span');
+    text.className = 'rt';
+    const title = document.createElement('b');
+    title.className = 'receipt-title';
+    const count = document.createElement('i');
+    const pins = Number(row.pinCount) || 0;
+    count.textContent = pins ? ` · ${pins} ${pins === 1 ? 'pin' : 'pins'}` : '';
+    title.append(rowLabel(row), count);
+    const sub = document.createElement('span');
+    sub.className = 'receipt-status';
+    sub.textContent = rowStatus(row);
+    text.append(title, sub);
+    const dot = document.createElement('span');
+    dot.className = `sd ${row.status}`;
+    dot.title = row.status === 'resolved' ? 'Resolved' : row.status === 'read' ? 'Agent is reading' : 'Waiting';
+    if (row.status === 'resolved') dot.innerHTML = CHECK;
+    item.append(thumb, text, dot);
+    item.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(row.prompt);
+        sub.textContent = 'Copied prompt';
+      } catch {
+        sub.textContent = 'Couldn’t copy. Try again';
+      }
+      window.setTimeout(() => { sub.textContent = rowStatus(row); }, 1800);
+    };
     receipts.append(item);
   }
   inbox.hidden = !receipts.childElementCount;
+  document.getElementById('inbox-count')!.textContent = receipts.childElementCount ? `${receipts.childElementCount} latest` : '';
 }
 
 function syncView(): void {
   const connected = lastStatus === 'connected';
-  const known = lastStatus !== undefined;
-  const inSettings = settingsOpen;
-  app.classList.toggle('is-settings', inSettings);
-  brand.hidden = inSettings;
-  backBtn.hidden = !inSettings;
-  settingsBtn.hidden = !connected || inSettings;
-  mainView.hidden = inSettings;
-  configSection.hidden = !known || (connected && !inSettings);
-  settingsHeading.hidden = !inSettings;
+  const inConfig = settingsOpen;
+  app.classList.toggle('is-settings', inConfig);
+  brand.hidden = inConfig;
+  backBtn.hidden = !inConfig;
+  backLabel.textContent = connected ? 'Connections' : 'Connect an agent';
+  settingsBtn.hidden = inConfig;
+  mainView.hidden = inConfig;
+  configSection.hidden = !inConfig;
+  foot.hidden = inConfig;
+  current.hidden = !connected;
+  setupCopy.textContent = connected ? 'Add another agent:' : 'Pins go straight to your agent. Copy keeps working either way.';
 }
 
 function openSettings(moveFocus = false): void {
   settingsOpen = true;
   connection.open = false;
-  setup.open = true;
+  disarm();
+  if (!optMac.open && !optCli.open) (mac ? optMac : optCli).open = lastStatus !== 'connected';
   syncView();
   if (moveFocus) backBtn.focus({ preventScroll: true });
 }
@@ -120,8 +189,29 @@ function closeSettings(moveFocus = false): void {
   connection.open = false;
   tokenInput.type = 'password';
   revealBtn.textContent = 'Show';
+  disarm();
   syncView();
   if (moveFocus && !settingsBtn.hidden) settingsBtn.focus({ preventScroll: true });
+}
+
+function disarm(): void {
+  disconnectBtn.classList.remove('is-armed');
+  disconnectBtn.textContent = 'Disconnect';
+}
+
+function renderHint(): void {
+  if (!supported) {
+    hintText.textContent = 'Open a regular web page or localhost tab to start pinning.';
+    connectLink.hidden = true;
+    return;
+  }
+  const status = lastStatus;
+  connectLink.hidden = status === 'connected' || status === undefined;
+  connectLink.textContent = status === 'offline' ? 'Connect another way →'
+    : status === 'unauthorized' ? 'Pair again →' : 'Connect an agent to send directly →';
+  hintText.textContent = status === 'connected' ? 'Click to pin, drag for a region. Pins go straight to your agent.'
+    : status === 'unauthorized' ? 'This browser’s pairing no longer matches the hub.'
+      : status === 'offline' ? '' : 'Works now with Copy.';
 }
 
 function renderHealth(health: BridgeHealthResult): void {
@@ -130,20 +220,29 @@ function renderHealth(health: BridgeHealthResult): void {
   if (method === 'connected' || method === 'tailscale') {
     setMethod(connectedUrl === parseServerUrl(serverUrlInput.value) ? 'connected' : 'tailscale');
   }
-  statusBadge.className = `badge is-${health.status}`;
+  statusChip.className = `chip is-${health.status}`;
   statusBadge.textContent = {
-    connected: 'Connected', unauthorized: 'Token mismatch', unconfigured: 'Not paired', offline: 'Offline',
+    connected: 'Hub ready', unauthorized: 'Pair again', unconfigured: 'Not connected', offline: 'Hub offline',
   }[health.status];
-  if (!toggleBtn.disabled) {
-    pageHint.textContent = health.status === 'offline'
-      ? 'Paired. Connects automatically when your agent session opens, or use Copy Prompt anytime.'
-      : health.status === 'unauthorized'
-        ? 'Pair again with a fresh code or check your token.'
-        : defaultHint;
+  offlineRow.hidden = health.status !== 'offline';
+  const agents = [...new Set((health.clients ?? []).map(agentName))];
+  footText.replaceChildren();
+  if (connected && agents.length) {
+    const who = document.createElement('b');
+    who.textContent = agents.slice(0, 2).join(' & ');
+    footText.append('Sending to ', who);
+  } else {
+    footText.textContent = connected ? 'Hub ready. Open your agent to receive pins.' : 'No account, no upload. Runs on this device.';
   }
-  if (!lastStatus && !connection.open) setup.open = health.status === 'unconfigured';
+  if (connected) {
+    let host = health.serverUrl;
+    try { host = new URL(health.serverUrl).host; } catch { /* keep the raw URL */ }
+    currentName.textContent = agents.length ? agents.join(', ') : 'Foveo hub';
+    currentSub.textContent = `Connected through ${host}`;
+  }
 
   lastStatus = health.status;
+  renderHint();
   syncView();
   if (!connected) renderReceipts([]);
 }
@@ -160,25 +259,33 @@ async function refreshHealth(): Promise<void> {
 }
 
 async function init(): Promise<void> {
-  const [serverUrl, tabState] = await Promise.all([
+  const [serverUrl, tabState, flags] = await Promise.all([
     chrome.runtime.sendMessage({ type: 'GET_BRIDGE_URL' }) as Promise<string>,
     chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TAB_STATE' }),
+    chrome.storage.local.get(OPEN_CONNECT_KEY),
   ]);
   if (!serverUrlInput.value) {
     serverUrlInput.value = serverUrl || DEFAULT_BRIDGE_URL;
     if (connection.open) discover();
   }
-  if (navigator.platform.includes('Mac')) toggleBtn.querySelector('kbd')!.textContent = 'Option+Shift+P';
-  toggleBtn.disabled = !tabState?.supported;
-  if (!tabState?.supported) {
+  supported = Boolean(tabState?.supported);
+  toggleBtn.disabled = !supported;
+  if (!supported) {
     toggleBtn.hidden = true;
     pageHint.setAttribute('role', 'status');
-    pageHint.textContent = 'Open a regular web page or localhost tab to start pinning.';
   } else if (tabState.active) {
     toggleBtn.classList.add('is-active');
-    toggleLabel.textContent = 'Exit Pin Mode';
+    toggleLabel.textContent = 'Stop Pin Mode';
   }
+  renderHint();
   await refreshHealth();
+  // Pin Mode's "Connect agent" lands straight on the connect choices.
+  const asked = Number(flags?.[OPEN_CONNECT_KEY]) || 0;
+  if (location.hash === '#connect' || Date.now() - asked < 15_000) {
+    void chrome.storage.local.remove(OPEN_CONNECT_KEY);
+    // Offline keeps the main view: its Retry row is the next step, not pairing again.
+    if (lastStatus === 'unconfigured' || lastStatus === 'unauthorized') openSettings();
+  }
   window.setInterval(() => {
     if (!saveBtn.disabled) void refreshHealth();
   }, 4000);
@@ -198,7 +305,7 @@ function setMethod(next: Method) {
   actions.hidden = next === 'connected' || next === 'checking';
   switchMethod.hidden = next === 'tailscale';
   switchMethod.textContent = next === 'token' ? 'Use code instead' : 'Use token instead';
-  saveBtn.textContent = next === 'token' ? 'Save & Test' : next === 'tailscale' ? 'Connect' : 'Pair & Connect';
+  saveBtn.textContent = next === 'token' ? 'Save & test' : next === 'tailscale' ? 'Connect' : 'Pair & connect';
   tokenInput.type = 'password';
   revealBtn.textContent = 'Show';
 }
@@ -252,6 +359,39 @@ connection.addEventListener('toggle', () => {
 });
 
 settingsBtn.addEventListener('click', () => openSettings(settingsBtn.matches(':focus-visible')));
+connectLink.addEventListener('click', () => openSettings(connectLink.matches(':focus-visible')));
+retryBtn.addEventListener('click', async () => {
+  retryBtn.disabled = true;
+  retryBtn.textContent = 'Checking';
+  await refreshHealth();
+  retryBtn.disabled = false;
+  retryBtn.textContent = 'Retry';
+});
+document.getElementById('cli-copy')!.addEventListener('click', async (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  const icon = button.innerHTML;
+  try {
+    await navigator.clipboard.writeText('npx foveo init');
+    button.innerHTML = CHECK;
+  } catch {
+    button.title = 'Select the command to copy it';
+  }
+  window.setTimeout(() => { button.innerHTML = icon; }, 1400);
+});
+disconnectBtn.addEventListener('click', async () => {
+  // Two steps: neutral first, red to confirm.
+  if (!disconnectBtn.classList.contains('is-armed')) {
+    disconnectBtn.classList.add('is-armed');
+    disconnectBtn.textContent = 'Disconnect?';
+    return;
+  }
+  disarm();
+  const result = await chrome.runtime.sendMessage({ type: 'DISCONNECT' }) as { health?: BridgeHealthResult };
+  if (result?.health) {
+    renderReceipts([]);
+    renderHealth(result.health);
+  }
+});
 backBtn.addEventListener('click', () => closeSettings(backBtn.matches(':focus-visible')));
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && settingsOpen && !event.isComposing) {
@@ -270,7 +410,8 @@ toggleBtn.addEventListener('click', async () => {
     window.close();
   } else if (res?.error) {
     pageHint.setAttribute('role', 'alert');
-    pageHint.textContent = res.error;
+    hintText.textContent = res.error;
+    connectLink.hidden = true;
   }
 });
 
@@ -321,9 +462,10 @@ form.addEventListener('submit', async (event) => {
     serverUrlInput.value = result.health.serverUrl;
     codeInput.value = tokenInput.value = '';
     saveFeedback.textContent = '';
-    if (result.health.status === 'connected') settingsOpen = true;
     renderReceipts([]);
     renderHealth(result.health);
+    // Paired: back to the main view, where the next step is Start Pin Mode.
+    if (result.health.status === 'connected') closeSettings();
     if (viaTailscale) setMethod('connected');
     if (result.health.status === 'connected') void refreshHealth();
     if (result.health.status === 'unauthorized') {

@@ -10,6 +10,8 @@
   ],
   "scripts": {
     "dev": "npm --workspace=@foveo/web run dev",
+    "tokens": "node scripts/generate-tokens.mjs",
+    "brand": "node scripts/brand.mjs",
     "build": "npm --workspace=@foveo/web run build",
     "build:mcp": "npm --workspace=packages/mcp run build",
     "build:extension": "npm --workspace=packages/extension run build",

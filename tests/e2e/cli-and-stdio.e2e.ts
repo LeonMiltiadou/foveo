@@ -200,7 +200,7 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     expect(skipped.code).toBe(0);
     expect(skills.some(file => fs.existsSync(file))).toBe(false);
 
-    const gemini = await runBuiltCli(['init', '--only', 'gemini', '--no-pair'], cliEnv);
+    const gemini = await runBuiltCli(['init', '--only', 'gemini', '--no-pair', '--verbose'], cliEnv);
     expect(gemini.code).toBe(0);
     expect(gemini.stdout).toContain(skills[2]);
     // --only gemini also configures Antigravity when detected.
@@ -212,16 +212,28 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
 
     const firstInit = await runBuiltCli(['init', '--no-open', '--port', String(port)], cliEnv);
     expect(firstInit.code).toBe(0);
-    expect(firstInit.stdout).toContain(`Server command: node ${MCP_CLI_PATH} --port ${port}`);
-    expect(firstInit.stdout).toContain('Reusing running bridge');
-    expect(firstInit.stdout).toContain('open or reload Cursor');
+    // The plain summary keeps plumbing out of the way; --verbose shows the server command.
+    expect(firstInit.stdout).not.toContain('Server command:');
+    expect(firstInit.stdout).toContain(`Hub already running at http://127.0.0.1:${port}`);
+    expect(firstInit.stdout).toContain('reload Cursor');
+    expect(firstInit.stdout).not.toMatch(/\x1b\[/);
+    const verbose = await runBuiltCli(['init', '--no-open', '--no-pair', '--verbose', '--port', String(port)], cliEnv);
+    expect(verbose.stdout).toContain(`Server command: node ${MCP_CLI_PATH} --port ${port}`);
+    // Colour only when asked for, and never when NO_COLOR is set.
+    const colored = await runBuiltCli(['status', '--port', String(port)], { ...cliEnv, FORCE_COLOR: '1' });
+    expect(colored.stdout).toMatch(/\x1b\[/);
+    const noColor = await runBuiltCli(['status', '--port', String(port)], { ...cliEnv, FORCE_COLOR: '1', NO_COLOR: '1' });
+    expect(noColor.stdout).not.toMatch(/\x1b\[/);
     const status = await runBuiltCli(['status', '--port', String(port)], cliEnv);
     expect(status.code).toBe(0);
     expect(status.stdout.includes(daemon.token)).toBe(false);
-    expect(status.stdout).toContain('Bridge: running');
-    expect(status.stdout).toContain('Pairing token initialized: yes');
-    expect(status.stdout).toContain('Configured agents: Claude Code, Codex CLI, Gemini CLI, Antigravity, Cursor, Windsurf, Claude Desktop, Pi');
-    expect(status.stdout).toContain('Installed skills: Claude Code, Codex CLI, Gemini CLI, Antigravity, Cursor, Pi');
+    expect(status.stdout).toMatch(new RegExp(`Hub +running +127\\.0\\.0\\.1:${port}`));
+    expect(status.stdout).toMatch(/Pairing +ready/);
+    expect(status.stdout).toMatch(/Agents +8 ready +Claude Code, Codex CLI, Gemini CLI, Antigravity, Cursor, Windsurf, Claude Desktop, Pi/);
+    expect(status.stdout).toMatch(/Skills +6 installed +Claude Code, Codex CLI, Gemini CLI, Antigravity, Cursor, Pi/);
+    const statusJson = JSON.parse((await runBuiltCli(['status', '--json', '--port', String(port)], cliEnv)).stdout);
+    expect(statusJson).toMatchObject({ hub: { running: true }, pairing: { ready: true } });
+    expect(statusJson.agents).toHaveLength(8);
     const bundled = fs.readFileSync('packages/mcp/SKILL.md', 'utf8');
     expect(bundled).toContain('name: foveo');
     expect(bundled).toContain('get_pins');
@@ -293,8 +305,8 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     // 3. Re-running `init` is strictly idempotent
     const secondInit = await runBuiltCli(['init', '--no-open', '--no-pair', '--port', String(port)], cliEnv);
     expect(secondInit.code).toBe(0);
-    expect(secondInit.stdout).toContain('[up to date]');
-    expect(secondInit.stdout).not.toContain('[configured]');
+    expect(secondInit.stdout).toMatch(/Codex CLI +already connected/);
+    expect(secondInit.stdout).not.toMatch(/ {2}connected$/m);
     expect(fs.readFileSync(codexPath, 'utf8')).toBe(codexToml);
 
     expect(skills.map(file => fs.statSync(file).mtimeMs)).toEqual(modified);
@@ -498,10 +510,11 @@ test('status on a clean machine is read-only and init offers usable JSON without
     };
     const status = await runBuiltCli(['status'], env);
     expect(status.code).toBe(0);
-    expect(status.stdout).toContain('Bridge: not running');
-    expect(status.stdout).toContain('Pairing token initialized: no');
-    expect(status.stdout).toContain('Configured agents: none');
-    expect(status.stdout).toContain('Open batches: 0');
+    expect(status.stdout).toMatch(/Hub +not running/);
+    expect(status.stdout).toMatch(/Pairing +not set up/);
+    expect(status.stdout).toMatch(/Agents +none/);
+    expect(status.stdout).toMatch(/Pins +all clear/);
+    expect(status.stdout).toContain('Next · run npx foveo init');
     expect(fs.readdirSync(root)).toEqual([]);
     const setup = await runBuiltCli(['init', '--no-pair'], env);
     expect(setup.code).toBe(0);
@@ -578,7 +591,7 @@ test('init preserves httpUrl, serverUrl, and Mac native foveo-mcp entries withou
     const res = await runBuiltCli(['init', '--no-pair', '--no-skill', '--port', String(port)], cliEnv);
     expect(res.code).toBe(0);
     expect(res.stdout).toContain('VS Code');
-    expect(res.stdout).toContain('The local Foveo bridge starts automatically whenever your coding agent runs.');
+    expect(res.stdout).toContain('The hub starts by itself whenever your agent runs. Check it any time with foveo status.');
 
     // Existing HTTP and Mac native entries must remain untouched and uncorrupted
     expect(JSON.parse(fs.readFileSync(geminiPath, 'utf8'))).toEqual(geminiOrig);
