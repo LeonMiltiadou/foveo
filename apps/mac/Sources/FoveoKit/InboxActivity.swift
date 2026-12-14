@@ -37,13 +37,10 @@ struct BatchSummary: Decodable, Identifiable, Equatable {
     var readDate: Date? { Self.parseISO8601(readAt) }
     var resolvedDate: Date? { Self.parseISO8601(resolvedAt) }
 
-    var label: String {
-        switch status {
-        case .queued: "Queued"
-        case .read: "Read by " + (readBy.map(AgentConnector.displayName) ?? "AI")
-        case .resolved: "Resolved"
-        }
-    }
+    var label: String { status.title }
+
+    /// Who is reading it, when an agent has picked it up.
+    var reader: String? { readBy.map(AgentConnector.displayName) }
 }
 
 extension AgentConnector {
@@ -106,6 +103,11 @@ final class InboxActivity {
             return try await LocalInbox.shared.ready()
         }
         return try BridgeSettings.client()
+    }
+
+    /// The Hub this Inbox shows, ready for a request.
+    func hubClient(connect: (() throws -> BridgeClient)? = nil) async throws -> BridgeClient {
+        try await resolveClient(connect: connect ?? clientProvider)
     }
 
     func loadThumbnail(for batch: BatchSummary, connect: (() throws -> BridgeClient)? = nil) async -> NSImage? {
@@ -227,17 +229,19 @@ final class InboxActivity {
     var location: String {
         remote ? (URL(string: destination)?.host.map(Self.displayHost) ?? "Remote Machine") : "This Mac"
     }
-    var connectionTitle: String { remote && ready ? "Ready · " + location : title }
+    /// One calm line for the menu bar and sidebar: where pins go, or what to do first.
+    var hubStatus: String { ready ? "Hub active · " + location : "Connect an agent" }
+    var connectionTitle: String { remote && ready ? "Hub active · " + location : title }
     var remote: Bool { !BridgeSetup.isLocal(destination) }
     var ready: Bool { online && (remote || !clients.isEmpty || !configuredAgents.isEmpty) }
     var title: String {
         if remote, let host = URL(string: destination)?.host {
-            return (online ? "Connected · " : "Offline · ") + host
+            return (online ? "Hub active · " : "Hub offline · ") + host
         }
-        if !online { return "Connect AI…" }
-        if !clients.isEmpty { return "Ready · " + clients.joined(separator: ", ") }
-        if !configuredAgents.isEmpty { return "Ready · " + configuredAgents.joined(separator: ", ") }
-        return "Connect AI…"
+        if !online { return "Connect an agent" }
+        if !clients.isEmpty { return "Hub active · " + clients.joined(separator: ", ") }
+        if !configuredAgents.isEmpty { return "Hub active · " + configuredAgents.joined(separator: ", ") }
+        return "Connect an agent"
     }
 
     func follow(_ address: String, showBatches: Bool = false) async {
@@ -320,7 +324,7 @@ struct ConnectionButton: View {
                 Image(systemName: activity.ready ? "checkmark.circle.fill" : "link.circle")
                     .font(.title3).foregroundStyle(FoveoTheme.secondary)
             } else {
-                StatusLabel(title: activity.connectionTitle, color: activity.ready ? FoveoTheme.ready : FoveoTheme.queued)
+                StatusLabel(title: activity.connectionTitle, color: activity.ready ? FoveoTheme.accent : FoveoTheme.queued)
             }
         }
         .buttonStyle(.plain).help(([activity.title] + (activity.remote ? activity.clients : []) +

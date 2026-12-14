@@ -226,6 +226,52 @@ struct OneClickSendTests {
         #expect(store.recent.first === shot)
     }
 
+    @Test func oneClickSendRoutesToTheThreadLastPickedForThisHub() async throws {
+        Outside.makeInert()
+        let bridge = try await ConnectedTestHub()
+        defer { bridge.hub.stop() }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let preferences = try TestPreferences.make()
+        defer { preferences.remove() }
+        let hub = bridge.url.absoluteString
+
+        // Nothing picked yet: 1-click goes to the Inbox only.
+        #expect(SendToAI.oneClickTarget(for: .editor, hub: hub, defaults: preferences.defaults) == nil)
+
+        // Picking a thread in the Send popover remembers it for this Hub (any spelling of the address).
+        let target = BridgeTarget(id: "thread-polish", name: "Polish pass")
+        TargetMemory.remember(target, for: hub + "/", defaults: preferences.defaults)
+        #expect(TargetMemory.remembered(for: hub.uppercased(), defaults: preferences.defaults) == target)
+        #expect(TargetMemory.remembered(for: "https://other.example.ts.net", defaults: preferences.defaults) == nil)
+        for placement in [SendToAI.Placement.editor, .card, .header, .library, .tile] {
+            #expect(SendToAI.oneClickTarget(for: placement, hub: hub, defaults: preferences.defaults) == target)
+        }
+        // Inbox resends keep their own routing.
+        #expect(SendToAI.oneClickTarget(for: .inbox, hub: hub, defaults: preferences.defaults) == nil)
+
+        // The remembered thread survives a relaunch (fresh read of the same defaults) and reaches the Hub.
+        let reread = try #require(UserDefaults(suiteName: preferences.name))
+        let routed = SendToAI.oneClickTarget(for: .editor, hub: hub, defaults: reread)
+        #expect(routed == target)
+        let url = try makeCapture(bridge.folder, name: "Routed Shot", pinNote: "Fix the hover state")
+        let result = await SendToAI.deliver(shots: [Shot(url: url)], target: routed, connect: { bridge.client },
+                                            store: bridge.hub.store, board: board)
+        guard case .sent(let receipt) = result.outcome else {
+            Issue.record("Expected 1-click send to succeed, got \(result.outcome)")
+            return
+        }
+        let stored = try bridge.hub.store.read().matching(["batchId": receipt.batchId, "status": "all"])
+        let batch = try #require(stored.batches[receipt.batchId])
+        #expect(batch.string("targetId") == "thread-polish")
+        #expect(batch.string("targetName") == "Polish pass")
+        #expect(SendHUD.message(for: receipt.batchId, target: target.name).contains("Polish pass"))
+
+        // Choosing "Inbox only" clears the memory again.
+        TargetMemory.remember(nil, for: hub, defaults: preferences.defaults)
+        #expect(SendToAI.oneClickTarget(for: .editor, hub: hub, defaults: preferences.defaults) == nil)
+    }
+
     @Test func standaloneEditorSendSavesEditsDismissesShotFromStackAndClosesWindow() async throws {
         Outside.makeInert()
         let bridge = try await ConnectedTestHub()

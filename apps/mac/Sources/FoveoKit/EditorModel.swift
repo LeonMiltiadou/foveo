@@ -215,6 +215,20 @@ final class EditorModel: ObservableObject {
         change(&markup.beautify)
     }
 
+    func resetCrop() {
+        guard markup.crop != nil else { return }
+        checkpoint()
+        markup.crop = nil
+    }
+
+    /// The crop from a drag between two image points, clamped to the image.
+    func crop(from a: CGPoint, to b: CGPoint) {
+        let full = CGRect(origin: .zero, size: imageSize)
+        let rect = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+            .intersection(full)
+        markup.crop = rect.isNull ? nil : rect
+    }
+
     func clearAll() {
         guard !markup.items.isEmpty else { return }
         Log.editor.info("clear-all items=\(self.markup.items.count)")

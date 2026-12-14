@@ -19,7 +19,7 @@ final class WelcomeWindow: NSWindowController, NSWindowDelegate {
         let height: CGFloat = 436
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "Foveo Setup Guide"
+        window.title = "Welcome to Foveo"
         window.backgroundColor = FoveoTheme.background
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
@@ -48,6 +48,7 @@ enum WelcomeStep: Int, CaseIterable {
     init(permitted: Bool) { self = permitted ? .capture : .permission }
 }
 
+/// Two calm steps: allow Screen Recording, then make a first capture.
 struct WelcomeView: View {
     @State var permitted: Bool
     @State var login: Bool
@@ -58,40 +59,20 @@ struct WelcomeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                FoveoMark(size: 28)
+            HStack(spacing: 10) {
+                FoveoMark(size: 30)
                 Text("Foveo").font(.title2.bold())
-                Spacer()
-                Text("Step \(WelcomeStep(permitted: permitted).rawValue) of 2").foregroundStyle(.secondary)
-                ForEach(WelcomeStep.allCases, id: \.self) { step in
-                    Capsule().fill(step.rawValue == 1 || permitted ? FoveoTheme.ink : FoveoTheme.inset)
-                        .frame(width: 20, height: 3)
-                }
             }
-            Spacer(minLength: 12)
+            Spacer(minLength: 14)
             Text(permitted ? "Make your first capture" : "Welcome to Foveo")
                 .font(.system(size: 26, weight: .semibold)).padding(.bottom, 7)
-            Text(permitted ? "Drag an area, drop a numbered pin, and send straight to AI."
-                 : "Allow Screen Recording so Foveo can freeze the screen while you capture.")
-                .font(.system(size: 15)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                if permitted {
-                    stage("viewfinder", "Capture")
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                    stage("1.circle.fill", "Pin a note")
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                    stage("paperplane", "Send to AI")
-                } else {
-                    Image(systemName: "macwindow").font(.system(size: 34, weight: .light)).foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("Screen Recording").font(.headline)
-                        Text(requestedPermission ? "Already enabled Foveo? Reopen the app to apply."
-                             : "Enable Foveo in System Settings, then return here.")
-                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }.padding(.leading, 10)
-                    Spacer()
-                }
-            }.padding(.horizontal, 22).frame(height: 102).studioCard().padding(.vertical, 20)
+            Text(permitted ? "Select an area, drop a numbered pin, and send it to your agent."
+                 : "Foveo needs Screen Recording to freeze the screen while you capture. Nothing leaves your Mac until you send it.")
+                .font(.system(size: 14)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Group {
+                if permitted { CapturePinSendLoop() } else { PermissionRow(granted: permitted) }
+            }
+            .frame(maxWidth: .infinity).frame(height: 112).padding(.vertical, 18)
             HStack(spacing: 10) {
                 Button {
                     if permitted { finish() }
@@ -102,17 +83,17 @@ struct WelcomeView: View {
                 } label: {
                     if permitted {
                         HStack(spacing: 8) {
-                            Image(systemName: "viewfinder")
-                            Text("Capture & Pin")
+                            Text("Start capturing")
                             Keycap(HotKeys.Key.pin.label, inverted: true)
                         }
                     } else {
-                        Text("Allow Screen Recording…")
+                        Text("Open System Settings")
                     }
                 }.buttonStyle(StudioButton(primary: true)).keyboardShortcut(.defaultAction)
                 if !permitted, requestedPermission {
                     Button("Reopen Foveo") { ScreenCapturePermission.relaunch(resumeWelcome: true) }
                         .buttonStyle(StudioButton())
+                    Text("Already allowed? Reopen to apply.").font(.callout).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 16)
@@ -126,6 +107,7 @@ struct WelcomeView: View {
                     .padding(.top, 4)
             }
         }.padding(28).studioChrome()
+        .animation(.easeOut(duration: 0.25), value: permitted)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard !Outside.isInert else { return }
             let granted = CGPreflightScreenCaptureAccess()
@@ -135,15 +117,74 @@ struct WelcomeView: View {
             }
         }
     }
+}
 
-    private func stage(_ symbol: String, _ title: String) -> some View {
-        VStack(spacing: 12) {
-            if symbol == "1.circle.fill" {
-                PinBadge(number: 1, size: 32)
-            } else {
-                Image(systemName: symbol).font(.system(size: 26, weight: .regular)).frame(height: 32)
+/// A calm picture of the System Settings row to switch on.
+private struct PermissionRow: View {
+    let granted: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "lock.shield").foregroundStyle(.secondary)
+                Text("Privacy & Security  ›  Screen & System Audio Recording")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
             }
-            Text(title).font(.headline)
-        }.frame(maxWidth: .infinity)
+            .padding(.horizontal, 14).frame(height: 32)
+            Hairline()
+            HStack(spacing: 10) {
+                FoveoMark(size: 26)
+                Text("Foveo").font(.system(size: 13, weight: .medium))
+                Spacer()
+                Toggle("", isOn: .constant(granted)).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .allowsHitTesting(false)
+            }
+            .padding(.horizontal, 14).frame(height: 48)
+        }
+        .studioCard(radius: 10)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("In System Settings, turn on Foveo under Screen Recording")
+    }
+}
+
+/// Capture → Pin → Send, highlighting each step in turn. Still when Reduce Motion is on.
+private struct CapturePinSendLoop: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.1)) { context in
+            let step = reduceMotion ? -1 : Int(context.date.timeIntervalSinceReferenceDate / 1.1) % 3
+            HStack(spacing: 0) {
+                stage(0, active: step, title: "Capture") {
+                    ViewfinderCorners().stroke(FoveoTheme.ink, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                        .frame(width: 30, height: 30)
+                }
+                arrow
+                stage(1, active: step, title: "Pin") { PinBadge(number: 1, size: 30) }
+                arrow
+                stage(2, active: step, title: "Send") {
+                    Image(systemName: "paperplane.fill").font(.system(size: 22)).foregroundStyle(FoveoTheme.accent)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(maxHeight: .infinity)
+            .studioCard()
+            .animation(.easeInOut(duration: 0.35), value: step)
+        }
+    }
+
+    private var arrow: some View {
+        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+    }
+
+    private func stage<Icon: View>(_ index: Int, active: Int, title: String, @ViewBuilder icon: () -> Icon) -> some View {
+        let on = active == index || active < 0
+        return VStack(spacing: 10) {
+            icon().frame(height: 32)
+                .scaleEffect(active == index ? 1.08 : 1)
+            Text(title).font(.headline).foregroundStyle(on ? FoveoTheme.ink : FoveoTheme.tertiary)
+        }
+        .frame(maxWidth: .infinity)
+        .opacity(on ? 1 : 0.55)
     }
 }

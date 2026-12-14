@@ -173,7 +173,9 @@ struct FilingRegressionTests {
 @MainActor
 struct EditorInteractionTests {
     @Test func theEditorOffersTheToolsThatStay() {
-        #expect(Tool.offered == [.counter, .arrow, .rect, .text, .highlighter, .redact])
+        #expect(Tool.offered == [.counter, .arrow, .rect, .redact, .crop, .text, .highlighter])
+        #expect(Tool.primary == [.counter, .arrow, .rect, .redact, .crop])
+        #expect(Tool.offered.map(\.key) == ["p", "a", "b", "r", "c", "t", "h"])
     }
 
     @Test func anEmptyGesturePreservesRedo() throws {

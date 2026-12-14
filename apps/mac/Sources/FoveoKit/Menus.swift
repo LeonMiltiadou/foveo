@@ -49,16 +49,16 @@ enum MainMenu {
         return menu
     }
 
-    /// Shared Studio routes for app and Dock menus.
+    /// Shared Foveo window routes for app and Dock menus.
     static func studioItem() -> NSMenuItem {
-        let item = ClosureMenuItem(title: "Open Studio") { FoveoStudioWindow.show() }
+        let item = ClosureMenuItem(title: "Open Foveo") { FoveoStudioWindow.show() }
         item.keyEquivalent = "l"
         item.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
         return item
     }
 
-    static func settingsItem(open: @escaping @MainActor (StudioPage) -> Void = { FoveoStudioWindow.show($0) }) -> NSMenuItem {
-        let item = ClosureMenuItem(title: "Settings…") { open(.settings) }
+    static func settingsItem(open: @escaping @MainActor () -> Void = { SettingsWindowController.show() }) -> NSMenuItem {
+        let item = ClosureMenuItem(title: "Settings…") { open() }
         item.keyEquivalent = ","
         return item
     }

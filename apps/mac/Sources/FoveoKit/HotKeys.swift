@@ -55,7 +55,7 @@ final class HotKeys {
         /// What it does, as Settings lists it.
         var summary: String {
             switch self {
-            case .pin: "Capture & Pin for AI"
+            case .pin: "Capture & Pin"
             case .four: "Area, on a frozen screen"
             case .eight: "Window"
             case .nine: "Full screen"

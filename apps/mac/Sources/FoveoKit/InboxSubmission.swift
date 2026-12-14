@@ -9,8 +9,12 @@ struct InboxSubmission {
     init(local batch: DesktopBatch) throws {
         let pins = try JSONSerialization.jsonObject(with: JSONEncoder().encode(batch.pins))
         let frames = batch.captures.map { _ in JSONObject() }
-        try self.init(["source": batch.source, "appName": batch.appName, "windowTitle": batch.windowTitle,
-                       "batchNote": batch.batchNote, "pins": pins, "captures": frames], localImages: batch.captures)
+        var raw: JSONObject = ["source": batch.source, "appName": batch.appName, "windowTitle": batch.windowTitle,
+                               "batchNote": batch.batchNote, "pins": pins, "captures": frames]
+        if let url = batch.url { raw["url"] = url }
+        if let id = batch.targetId { raw["targetId"] = id }
+        if let name = batch.targetName { raw["targetName"] = name }
+        try self.init(raw, localImages: batch.captures)
     }
 
     init(_ raw: JSONObject) throws { try self.init(raw, localImages: nil) }

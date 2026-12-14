@@ -77,17 +77,29 @@ struct SendToAI: View {
         case .header: "Send All"
         case .editor, .card: "Send"
         case .inbox: confirmed ? "Sent" : "Send Again"
-        case .library, .tile: "Send to AI"
+        case .library, .tile: "Send to agent"
         }
     }
 
+    /// The thread a 1-click Send goes to, remembered from the last pick for this Hub.
+    private var rememberedTarget: BridgeTarget? { Self.oneClickTarget(for: placement) }
+
+    /// Inbox resends keep their own routing; every other 1-click Send follows the last thread picked
+    /// for the Hub this Mac uses.
+    @MainActor static func oneClickTarget(for placement: Placement, hub: String = BridgeSettings.address,
+                               defaults: UserDefaults = .standard) -> BridgeTarget? {
+        guard placement != .inbox else { return nil }
+        return TargetMemory.remembered(for: hub, defaults: defaults)
+    }
+
     private var primaryHelp: String {
+        let destination = rememberedTarget.map { " to \($0.name)" } ?? " to your agent"
         switch placement {
-        case .card: "Send to AI and dismiss. Hold ⌥ to keep it on the stack"
-        case .header: "Send all to AI and dismiss. Hold ⌥ to keep them on the stack"
-        case .editor: "Send to AI and close (⌘↩)"
-        case .inbox: "Send again to AI"
-        case .library, .tile: title
+        case .card: return "Send\(destination) and dismiss. Hold ⌥ to keep it on the stack"
+        case .header: return "Send all\(destination) and dismiss. Hold ⌥ to keep them on the stack"
+        case .editor: return "Send\(destination) and close (⌘↩)"
+        case .inbox: return "Send again as a new batch"
+        case .library, .tile: return title
         }
     }
 
@@ -98,6 +110,7 @@ struct SendToAI: View {
                     title: title,
                     symbol: placement == .header ? nil : (confirmed ? "checkmark" : "paperplane"),
                     keycap: placement == .editor ? "⌘↩" : nil,
+                    targetName: placement == .editor ? rememberedTarget?.name : nil,
                     primary: placement.isPrimary,
                     busy: isBusy,
                     shortcutEnabled: placement == .editor && !showing,
@@ -139,14 +152,16 @@ struct SendToAI: View {
         let selected = shots()
         guard !selected.isEmpty else { return }
         setBusy(true)
+        let target = rememberedTarget
         Task {
             defer { setBusy(false) }
-            let result = await Self.deliver(shots: selected)
+            let result = await Self.deliver(shots: selected, target: target)
             switch result.outcome {
             case .sent(let receipt):
                 onSent?(selected, keep)
                 if placement == .editor || placement == .card || placement == .header {
-                    SendHUD.show(batchId: receipt.batchId)
+                    SendHUD.show(batchId: receipt.batchId,
+                                 target: receipt.dispatched == true ? (receipt.targetName ?? target?.name) : nil)
                 }
             case .copiedFallback, .failed:
                 setPrepared(result.session)
@@ -185,6 +200,7 @@ private struct SplitSendButton: View {
     let title: String
     let symbol: String?
     let keycap: String?
+    var targetName: String? = nil
     let primary: Bool
     let busy: Bool
     let shortcutEnabled: Bool
@@ -199,7 +215,7 @@ private struct SplitSendButton: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 8)
         let active = enabled && !busy
-        let highlight = primary ? FoveoTheme.onInk : FoveoTheme.ink
+        let highlight = primary ? Color.white : FoveoTheme.ink
         HStack(spacing: 0) {
             Button(action: onPrimary) {
                 HStack(spacing: 5) {
@@ -207,6 +223,12 @@ private struct SplitSendButton: View {
                         Image(systemName: symbol)
                     }
                     Text(title)
+                    if let targetName {
+                        Text("→ \(targetName)")
+                            .font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                            .frame(maxWidth: 120, alignment: .leading)
+                            .opacity(0.85)
+                    }
                     if let keycap {
                         Keycap(keycap, inverted: primary)
                     }
@@ -224,7 +246,7 @@ private struct SplitSendButton: View {
             .help(primaryHelp)
             .onHover { hoverPrimary = $0 }
 
-            (primary ? FoveoTheme.onInk.opacity(0.18) : FoveoTheme.border)
+            (primary ? Color.white.opacity(0.28) : FoveoTheme.border)
                 .frame(width: 1, height: 15)
 
             Button(action: onOptions) {
@@ -235,13 +257,13 @@ private struct SplitSendButton: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Choose destination or add a note")
+            .help("Choose a destination or add a note")
             .accessibilityLabel("\(title) options")
             .onHover { hoverOptions = $0 }
         }
         .fixedSize(horizontal: true, vertical: true)
-        .foregroundStyle(primary ? FoveoTheme.onInk : FoveoTheme.ink)
-        .background(primary ? FoveoTheme.ink : FoveoTheme.card, in: shape)
+        .foregroundStyle(primary ? FoveoTheme.onAccent : FoveoTheme.ink)
+        .background(primary ? FoveoTheme.accent : FoveoTheme.card, in: shape)
         .clipShape(shape)
         .overlay(shape.strokeBorder(primary ? .clear : FoveoTheme.line).allowsHitTesting(false))
         .compositingGroup()
@@ -335,6 +357,7 @@ struct SendPopover: View {
     private let onSent: (([Shot], Bool) -> Void)?
     @FocusState private var focused: Bool
     @State private var note = ""
+    @State private var query = ""
     @ObservedObject var session: Session
     private var sending: Bool { session.sending }
 
@@ -405,7 +428,8 @@ struct SendPopover: View {
             var lines = ["\(title) · \(batch.appName)"]
             if !note.isEmpty { lines.append(note) }
             for pin in batch.pins {
-                lines.append("Screenshot \(pin.captureIndex + 1) · Pin #\(pin.number) (\(Int(pin.x)), \(Int(pin.y))) · \(pin.note)")
+                let place = pin.x.flatMap { x in pin.y.map { " (\(Int(x)), \(Int($0)))" } } ?? ""
+                lines.append("Screenshot \(pin.captureIndex + 1) · Pin #\(pin.number)\(place) · \(pin.note)")
             }
             lines.append("Use the attached screenshots as context for the notes.")
             let items = try batch.captures.enumerated().map { index, capture in
@@ -484,9 +508,9 @@ struct SendPopover: View {
                         if result.dispatched == true, let name = result.targetName ?? target?.name {
                             state = .sent("Sent to \(name). Prompt copied.")
                         } else if target != nil {
-                            state = .sent("Saved to your inbox. Direct send failed. Paste the copied prompt into chat.")
+                            state = .sent("Saved to your Inbox, but the thread didn’t answer. Paste the copied prompt.")
                         } else {
-                            state = .sent("Saved to your AI inbox. Paste the copied prompt into chat.")
+                            state = .sent("Saved to your Inbox. Paste the copied prompt into your agent.")
                         }
                         NotificationCenter.default.post(name: .foveoBatchSent, object: nil)
                         return .sent(result)
@@ -538,29 +562,38 @@ struct SendPopover: View {
 
     private var shots: [Shot] { session.shots }
 
+    /// Targets matching the search, by name, in the Hub's order.
+    static func filter(_ targets: [BridgeTarget], query: String) -> [BridgeTarget] {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !search.isEmpty else { return targets }
+        return targets.filter { $0.name.localizedStandardContains(search) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                FoveoMark(size: 20)
-                Text("Send to AI").font(.system(size: 15, weight: .semibold))
+            HStack(spacing: 8) {
+                Text("Send to agent").font(.system(size: 14, weight: .semibold))
                 Spacer()
-                let shotLabel = "\(shots.count) screenshot\(shots.count == 1 ? "" : "s")"
+                let shotLabel = "\(shots.count) capture\(shots.count == 1 ? "" : "s")"
                 let pinLabel = session.pinCount > 0 ? " · \(session.pinCount) pin\(session.pinCount == 1 ? "" : "s")" : ""
                 Text(shotLabel + pinLabel).font(.callout).monospacedDigit().foregroundStyle(.secondary)
             }
             switch session.state {
             case .sent(let message):
-                HStack(spacing: 8) { Circle().fill(FoveoTheme.ready).frame(width: 6, height: 6); Text(message) }
+                HStack(spacing: 8) {
+                    StatusDot(status: .resolved, size: 14)
+                    Text(message).fixedSize(horizontal: false, vertical: true)
+                }
             case .checking:
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text("Checking connection…").foregroundStyle(.secondary)
+                    Text("Checking your Hub…").foregroundStyle(.secondary)
                     Spacer()
                     cancelButton
                 }
             case .fallback:
                 if let error = session.errorMessage {
-                    Text(error).foregroundStyle(.secondary)
+                    Text(error).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Button("Try Again") { Task { await fallback() } }.buttonStyle(StudioButton(small: true))
                         connectButton
@@ -570,43 +603,30 @@ struct SendPopover: View {
                 } else {
                     HStack {
                         ProgressView().controlSize(.small)
-                        Text("Copying screenshot and prompt…").foregroundStyle(.secondary)
+                        Text("Copying image and prompt…").foregroundStyle(.secondary)
                     }
                 }
             case .copied(let queued):
-                Label("Copied to clipboard. Connect an agent to send directly.", systemImage: "checkmark.circle.fill")
+                Label(queued ? "Copied image and prompt. Paste into your agent’s chat."
+                             : "Copied image and prompt. Paste into your agent’s chat (not saved to the Inbox).",
+                      systemImage: "doc.on.clipboard")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if !queued {
-                    Text("Couldn’t save to the local inbox. Paste the copy into your chat.").font(.callout).foregroundStyle(.secondary)
-                }
                 HStack(spacing: 8) {
                     connectButton
                     Spacer()
                     Button("Done", action: dismiss).buttonStyle(StudioButton(small: true))
                 }
             case .connected(let targets):
-                if !targets.isEmpty {
-                    Picker("Send to", selection: $session.target) {
-                        Text("AI inbox + copy prompt").tag(BridgeTarget?.none)
-                        ForEach(targets) { item in Text(item.name).tag(Optional(item)) }
-                    }
-                    .disabled(sending)
-                }
-                if let location = session.client?.inboxLocation {
-                    let place = location == "this Mac" ? "This Mac" : location
-                    let destination = session.target.map { "\($0.name) + inbox · \(place)" } ?? "AI inbox · \(place)"
-                    Label(destination, systemImage: "tray").font(.callout).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle).help(destination)
-                }
-                TextField("Add instructions (optional)", text: $note, axis: .vertical)
-                    .lineLimit(3...6).textFieldStyle(.plain).focused($focused)
-                    .padding(11).studioCard(radius: 8, fill: FoveoTheme.canvas)
+                destination(targets)
+                TextField("Add a note (optional)", text: $note, axis: .vertical)
+                    .lineLimit(2...5).textFieldStyle(.plain).focused($focused)
+                    .padding(10).studioCard(radius: 8, fill: FoveoTheme.canvas)
                     .overlay(RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(focused ? FoveoTheme.accent.opacity(0.65) : FoveoTheme.border, lineWidth: 1))
                     .onAppear { focused = true }
                     .disabled(sending)
-                Text(session.target == nil ? "Prompt copies automatically to paste into chat." : "Prompt also copied to clipboard.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Label("Redactions are burned in before it leaves your Mac.", systemImage: "lock.fill")
+                    .font(.caption).foregroundStyle(.secondary).frame(height: 16)
                 if let error = session.errorMessage { Text(error).font(.callout).foregroundStyle(.secondary) }
                 HStack(spacing: 10) {
                     if sending { ProgressView().controlSize(.small) }
@@ -648,15 +668,89 @@ struct SendPopover: View {
                     configured = false
                 }
                 if bridge.isLocalInbox && clients.isEmpty && targets.isEmpty && !configured && !Task.isCancelled { return await fallback() }
-                if !Task.isCancelled { session.state = .connected(targets) }
+                if !Task.isCancelled {
+                    let remembered = TargetMemory.remembered(for: BridgeSettings.address)
+                    session.target = targets.first { $0.id == remembered?.id }
+                    session.state = .connected(targets)
+                }
             } catch {
                 if !Task.isCancelled { await fallback() }
             }
         }
     }
 
+    /// Where the batch goes: the Inbox alone, or straight into one of the Hub's live threads.
+    /// Long lists get type-to-filter search.
+    @ViewBuilder
+    private func destination(_ targets: [BridgeTarget]) -> some View {
+        let location: String = session.client?.inboxLocation ?? "this Mac"
+        let place = location == "this Mac" ? "This Mac" : location
+        if targets.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: "tray").foregroundStyle(FoveoTheme.secondary)
+                Text("Inbox · \(place)").lineLimit(1).truncationMode(.middle)
+            }
+            .font(.callout).padding(.horizontal, 10).frame(height: 28)
+            .background(FoveoTheme.panel, in: Capsule())
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                if targets.count > 5 {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        TextField("Search \(targets.count) threads", text: $query).textFieldStyle(.plain)
+                            .accessibilityLabel("Search threads")
+                    }
+                    .font(.callout).padding(.horizontal, 9).frame(height: 28)
+                    .studioCard(radius: 7, fill: FoveoTheme.canvas)
+                }
+                ScrollView {
+                    VStack(spacing: 2) {
+                        if query.isEmpty {
+                            targetRow(name: "Inbox only", detail: place, symbol: "tray", selected: session.target == nil) {
+                                session.target = nil
+                            }
+                        }
+                        let matches = Self.filter(targets, query: query)
+                        ForEach(matches) { item in
+                            targetRow(name: item.name, detail: nil, symbol: "bubble.left.and.text.bubble.right",
+                                      selected: session.target == item) {
+                                session.target = item
+                            }
+                        }
+                        if matches.isEmpty {
+                            Text("No threads match").font(.callout).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                        }
+                    }
+                }
+                .frame(maxHeight: 176)
+                .fixedSize(horizontal: false, vertical: targets.count < 5)
+            }
+            .disabled(sending)
+        }
+    }
+
+    private func targetRow(name: String, detail: String?, symbol: String, selected: Bool,
+                           pick: @escaping () -> Void) -> some View {
+        Button(action: pick) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol).font(.system(size: 12))
+                    .foregroundStyle(selected ? FoveoTheme.accent : FoveoTheme.secondary).frame(width: 16)
+                Text(name).lineLimit(1).truncationMode(.tail)
+                if let detail { Text(detail).foregroundStyle(.tertiary).lineLimit(1) }
+                Spacer(minLength: 4)
+                if selected { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(FoveoTheme.accent) }
+            }
+            .font(.callout).padding(.horizontal, 8).frame(height: 28)
+            .background(selected ? FoveoTheme.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private var connectButton: some View {
-        Button("Connect AI…") {
+        Button("Connect an agent") {
             dismiss()
             SettingsWindowController.showBridge()
         }.buttonStyle(StudioButton(primary: true, small: true))
@@ -683,6 +777,7 @@ struct SendPopover: View {
         guard session.canSend else { return }
         let keep = NSEvent.modifierFlags.contains(.option)
         let note = note, target = session.target
+        TargetMemory.remember(target, for: BridgeSettings.address)
         Task {
             let outcome = await session.deliver(note: note, target: target)
             switch outcome {
@@ -706,29 +801,53 @@ struct SendPopover: View {
     }
 }
 
+/// The thread a 1-click Send (⌘↩) goes to: whatever you last picked in the Send popover for this
+/// Hub. Picking "Inbox only" forgets it.
+@MainActor
+enum TargetMemory {
+    static let key = "send.lastTargets"
+
+    static func hubKey(_ address: String) -> String {
+        var trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while trimmed.count > 1 && trimmed.hasSuffix("/") { trimmed.removeLast() }
+        return trimmed
+    }
+
+    static func remembered(for hub: String, defaults: UserDefaults = .standard) -> BridgeTarget? {
+        guard let all = defaults.dictionary(forKey: key) as? [String: [String: String]],
+              let entry = all[hubKey(hub)], let id = entry["id"], !id.isEmpty else { return nil }
+        return BridgeTarget(id: id, name: entry["name"] ?? id)
+    }
+
+    static func remember(_ target: BridgeTarget?, for hub: String, defaults: UserDefaults = .standard) {
+        var all = defaults.dictionary(forKey: key) as? [String: [String: String]] ?? [:]
+        all[hubKey(hub)] = target.map { ["id": $0.id, "name": $0.name] }
+        defaults.set(all, forKey: key)
+    }
+}
+
 /// Lightweight non-blocking floating confirmation after 1-click Send.
 @MainActor
 enum SendHUD {
     private static var panel: NSPanel?
     private static var dismissTask: Task<Void, Never>?
 
-    static func message(for batchId: String) -> String {
+    static func message(for batchId: String, target: String? = nil) -> String {
         let trimmed = batchId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = trimmed.isEmpty ? "Sent" : "Sent \(trimmed)"
+        var prefix = trimmed.isEmpty ? "Sent" : "Sent \(trimmed)"
+        if let target, !target.isEmpty { prefix += " to \(target)" }
         return "\(prefix) · Prompt copied (⌘V)"
     }
 
-    static func show(batchId: String) {
+    static func show(batchId: String, target: String? = nil) {
         guard Outside.allows("send-hud") else { return }
         dismissTask?.cancel()
         panel?.orderOut(nil)
         panel = nil
 
-        let text = message(for: batchId)
+        let text = message(for: batchId, target: target)
         let content = HStack(spacing: 8) {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(FoveoTheme.ready)
-                .font(.system(size: 14, weight: .semibold))
+            StatusDot(status: .resolved, size: 15)
             Text(text)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(FoveoTheme.ink)

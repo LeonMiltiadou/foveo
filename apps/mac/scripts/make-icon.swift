@@ -2,7 +2,7 @@ import AppKit
 
 // Render the same vector mark as Chrome, with the inset used by macOS Dock icons.
 let mark = try String(contentsOfFile: "../../packages/extension/public/icons/foveo.svg", encoding: .utf8)
-    .replacingOccurrences(of: ##"<rect([^>]*?)fill="#[0-9a-fA-F]{6}""##, with: ##"<rect$1fill="#1D1D1F""##, options: .regularExpression)
+    .replacingOccurrences(of: ##"<rect([^>]*?)fill="#[0-9a-fA-F]{6}""##, with: ##"<rect$1fill="#141416""##, options: .regularExpression)
     .replacingOccurrences(of: ##"stroke="#[0-9a-fA-F]{6}""##, with: ##"stroke="#F5F5F7""##, options: .regularExpression)
     .replacingOccurrences(of: ##"<circle([^>]*?)fill="#[0-9a-fA-F]{6}""##, with: ##"<circle$1fill="#E0523C""##, options: .regularExpression)
 

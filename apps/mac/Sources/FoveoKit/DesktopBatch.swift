@@ -15,8 +15,9 @@ struct DesktopBatch: Encodable, Sendable {
         let number: Int
         let note: String
         let captureIndex: Int
-        let x: CGFloat
-        let y: CGFloat
+        /// Missing when a batch is re-queued from notes that never had a position (a Browser batch).
+        var x: CGFloat?
+        var y: CGFloat?
     }
 
     let source = "desktop"
@@ -25,6 +26,8 @@ struct DesktopBatch: Encodable, Sendable {
     let batchNote: String
     let targetId: String?
     let targetName: String?
+    /// The page a re-queued Browser batch came from.
+    var url: String?
     private(set) var captures: [Capture] = []
     private(set) var pins: [Pin] = []
 
@@ -64,6 +67,21 @@ struct DesktopBatch: Encodable, Sendable {
         }
     }
 
+    /// Re-queue an existing batch from its stored screenshot and notes, e.g. a Browser batch sent
+    /// again from the Inbox. The screenshot already carries its pins, so notes keep their numbers.
+    init(resending png: Data, appName: String, windowTitle: String, url: String?, note: String,
+         pins notes: [(number: Int, note: String)], target: BridgeTarget? = nil) throws {
+        guard png.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else { throw BridgeError.image }
+        self.appName = appName
+        self.windowTitle = windowTitle
+        self.url = url
+        batchNote = note
+        targetId = target?.id
+        targetName = target?.name
+        captures = [Capture(png: png)]
+        pins = notes.map { Pin(number: $0.number, note: $0.note, captureIndex: 0) }
+    }
+
     /// Render the same marks for the clipboard and the bridge. Never fall back to an unredacted
     /// original if the saved edits could not be decoded.
     static func render(_ input: Input, index: Int, pins: inout [Pin]) throws -> CGImage {
@@ -78,9 +96,10 @@ struct DesktopBatch: Encodable, Sendable {
             for i in baked.indices { baked[i].number = pins.count + i + 1 }
         }
         markup.numberPins(startingAt: pins.count + 1)
-        let pad = MarkupRenderer.padding(for: CGSize(width: base.width, height: base.height), markup.beautify)
+        let shift = markup.exportOffset(imageSize: CGSize(width: base.width, height: base.height))
         for pin in baked + markup.items where pin.tool == .counter {
-            pins.append(Pin(number: pin.number, note: pin.text, captureIndex: index, x: pin.start.x + pad, y: pin.start.y + pad))
+            pins.append(Pin(number: pin.number, note: pin.text, captureIndex: index,
+                            x: pin.start.x + shift.x, y: pin.start.y + shift.y))
         }
         guard let image = MarkupRenderer.render(base: base, markup: markup, renumbering: needsNewNumbers ? baked : []) else {
             throw BridgeError.image

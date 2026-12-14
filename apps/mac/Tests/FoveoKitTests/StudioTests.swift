@@ -13,9 +13,9 @@ struct StudioTests {
             return [rgb.redComponent, rgb.greenComponent, rgb.blueComponent]
                 .reduce(0) { ($0 << 8) + Int(($1 * 255).rounded()) }
         }
-        #expect(try hex(FoveoTheme.background, .aqua) == 0xFBFBFD)
-        #expect(try hex(FoveoTheme.background, .darkAqua) == 0x161618)
-        #expect(try hex(FoveoTheme.text, .aqua) == 0x1D1D1F)
+        #expect(try hex(FoveoTheme.background, .aqua) == 0xFAF9F7)
+        #expect(try hex(FoveoTheme.background, .darkAqua) == 0x0D0D0F)
+        #expect(try hex(FoveoTheme.text, .aqua) == 0x141416)
         #expect(try hex(FoveoTheme.text, .darkAqua) == 0xF5F5F7)
         #expect(try hex(RGBA.coral.ns, .aqua) == 0xE0523C)
     }
@@ -44,11 +44,12 @@ struct StudioTests {
         #expect(WelcomeStep(permitted: true) == .capture)
         #expect(SettingsSection(stored: "bridge") == .connections)
         #expect(SettingsSection(stored: "connections") == .connections)
-        #expect(SettingsSection(stored: "general") == .preferences)
-        #expect(SettingsSection(stored: "library") == .preferences)
-        #expect(SettingsSection(stored: "shortcuts") == .preferences)
-        #expect(SettingsSection(stored: "advanced") == .preferences)
-        #expect(SettingsSection.allCases.map(\.title) == ["Connections", "Preferences"])
+        #expect(SettingsSection(stored: "general") == .general)
+        #expect(SettingsSection(stored: "library") == .library)
+        #expect(SettingsSection(stored: "shortcuts") == .shortcuts)
+        #expect(SettingsSection(stored: "about") == .about)
+        #expect(SettingsSection(stored: "advanced") == .general)
+        #expect(SettingsSection.allCases.map(\.title) == ["General", "Shortcuts", "Connections", "Library", "About"])
     }
 
     @Test func menuUsesNewestDistinctScreenshotsAndLiveStatus() throws {
@@ -66,11 +67,11 @@ struct StudioTests {
         #expect(MenuBarPanel.recent([], stack: []).isEmpty)
         let activity = InboxActivity()
         activity.online = true
-        #expect(activity.title == "Connect AI…")
+        #expect(activity.title == "Connect an agent")
         activity.clients = ["Cursor"]
-        #expect(activity.title == "Ready · Cursor")
+        #expect(activity.title == "Hub active · Cursor")
         activity.destination = "https://ai.example.com"
-        #expect(activity.title == "Connected · ai.example.com")
+        #expect(activity.title == "Hub active · ai.example.com")
         StatusMenu(store: store).clicked(NSStatusBarButton())
         #expect(Outside.blocked.last == "menubar-panel")
     }
@@ -261,7 +262,8 @@ struct StudioTests {
             BatchSummary(batchId: "#\(18 - i)", status: status, readBy: i == 0 ? nil : "Cursor",
                          readAt: nil, prompt: "Review this capture", pinCount: i + 1, createdAt: Date().ISO8601Format())
         }
-        #expect(activity.recent.map(\.label) == ["Queued", "Read by Cursor", "Resolved"])
+        #expect(activity.recent.map(\.label) == ["Queued", "Reading", "Resolved"])
+        #expect(activity.recent.map(\.reader) == [nil, "Cursor", "Cursor"])
         setup.agents = ["Claude Desktop", "Cursor", "Claude Code", "Codex"]
         setup.enabled = ["Claude Desktop", "Cursor"]
         setup.activeAgents = ["Cursor"]
@@ -292,8 +294,8 @@ struct StudioTests {
         #expect(NSHostingView(rootView: card).fittingSize == CGSize(width: Layout.cardW, height: Layout.cardH))
         let panel = MenuBarPanel(index: LibraryIndex(), store: store, activity: activity, close: {}, send: { _ in })
         let panelSize = NSHostingView(rootView: panel).fittingSize
-        #expect(panelSize.width == 380)
-        #expect(panelSize.height < 300)
+        #expect(panelSize.width == 372)
+        #expect(panelSize.height < 360)
         guard let dir = ProcessInfo.processInfo.environment["FOVEO_RENDERS"] else { return }
 
         func save<V: View>(_ view: V, _ name: String, _ size: CGSize) async throws {
@@ -365,7 +367,7 @@ extension StudioTests {
         let index = LibraryIndex()
         let controller = FoveoStudioWindow(state: state, index: index)
         let window = try #require(controller.window)
-        #expect(window.title == "Foveo Studio" && !window.isVisible)
+        #expect(window.title == "Foveo" && !window.isVisible)
         #expect(state.page == .captures(.all))
         state.navigate(.inbox)
         #expect(state.page == .inbox)
@@ -387,14 +389,14 @@ extension StudioTests {
         #expect(state.page == .captures(.starred) && state.query == "weekly")
         state.edit(shot)
         let menu = NSMenu()
-        menu.addItem(MainMenu.settingsItem { state.navigate($0) })
+        var openedSettings = false
+        menu.addItem(MainMenu.settingsItem { openedSettings = true })
         #expect(menu.items.first?.keyEquivalent == ",")
         menu.performActionForItem(at: 0)
-        #expect(state.page == .settings && state.editor == nil)
-        state.selectSection(.preferences)
-        state.navigate(.settings, section: .connections)
-        #expect(state.section == .connections)
-        #expect(StudioState(defaults: preferences.defaults).section == .connections)
+        #expect(openedSettings)
+        #expect(MainMenu.studioItem().title == "Open Foveo")
+        state.navigate(.inbox)
+        #expect(state.page == .inbox && state.editor == nil)
         #expect(MainMenu.studioItem().keyEquivalent == "l")
         var closed = false
         let remote = MenuBarPanel(index: index, store: ShotStore(), close: { closed = true }, send: { _ in })
@@ -404,7 +406,7 @@ extension StudioTests {
             presented = true
             if let page { state.navigate(page) }
         }
-        #expect(presented && state.page == .settings && controller.window === window)
+        #expect(presented && state.page == .inbox && controller.window === window)
         #expect(!window.isVisible)
     }
 
@@ -461,6 +463,12 @@ extension StudioTests {
             let view = StudioView(index: index, state: state, activity: activity, setup: setup)
             return try await render(view, name, compact ? CGSize(width: 900, height: 510) : size)
         }
+
+        func settings(_ name: String, _ section: SettingsSection = .connections) async throws -> Data {
+            // Tall enough to show the expanded manual form without scrolling.
+            let view = SettingsContent(model: SettingsModel(), section: section, setup: setup)
+            return try await render(view, name, CGSize(width: SettingsWindowController.size.width, height: 900))
+        }
         let empty = try await studio("empty")
         state.navigate(.inbox)
         let emptyInbox = try await studio("empty-inbox")
@@ -478,7 +486,7 @@ extension StudioTests {
         await activity.refreshReceipts {
             try JSONDecoder().decode([BatchSummary].self, from: JSONSerialization.data(withJSONObject: store.read().summaries))
         }
-        #expect(activity.recent.map(\.label) == ["Queued", "Read by Cursor", "Resolved"])
+        #expect(activity.recent.map(\.label) == ["Queued", "Reading", "Resolved"])
         #expect(activity.openCount == 2)
         #expect(activity.recent.first?.prompt == "Check Foveo batch #3 (get_pins).")
         Usage.setKeep(shots[1].url, true)
@@ -534,28 +542,27 @@ extension StudioTests {
             state.editor?.model.tool = .arrow
             _ = try await studio("editor-arrow")
         }
-        state.navigate(.settings, section: .connections)
         let studioMac = NearbyMachine(address: try BridgeClient.endpoint("https://studio.example.ts.net"),
                                       network: "Tailscale", supportsTailscalePair: true)
         let office = NearbyMachine(address: try BridgeClient.endpoint("https://office.local:8443"), network: "Nearby")
         setup.discovery.machines = [studioMac, office]
-        let local = try await studio("connections-local")
+        let local = try await settings("connections-local")
         #expect(!setup.manualExpanded)
         await setup.connect(studioMac, pair: { _, _ in throw BridgeClient.TailscalePairError.unavailable },
                             save: { _, _ in Issue.record("Unexpected save") })
-        let fallback = try await studio("connections-manual")
+        let fallback = try await settings("connections-manual")
         #expect(fallback != local)
         #expect(setup.manualExpanded)
         setup.load(studioMac.address.absoluteString)
         setup.connected = true
         activity.destination = setup.saved
-        #expect(activity.connectionTitle == "Ready · studio")
-        let connected = try await studio("connections-remote")
+        #expect(activity.connectionTitle == "Hub active · studio")
+        let connected = try await settings("connections-remote")
         #expect(connected != fallback && connected != local)
         if output != nil {
-            _ = try await studio("connections-compact", compact: true)
-            state.selectSection(.preferences)
-            _ = try await studio("preferences")
+            for section in SettingsSection.allCases where section != .connections {
+                _ = try await settings("settings-\(section.rawValue)", section)
+            }
             let queuedMenu = MenuBarPanel(index: index, store: ShotStore(), activity: activity, close: {}, send: { _ in })
             _ = try await render(queuedMenu, "menu-queued", NSHostingView(rootView: queuedMenu).fittingSize)
             let idleActivity = InboxActivity()
@@ -667,11 +674,5 @@ extension StudioTests {
             activity.recent = [batch]
             state.navigate(.inbox)
         })
-        for section in SettingsSection.allCases {
-            try checkCase("settings-\(section.rawValue)", configure: { _, state, _, setup in
-                setup.remote = section == .connections
-                state.navigate(.settings, section: section)
-            })
-        }
     }
 }

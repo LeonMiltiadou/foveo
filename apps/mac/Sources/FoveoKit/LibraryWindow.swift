@@ -128,17 +128,26 @@ struct CapturesPane: View {
                 show("Added to stack")
             } label: { Label("Add to Stack", systemImage: "square.stack") }
                 .help("Put back on the floating stack")
+            let recordings = !LibraryActions.canSend(chosen)
             Button { show(LibraryActions.copy(chosen) ? "Copied" : "Couldn’t prepare images") } label: {
-                Label("Copy", systemImage: "doc.on.doc")
-            }.help("Copy")
+                Label(recordings ? "Copy File" : "Copy", systemImage: "doc.on.doc")
+            }.help(recordings ? "Copy the file to paste into a chat or Finder" : "Copy")
             if chosen.count == 1, let first = chosen.first {
                 Button { LibraryActions.open(first) } label: {
-                    Label(first.kind == .still ? "Annotate" : "Open", systemImage: "pencil.tip")
-                }.help("Open selection")
+                    Label(first.kind == .still ? "Annotate" : "Open",
+                          systemImage: first.kind == .still ? "pencil.tip" : "play.rectangle")
+                }.help(first.kind == .still ? "Pin and annotate" : "Open in its default app")
             }
-            SendToAI(shots: chosen.reversed().map { Shot(url: $0.url, created: $0.created, loadPreview: false) },
-                     placement: .library, showing: $sending)
-                .disabled(chosen.contains { $0.kind != .still })
+            if recordings {
+                Button { LibraryActions.reveal(chosen) } label: {
+                    Label("Reveal", systemImage: "folder")
+                }.help("Show in Finder")
+                Image(systemName: "info.circle").foregroundStyle(.secondary)
+                    .help("Recordings can’t be pinned yet. Copy the file or capture a still to send it to your agent.")
+            } else {
+                SendToAI(shots: chosen.reversed().map { Shot(url: $0.url, created: $0.created, loadPreview: false) },
+                         placement: .library, showing: $sending)
+            }
         }
         .buttonStyle(StudioButton(small: true))
         .labelStyle(LibraryActionLabel(compact: compact))
@@ -351,6 +360,16 @@ enum LibraryActions {
         let shot = Shot(url: item.url, created: item.created)
         if item.kind == .still { FoveoStudioWindow.edit(shot) }
         else { Actions.edit(shot) }
+    }
+
+    /// Only stills can carry pins and go to an agent. Recordings get Copy File, Open and Reveal.
+    static func canSend(_ items: [LibraryIndex.Item]) -> Bool {
+        !items.isEmpty && items.allSatisfy { $0.kind == .still }
+    }
+
+    static func reveal(_ items: [LibraryIndex.Item]) {
+        guard Outside.allows("finder") else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(items.map(\.url))
     }
 
     static func star(_ items: [LibraryIndex.Item], keep: Bool, index: LibraryIndex) {

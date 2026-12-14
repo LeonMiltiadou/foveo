@@ -31,18 +31,21 @@ struct RGBA: Codable, Equatable, Hashable {
 }
 
 enum Tool: String, Codable, CaseIterable, Identifiable {
-    case select, arrow, rect, ellipse, line, pen, text, counter, highlighter, redact
+    case select, arrow, rect, ellipse, line, pen, text, counter, highlighter, redact, crop
 
     var id: String { rawValue }
 
     /// Tools the editor still offers. Older files can still carry the others, so those cases stay decodable.
-    static let offered: [Tool] = [.counter, .arrow, .rect, .text, .highlighter, .redact]
+    static let offered: [Tool] = [.counter, .arrow, .rect, .redact, .crop, .text, .highlighter]
+    /// The tools the toolbar shows up front. Text and Highlighter sit behind a quieter menu.
+    static let primary: [Tool] = [.counter, .arrow, .rect, .redact, .crop]
+    static let secondary: [Tool] = [.text, .highlighter]
 
     var title: String {
         switch self {
         case .select: "Select"
         case .arrow: "Arrow"
-        case .rect: "Rectangle"
+        case .rect: "Box"
         case .ellipse: "Ellipse"
         case .line: "Line"
         case .pen: "Pen"
@@ -50,6 +53,7 @@ enum Tool: String, Codable, CaseIterable, Identifiable {
         case .counter: "Pin"
         case .highlighter: "Highlighter"
         case .redact: "Redact"
+        case .crop: "Crop"
         }
     }
 
@@ -62,9 +66,10 @@ enum Tool: String, Codable, CaseIterable, Identifiable {
         case .line: "line.diagonal"
         case .pen: "scribble"
         case .text: "textformat"
-        case .counter: "1.circle"
+        case .counter: "mappin.and.ellipse"
         case .highlighter: "highlighter"
         case .redact: "eye.slash"
+        case .crop: "crop"
         }
     }
 
@@ -72,14 +77,15 @@ enum Tool: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .select: "v"
         case .arrow: "a"
-        case .rect: "r"
+        case .rect: "b"
         case .ellipse: "o"
         case .line: "l"
         case .pen: "n"
         case .text: "t"
         case .counter: "p"
         case .highlighter: "h"
-        case .redact: "x"
+        case .redact: "r"
+        case .crop: "c"
         }
     }
 
@@ -196,17 +202,33 @@ struct Beautify: Codable, Equatable {
 struct Markup: Codable, Equatable {
     var items: [Annotation] = []
     var beautify = Beautify()
+    /// The part of the image to keep, in image pixels. Applied when exporting, copying and sending.
+    var crop: CGRect?
 
     /// Keep the pin instructions and the visible portion of each baked badge for later sends.
     var flattenedPins: [Annotation]?
 
+    /// The visible part of the image: the crop, clamped to the image, or all of it.
+    func content(in imageSize: CGSize) -> CGRect {
+        let full = CGRect(origin: .zero, size: imageSize)
+        guard let crop = crop?.standardized.integral.intersection(full), crop.width >= 1, crop.height >= 1 else { return full }
+        return crop
+    }
+
+    /// Where an image-pixel point lands in the exported image (beautify padding minus the crop).
+    func exportOffset(imageSize: CGSize) -> CGPoint {
+        let content = content(in: imageSize)
+        let pad = MarkupRenderer.padding(for: content.size, beautify)
+        return CGPoint(x: pad - content.minX, y: pad - content.minY)
+    }
+
     func afterFlattening(imageSize: CGSize) throws -> Markup {
-        let pad = MarkupRenderer.padding(for: imageSize, beautify)
+        let shift = exportOffset(imageSize: imageSize)
         var pins: [Annotation] = []
         func keep(_ pin: Annotation, beneath later: ArraySlice<Annotation>) throws {
             var baked = pin
             baked.covered = try MarkupRenderer.coverage(of: pin, beneath: later)
-            baked.offset(by: CGPoint(x: pad, y: pad))
+            baked.offset(by: shift)
             pins.append(baked)
         }
         for pin in flattenedPins ?? [] { try keep(pin, beneath: items[...]) }
@@ -229,7 +251,7 @@ struct Markup: Codable, Equatable {
 
     var pins: [Annotation] { (flattenedPins ?? []) + items.filter { $0.tool == .counter } }
 
-    var hasEditableMarks: Bool { !items.isEmpty || beautify.enabled }
+    var hasEditableMarks: Bool { !items.isEmpty || beautify.enabled || crop != nil }
     var isEmpty: Bool { !hasEditableMarks && flattenedPins == nil }
 
     /// Whether a shot has edits kept beside it (arrows, boxes, hidden secrets).

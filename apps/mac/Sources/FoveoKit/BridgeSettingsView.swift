@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// Settings → Connections: one Hub that your agents read from (this Mac, or another machine over
+/// Tailscale), and Chrome paired to that same Hub.
 struct BridgeSettingsView: View {
     @State var setup = BridgeSetup()
 
@@ -7,9 +9,9 @@ struct BridgeSettingsView: View {
         ScrollViewReader { scroll in
             ScrollView {
                 BridgeControls(setup: setup)
-                    .padding(.top, 16)
+                    .padding(.top, 18)
                     .padding(.bottom, 22)
-                    .padding(.horizontal, 1)
+                    .padding(.horizontal, 20)
             }
             .task(id: setup.manualExpanded) {
                 guard setup.manualExpanded else { return }
@@ -29,9 +31,9 @@ struct BridgeControls: View {
     @FocusState private var codeFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            destinationsSection
-            browserCard
+        VStack(alignment: .leading, spacing: 20) {
+            hubSection
+            chromeSection
             if let notice = setup.notice {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(notice).font(.callout).foregroundStyle(.secondary)
@@ -68,17 +70,23 @@ struct BridgeControls: View {
         .onDisappear { setup.token = ""; setup.code = "" }
     }
 
-    private var destinationsSection: some View {
+    private func sectionHeader(_ title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 13, weight: .semibold))
+            Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var hubSection: some View {
         let remoteHost = setup.activeRemoteHost
         let peers = setup.discovery.machines.filter { $0.id != remoteHost }
-        let hasRemoteRows = remoteHost != nil || !peers.isEmpty
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("Send captures to").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-                if setup.discovery.searching {
-                    ProgressView().controlSize(.mini)
-                }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                sectionHeader("Hub", detail: "Your agents read pins from one Hub. Foveo for Mac and Chrome both send to it.")
                 Spacer()
+                if setup.discovery.searching {
+                    ProgressView().controlSize(.mini).padding(.top, 4)
+                }
                 Button {
                     refreshID += 1
                     Task { await setup.refresh() }
@@ -86,23 +94,22 @@ struct BridgeControls: View {
                     Image(systemName: "arrow.clockwise").foregroundStyle(.secondary).frame(width: 26, height: 26)
                 }
                 .buttonStyle(QuietButton())
-                .help("Refresh machines and connection")
+                .help("Look for Hubs again")
                 .accessibilityLabel("Refresh connections")
             }
 
             VStack(spacing: 0) {
                 if let host = remoteHost {
                     activeRemoteRow(host: host)
-                    if !peers.isEmpty { Hairline() }
+                    Hairline()
                 }
-                ForEach(peers) { machine in
-                    if machine.id != peers.first?.id { Hairline() }
-                    discoveredMachineRow(machine)
-                }
-                if hasRemoteRows { Hairline() }
                 thisMacRow
                 if setup.usingLocal {
                     localAppsSection
+                }
+                ForEach(peers) { machine in
+                    Hairline()
+                    discoveredMachineRow(machine)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -124,27 +131,31 @@ struct BridgeControls: View {
         return message
     }
 
+    private func machineIcon(_ symbol: String, active: Bool) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(active ? FoveoTheme.accent : FoveoTheme.ink)
+            .frame(width: 34, height: 34)
+            .background(active ? FoveoTheme.accentSoft : FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+    }
+
     private func activeRemoteRow(host: String) -> some View {
         let network = setup.discovery.machines.first { $0.id == host }?.network
             ?? (host.hasSuffix(".ts.net") ? "Tailscale" : "Remote machine")
         return HStack(spacing: 12) {
-            Image(systemName: "desktopcomputer")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(FoveoTheme.ink)
-                .frame(width: 34, height: 34)
-                .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+            machineIcon("server.rack", active: true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(InboxActivity.displayHost(host)).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                Text(network).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                Text("\(network) Hub").font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
             if setup.checking && setup.connecting == nil {
                 ProgressView().controlSize(.small)
                 Text("Checking…").font(.callout).foregroundStyle(.secondary)
             } else if setup.connected {
-                StatusLabel(title: "Connected", color: FoveoTheme.ready)
+                StatusLabel(title: "In use", color: FoveoTheme.accent)
             } else {
-                StatusLabel(title: "Offline", color: FoveoTheme.queued)
+                StatusLabel(title: "Offline", color: FoveoTheme.tertiary)
                 Button("Retry") { Task { await setup.refresh() } }
                     .buttonStyle(StudioButton(small: true))
             }
@@ -155,21 +166,17 @@ struct BridgeControls: View {
 
     private func discoveredMachineRow(_ machine: NearbyMachine) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "desktopcomputer")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(FoveoTheme.ink)
-                .frame(width: 34, height: 34)
-                .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+            machineIcon("server.rack", active: false)
             VStack(alignment: .leading, spacing: 2) {
                 Text(machine.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                Text(machine.network).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                Text("\(machine.network) Hub").font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
             if setup.connecting == machine.id {
                 ProgressView().controlSize(.small)
                 Text("Connecting…").font(.callout).foregroundStyle(.secondary)
             } else {
-                Button("Connect") { Task { await setup.connect(machine) } }
+                Button("Use") { Task { await setup.connect(machine) } }
                     .buttonStyle(StudioButton(primary: machine.canConnectDirectly, small: true))
                     .accessibilityLabel("Connect to \(machine.name)")
             }
@@ -180,14 +187,10 @@ struct BridgeControls: View {
 
     private var thisMacRow: some View {
         HStack(spacing: 12) {
-            Image(systemName: "laptopcomputer")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(FoveoTheme.ink)
-                .frame(width: 34, height: 34)
-                .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+            machineIcon("laptopcomputer", active: setup.usingLocal)
             VStack(alignment: .leading, spacing: 2) {
                 Text("This Mac").fontWeight(setup.usingLocal ? .semibold : .medium)
-                Text("Built-in inbox").font(.callout).foregroundStyle(.secondary)
+                Text("Built-in Hub").font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
             if setup.usingLocal {
@@ -195,12 +198,12 @@ struct BridgeControls: View {
                     ProgressView().controlSize(.small)
                     Text("Checking…").font(.callout).foregroundStyle(.secondary)
                 } else if setup.connected {
-                    StatusLabel(title: "Active", color: FoveoTheme.ready)
+                    StatusLabel(title: "In use", color: FoveoTheme.accent)
                 } else if setup.rejectedLocalURL != nil {
                     Button("Use Automatic") { Task { await setup.check(.useAutomatic) } }
                         .buttonStyle(StudioButton(small: true))
                 } else {
-                    StatusLabel(title: "Offline", color: FoveoTheme.queued)
+                    StatusLabel(title: "Offline", color: FoveoTheme.tertiary)
                 }
             } else {
                 Button("Use") { Task { await setup.switchToMac() } }
@@ -217,7 +220,7 @@ struct BridgeControls: View {
             Hairline()
             VStack(spacing: 0) {
                 if setup.agents.isEmpty {
-                    Text("Open your AI app once, then refresh to connect it here.")
+                    Text("Open your agent app once, then refresh to connect it here.")
                         .font(.callout).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 11)
@@ -229,7 +232,7 @@ struct BridgeControls: View {
                             Spacer(minLength: 8)
                             if let message = setup.agentStatus(name) {
                                 if message == "Connected" {
-                                    StatusLabel(title: message)
+                                    StatusLabel(title: message, color: FoveoTheme.accent)
                                 } else {
                                     Text(message).font(.caption).foregroundStyle(.secondary)
                                         .lineLimit(1).truncationMode(.tail)
@@ -251,53 +254,58 @@ struct BridgeControls: View {
 
     private static let extensionInstallURL = URL(string: "https://usefoveo.com/#install")!
 
-    private var browserCard: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "globe")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(FoveoTheme.ink)
-                .frame(width: 34, height: 34)
-                .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Browser extension").fontWeight(.medium)
-                HStack(spacing: 6) {
-                    Text("Send browser elements and pins to the same inbox.")
+    /// What the Chrome card says about Chrome and this Mac's Hub.
+    static func chromeStatus(_ sync: ChromePairing.Sync, hub: String) -> String {
+        switch sync {
+        case .notPaired: "Pin live web pages into the same Inbox."
+        case .sameHub: "Paired with \(hub), the same Hub as this Mac."
+        case .otherHub(let other): "Last paired with \(other). Pair again so Chrome follows \(hub)."
+        }
+    }
+
+    private var chromeSection: some View {
+        let hub = setup.usingLocal ? "This Mac" : (setup.activeRemoteHost.map(InboxActivity.displayHost) ?? "your Hub")
+        let sync = setup.chromeSync
+        return VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("Chrome", detail: "Pair the Foveo extension with the Hub above, in one click.")
+            HStack(spacing: 12) {
+                machineIcon("globe", active: sync == .sameHub)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Foveo for Chrome").fontWeight(.medium)
+                    Text(Self.chromeStatus(sync, hub: hub))
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Button("Get extension") {
-                    if Outside.allows("open-extension-link") {
-                        NSWorkspace.shared.open(Self.extensionInstallURL)
+                Spacer(minLength: 8)
+                Button(sync == .sameHub ? "Pair Again" : "Pair Chrome") { Task { await setup.pairBrowser() } }
+                    .buttonStyle(StudioButton(primary: sync != .sameHub, small: true))
+                    .disabled(!setup.connected)
+                    .help("Opens a one-time pairing link for \(hub) in Chrome")
+                Menu {
+                    Button("Copy Pairing Link") { Task { await setup.copyPairLink() } }
+                        .disabled(!setup.connected)
+                    Button("Get the Extension") {
+                        if Outside.allows("open-extension-link") {
+                            NSWorkspace.shared.open(Self.extensionInstallURL)
+                        }
                     }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 24, height: 24)
                 }
-                .buttonStyle(.plain)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(FoveoTheme.accent)
-                .help(Self.extensionInstallURL.absoluteString)
+                .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+                .help("More Chrome options")
+                .accessibilityLabel("More Chrome options")
             }
-            Spacer(minLength: 8)
-            HStack(spacing: 6) {
-                Button("Copy link") { Task { await setup.copyPairLink() } }
-                    .buttonStyle(QuietButton())
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8).frame(height: 26)
-                    .disabled(!setup.connected)
-                    .help("Copy a 5-minute pairing link to paste in Chrome or another Chromium browser")
-                Button("Pair Browser") { Task { await setup.pairBrowser() } }
-                    .buttonStyle(StudioButton(small: true))
-                    .disabled(!setup.connected)
-            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .studioCard()
         }
-        .padding(.horizontal, 14).padding(.vertical, 12)
-        .studioCard()
     }
 
     private var manualDisclosure: some View {
         DisclosureGroup(isExpanded: $setup.manualExpanded) {
             manual.padding(.top, 10).id("manual")
         } label: {
-            Text("Connect another machine manually")
+            Text("Connect to another Hub manually")
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.secondary)
         }
@@ -309,12 +317,12 @@ struct BridgeControls: View {
     private var manual: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !setup.useToken {
-                Text(setup.manualHint ?? "Open a pairing link from your AI chat or enter the machine address and 6-character code.")
+                Text(setup.manualHint ?? "Open a pairing link from your agent, or enter the Hub address and its 6-character code.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
                 GridRow {
-                    Text("Machine address")
+                    Text("Hub address")
                     TextField("https://your-host.example.com", text: Binding(get: { setup.address }, set: setup.editAddress))
                         .accessibilityLabel("Machine address")
                 }
@@ -346,7 +354,7 @@ struct BridgeControls: View {
                 setup.token = ""
                 setup.status = nil
                 setup.manualExpanded = true
-            }.buttonStyle(.plain).font(.callout).foregroundStyle(FoveoTheme.accent)
+            }.buttonStyle(.plain).font(.callout).foregroundStyle(FoveoTheme.secondary)
         }.padding(14).studioCard()
     }
 }
