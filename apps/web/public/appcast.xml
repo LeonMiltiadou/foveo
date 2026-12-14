@@ -5,5 +5,18 @@
     <link>https://usefoveo.com</link>
     <description>Updates for Foveo for Mac</description>
     <language>en</language>
+    <item>
+      <title>Foveo 0.1.1</title>
+      <pubDate>Mon, 14 Dec 2026 12:43:29 +0000</pubDate>
+      <sparkle:version>2</sparkle:version>
+      <sparkle:shortVersionString>0.1.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure
+        url="https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.1/Foveo-0.1.1.dmg"
+        sparkle:edSignature="J6CcDowbk8EGPUDXtNos3JklX4iEMHGYnEdjec+FhJjPOne+VH04Q3v9woLoaqqYE7Fft2WATpWn89PuGH44Cg=="
+        length="6254877"
+        type="application/octet-stream"
+      />
+    </item>
   </channel>
 </rss>

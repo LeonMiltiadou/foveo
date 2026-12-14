@@ -58,7 +58,7 @@ Setup supports Claude Code, Codex, Gemini, Cursor, VS Code, Windsurf, Claude Des
 
 ### Mac
 
-**[Download Foveo-0.1.0.dmg](https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.0/Foveo-0.1.0.dmg)** (macOS 14+ · Universal · Signed & Notarized · 5 MB)
+**[Download Foveo-0.1.1.dmg](https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.1/Foveo-0.1.1.dmg)** (macOS 14+ · Universal · Signed & Notarized · 6 MB)
 
 Open the DMG, drag **Foveo.app** to **Applications**, launch Foveo, and grant Screen Recording permission when prompted. Foveo for Mac keeps your library in `~/Pictures/Foveo` by default. You can capture and annotate without connecting an agent.
 
