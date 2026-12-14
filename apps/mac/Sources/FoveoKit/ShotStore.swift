@@ -98,11 +98,25 @@ final class ShotStore: ObservableObject {
 
     /// Takes it off the stack. The file stays where it is.
     func dismiss(_ shot: Shot) {
-        guard shots.contains(where: { $0 === shot }) else { return }
-        removeFromStack { $0 === shot }
-        shot.toast = nil
-        remember([shot])
-        Log.stack.info("dismiss file=\(shot.url.lastPathComponent, privacy: .public) count=\(self.shots.count) recent=\(self.recent.count)")
+        dismiss([shot])
+    }
+
+    func dismiss(_ targets: [Shot]) {
+        let matched = shots.filter { candidate in targets.contains { $0 === candidate } }
+        guard !matched.isEmpty else { return }
+        removeFromStack { candidate in matched.contains { $0 === candidate } }
+        for shot in matched { shot.toast = nil }
+        remember(matched)
+        if let only = matched.first, matched.count == 1 {
+            Log.stack.info("dismiss file=\(only.url.lastPathComponent, privacy: .public) count=\(self.shots.count) recent=\(self.recent.count)")
+        } else {
+            Log.stack.info("dismiss count=\(matched.count) remaining=\(self.shots.count) recent=\(self.recent.count)")
+        }
+    }
+
+    func dismiss(url: URL) {
+        let target = url.standardizedFileURL
+        dismiss(shots.filter { $0.url.standardizedFileURL == target })
     }
 
     /// You chose to dismiss it (✕, Esc, the menu), as opposed to it leaving after a copy or drag.
@@ -112,13 +126,18 @@ final class ShotStore: ObservableObject {
     }
 
     /// Dismisses after a short confirmation message, unless ⌥ is held.
-    func finish(_ shot: Shot, message: String) {
-        shot.flashDone(message)
-        if NSEvent.modifierFlags.contains(.option) {
-            Log.stack.debug("finish.kept file=\(shot.url.lastPathComponent, privacy: .public) reason=option-held")
+    func finish(_ shot: Shot, message: String, keep: Bool = NSEvent.modifierFlags.contains(.option)) {
+        finish([shot], message: message, keep: keep)
+    }
+
+    func finish(_ targets: [Shot], message: String, keep: Bool = NSEvent.modifierFlags.contains(.option)) {
+        guard !targets.isEmpty else { return }
+        for shot in targets { shot.flashDone(message) }
+        if keep {
+            Log.stack.debug("finish.kept count=\(targets.count) reason=option-held")
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.finishDelay) { self.dismiss(shot) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.finishDelay) { self.dismiss(targets) }
     }
 
     func trash(_ shot: Shot) {

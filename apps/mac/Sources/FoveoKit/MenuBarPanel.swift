@@ -1,12 +1,33 @@
 import SwiftUI
 
 struct MenuBarPanel: View {
+    static let copyCloseDelay: Duration = .milliseconds(450)
+
     @ObservedObject var index: LibraryIndex
     @ObservedObject var store: ShotStore
     @State var activity = InboxActivity()
     @State private var copied: String?
+    @State private var copyTask: Task<Void, Never>?
     var close: () -> Void
     var send: (Shot) -> Void
+
+    @discardableResult
+    static func copyAndScheduleClose(
+        _ open: BatchSummary,
+        to pasteboard: NSPasteboard? = nil,
+        delay: Duration = copyCloseDelay,
+        setCopied: @escaping @MainActor (String?) -> Void,
+        close: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never> {
+        Clipboard.write(string: open.prompt, to: pasteboard)
+        setCopied(open.id)
+        return Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            setCopied(nil)
+            close()
+        }
+    }
 
     func openStudio(_ show: @MainActor (StudioPage?) -> Void = { FoveoStudioWindow.show($0) }) {
         close()
@@ -64,8 +85,12 @@ struct MenuBarPanel: View {
 
             if let open {
                 Button {
-                    Clipboard.write(string: open.prompt)
-                    copied = open.id
+                    copyTask?.cancel()
+                    copyTask = Self.copyAndScheduleClose(
+                        open,
+                        setCopied: { copied = $0 },
+                        close: close
+                    )
                 } label: {
                     Text(copied == open.id ? "Copied" : "Copy")
                 }
@@ -77,11 +102,7 @@ struct MenuBarPanel: View {
         .padding(.leading, 11).padding(.trailing, open == nil ? 11 : 6)
         .frame(height: 38)
         .studioCard(radius: 9, fill: FoveoTheme.panel)
-        .task(id: copied) {
-            guard copied != nil else { return }
-            try? await Task.sleep(for: .seconds(1.5))
-            if !Task.isCancelled { copied = nil }
-        }
+        .onDisappear { copyTask?.cancel() }
     }
 
     var body: some View {

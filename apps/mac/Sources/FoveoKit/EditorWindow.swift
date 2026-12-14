@@ -12,15 +12,16 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
     /// How the editor was left, for the activity log: copy, flatten, or done (Done, ✕, Esc).
     private var closedHow = "done"
 
-    /// The app you were in when the editor opened; Copy and Done take you back to it.
-    private var returnTo: NSRunningApplication?
+    /// The app you were in when the editor opened; Copy, Send and Done take you back to it.
+    var returnTo: NSRunningApplication?
+    var activateReturnApp: (NSRunningApplication) -> Void = { $0.activate() }
 
     let model: EditorModel
-    private let canvas: CanvasView
+    let canvas: CanvasView
 
     /// What happens to the shot once the editor has saved and closed.
     private enum AfterClose: String {
-        case copy, flatten
+        case copy, flatten, send
     }
 
     static func currentModel(for shot: Shot) -> EditorModel? {
@@ -102,12 +103,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
 
         window.delegate = self
         canvas.onCopy = { [weak self] in self?.saveCloseThen(.copy) }
+        canvas.onSend = { [weak self] in Task { await self?.sendNow() } }
         canvas.onDone = { [weak self] in self?.window?.performClose(nil) }
         window.contentView = NSHostingView(rootView: EditorView(
             model: model, canvas: canvas,
             copy: { [weak self] in self?.saveCloseThen(.copy) },
             flatten: { [weak self] in self?.saveCloseThen(.flatten) },
-            done: { [weak self] in self?.window?.performClose(nil) }
+            done: { [weak self] in self?.window?.performClose(nil) },
+            sent: { [weak self] in self?.completeSend() }
         ))
     }
 
@@ -123,8 +126,45 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         EditorWindowController.openEditors[EditorWindowController.key(model.shot)] = nil
         // Back to where you were, unless another Foveo window (the library, say) is what you're using.
         if let app = returnTo, !NSApp.windows.contains(where: { $0 !== window && $0.isVisible && $0.canBecomeMain }) {
-            DispatchQueue.main.async { app.activate() }
+            let activate = activateReturnApp
+            DispatchQueue.main.async { activate(app) }
         }
+    }
+
+    func completeSend() {
+        closedHow = AfterClose.send.rawValue
+        guard canvas.saveEdits() else { return }
+        let shot = model.shot
+        ShotStore.shared.dismiss(url: shot.url)
+        window?.close()
+        Log.editor.info("send file=\(shot.url.lastPathComponent, privacy: .public)")
+    }
+
+    @discardableResult
+    func sendNow(
+        connect: (() throws -> BridgeClient)? = nil,
+        readyLocal: (@MainActor () async throws -> BridgeClient)? = nil,
+        store: LocalInboxStore? = nil,
+        board: NSPasteboard? = nil
+    ) async -> SendPopover.Session.Outcome? {
+        guard !model.isSendingDirect, canvas.saveEdits() else { return nil }
+        model.isSendingDirect = true
+        defer { model.isSendingDirect = false }
+        let result = await SendToAI.deliver(
+            shots: [model.shot],
+            connect: connect,
+            readyLocal: readyLocal,
+            store: store,
+            board: board
+        )
+        switch result.outcome {
+        case .sent:
+            completeSend()
+        case .copiedFallback, .failed:
+            model.preparedSend = result.session
+            model.sending = true
+        }
+        return result.outcome
     }
 
     private func saveCloseThen(_ next: AfterClose) {
@@ -136,6 +176,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         switch next {
         case .copy: ActivityLog.via("editor") { Actions.copy(shot) }
         case .flatten: ActivityLog.via("editor") { Actions.flatten(shot) }
+        case .send: ShotStore.shared.dismiss(url: shot.url)
         }
     }
 }

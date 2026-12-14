@@ -1,47 +1,253 @@
+import AppKit
 import SwiftUI
 
+extension Notification.Name {
+    static let foveoBatchSent = Notification.Name("FoveoBatchSent")
+}
+
 struct SendToAI: View {
-    enum Placement { case header, editor, library, tile, card }
+    enum Placement {
+        case header, editor, library, tile, card, inbox
+
+        var isSplit: Bool {
+            switch self {
+            case .card, .header, .editor, .inbox: true
+            case .library, .tile: false
+            }
+        }
+
+        var isPrimary: Bool {
+            switch self {
+            case .card, .header, .editor, .library: true
+            case .tile, .inbox: false
+            }
+        }
+    }
 
     let shots: () -> [Shot]
     let placement: Placement
     @Binding var showing: Bool
+    var confirmed = false
+    private var externalPrepared: Binding<SendPopover.Session?>?
+    private var externalBusy: Binding<Bool>?
+    var beforeSend: () -> Bool
+    var onSent: (([Shot], Bool) -> Void)?
 
-    init(shots: @autoclosure @escaping () -> [Shot], placement: Placement, showing: Binding<Bool>) {
+    @State private var localPrepared: SendPopover.Session?
+    @State private var localBusy = false
+
+    init(shots: @autoclosure @escaping () -> [Shot],
+         placement: Placement,
+         showing: Binding<Bool>,
+         confirmed: Bool = false,
+         prepared: Binding<SendPopover.Session?>? = nil,
+         busy: Binding<Bool>? = nil,
+         beforeSend: @escaping () -> Bool = { true },
+         onSent: (([Shot], Bool) -> Void)? = nil) {
         self.shots = shots
         self.placement = placement
         _showing = showing
+        self.confirmed = confirmed
+        self.externalPrepared = prepared
+        self.externalBusy = busy
+        self.beforeSend = beforeSend
+        self.onSent = onSent
+    }
+
+    private var activePrepared: SendPopover.Session? {
+        externalPrepared?.wrappedValue ?? localPrepared
+    }
+
+    private func setPrepared(_ session: SendPopover.Session?) {
+        if let externalPrepared { externalPrepared.wrappedValue = session }
+        else { localPrepared = session }
+    }
+
+    private var isBusy: Bool {
+        externalBusy?.wrappedValue ?? localBusy
+    }
+
+    private func setBusy(_ value: Bool) {
+        if let externalBusy { externalBusy.wrappedValue = value }
+        else { localBusy = value }
+    }
+
+    private var title: String {
+        switch placement {
+        case .header: "Send All"
+        case .editor, .card: "Send"
+        case .inbox: confirmed ? "Sent" : "Send Again"
+        case .library, .tile: "Send to AI"
+        }
+    }
+
+    private var primaryHelp: String {
+        switch placement {
+        case .card: "Send to AI and dismiss. Hold ⌥ to keep it on the stack"
+        case .header: "Send all to AI and dismiss. Hold ⌥ to keep them on the stack"
+        case .editor: "Send to AI and close (⌘↩)"
+        case .inbox: "Send again to AI"
+        case .library, .tile: title
+        }
     }
 
     var body: some View {
-        let title = placement == .header ? "Send All" : (placement == .editor || placement == .card) ? "Send" : "Send to AI"
         Group {
-            if placement == .card {
-                Button {
-                    guard Outside.allows("send-to-ai") else { return }
-                    showing = true
-                } label: {
-                    Label(title, systemImage: "paperplane")
-                }
-                .help("Send to AI")
+            if placement.isSplit {
+                SplitSendButton(
+                    title: title,
+                    symbol: placement == .header ? nil : (confirmed ? "checkmark" : "paperplane"),
+                    keycap: placement == .editor ? "⌘↩" : nil,
+                    primary: placement.isPrimary,
+                    busy: isBusy,
+                    shortcutEnabled: placement == .editor && !showing,
+                    primaryHelp: primaryHelp,
+                    onPrimary: triggerDirectSend,
+                    onOptions: triggerOptionsPopover
+                )
             } else {
-                Button {
-                    guard Outside.allows("send-to-ai") else { return }
-                    showing = true
-                } label: {
+                Button(action: triggerOptionsPopover) {
                     HStack(spacing: 5) {
-                        if placement != .header { Image(systemName: "paperplane") }
+                        Image(systemName: "paperplane")
                         Text(title)
-                        if placement == .editor { Keycap("⌘↩", inverted: true) }
                     }
                 }
-                .buttonStyle(StudioButton(primary: placement != .tile, small: true))
-                .keyboardShortcut(placement == .editor ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                .buttonStyle(StudioButton(primary: placement.isPrimary, small: true))
                 .help(title)
             }
         }
-        .background(SendAnchor(shots: shots, placement: placement, showing: $showing))
+        .background(SendAnchor(
+            shots: shots,
+            placement: placement,
+            showing: $showing,
+            prepared: activePrepared,
+            clearPrepared: { setPrepared(nil) },
+            onSent: onSent
+        ))
     }
+
+    private func triggerOptionsPopover() {
+        guard Outside.allows("send-to-ai"), !isBusy, beforeSend() else { return }
+        setPrepared(nil)
+        showing = true
+    }
+
+    private func triggerDirectSend() {
+        guard Outside.allows("send-to-ai"), !isBusy else { return }
+        let keep = NSEvent.modifierFlags.contains(.option)
+        guard beforeSend() else { return }
+        let selected = shots()
+        guard !selected.isEmpty else { return }
+        setBusy(true)
+        Task {
+            defer { setBusy(false) }
+            let result = await Self.deliver(shots: selected)
+            switch result.outcome {
+            case .sent:
+                onSent?(selected, keep)
+            case .copiedFallback, .failed:
+                setPrepared(result.session)
+                showing = true
+            }
+        }
+    }
+
+    @MainActor
+    static func deliver(
+        shots: [Shot],
+        note: String = "",
+        target: BridgeTarget? = nil,
+        connect: (() throws -> BridgeClient)? = nil,
+        readyLocal: (@MainActor () async throws -> BridgeClient)? = nil,
+        store: LocalInboxStore? = nil,
+        board: NSPasteboard? = nil
+    ) async -> (session: SendPopover.Session, outcome: SendPopover.Session.Outcome) {
+        let session = SendPopover.Session(shots: shots, connect: connect ?? BridgeSettings.client)
+        let outcome = await session.deliver(
+            note: note,
+            target: target,
+            checkLocalClients: true,
+            useDefaultLocalFallback: connect == nil,
+            readyLocal: readyLocal ?? { try await LocalInbox.shared.ready() },
+            store: store ?? LocalInboxStore(directory: LocalInboxStore.directory),
+            board: board ?? Clipboard.board
+        )
+        return (session, outcome)
+    }
+}
+
+private struct SplitSendButton: View {
+    let title: String
+    let symbol: String?
+    let keycap: String?
+    let primary: Bool
+    let busy: Bool
+    let shortcutEnabled: Bool
+    let primaryHelp: String
+    let onPrimary: () -> Void
+    let onOptions: () -> Void
+
+    @Environment(\.isEnabled) private var enabled
+    @State private var hoverPrimary = false
+    @State private var hoverOptions = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8)
+        let active = enabled && !busy
+        let highlight = primary ? FoveoTheme.onInk : FoveoTheme.ink
+        HStack(spacing: 0) {
+            Button(action: onPrimary) {
+                HStack(spacing: 5) {
+                    if let symbol {
+                        Image(systemName: symbol)
+                    }
+                    Text(title)
+                    if let keycap {
+                        Keycap(keycap, inverted: primary)
+                    }
+                }
+                .font(.system(size: 12, weight: primary ? .semibold : .medium))
+                .lineLimit(1)
+                .padding(.leading, 10)
+                .padding(.trailing, 8)
+                .frame(height: 28)
+                .background(highlight.opacity(hoverPrimary && active ? 0.08 : 0))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(shortcutEnabled ? KeyboardShortcut(.return, modifiers: .command) : nil)
+            .help(primaryHelp)
+            .onHover { hoverPrimary = $0 }
+
+            (primary ? FoveoTheme.onInk.opacity(0.18) : FoveoTheme.border)
+                .frame(width: 1, height: 15)
+
+            Button(action: onOptions) {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .frame(width: 24, height: 28)
+                    .background(highlight.opacity(hoverOptions && active ? 0.08 : 0))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Choose destination or add a note")
+            .accessibilityLabel("\(title) options")
+            .onHover { hoverOptions = $0 }
+        }
+        .fixedSize(horizontal: true, vertical: true)
+        .foregroundStyle(primary ? FoveoTheme.onInk : FoveoTheme.ink)
+        .background(primary ? FoveoTheme.ink : FoveoTheme.card, in: shape)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(primary ? .clear : FoveoTheme.line).allowsHitTesting(false))
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
+        .opacity(!enabled ? 0.45 : (busy ? 0.72 : 1))
+        .disabled(busy)
+    }
+}
+
+private final class PassiveAnchorView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 // Keep the native popover anchored to the button while its content grows or shrinks.
@@ -49,20 +255,28 @@ private struct SendAnchor: NSViewRepresentable {
     let shots: () -> [Shot]
     let placement: SendToAI.Placement
     @Binding var showing: Bool
+    let prepared: SendPopover.Session?
+    let clearPrepared: () -> Void
+    let onSent: (([Shot], Bool) -> Void)?
 
     func makeCoordinator() -> SendPresentation { SendPresentation() }
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeNSView(context: Context) -> NSView { PassiveAnchorView() }
 
     func updateNSView(_ anchor: NSView, context: Context) {
         let presentation = context.coordinator
+        presentation.onSent = onSent
         guard showing else {
             if presentation.popover.isShown { presentation.popover.close() }
             return
         }
         guard !presentation.popover.isShown, anchor.window != nil, Outside.allows("send-to-ai") else { return }
-        presentation.prepare(.init(shots: shots())) { showing = false }
-        presentation.popover.show(relativeTo: anchor.bounds, of: anchor,
-                                  preferredEdge: placement == .editor ? .minY : .maxY)
+        let session = prepared ?? .init(shots: shots())
+        presentation.prepare(session) {
+            clearPrepared()
+            showing = false
+        }
+        let edge: NSRectEdge = (placement == .editor || placement == .inbox) ? .minY : .maxY
+        presentation.popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: edge)
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: SendPresentation) {
@@ -73,6 +287,7 @@ private struct SendAnchor: NSViewRepresentable {
 @MainActor
 final class SendPresentation: NSObject, NSPopoverDelegate {
     let popover = NSPopover()
+    var onSent: (([Shot], Bool) -> Void)?
     private var onClose: (() -> Void)?
     private var session: SendPopover.Session?
 
@@ -81,10 +296,16 @@ final class SendPresentation: NSObject, NSPopoverDelegate {
         self.onClose = onClose
         popover.delegate = self
         popover.behavior = .transient
-        let content = SendPopover(session: session) { [weak self] in
-            guard let self, self.session === session else { return }
-            self.popover.close()
-        }
+        let content = SendPopover(
+            session: session,
+            dismiss: { [weak self] in
+                guard let self, self.session === session else { return }
+                self.popover.close()
+            },
+            onSent: onSent.map { callback in
+                { shots, keep in callback(shots, keep) }
+            }
+        )
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { [weak self] size in
             guard let self, self.session === session, size != self.popover.contentSize else { return }
             self.popover.contentSize = size
@@ -106,6 +327,7 @@ final class SendPresentation: NSObject, NSPopoverDelegate {
 
 struct SendPopover: View {
     private let dismiss: () -> Void
+    private let onSent: (([Shot], Bool) -> Void)?
     @FocusState private var focused: Bool
     @State private var note = ""
     @ObservedObject var session: Session
@@ -116,12 +338,19 @@ struct SendPopover: View {
         let shots: [Shot]
         let client: BridgeClient?
         let pinCount: Int
+
         enum State {
             case checking
             case fallback
             case copied(queued: Bool)
             case connected([BridgeTarget])
             case sent(String)
+        }
+
+        enum Outcome: Equatable {
+            case sent(BridgeReceipt)
+            case copiedFallback(queued: Bool)
+            case failed(String)
         }
 
         @Published var state: State
@@ -187,6 +416,95 @@ struct SendPopover: View {
             state = .copied(queued: id != nil)
         }
 
+        func deliver(
+            note: String = "",
+            target: BridgeTarget? = nil,
+            checkLocalClients: Bool = false,
+            useDefaultLocalFallback: Bool = false,
+            readyLocal: (@MainActor () async throws -> BridgeClient)? = nil,
+            store: LocalInboxStore? = nil,
+            board: NSPasteboard? = nil
+        ) async -> Outcome {
+            guard !sending else { return .failed("Already sending") }
+            let pasteboard = board ?? Clipboard.board
+            let inboxStore = store ?? LocalInboxStore(directory: LocalInboxStore.directory)
+            let startLocal = readyLocal ?? { try await LocalInbox.shared.ready() }
+            sending = true
+            errorMessage = nil
+            let inputs = shots.map(DesktopBatch.Input.init)
+            let batch: DesktopBatch
+            do {
+                batch = try await Task.detached(priority: .userInitiated) {
+                    try DesktopBatch(inputs, note: note, target: target)
+                }.value
+            } catch {
+                sending = false
+                sendFailed(error)
+                return .failed(errorMessage ?? error.localizedDescription)
+            }
+
+            var resolvedClient = client
+            if resolvedClient == nil, useDefaultLocalFallback, BridgeSettings.address == BridgeSettings.defaultURL {
+                resolvedClient = try? await startLocal()
+            } else if let existing = resolvedClient, existing.isDefaultInbox {
+                _ = try? await startLocal()
+            }
+
+            if let bridge = resolvedClient {
+                do {
+                    var shouldFallback = false
+                    if checkLocalClients && bridge.isLocalInbox {
+                        let clients = try await bridge.connectedClients()
+                        let targets = try await bridge.targets()
+                        shouldFallback = clients.isEmpty && targets.isEmpty
+                    }
+                    if !shouldFallback {
+                        let result = try await bridge.send(batch)
+                        sending = false
+                        Clipboard.write(string: result.prompt, to: pasteboard)
+                        let key = Usage.receiptKey(result.batchId, destination: bridge.base.absoluteString)
+                        shots.forEach { Usage.used($0.url, how: "send-to-ai", receipt: key) }
+                        if !Outside.isInert { LibraryIndex.shared.scheduleRescan() }
+                        ActivityLog.record(.sendToAI, ["count": shots.count, "pins": batch.pins.count])
+                        if result.dispatched == true, let name = result.targetName ?? target?.name {
+                            state = .sent("Sent to \(name). Prompt copied.")
+                        } else if target != nil {
+                            state = .sent("Saved to your inbox. Direct send failed. Paste the copied prompt into chat.")
+                        } else {
+                            state = .sent("Saved to your AI inbox. Paste the copied prompt into chat.")
+                        }
+                        NotificationCenter.default.post(name: .foveoBatchSent, object: nil)
+                        return .sent(result)
+                    }
+                    state = .fallback
+                } catch {
+                    sendFailed(error)
+                    if case .fallback = state {
+                        // Fall through to local copy + queue below using the already-rendered batch.
+                    } else {
+                        sending = false
+                        return .failed(errorMessage ?? error.localizedDescription)
+                    }
+                }
+            } else {
+                state = .fallback
+            }
+
+            sending = false
+            do {
+                try await copyAndQueue(in: inboxStore, board: pasteboard, note: note, rendered: batch)
+                if !Outside.isInert { LibraryIndex.shared.scheduleRescan() }
+                NotificationCenter.default.post(name: .foveoBatchSent, object: nil)
+                if case .copied(let queued) = state {
+                    return .copiedFallback(queued: queued)
+                }
+                return .copiedFallback(queued: false)
+            } catch {
+                errorMessage = error.localizedDescription
+                return .failed(error.localizedDescription)
+            }
+        }
+
         func sendFailed(_ error: Error) {
             switch error as? BridgeError {
             case .unauthorized, .unreachable, .notPaired, .rejected:
@@ -197,9 +515,10 @@ struct SendPopover: View {
         }
     }
 
-    init(session: Session, dismiss: @escaping () -> Void = {}) {
+    init(session: Session, dismiss: @escaping () -> Void = {}, onSent: (([Shot], Bool) -> Void)? = nil) {
         self.session = session
         self.dismiss = dismiss
+        self.onSent = onSent
     }
 
     private var shots: [Shot] { session.shots }
@@ -291,7 +610,15 @@ struct SendPopover: View {
         .fixedSize(horizontal: false, vertical: true)
         .task {
             guard Outside.allows("send-to-ai") else { return }
-            if case .fallback = session.state { return await fallback() }
+            if case .copied = session.state {
+                try? await Task.sleep(for: .seconds(5))
+                if !Task.isCancelled { dismiss() }
+                return
+            }
+            if case .fallback = session.state {
+                if session.errorMessage == nil { await fallback() }
+                return
+            }
             guard case .checking = session.state, let bridge = session.client else { return }
             do {
                 if bridge.isDefaultInbox { _ = try await LocalInbox.shared.ready() }
@@ -323,7 +650,8 @@ struct SendPopover: View {
         do {
             try await session.copyAndQueue(in: LocalInboxStore(directory: LocalInboxStore.directory),
                                            board: Clipboard.board, note: note, rendered: rendered)
-            LibraryIndex.shared.scheduleRescan()
+            if !Outside.isInert { LibraryIndex.shared.scheduleRescan() }
+            NotificationCenter.default.post(name: .foveoBatchSent, object: nil)
             try await Task.sleep(for: .seconds(5))
             dismiss()
         } catch {
@@ -332,42 +660,29 @@ struct SendPopover: View {
     }
 
     private func send() {
-        guard session.canSend, let bridge = session.client else { return }
-        session.sending = true
-        session.errorMessage = nil
-        let inputs = shots.map(DesktopBatch.Input.init)
+        guard session.canSend else { return }
+        let keep = NSEvent.modifierFlags.contains(.option)
         let note = note, target = session.target
         Task {
-            defer { session.sending = false }
-            do {
-                let batch = try await Task.detached(priority: .userInitiated) {
-                    try DesktopBatch(inputs, note: note, target: target)
-                }.value
-                let result: BridgeReceipt
-                do { result = try await bridge.send(batch) }
-                catch {
-                    session.sendFailed(error)
-                    if case .fallback = session.state {
-                        session.sending = false
-                        await fallback(batch)
+            let outcome = await session.deliver(note: note, target: target)
+            switch outcome {
+            case .sent(let receipt):
+                if let onSent {
+                    if target != nil, receipt.dispatched != true {
+                        try? await Task.sleep(for: .seconds(1.6))
                     }
-                    return
-                }
-                Clipboard.write(string: result.prompt)
-                let key = Usage.receiptKey(result.batchId, destination: bridge.base.absoluteString)
-                shots.forEach { Usage.used($0.url, how: "send-to-ai", receipt: key) }
-                LibraryIndex.shared.scheduleRescan()
-                ActivityLog.record(.sendToAI, ["count": shots.count, "pins": batch.pins.count])
-                if result.dispatched == true, let name = result.targetName ?? target?.name {
-                    session.state = .sent("Sent to \(name). Prompt copied.")
-                } else if target != nil {
-                    session.state = .sent("Saved to your inbox. Direct send failed. Paste the copied prompt into chat.")
+                    dismiss()
+                    onSent(shots, keep)
                 } else {
-                    session.state = .sent("Saved to your AI inbox. Paste the copied prompt into chat.")
+                    try? await Task.sleep(for: .seconds(1.6))
+                    dismiss()
                 }
-                try? await Task.sleep(for: .seconds(1.6))
+            case .copiedFallback:
+                try? await Task.sleep(for: .seconds(5))
                 dismiss()
-            } catch { session.sendFailed(error) }
+            case .failed:
+                break
+            }
         }
     }
 }

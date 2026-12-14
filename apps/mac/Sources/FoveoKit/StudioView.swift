@@ -103,7 +103,8 @@ struct StudioView: View {
         EditorView(model: canvas.model, canvas: canvas, copy: canvas.onCopy,
                    flatten: { state.finish(then: Actions.flatten) }, done: canvas.onDone,
                    activity: activity, inline: true,
-                   backTitle: state.page == .inbox ? "AI Inbox" : "Captures")
+                   backTitle: state.page == .inbox ? "AI Inbox" : "Captures",
+                   sent: { _ = state.completeSend() })
             .onAppear { DispatchQueue.main.async { canvas.window?.makeFirstResponder(canvas) } }
     }
 }
