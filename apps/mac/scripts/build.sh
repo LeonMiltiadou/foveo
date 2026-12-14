@@ -82,7 +82,8 @@ if [ "${SKIP_SIGN:-0}" != "1" ]; then
   codesign "${SIGN_FLAGS[@]}" "$SPARKLE_B/Updater.app"
   codesign "${SIGN_FLAGS[@]}" "$APP/Contents/Frameworks/Sparkle.framework"
   codesign "${SIGN_FLAGS[@]}" "$APP/Contents/MacOS/foveo-mcp"
-  codesign "${SIGN_FLAGS[@]}" "$APP"
+  # The app's own entitlements (mic for the optional on-device voice note) go on the app alone.
+  codesign "${SIGN_FLAGS[@]}" --entitlements Resources/Foveo.entitlements "$APP"
   codesign --verify --deep --strict --verbose=2 "$APP"
   if [ -n "$IDENTITY" ]; then echo "Built $APP (signed with a certificate)"; else echo "Built $APP (ad-hoc signed)"; fi
 fi

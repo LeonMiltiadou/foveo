@@ -47,15 +47,24 @@ enum Actions {
         }
     }
 
-    /// Opens the editor for a still. Other files open in their default app.
+    /// Opens the editor for a still, the Video Review & Pin editor for a recording, and anything else
+    /// (a GIF) in its default app.
     static func edit(_ shot: Shot) {
         note(.edit, shot)
-        guard shot.isStill else {
-            guard Outside.allows("default-app") else { return }
-            NSWorkspace.shared.open(shot.url)
-            return
-        }
+        if shot.isVideo { return VideoEditorWindowController.open(shot) }
+        guard shot.isStill else { return openInDefaultApp(shot) }
         EditorWindowController.open(shot)
+    }
+
+    /// QuickTime Player (or whatever opens it) for a recording; a secondary action beside Review.
+    static func openInDefaultApp(_ shot: Shot) {
+        guard Outside.allows("default-app") else { return }
+        NSWorkspace.shared.open(shot.url)
+    }
+
+    static func reveal(_ shot: Shot) {
+        guard Outside.allows("finder") else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([shot.url])
     }
 
     // MARK: Helpers

@@ -65,9 +65,13 @@ struct ShotCard: View {
                             Label("Pin", systemImage: "pin")
                         }.help("Pin notes and annotate")
                     }
+                    if shot.isVideo {
+                        Button { Actions.edit(shot) } label: { Label("Review", systemImage: "film.stack") }
+                            .help("Pick keyframes, pin moments and redact. Right-click for Open, Reveal and Copy File")
+                    }
                     Button { Actions.copy(shot) } label: { Label("Copy", systemImage: "doc.on.doc") }
-                        .help("Copy and dismiss. Hold ⌥ to keep it on the stack")
-                    if shot.isStill {
+                        .help(shot.isVideo ? "Copy the recording file and dismiss" : "Copy and dismiss. Hold ⌥ to keep it on the stack")
+                    if shot.isStill || shot.isVideo {
                         SendToAI(shots: [shot], placement: .card, showing: $sending, onSent: { shots, keep in
                             store.finish(shots, message: "Sent", keep: keep)
                         })
@@ -76,15 +80,13 @@ struct ShotCard: View {
                     } else {
                         Button { Actions.edit(shot) } label: { Label("Open", systemImage: "play.rectangle") }
                             .help("Open in its default app")
-                        Button {
-                            if Outside.allows("finder") { NSWorkspace.shared.activateFileViewerSelecting([shot.url]) }
-                        } label: { Label("Reveal", systemImage: "folder") }
+                        Button { Actions.reveal(shot) } label: { Label("Reveal", systemImage: "folder") }
                             .help("Show in Finder")
                     }
                 }.buttonStyle(QuietButton()).labelStyle(CardAction())
             }.padding(10)
 
-            if hovering, let count = shot.markup?.pins.count, count > 0 {
+            if hovering, let count = shot.markup?.pinCount, count > 0 {
                 HStack(spacing: 5) {
                     Circle().fill(FoveoTheme.pin).frame(width: 6, height: 6)
                     Text("\(count) pin\(count == 1 ? "" : "s")")

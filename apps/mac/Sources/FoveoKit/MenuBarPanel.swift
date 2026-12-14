@@ -39,10 +39,10 @@ struct MenuBarPanel: View {
     static func recent(_ items: [LibraryIndex.Item], stack: [Shot]) -> [LibraryIndex.Item] {
         // The index can still be scanning when a capture lands.
         var seen = Set<URL>()
-        let pending = stack.filter { $0.isStill && $0.exists }.map {
-            LibraryIndex.Item(url: $0.url, kind: .still, created: $0.created, folder: nil)
+        let pending = stack.filter { ($0.isStill || $0.isVideo) && $0.exists }.map {
+            LibraryIndex.Item(url: $0.url, kind: $0.isVideo ? .video : .still, created: $0.created, folder: nil)
         }
-        let newest = items.lazy.filter { $0.kind == .still }.prefix(3)
+        let newest = items.lazy.filter { $0.kind != .gif }.prefix(3)
         return Array((newest + pending).sorted { $0.created > $1.created }
             .filter { seen.insert($0.url).inserted }.prefix(3))
     }

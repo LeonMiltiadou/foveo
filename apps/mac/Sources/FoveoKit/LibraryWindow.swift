@@ -122,25 +122,26 @@ struct CapturesPane: View {
                 show("Added to stack")
             } label: { Label("Add to Stack", systemImage: "square.stack") }
                 .help("Put back on the floating stack")
-            let recordings = !LibraryActions.canSend(chosen)
+            let files = chosen.contains { $0.kind != .still }
             Button { show(LibraryActions.copy(chosen) ? "Copied" : "Couldn’t prepare images") } label: {
-                Label(recordings ? "Copy File" : "Copy", systemImage: "doc.on.doc")
-            }.help(recordings ? "Copy the file to paste into a chat or Finder" : "Copy")
+                Label(files ? "Copy File" : "Copy", systemImage: "doc.on.doc")
+            }.help(files ? "Copy the file to paste into a chat or Finder" : "Copy")
             if chosen.count == 1, let first = chosen.first {
                 Button { LibraryActions.open(first) } label: {
-                    Label(first.kind == .still ? "Annotate" : "Open",
-                          systemImage: first.kind == .still ? "pencil.tip" : "play.rectangle")
-                }.help(first.kind == .still ? "Pin and annotate" : "Open in its default app")
+                    Label(LibraryActions.openTitle(first.kind), systemImage: LibraryActions.openSymbol(first.kind))
+                }.help(LibraryActions.openHelp(first.kind))
             }
-            if recordings {
+            if files {
                 Button { LibraryActions.reveal(chosen) } label: {
                     Label("Reveal", systemImage: "folder")
                 }.help("Show in Finder")
-                Image(systemName: "info.circle").foregroundStyle(.secondary)
-                    .help("Recordings can’t be pinned yet. Copy the file or capture a still to send it to your agent.")
-            } else {
+            }
+            if LibraryActions.canSend(chosen) {
                 SendToAI(shots: chosen.reversed().map { Shot(url: $0.url, created: $0.created, loadPreview: false) },
                          placement: .library, showing: $sending)
+            } else {
+                Image(systemName: "info.circle").foregroundStyle(.secondary)
+                    .help("GIFs can’t be sent yet. Copy the file, or capture a still to send it to your agent.")
             }
         }
         .buttonStyle(StudioButton(small: true))
@@ -378,13 +379,37 @@ enum LibraryActions {
         Log.library.info("library.item-open kind=\(item.kind.rawValue, privacy: .public)")
         ActivityLog.record(.libraryOpenItem, ["kind": item.kind.rawValue])
         let shot = Shot(url: item.url, created: item.created)
-        if item.kind == .still { FoveoStudioWindow.edit(shot) }
-        else { Actions.edit(shot) }
+        if item.kind == .gif { Actions.edit(shot) }
+        else { FoveoStudioWindow.edit(shot) }
     }
 
-    /// Only stills can carry pins and go to an agent. Recordings get Copy File, Open and Reveal.
+    static func openTitle(_ kind: LibraryIndex.Item.Kind) -> String {
+        switch kind {
+        case .still: "Annotate"
+        case .video: "Review"
+        case .gif: "Open"
+        }
+    }
+
+    static func openSymbol(_ kind: LibraryIndex.Item.Kind) -> String {
+        switch kind {
+        case .still: "pencil.tip"
+        case .video: "film.stack"
+        case .gif: "play.rectangle"
+        }
+    }
+
+    static func openHelp(_ kind: LibraryIndex.Item.Kind) -> String {
+        switch kind {
+        case .still: "Pin and annotate"
+        case .video: "Pick keyframes, pin moments and redact"
+        case .gif: "Open in its default app"
+        }
+    }
+
+    /// Stills and recordings go to an agent (a recording as its keyframes). GIFs get Copy File and Reveal.
     static func canSend(_ items: [LibraryIndex.Item]) -> Bool {
-        !items.isEmpty && items.allSatisfy { $0.kind == .still }
+        !items.isEmpty && items.allSatisfy { $0.kind != .gif }
     }
 
     static func reveal(_ items: [LibraryIndex.Item]) {
@@ -431,7 +456,12 @@ enum LibraryMenu {
         menu.autoenablesItems = false
         let noun = items.count == 1 ? "" : " \(items.count) Shots"
         if let one = items.count == 1 ? items.first : nil {
-            menu.addItem(ClosureMenuItem(title: "Open") { LibraryActions.open(one) })
+            menu.addItem(ClosureMenuItem(title: one.kind == .video ? "Review & Pin" : "Open") { LibraryActions.open(one) })
+            if one.kind == .video {
+                let shot = Shot(url: one.url, created: one.created, loadPreview: false)
+                menu.addItem(ClosureMenuItem(title: "Open in Default App") { Actions.openInDefaultApp(shot) })
+                menu.addItem(ClosureMenuItem(title: "Reveal in Finder") { Actions.reveal(shot) })
+            }
         }
         menu.addItem(ClosureMenuItem(title: "Copy\(noun)") {
             notify(LibraryActions.copy(items) ? (items.count == 1 ? "Copied" : "Copied \(items.count) shots") : "Couldn't prepare images")

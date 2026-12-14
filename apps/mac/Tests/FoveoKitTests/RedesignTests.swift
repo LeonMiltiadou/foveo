@@ -101,16 +101,20 @@ struct RedesignTests {
                 == "Last paired with This Mac. Pair again so your browser follows studio.")
     }
 
-    @Test func recordingsOfferFileActionsInsteadOfSend() throws {
+    /// Recordings go to an agent as keyframes and open in Review; only GIFs stay file-only.
+    @Test func recordingsSendAsKeyframesAndGIFsStayFiles() throws {
         let folder = try TempFolder()
         let still = LibraryIndex.Item(url: try folder.file("a.png"), kind: .still, created: Date(), folder: nil)
         let movie = LibraryIndex.Item(url: folder.url.appendingPathComponent("b.mov"), kind: .video,
                                       created: Date(), folder: nil)
+        let gif = LibraryIndex.Item(url: folder.url.appendingPathComponent("c.gif"), kind: .gif, created: Date(), folder: nil)
         #expect(LibraryIndex.kind(of: movie.url) == .video)
         #expect(LibraryActions.canSend([still]))
-        #expect(!LibraryActions.canSend([movie]))
-        #expect(!LibraryActions.canSend([still, movie]))
+        #expect(LibraryActions.canSend([movie]))
+        #expect(LibraryActions.canSend([still, movie]))
+        #expect(!LibraryActions.canSend([gif]))
         #expect(!LibraryActions.canSend([]))
+        #expect(LibraryActions.openTitle(.video) == "Review")
     }
 
     @Test func cropIsKeptAsAnEditAndAppliedOnExport() throws {

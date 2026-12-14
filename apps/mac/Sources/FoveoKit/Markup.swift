@@ -209,6 +209,8 @@ struct Markup: Codable, Equatable {
 
     /// Keep the pin instructions and the visible portion of each baked badge for later sends.
     var flattenedPins: [Annotation]?
+    /// A screen recording's keyframes, timestamped pins, redactions and voice note.
+    var video: VideoEdits?
 
     /// The visible part of the image: the crop, clamped to the image, or all of it.
     func content(in imageSize: CGSize) -> CGRect {
@@ -254,7 +256,10 @@ struct Markup: Codable, Equatable {
     var pins: [Annotation] { (flattenedPins ?? []) + items.filter { $0.tool == .counter } }
 
     var hasEditableMarks: Bool { !items.isEmpty || beautify.enabled || crop != nil }
-    var isEmpty: Bool { !hasEditableMarks && flattenedPins == nil }
+    var isEmpty: Bool { !hasEditableMarks && flattenedPins == nil && (video?.isEmpty ?? true) }
+
+    /// Pins on a still, or on a recording's frames.
+    var pinCount: Int { pins.count + (video?.pins.count ?? 0) }
 
     /// Whether a shot has edits kept beside it (arrows, boxes, hidden secrets).
     static func hasEdits(_ url: URL) -> Bool {
