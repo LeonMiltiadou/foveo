@@ -1,0 +1,421 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import FoveoKit
+
+private struct ConnectedTestHub {
+    let folder: TempFolder
+    let hub: LocalHub
+    let url: URL
+    let client: BridgeClient
+
+    init() async throws {
+        folder = try TempFolder()
+        hub = LocalHub(directory: folder.url.appendingPathComponent(".foveo"))
+        url = try await hub.start()
+        client = try BridgeClient(url: url, manualToken: "", config: hub.store.config)
+        var request = URLRequest(url: url.appendingPathComponent("mcp"), timeoutInterval: 5)
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + client.token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let handshake: JSONObject = [
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": ["clientInfo": ["name": "claude-code"]]
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: handshake)
+        let (_, response) = try await BridgeClient.session.data(for: request)
+        try #require((response as? HTTPURLResponse)?.statusCode == 200)
+    }
+}
+
+@Suite(.serialized)
+@MainActor
+struct OneClickSendTests {
+    private func makeCapture(_ folder: TempFolder, name: String, pinNote: String, created: Date = Date()) throws -> URL {
+        let url = folder.url.appendingPathComponent(name + ".png")
+        let ctx = try #require(CGContext(
+            data: nil, width: 320, height: 180, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        ctx.setFillColor(CGColor(red: 0.94, green: 0.95, blue: 0.97, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 320, height: 180))
+        try ImageFile.writePNG(#require(ctx.makeImage()), to: url, pixelScale: 1)
+        try FileManager.default.setAttributes([.creationDate: created], ofItemAtPath: url.path)
+        Usage.noteSource(CaptureSource(app: "Foveo Studio", window: name), for: url)
+        let edits = Markup(items: [
+            Annotation(tool: .counter, points: [CGPoint(x: 88, y: 76)], color: .coral, width: 4, text: pinNote, number: 1)
+        ])
+        #expect(edits.save(for: url))
+        return url
+    }
+
+    @Test func oneClickSendOnCardAndExpandedStackAutoDismissesAndRespectsOption() async throws {
+        Outside.makeInert()
+        let bridge = try await ConnectedTestHub()
+        defer { bridge.hub.stop() }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+
+        let store = ShotStore()
+        store.animates = false
+        let firstURL = try makeCapture(bridge.folder, name: "Screenshot 1", pinNote: "Tighten card padding",
+                                       created: Date(timeIntervalSince1970: 100))
+        let secondURL = try makeCapture(bridge.folder, name: "Screenshot 2", pinNote: "Align header baseline",
+                                        created: Date(timeIntervalSince1970: 200))
+        let thirdURL = try makeCapture(bridge.folder, name: "Screenshot 3", pinNote: "Check dark border",
+                                       created: Date(timeIntervalSince1970: 300))
+        store.add(firstURL, created: Date(timeIntervalSince1970: 100))
+        store.add(secondURL, created: Date(timeIntervalSince1970: 200))
+        store.add(thirdURL, created: Date(timeIntervalSince1970: 300))
+        let top = try #require(store.shots.first)
+
+        // 1. Hold Option (keep: true): sends in 1 click, copies prompt, marks usage, flashes Sent, keeps card on stack.
+        let keptResult = await SendToAI.deliver(
+            shots: [top],
+            connect: { bridge.client },
+            store: bridge.hub.store,
+            board: board
+        )
+        guard case .sent(let keptReceipt) = keptResult.outcome else {
+            Issue.record("Expected 1-click send to succeed, got \(keptResult.outcome)")
+            return
+        }
+        #expect(keptReceipt.batchId == "#1")
+        #expect(board.string(forType: .string) == keptReceipt.prompt)
+        #expect(Usage.read(top.url).sentToAI != nil)
+        store.finish([top], message: "Sent", keep: true)
+        #expect(top.toast == Toast(text: "Sent", kind: .done))
+        try await Task.sleep(for: .milliseconds(Int(ShotStore.finishDelay * 1000) + 120))
+        #expect(store.shots.count == 3 && store.shots.first === top)
+
+        // 2. Normal 1-click Send on ShotCard (keep: false): flashes Sent and auto-dismisses after finishDelay.
+        let singleResult = await SendToAI.deliver(
+            shots: [top],
+            connect: { bridge.client },
+            store: bridge.hub.store,
+            board: board
+        )
+        guard case .sent(let singleReceipt) = singleResult.outcome else {
+            Issue.record("Expected 1-click send to succeed, got \(singleResult.outcome)")
+            return
+        }
+        #expect(singleReceipt.batchId == "#2")
+        #expect(board.string(forType: .string) == singleReceipt.prompt)
+        store.finish([top], message: "Sent", keep: false)
+        #expect(top.toast == Toast(text: "Sent", kind: .done))
+        try await Task.sleep(for: .milliseconds(Int(ShotStore.finishDelay * 1000) + 120))
+        #expect(store.shots.count == 2)
+        #expect(store.recent.first === top)
+
+        // 3. ExpandedStack 1-click Send All: sends oldest-first, flashes Sent 2, auto-dismisses all sent shots.
+        store.toggleExpanded()
+        #expect(store.expanded)
+        let allStills = store.stillsOldestFirst
+        #expect(allStills.map(\.url) == [firstURL, secondURL])
+        let allResult = await SendToAI.deliver(
+            shots: allStills,
+            connect: { bridge.client },
+            store: bridge.hub.store,
+            board: board
+        )
+        guard case .sent(let allReceipt) = allResult.outcome else {
+            Issue.record("Expected Send All to succeed, got \(allResult.outcome)")
+            return
+        }
+        #expect(allReceipt.batchId == "#3")
+        store.finish(allStills, message: "Sent \(allStills.count)", keep: false)
+        #expect(allStills.allSatisfy { $0.toast == Toast(text: "Sent 2", kind: .done) })
+        try await Task.sleep(for: .milliseconds(Int(ShotStore.finishDelay * 1000) + 120))
+        #expect(store.shots.isEmpty)
+        #expect(!store.expanded)
+        #expect(store.recent.count == 3)
+
+        // 4. Unpaired/offline 1-click Send falls back cleanly to local copy + queue (never fails silently).
+        let fallbackFolder = try TempFolder()
+        let fallbackStore = LocalInboxStore(directory: fallbackFolder.url.appendingPathComponent(".foveo"))
+        let offlineResult = await SendToAI.deliver(
+            shots: [top],
+            connect: { throw BridgeError.unreachable },
+            readyLocal: { throw BridgeError.unreachable },
+            store: fallbackStore,
+            board: board
+        )
+        #expect(offlineResult.outcome == .copiedFallback(queued: true))
+        #expect(board.data(forType: .png) != nil)
+        #expect(board.string(forType: .string)?.contains("Check dark border") == true)
+    }
+
+    @Test func popoverChevronSendWithTargetAndNoteAutoDismissesSentShots() async throws {
+        Outside.makeInert()
+        let bridge = try await ConnectedTestHub()
+        defer { bridge.hub.stop() }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+
+        let store = ShotStore()
+        store.animates = false
+        let url = try makeCapture(bridge.folder, name: "Chevron Shot", pinNote: "Fix button contrast")
+        store.add(url)
+        let shot = try #require(store.shots.first)
+
+        let target = BridgeTarget(id: "thread-mac-ux", name: "Mac UX Thread")
+        let session = SendPopover.Session(shots: [shot]) { bridge.client }
+        session.state = .connected([target])
+        session.target = target
+
+        let presentation = SendPresentation()
+        presentation.onSent = { shots, keep in
+            store.finish(shots, message: "Sent", keep: keep)
+        }
+        presentation.prepare(session) {}
+
+        let outcome = await session.deliver(
+            note: "Please verify both light and dark appearance.",
+            target: target,
+            store: bridge.hub.store,
+            board: board
+        )
+        guard case .sent(let receipt) = outcome else {
+            Issue.record("Expected popover send to succeed, got \(outcome)")
+            return
+        }
+        presentation.onSent?([shot], false)
+        #expect(receipt.batchId == "#1")
+        #expect(board.string(forType: .string) == receipt.prompt)
+        let stored = try bridge.hub.store.read().matching(["batchId": "#1", "status": "all"])
+        let batch = try #require(stored.batches["#1"])
+        #expect(batch.string("batchNote") == "Please verify both light and dark appearance.")
+        #expect(batch.string("targetId") == "thread-mac-ux")
+        #expect(batch.string("targetName") == "Mac UX Thread")
+
+        try await Task.sleep(for: .milliseconds(Int(ShotStore.finishDelay * 1000) + 120))
+        #expect(store.shots.isEmpty)
+        #expect(store.recent.first === shot)
+    }
+
+    @Test func standaloneEditorSendSavesEditsDismissesShotFromStackAndClosesWindow() async throws {
+        Outside.makeInert()
+        let bridge = try await ConnectedTestHub()
+        defer { bridge.hub.stop() }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+
+        let shared = ShotStore.shared
+        let previousAnimates = shared.animates
+        shared.animates = false
+        defer {
+            shared.clearAll()
+            shared.animates = previousAnimates
+        }
+
+        let url = try makeCapture(bridge.folder, name: "Standalone Editor", pinNote: "Original note")
+        shared.add(url)
+        let stackShot = try #require(shared.shots.first { $0.url == url })
+        let model = try #require(EditorModel(shot: stackShot))
+        let controller = EditorWindowController(model: model)
+        let window = try #require(controller.window)
+
+        var closed = false
+        let closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main
+        ) { _ in closed = true }
+        defer { NotificationCenter.default.removeObserver(closeObserver) }
+
+        var returnedToPID: pid_t?
+        controller.returnTo = NSRunningApplication.current
+        controller.activateReturnApp = { app in returnedToPID = app.processIdentifier }
+
+        // Simulate an active uncommitted floating pin note edit right when the user presses Send / ⌘↩.
+        let pinID = try #require(model.markup.pins.first?.id)
+        controller.canvas.frame = CGRect(x: 0, y: 0, width: 640, height: 420)
+        controller.canvas.beginEditing(pinID, isNew: false)
+        controller.canvas.textEdit?.field.stringValue = "Committed on 1-click editor send"
+
+        let outcome = await controller.sendNow(
+            connect: { bridge.client },
+            store: bridge.hub.store,
+            board: board
+        )
+        guard case .sent(let receipt) = outcome else {
+            Issue.record("Expected standalone editor send to succeed, got \(String(describing: outcome))")
+            return
+        }
+        // Let the queued returnTo activation block drain on the main actor.
+        await Task.yield()
+
+        #expect(closed)
+        #expect(!shared.shots.contains { $0.url.standardizedFileURL == url.standardizedFileURL })
+        #expect(Markup.load(for: url)?.pins.first?.text == "Committed on 1-click editor send")
+        #expect(board.string(forType: .string) == receipt.prompt)
+        let storedPins = try bridge.hub.store.read().matching(["batchId": receipt.batchId, "status": "all"]).pins
+        #expect(storedPins.first?.string("note") == "Committed on 1-click editor send")
+        if !NSApp.windows.contains(where: { $0 !== window && $0.isVisible && $0.canBecomeMain }) {
+            #expect(returnedToPID == NSRunningApplication.current.processIdentifier)
+        }
+    }
+
+    @Test func inlineStudioEditorSendSavesEditsDismissesStackAndReturnsEditorToNil() async throws {
+        Outside.makeInert()
+        let bridge = try await ConnectedTestHub()
+        defer { bridge.hub.stop() }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let preferences = try TestPreferences.make()
+        defer { preferences.remove() }
+
+        let shared = ShotStore.shared
+        shared.animates = false
+        defer { shared.clearAll() }
+
+        let url = try makeCapture(bridge.folder, name: "Inline Studio Shot", pinNote: "Before inline edit")
+        shared.add(url)
+
+        let state = StudioState(defaults: preferences.defaults)
+        state.navigate(.inbox)
+        // Open using a distinct Shot instance (matching Library / AI Inbox "Open in Editor").
+        state.edit(Shot(url: url))
+        let canvas = try #require(state.editor)
+        let pinID = try #require(canvas.model.markup.pins.first?.id)
+        canvas.model.updateNote(pinID, text: "Saved from inline Studio send")
+
+        let outcome = await state.sendNow(
+            connect: { bridge.client },
+            store: bridge.hub.store,
+            board: board
+        )
+        guard case .sent(let receipt) = outcome else {
+            Issue.record("Expected inline Studio editor send to succeed, got \(String(describing: outcome))")
+            return
+        }
+        #expect(state.editor == nil)
+        #expect(state.page == .inbox)
+        #expect(!shared.shots.contains { $0.url.standardizedFileURL == url.standardizedFileURL })
+        #expect(Markup.load(for: url)?.pins.first?.text == "Saved from inline Studio send")
+        #expect(board.string(forType: .string) == receipt.prompt)
+        let storedPins = try bridge.hub.store.read().matching(["batchId": receipt.batchId, "status": "all"]).pins
+        #expect(storedPins.first?.string("note") == "Saved from inline Studio send")
+    }
+
+    @Test func studioInboxExposesCopyPromptOnResolvedRowsAndSendAgainRefreshesLive() async throws {
+        Outside.makeInert()
+        let bridge = try await ConnectedTestHub()
+        defer { bridge.hub.stop() }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+
+        let captureURL = try makeCapture(bridge.folder, name: "Inbox Capture", pinNote: "Initial pin note")
+        let shot = Shot(url: captureURL)
+
+        // Submit initial Mac batch (#1) and mark it resolved.
+        let firstSend = await SendToAI.deliver(
+            shots: [shot],
+            connect: { bridge.client },
+            store: bridge.hub.store,
+            board: board
+        )
+        guard case .sent(let firstReceipt) = firstSend.outcome else {
+            Issue.record("Expected initial send to succeed")
+            return
+        }
+        #expect(firstReceipt.batchId == "#1")
+        _ = try bridge.hub.store.resolve(["batchId": "#1"])
+
+        let activity = InboxActivity()
+        activity.destination = bridge.url.absoluteString
+        await activity.refreshNow { bridge.client }
+        let resolvedMacBatch = try #require(activity.recent.first)
+        #expect(resolvedMacBatch.status == .resolved)
+
+        let items = LibraryIndex.scan(
+            roots: [bridge.folder.url],
+            libraryRoot: bridge.folder.url,
+            saveFolder: bridge.folder.url,
+            usedDays: 3,
+            untouchedDays: 14
+        )
+        let macCaptures = activity.captures(for: resolvedMacBatch, in: items)
+        #expect(macCaptures.count == 1)
+
+        // Resolved Mac row exposes Send Again, Copy Prompt, and Open in Editor.
+        let macActions = StudioInbox.actions(for: resolvedMacBatch, captures: macCaptures)
+        #expect(macActions == .init(hasCopyPrompt: true, hasSendAgain: true, hasOpenInEditor: true, extraCaptureCount: 0))
+
+        // Resolved browser-only row (no local Mac captures) still exposes Copy Prompt.
+        let resolvedBrowserBatch = BatchSummary(
+            batchId: "#99",
+            status: .resolved,
+            readBy: "claude-code",
+            readAt: nil,
+            prompt: "Check Foveo batch #99 (get_pins).",
+            pinCount: 3,
+            createdAt: Date().ISO8601Format(),
+            title: "Settings — Web App"
+        )
+        let browserActions = StudioInbox.actions(for: resolvedBrowserBatch, captures: [])
+        #expect(browserActions == .init(hasCopyPrompt: true, hasSendAgain: false, hasOpenInEditor: false, extraCaptureCount: 0))
+
+        // Update saved markup on disk, then trigger Send Again from StudioInbox.
+        let updatedMarkup = Markup(items: [
+            Annotation(tool: .counter, points: [CGPoint(x: 120, y: 90)], color: .coral, width: 4,
+                       text: "Updated note for Send Again", number: 1)
+        ])
+        #expect(updatedMarkup.save(for: captureURL))
+
+        let resendOutcome = await StudioInbox.resend(
+            captures: macCaptures,
+            activity: activity,
+            connect: { bridge.client },
+            store: bridge.hub.store,
+            board: board
+        )
+        guard case .sent(let resentReceipt) = resendOutcome else {
+            Issue.record("Expected Send Again to succeed, got \(resendOutcome)")
+            return
+        }
+        #expect(resentReceipt.batchId == "#2")
+        #expect(board.string(forType: .string) == resentReceipt.prompt)
+        #expect(activity.recent.first?.batchId == "#2")
+        #expect(activity.recent.first?.status == .queued)
+        let resentPins = try bridge.hub.store.read().matching(["batchId": "#2", "status": "all"]).pins
+        #expect(resentPins.first?.string("note") == "Updated note for Send Again")
+    }
+
+    @Test func menuBarCopyFlashesCopiedAndAutoCloses() async throws {
+        Outside.makeInert()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+
+        let activity = InboxActivity()
+        activity.online = true
+        activity.clients = ["Claude Code"]
+        let open = BatchSummary(
+            batchId: "#7",
+            status: .queued,
+            readBy: nil,
+            readAt: nil,
+            prompt: "Check Foveo batch #7 (get_pins).",
+            pinCount: 2,
+            createdAt: Date().ISO8601Format()
+        )
+        activity.recent = [open]
+
+        var copiedID: String?
+        var closed = false
+        let task = MenuBarPanel.copyAndScheduleClose(
+            open,
+            to: board,
+            setCopied: { copiedID = $0 },
+            close: { closed = true }
+        )
+        #expect(copiedID == open.id)
+        #expect(!closed)
+        #expect(board.string(forType: .string) == open.prompt)
+
+        await task.value
+        #expect(closed)
+        #expect(copiedID == nil)
+    }
+}

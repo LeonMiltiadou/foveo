@@ -197,9 +197,11 @@ private struct ExpandedStack: View {
                 }
                 .frame(maxHeight: .infinity)
                 if !store.stillsOldestFirst.isEmpty {
-                    SendToAI(shots: store.stillsOldestFirst, placement: .header, showing: $sending)
-                        .onChange(of: sending) { store.sendPopoverOpen = sending }
-                        .onDisappear { if sending { store.sendPopoverOpen = false } }
+                    SendToAI(shots: store.stillsOldestFirst, placement: .header, showing: $sending, onSent: { shots, keep in
+                        store.finish(shots, message: shots.count == 1 ? "Sent" : "Sent \(shots.count)", keep: keep)
+                    })
+                    .onChange(of: sending) { store.sendPopoverOpen = sending }
+                    .onDisappear { if sending { store.sendPopoverOpen = false } }
                 }
                 Button {
                     store.toggleExpanded()

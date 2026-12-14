@@ -6,6 +6,7 @@ import Combine
 final class CanvasView: NSView, NSMenuItemValidation {
     let model: EditorModel
     var onCopy: () -> Void = {}
+    var onSend: () -> Void = {}
     var onDone: () -> Void = {}
 
     /// The text annotation being typed into, and the field floating over it.
@@ -247,7 +248,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
             return
         case KeyCode.returnKey, KeyCode.enter:
             if flags.contains(.command) {
-                if Outside.allows("send-to-ai") { model.sending = true }
+                if Outside.allows("send-to-ai") { onSend() }
             } else { onDone() }
             return
         default:

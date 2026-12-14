@@ -11,6 +11,8 @@ struct EditorView: View {
     @State var activity = InboxActivity()
     var inline = false
     var backTitle: String? = nil
+    var beforeSend: (() -> Bool)? = nil
+    var sent: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -103,7 +105,15 @@ struct EditorView: View {
             }
             .buttonStyle(StudioButton(small: true))
             .help("Copy with annotations and close (⌘C)")
-            SendToAI(shots: [model.shot], placement: .editor, showing: $model.sending)
+            SendToAI(
+                shots: [model.shot],
+                placement: .editor,
+                showing: $model.sending,
+                prepared: $model.preparedSend,
+                busy: $model.isSendingDirect,
+                beforeSend: { beforeSend?() ?? canvas.saveEdits() },
+                onSent: { _, _ in (sent ?? done)() }
+            )
             if !inline {
                 Button(action: done) {
                     Text("Done").font(.callout.weight(.medium)).padding(.horizontal, 8).frame(height: 28)

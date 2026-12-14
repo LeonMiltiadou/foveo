@@ -59,7 +59,7 @@ struct ShotCard: View {
                     }.transition(.opacity)
                 }
                 Spacer()
-                HStack(spacing: 2) {
+                HStack(spacing: 4) {
                     if shot.isStill {
                         Button { EditorWindowController.open(shot, pin: true) } label: {
                             Label("Pin", systemImage: "pin")
@@ -68,9 +68,11 @@ struct ShotCard: View {
                     Button { Actions.copy(shot) } label: { Label("Copy", systemImage: "doc.on.doc") }
                         .help("Copy and dismiss. Hold ⌥ to keep it on the stack")
                     if shot.isStill {
-                        SendToAI(shots: [shot], placement: .card, showing: $sending)
-                            .onChange(of: sending) { store.sendPopoverOpen = sending }
-                            .onDisappear { if sending { store.sendPopoverOpen = false } }
+                        SendToAI(shots: [shot], placement: .card, showing: $sending, onSent: { shots, keep in
+                            store.finish(shots, message: "Sent", keep: keep)
+                        })
+                        .onChange(of: sending) { store.sendPopoverOpen = sending }
+                        .onDisappear { if sending { store.sendPopoverOpen = false } }
                     } else {
                         Button { Actions.edit(shot) } label: { Label("Open", systemImage: "arrow.up.right.square") }
                     }
