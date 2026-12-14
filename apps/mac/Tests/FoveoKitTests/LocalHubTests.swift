@@ -292,7 +292,7 @@ extension BridgeTests {
         for attempt in 2...6 {
             _ = try await inbox.call("pair/redeem", ["code": "BAD-BAD"], status: attempt < 5 ? 401 : 429, auth: nil)
         }
-        let pair = try await inbox.client.chromePairURL()
+        let pair = try await inbox.client.browserPairURL()
         let (page, _) = try await BridgeClient.session.data(from: pair)
         #expect(String(decoding: page, as: UTF8.self).contains("data-foveo-pair=\"1\""))
         let html = String(decoding: page, as: UTF8.self)
@@ -306,6 +306,50 @@ extension BridgeTests {
         let matches = browser.string("token") == inbox.client.token
         #expect(matches)
         _ = try await inbox.call("pair/redeem", ["nonce": nonce], status: 401, auth: nil, origin: inbox.url.absoluteString)
+    }
+
+    @MainActor @Test func pairBrowserHandsLinkToDefaultBrowserAndReportsErrors() async throws {
+        Outside.makeInert()
+        let inbox = try await TestInbox()
+        var stopped = false
+        defer { if !stopped { inbox.hub.stop() } }
+
+        let setup = BridgeSetup(saved: inbox.url.absoluteString)
+        await setup.pairBrowser { _ in
+            Issue.record("Disconnected setup opened a browser link")
+            return false
+        }
+        #expect(setup.notice == nil)
+
+        setup.connected = true
+        setup.client = inbox.client
+        await setup.pairBrowser()
+        #expect(Outside.blocked.last == "pair-browser")
+        #expect(setup.notice == nil)
+
+        var opened: URL?
+        await setup.pairBrowser { url in
+            opened = url
+            return true
+        }
+        let link = try #require(opened)
+        #expect(link.path == "/pair")
+        #expect(setup.notice == "The link opens in your browser and expires in one minute.")
+        let nonce = try #require(link.fragment)
+        let redeemed = try await inbox.call("pair/redeem", ["nonce": nonce], auth: nil, origin: "chrome-extension://example")
+        #expect(redeemed.string("token") == inbox.client.token)
+
+        await setup.pairBrowser { _ in false }
+        #expect(setup.notice == "Couldn’t open your browser. Check your inbox connection and try again.")
+
+        inbox.hub.stop()
+        stopped = true
+        setup.notice = nil
+        await setup.pairBrowser { _ in
+            Issue.record("Unreachable inbox opened a browser link")
+            return false
+        }
+        #expect(setup.notice == "Couldn’t open your browser. Check your inbox connection and try again.")
     }
 
     @Test func preservesAnExistingCLITokenAndUnnumberedShots() async throws {

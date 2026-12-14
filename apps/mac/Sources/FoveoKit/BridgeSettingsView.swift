@@ -31,7 +31,7 @@ struct BridgeControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             destinationsSection
-            chromeCard
+            browserCard
             if let notice = setup.notice {
                 Text(notice).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -240,7 +240,7 @@ struct BridgeControls: View {
         }
     }
 
-    private var chromeCard: some View {
+    private var browserCard: some View {
         HStack(spacing: 12) {
             Image(systemName: "globe")
                 .font(.system(size: 15, weight: .medium))
@@ -248,13 +248,13 @@ struct BridgeControls: View {
                 .frame(width: 34, height: 34)
                 .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 2) {
-                Text("Chrome extension").fontWeight(.medium)
+                Text("Browser extension").fontWeight(.medium)
                 Text("Send browser elements and pins to the same inbox.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Button("Pair Chrome") { Task { await setup.pairChrome() } }
+            Button("Pair Browser") { Task { await setup.pairBrowser() } }
                 .buttonStyle(StudioButton(small: true))
                 .disabled(!setup.connected)
         }

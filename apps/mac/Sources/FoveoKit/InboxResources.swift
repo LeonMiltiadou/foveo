@@ -16,7 +16,7 @@ enum InboxResources {
         let page = String(source[start.lowerBound..<end.upperBound])
             .replacingOccurrences(of: "${escapedUrl}", with: base.absoluteString)
             .replacingOccurrences(of: #"(?i)run this in the source folder<br><code>\$\{retryCommand\}</code>"#,
-                                  with: "choose Pair Chrome Extension in Foveo.", options: .regularExpression)
+                                  with: "choose Pair Browser in Foveo.", options: .regularExpression)
             .replacingOccurrences(of: "in your terminal", with: "in Foveo")
             .replacingOccurrences(of: "from your terminal", with: "from Foveo")
         return Data(page.utf8)
