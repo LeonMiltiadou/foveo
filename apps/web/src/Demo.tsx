@@ -1,10 +1,11 @@
 import { batchPrompt } from '../../../packages/mcp/src/prompt';
 import { useEffect, useState, type ComponentProps } from 'react';
-import { ArrowDown, Check, ChevronDown, CornerDownLeft, Disc3, LockKeyhole, MousePointer2, RotateCcw, Send, ShoppingBag, X } from 'lucide-react';
+import { ArrowDownToLine, Check, ChevronDown, CornerDownLeft, Disc3, LockKeyhole, MousePointer2, RotateCcw, Send, ShoppingBag, X } from 'lucide-react';
 import { extractElementContext } from '../../../packages/extension/src/content/domContext';
 import { RecordSleeve } from './Record';
 
 const prompt = batchPrompt('#1');
+const macDownload = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.0/Foveo-0.1.0.dmg';
 
 function CheckoutButton(props: ComponentProps<'button'>) {
   return <button {...props}>Checkout</button>;
@@ -156,12 +157,12 @@ export function Demo() {
       <h1>Show exactly<br/>what you mean.</h1>
       <p>Pin a note to a screenshot or a web page. Ask a teammate or an AI agent a question, review a design or flag a bug.</p>
       <div className="actions">
-        <a className="button primary" href="#install">Get Foveo <ArrowDown size={16}/></a>
+        <a className="button primary" href={macDownload}>Download for Mac <ArrowDownToLine size={16}/></a>
         <button className="button" onClick={start}>
           <MousePointer2 size={16}/> Try the demo
         </button>
       </div>
-      <small>Free and open source for Mac and Chrome</small>
+      <small>macOS 14+ · Universal · Signed &amp; Notarized, 5 MB. <a href="#install">Chrome &amp; CLI</a></small>
     </section>
     <section id="demo" className="demo" aria-label="Interactive demo">
       <div className="demo-heading">

@@ -7,13 +7,13 @@ Share a screenshot from your Mac or pin part of a page in Chrome. Use your notes
 - [Chrome](packages/extension) captures elements and regions across scrolls, with selectors, component hints, computed styles, console errors and failed requests. Copy a prompt without pairing, or send annotated PNGs through MCP.
 - [Foveo for Mac](apps/mac) freezes the screen, stacks screenshots and picks up macOS screen recordings. Mark up a shot, cover sensitive pixels, add numbered notes and send one image or a whole stack to your agent.
 - [The local bridge](packages/mcp) already accepts desktop shots and stacks alongside Chrome batches. A desktop client can send just an annotated image and a note.
-- [The website](apps/web) has a playable record shop. Click the clipped Checkout button, save a note and try Send to Agent. The demo simulates the fix locally.
+- [The website](https://usefoveo.com) ([source](apps/web)) has a playable record shop. Click the clipped Checkout button, save a note and try Send to Agent. The demo simulates the fix locally.
 
 ## Install
 
 **Copy Prompt works without an agent or Node.js.**
 
-1. Choose **Get the Chrome extension** on the Foveo site and unzip the download. In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select the folder containing `manifest.json`.
+1. Choose **Get the Chrome extension** on [usefoveo.com](https://usefoveo.com/#install) and unzip the download. In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select the folder containing `manifest.json`.
 2. On a regular web page, open Foveo and click **Start Pin Mode**. Click an element or drag a box, type a note and press Enter. Choose **Copy Prompt** and paste it into any chat.
 
 To build the extension yourself, use Node.js 22 with npm. From the repository root, run `npm ci` and `npm run build:extension`, then load `packages/extension/dist` unpacked.
@@ -53,7 +53,14 @@ Setup supports Claude Code, Codex, Gemini, Cursor, Windsurf, Claude Desktop and 
 
 ### Mac
 
-On macOS 14 or newer with Xcode installed, run the following from the repository root.
+**[Download Foveo-0.1.0.dmg](https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.0/Foveo-0.1.0.dmg)** (macOS 14+ · Universal · Signed & Notarized · 5 MB)
+
+Open the DMG, drag **Foveo.app** to **Applications**, launch Foveo, and grant Screen Recording permission when prompted. Foveo Studio keeps your library in `~/Pictures/Foveo` by default. You can capture and annotate without connecting an agent.
+
+<details>
+<summary>Build from source</summary>
+
+On macOS 14 or newer with Xcode installed, run the following from the repository root:
 
 ```sh
 npm ci
@@ -65,7 +72,9 @@ swift test
 scripts/build.sh
 ```
 
-Open `build/Foveo.app` and grant Screen Recording permission when prompted. Foveo Studio keeps your library in `~/Pictures/Foveo` by default. You can capture and annotate without connecting an agent.
+Then open `build/Foveo.app`.
+
+</details>
 
 In Foveo Studio, open **AI & Chrome** and choose where your agent runs.
 

@@ -37,6 +37,9 @@ test('public /privacy page renders cleanly in light and dark modes with zero err
     await footerPrivacy.click();
     await expect(page).toHaveURL(/\/privacy$/);
     await expect(page).toHaveTitle('Privacy Policy | Foveo');
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://usefoveo.com/privacy');
+    await expect(page.locator('meta[property="og:url"]')).toHaveAttribute('content', 'https://usefoveo.com/privacy');
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute('content', 'https://usefoveo.com/og-image.png');
     await expect(page.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeVisible();
 
     for (const perm of ['activeTab', 'scripting', 'storage', 'tabs', '<all_urls>']) {

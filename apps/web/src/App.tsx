@@ -5,6 +5,7 @@ import extensionZip from '../../../packages/extension/foveo-extension.zip?url';
 import { Demo } from './Demo';
 
 const repo = 'https://github.com/LeonMiltiadou/foveo';
+const macDownload = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.0/Foveo-0.1.0.dmg';
 const npmPackage = 'https://www.npmjs.com/package/foveo';
 const command = 'npx foveo init';
 
@@ -31,11 +32,14 @@ function Setup() {
       <article className="mac-setup">
         <h3><Monitor/> Foveo for Mac <kbd>⇧⌘A</kbd></h3>
         <p>Capture any window or region. Mark up a single shot or send a stack with numbered notes.</p>
-        <a className="button" href={repo + '#mac'}>Build from source <ArrowUpRight size={16}/></a>
-        <p>Requires macOS 14 or later and Xcode. Once Foveo is in Applications, connect your editor.</p>
+        <a className="button primary" href={macDownload}>
+          Download for Mac <ArrowDownToLine size={16}/>
+        </a>
+        <p>macOS 14+ · Universal · Signed &amp; Notarized · 5 MB. Drag Foveo to Applications, then connect your editor.</p>
         <div className="editors">
           <a href={cursorInstall}>Add to Cursor <ArrowUpRight size={14}/></a>
           <a href={vscodeInstall}>Add to VS Code <ArrowUpRight size={14}/></a>
+          <a href={repo + '#mac'}>Build from source <ArrowUpRight size={14}/></a>
         </div>
       </article>
       <article>
