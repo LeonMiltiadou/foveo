@@ -95,7 +95,9 @@ node packages/mcp/dist/cli.js --daemon
 
 ### Recent AI Inbox
 
-Chrome shows the last three batches and lets you copy their prompts again. Authenticated `GET /batches?limit=20` returns the newest first (default 20, maximum 100). Each entry includes `batchId`, `status`, `prompt`, `pinCount`, `source`, `title` and `createdAt`.
+Chrome shows the last three batches and lets you copy their prompts again. Authenticated `GET /batches?limit=20` returns the newest first (default 20, maximum 100). Each entry includes `batchId`, `status`, `readBy`, `readAt`, `prompt`, `pinCount`, `createdAt`, `title`, `source`, `sourceLabel`, `hasThumbnail`, `pins` (sorted by `number` ascending), and optional `pageUrl`, `note`, `targetName`, and `resolvedAt`.
+
+Paired devices and the bridge owner can also call `GET /batches/thumbnail?batchId=%231` (returns `image/png`), `POST /batches/resolve` (`{ "batchId": "#1" }`), `POST /batches/reopen` (`{ "batchId": "#1" }`), and `POST /batches/clear-resolved` (removes resolved batches and prunes unreferenced PNG captures from disk). Resolved batches older than 7 days (`FOVEO_RETENTION_DAYS`, `0` to disable) are pruned automatically, and open batches untouched past 7 days auto-archive to `resolved`.
 
 A batch starts as `queued`. The first `get_pins` that returns open feedback records `readAt` and `readBy` and changes it to `read`. A directory listing and HTTP polling leave it alone. Resolving the last open pin or a desktop shot without pins changes it to `resolved`.
 
@@ -149,3 +151,4 @@ Pass `--targets-url <base-url>` (or `FOVEO_TARGETS_URL`) and optional `--targets
 - `FOVEO_DIR` or `FOVEO_HOME` (in that order): store and config directory (default: `~/.foveo`)
 - `FOVEO_TARGETS_URL`: optional targets/dispatch webhook base URL
 - `FOVEO_TARGETS_TOKEN`: optional Bearer token sent to the targets webhook
+- `FOVEO_RETENTION_DAYS`: automatic inbox retention window in days (default: `7`, `0` disables auto-pruning)

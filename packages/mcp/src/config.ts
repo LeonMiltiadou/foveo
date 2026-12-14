@@ -7,6 +7,7 @@ import type { BridgeConfig, RuntimePaths } from './types.js';
 export const DEFAULT_PORT = 47832;
 export const BRIDGE_HOST = '127.0.0.1';
 export const SERVER_VERSION = '0.1.0';
+export const DEFAULT_RETENTION_DAYS = 7;
 
 export function resolveBaseDir(overrideDir?: string): string {
   return overrideDir || process.env.FOVEO_DIR || process.env.FOVEO_HOME || path.join(os.homedir(), '.foveo');
@@ -44,6 +45,20 @@ export function resolveTargetsUrl(overrideUrl?: string): string | undefined {
 export function resolveTargetsToken(overrideToken?: string): string | undefined {
   const raw = (overrideToken ?? process.env.FOVEO_TARGETS_TOKEN ?? '').trim();
   return raw || undefined;
+}
+
+export function resolveRetentionDays(overrideDays?: number): number {
+  if (typeof overrideDays === 'number' && Number.isFinite(overrideDays)) {
+    return overrideDays <= 0 ? 0 : overrideDays;
+  }
+  const raw = process.env.FOVEO_RETENTION_DAYS;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return DEFAULT_RETENTION_DAYS;
 }
 
 export function getRuntimePaths(overrideDir?: string): RuntimePaths {
