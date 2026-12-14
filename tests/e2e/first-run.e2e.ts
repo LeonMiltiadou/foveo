@@ -36,6 +36,12 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
     await page.goto(url);
     page.setDefaultTimeout(7500);
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://usefoveo.com/');
+    await expect(page.locator('meta[property="og:url"]')).toHaveAttribute('content', 'https://usefoveo.com/');
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute('content', 'https://usefoveo.com/og-image.png');
+    await expect(page.locator('meta[name="twitter:image"]')).toHaveAttribute('content', 'https://usefoveo.com/og-image.png');
+    const macDmgUrl = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.0/Foveo-0.1.0.dmg';
+    await expect(page.locator('.intro').getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
     await tryDemo(page);
     const download = page.waitForEvent('download');
     await page.getByRole('link', { name: 'Get the Chrome extension' }).click();
@@ -115,6 +121,8 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await page.locator('.fvo-done-btn').click();
 
     const install = page.locator('#install');
+    await expect(install.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
+    await expect(install).toContainText('macOS 14+ · Universal · Signed & Notarized');
     await expect(install).toContainText('Copy Prompt works without pairing');
     await expect(install.locator('details')).not.toHaveAttribute('open', '');
     await install.locator('summary').click();

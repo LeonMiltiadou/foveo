@@ -1,11 +1,11 @@
 cask "foveo" do
   version "0.1.0"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "2588928b6260e8fd68b4898126b890cf7e11d3088e05d1d3cd22b201e84a948e"
 
   url "https://github.com/LeonMiltiadou/foveo/releases/download/v#{version}/Foveo-#{version}.dmg"
   name "Foveo"
   desc "Visual context, screenshot annotations, and pin batches for AI coding agents"
-  homepage "https://github.com/LeonMiltiadou/foveo"
+  homepage "https://usefoveo.com"
 
   livecheck do
     url :url
