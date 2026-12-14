@@ -10,6 +10,7 @@ enum DefaultsKey {
     static let tidyAfterDays = "tidyAfterDays"
     static let cleanupUsedDays = "cleanupUsedDays"
     static let takeOverArea = "takeOverArea"
+    static let disabledShortcuts = "disabledShortcuts"
     static let keepNativeThumbnail = "leaveNativeThumbnail"
     static let welcomed = "welcomed.v2"
     static let libraryAdopted = "library.adopted"
@@ -32,7 +33,7 @@ enum AppSettings {
             DefaultsKey.shrinkDelay: 10.0,
             DefaultsKey.tidyAfterDays: 14,
             DefaultsKey.cleanupUsedDays: 3,
-            DefaultsKey.takeOverArea: true,
+            DefaultsKey.takeOverArea: false,
         ])
     }
 
@@ -68,6 +69,22 @@ enum AppSettings {
     static var takeOverArea: Bool {
         get { d.bool(forKey: DefaultsKey.takeOverArea) }
         set { d.set(newValue, forKey: DefaultsKey.takeOverArea) }
+    }
+
+    static func isShortcutEnabled(_ key: HotKeys.Key, in defaults: UserDefaults = .standard) -> Bool {
+        if key == .four { return defaults.bool(forKey: DefaultsKey.takeOverArea) }
+        let disabled = Set(defaults.stringArray(forKey: DefaultsKey.disabledShortcuts) ?? [])
+        return !disabled.contains(key.storageKey)
+    }
+
+    static func setShortcutEnabled(_ key: HotKeys.Key, _ enabled: Bool, in defaults: UserDefaults = .standard) {
+        if key == .four {
+            defaults.set(enabled, forKey: DefaultsKey.takeOverArea)
+            return
+        }
+        var disabled = Set(defaults.stringArray(forKey: DefaultsKey.disabledShortcuts) ?? [])
+        if enabled { disabled.remove(key.storageKey) } else { disabled.insert(key.storageKey) }
+        defaults.set(disabled.sorted(), forKey: DefaultsKey.disabledShortcuts)
     }
 
     /// You turned the macOS floating thumbnail back on, so don't switch it off at launch.

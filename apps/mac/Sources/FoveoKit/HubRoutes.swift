@@ -8,10 +8,10 @@ final class HubRoutes {
     // Accessed only on the hub queue. Never infer a reader from the most recent handshake.
     private var sessions: [String: (name: String, seen: Date)] = [:]
 
-    // Helpers ping every five minutes. Allow two missed pings before hiding a crashed client.
+    // Keep initialized HTTP MCP sessions registered for the lifetime of the local hub;
+    // direct HTTP clients stay idle without periodic pings.
     private var clients: [JSONObject] {
-        let active = sessions.values.filter { $0.seen.timeIntervalSinceNow > -900 }
-        return Dictionary(grouping: active, by: \.name).map { name, visits in
+        Dictionary(grouping: sessions.values, by: \.name).map { name, visits in
             ["name": name, "lastSeenAt": visits.map(\.seen).max()!.ISO8601Format()]
         }.sorted { $0.string("name") < $1.string("name") }
     }
@@ -50,7 +50,9 @@ final class HubRoutes {
             guard body.count == 1 else { return .error(400) }
             if let nonce = body["nonce"] as? String {
                 guard origin != nil else { return .error(403) }
-                guard pairing.consumeNonce(nonce) else { return .error(401) }
+                guard pairing.consumeNonce(nonce) else {
+                    return try .json(["ok": false, "error": "Pairing link expired"], 401)
+                }
             } else if let code = body["code"] as? String {
                 let status = pairing.consumeCode(code)
                 guard status == 200 else { return try .json(["error": status == 429 ? "rate_limited" : "invalid"], status) }
@@ -101,7 +103,8 @@ final class HubRoutes {
         case ("GET", "/targets"): return try .json(["enabled": false, "targets": []])
         case ("POST", "/pair/create"):
             let nonce = try pairing.createNonce()
-            return try .json(["ok": true, "nonce": nonce, "pairUrl": "\(base)/pair#\(nonce)", "expiresInMs": 60000], 201)
+            return try .json(["ok": true, "nonce": nonce, "pairUrl": "\(base)/pair#\(nonce)",
+                              "expiresInMs": HubPairing.nonceTTLMs], 201)
         case ("POST", "/pair/code"):
             let body = try request.json()
             guard body["ttlMs"] == nil || body["ttlMs"] is Int else { return .error(400) }
@@ -121,7 +124,10 @@ final class HubRoutes {
             let message = try request.json()
             let id = request.headers["mcp-session-id"] ?? ""
             if sessions[id] != nil { sessions[id]?.seen = Date() }
-            let mcp = InboxMCP(store: store, reader: sessions[id]?.name ?? "AI")
+            let mcp = InboxMCP(store: store, reader: sessions[id]?.name ?? "AI") { [self] in
+                let nonce = try pairing.createNonce()
+                return ("\(base)/pair#\(nonce)", HubPairing.nonceTTLMs)
+            }
             guard let reply = mcp.handle(message) else { return HubResponse(status: 202) }
             var response = try HubResponse.json(reply)
             if message.string("method") == "initialize", reply["result"] != nil,
@@ -147,6 +153,9 @@ final class HubRoutes {
 }
 
 struct HubPairing {
+    static let nonceTTLSeconds: TimeInterval = 300
+    static let nonceTTLMs = 300_000
+
     private var nonces = [String: Date]()
     private var codes = [String: Date]()
     private var failures = [Date]()
@@ -159,7 +168,7 @@ struct HubPairing {
     mutating func createNonce(now: Date = Date()) throws -> String {
         Self.prune(&nonces, now: now)
         let nonce = try randomHex(16)
-        nonces[nonce] = now.addingTimeInterval(60)
+        nonces[nonce] = now.addingTimeInterval(Self.nonceTTLSeconds)
         return nonce
     }
 

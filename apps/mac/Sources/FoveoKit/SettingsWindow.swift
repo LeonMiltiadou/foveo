@@ -35,6 +35,24 @@ final class SettingsModel: ObservableObject {
         set { AppSettings.takeOverArea = newValue; changed("takeOverArea", newValue) }
     }
 
+    var hideNativeThumbnail: Bool {
+        get { !ScreenshotPrefs.nativeThumbnailEnabled }
+        set {
+            ScreenshotPrefs.setNativeThumbnail(!newValue)
+            AppSettings.keepNativeThumbnail = !newValue
+            changed("hideNativeThumbnail", newValue)
+        }
+    }
+
+    func shortcutEnabled(_ key: HotKeys.Key) -> Bool {
+        AppSettings.isShortcutEnabled(key)
+    }
+
+    func setShortcutEnabled(_ key: HotKeys.Key, _ enabled: Bool) {
+        AppSettings.setShortcutEnabled(key, enabled)
+        changed("shortcut.\(key.storageKey)", enabled)
+    }
+
     var openAtLogin: Bool {
         get { SMAppService.mainApp.status == .enabled }
         set {
@@ -68,7 +86,7 @@ final class SettingsModel: ObservableObject {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Use Folder"
-        panel.directoryURL = ScreenshotPrefs.captureFolder(for: saveFolder)
+        panel.directoryURL = saveFolder
         if panel.runModal() == .OK, let url = panel.url { setFolder(url) }
     }
 
@@ -199,22 +217,34 @@ struct SettingsContent: View {
                             .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     }
                     Hairline()
+                    row("Hide macOS floating thumbnail") {
+                        Toggle("", isOn: Binding(get: { model.hideNativeThumbnail }, set: { model.hideNativeThumbnail = $0 }))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
+                    Hairline()
                     row("Open Foveo when I log in") {
                         Toggle("", isOn: $model.openAtLogin)
                             .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     }
                 }
 
-                settingsSection("Shortcuts") {
+                settingsSection("Shortcuts", footer: "Toggle off any global shortcut you want to leave for other apps.") {
                     ForEach(HotKeys.Key.allCases, id: \.self) { key in
                         if key != HotKeys.Key.allCases.first { Hairline() }
-                        row(key.summary) { Keycap(key.label) }
+                        row(key.summary) {
+                            HStack(spacing: 10) {
+                                Keycap(key.label)
+                                Toggle(key.summary, isOn: Binding(
+                                    get: { model.shortcutEnabled(key) },
+                                    set: { model.setShortcutEnabled(key, $0) }
+                                ))
+                                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                            }
+                        }
                     }
                 }
 
-                let libraryFooter = ScreenshotPrefs.isSeparateLibrary(model.saveFolder.path)
-                    ? "Foveo saves to Pictures › Foveo. Choose Use Foveo Library to include macOS screenshots in the stack. Loose top-level shots clear automatically; starred, edited, and folder shots stay."
-                    : "Loose top-level shots move to Trash after the chosen window. Starred, edited, and folder shots stay."
+                let libraryFooter = "Loose top-level shots move to Trash after the chosen window. Starred, edited, and folder shots stay."
                 settingsSection("Library & Auto-Cleanup", footer: libraryFooter) {
                     row("Save folder") {
                         HStack(spacing: 6) {

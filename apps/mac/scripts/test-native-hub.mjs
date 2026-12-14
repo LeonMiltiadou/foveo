@@ -16,7 +16,7 @@ try {
     requestInit: { headers: { 'X-Foveo-Token': config.token } },
   }));
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(tool => tool.name), ['get_pins', 'resolve_pins', 'clear_pins']);
+  assert.deepEqual(tools.map(tool => tool.name), ['get_pins', 'resolve_pins', 'clear_pins', 'pair_device']);
   const { pins, captures } = store.getPins({ batchId: '#1' });
   assert.equal(pins[0].note, 'Check the layout');
   const result = await client.callTool({ name: 'get_pins', arguments: { batchId: '#1' } });

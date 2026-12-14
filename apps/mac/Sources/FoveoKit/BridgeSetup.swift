@@ -154,16 +154,34 @@ final class BridgeSetup {
     var code = ""
     var useToken = false
     var notice: String?
+    var failedConfigSnippet: (agent: String, snippet: String)?
+    var snippetCopied = false
+
+    func copyFailedConfigSnippet() {
+        guard let snippet = failedConfigSnippet?.snippet, !snippet.isEmpty else { return }
+        Clipboard.write(string: snippet)
+        snippetCopied = true
+    }
 
     func toggle(_ name: String, on: Bool) {
         guard Outside.allows("configure-agent"), let agent = AgentConnector.Agent(rawValue: name),
               let client, connected else { return }
+        failedConfigSnippet = nil
+        snippetCopied = false
         do {
             try connector.set(agent, enabled: on, token: client.token)
             if on { enabled.insert(name) } else { enabled.remove(name) }
             notice = on ? nil : "Restart \(name) to apply the change."
+        } catch let error as AgentConfigError {
+            notice = error.localizedDescription
+            if on {
+                failedConfigSnippet = (name, connector.configSnippet(for: agent, token: client.token))
+            }
         } catch {
             notice = "Couldn’t update \(name). Check its settings file and try again."
+            if on {
+                failedConfigSnippet = (name, connector.configSnippet(for: agent, token: client.token))
+            }
         }
     }
 
@@ -174,12 +192,28 @@ final class BridgeSetup {
 
     func pairBrowser(open: (URL) -> Bool) async {
         guard connected else { return }
+        failedConfigSnippet = nil
+        snippetCopied = false
         do {
             let active = try client ?? BridgeSettings.client()
             let link = try await active.browserPairURL()
             guard open(link) else { throw BridgeError.unreachable }
-            notice = "The link opens in your browser and expires in one minute."
+            notice = "The link opens in your browser and expires in five minutes."
         } catch { notice = "Couldn’t open your browser. Check your inbox connection and try again." }
+    }
+
+    func copyPairLink() async {
+        guard Outside.allows("pair-browser"), connected else { return }
+        failedConfigSnippet = nil
+        snippetCopied = false
+        do {
+            let active = try client ?? BridgeSettings.client()
+            let link = try await active.browserPairURL()
+            Clipboard.write(string: link.absoluteString)
+            notice = "Pairing link copied. Paste it into your browser (expires in five minutes)."
+        } catch {
+            notice = "Couldn’t create a pairing link. Check your inbox connection and try again."
+        }
     }
 
     var remote: Bool {
@@ -194,6 +228,8 @@ final class BridgeSetup {
             code = ""
             token = ""
             notice = nil
+            failedConfigSnippet = nil
+            snippetCopied = false
         }
     }
 
@@ -257,6 +293,8 @@ final class BridgeSetup {
         code = ""
         useToken = false
         notice = nil
+        failedConfigSnippet = nil
+        snippetCopied = false
         token = ""
         status = nil
         connected = false
@@ -282,6 +320,8 @@ final class BridgeSetup {
             guard !usingLocal, address == saved, token.isEmpty, code.isEmpty else { return }
         }
         notice = nil
+        failedConfigSnippet = nil
+        snippetCopied = false
         connected = false
         status = nil
         await check(.refresh)
@@ -313,7 +353,7 @@ final class BridgeSetup {
                 status = "Ready on this Mac"
             } catch {
                 connected = false
-                status = "Couldn’t start the inbox. Check for another app using the Foveo port."
+                status = "Couldn’t start the inbox on port 47832. Check for another app using port 47832."
             }
             return
         }

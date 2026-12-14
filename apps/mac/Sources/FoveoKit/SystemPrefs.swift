@@ -45,19 +45,14 @@ enum ScreenshotPrefs {
 
     static var desktop: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop") }
 
-    /// Only this destination is safe for Foveo to write to, watch, index or clean.
-    static var screenshotFolder: URL { captureFolder(for: macOSFolder) }
+    /// The current screenshot destination Foveo writes to, watches, indexes and cleans.
+    static var screenshotFolder: URL { macOSFolder }
 
-    static func captureFolder(for destination: URL) -> URL {
-        isSeparateLibrary(destination.path) ? Library.root : destination
-    }
-
-    /// Show the actual system destination, even when we leave that library alone.
+    /// The system screenshot destination from `com.apple.screencapture`.
     static var macOSFolder: URL {
         if let raw = value("location") as? String, !raw.isEmpty {
             let path = (raw as NSString).expandingTildeInPath
             var isDir: ObjCBool = false
-            if isSeparateLibrary(path) { return URL(fileURLWithPath: path, isDirectory: true) }
             if FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue {
                 return URL(fileURLWithPath: path, isDirectory: true)
             }
@@ -65,15 +60,7 @@ enum ScreenshotPrefs {
         return desktop
     }
 
-    static func isSeparateLibrary(_ path: String) -> Bool {
-        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Stackling").path
-        let folder = URL(fileURLWithPath: path).standardizedFileURL.path
-        return folder.caseInsensitiveCompare(root) == .orderedSame ||
-            folder.lowercased().hasPrefix(root.lowercased() + "/")
-    }
-
     static func setScreenshotFolder(_ url: URL) {
-        guard !isSeparateLibrary(url.path) else { return }
         Log.library.info("save-folder.set path=\(url.path, privacy: .public)")
         backup("location")
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

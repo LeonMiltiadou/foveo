@@ -132,21 +132,14 @@ struct FilingRegressionTests {
         #expect(Markup.load(for: dest) == stale)
     }
 
-    @Test func otherLibrariesAndEditsStaySeparate() throws {
+    @Test func unrelatedSidecarsStaySeparate() throws {
         let folder = try TempFolder()
         let url = try makePicture(in: folder)
-        let other = folder.url.appendingPathComponent(".\(url.lastPathComponent).stackling")
+        let other = folder.url.appendingPathComponent(".\(url.lastPathComponent).other")
         try Data([42]).write(to: other)
         #expect(try Markup.read(for: url) == nil)
         #expect(Markup.deleteSidecar(for: url))
         #expect(try Data(contentsOf: other) == Data([42]))
-        let pictures = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures")
-        #expect(ScreenshotPrefs.isSeparateLibrary(pictures.appendingPathComponent("Stackling").path))
-        #expect(!ScreenshotPrefs.isSeparateLibrary(Library.root.path))
-        let separate = pictures.appendingPathComponent("Stackling/Inbox", isDirectory: true)
-        #expect(ScreenshotPrefs.captureFolder(for: separate) == Library.root)
-        #expect(ScreenshotPrefs.captureFolder(for: pictures) == pictures)
-        #expect(ScreenshotPrefs.captureFolder(for: pictures.appendingPathComponent("Stackling2")).lastPathComponent == "Stackling2")
     }
 
     @Test func aFailedSidecarMoveRollsTheImageBack() throws {

@@ -146,6 +146,36 @@ struct OneClickSendTests {
         #expect(offlineResult.outcome == .copiedFallback(queued: true))
         #expect(board.data(forType: .png) != nil)
         #expect(board.string(forType: .string)?.contains("Check dark border") == true)
+
+        // 5. Configured local agent with zero recent MCP pings still sends directly (no .copiedFallback!).
+        let idleFolder = try TempFolder()
+        let idleHub = LocalHub(directory: idleFolder.url.appendingPathComponent(".foveo"))
+        let idleURL = try await idleHub.start()
+        defer { idleHub.stop() }
+        let idleClient = try BridgeClient(url: idleURL, manualToken: "", config: idleHub.store.config)
+        let configuredResult = await SendToAI.deliver(
+            shots: [top],
+            connect: { idleClient },
+            hasConfiguredLocalAgent: { _ in true },
+            store: idleHub.store,
+            board: board
+        )
+        guard case .sent(let configuredReceipt) = configuredResult.outcome else {
+            Issue.record("Expected configured local agent to send directly, got \(configuredResult.outcome)")
+            return
+        }
+        #expect(configuredReceipt.batchId == "#1")
+        #expect(SendHUD.message(for: configuredReceipt.batchId) == "Sent #1 · Prompt copied (⌘V)")
+
+        // 6. Zero connected clients AND zero configured local agents falls back cleanly.
+        let unconfiguredResult = await SendToAI.deliver(
+            shots: [top],
+            connect: { idleClient },
+            hasConfiguredLocalAgent: { _ in false },
+            store: idleHub.store,
+            board: board
+        )
+        #expect(unconfiguredResult.outcome == .copiedFallback(queued: true))
     }
 
     @Test func popoverChevronSendWithTargetAndNoteAutoDismissesSentShots() async throws {

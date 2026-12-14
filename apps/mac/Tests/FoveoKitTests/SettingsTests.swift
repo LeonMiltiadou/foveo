@@ -17,13 +17,19 @@ import Testing
         #expect(AppSettings.shrinkChoices == [1, 2, 5, 10, 0])
         #expect(defaults.integer(forKey: DefaultsKey.tidyAfterDays) == 14, "untouched shots go after two weeks")
         #expect(defaults.integer(forKey: DefaultsKey.cleanupUsedDays) == 3, "used shots go three days after their last use")
-        #expect(defaults.bool(forKey: DefaultsKey.takeOverArea))
+        #expect(!defaults.bool(forKey: DefaultsKey.takeOverArea))
         #expect(!defaults.bool(forKey: DefaultsKey.copyOnCapture))
         #expect(!defaults.bool(forKey: DefaultsKey.keepNativeThumbnail))
+        #expect(AppSettings.isShortcutEnabled(.pin, in: defaults))
+        #expect(!AppSettings.isShortcutEnabled(.four, in: defaults))
+        AppSettings.setShortcutEnabled(.pin, false, in: defaults)
+        #expect(!AppSettings.isShortcutEnabled(.pin, in: defaults))
+        AppSettings.setShortcutEnabled(.pin, true, in: defaults)
+        #expect(AppSettings.isShortcutEnabled(.pin, in: defaults))
     }
 
     @Test func captureShortcutsReadLikeTheMenu() {
-        #expect(HotKeys.Key.allCases.map(\.label) == ["⇧⌘A", "⇧⌘4", "⇧⌘8", "⇧⌘9"])
+        #expect(HotKeys.Key.allCases.map(\.label) == ["⌃⇧A", "⇧⌘4", "⇧⌘8", "⇧⌘9"])
         #expect(!HotKeys.Key.allCases.map(\.label).contains("⇧⌘7"))
     }
 
@@ -38,7 +44,7 @@ import Testing
         status.menuNeedsUpdate(menu)
         let titles = menu.items.map { $0.attributedTitle?.string ?? $0.title }
         let dock = status.dockMenu().items.map { $0.attributedTitle?.string ?? $0.title }
-        #expect(titles.contains { $0.hasPrefix("Capture & Pin for AI") && $0.contains("⇧⌘A") })
+        #expect(titles.contains { $0.hasPrefix("Capture & Pin for AI") && $0.contains("⌃⇧A") })
         #expect(titles.contains { $0.hasPrefix("Capture Area") })
         #expect(titles.contains { $0.hasPrefix("Capture Window") })
         #expect(titles.contains { $0.hasPrefix("Capture Full Screen") })

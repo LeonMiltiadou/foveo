@@ -26,6 +26,7 @@ final class WelcomeWindow: NSWindowController, NSWindowDelegate {
         let settings = SettingsModel()
         let content = WelcomeView(permitted: CGPreflightScreenCaptureAccess(), login: settings.openAtLogin,
                                   setLogin: { settings.openAtLogin = $0; return settings.openAtLogin }) { [weak window] in
+            AppSettings.hasSeenWelcome = true
             window?.close()
             DispatchQueue.main.async { CaptureController.shared.start(.area, pin: true) }
         }
@@ -36,7 +37,10 @@ final class WelcomeWindow: NSWindowController, NSWindowDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    func windowWillClose(_ notification: Notification) { Self.shared = nil }
+    func windowWillClose(_ notification: Notification) {
+        AppSettings.hasSeenWelcome = true
+        Self.shared = nil
+    }
 }
 
 enum WelcomeStep: Int, CaseIterable {

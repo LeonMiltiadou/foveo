@@ -67,8 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 : StackPanelController(store: store)
         case .statusItem: setUpStatusItem()
         case .dockBadge: observeDockBadge()
-        case .nativeThumbnail: turnOffNativeThumbnailUnlessKept()
-        case .adoptDesktopShots: Library.adoptIfOnDesktop()
+        case .nativeThumbnail: break
+        case .adoptDesktopShots: Library.ensureRoot()
         case .restoreStack: restoreAndPersistStack()
         case .watchScreenshots:
             watcher = ScreenshotWatcher(store: store)
@@ -216,7 +216,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                !pairing { FoveoStudioWindow.show() }
             return
         }
-        AppSettings.hasSeenWelcome = true
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.welcomeDelay) { WelcomeWindow.show() }
     }
 
@@ -255,9 +254,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keys.unregister(.four)
             NativeShortcuts.restoreOriginal()
         }
-        keys.register(.pin) { CaptureController.shared.start(.area, pin: true) }
-        keys.register(.eight) { CaptureController.shared.start(.window) }
-        keys.register(.nine) { CaptureController.shared.captureFullScreen() }
+        if AppSettings.isShortcutEnabled(.pin) {
+            keys.register(.pin) { CaptureController.shared.start(.area, pin: true) }
+        } else {
+            keys.unregister(.pin)
+        }
+        if AppSettings.isShortcutEnabled(.eight) {
+            keys.register(.eight) { CaptureController.shared.start(.window) }
+        } else {
+            keys.unregister(.eight)
+        }
+        if AppSettings.isShortcutEnabled(.nine) {
+            keys.register(.nine) { CaptureController.shared.captureFullScreen() }
+        } else {
+            keys.unregister(.nine)
+        }
         Log.keys.notice("shortcuts.applied area=\(takeOver ? "foveo" : "macos", privacy: .public) permitted=\(permitted)")
     }
 }
