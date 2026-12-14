@@ -833,8 +833,8 @@ try {
           <div class="lockup">${foveoSvg}<span class="wordmark">Foveo</span></div>
           <span class="pill"><i></i>MCP + Chrome</span>
         </div>
-        <h1>Point at the screen.<br>Let your AI fix it.</h1>
-        <p>Visual pins &amp; redaction for AI coding agents.</p>
+        <h1>Show exactly<br>what you mean.</h1>
+        <p>Visual pins &amp; redaction for teammates and AI agents.</p>
       </body>
       </html>`);
     await promoPage.evaluate(() => document.fonts.ready);

@@ -26,7 +26,7 @@ If you are bumping the version number for a new release:
 Chrome Web Store checks that the Privacy Policy URL responds with `200 OK` before accepting a submission.
 
 1. Deploy the latest `main` commit to production Vercel (since `git.deploymentEnabled` is `false` in `vercel.json`, trigger the production deploy explicitly).
-2. Open `https://foveo-ten.vercel.app/privacy` (or `https://<your-custom-domain>/privacy` if a custom domain is attached) and confirm the Privacy Policy page loads cleanly.
+2. Open `https://usefoveo.com/privacy` and confirm the Privacy Policy page loads cleanly.
 
 ---
 
@@ -88,14 +88,14 @@ Chrome Web Store checks that the Privacy Policy URL responds with `200 OK` befor
      4. `release/chrome-web-store/screenshots/04-website-demo.png`
    - Upload **Small Promo Tile** (`440x280`, 24-bit RGB PNG):
      `release/chrome-web-store/promo-small-440x280.png`
-   - Set **Homepage URL** (`https://foveo-ten.vercel.app`) and **Support URL** (`https://github.com/LeonMiltiadou/foveo/issues`).
+   - Set **Homepage URL** (`https://usefoveo.com`) and **Support URL** (`https://github.com/LeonMiltiadou/foveo/issues`).
 
 5. **Fill in the Privacy Practices tab** using [`release/chrome-web-store/LISTING.md`](chrome-web-store/LISTING.md):
    - Paste the **Single Purpose Description**.
    - Paste the exact justifications for `activeTab`, `scripting`, `storage`, `tabs`, and host permissions (`<all_urls>`).
    - Select **No, I am not using remote code**.
    - Under **Data Usage**, select **No** for all data collection categories and check the 3 required certification boxes.
-   - Set **Privacy Policy URL** to `https://foveo-ten.vercel.app/privacy` (or your custom domain `/privacy` URL) in your Developer Account / Privacy tab.
+   - Set **Privacy Policy URL** to `https://usefoveo.com/privacy` in your Developer Account / Privacy tab.
 
 6. **Submit for Review:**
    - Click **Save Draft**, verify there are zero yellow/red missing-field banners, and click **Submit for Review**.

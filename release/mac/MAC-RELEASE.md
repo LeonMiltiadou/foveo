@@ -96,3 +96,12 @@ cat apps/mac/.build/release-dmg/Foveo-0.1.0.dmg.sha256
 - **Option B (GitHub Actions build):** copy the pre-rendered `foveo.rb` from the workflow run's `Foveo-<version>-macos` artifact (or read the `.dmg.sha256` asset attached to the GitHub Release), since CI stamps `github.run_number` as `CFBundleVersion` and produces its own DMG digest.
 
 Users can then install with `brew install --cask <your-tap>/foveo` or download `Foveo-<version>.dmg` straight from GitHub Releases.
+
+## 6. Bump DMG Download Links on Version Updates
+
+Whenever you publish a new Mac release version, update the direct DMG download URLs (and file size if changed) in:
+
+- `README.md` (`### Mac` download link)
+- `apps/web/src/App.tsx` (`macDownload` constant) and any other `apps/web/src/` DMG download references
+
+Then redeploy `https://usefoveo.com` once merged.
