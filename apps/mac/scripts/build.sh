@@ -19,9 +19,22 @@ fi
 
 APP=${APP_OUT:-build/Foveo.app}
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/Foveo"
 cp "${BIN:h}/foveo-mcp" "$APP/Contents/MacOS/foveo-mcp"
+
+SPARKLE_FRAMEWORK=.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework
+if [ ! -d "$SPARKLE_FRAMEWORK" ]; then
+  SPARKLE_FRAMEWORK=$(find .build/artifacts -name Sparkle.framework -type d | head -n 1)
+fi
+if [ ! -d "$SPARKLE_FRAMEWORK" ]; then
+  echo "Error: Sparkle.framework not found in .build/artifacts" >&2
+  exit 1
+fi
+ditto "$SPARKLE_FRAMEWORK" "$APP/Contents/Frameworks/Sparkle.framework"
+if ! otool -l "$APP/Contents/MacOS/Foveo" | grep -q '@executable_path/../Frameworks'; then
+  install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/Foveo"
+fi
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 # Release builds stamp the version from the tag (VERSION=v0.2.0 or 0.2.0) and the CI run number.
 # Local builds take the latest tag and the commit count, so About always says which build you're on.
@@ -57,13 +70,20 @@ if [ "${SKIP_SIGN:-0}" != "1" ]; then
     IDENTITY=$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development|Developer ID/ {print $2; exit}')
   fi
   if [[ "$IDENTITY" == Developer\ ID* ]]; then
-    # Hardened runtime and a secure timestamp are what Apple's notary service requires.
-    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP/Contents/MacOS/foveo-mcp"
-    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
+    # Hardened runtime, secure timestamp, and inside-out signing of Sparkle XPCs are required for Apple notarization.
+    SIGN_FLAGS=(--force --options runtime --timestamp --sign "$IDENTITY")
   else
-    codesign --force --sign "${IDENTITY:--}" "$APP/Contents/MacOS/foveo-mcp"
-    codesign --force --sign "${IDENTITY:--}" "$APP"
+    SIGN_FLAGS=(--force --sign "${IDENTITY:--}")
   fi
+  SPARKLE_B="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+  codesign "${SIGN_FLAGS[@]}" "$SPARKLE_B/XPCServices/Downloader.xpc"
+  codesign "${SIGN_FLAGS[@]}" "$SPARKLE_B/XPCServices/Installer.xpc"
+  codesign "${SIGN_FLAGS[@]}" "$SPARKLE_B/Autoupdate"
+  codesign "${SIGN_FLAGS[@]}" "$SPARKLE_B/Updater.app"
+  codesign "${SIGN_FLAGS[@]}" "$APP/Contents/Frameworks/Sparkle.framework"
+  codesign "${SIGN_FLAGS[@]}" "$APP/Contents/MacOS/foveo-mcp"
+  codesign "${SIGN_FLAGS[@]}" "$APP"
+  codesign --verify --deep --strict --verbose=2 "$APP"
   if [ -n "$IDENTITY" ]; then echo "Built $APP (signed with a certificate)"; else echo "Built $APP (ad-hoc signed)"; fi
 fi
 

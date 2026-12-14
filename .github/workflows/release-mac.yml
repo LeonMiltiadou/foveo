@@ -138,14 +138,20 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
           SIGN_IDENTITY: ${{ steps.signing.outputs.sign_identity }}
           KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
+          SPARKLE_EDDSA_KEY: ${{ secrets.SPARKLE_EDDSA_KEY }}
         run: |
-          ./apps/mac/scripts/package-dmg.sh \
-            --version "$VERSION" \
-            --build-number "$BUILD_NUMBER" \
-            --arch universal \
-            --sign "$SIGN_IDENTITY" \
-            --notarize-profile "foveo-notary" \
+          args=(
+            --version "$VERSION"
+            --build-number "$BUILD_NUMBER"
+            --arch universal
+            --sign "$SIGN_IDENTITY"
+            --notarize-profile "foveo-notary"
             --notary-keychain "$KEYCHAIN_PATH"
+          )
+          if [[ -n "$SPARKLE_EDDSA_KEY" ]]; then
+            args+=(--sign-appcast --appcast-out "$RUNNER_TEMP/appcast.xml")
+          fi
+          ./apps/mac/scripts/package-dmg.sh "${args[@]}"
 
       - name: Render Homebrew Cask with release SHA-256
         env:
@@ -166,7 +172,7 @@ jobs:
             security delete-keychain "$RUNNER_TEMP/foveo-release.keychain-db" || rm -f "$RUNNER_TEMP/foveo-release.keychain-db"
           fi
 
-      - name: Upload DMG, SHA-256, and rendered Homebrew Cask artifacts
+      - name: Upload DMG, SHA-256, rendered Homebrew Cask, and Sparkle appcast artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Foveo-${{ steps.meta.outputs.version }}-macos
@@ -175,6 +181,7 @@ jobs:
             apps/mac/.build/release-dmg/Foveo-${{ steps.meta.outputs.version }}.dmg
             apps/mac/.build/release-dmg/Foveo-${{ steps.meta.outputs.version }}.dmg.sha256
             ${{ runner.temp }}/foveo.rb
+            ${{ runner.temp }}/appcast*.xml
 
       - name: Publish assets to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
