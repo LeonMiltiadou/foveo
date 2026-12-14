@@ -17,6 +17,7 @@ enum MainMenu {
     private static func appMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(withTitle: "About Foveo", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        menu.addItem(checkForUpdatesItem())
         menu.addItem(.separator())
         menu.addItem(settingsItem())
         menu.addItem(studioItem())
@@ -59,6 +60,13 @@ enum MainMenu {
     static func settingsItem(open: @escaping @MainActor (StudioPage) -> Void = { FoveoStudioWindow.show($0) }) -> NSMenuItem {
         let item = ClosureMenuItem(title: "Settings…") { open(.settings) }
         item.keyEquivalent = ","
+        return item
+    }
+
+    static func checkForUpdatesItem(updater: Updater? = nil) -> NSMenuItem {
+        let updater = updater ?? .shared
+        let item = ClosureMenuItem(title: "Check for Updates…") { updater.checkForUpdates() }
+        item.isEnabled = !updater.isActive || updater.canCheckForUpdates
         return item
     }
 }
@@ -133,6 +141,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(MainMenu.studioItem())
         menu.addItem(MainMenu.settingsItem())
         menu.addItem(.separator())
+        menu.addItem(MainMenu.checkForUpdatesItem())
         menu.addItem(ClosureMenuItem(title: "Setup Guide…") { WelcomeWindow.show() })
         menu.addItem(ClosureMenuItem(title: "Quit Foveo") { NSApp.terminate(nil) })
     }
