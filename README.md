@@ -35,7 +35,7 @@ npx foveo init
 <details>
 <summary>From source (contributors)</summary>
 
-Download the [Foveo source ZIP](https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip) and unzip it, or use your checkout. Keep the folder in place because your agent runs the local build:
+Download the [Foveo source ZIP](https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip) and unzip it, or use your checkout. Keep the folder in place because your agent runs the local build, and open a terminal in the source root (containing `package.json`):
 
 ```sh
 npm ci
@@ -43,7 +43,7 @@ npm run build:mcp
 node packages/mcp/dist/cli.js init --local --no-open
 ```
 
-For a fresh pairing link from source, run `node packages/mcp/dist/cli.js pair --no-open`.
+For a fresh pairing link from the same folder, run `node packages/mcp/dist/cli.js pair --no-open`.
 
 </details>
 
