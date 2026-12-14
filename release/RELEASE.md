@@ -30,31 +30,34 @@ Chrome Web Store checks that the Privacy Policy URL responds with `200 OK` befor
 
 ---
 
-## Step 2: Claim and publish `foveo` on npm (`npx foveo`)
+## Step 2: Publish `foveo` on npm via OIDC Trusted Publishing (`npx foveo`)
 
 `packages/mcp` is configured to publish as the unscoped `foveo` package (`dist/`, `SKILL.md`, `README.md`, `LICENSE`). When installed from npm (where `src/` is omitted), `foveo init` automatically registers `npx -y foveo` in detected coding agents.
 
-1. Build and inspect the exact tarball contents:
+Publishing uses **npm OIDC Trusted Publishing** from GitHub Actions (`.github/workflows/publish-npm.yml`) with `--provenance`, so **Bypass 2FA stays OFF** and **zero long-lived `NPM_TOKEN` secrets** exist in GitHub or on developer machines.
+
+1. **One-time setup on npmjs.com (Trusted Publisher):**
+   Open the `foveo` package settings on <https://www.npmjs.com>, go to **Publishing access → Trusted Publishers → GitHub Actions**, and add:
+   - **Organization or user:** `LeonMiltiadou`
+   - **Repository:** `foveo`
+   - **Workflow filename:** `publish-npm.yml`
+   - **Environment name:** *(leave blank)*
+
+   Keep **Require two-factor authentication and disallow tokens** (Bypass 2FA OFF) enabled.
+
+2. **Optional local sanity check before releasing:**
    ```sh
    npm run build:mcp
    cd packages/mcp
    npm pack --dry-run
    ```
-   Confirm the file list contains only `LICENSE`, `README.md`, `SKILL.md`, `package.json`, and `dist/*` (~76 kB packed).
+   Confirm the file list contains only `LICENSE`, `README.md`, `SKILL.md`, `package.json`, and `dist/*`.
 
-2. Authenticate with npm (one-time browser passkey / 2FA login):
-   ```sh
-   npm login
-   npm whoami
-   ```
+3. **Publish via GitHub Actions:**
+   - **Automatic on release:** publish a non-draft, non-prerelease GitHub Release tagged `v<version>` matching `packages/mcp/package.json`'s `"version"`. The `Publish npm package` workflow automatically builds `packages/mcp`, verifies metadata and tag parity, logs `npm pack --dry-run`, skips cleanly if `foveo@<version>` is already live, and runs `npm publish --provenance --access public`.
+   - **Manual trigger (or dry run):** go to **Actions → Publish npm package → Run workflow** on `main` (check **dry_run** to validate and inspect `npm pack --dry-run` without publishing, or leave it unchecked to publish the current `packages/mcp/package.json` version on demand).
 
-3. Publish to the public npm registry:
-   ```sh
-   # Still inside packages/mcp/
-   npm publish --access public
-   ```
-
-4. Smoke-test the live published package from outside the repo:
+4. **Smoke-test the live published package from outside the repo:**
    ```sh
    cd /tmp
    npx -y foveo@latest --help
