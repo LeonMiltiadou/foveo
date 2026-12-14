@@ -40,7 +40,42 @@ test('public /privacy page renders cleanly in light and dark modes with zero err
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://usefoveo.com/privacy');
     await expect(page.locator('meta[property="og:url"]')).toHaveAttribute('content', 'https://usefoveo.com/privacy');
     await expect(page.locator('meta[property="og:image"]')).toHaveAttribute('content', 'https://usefoveo.com/og-image.png');
+    await expect(page.locator('meta[name="twitter:title"]')).toHaveAttribute('content', 'Privacy Policy | Foveo');
+    await expect(page.locator('meta[name="twitter:description"]')).toHaveAttribute('content', /local-first/);
+    await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', /^\.?\/apple-touch-icon\.png$/);
+    await expect(page.locator('link[rel="icon"][href$="favicon.ico"]')).toHaveCount(1);
     await expect(page.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeVisible();
+    await expect(page.locator('#retention-and-open-source')).toContainText('Foveo for Mac captures');
+    await expect(page.locator('#retention-and-open-source')).not.toContainText('Mac Studio captures');
+
+    // Verify SEO and favicon assets exist in apps/web/dist and are served with HTTP 200
+    for (const asset of ['apple-touch-icon.png', 'favicon.ico', 'robots.txt', 'sitemap.xml']) {
+      expect(fs.existsSync(path.join(REPO_ROOT, 'apps', 'web', 'dist', asset))).toBe(true);
+      const assetRes = await fetch(`${baseUrl}/${asset}`);
+      expect(assetRes.status).toBe(200);
+    }
+    const robots = await (await fetch(`${baseUrl}/robots.txt`)).text();
+    expect(robots).toContain('https://usefoveo.com/sitemap.xml');
+    const sitemap = await (await fetch(`${baseUrl}/sitemap.xml`)).text();
+    expect(sitemap).toContain('https://usefoveo.com/');
+    expect(sitemap).toContain('https://usefoveo.com/privacy');
+
+    // Verify OS-aware macOS hero & install layout via platform override
+    const macPage = await context.newPage();
+    await macPage.addInitScript(() => {
+      Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' });
+    });
+    await macPage.goto(baseUrl + '/');
+    await expect(macPage.locator('.intro').getByRole('link', { name: 'Download for Mac' })).toBeVisible();
+    await expect(macPage.locator('#install .mac-setup')).toContainText('Built-in local MCP hub - no Node or CLI required');
+    await expect(macPage.locator('#install summary')).toContainText('Using Linux, Windows, or Chrome only?');
+    const macCursor = await macPage.locator('#install .mac-setup a[href^="cursor:"]').getAttribute('href');
+    expect(macCursor).toContain('name=foveo');
+    expect(JSON.parse(atob(new URL(macCursor!).searchParams.get('config')!))).toEqual({
+      command: '/Applications/Foveo.app/Contents/MacOS/foveo-mcp',
+      args: [],
+    });
+    await macPage.close();
 
     for (const perm of ['activeTab', 'scripting', 'storage', 'tabs', '<all_urls>']) {
       await expect(page.locator('#chrome-permissions')).toContainText(perm);

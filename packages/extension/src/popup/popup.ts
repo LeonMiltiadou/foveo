@@ -1,4 +1,4 @@
-import { cursorInstall, vscodeInstall } from '../shared/install';
+import { getEditorInstallLinks } from '../shared/install';
 import { parseServerUrl } from '../shared/url';
 import { DEFAULT_BRIDGE_URL, type BridgeHealthResult } from '../shared/types';
 
@@ -37,6 +37,7 @@ type Method = 'code' | 'token' | 'checking' | 'tailscale' | 'connected';
 let method: Method = 'code';
 let manualMethod: 'code' | 'token' = 'code';
 
+const { cursorInstall, vscodeInstall } = getEditorInstallLinks();
 document.querySelector<HTMLAnchorElement>('#cursor')!.href = cursorInstall;
 document.querySelector<HTMLAnchorElement>('#vscode')!.href = vscodeInstall;
 

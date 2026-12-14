@@ -30,7 +30,7 @@
     "url": "https://github.com/LeonMiltiadou/foveo.git",
     "directory": "packages/mcp"
   },
-  "homepage": "https://github.com/LeonMiltiadou/foveo#readme",
+  "homepage": "https://usefoveo.com",
   "scripts": {
     "build": "tsc -p tsconfig.json && node -e \"require('node:fs').chmodSync('dist/cli.js', 0o755)\"",
     "start": "node dist/cli.js"

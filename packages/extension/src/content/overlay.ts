@@ -75,7 +75,7 @@ function queryMainBridgeErrors() {
 }
 
 class FoveoOverlay {
-  private static readonly AUTO_EXIT_DELAY_MS = 1200;
+  private static readonly AUTO_EXIT_DELAY_MS = 2600;
 
   private active = false;
   private tool: 'pin' | 'region' | 'redact' = 'pin';
@@ -319,7 +319,7 @@ class FoveoOverlay {
     this.sendBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (this.needsPairing) {
-        window.open('https://github.com/LeonMiltiadou/foveo#local-setup', '_blank', 'noopener,noreferrer');
+        window.open('https://usefoveo.com/#install', '_blank', 'noopener,noreferrer');
       } else {
         void this.handleSendToAgent();
       }
@@ -1049,7 +1049,7 @@ class FoveoOverlay {
       this.sendBtn.classList.toggle('is-subtle', this.needsPairing || offline);
       if (this.needsPairing) {
         this.sendBtn.textContent = this.bridgeState === 'unauthorized' ? 'Reconnect MCP' : 'Connect MCP';
-        this.sendBtn.title = 'Open the pairing guide on GitHub in a new tab';
+        this.sendBtn.title = 'Open the Foveo setup guide in a new tab';
       } else {
         this.sendBtn.textContent = activeTarget ? 'Send' : 'Send to Agent';
         this.sendBtn.title = activeTarget
@@ -1585,7 +1585,13 @@ class FoveoOverlay {
     });
 
     const copied = await this.copyTextToClipboard(prompt);
-    this.showToast(copied ? 'Copied prompt' : 'Could not copy. Check clipboard access.');
+    if (!copied) {
+      this.showToast('Could not copy. Check clipboard access.');
+    } else if (this.redactions.length > 0) {
+      this.showToast('Copied text prompt (redactions apply to screenshots only)');
+    } else {
+      this.showToast('Copied prompt');
+    }
   }
 
   private showToast(message: string): void {

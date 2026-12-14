@@ -222,6 +222,9 @@
 .redact i { width: 15px; height: 13px; border: 1.5px dashed currentColor; border-radius: 3px; padding: 3px 2px; background: currentColor content-box }
 .redact:hover, .redact[aria-pressed=true] { background: var(--hover) }
 .redact[aria-pressed=true] { color: var(--accent) }
+.demo-copy { color: var(--ink); border: 1px solid var(--line); background: var(--surface) }
+.demo-copy:not(:disabled):hover { background: var(--hover) }
+.demo-copy:disabled { opacity: .45 }
 .send { background: var(--ink); color: white }
 .send:not(:disabled):hover { background: #333336 }
 .send:disabled { background: var(--hover); color: var(--muted) }
