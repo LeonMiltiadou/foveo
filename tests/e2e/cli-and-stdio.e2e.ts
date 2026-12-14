@@ -511,3 +511,148 @@ test('status on a clean machine is read-only and init offers usable JSON without
     removeDirSafe(root);
   }
 });
+
+test('init preserves httpUrl, serverUrl, and Mac native foveo-mcp entries without corruption, detects VS Code, and prints bridge auto-start note', async () => {
+  const home = makeTempDir('fvo-init-preserve-');
+  try {
+    const port = await getFreePort();
+    const cliEnv: Record<string, string> = {
+      HOME: home,
+      USERPROFILE: home,
+      APPDATA: path.join(home, 'AppData', 'Roaming'),
+      XDG_CONFIG_HOME: path.join(home, '.config'),
+      PATH: home,
+      FOVEO_DIR: path.join(home, 'store'),
+      FOVEO_PORT: String(port),
+    };
+
+    // Seed Gemini with httpUrl + headers, Windsurf with serverUrl + headers,
+    // Cursor with Mac native foveo-mcp, Codex with Foveo.app, and VS Code user dir.
+    const geminiPath = path.join(home, '.gemini', 'settings.json');
+    fs.mkdirSync(path.dirname(geminiPath), { recursive: true });
+    const geminiOrig = {
+      mcpServers: {
+        foveo: { httpUrl: 'http://127.0.0.1:47832/mcp', headers: { Authorization: 'Bearer secret' } },
+      },
+    };
+    fs.writeFileSync(geminiPath, JSON.stringify(geminiOrig, null, 2), 'utf8');
+
+    const windsurfPath = path.join(home, '.codeium', 'windsurf', 'mcp_config.json');
+    fs.mkdirSync(path.dirname(windsurfPath), { recursive: true });
+    const windsurfOrig = {
+      mcpServers: {
+        foveo: { serverUrl: 'http://127.0.0.1:47832/mcp', headers: { 'X-Foveo-Token': 'secret' } },
+      },
+    };
+    fs.writeFileSync(windsurfPath, JSON.stringify(windsurfOrig, null, 2), 'utf8');
+
+    const cursorPath = path.join(home, '.cursor', 'mcp.json');
+    fs.mkdirSync(path.dirname(cursorPath), { recursive: true });
+    const cursorOrig = {
+      mcpServers: {
+        foveo: { command: '/Applications/Foveo.app/Contents/MacOS/foveo-mcp', args: [] },
+      },
+    };
+    fs.writeFileSync(cursorPath, JSON.stringify(cursorOrig, null, 2), 'utf8');
+
+    const codexPath = path.join(home, '.codex', 'config.toml');
+    fs.mkdirSync(path.dirname(codexPath), { recursive: true });
+    const codexOrig = '[mcp_servers.foveo]\ncommand = "/Applications/Foveo.app/Contents/MacOS/foveo-mcp"\nargs = []\n';
+    fs.writeFileSync(codexPath, codexOrig, 'utf8');
+
+    const vscodeDir =
+      process.platform === 'darwin'
+        ? path.join(home, 'Library', 'Application Support', 'Code', 'User')
+        : process.platform === 'win32'
+          ? path.join(cliEnv.APPDATA, 'Code', 'User')
+          : path.join(cliEnv.XDG_CONFIG_HOME, 'Code', 'User');
+    fs.mkdirSync(vscodeDir, { recursive: true });
+    const vscodePath = path.join(vscodeDir, 'mcp.json');
+
+    const res = await runBuiltCli(['init', '--no-pair', '--no-skill', '--port', String(port)], cliEnv);
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain('VS Code');
+    expect(res.stdout).toContain('The local Foveo bridge starts automatically whenever your coding agent runs.');
+
+    // Existing HTTP and Mac native entries must remain untouched and uncorrupted
+    expect(JSON.parse(fs.readFileSync(geminiPath, 'utf8'))).toEqual(geminiOrig);
+    expect(JSON.parse(fs.readFileSync(windsurfPath, 'utf8'))).toEqual(windsurfOrig);
+    expect(JSON.parse(fs.readFileSync(cursorPath, 'utf8'))).toEqual(cursorOrig);
+    expect(fs.readFileSync(codexPath, 'utf8')).toBe(codexOrig);
+
+    // VS Code uses top-level "servers" with lowercase "foveo" and type: "stdio"
+    const vscodeJson = JSON.parse(fs.readFileSync(vscodePath, 'utf8'));
+    expect(vscodeJson.servers.foveo).toEqual({
+      type: 'stdio',
+      command: 'node',
+      args: [MCP_CLI_PATH, '--port', String(port)],
+    });
+
+    // `status` detects VS Code among configured agents
+    const status = await runBuiltCli(['status', '--port', String(port)], cliEnv);
+    expect(status.code).toBe(0);
+    expect(status.stdout).toContain('VS Code');
+  } finally {
+    removeDirSafe(home);
+  }
+});
+
+test('shared stdio session promotes to bridge owner when the original owner exits', async () => {
+  const temp = makeTempDir('fvo-failover-');
+  const storeDir = path.join(temp, 'store');
+  const port = await getFreePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const env = {
+    ...process.env,
+    FOVEO_DIR: storeDir,
+    FOVEO_PORT: String(port),
+  };
+
+  const client1 = new Client({ name: 'owner-window', version: '1.0.0' });
+  const client2 = new Client({ name: 'shared-window', version: '1.0.0' });
+  try {
+    await client1.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [MCP_CLI_PATH, '--port', String(port)],
+        env,
+        stderr: 'pipe',
+      }),
+    );
+    const token = (JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')) as { token: string }).token;
+
+    const transport2 = new StdioClientTransport({
+      command: process.execPath,
+      args: [MCP_CLI_PATH, '--port', String(port)],
+      env,
+      stderr: 'pipe',
+    });
+    let stderr2 = '';
+    transport2.stderr?.on('data', (chunk: Buffer | string) => {
+      stderr2 += chunk.toString();
+    });
+    await client2.connect(transport2);
+    expect(stderr2).toContain('Sharing existing bridge');
+
+    // Close the first (owner) session; the second session should promote itself to owner
+    await client1.close();
+    await expect
+      .poll(
+        async () => {
+          try {
+            const res = await fetch(`${baseUrl}/health`, { headers: { 'X-Foveo-Token': token } });
+            return res.status;
+          } catch {
+            return 0;
+          }
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(200);
+    expect(stderr2).toContain('Promoted to bridge owner');
+  } finally {
+    await client2.close().catch(() => {});
+    await client1.close().catch(() => {});
+    removeDirSafe(temp);
+  }
+});

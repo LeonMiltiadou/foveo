@@ -85,7 +85,9 @@ h1 {
 .intro small { display: block; margin-top: 18px; color: var(--muted); font-size: 13px }
 .intro small a { display: inline; text-decoration: underline; text-underline-offset: 2px }
 #install { border-top: 1px solid var(--line); padding: 48px 0 68px; color: var(--muted); font-size: 15px }
-h2 { color: var(--ink); letter-spacing: -.05em; font-weight: 620; font-size: 36px; margin-bottom: 24px }
+h2 { color: var(--ink); letter-spacing: -.05em; font-weight: 620; font-size: 36px; margin-bottom: 10px }
+.install-subtitle { margin-bottom: 24px; max-width: 58ch; color: var(--muted); font-size: 15px; text-wrap: pretty }
+.trust-note { font-size: 13px; color: var(--muted); margin-top: -6px }
 .platforms { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px }
 article, #install details {
   padding: clamp(22px, 3vw, 36px);
@@ -94,7 +96,7 @@ article, #install details {
   background: var(--surface);
   box-shadow: 0 2px 6px #00000003;
 }
-article { display: grid; grid-row: span 5; grid-template-rows: subgrid; align-content: start; gap: 16px }
+article { display: flex; flex-direction: column; gap: 16px }
 h3 { color: var(--ink); gap: 10px; font-size: 21px; font-weight: 620; letter-spacing: -.04em }
 kbd {
   margin-left: auto;
@@ -109,7 +111,7 @@ kbd {
   padding: 3px 6px;
 }
 article .button { margin: 4px 0 }
-#install ol { padding-left: 1.2em; margin: 0; grid-row: span 2 }
+#install ol { padding-left: 1.2em; margin: 0 }
 #install li + li { margin-top: 8px }
 #install b { color: var(--ink); font-weight: 550 }
 #install code { font-size: .9em; user-select: all }
@@ -139,7 +141,8 @@ article .button { margin: 4px 0 }
   article { grid-row: auto; grid-template-rows: auto }
   .platforms { grid-template-columns: 1fr; gap: 14px }
   #install { font-size: 14px; padding: 36px 0 48px }
-  h2 { font-size: 28px; margin-bottom: 16px }
+  h2 { font-size: 28px; margin-bottom: 8px }
+  .install-subtitle { font-size: 14px; margin-bottom: 16px }
   h3 { font-size: clamp(16px, 4.7vw, 20px); gap: 7px }
   h3 svg { width: 20px }
   kbd { font-size: 11px }

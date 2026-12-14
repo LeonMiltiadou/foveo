@@ -194,12 +194,21 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
     expect(await popup.evaluate('document.querySelector("#main-view").hidden')).toBe(true);
     expect(await popup.evaluate('document.querySelector("#setup").open')).toBe(true);
     await popup.fits('editors');
+    const setupCopy = await popup.evaluate('document.querySelector("#setup-copy")?.textContent ?? ""');
+    expect(setupCopy).toContain('Pair Browser');
+    expect(setupCopy).toContain('npx foveo init');
+    expect(setupCopy).not.toContain('pair from source');
     const [cursorLink, vscode] = await popup.evaluate('Array.from(document.querySelectorAll(".editors a"), a => a.href)');
-    expect(await page.locator('.mac-setup a[href^="cursor:"]').getAttribute('href')).toBe(cursorLink);
-    expect(await page.locator('.mac-setup a[href^="vscode:"]').getAttribute('href')).toBe(vscode);
-    const relay = { command: '/Applications/Foveo.app/Contents/MacOS/Foveo', args: ['--mcp-stdio'] };
-    expect(JSON.parse(atob(new URL(cursorLink).searchParams.get('config')!))).toEqual(relay);
-    expect(JSON.parse(decodeURIComponent(vscode.split('?')[1]))).toEqual({ name: 'Foveo', type: 'stdio', ...relay });
+    const editorContainer = process.platform === 'darwin' ? '.mac-setup' : '.cli-setup';
+    expect(await page.locator(`${editorContainer} a[href^="cursor:"]`).getAttribute('href')).toBe(cursorLink);
+    expect(await page.locator(`${editorContainer} a[href^="vscode:"]`).getAttribute('href')).toBe(vscode);
+    const expectedRelay = process.platform === 'darwin'
+      ? { command: '/Applications/Foveo.app/Contents/MacOS/foveo-mcp', args: [] }
+      : { command: 'npx', args: ['-y', 'foveo'] };
+    const parsedCursor = new URL(cursorLink);
+    expect(parsedCursor.searchParams.get('name')).toBe('foveo');
+    expect(JSON.parse(atob(parsedCursor.searchParams.get('config')!))).toEqual(expectedRelay);
+    expect(JSON.parse(decodeURIComponent(vscode.split('?')[1]))).toEqual({ name: 'foveo', type: 'stdio', ...expectedRelay });
     await popup.evaluate('document.querySelector("#back-btn").click()');
     expect(await popup.evaluate('document.querySelector("#main-view").hidden')).toBe(false);
     await popup.evaluate('document.querySelectorAll("#receipts button")[0].click()');

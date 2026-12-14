@@ -11,6 +11,7 @@ export type AgentId =
   | 'gemini'
   | 'antigravity'
   | 'cursor'
+  | 'vscode'
   | 'windsurf'
   | 'claude-desktop'
   | 'pi';
@@ -21,6 +22,7 @@ export const ALL_AGENT_IDS: readonly AgentId[] = [
   'gemini',
   'antigravity',
   'cursor',
+  'vscode',
   'windsurf',
   'claude-desktop',
   'pi',
@@ -36,6 +38,9 @@ const AGENT_ALIASES: Record<string, AgentId> = {
   'gemini-cli': 'gemini',
   antigravity: 'antigravity',
   cursor: 'cursor',
+  vscode: 'vscode',
+  'vs-code': 'vscode',
+  code: 'vscode',
   windsurf: 'windsurf',
   'claude-desktop': 'claude-desktop',
   claudedesktop: 'claude-desktop',
@@ -123,6 +128,22 @@ export function getClaudeDesktopConfigPath(
   return path.join(xdgConfig, 'Claude', 'claude_desktop_config.json');
 }
 
+export function getVsCodeMcpConfigPath(
+  homeDir: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): string {
+  if (platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Application Support', 'Code', 'User', 'mcp.json');
+  }
+  if (platform === 'win32') {
+    const appData = env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+    return path.join(appData, 'Code', 'User', 'mcp.json');
+  }
+  const xdgConfig = env.XDG_CONFIG_HOME || path.join(homeDir, '.config');
+  return path.join(xdgConfig, 'Code', 'User', 'mcp.json');
+}
+
 function writeFileAtomic(filePath: string, content: string): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
@@ -155,12 +176,30 @@ function arraysEqual(a: unknown, b: string[]): boolean {
   return a.every((item, idx) => item === b[idx]);
 }
 
+function hasHttpTransportUrl(entry: Record<string, unknown>): boolean {
+  for (const key of ['url', 'httpUrl', 'serverUrl']) {
+    const val = entry[key];
+    if (typeof val === 'string' && val.trim().length > 0) return true;
+  }
+  return false;
+}
+
+function isMacNativeEntry(entry: Record<string, unknown>): boolean {
+  const cmd = typeof entry.command === 'string' ? entry.command : '';
+  if (/Foveo\.app|foveo-mcp/i.test(cmd)) return true;
+  if (Array.isArray(entry.args)) {
+    return entry.args.some((arg) => typeof arg === 'string' && /Foveo\.app|foveo-mcp/i.test(arg));
+  }
+  return false;
+}
+
 function upsertJsonMcpConfig(
   configPath: string,
   spec: ServerEntrySpec,
-  includeStdioType: boolean,
+  options: { includeStdioType: boolean; containerKey: 'mcpServers' | 'servers' },
   dryRun: boolean,
 ): 'configured' | 'already-configured' | 'would-configure' {
+  const { includeStdioType, containerKey } = options;
   let root: Record<string, unknown> = {};
 
   if (fs.existsSync(configPath)) {
@@ -179,15 +218,14 @@ function upsertJsonMcpConfig(
     }
   }
 
-  const existingServers = isPlainObject(root.mcpServers) ? { ...root.mcpServers } : {};
+  const existingServers = isPlainObject(root[containerKey]) ? { ...(root[containerKey] as Record<string, unknown>) } : {};
   const currentEntry = existingServers['foveo'];
 
-  // Leave non-stdio transport entries (e.g. remote Streamable HTTP URLs) untouched
+  // Leave non-stdio transport entries (url/httpUrl/serverUrl/headers) and Mac native Foveo.app entries untouched
   if (isPlainObject(currentEntry)) {
-    const hasRemoteUrl = typeof currentEntry.url === 'string' && currentEntry.url.trim().length > 0;
     const isNonStdioType =
       typeof currentEntry.type === 'string' && currentEntry.type.trim().toLowerCase() !== 'stdio';
-    if (hasRemoteUrl || isNonStdioType) {
+    if (hasHttpTransportUrl(currentEntry) || isNonStdioType || isMacNativeEntry(currentEntry)) {
       return 'already-configured';
     }
   }
@@ -209,13 +247,22 @@ function upsertJsonMcpConfig(
     return 'would-configure';
   }
 
-  // Merge onto existing compatible stdio entry so user fields like `env` are preserved
-  existingServers['foveo'] = isPlainObject(currentEntry)
-    ? { ...currentEntry, ...desiredLauncher }
-    : desiredLauncher;
+  // Merge onto existing compatible stdio entry so user fields like `env` are preserved,
+  // while ensuring no HTTP transport keys are ever mixed with stdio command/args.
+  if (isPlainObject(currentEntry)) {
+    const cleaned: Record<string, unknown> = { ...currentEntry };
+    delete cleaned.url;
+    delete cleaned.httpUrl;
+    delete cleaned.serverUrl;
+    delete cleaned.headers;
+    existingServers['foveo'] = { ...cleaned, ...desiredLauncher };
+  } else {
+    existingServers['foveo'] = desiredLauncher;
+  }
+
   const nextRoot = {
     ...root,
-    mcpServers: existingServers,
+    [containerKey]: existingServers,
   };
 
   writeFileAtomic(configPath, JSON.stringify(nextRoot, null, 2) + '\n');
@@ -346,7 +393,7 @@ export function upsertCodexTomlText(existingText: string, spec: ServerEntrySpec)
       const key = unquoteTomlKey(m[1]);
       const rawVal = m[2];
 
-      if (key === 'url') {
+      if (key === 'url' || key === 'http_url' || key === 'server_url') {
         hasUrl = true;
       } else if (key === 'command') {
         commandSpan = { start: i, end: i, value: parseTomlStringValue(rawVal) };
@@ -362,8 +409,9 @@ export function upsertCodexTomlText(existingText: string, spec: ServerEntrySpec)
       }
     }
 
-    // Leave remote/HTTP Codex server entries untouched
-    if (hasUrl) {
+    // Leave remote/HTTP Codex server entries and Mac native Foveo.app entries untouched
+    const isMacCommand = typeof commandSpan?.value === 'string' && /Foveo\.app|foveo-mcp/i.test(commandSpan.value);
+    if (hasUrl || isMacCommand) {
       return {
         text: existingText,
         changed: false,
@@ -449,7 +497,7 @@ interface AgentTarget {
   label: string;
   configPath: string;
   detected: boolean;
-  format: 'json' | 'json-claude' | 'toml';
+  format: 'json' | 'json-claude' | 'json-vscode' | 'toml';
 }
 
 export function serverEntry(options: ConfigureAgentsOptions): ServerEntrySpec {
@@ -480,6 +528,7 @@ function agentTargets(options: ConfigureAgentsOptions): AgentTarget[] {
   const geminiPath = path.join(homeDir, '.gemini', 'settings.json');
   const antigravityPath = path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json');
   const cursorPath = path.join(homeDir, '.cursor', 'mcp.json');
+  const vscodePath = getVsCodeMcpConfigPath(homeDir, platform, env);
   const windsurfPath = path.join(homeDir, '.codeium', 'windsurf', 'mcp_config.json');
   const claudeDesktopPath = getClaudeDesktopConfigPath(homeDir, platform, env);
   const piPath = path.join(homeDir, '.pi', 'agent', 'mcp.json');
@@ -531,6 +580,13 @@ function agentTargets(options: ConfigureAgentsOptions): AgentTarget[] {
       configPath: cursorPath,
       detected: fs.existsSync(cursorPath) || fs.existsSync(path.join(homeDir, '.cursor')),
       format: 'json',
+    },
+    {
+      agent: 'vscode',
+      label: 'VS Code',
+      configPath: vscodePath,
+      detected: fs.existsSync(vscodePath) || fs.existsSync(path.dirname(vscodePath)),
+      format: 'json-vscode',
     },
     {
       agent: 'windsurf',
@@ -605,7 +661,10 @@ export function configuredAgents(): string[] {
     try {
       const raw = fs.readFileSync(configPath, 'utf8');
       if (format === 'toml') return raw.split(/\r?\n/).some(line => CODEX_SECTION_HEADER_RE.test(line));
-      return isPlainObject(JSON.parse(raw)?.mcpServers?.['foveo']);
+      const parsed = JSON.parse(raw);
+      return format === 'json-vscode'
+        ? isPlainObject(parsed?.servers?.['foveo'])
+        : isPlainObject(parsed?.mcpServers?.['foveo']);
     } catch {
       return false;
     }
@@ -642,8 +701,15 @@ export function configureAgents(options: ConfigureAgentsOptions = {}): AgentConf
       let status: 'configured' | 'already-configured' | 'would-configure';
       if (target.format === 'toml') {
         status = upsertCodexTomlConfig(target.configPath, spec, dryRun);
+      } else if (target.format === 'json-vscode') {
+        status = upsertJsonMcpConfig(target.configPath, spec, { includeStdioType: true, containerKey: 'servers' }, dryRun);
       } else {
-        status = upsertJsonMcpConfig(target.configPath, spec, target.format === 'json-claude', dryRun);
+        status = upsertJsonMcpConfig(
+          target.configPath,
+          spec,
+          { includeStdioType: target.format === 'json-claude', containerKey: 'mcpServers' },
+          dryRun,
+        );
       }
 
       const file = !options.noSkill && skillPath(target.agent, options.homeDir);
@@ -707,6 +773,7 @@ export function formatInitSummary(
     const first = configured.find(item => item.agent === 'cursor') ?? configured[0];
     const shortcut = process.platform === 'darwin' ? 'Option+Shift+P' : 'Alt+Shift+P';
     lines.push(`\nAfter pairing, open or reload ${first.label}, then press ${shortcut} on a web page in Chrome.`);
+    lines.push('The local Foveo bridge starts automatically whenever your coding agent runs.');
   }
 
   lines.push('');

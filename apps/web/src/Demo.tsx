@@ -1,6 +1,7 @@
 import { batchPrompt } from '../../../packages/mcp/src/prompt';
-import { useEffect, useState, type ComponentProps } from 'react';
-import { ArrowDownToLine, Check, ChevronDown, CornerDownLeft, Disc3, LockKeyhole, MousePointer2, RotateCcw, Send, ShoppingBag, X } from 'lucide-react';
+import { isMacOS } from '../../../packages/extension/src/shared/install';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { ArrowDownToLine, Check, ChevronDown, Copy, CornerDownLeft, Disc3, LockKeyhole, MousePointer2, RotateCcw, Send, ShoppingBag, X } from 'lucide-react';
 import { extractElementContext } from '../../../packages/extension/src/content/domContext';
 import { RecordSleeve } from './Record';
 
@@ -63,15 +64,20 @@ function PixelMask() {
 }
 
 export function Demo() {
+  const mac = isMacOS();
   const [pins, setPins] = useState<Pin[]>([]);
   const [draft, setDraft] = useState<Pin>();
   const [redacted, setRedacted] = useState(false);
   const [sent, setSent] = useState<DemoPin[]>();
   const [resolved, setResolved] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [standaloneCopied, setStandaloneCopied] = useState(false);
+  const copyTimer = useRef<number>();
   const [hover, setHover] = useState<Target>();
   const [size, setSize] = useState('');
   const pinCount = pins.length + (draft && !pins.some(pin => pin.id === draft.id) ? 1 : 0);
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   useEffect(() => {
     if (!hover) return;
@@ -97,6 +103,18 @@ export function Demo() {
     setResolved(0);
     setRedacted(false);
     setCopied(false);
+    setStandaloneCopied(false);
+  }
+
+  function copyStandalone() {
+    const lines = [
+      'UI feedback for needle.example/cart:',
+      ...pins.map((pin, index) => `${index + 1}. <${targets[pin.id].Button.displayName} /> - ${pin.note}`),
+    ];
+    navigator.clipboard?.writeText(lines.join('\n')).catch(() => {});
+    setStandaloneCopied(true);
+    window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setStandaloneCopied(false), 2000);
   }
 
   function start() {
@@ -157,12 +175,20 @@ export function Demo() {
       <h1>Show exactly<br/>what you mean.</h1>
       <p>Pin a note to a screenshot or a web page. Ask a teammate or an AI agent a question, review a design or flag a bug.</p>
       <div className="actions">
-        <a className="button primary" href={macDownload}>Download for Mac <ArrowDownToLine size={16}/></a>
+        {mac ? (
+          <a className="button primary" href={macDownload}>Download for Mac <ArrowDownToLine size={16}/></a>
+        ) : (
+          <a className="button primary" href="#install">Get Chrome &amp; CLI <ArrowDownToLine size={16}/></a>
+        )}
         <button className="button" onClick={start}>
           <MousePointer2 size={16}/> Try the demo
         </button>
       </div>
-      <small>macOS 14+ · Universal · Signed &amp; Notarized, 5 MB. <a href="#install">Chrome &amp; CLI</a></small>
+      {mac ? (
+        <small>macOS 14+ · Universal · Signed &amp; Notarized, 5 MB · Built-in local MCP hub. <a href="#install">Chrome &amp; CLI</a></small>
+      ) : (
+        <small>Free &amp; open source · Chrome extension + <code>npx foveo init</code>. <a href="#install">Also on macOS</a></small>
+      )}
     </section>
     <section id="demo" className="demo" aria-label="Interactive demo">
       <div className="demo-heading">
@@ -206,6 +232,11 @@ export function Demo() {
             <button className="redact" aria-pressed={redacted} onClick={() => {
               setRedacted(!redacted);
             }}><i/> Redact</button>
+            <button className="demo-copy" disabled={!pins.length || !!draft} onClick={copyStandalone}
+              title="Copy Markdown notes without MCP">
+              {standaloneCopied ? <Check size={14}/> : <Copy size={14}/>}
+              {standaloneCopied ? 'Copied' : 'Copy'}
+            </button>
             <button className="send" disabled={!pins.length || !!draft} onClick={send}>Send to Agent <Send size={15}/></button>
           </> : <>
             <span role="status" className={resolved === sent.length ? 'done' : 'reading'}>
@@ -227,7 +258,7 @@ export function Demo() {
       </div>
       {!sent && <p className="guide" aria-live="polite">
         {draft ? 'Edit the note, then press Enter to save.' : pins.length
-          ? 'Send to Agent simulates a reply on this page.'
+          ? 'Send to Agent simulates an MCP reply, or Copy to paste notes without MCP.'
           : 'Try clicking Checkout, the price or the Limited badge.'}
       </p>}
     </section>

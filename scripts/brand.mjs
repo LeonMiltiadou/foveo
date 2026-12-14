@@ -13,6 +13,22 @@ try {
     await page.setContent('<style>body{margin:0}svg{width:' + size + 'px;height:auto}</style>' + svg);
     await page.locator('svg').screenshot({ path: icons + '/icon-' + size + '.png', omitBackground: true });
   }
+  await page.setContent('<style>body{margin:0;width:180px;height:180px;background:#fbfbfd;display:grid;place-items:center}svg{width:136px;height:136px}</style>' + svg);
+  await page.screenshot({ path: site + '/apple-touch-icon.png', clip: { x: 0, y: 0, width: 180, height: 180 } });
+  const png32 = readFileSync(icons + '/icon-32.png');
+  const icoHeader = Buffer.alloc(22);
+  icoHeader.writeUInt16LE(0, 0);
+  icoHeader.writeUInt16LE(1, 2);
+  icoHeader.writeUInt16LE(1, 4);
+  icoHeader.writeUInt8(32, 6);
+  icoHeader.writeUInt8(32, 7);
+  icoHeader.writeUInt8(0, 8);
+  icoHeader.writeUInt8(0, 9);
+  icoHeader.writeUInt16LE(1, 10);
+  icoHeader.writeUInt16LE(32, 12);
+  icoHeader.writeUInt32LE(png32.length, 14);
+  icoHeader.writeUInt32LE(22, 18);
+  writeFileSync(site + '/favicon.ico', Buffer.concat([icoHeader, png32]));
   const font = readFileSync('node_modules/@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2').toString('base64');
   await page.setContent(`<style>
     @font-face { font-family: DM; src: url(data:font/woff2;base64,${font}); font-weight: 100 1000 }

@@ -39,9 +39,18 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://usefoveo.com/');
     await expect(page.locator('meta[property="og:url"]')).toHaveAttribute('content', 'https://usefoveo.com/');
     await expect(page.locator('meta[property="og:image"]')).toHaveAttribute('content', 'https://usefoveo.com/og-image.png');
+    await expect(page.locator('meta[property="og:image:width"]')).toHaveAttribute('content', '1200');
+    await expect(page.locator('meta[property="og:image:height"]')).toHaveAttribute('content', '630');
+    await expect(page.locator('meta[property="og:image:alt"]')).toHaveAttribute('content', /Foveo/);
     await expect(page.locator('meta[name="twitter:image"]')).toHaveAttribute('content', 'https://usefoveo.com/og-image.png');
+    await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', /^\.?\/apple-touch-icon\.png$/);
+    await expect(page.locator('link[rel="icon"][href$="favicon.ico"]')).toHaveCount(1);
     const macDmgUrl = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.0/Foveo-0.1.0.dmg';
-    await expect(page.locator('.intro').getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
+    if (process.platform === 'darwin') {
+      await expect(page.locator('.intro').getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
+    } else {
+      await expect(page.locator('.intro').getByRole('link', { name: 'Get Chrome & CLI' })).toHaveAttribute('href', '#install');
+    }
     await tryDemo(page);
     const download = page.waitForEvent('download');
     await page.getByRole('link', { name: 'Get the Chrome extension' }).click();
@@ -121,12 +130,22 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await page.locator('.fvo-done-btn').click();
 
     const install = page.locator('#install');
-    await expect(install.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
-    await expect(install).toContainText('macOS 14+ · Universal · Signed & Notarized');
+    await expect(install).toContainText('Mac app = desktop capture + built-in MCP hub');
     await expect(install).toContainText('Copy Prompt works without pairing');
+    await expect(install).toContainText('Chrome Web Store review in progress');
     await expect(install.locator('details')).not.toHaveAttribute('open', '');
-    await install.locator('summary').click();
-    await expect(install).toContainText('Node.js 22');
+    if (process.platform === 'darwin') {
+      await expect(install.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
+      await expect(install).toContainText('macOS 14+ · Universal · Signed & Notarized');
+      await install.locator('summary').click();
+    } else {
+      await expect(install).toContainText('Node.js 20');
+      await expect(install.locator('.cli-setup a[href^="cursor:"]')).toHaveAttribute('href', /name=foveo/);
+      await expect(install.locator('.cli-setup a[href^="cursor:"]')).not.toHaveAttribute('href', /Foveo\.app/);
+      await install.locator('summary').click();
+      await expect(install.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
+    }
+    await expect(install).toContainText('Node.js 20');
     await expect(install.getByRole('link', { name: 'foveo', exact: true })).toHaveAttribute('href',
       'https://www.npmjs.com/package/foveo');
     const copySetup = install.getByRole('button', { name: 'Copy setup command' });
@@ -206,7 +225,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
       });
       await expect(page.locator('.fvo-dot.is-connected')).toBeVisible();
       // Send while the copied confirmation is visible. It must not appear in the PNG.
-      await page.getByRole('button', { name: 'Copy', exact: true }).click();
+      await page.locator('.fvo-dock').getByRole('button', { name: 'Copy', exact: true }).click();
       await expect(page.locator('.fvo-toast')).toBeVisible();
       const toast = (await page.locator('.fvo-toast').boundingBox())!;
       const toastColor = await page.locator('.fvo-toast').evaluate(el => getComputedStyle(el).backgroundColor);

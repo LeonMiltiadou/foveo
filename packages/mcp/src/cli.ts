@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { probeExistingBridge, requestPairCodeFromRunningBridge, requestPairNonceFromRunningBridge, startBridge } from './bridge.js';
+import { probeExistingBridge, requestPairCodeFromRunningBridge, requestPairNonceFromRunningBridge, startBridge, type BridgeHandle } from './bridge.js';
 import {
   BRIDGE_HOST,
   DEFAULT_PORT,
@@ -14,7 +13,7 @@ import {
   resolveTargetsUrl,
 } from './config.js';
 import { configuredAgents, configureAgents, formatInitSummary, installedSkills, openUrlInBrowser, serverEntry, upsertCodexTomlText } from './init.js';
-import { DEFAULT_CODE_TTL_MS, DEFAULT_PAIR_TTL_MS, pairCommand, pairingTarget, PairingManager } from './pairing.js';
+import { DEFAULT_CODE_TTL_MS, DEFAULT_PAIR_TTL_MS, isSourceCheckout, pairCommand, pairingTarget, PairingManager } from './pairing.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Clients } from './clients.js';
@@ -22,11 +21,14 @@ import { createPinMcpServer, devicePairing, type PairDevice } from './server.js'
 import { PinStore } from './store.js';
 
 function printHelp(): void {
+  const source = isSourceCheckout();
   process.stdout.write(
     [
       'foveo - Local MCP inbox for desktop and Chrome captures',
       '',
-      'Usage (from the source root, replace foveo with node packages/mcp/dist/cli.js):',
+      source
+        ? 'Usage (from the source root, replace foveo with node packages/mcp/dist/cli.js):'
+        : 'Usage (via npx foveo or installed foveo):',
       '  foveo                 Start the stdio MCP server and localhost bridge',
       '  foveo init [flags]    Auto-configure installed coding agents and pair Chrome extension',
       '  foveo status          Check the bridge, pairing, agents and open batches',
@@ -40,7 +42,7 @@ function printHelp(): void {
       '',
       'Init / Pair flags:',
       '  --dry-run                         Show detected agents and planned edits without writing files',
-      '  --only <agents>                   Comma-separated list: claude-code,codex,gemini,antigravity,cursor,windsurf,claude-desktop,pi',
+      '  --only <agents>                   Comma-separated list: claude-code,codex,gemini,antigravity,cursor,vscode,windsurf,claude-desktop,pi',
       '  --local                           Register this build (default in a source checkout)',
       '  --url <url>                       Bridge address for the Mac link (pair only, HTTPS or loopback)',
       '  --no-open                         Print the pairing link without opening the browser',
@@ -67,17 +69,26 @@ function printHelp(): void {
 }
 
 function printSetup(token: string, port: number, configPath: string): void {
-  const spec = serverEntry({ local: true, port });
+  const source = isSourceCheckout();
+  const spec = serverEntry({ local: source, port });
   const mcpJson = JSON.stringify({ mcpServers: { foveo: spec } }, null, 2);
   const portArg = port === DEFAULT_PORT ? '' : ` --port ${port}`;
+  const initCmd = source
+    ? `node packages/mcp/dist/cli.js init --local --no-open${portArg}`
+    : `npx foveo init${portArg}`;
+  const claudeCmd = source
+    ? `claude mcp add foveo -- node ${JSON.stringify(spec.args[0])}${portArg}`
+    : `claude mcp add foveo -- npx -y foveo${portArg}`;
 
   process.stdout.write(
     [
       'Foveo MCP Setup',
       '=======================',
       '',
-      'From the Foveo source folder, configure detected agents and pair Chrome:',
-      `  node packages/mcp/dist/cli.js init --local --no-open${portArg}`,
+      source
+        ? 'From the Foveo source folder, configure detected agents and pair Chrome:'
+        : 'Configure detected agents and pair Chrome:',
+      `  ${initCmd}`,
       '',
       `Bridge URL:     http://${BRIDGE_HOST}:${port}`,
       `MCP endpoint:   http://${BRIDGE_HOST}:${port}/mcp`,
@@ -87,7 +98,7 @@ function printSetup(token: string, port: number, configPath: string): void {
       'Manual agent config snippets:',
       '',
       '1. Claude Code:',
-      `   claude mcp add foveo -- node ${JSON.stringify(spec.args[0])}${portArg}`,
+      `   ${claudeCmd}`,
       '',
       '2. Cursor / Windsurf / Gemini / Claude Desktop / Pi (mcp.json):',
       mcpJson,
@@ -96,7 +107,9 @@ function printSetup(token: string, port: number, configPath: string): void {
       upsertCodexTomlText('', spec).text.trim(),
       '',
       '4. Chrome extension:',
-      `   From the source folder run ${pairCommand(port)}`,
+      source
+        ? `   From the source folder run ${pairCommand(port, true)}`
+        : `   Run ${pairCommand(port, false)}`,
       '',
     ].join('\n'),
   );
@@ -225,8 +238,11 @@ async function runPairFlow(options: {
       return true;
     }
     if (outcome === 'timeout') {
+      const source = isSourceCheckout();
       process.stdout.write(
-        `Pairing timed out. From the source folder run ${pairCommand(options.port)}\n`,
+        source
+          ? `Pairing timed out. From the source folder run ${pairCommand(options.port, true)}\n`
+          : `Pairing timed out. Run ${pairCommand(options.port, false)}\n`,
       );
       return false;
     }
@@ -343,7 +359,7 @@ async function main(): Promise<void> {
   if (subcommand === 'init') {
     const dryRun = args.includes('--dry-run');
     // npm ships dist only. A source build must keep working before publication.
-    const local = args.includes('--local') || existsSync(new URL('../src/cli.ts', import.meta.url));
+    const local = args.includes('--local') || isSourceCheckout();
     const noOpen = args.includes('--no-open');
     const noPair = args.includes('--no-pair');
     const only = getFlagValues(args, '--only');
@@ -429,69 +445,168 @@ async function main(): Promise<void> {
 
   const store = new PinStore(paths.baseDir);
   const clients = new Clients();
-  const bridge = await startBridge({
-    clients, publicUrl,
+  const bridgeOptions = {
+    clients,
+    publicUrl,
     store,
     token: config.token,
     port,
     targetsUrl,
     targetsToken,
-  });
+  };
+  let currentBridge: BridgeHandle = await startBridge(bridgeOptions);
 
-  if (bridge.mode === 'owner') {
-    process.stderr.write(`[foveo] Bridge listening on http://${bridge.host}:${bridge.port}\n`);
-  } else if (bridge.mode === 'shared') {
+  if (currentBridge.mode === 'owner') {
+    process.stderr.write(`[foveo] Bridge listening on http://${currentBridge.host}:${currentBridge.port}\n`);
+  } else if (currentBridge.mode === 'shared') {
     process.stderr.write(
-      `[foveo] Sharing existing bridge on http://${bridge.host}:${bridge.port} via ${paths.baseDir}\n`,
+      `[foveo] Sharing existing bridge on http://${currentBridge.host}:${currentBridge.port} via ${paths.baseDir}\n`,
     );
   } else {
     process.stderr.write(
-      `[foveo] Warning: port ${bridge.port} is in use by another process. Set FOVEO_PORT to choose another port. MCP tools will still read/write ${paths.baseDir}.\n`,
+      `[foveo] Warning: port ${currentBridge.port} is in use by another process. Set FOVEO_PORT to choose another port. MCP tools will still read/write ${paths.baseDir}.\n`,
     );
   }
 
-  const localUrl = `http://${bridge.host}:${bridge.port}`;
+  const localUrl = `http://${currentBridge.host}:${currentBridge.port}`;
   let session = '';
+  let clientInfo: { name: string; version: string } | undefined;
   let shared: Promise<Client> | undefined;
-  const relayPair: PairDevice = async args => {
-    if (!shared) throw new Error('Start a Foveo bridge to pair a device.');
-    const client = await shared;
-    return await client.callTool({ name: 'pair_device', arguments: args }) as Awaited<ReturnType<PairDevice>>;
+  let shuttingDown = false;
+  let promoting = false;
+  let failoverTimer: ReturnType<typeof setInterval> | undefined;
+
+  const connectSharedClient = () => {
+    if (!clientInfo) return;
+    const client = new Client(clientInfo);
+    shared = client
+      .connect(
+        new StreamableHTTPClientTransport(new URL(localUrl + '/mcp'), {
+          requestInit: { headers: { 'X-Foveo-Token': config.token }, redirect: 'error' },
+        }),
+      )
+      .then(() => client);
+    void shared.catch(() => {});
   };
+
+  const tryPromoteToOwner = async (): Promise<void> => {
+    if (shuttingDown || promoting || currentBridge.mode === 'owner') return;
+    promoting = true;
+    try {
+      const alive = await probeExistingBridge(BRIDGE_HOST, port, config.token, 650);
+      if (alive || shuttingDown) return;
+      const promoted = await startBridge(bridgeOptions);
+      if (shuttingDown) {
+        await promoted.close().catch(() => {});
+        return;
+      }
+      if (promoted.mode === 'owner') {
+        currentBridge = promoted;
+        const oldShared = shared;
+        shared = undefined;
+        if (oldShared) {
+          void oldShared.then((c) => c.close()).catch(() => {});
+        }
+        if (failoverTimer) {
+          clearInterval(failoverTimer);
+          failoverTimer = undefined;
+        }
+        process.stderr.write(`[foveo] Promoted to bridge owner on http://${promoted.host}:${promoted.port}\n`);
+      } else if (promoted.mode === 'shared') {
+        currentBridge = promoted;
+        connectSharedClient();
+      }
+    } catch {
+      // Ignore transient promotion failures; next tick will retry
+    } finally {
+      promoting = false;
+    }
+  };
+
+  if (currentBridge.mode === 'shared') {
+    failoverTimer = setInterval(() => {
+      void tryPromoteToOwner();
+    }, 1500);
+    failoverTimer.unref?.();
+  }
+
+  const handlePairDevice: PairDevice = async (pairArgs) => {
+    if (currentBridge.pairing) {
+      return await devicePairing(currentBridge.pairing, publicUrl ?? localUrl)(pairArgs);
+    }
+    await tryPromoteToOwner();
+    if (currentBridge.pairing) {
+      return await devicePairing(currentBridge.pairing, publicUrl ?? localUrl)(pairArgs);
+    }
+    if (!shared) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: 'Start a Foveo bridge to pair a device.' }],
+      };
+    }
+    try {
+      const client = await shared;
+      return (await client.callTool({ name: 'pair_device', arguments: pairArgs })) as Awaited<ReturnType<PairDevice>>;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('-32602') || /unknown tool|not found|pair_device/i.test(msg)) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'The running Foveo hub does not support chat pairing. Pair from Foveo for Mac (Settings -> Connections) or run `npx foveo pair`.',
+            },
+          ],
+        };
+      }
+      throw err;
+    }
+  };
+
   const mcpServer = createPinMcpServer(store, {
     reader: () => clients.touch(session),
-    pairDevice: bridge.pairing ? devicePairing(bridge.pairing, publicUrl ?? localUrl) : relayPair,
+    pairDevice: handlePairDevice,
   });
   mcpServer.server.oninitialized = () => {
     const info = mcpServer.server.getClientVersion();
     if (!info) return;
+    clientInfo = info;
     session = clients.register(info);
     // A second stdio process shares storage, but invitations must live in the listening process.
-    if (bridge.mode === 'shared') {
-      const client = new Client(info);
-      shared = client.connect(new StreamableHTTPClientTransport(new URL(localUrl + '/mcp'), {
-        requestInit: { headers: { 'X-Foveo-Token': config.token }, redirect: 'error' },
-      })).then(() => client);
-      void shared.catch(() => {});
+    if (currentBridge.mode === 'shared') {
+      connectSharedClient();
     }
   };
   const transport = new StdioServerTransport();
   await mcpServer.connect(transport);
 
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (failoverTimer) {
+      clearInterval(failoverTimer);
+      failoverTimer = undefined;
+    }
+    if (shared) {
+      await shared.then((c) => c.close()).catch(() => {});
+    }
     try {
       await mcpServer.close();
     } catch {
       // ignore
     }
     try {
-      await bridge.close();
+      await currentBridge.close();
     } catch {
       // ignore
     }
     process.exit(0);
   };
 
+  transport.onclose = () => {
+    void shutdown();
+  };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
 }
