@@ -14,6 +14,10 @@ final class StudioState {
     var query = ""
     var inboxQuery = ""
     var inboxSelectedID: String?
+    /// Counts up when ⌘F or ⌘R asks; the visible search field or the Inbox acts on the change.
+    private(set) var searchFocusRequest = 0
+    private(set) var inboxRefreshRequest = 0
+    var capture: (HotKeys.Key) -> Void = { FoveoStudioWindow.capture($0) }
 
     init(defaults: UserDefaults = .standard) {}
 
@@ -24,6 +28,26 @@ final class StudioState {
             inboxQuery = ""
         }
         page = destination
+    }
+
+    /// Runs one of the window's shortcuts. False when it has nothing to do here.
+    @discardableResult
+    func perform(_ command: StudioCommand) -> Bool {
+        let inEditor = editor != nil || video != nil
+        switch command {
+        case .captures:
+            // Already in Captures, you keep your filter and search.
+            if case .captures = page { navigate(page) } else { navigate(.captures(.all)) }
+        case .inbox: navigate(.inbox)
+        case .search:
+            guard !inEditor else { return false }
+            searchFocusRequest += 1
+        case .capture: capture(.pin)
+        case .refresh:
+            guard !inEditor, page == .inbox else { return false }
+            inboxRefreshRequest += 1
+        }
+        return true
     }
 
     func edit(_ shot: Shot, pin: Bool = true) {
@@ -156,6 +180,9 @@ final class FoveoStudioWindow: NSWindowController, NSWindowDelegate {
         if !Outside.isInert { window.setFrameAutosaveName("FoveoStudio") }
         super.init(window: window)
         window.delegate = self
+        window.state = state
+        window.video = { [weak state] in state?.video }
+        window.closeVideo = { [weak state] in state?.finish() }
         let host = NSHostingView(rootView: StudioView(index: index, state: state))
         host.sizingOptions = []
         window.contentView = host
@@ -172,20 +199,20 @@ final class FoveoStudioWindow: NSWindowController, NSWindowDelegate {
     }
 }
 
-private final class StudioNSWindow: NSWindow {
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, event.keyCode == KeyCode.escape, !(firstResponder is NSTextView),
-           let state = (windowController as? FoveoStudioWindow)?.state {
-            if let editor = state.editor, !editor.model.sending {
-                editor.onDone()
-                return
-            }
-            if let video = state.video, !video.sending {
-                state.finish()
-                return
-            }
+private final class StudioNSWindow: VideoHostWindow {
+    weak var state: StudioState?
+
+    override func handleKey(_ event: NSEvent) -> Bool {
+        if event.keyCode == KeyCode.escape, !typing, let editor = state?.editor, !editor.model.sending {
+            editor.onDone()
+            return true
         }
-        super.sendEvent(event)
+        return super.handleKey(event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if attachedSheet == nil, let command = StudioCommand(event), state?.perform(command) == true { return true }
+        return super.performKeyEquivalent(with: event)
     }
 }
 

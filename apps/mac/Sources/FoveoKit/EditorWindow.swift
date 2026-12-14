@@ -86,7 +86,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         let width = min(max(points.width + 328, 1100), screen.width * 0.85)
         let height = min(max(points.height + 130, 560), screen.height * 0.85)
 
-        let window = NSWindow(
+        let window = FoveoWindow(
             contentRect: CGRect(x: 0, y: 0, width: width, height: height),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false

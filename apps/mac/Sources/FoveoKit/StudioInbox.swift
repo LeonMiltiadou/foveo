@@ -483,6 +483,7 @@ struct StudioInbox: View {
             if let current = state.inboxSelectedID, ids.contains(current) { return }
             state.inboxSelectedID = ids.first
         }
+        .onChange(of: state.inboxRefreshRequest) { Task { await activity.refreshNow() } }
         .onChange(of: activity.destination) {
             copied = nil
             sent = nil
@@ -508,7 +509,8 @@ struct StudioInbox: View {
 
     private func header(compact: Bool) -> some View {
         ChromeTopBar(subtitle: subtitle) {
-            ChromeSearchField(prompt: "Search notes", text: $state.inboxQuery, width: compact ? 150 : 200)
+            ChromeSearchField(prompt: "Search notes", text: $state.inboxQuery, width: compact ? 150 : 200,
+                              focusRequest: state.searchFocusRequest)
             if activity.resolvedCount > 0 {
                 Button {
                     guard !clearingResolved else { return }

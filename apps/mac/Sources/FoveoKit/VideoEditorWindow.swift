@@ -49,7 +49,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
     init(model: VideoEditorModel) {
         self.model = model
         let screen = NSScreen.mainVisibleFrame
-        let window = NSWindow(
+        let window = VideoHostWindow(
             contentRect: CGRect(x: 0, y: 0, width: min(1240, screen.width * 0.88), height: min(800, screen.height * 0.88)),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
@@ -65,11 +65,16 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
         shouldCascadeWindows = false
         window.delegate = self
         model.attach()
-        window.contentView = NSHostingView(rootView: VideoEditorView(
+        window.video = { [weak model] in model }
+        window.closeVideo = { [weak window] in window?.performClose(nil) }
+        let host = NSHostingView(rootView: VideoEditorView(
             model: model,
             done: { [weak self] in self?.window?.performClose(nil) },
             sent: { [weak self] in self?.completeSend() }
         ))
+        window.contentView = host
+        // Otherwise AppKit hands the keyboard to the first note field, and the shortcuts type into it.
+        window.initialFirstResponder = host
     }
 
     required init?(coder: NSCoder) { fatalError() }

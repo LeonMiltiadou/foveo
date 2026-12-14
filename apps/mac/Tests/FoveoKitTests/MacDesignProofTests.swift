@@ -168,6 +168,8 @@ struct MacDesignProofTests {
             try await render(SettingsRoot(model: SettingsModel(), setup: setup, initial: section), name,
                              SettingsWindowController.size, output)
         }
+        let shortcuts = KeyboardShortcutsView {}
+        try await render(shortcuts, "shortcuts", NSHostingView(rootView: shortcuts).fittingSize, output)
         for step in WelcomeStep.allCases {
             try await render(WelcomeView(permitted: step == .permission, login: false) {}, "welcome-\(step.rawValue)",
                              WelcomeWindow.size, output)
