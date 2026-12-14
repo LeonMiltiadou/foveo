@@ -24,8 +24,18 @@ else
 fi
 APP=".build/dev/Foveo Dev.app"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/Foveo"
+SPARKLE_FRAMEWORK=.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework
+if [ ! -d "$SPARKLE_FRAMEWORK" ]; then
+  SPARKLE_FRAMEWORK=$(find .build/artifacts -name Sparkle.framework -type d | head -n 1)
+fi
+if [ -d "$SPARKLE_FRAMEWORK" ]; then
+  ditto "$SPARKLE_FRAMEWORK" "$APP/Contents/Frameworks/Sparkle.framework"
+  if ! otool -l "$APP/Contents/MacOS/Foveo" | grep -q '@executable_path/../Frameworks'; then
+    install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/Foveo"
+  fi
+fi
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 plist() { /usr/libexec/PlistBuddy -c "$1" "$APP/Contents/Info.plist" }
 plist "Set :CFBundleIdentifier io.github.leonmiltiadou.foveo.dev"
@@ -35,6 +45,14 @@ plist "Set :CFBundleDisplayName Foveo Dev"
 # Never in the Dock, even for the moment before it starts.
 plist "Add :LSBackgroundOnly bool true"
 # Ad-hoc only: a personal certificate would carry your name and team.
+if [ -d "$APP/Contents/Frameworks/Sparkle.framework" ]; then
+  SPARKLE_B="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+  codesign --force --sign - "$SPARKLE_B/XPCServices/Downloader.xpc" 2>/dev/null
+  codesign --force --sign - "$SPARKLE_B/XPCServices/Installer.xpc" 2>/dev/null
+  codesign --force --sign - "$SPARKLE_B/Autoupdate" 2>/dev/null
+  codesign --force --sign - "$SPARKLE_B/Updater.app" 2>/dev/null
+  codesign --force --sign - "$APP/Contents/Frameworks/Sparkle.framework" 2>/dev/null
+fi
 codesign --force --sign - "$APP" 2>/dev/null
 echo "Built $APP"
 [ "$1" = "check" ] || exit 0

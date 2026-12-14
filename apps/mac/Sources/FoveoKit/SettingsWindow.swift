@@ -136,6 +136,7 @@ struct SettingsContent: View {
     @ObservedObject var model: SettingsModel
     @Binding var section: SettingsSection
     @State var setup = BridgeSetup()
+    @ObservedObject var updater: Updater = .shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -282,6 +283,22 @@ struct SettingsContent: View {
                     }
                 }
 
+                settingsSection("Updates") {
+                    row("Automatically check for updates") {
+                        Toggle("", isOn: Binding(
+                            get: { updater.automaticallyChecksForUpdates },
+                            set: { updater.automaticallyChecksForUpdates = $0 }
+                        ))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
+                    Hairline()
+                    row("Version \(appVersion)") {
+                        Button("Check for Updates") { updater.checkForUpdates() }
+                            .buttonStyle(StudioButton(small: true))
+                            .disabled(updater.isActive && !updater.canCheckForUpdates)
+                    }
+                }
+
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Uninstall Foveo").fontWeight(.medium)
@@ -297,6 +314,10 @@ struct SettingsContent: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             model.saveFolder = ScreenshotPrefs.macOSFolder
         }
+    }
+
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
     }
 
     private func displayPath(_ url: URL) -> String {

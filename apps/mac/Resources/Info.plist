@@ -24,5 +24,9 @@
     <key>NSDesktopFolderUsageDescription</key><string>Foveo watches your screenshot folder so new screenshots appear in the stack.</string>
     <key>NSDocumentsFolderUsageDescription</key><string>Foveo watches your screenshot folder so new screenshots appear in the stack.</string>
     <key>NSDownloadsFolderUsageDescription</key><string>Foveo watches your screenshot folder so new screenshots appear in the stack.</string>
+    <key>SUFeedURL</key><string>https://usefoveo.com/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>I+x4kDRG3OsjiXdApxpRylijMa4C3/fSg50PTjEltbk=</string>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUScheduledCheckInterval</key><integer>86400</integer>
 </dict>
 </plist>

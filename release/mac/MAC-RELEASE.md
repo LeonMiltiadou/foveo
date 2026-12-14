@@ -40,15 +40,17 @@ From the repository root, build the universal (`arm64` + `x86_64`) app bundle an
 
 ```sh
 ./apps/mac/scripts/package-dmg.sh \
-  --version 0.1.0 \
+  --version 0.1.1 \
   --sign "Developer ID Application: Your Name (TEAMID)" \
-  --notarize-profile "foveo-notary"
+  --notarize-profile "foveo-notary" \
+  --sign-appcast
 ```
 
-This builds `Foveo.app` and bundled `foveo-mcp`, signs both with Hardened Runtime and a secure timestamp, creates a compressed drag-to-Applications disk image, waits for Apple notarization, staples the ticket, verifies Gatekeeper acceptance via `spctl`, and writes:
+This builds `Foveo.app` with embedded `Sparkle.framework` and bundled `foveo-mcp`, signs Sparkle's XPC services, helpers, framework, and app inside-out with Hardened Runtime and a secure timestamp, creates a compressed drag-to-Applications disk image, waits for Apple notarization, staples the ticket, verifies Gatekeeper acceptance via `spctl`, EdDSA-signs the stapled DMG into `apps/web/public/appcast.xml`, and writes:
 
-- `apps/mac/.build/release-dmg/Foveo-0.1.0.dmg`
-- `apps/mac/.build/release-dmg/Foveo-0.1.0.dmg.sha256`
+- `apps/mac/.build/release-dmg/Foveo-0.1.1.dmg`
+- `apps/mac/.build/release-dmg/Foveo-0.1.1.dmg.sha256`
+- `apps/web/public/appcast.xml`
 
 For a fast local dry-run without Keychain signing or notarization:
 
@@ -80,6 +82,7 @@ Configure these five repository secrets in **Settings > Secrets and variables > 
 | `APPLE_ID` | Apple ID email for `notarytool` |
 | `APPLE_TEAM_ID` | 10-character Apple Developer Team ID |
 | `APPLE_APP_PASSWORD` | App-specific password generated at `account.apple.com` |
+| `SPARKLE_EDDSA_KEY` | Optional private EdDSA key from Sparkle's `generate_keys -x` for signing `appcast.xml` in CI (never commit this key) |
 
 Once those secrets exist, either push a tag (`git tag v0.1.0 && git push origin v0.1.0`) or run the **Release Mac DMG** workflow manually from the **Actions** tab with `version` set and `publish_release` enabled (leaving `publish_release` off builds, notarizes, and uploads workflow artifacts without creating or updating a GitHub Release).
 
@@ -97,11 +100,12 @@ cat apps/mac/.build/release-dmg/Foveo-0.1.0.dmg.sha256
 
 Users can then install with `brew install --cask <your-tap>/foveo` or download `Foveo-<version>.dmg` straight from GitHub Releases.
 
-## 6. Bump DMG Download Links on Version Updates
+## 6. Update Sparkle Appcast and DMG Download Links
 
-Whenever you publish a new Mac release version, update the direct DMG download URLs (and file size if changed) in:
+Whenever you publish a new Mac release version:
 
-- `README.md` (`### Mac` download link)
-- `apps/web/src/App.tsx` (`macDownload` constant) and any other `apps/web/src/` DMG download references
-
-Then redeploy `https://usefoveo.com` once merged.
+1. Commit the signed `apps/web/public/appcast.xml` (generated locally via `--sign-appcast` or copied from the GitHub Actions `Foveo-<version>-macos` workflow artifact when `SPARKLE_EDDSA_KEY` is configured).
+2. Update the direct DMG download URLs (and file size if changed) in:
+   - `README.md` (`### Mac` download link)
+   - `apps/web/src/App.tsx` (`macDownload` constant) and any other `apps/web/src/` DMG download references
+3. Redeploy `https://usefoveo.com` once merged so existing installs receive the 1-click Sparkle update prompt.

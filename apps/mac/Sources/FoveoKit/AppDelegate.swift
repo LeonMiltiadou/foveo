@@ -7,11 +7,11 @@ import Carbon
 enum LaunchStep: CaseIterable {
     case mainMenu, stackPanel, statusItem, dockBadge, nativeThumbnail, adoptDesktopShots
     case restoreStack, watchScreenshots, tidying, libraryIndex, warmUpGrabber, observeSettings, excludeStackFromCaptures
-    case shortcuts, localInbox, welcome
+    case shortcuts, localInbox, updater, welcome
 
     static let touchesTheMac: Set<LaunchStep> = [
         .statusItem, .dockBadge, .nativeThumbnail, .adoptDesktopShots, .watchScreenshots,
-        .tidying, .libraryIndex, .warmUpGrabber, .observeSettings, .shortcuts, .localInbox, .welcome,
+        .tidying, .libraryIndex, .warmUpGrabber, .observeSettings, .shortcuts, .localInbox, .updater, .welcome,
     ]
 
     static func plan(dev: Bool) -> [LaunchStep] { dev ? [.stackPanel] : allCases }
@@ -89,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if BridgeSettings.address == BridgeSettings.defaultURL {
                 Task { _ = try? await LocalInbox.shared.ready() }
             }
+        case .updater: Updater.shared.start()
         case .welcome: showWelcomeOnce()
         }
     }

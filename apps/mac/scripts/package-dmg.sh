@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$MAC_DIR/../.." && pwd)"
 
 VERSION="${FOVEO_VERSION:-${VERSION:-}}"
 BUILD_NUMBER="${BUILD_NUMBER:-${GITHUB_RUN_NUMBER:-}}"
@@ -11,6 +12,8 @@ SIGN_IDENTITY="${FOVEO_SIGN_IDENTITY:-}"
 NOTARY_PROFILE="${FOVEO_NOTARY_PROFILE:-}"
 NOTARY_KEYCHAIN="${FOVEO_NOTARY_KEYCHAIN:-}"
 SKIP_NOTARIZE=0
+SIGN_APPCAST=0
+APPCAST_OUT="${FOVEO_APPCAST_OUT:-$REPO_ROOT/apps/web/public/appcast.xml}"
 
 usage() {
   cat <<'EOF'
@@ -28,6 +31,8 @@ Options:
   --notarize-profile <name>    notarytool keychain profile (or FOVEO_NOTARY_PROFILE env var)
   --notary-keychain <path>     Optional keychain file for notarytool (or FOVEO_NOTARY_KEYCHAIN)
   --skip-notarize              Skip Apple notarization and stapling (local dry-run)
+  --sign-appcast               EdDSA-sign the final DMG and write Sparkle appcast.xml
+  --appcast-out <path>         Destination for appcast.xml (default: apps/web/public/appcast.xml)
   -h, --help                   Show this help message
 EOF
 }
@@ -67,6 +72,15 @@ while [[ $# -gt 0 ]]; do
     --skip-notarize)
       SKIP_NOTARIZE=1
       shift
+      ;;
+    --sign-appcast)
+      SIGN_APPCAST=1
+      shift
+      ;;
+    --appcast-out)
+      [[ $# -ge 2 ]] || { echo "Error: --appcast-out requires a file path" >&2; exit 1; }
+      APPCAST_OUT="$2"
+      shift 2
       ;;
     -h|--help)
       usage
@@ -153,11 +167,31 @@ for bin_name in Foveo foveo-mcp; do
   fi
 done
 
+if [[ ! -d "$STAGE_APP/Contents/Frameworks/Sparkle.framework" ]]; then
+  echo "Error: expected Sparkle.framework missing inside $STAGE_APP/Contents/Frameworks" >&2
+  exit 1
+fi
+if ! otool -L "$STAGE_APP/Contents/MacOS/Foveo" | grep -F '@rpath/Sparkle.framework' >/dev/null; then
+  echo "Error: Foveo binary is not linked against @rpath/Sparkle.framework" >&2
+  exit 1
+fi
+if ! otool -l "$STAGE_APP/Contents/MacOS/Foveo" | grep -F '@executable_path/../Frameworks' >/dev/null; then
+  echo "Error: Foveo binary is missing @executable_path/../Frameworks rpath" >&2
+  exit 1
+fi
+
+SPARKLE_B="$STAGE_APP/Contents/Frameworks/Sparkle.framework/Versions/B"
 if [[ -n "$SIGN_IDENTITY" ]]; then
-  echo "==> Signing Foveo.app with Hardened Runtime ($SIGN_IDENTITY)"
-  # Inner Mach-O executables must be signed individually before the outer bundle so notarization accepts nested code.
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$STAGE_APP/Contents/MacOS/foveo-mcp"
-  codesign --force --options runtime --timestamp --deep --sign "$SIGN_IDENTITY" "$STAGE_APP"
+  echo "==> Signing Foveo.app and Sparkle.framework inside-out with Hardened Runtime ($SIGN_IDENTITY)"
+  # Sign nested XPC services, helpers, and frameworks inside-out before Foveo.app so Apple notarization accepts Sparkle 2.
+  sign_flags=(--force --options runtime --timestamp --sign "$SIGN_IDENTITY")
+  codesign "${sign_flags[@]}" "$SPARKLE_B/XPCServices/Downloader.xpc"
+  codesign "${sign_flags[@]}" "$SPARKLE_B/XPCServices/Installer.xpc"
+  codesign "${sign_flags[@]}" "$SPARKLE_B/Autoupdate"
+  codesign "${sign_flags[@]}" "$SPARKLE_B/Updater.app"
+  codesign "${sign_flags[@]}" "$STAGE_APP/Contents/Frameworks/Sparkle.framework"
+  codesign "${sign_flags[@]}" "$STAGE_APP/Contents/MacOS/foveo-mcp"
+  codesign "${sign_flags[@]}" "$STAGE_APP"
   codesign --verify --deep --strict --verbose=2 "$STAGE_APP"
 
   sign_details="$(codesign -dv --verbose=4 "$STAGE_APP" 2>&1)"
@@ -172,6 +206,11 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
 else
   echo "==> Dry-run mode: applying local ad-hoc signature without accessing Keychain"
   # Apple Silicon refuses to execute Mach-O binaries whose bundle Info.plist changed after linker signing unless re-signed.
+  codesign --force --sign - "$SPARKLE_B/XPCServices/Downloader.xpc"
+  codesign --force --sign - "$SPARKLE_B/XPCServices/Installer.xpc"
+  codesign --force --sign - "$SPARKLE_B/Autoupdate"
+  codesign --force --sign - "$SPARKLE_B/Updater.app"
+  codesign --force --sign - "$STAGE_APP/Contents/Frameworks/Sparkle.framework"
   codesign --force --sign - "$STAGE_APP/Contents/MacOS/foveo-mcp"
   codesign --force --sign - "$STAGE_APP"
   codesign --verify --deep --strict "$STAGE_APP"
@@ -241,6 +280,60 @@ fi
 )
 
 SHA_VALUE="$(awk '{print $1}' "$SHA_PATH")"
+
+if [[ "$SIGN_APPCAST" -eq 1 ]]; then
+  SIGN_UPDATE="$MAC_DIR/.build/artifacts/sparkle/Sparkle/bin/sign_update"
+  if [[ ! -x "$SIGN_UPDATE" ]]; then
+    SIGN_UPDATE="$(find "$MAC_DIR/.build/artifacts" -name sign_update -type f -perm +111 | head -n 1 || true)"
+  fi
+  if [[ -z "$SIGN_UPDATE" || ! -x "$SIGN_UPDATE" ]]; then
+    echo "Error: Sparkle sign_update tool not found in $MAC_DIR/.build/artifacts" >&2
+    exit 1
+  fi
+
+  echo "==> Signing $DMG_NAME for Sparkle appcast"
+  if [[ -n "${SPARKLE_EDDSA_KEY:-}" ]]; then
+    ED_SIG="$(printf '%s' "$SPARKLE_EDDSA_KEY" | "$SIGN_UPDATE" --ed-key-file - -p "$DMG_PATH")"
+  else
+    ED_SIG="$("$SIGN_UPDATE" -p "$DMG_PATH")"
+  fi
+  if [[ -z "$ED_SIG" ]]; then
+    echo "Error: sign_update produced an empty EdDSA signature" >&2
+    exit 1
+  fi
+
+  DMG_LENGTH="$(stat -f%z "$DMG_PATH")"
+  PUB_DATE="$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")"
+  RELEASE_URL="https://github.com/LeonMiltiadou/foveo/releases/download/v${VERSION}/Foveo-${VERSION}.dmg"
+  mkdir -p "$(dirname "$APPCAST_OUT")"
+  cat > "$APPCAST_OUT" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Foveo</title>
+    <link>https://usefoveo.com</link>
+    <description>Updates for Foveo for Mac</description>
+    <language>en</language>
+    <item>
+      <title>Foveo ${VERSION}</title>
+      <pubDate>${PUB_DATE}</pubDate>
+      <sparkle:version>${BUILD_NUMBER}</sparkle:version>
+      <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure
+        url="${RELEASE_URL}"
+        sparkle:edSignature="${ED_SIG}"
+        length="${DMG_LENGTH}"
+        type="application/octet-stream"
+      />
+    </item>
+  </channel>
+</rss>
+EOF
+  echo "    Appcast: $APPCAST_OUT"
+  echo "    EdDSA:   $ED_SIG (length=$DMG_LENGTH)"
+fi
+
 echo "==> Done"
 echo "    DMG:    $DMG_PATH"
 echo "    SHA256: $SHA_VALUE ($SHA_PATH)"
