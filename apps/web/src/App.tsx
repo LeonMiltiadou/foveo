@@ -44,7 +44,7 @@ function Hero() {
   }, []);
   return <section className="hero">
     <div className="wrap">
-      <a className="eyebrow-chip" href="#mac"><b>New</b>Foveo for Mac 0.1.1 - capture any window<I name="send"/></a>
+      <a className="eyebrow-chip" href="#mac"><b>New</b>Foveo for Mac 0.1.2 - screenshots &amp; video keyframes<I name="send"/></a>
       <h1>
         {/* A toy pin on the headline: click it to resolve it. Decorative: screen readers skip it and its
             number is drawn by CSS, so the heading's text stays "Point at it." */}
@@ -70,7 +70,7 @@ function Hero() {
         <button type="button" className="btn btn-ghost" onClick={copyDesktopLink}><I name="link"/>Copy desktop link</button>
       </div>
 
-      <div className="trust os-mac"><span>macOS 14+</span><span>Universal</span><span>Signed &amp; Notarized</span><span>6 MB</span><span>Free &amp; open source</span></div>
+      <div className="trust os-mac"><span>macOS 14+</span><span>Universal</span><span>Signed &amp; Notarized</span><span>7 MB</span><span>Free &amp; open source</span></div>
       <div className="trust os-linux"><span>Chrome extension</span><span>Node 20+</span><span>Local-only MCP</span><span>Linux, Windows &amp; macOS</span><span>Free &amp; open source</span></div>
       <div className="trust os-mobile"><span>Foveo runs on your desktop</span><span>macOS, Linux &amp; Windows</span><span>Free &amp; open source</span></div>
     </div>

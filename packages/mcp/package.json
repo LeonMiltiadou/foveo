@@ -1,6 +1,6 @@
 {
   "name": "foveo",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Local MCP server, universal agent installer, and HTTP bridge for Foveo desktop and browser captures",
   "license": "MIT",
   "type": "module",

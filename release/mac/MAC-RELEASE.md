@@ -40,7 +40,7 @@ From the repository root, build the universal (`arm64` + `x86_64`) app bundle an
 
 ```sh
 ./apps/mac/scripts/package-dmg.sh \
-  --version 0.1.1 \
+  --version 0.1.2 \
   --sign "Developer ID Application: Your Name (TEAMID)" \
   --notarize-profile "foveo-notary" \
   --sign-appcast
@@ -48,8 +48,8 @@ From the repository root, build the universal (`arm64` + `x86_64`) app bundle an
 
 This builds `Foveo.app` with embedded `Sparkle.framework` and bundled `foveo-mcp`, signs Sparkle's XPC services, helpers, framework, and app inside-out with Hardened Runtime and a secure timestamp, creates a compressed drag-to-Applications disk image, waits for Apple notarization, staples the ticket, verifies Gatekeeper acceptance via `spctl`, EdDSA-signs the stapled DMG into `apps/web/public/appcast.xml`, and writes:
 
-- `apps/mac/.build/release-dmg/Foveo-0.1.1.dmg`
-- `apps/mac/.build/release-dmg/Foveo-0.1.1.dmg.sha256`
+- `apps/mac/.build/release-dmg/Foveo-0.1.2.dmg`
+- `apps/mac/.build/release-dmg/Foveo-0.1.2.dmg.sha256`
 - `apps/web/public/appcast.xml`
 
 For a fast local dry-run without Keychain signing or notarization:

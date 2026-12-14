@@ -74,7 +74,7 @@ test('public /privacy page renders cleanly in light and dark modes with zero err
     });
     await macPage.goto(baseUrl + '/');
     await expect(macPage.locator('.hero').getByRole('link', { name: 'Download for Mac' })).toBeVisible();
-    await expect(macPage.locator('.hero')).toContainText('6 MB');
+    await expect(macPage.locator('.hero')).toContainText('7 MB');
     await expect(macPage.locator('#install .mac-setup')).toBeVisible();
     await expect(macPage.locator('#install .cli-setup')).toBeHidden();
     await expect(macPage.locator('#install .mac-setup')).toContainText('Built-in local MCP hub - no Node or CLI required');
