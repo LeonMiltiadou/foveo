@@ -119,18 +119,16 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await expect(install.locator('details')).not.toHaveAttribute('open', '');
     await install.locator('summary').click();
     await expect(install).toContainText('Node.js 22');
-    await expect(install.getByText('Foveo source ZIP')).toHaveAttribute('href',
-      'https://github.com/LeonMiltiadou/foveo/archive/refs/heads/main.zip');
-    await expect(install).not.toContainText('npx');
-    const copySetup = install.getByRole('button', { name: 'Copy setup commands' });
+    await expect(install.getByRole('link', { name: 'foveo', exact: true })).toHaveAttribute('href',
+      'https://www.npmjs.com/package/foveo');
+    const copySetup = install.getByRole('button', { name: 'Copy setup command' });
     await copySetup.click();
     await copySetup.click();
     await expect(install.getByRole('status')).toHaveText('Copied');
-    const copied = (await clipboard()).split(/\r?\n/);
+    const copied = await clipboard();
+    expect(copied).toBe('npx foveo init');
+    expect(await install.locator('pre').textContent()).toBe(copied);
     const initArgs = [cli, 'init', '--local', '--no-open'];
-    // Run only known argument arrays, never shell text from a page or clipboard.
-    expect(copied).toEqual(['npm ci', 'npm run build:mcp', ['node', ...initArgs].join(' ')]);
-    expect(await install.locator('pre').textContent()).toBe(copied.join('\n'));
     await install.screenshot({ path: test.info().outputPath('install.png') });
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

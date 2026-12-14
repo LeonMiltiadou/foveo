@@ -119,7 +119,7 @@ article .button { margin: 4px 0 }
 #install summary svg:last-child { margin-left: auto }
 #install details p, .commands, .source { margin-top: 14px }
 #install p a { display: inline; text-decoration: underline }
-.commands { background: var(--chrome); color: var(--ink); border-radius: 10px; padding: 14px 16px; display: flex; align-items: start; gap: 12px }
+.commands { background: var(--chrome); color: var(--ink); border-radius: 10px; padding: 14px 16px; display: flex; align-items: center; gap: 12px }
 .commands pre { font-size: 13px; line-height: 1.7; margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: break-word }
 .commands button { flex: none; margin-left: auto; font-size: 13px; font-weight: 550 }
 @media (max-width: 960px) {

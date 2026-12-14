@@ -312,7 +312,7 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     const setupRes = await runBuiltCli(['--setup', '--port', String(port)], cliEnv);
     expect(setupRes.code).toBe(0);
     expect(setupRes.stdout.includes(daemon.token)).toBe(true);
-    expect(setupRes.stdout.includes('npx')).toBe(false);
+    expect(setupRes.stdout.replaceAll(MCP_CLI_PATH, '<cli>').includes('npx')).toBe(false);
     expect(setupRes.stdout.includes(JSON.stringify(MCP_CLI_PATH))).toBe(true);
     expect(setupRes.stdout).toContain(`http://127.0.0.1:${port}/mcp`);
 
