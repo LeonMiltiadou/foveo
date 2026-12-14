@@ -1,0 +1,128 @@
+name: Publish npm package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build, validate, and run npm pack --dry-run without publishing to npm"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  publish-npm:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+          cache: npm
+
+      - name: Upgrade npm to >= 11.5.1 for OIDC Trusted Publishing
+        run: |
+          npm install -g npm@latest
+          NPM_VERSION="$(npm --version)"
+          echo "Using npm ${NPM_VERSION}"
+          node -e '
+            const raw = process.argv[1].trim().split("-")[0];
+            const [maj, min, pat] = raw.split(".").map(Number);
+            const ok =
+              maj > 11 ||
+              (maj === 11 && min > 5) ||
+              (maj === 11 && min === 5 && pat >= 1);
+            if (!ok) {
+              console.error(`Expected npm >= 11.5.1 for OIDC Trusted Publishing, got ${process.argv[1]}`);
+              process.exit(1);
+            }
+          ' "$NPM_VERSION"
+
+      - name: Verify package metadata and release tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("packages/mcp/package.json", "utf8"));
+            if (pkg.name !== "foveo") {
+              console.error(`Expected packages/mcp/package.json name "foveo", got ${JSON.stringify(pkg.name)}`);
+              process.exit(1);
+            }
+            if (!pkg.version || typeof pkg.version !== "string") {
+              console.error("Missing or invalid version in packages/mcp/package.json");
+              process.exit(1);
+            }
+            const expectedRepo = "https://github.com/LeonMiltiadou/foveo.git";
+            if (!pkg.repository || pkg.repository.url !== expectedRepo || pkg.repository.directory !== "packages/mcp") {
+              console.error(
+                `Expected repository.url="${expectedRepo}" and repository.directory="packages/mcp" for --provenance, got ${JSON.stringify(pkg.repository)}`
+              );
+              process.exit(1);
+            }
+            if (process.env.EVENT_NAME === "release") {
+              const tag = process.env.RELEASE_TAG || "";
+              const stripped = tag.startsWith("v") ? tag.slice(1) : "";
+              if (!tag.startsWith("v") || stripped !== pkg.version) {
+                console.error(
+                  `Release tag "${tag}" does not match packages/mcp/package.json version "${pkg.version}" (expected "v${pkg.version}")`
+                );
+                process.exit(1);
+              }
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${pkg.version}\n`);
+            console.log(`Verified foveo@${pkg.version} metadata and provenance repository fields.`);
+          '
+
+      - name: Install dependencies and build MCP package
+        run: |
+          npm ci
+          npm run build:mcp
+
+      - name: Inspect npm tarball contents
+        working-directory: packages/mcp
+        run: npm pack --dry-run
+
+      - name: Check if version is already published on npm
+        id: check_published
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          PUBLISHED="$(npm view "foveo@${VERSION}" version 2>/dev/null || true)"
+          if [[ -n "$PUBLISHED" ]]; then
+            echo "::notice::foveo@${VERSION} is already published on npm; skipping publish."
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "foveo@${VERSION} is not yet published on npm."
+            echo "already_published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Dry-run notice
+        if: inputs.dry_run == true
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          echo "::notice::Dry run requested; skipping npm publish for foveo@${VERSION}."
+
+      - name: Publish to npm with OIDC provenance
+        if: inputs.dry_run != true && steps.check_published.outputs.already_published != 'true'
+        working-directory: packages/mcp
+        run: npm publish --provenance --access public
