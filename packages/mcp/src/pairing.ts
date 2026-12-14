@@ -203,11 +203,14 @@ export function pairCommand(port: number, source = isSourceCheckout()): string {
     : `npx foveo pair --no-open${portArg}`;
 }
 
-export function renderPairingPageHtml(bridgeUrl: string, source = isSourceCheckout()): string {
+export function renderPairingPageHtml(
+  bridgeUrl: string,
+  source = isSourceCheckout(),
+  port = Number(new URL(bridgeUrl).port) || DEFAULT_PORT,
+): string {
   // The Mac app extracts the literal HTML template below and replaces the source-folder
   // retry snippet with its menu action. Keep that literal snippet intact in the template.
-  const parsedPort = Number(new URL(bridgeUrl).port) || DEFAULT_PORT;
-  const retryCommand = pairCommand(parsedPort, source);
+  const retryCommand = pairCommand(port, source);
   const escapedUrl = bridgeUrl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   // No other interpolation, backslash or backtick may appear in this template: the Mac app
   // serves the raw text, so anything TypeScript would rewrite would ship broken on Mac.

@@ -413,7 +413,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         'Content-Security-Policy',
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'",
       );
-      res.end(renderPairingPageHtml(options.publicUrl ?? bridgeUrl));
+      res.end(renderPairingPageHtml(options.publicUrl ?? bridgeUrl, undefined, actualPort));
       return;
     }
 

@@ -236,11 +236,13 @@ test('paired remote device mints a 5-minute scoped browser invite pointing at pu
     expect(created.pairUrl).toBe(`${publicUrl}/pair#${created.nonce}`);
     expect(created.expiresInMs).toBe(300_000);
 
-    // GET /pair renders publicUrl in #fvo-pair-meta
+    // GET /pair renders publicUrl in #fvo-pair-meta while keeping the retry command on the local listener port
     const pairPageRes = await fetch(daemon.baseUrl + '/pair');
     expect(pairPageRes.status).toBe(200);
     const pairHtml = await pairPageRes.text();
     expect(pairHtml).toContain(`<span id="fvo-pair-meta">${publicUrl}</span>`);
+    expect(pairHtml).toContain(`--port ${daemon.port}`);
+    expect(pairHtml).not.toContain('--port 8448');
 
     // Redeeming the browser invite returns publicUrl and a scoped device token (never admin token)
     const redeemRes = await fetch(daemon.baseUrl + '/pair/redeem', {
