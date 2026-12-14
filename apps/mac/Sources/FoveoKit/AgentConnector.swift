@@ -1,8 +1,25 @@
 import Foundation
 
+enum AgentConfigError: LocalizedError, Equatable {
+    case symlink(agent: String, path: String)
+    case unwritable(agent: String, path: String)
+    case invalidFormat(agent: String, path: String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .symlink(agent, path):
+            "\(agent)’s config (\(path)) is a symlink, so Foveo won’t overwrite it. Copy the config snippet and add it manually."
+        case let .unwritable(agent, path):
+            "Couldn’t write to \(agent)’s config (\(path)). Check file permissions or copy the config snippet."
+        case let .invalidFormat(agent, path):
+            "Couldn’t parse \(agent)’s config (\(path)). Copy the config snippet and add it manually."
+        }
+    }
+}
+
 struct AgentConnector {
     enum Agent: String, CaseIterable, Identifiable {
-        case claude = "Claude Code", codex = "Codex", cursor = "Cursor", gemini = "Gemini"
+        case claude = "Claude Code", codex = "Codex", cursor = "Cursor", vscode = "VS Code", gemini = "Gemini"
         case antigravity = "Antigravity", windsurf = "Windsurf", desktop = "Claude Desktop", pi = "Pi"
         var id: Self { self }
 
@@ -11,6 +28,7 @@ struct AgentConnector {
             case .claude: ".claude.json"
             case .codex: ".codex/config.toml"
             case .cursor: ".cursor/mcp.json"
+            case .vscode: "Library/Application Support/Code/User/mcp.json"
             case .gemini: ".gemini/settings.json"
             case .antigravity: ".gemini/antigravity/mcp_config.json"
             case .windsurf: ".codeium/windsurf/mcp_config.json"
@@ -19,11 +37,16 @@ struct AgentConnector {
             }
         }
 
+        var serversKey: String {
+            self == .vscode ? "servers" : "mcpServers"
+        }
+
         var skillRoot: String? {
             switch self {
             case .claude: ".claude"
             case .codex: ".codex"
             case .cursor: ".cursor"
+            case .vscode: nil
             case .gemini: ".gemini"
             case .antigravity: ".gemini/config"
             case .windsurf: ".codeium/windsurf"
@@ -37,6 +60,7 @@ struct AgentConnector {
             case .claude: [".claude"]
             case .codex: [".codex", "/Applications/Codex.app"]
             case .cursor: [".cursor", "/Applications/Cursor.app"]
+            case .vscode: ["Library/Application Support/Code", "/Applications/Visual Studio Code.app"]
             case .gemini: [".gemini"]
             case .antigravity: [".gemini/antigravity", "/Applications/Antigravity.app"]
             case .windsurf: [".codeium/windsurf", "/Applications/Windsurf.app"]
@@ -71,11 +95,15 @@ struct AgentConnector {
         }
     }
 
+    func configuredAgents(token: String) -> [Agent] {
+        Agent.allCases.filter { configured($0, token: token) }
+    }
+
     private func entry(_ agent: Agent, token: String) -> JSONObject {
         let url = BridgeSettings.defaultURL + "/mcp"
         let headers = ["X-Foveo-Token": token]
         switch agent {
-        case .claude, .pi: return ["type": "http", "url": url, "headers": headers]
+        case .claude, .pi, .vscode: return ["type": "http", "url": url, "headers": headers]
         case .gemini: return ["httpUrl": url, "headers": headers]
         case .windsurf, .antigravity: return ["serverUrl": url, "headers": headers]
         case .desktop:
@@ -85,63 +113,192 @@ struct AgentConnector {
         }
     }
 
+    func configSnippet(for agent: Agent, token: String) -> String {
+        if agent == .codex {
+            let quoted = (try? String(decoding: JSONEncoder().encode(token), as: UTF8.self)) ?? "\"\(token)\""
+            return """
+            [mcp_servers.foveo]
+            url = "\(BridgeSettings.defaultURL)/mcp"
+            http_headers = { "X-Foveo-Token" = \(quoted) }
+            """
+        }
+        let payload: JSONObject = [agent.serversKey: ["foveo": entry(agent, token: token)]]
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+           let text = String(data: data, encoding: .utf8) {
+            return text
+        }
+        return ""
+    }
+
+    private func displayPath(for agent: Agent) -> String {
+        "~/" + agent.config
+    }
+
+    static func stripJSONC(_ text: String) -> String {
+        // First pass: remove // and /* */ comments outside double-quoted strings.
+        var noComments = ""
+        noComments.reserveCapacity(text.count)
+        let chars = Array(text)
+        var i = 0
+        var inString = false
+        while i < chars.count {
+            let c = chars[i]
+            if inString {
+                noComments.append(c)
+                if c == "\\" && i + 1 < chars.count {
+                    noComments.append(chars[i + 1])
+                    i += 2
+                    continue
+                }
+                if c == "\"" { inString = false }
+                i += 1
+            } else {
+                if c == "\"" {
+                    inString = true
+                    noComments.append(c)
+                    i += 1
+                } else if c == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
+                    i += 2
+                    while i < chars.count && chars[i] != "\n" && chars[i] != "\r" { i += 1 }
+                } else if c == "/" && i + 1 < chars.count && chars[i + 1] == "*" {
+                    i += 2
+                    while i + 1 < chars.count && !(chars[i] == "*" && chars[i + 1] == "/") { i += 1 }
+                    if i + 1 < chars.count { i += 2 } else { i = chars.count }
+                } else {
+                    noComments.append(c)
+                    i += 1
+                }
+            }
+        }
+        // Second pass: remove trailing commas before } or ] outside strings.
+        var cleaned = ""
+        cleaned.reserveCapacity(noComments.count)
+        let stripped = Array(noComments)
+        i = 0
+        inString = false
+        while i < stripped.count {
+            let c = stripped[i]
+            if inString {
+                cleaned.append(c)
+                if c == "\\" && i + 1 < stripped.count {
+                    cleaned.append(stripped[i + 1])
+                    i += 2
+                    continue
+                }
+                if c == "\"" { inString = false }
+                i += 1
+            } else if c == "\"" {
+                inString = true
+                cleaned.append(c)
+                i += 1
+            } else if c == "," {
+                var j = i + 1
+                while j < stripped.count && (stripped[j] == " " || stripped[j] == "\t" || stripped[j] == "\n" || stripped[j] == "\r") {
+                    j += 1
+                }
+                if j < stripped.count && (stripped[j] == "}" || stripped[j] == "]") {
+                    i += 1
+                } else {
+                    cleaned.append(c)
+                    i += 1
+                }
+            } else {
+                cleaned.append(c)
+                i += 1
+            }
+        }
+        return cleaned
+    }
+
+    private static func parseJSONObject(_ data: Data) throws -> JSONObject {
+        if let direct = try? JSONSerialization.jsonObject(with: data) as? JSONObject {
+            return direct
+        }
+        guard let text = String(data: data, encoding: .utf8) else { throw InboxError.invalid }
+        let cleaned = Data(stripJSONC(text).utf8)
+        guard let parsed = try JSONSerialization.jsonObject(with: cleaned) as? JSONObject else {
+            throw InboxError.invalid
+        }
+        return parsed
+    }
+
     func configured(_ agent: Agent, token: String) -> Bool {
         guard let existing = try? PrivateFile.read(homeURL.appendingPathComponent(agent.config)) else { return false }
         if agent == .codex {
             return (try? CodexConfig(existing).contains(token: token)) == true
         }
-        guard let root = try? JSONSerialization.jsonObject(with: existing) as? JSONObject,
-              let servers = root["mcpServers"] as? JSONObject, let current = servers["foveo"] as? NSDictionary else { return false }
+        guard let root = try? Self.parseJSONObject(existing),
+              let servers = root[agent.serversKey] as? JSONObject,
+              let current = servers["foveo"] as? NSDictionary else { return false }
         return current.isEqual(to: entry(agent, token: token))
     }
 
     func set(_ agent: Agent, enabled: Bool, token: String) throws {
         let url = homeURL.appendingPathComponent(agent.config)
+        let labelPath = displayPath(for: agent)
         let original = try PrivateFile.read(url)
         guard enabled || original != nil else { return }
-        guard (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) == nil,
-              !enabled || (token.count >= 16 && token.rangeOfCharacter(from: .controlCharacters) == nil)
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
+            throw AgentConfigError.symlink(agent: agent.rawValue, path: labelPath)
+        }
+        guard !enabled || (token.count >= 16 && token.rangeOfCharacter(from: .controlCharacters) == nil)
         else { throw InboxError.invalid }
         let changed: Data
         if agent == .codex {
-            changed = try CodexConfig(original ?? Data()).setting(enabled ? token : nil)
+            do {
+                changed = try CodexConfig(original ?? Data()).setting(enabled ? token : nil)
+            } catch {
+                throw AgentConfigError.invalidFormat(agent: agent.rawValue, path: labelPath)
+            }
         } else {
             var root = JSONObject()
             if let original, !original.isEmpty {
-                guard let parsed = try JSONSerialization.jsonObject(with: original) as? JSONObject,
-                      parsed["mcpServers"] == nil || parsed["mcpServers"] is JSONObject else { throw InboxError.invalid }
-                root = parsed
+                do {
+                    let parsed = try Self.parseJSONObject(original)
+                    guard parsed[agent.serversKey] == nil || parsed[agent.serversKey] is JSONObject else {
+                        throw AgentConfigError.invalidFormat(agent: agent.rawValue, path: labelPath)
+                    }
+                    root = parsed
+                } catch let error as AgentConfigError {
+                    throw error
+                } catch {
+                    throw AgentConfigError.invalidFormat(agent: agent.rawValue, path: labelPath)
+                }
             }
-            var servers = root["mcpServers"] as? JSONObject ?? [:]
+            var servers = root[agent.serversKey] as? JSONObject ?? [:]
             if !enabled && servers["foveo"] == nil { return }
             servers["foveo"] = enabled ? entry(agent, token: token) : nil
-            root["mcpServers"] = servers
+            root[agent.serversKey] = servers
             changed = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) + Data([10])
         }
         if enabled, let root = agent.skillRoot {
             let file = homeURL.appendingPathComponent(root + "/skills/foveo/SKILL.md")
             if !FileManager.default.fileExists(atPath: file.path) {
-                try PrivateFile.write(Data(contentsOf: skill), to: file, replace: false)
+                try? PrivateFile.write(Data(contentsOf: skill), to: file, replace: false)
             }
         }
         guard changed != original else { return }
         guard try PrivateFile.read(url) == original else { throw InboxError.busy }
-        try PrivateFile.write(changed, to: url, replace: original != nil)
+        do {
+            try PrivateFile.write(changed, to: url, replace: original != nil)
+        } catch {
+            throw AgentConfigError.unwritable(agent: agent.rawValue, path: labelPath)
+        }
     }
 }
 
-/// Keep unrelated TOML, including comments and whitespace, byte-for-byte. Refuse ambiguous
-/// inline server maps and multiline strings instead of guessing where a table ends.
+/// Keep unrelated TOML, including comments, whitespace, and multiline strings, byte-for-byte.
+/// Refuse ambiguous inline server maps instead of guessing where a table ends.
 private struct CodexConfig {
     let other: String
     let current: String
 
     init(_ data: Data) throws {
-        guard let text = String(data: data, encoding: .utf8), !text.contains("\"\"\""), !text.contains("'''")
-        else { throw InboxError.invalid }
+        guard let text = String(data: data, encoding: .utf8) else { throw InboxError.invalid }
         var retained = "", section = ""
         var inside = false
         var serverMap = false
+        var multilineDelimiter: String? = nil
         let header = #"^\[\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*\.\s*(?:foveo|"foveo"|'foveo')\s*(?:\.[^\]]+)?\]\s*(?:#.*)?$"#
         var remaining = text[...]
         while !remaining.isEmpty {
@@ -150,6 +307,13 @@ private struct CodexConfig {
             let count = line.count + (line.endIndex == remaining.endIndex ? 0 : 1)
             let full = remaining.prefix(count)
             remaining = remaining.dropFirst(count)
+
+            if let delimiter = multilineDelimiter {
+                if inside { section += full } else { retained += full }
+                multilineDelimiter = Self.advanceMultiline(line, current: delimiter)
+                continue
+            }
+
             if trimmed.hasPrefix("[") {
                 if inside && trimmed.range(of: #"^\[.+\]\s*(?:#.*)?$"#, options: .regularExpression) == nil {
                     throw InboxError.invalid
@@ -165,9 +329,62 @@ private struct CodexConfig {
             }
             if inside && !trimmed.hasPrefix("#") && !trimmed.isEmpty { section += full }
             else { retained += full }
+            multilineDelimiter = Self.advanceMultiline(line, current: nil)
         }
+        guard multilineDelimiter == nil else { throw InboxError.invalid }
         other = retained
         current = section
+    }
+
+    private static func advanceMultiline(_ line: Substring, current: String?) -> String? {
+        let chars = Array(line)
+        var i = 0
+        var active = current
+        while i < chars.count {
+            if let delimiter = active {
+                let quote: Character = delimiter == "\"\"\"" ? "\"" : "'"
+                if quote == "\"", chars[i] == "\\" {
+                    i += 2
+                    continue
+                }
+                if i + 2 < chars.count && chars[i] == quote && chars[i + 1] == quote && chars[i + 2] == quote {
+                    active = nil
+                    i += 3
+                    continue
+                }
+                i += 1
+            } else {
+                let c = chars[i]
+                if c == "#" { break }
+                if c == "\"" {
+                    if i + 2 < chars.count && chars[i + 1] == "\"" && chars[i + 2] == "\"" {
+                        active = "\"\"\""
+                        i += 3
+                    } else {
+                        i += 1
+                        while i < chars.count {
+                            if chars[i] == "\\" { i += 2; continue }
+                            if chars[i] == "\"" { i += 1; break }
+                            i += 1
+                        }
+                    }
+                } else if c == "'" {
+                    if i + 2 < chars.count && chars[i + 1] == "'" && chars[i + 2] == "'" {
+                        active = "'''"
+                        i += 3
+                    } else {
+                        i += 1
+                        while i < chars.count {
+                            if chars[i] == "'" { i += 1; break }
+                            i += 1
+                        }
+                    }
+                } else {
+                    i += 1
+                }
+            }
+        }
+        return active
     }
 
     private func block(_ token: String) throws -> String {

@@ -11,7 +11,7 @@ struct NearbyMachine: Identifiable, Hashable, Sendable {
     var name: String { id.components(separatedBy: ".").first ?? id }
     var title: String { name + " · " + network }
 
-    private static let httpsPorts = [443, 8443, 8448]
+    private static let httpsPorts = [443, 8443]
     private static let tailscalePorts = httpsPorts + [47832]
 
     var portPreference: Int {

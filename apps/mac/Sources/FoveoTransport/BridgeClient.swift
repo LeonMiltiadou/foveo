@@ -174,9 +174,78 @@ package struct BridgeClient: Sendable {
 
     package static func serveDesktop() async throws {
         let port = ProcessInfo.processInfo.environment["FOVEO_PORT"].flatMap(UInt16.init) ?? 47832
-        let client = try BridgeClient(url: BridgeClient.endpoint("http://127.0.0.1:\(port)"), manualToken: "")
-        try await client.verifyLocalBridge()
+        let client = try await connectLocalForDesktop(port: port)
         try await client.runRelay()
+    }
+
+    package static func connectLocalForDesktop(
+        port: UInt16 = 47832,
+        config: URL = Self.directory.appendingPathComponent("config.json"),
+        launchApp: () -> Void = { launchFoveoAppInBackground() },
+        retryDelaysMs: [UInt64] = [250, 400, 500, 750, 1000, 1000, 1100]
+    ) async throws -> BridgeClient {
+        let url = try BridgeClient.endpoint("http://127.0.0.1:\(port)")
+        func attempt() async throws -> BridgeClient {
+            let client = try BridgeClient(url: url, manualToken: "", config: config)
+            try await client.verifyLocalBridge()
+            return client
+        }
+        do {
+            return try await attempt()
+        } catch let initialError {
+            guard shouldAutoLaunch(for: initialError) else { throw initialError }
+            launchApp()
+            var lastError: Error = initialError
+            for delay in retryDelaysMs {
+                try await Task.sleep(for: .milliseconds(delay))
+                do {
+                    return try await attempt()
+                } catch {
+                    lastError = error
+                }
+            }
+            throw lastError
+        }
+    }
+
+    private static func shouldAutoLaunch(for error: Error) -> Bool {
+        if let bridgeError = error as? BridgeError {
+            return bridgeError == .notPaired(local: true) || bridgeError == .unreachable
+        }
+        if let urlError = error as? URLError {
+            return [.cannotConnectToHost, .timedOut, .networkConnectionLost].contains(urlError.code)
+        }
+        return false
+    }
+
+    package static func appBundleURL(for executablePath: String) -> URL? {
+        guard !executablePath.isEmpty else { return nil }
+        let execURL = URL(fileURLWithPath: executablePath).resolvingSymlinksInPath()
+        let macOS = execURL.deletingLastPathComponent()
+        let contents = macOS.deletingLastPathComponent()
+        let bundle = contents.deletingLastPathComponent()
+        guard macOS.lastPathComponent == "MacOS",
+              contents.lastPathComponent == "Contents",
+              bundle.pathExtension == "app" else { return nil }
+        return bundle
+    }
+
+    private static func launchFoveoAppInBackground(executablePath: String = CommandLine.arguments.first ?? "") {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        if let bundle = appBundleURL(for: executablePath) {
+            process.arguments = ["-g", bundle.path]
+        } else {
+            process.arguments = ["-g", "-a", "Foveo"]
+        }
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            // Retry loop will surface the connection error cleanly if launch failed.
+        }
     }
 
     private func runRelay() async throws {

@@ -189,7 +189,7 @@ struct CaptureTiles: View {
                     Spacer(minLength: 0)
                     Keycap(HotKeys.Key.pin.label, inverted: true)
                 }
-            }.buttonStyle(StudioButton(primary: true, wide: true)).help("Capture & Pin ⇧⌘A")
+            }.buttonStyle(StudioButton(primary: true, wide: true)).help("Capture & Pin \(HotKeys.Key.pin.label)")
             HStack(spacing: 6) {
                 ForEach([HotKeys.Key.four, .eight, .nine], id: \.self) { key in
                     Button { capture(key) } label: {

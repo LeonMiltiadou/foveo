@@ -20,7 +20,7 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSHumanReadableCopyright</key><string>Screenshots that wait for you.</string>
+    <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Leon Miltiadou. MIT License.</string>
     <key>NSDesktopFolderUsageDescription</key><string>Foveo watches your screenshot folder so new screenshots appear in the stack.</string>
     <key>NSDocumentsFolderUsageDescription</key><string>Foveo watches your screenshot folder so new screenshots appear in the stack.</string>
     <key>NSDownloadsFolderUsageDescription</key><string>Foveo watches your screenshot folder so new screenshots appear in the stack.</string>

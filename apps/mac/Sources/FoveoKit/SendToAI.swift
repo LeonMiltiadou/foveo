@@ -143,8 +143,11 @@ struct SendToAI: View {
             defer { setBusy(false) }
             let result = await Self.deliver(shots: selected)
             switch result.outcome {
-            case .sent:
+            case .sent(let receipt):
                 onSent?(selected, keep)
+                if placement == .editor || placement == .card || placement == .header {
+                    SendHUD.show(batchId: receipt.batchId)
+                }
             case .copiedFallback, .failed:
                 setPrepared(result.session)
                 showing = true
@@ -159,6 +162,7 @@ struct SendToAI: View {
         target: BridgeTarget? = nil,
         connect: (() throws -> BridgeClient)? = nil,
         readyLocal: (@MainActor () async throws -> BridgeClient)? = nil,
+        hasConfiguredLocalAgent: ((String) -> Bool)? = nil,
         store: LocalInboxStore? = nil,
         board: NSPasteboard? = nil
     ) async -> (session: SendPopover.Session, outcome: SendPopover.Session.Outcome) {
@@ -169,6 +173,7 @@ struct SendToAI: View {
             checkLocalClients: true,
             useDefaultLocalFallback: connect == nil,
             readyLocal: readyLocal ?? { try await LocalInbox.shared.ready() },
+            hasConfiguredLocalAgent: hasConfiguredLocalAgent,
             store: store ?? LocalInboxStore(directory: LocalInboxStore.directory),
             board: board ?? Clipboard.board
         )
@@ -422,6 +427,7 @@ struct SendPopover: View {
             checkLocalClients: Bool = false,
             useDefaultLocalFallback: Bool = false,
             readyLocal: (@MainActor () async throws -> BridgeClient)? = nil,
+            hasConfiguredLocalAgent: ((String) -> Bool)? = nil,
             store: LocalInboxStore? = nil,
             board: NSPasteboard? = nil
         ) async -> Outcome {
@@ -456,7 +462,16 @@ struct SendPopover: View {
                     if checkLocalClients && bridge.isLocalInbox {
                         let clients = try await bridge.connectedClients()
                         let targets = try await bridge.targets()
-                        shouldFallback = clients.isEmpty && targets.isEmpty
+                        let configured: Bool
+                        if let hasConfiguredLocalAgent {
+                            configured = hasConfiguredLocalAgent(bridge.token)
+                        } else {
+                            let token = bridge.token
+                            configured = await Task.detached(priority: .utility) {
+                                !AgentConnector().configuredAgents(token: token).isEmpty
+                            }.value
+                        }
+                        shouldFallback = clients.isEmpty && targets.isEmpty && !configured
                     }
                     if !shouldFallback {
                         let result = try await bridge.send(batch)
@@ -611,8 +626,6 @@ struct SendPopover: View {
         .task {
             guard Outside.allows("send-to-ai") else { return }
             if case .copied = session.state {
-                try? await Task.sleep(for: .seconds(5))
-                if !Task.isCancelled { dismiss() }
                 return
             }
             if case .fallback = session.state {
@@ -625,7 +638,16 @@ struct SendPopover: View {
                 let clients = try await bridge.connectedClients()
                 try Task.checkCancellation()
                 let targets = try await bridge.targets()
-                if bridge.isLocalInbox && clients.isEmpty && targets.isEmpty && !Task.isCancelled { return await fallback() }
+                let configured: Bool
+                if bridge.isLocalInbox && clients.isEmpty && targets.isEmpty {
+                    let token = bridge.token
+                    configured = await Task.detached(priority: .utility) {
+                        !AgentConnector().configuredAgents(token: token).isEmpty
+                    }.value
+                } else {
+                    configured = false
+                }
+                if bridge.isLocalInbox && clients.isEmpty && targets.isEmpty && !configured && !Task.isCancelled { return await fallback() }
                 if !Task.isCancelled { session.state = .connected(targets) }
             } catch {
                 if !Task.isCancelled { await fallback() }
@@ -652,8 +674,6 @@ struct SendPopover: View {
                                            board: Clipboard.board, note: note, rendered: rendered)
             if !Outside.isInert { LibraryIndex.shared.scheduleRescan() }
             NotificationCenter.default.post(name: .foveoBatchSent, object: nil)
-            try await Task.sleep(for: .seconds(5))
-            dismiss()
         } catch {
             if !Task.isCancelled { session.errorMessage = error.localizedDescription }
         }
@@ -678,11 +698,92 @@ struct SendPopover: View {
                     dismiss()
                 }
             case .copiedFallback:
-                try? await Task.sleep(for: .seconds(5))
-                dismiss()
+                break
             case .failed:
                 break
             }
+        }
+    }
+}
+
+/// Lightweight non-blocking floating confirmation after 1-click Send.
+@MainActor
+enum SendHUD {
+    private static var panel: NSPanel?
+    private static var dismissTask: Task<Void, Never>?
+
+    static func message(for batchId: String) -> String {
+        let trimmed = batchId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = trimmed.isEmpty ? "Sent" : "Sent \(trimmed)"
+        return "\(prefix) · Prompt copied (⌘V)"
+    }
+
+    static func show(batchId: String) {
+        guard Outside.allows("send-hud") else { return }
+        dismissTask?.cancel()
+        panel?.orderOut(nil)
+        panel = nil
+
+        let text = message(for: batchId)
+        let content = HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(FoveoTheme.ready)
+                .font(.system(size: 14, weight: .semibold))
+            Text(text)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(FoveoTheme.ink)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(FoveoTheme.border, lineWidth: 1))
+        .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+        .padding(14)
+
+        let host = NSHostingView(rootView: content)
+        let size = host.fittingSize
+        let screen = NSScreen.mainVisibleFrame
+        let origin = CGPoint(
+            x: screen.midX - size.width / 2,
+            y: screen.minY + 48
+        )
+        let hud = NSPanel(
+            contentRect: CGRect(origin: origin, size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        hud.isOpaque = false
+        hud.backgroundColor = .clear
+        hud.hasShadow = false
+        hud.ignoresMouseEvents = true
+        hud.level = .floating
+        hud.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        hud.contentView = host
+        hud.alphaValue = 0
+        hud.orderFrontRegardless()
+        panel = hud
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            hud.animator().alphaValue = 1
+        }
+
+        dismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, panel === hud else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.22
+                hud.animator().alphaValue = 0
+            }, completionHandler: {
+                MainActor.assumeIsolated {
+                    if panel === hud {
+                        hud.orderOut(nil)
+                        panel = nil
+                    }
+                }
+            })
         }
     }
 }

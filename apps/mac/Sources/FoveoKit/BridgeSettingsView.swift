@@ -33,9 +33,18 @@ struct BridgeControls: View {
             destinationsSection
             browserCard
             if let notice = setup.notice {
-                Text(notice).font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 2)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(notice).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if setup.failedConfigSnippet != nil {
+                        Spacer(minLength: 4)
+                        Button(setup.snippetCopied ? "Copied" : "Copy config snippet") {
+                            setup.copyFailedConfigSnippet()
+                        }
+                        .buttonStyle(StudioButton(small: true))
+                    }
+                }
+                .padding(.horizontal, 2)
             }
             manualDisclosure
         }
@@ -240,6 +249,8 @@ struct BridgeControls: View {
         }
     }
 
+    private static let extensionInstallURL = URL(string: "https://usefoveo.com/#install")!
+
     private var browserCard: some View {
         HStack(spacing: 12) {
             Image(systemName: "globe")
@@ -249,14 +260,34 @@ struct BridgeControls: View {
                 .background(FoveoTheme.panel, in: RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 2) {
                 Text("Browser extension").fontWeight(.medium)
-                Text("Send browser elements and pins to the same inbox.")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Text("Send browser elements and pins to the same inbox.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button("Get extension") {
+                    if Outside.allows("open-extension-link") {
+                        NSWorkspace.shared.open(Self.extensionInstallURL)
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(FoveoTheme.accent)
+                .help(Self.extensionInstallURL.absoluteString)
             }
             Spacer(minLength: 8)
-            Button("Pair Browser") { Task { await setup.pairBrowser() } }
-                .buttonStyle(StudioButton(small: true))
-                .disabled(!setup.connected)
+            HStack(spacing: 6) {
+                Button("Copy link") { Task { await setup.copyPairLink() } }
+                    .buttonStyle(QuietButton())
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8).frame(height: 26)
+                    .disabled(!setup.connected)
+                    .help("Copy a 5-minute pairing link to paste in Chrome or another Chromium browser")
+                Button("Pair Browser") { Task { await setup.pairBrowser() } }
+                    .buttonStyle(StudioButton(small: true))
+                    .disabled(!setup.connected)
+            }
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .studioCard()
@@ -284,7 +315,7 @@ struct BridgeControls: View {
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
                 GridRow {
                     Text("Machine address")
-                    TextField("https://your-machine.ts.net", text: Binding(get: { setup.address }, set: setup.editAddress))
+                    TextField("https://your-host.example.com", text: Binding(get: { setup.address }, set: setup.editAddress))
                         .accessibilityLabel("Machine address")
                 }
                 GridRow {

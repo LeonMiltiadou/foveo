@@ -55,6 +55,7 @@ extension AgentConnector {
         case "codex", "codexcli", "codexmcpclient", "codexappserver": return "Codex"
         case "geminicli": return "Gemini"
         case "cursor", "cursoride", "cursormcpclient": return "Cursor"
+        case "vscode", "visualstudiocode", "code": return "VS Code"
         default: return Agent.allCases.first { $0.rawValue.lowercased() == key }?.rawValue ?? client
         }
     }
@@ -65,6 +66,7 @@ final class InboxActivity {
     var destination = BridgeSettings.defaultURL
     var online = false
     var clients: [String] = []
+    var configuredAgents: [String] = []
     var recent: [BatchSummary] = []
     var receiptsUnavailable = false
     @ObservationIgnored var clientProvider: (() throws -> BridgeClient)?
@@ -227,12 +229,15 @@ final class InboxActivity {
     }
     var connectionTitle: String { remote && ready ? "Ready · " + location : title }
     var remote: Bool { !BridgeSetup.isLocal(destination) }
-    var ready: Bool { online && (remote || !clients.isEmpty) }
+    var ready: Bool { online && (remote || !clients.isEmpty || !configuredAgents.isEmpty) }
     var title: String {
         if remote, let host = URL(string: destination)?.host {
             return (online ? "Connected · " : "Offline · ") + host
         }
-        return ready ? "Ready · " + clients.joined(separator: ", ") : "Connect AI…"
+        if !online { return "Connect AI…" }
+        if !clients.isEmpty { return "Ready · " + clients.joined(separator: ", ") }
+        if !configuredAgents.isEmpty { return "Ready · " + configuredAgents.joined(separator: ", ") }
+        return "Connect AI…"
     }
 
     func follow(_ address: String, showBatches: Bool = false) async {
@@ -243,6 +248,7 @@ final class InboxActivity {
         }
         destination = address
         clients = []
+        configuredAgents = []
         online = false
         var current: BridgeClient?
         while !Task.isCancelled {
@@ -255,6 +261,14 @@ final class InboxActivity {
                 let names = try await client.connectedClients()
                 try Task.checkCancellation()
                 clients = Array(Set(names.map(AgentConnector.displayName))).sorted()
+                if !remote {
+                    let token = client.token
+                    configuredAgents = await Task.detached(priority: .utility) {
+                        AgentConnector().configuredAgents(token: token).map(\.rawValue)
+                    }.value
+                } else {
+                    configuredAgents = []
+                }
                 online = true
                 if showBatches {
                     await refreshReceipts { try await client.batches() }
@@ -264,6 +278,7 @@ final class InboxActivity {
                 online = false
                 receiptsUnavailable = showBatches
                 clients = []
+                configuredAgents = []
                 // A denied Keychain read needs a user action, never a repeating prompt.
                 if case BridgeError.keychain = error { return }
                 current = nil
