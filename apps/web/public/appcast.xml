@@ -6,15 +6,22 @@
     <description>Updates for Foveo for Mac</description>
     <language>en</language>
     <item>
-      <title>Foveo 0.1.1</title>
-      <pubDate>Mon, 14 Dec 2026 12:43:29 +0000</pubDate>
-      <sparkle:version>2</sparkle:version>
-      <sparkle:shortVersionString>0.1.1</sparkle:shortVersionString>
+      <title>Foveo 0.1.2</title>
+      <pubDate>Mon, 14 Dec 2026 20:12:02 +0000</pubDate>
+      <sparkle:version>3</sparkle:version>
+      <sparkle:shortVersionString>0.1.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+        <ul>
+          <li><b>New look:</b> the menu bar, editor, Captures, AI Inbox and Settings are redesigned.</li>
+          <li><b>Video-to-Agent:</b> turn a screen recording into smart keyframes with timestamped pins, redaction that carries across frames, and optional on-device voice notes.</li>
+          <li><b>Pair Browser:</b> opens in your default browser, including with a remote Hub over Tailscale.</li>
+        </ul>
+      ]]></description>
       <enclosure
-        url="https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.1/Foveo-0.1.1.dmg"
-        sparkle:edSignature="J6CcDowbk8EGPUDXtNos3JklX4iEMHGYnEdjec+FhJjPOne+VH04Q3v9woLoaqqYE7Fft2WATpWn89PuGH44Cg=="
-        length="6254877"
+        url="https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.2/Foveo-0.1.2.dmg"
+        sparkle:edSignature="AB+tOPu5bTNJ4kG2ZtVs4yOlneiEM9jLKlefqCZ4e9R6/utUnd9RSndOqgLcKORUK5JFS+uLwL9EGM63fqFADw=="
+        length="7395411"
         type="application/octet-stream"
       />
     </item>

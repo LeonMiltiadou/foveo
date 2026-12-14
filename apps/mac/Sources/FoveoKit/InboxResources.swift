@@ -1,11 +1,16 @@
 import Foundation
 
 enum InboxResources {
-    // The app ships these resources. SwiftPM runs directly from the checkout in tests.
+    // The app ships these resources. Debug builds (SwiftPM tests) read them from the checkout;
+    // release builds must not carry a path from the machine that built them.
     static func file(_ name: String, source: String) -> URL {
         if let resource = Bundle.main.url(forResource: name, withExtension: nil) { return resource }
+        #if DEBUG
         return URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../packages/mcp/" + source)
+        #else
+        return Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/" + name)
+        #endif
     }
 
     static func pairingPage(_ base: URL) throws -> Data {

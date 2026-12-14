@@ -45,11 +45,11 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await expect(page.locator('meta[name="twitter:image"]')).toHaveAttribute('content', 'https://usefoveo.com/og-image.png');
     await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', /^\.?\/apple-touch-icon\.png$/);
     await expect(page.locator('link[rel="icon"][href$="favicon.ico"]')).toHaveCount(1);
-    const macDmgUrl = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.1/Foveo-0.1.1.dmg';
+    const macDmgUrl = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.2/Foveo-0.1.2.dmg';
     const hero = page.locator('.hero');
     if (process.platform === 'darwin') {
       await expect(hero.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
-      await expect(hero).toContainText('6 MB');
+      await expect(hero).toContainText('7 MB');
     } else {
       await expect(hero.getByRole('link', { name: 'Get Chrome & CLI' })).toHaveAttribute('href', '#install');
     }
@@ -63,7 +63,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await expect(hero.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
     const macTrack = install.locator('.mac-setup');
     await expect(macTrack.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
-    await expect(macTrack).toContainText('Foveo-0.1.1.dmg · 6 MB · Universal · Notarized');
+    await expect(macTrack).toContainText('Foveo-0.1.2.dmg · 7 MB · Universal · Notarized');
     await expect(macTrack).toContainText('Built-in local MCP hub - no Node or CLI required');
     await expect(macTrack.locator('.keys')).toHaveText('⌃⇧A');
     await expect(macTrack.locator('summary')).toContainText('Chrome Web Store review pending');
