@@ -41,6 +41,7 @@ const ICON = {
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   plug: '<path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0z"/><path d="M12 16v5"/>',
   trash: '<path d="M4.5 7h15M10 11v6M14 11v6M6.5 7l.8 12a2 2 0 0 0 2 1.9h5.4a2 2 0 0 0 2-1.9l.8-12M9.5 7V4.8a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V7"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 0 1 5 .9c0 1.7-2.5 2.2-2.5 3.6"/><circle cx="12" cy="17.2" r=".6" fill="currentColor" stroke="none"/>',
 } as const;
 
 function icon(name: keyof typeof ICON, size = 15, stroke = 1.8): string {
@@ -48,6 +49,20 @@ function icon(name: keyof typeof ICON, size = 15, stroke = 1.8): string {
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const MOD_LABEL = IS_MAC ? '⌘' : 'Ctrl+';
+const SHIFT_MOD_LABEL = IS_MAC ? '⇧⌘' : 'Ctrl+Shift+';
+
+interface HistorySnapshot {
+  pins: PinWithElement[];
+  redactions: RedactionBox[];
+  redactionSecrets: Map<string, RedactionCollection>;
+}
+
+interface HistoryEntry {
+  label: string;
+  state: HistorySnapshot;
+}
 
 interface SentBatch {
   batchId: string;
@@ -115,6 +130,7 @@ function queryMainBridgeErrors() {
 
 class FoveoOverlay {
   private static readonly AUTO_EXIT_DELAY_MS = 2600;
+  private static readonly MAX_HISTORY = 50;
 
   private active = false;
   private tool: 'pin' | 'redact' = 'pin';
@@ -122,6 +138,8 @@ class FoveoOverlay {
   private pins: PinWithElement[] = [];
   private redactions: RedactionBox[] = [];
   private redactionSecrets = new Map<string, RedactionCollection>();
+  private undoStack: HistoryEntry[] = [];
+  private redoStack: HistoryEntry[] = [];
   private activePinId: string | null = null;
   private hoveredEl: Element | null = null;
   private hoverRaf: number | null = null;
@@ -147,6 +165,7 @@ class FoveoOverlay {
 
   // Pins menu (list, jump to a pin, two-step Clear all)
   private pinsMenuOpen = false;
+  private shortcutsMenuOpen = false;
   private clearArmed = false;
   private pinNodes = new Map<string, { btn: HTMLButtonElement; ring: HTMLDivElement }>();
 
@@ -184,6 +203,8 @@ class FoveoOverlay {
   private pinCountLabel!: HTMLSpanElement;
   private pinsBtn!: HTMLButtonElement;
   private pinsMenu!: HTMLDivElement;
+  private shortcutsBtn!: HTMLButtonElement;
+  private shortcutsMenu!: HTMLDivElement;
   private receiptEl!: HTMLDivElement;
   private sendBtn!: HTMLButtonElement;
   private copyBtn!: HTMLButtonElement;
@@ -310,10 +331,11 @@ class FoveoOverlay {
         <button type="button" class="fvo-dock-btn fvo-blur-btn" data-tool="redact" aria-pressed="false" title="Redact (R) · drag over anything private">${icon('redact')}<span class="fvo-lh">Redact</span></button>
       </div>
       <span class="fvo-divider"></span>
-      <button type="button" class="fvo-dock-btn fvo-copy-btn" title="Copy prompt and screenshot" disabled>${icon('copy')}<span class="fvo-lh">Copy</span></button>
+      <button type="button" class="fvo-dock-btn fvo-copy-btn" title="Copy prompt and screenshot (${MOD_LABEL}C)" disabled>${icon('copy')}<span class="fvo-lh">Copy</span></button>
       <div class="fvo-send-group">
         <button type="button" class="fvo-dock-btn fvo-send-btn" disabled></button>
       </div>
+      <button type="button" class="fvo-dock-btn is-icon fvo-shortcuts-btn" aria-haspopup="dialog" aria-expanded="false" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">${icon('help', 15, 1.9)}</button>
       <button type="button" class="fvo-dock-btn is-icon fvo-done-btn" title="Exit Pin Mode (Esc)" aria-label="Exit Pin Mode">${icon('x', 15, 2)}</button>
     `;
 
@@ -324,6 +346,28 @@ class FoveoOverlay {
     this.pinsMenu.className = 'fvo-pins-menu';
     this.pinsMenu.setAttribute('role', 'menu');
     this.pinsMenu.setAttribute('aria-label', 'Pins on this page');
+
+    this.shortcutsMenu = document.createElement('div');
+    this.shortcutsMenu.className = 'fvo-shortcuts-menu';
+    this.shortcutsMenu.setAttribute('role', 'dialog');
+    this.shortcutsMenu.setAttribute('aria-label', 'Keyboard shortcuts');
+    const shortcuts: Array<[string, string[]]> = [
+      ['Pin tool', ['P']],
+      ['Redact tool', ['R']],
+      ['Undo', [`${MOD_LABEL}Z`]],
+      ['Redo', [`${SHIFT_MOD_LABEL}Z`]],
+      ['Copy prompt', [`${MOD_LABEL}C`]],
+      ['Send to agent', [`${MOD_LABEL}↩`]],
+      ['Delete focused pin', ['Del']],
+      ['Exit / close', ['Esc']],
+      ['Shortcuts', ['?']],
+    ];
+    this.shortcutsMenu.innerHTML = `
+      <div class="fvo-menu-head"><span>Keyboard shortcuts</span></div>
+      <div class="fvo-shortcut-list">${shortcuts.map(([label, keys]) =>
+        `<div class="fvo-shortcut-row"><span>${label}</span><span class="fvo-shortcut-keys">${keys.map(k => `<kbd>${k}</kbd>`).join('')}</span></div>`
+      ).join('')}</div>
+    `;
 
     this.receiptEl = document.createElement('div');
     this.receiptEl.className = 'fvo-receipt';
@@ -348,6 +392,7 @@ class FoveoOverlay {
     this.pinsBtn = this.dock.querySelector('.fvo-pins-btn')!;
     this.sendBtn = this.dock.querySelector('.fvo-send-btn')!;
     this.copyBtn = this.dock.querySelector('.fvo-copy-btn')!;
+    this.shortcutsBtn = this.dock.querySelector('.fvo-shortcuts-btn')!;
     this.doneBtn = this.dock.querySelector('.fvo-done-btn')!;
 
     // Drag the toolbar by its background: any spot that isn't a control.
@@ -390,6 +435,10 @@ class FoveoOverlay {
       e.stopPropagation();
       void this.handleCopyPrompt();
     });
+    this.shortcutsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setShortcutsMenuOpen(!this.shortcutsMenuOpen);
+    });
     this.doneBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.deactivate();
@@ -402,6 +451,9 @@ class FoveoOverlay {
       }
       if (this.pinsMenuOpen && !path.includes(this.pinsMenu) && !path.includes(this.pinsBtn)) {
         this.setPinsMenuOpen(false);
+      }
+      if (this.shortcutsMenuOpen && !path.includes(this.shortcutsMenu) && !path.includes(this.shortcutsBtn)) {
+        this.setShortcutsMenuOpen(false);
       }
     });
 
@@ -418,6 +470,7 @@ class FoveoOverlay {
       this.popover,
       this.dock,
       this.pinsMenu,
+      this.shortcutsMenu,
       this.startHintEl,
       this.toastEl,
       this.receiptEl,
@@ -609,6 +662,7 @@ class FoveoOverlay {
     } else if (width >= 10 && height >= 10) {
       this.annotationEpoch++;
       this.cancelAutoExit(false);
+      this.pushHistory('redaction');
       const box: RedactionBox = {
         id: `red_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         x: x + window.scrollX,
@@ -650,6 +704,11 @@ class FoveoOverlay {
     }
   };
 
+  private isEditableElement(el: EventTarget | null | undefined): boolean {
+    if (!(el instanceof HTMLElement)) return false;
+    return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+  }
+
   private onKeyDown = (event: KeyboardEvent): void => {
     if (!this.active) return;
     if (event.isComposing) return;
@@ -659,6 +718,9 @@ class FoveoOverlay {
       if (this.dragStart) {
         this.dragStart = null;
         this.dragPreview.style.display = 'none';
+      } else if (this.shortcutsMenuOpen) {
+        this.setShortcutsMenuOpen(false);
+        this.shortcutsBtn.focus();
       } else if (this.targetMenuOpen) {
         this.setTargetMenuOpen(false);
         this.targetTriggerBtn?.focus();
@@ -674,18 +736,63 @@ class FoveoOverlay {
       }
       return;
     }
-    // Single-key tools and a send shortcut, never while typing into the page.
-    const origin = event.composedPath()[0] as HTMLElement | undefined;
-    const typing = origin && (origin.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(origin.tagName));
-    if (typing || event.altKey || this.activePinId) return;
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+    // Never intercept shortcuts while typing in the pin note or any host editable field.
+    const origin = event.composedPath()[0];
+    if (this.isEditableElement(origin) || event.altKey || this.activePinId) return;
+
+    const mod = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
+
+    if ((mod && event.shiftKey && key === 'z') || (event.ctrlKey && !event.metaKey && !event.shiftKey && key === 'y')) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.redo();
+      return;
+    }
+    if (mod && !event.shiftKey && key === 'z') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.undo();
+      return;
+    }
+    if (mod && !event.shiftKey && key === 'c') {
+      const hasSelection = Boolean(window.getSelection()?.toString());
+      if (this.pins.length > 0 && !hasSelection) {
+        event.preventDefault();
+        event.stopPropagation();
+        void this.handleCopyPrompt();
+      }
+      return;
+    }
+    if (!mod && !event.shiftKey && (event.key === 'Delete' || event.key === 'Backspace')) {
+      const activeEl = this.shadow?.activeElement;
+      const focusedPinBtn = (activeEl instanceof HTMLElement && activeEl.classList.contains('fvo-pin'))
+        ? activeEl
+        : (origin instanceof HTMLElement && origin.classList.contains('fvo-pin') ? origin : null);
+      if (focusedPinBtn?.dataset.pinId) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.deletePin(focusedPinBtn.dataset.pinId);
+      } else if (event.key === 'Backspace') {
+        // Prevent accidental browser Back navigation while annotating.
+        event.preventDefault();
+      }
+      return;
+    }
+    if (!mod && event.key === '?') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setShortcutsMenuOpen(!this.shortcutsMenuOpen);
+      return;
+    }
+    if (mod && event.key === 'Enter') {
       event.preventDefault();
       event.stopPropagation();
       this.sendOrCopy();
-    } else if (!event.metaKey && !event.ctrlKey && (event.key === 'p' || event.key === 'r')) {
+    } else if (!mod && !event.shiftKey && (key === 'p' || key === 'r')) {
       event.preventDefault();
       event.stopPropagation();
-      this.selectTool(event.key === 'p' ? 'pin' : 'redact');
+      this.selectTool(key === 'p' ? 'pin' : 'redact');
     }
   };
 
@@ -719,6 +826,7 @@ class FoveoOverlay {
       this.positionAccessory(this.targetMenuEl, this.sendBtn.parentElement as HTMLElement, 'end');
     }
     if (this.pinsMenuOpen) this.positionAccessory(this.pinsMenu, this.pinsBtn, 'start');
+    if (this.shortcutsMenuOpen) this.positionAccessory(this.shortcutsMenu, this.shortcutsBtn, 'end');
     if (this.toastEl.classList.contains('is-visible')) this.positionAccessory(this.toastEl, this.dock);
     const showHint = this.pins.length === 0 && this.redactions.length === 0 && !this.menuOpen &&
       !this.toastEl.classList.contains('is-visible');
@@ -936,6 +1044,12 @@ class FoveoOverlay {
       return;
     }
 
+    if (pin.isNew) {
+      this.pushHistory('pin', this.snapshotState(pin.id));
+    } else if (trimmed !== pin.note) {
+      this.pushHistory('note');
+    }
+
     pin.note = trimmed;
     pin.isNew = false;
     this.closePopover();
@@ -956,14 +1070,22 @@ class FoveoOverlay {
 
   private closePopover(): void {
     this.activePinId = null;
+    if (this.noteInput && this.shadow?.activeElement === this.noteInput) {
+      this.noteInput.blur();
+    }
     if (this.popover) {
       this.popover.style.display = 'none';
     }
   }
 
   private deletePin(pinId: string): void {
+    const pin = this.pins.find((p) => p.id === pinId);
+    if (!pin) return;
     this.annotationEpoch++;
     this.cancelAutoExit(false);
+    if (!pin.isNew) {
+      this.pushHistory('delete');
+    }
     this.pins = this.pins.filter((p) => p.id !== pinId);
     this.pins.forEach((p, idx) => {
       p.number = idx + 1;
@@ -975,10 +1097,82 @@ class FoveoOverlay {
     this.updateDockState();
   }
 
-  private resetAnnotations(): void {
+  private snapshotState(excludePinId?: string): HistorySnapshot {
+    const pins = this.pins
+      .filter((p) => p.id !== excludePinId && !p.isNew)
+      .map((p, idx) => ({
+        ...p,
+        number: idx + 1,
+        remoteIds: [...p.remoteIds],
+        element: { ...p.element, boundingBox: { ...p.element.boundingBox } },
+        isNew: false,
+      }));
+    const redactions = this.redactions.map((r) => ({ ...r }));
+    return {
+      pins,
+      redactions,
+      redactionSecrets: new Map(this.redactionSecrets),
+    };
+  }
+
+  private pushHistory(label: string, state: HistorySnapshot = this.snapshotState()): void {
+    this.undoStack.push({ label, state });
+    if (this.undoStack.length > FoveoOverlay.MAX_HISTORY) {
+      this.undoStack.shift();
+    }
+    this.redoStack = [];
+  }
+
+  private applySnapshot(state: HistorySnapshot): void {
+    this.annotationEpoch++;
+    this.cancelAutoExit(false);
+    this.closeMenus();
+    this.closePopover();
+    this.pins = state.pins.map((p, idx) => ({
+      ...p,
+      number: idx + 1,
+      remoteIds: [...p.remoteIds],
+      element: { ...p.element, boundingBox: { ...p.element.boundingBox } },
+      isNew: false,
+    }));
+    this.redactions = state.redactions.map((r) => ({ ...r }));
+    this.redactionSecrets = new Map(state.redactionSecrets);
+    this.recomputePinPositions();
+    this.renderPins();
+    this.renderRedactions();
+    this.updateDockState();
+  }
+
+  private undo(): void {
+    const entry = this.undoStack.pop();
+    if (!entry) return;
+    this.redoStack.push({ label: entry.label, state: this.snapshotState() });
+    if (this.redoStack.length > FoveoOverlay.MAX_HISTORY) {
+      this.redoStack.shift();
+    }
+    this.applySnapshot(entry.state);
+    this.showToast(`Undid ${entry.label}`);
+  }
+
+  private redo(): void {
+    const entry = this.redoStack.pop();
+    if (!entry) return;
+    this.undoStack.push({ label: entry.label, state: this.snapshotState() });
+    if (this.undoStack.length > FoveoOverlay.MAX_HISTORY) {
+      this.undoStack.shift();
+    }
+    this.applySnapshot(entry.state);
+    this.showToast(`Redid ${entry.label}`);
+  }
+
+  private resetAnnotations(clearHistory = true): void {
     this.pins = [];
     this.redactions = [];
     this.redactionSecrets.clear();
+    if (clearHistory) {
+      this.undoStack = [];
+      this.redoStack = [];
+    }
     this.sentToBridge = false;
     this.closePopover();
     this.renderPins();
@@ -1003,7 +1197,10 @@ class FoveoOverlay {
     const marks = this.pins.length + this.redactions.length;
     this.annotationEpoch++;
     this.cancelAutoExit(false);
-    this.resetAnnotations();
+    if (marks > 0) {
+      this.pushHistory('clear');
+    }
+    this.resetAnnotations(false);
     this.updateDockState();
     this.showToast(`Cleared ${plural(marks, 'mark')}`);
   }
@@ -1084,7 +1281,18 @@ class FoveoOverlay {
       btn.firstElementChild!.textContent = String(pin.number);
       btn.setAttribute('aria-label', `${resolved ? 'Resolved pin' : 'Edit pin'} ${pin.number}`);
       btn.title = pin.note ? `#${pin.number}: ${pin.note}` : `Pin #${pin.number}`;
-      if (!btn.isConnected) this.pinsLayer.appendChild(btn);
+      if (!btn.isConnected) {
+        let nextConnected: HTMLButtonElement | null = null;
+        for (let i = this.pins.indexOf(pin) + 1; i < this.pins.length; i++) {
+          const candidate = this.pinNodes.get(this.pins[i].id)?.btn;
+          if (candidate?.isConnected) {
+            nextConnected = candidate;
+            break;
+          }
+        }
+        if (nextConnected) this.pinsLayer.insertBefore(btn, nextConnected);
+        else this.pinsLayer.appendChild(btn);
+      }
     }
     for (const [id, node] of this.pinNodes) {
       if (keep.has(id)) continue;
@@ -1125,6 +1333,7 @@ class FoveoOverlay {
         e.stopPropagation();
         this.annotationEpoch++;
         this.cancelAutoExit(false);
+        this.pushHistory('redaction');
         this.redactions = this.redactions.filter((r) => r.id !== box.id);
         this.redactionSecrets.delete(box.id);
         this.renderRedactions();
@@ -1182,8 +1391,8 @@ class FoveoOverlay {
         this.sendBtn.disabled = count === 0 || !this.originTargetLoaded;
         this.setSendContent('send', activeTarget ? `Send to ${activeTarget.name}` : missing ? 'Choose target' : 'Send to agent');
         this.sendBtn.title = activeTarget
-          ? `Send pins to ${activeTarget.name}`
-          : 'Send pins and the annotated screenshot to your coding agent (⌘/Ctrl+Enter)';
+          ? `Send pins to ${activeTarget.name} (${MOD_LABEL}↩)`
+          : `Send pins and the annotated screenshot to your coding agent (${MOD_LABEL}↩)`;
       }
     }
     if (this.pinsMenuOpen) this.renderPinsMenu();
@@ -1202,12 +1411,29 @@ class FoveoOverlay {
   }
 
   private get menuOpen(): boolean {
-    return this.targetMenuOpen || this.pinsMenuOpen;
+    return this.targetMenuOpen || this.pinsMenuOpen || this.shortcutsMenuOpen;
   }
 
   private closeMenus(): void {
     if (this.targetMenuOpen) this.setTargetMenuOpen(false);
     if (this.pinsMenuOpen) this.setPinsMenuOpen(false);
+    if (this.shortcutsMenuOpen) this.setShortcutsMenuOpen(false);
+  }
+
+  private setShortcutsMenuOpen(open: boolean): void {
+    if (open) {
+      this.annotationEpoch++;
+      this.cancelAutoExit();
+      if (this.targetMenuOpen) this.setTargetMenuOpen(false);
+      if (this.pinsMenuOpen) this.setPinsMenuOpen(false);
+      this.commitActivePopover(true);
+      this.hideToast();
+      this.hideHover();
+    }
+    this.shortcutsMenuOpen = open;
+    this.shortcutsBtn.setAttribute('aria-expanded', String(open));
+    this.shortcutsMenu.classList.toggle('is-open', open);
+    this.positionDock();
   }
 
   private setPinsMenuOpen(open: boolean): void {
@@ -1215,6 +1441,7 @@ class FoveoOverlay {
       this.annotationEpoch++;
       this.cancelAutoExit();
       this.setTargetMenuOpen(false);
+      if (this.shortcutsMenuOpen) this.setShortcutsMenuOpen(false);
       this.commitActivePopover(true);
       this.hideToast();
       this.hideHover();
@@ -1338,6 +1565,7 @@ class FoveoOverlay {
       this.annotationEpoch++;
       this.cancelAutoExit();
       if (this.pinsMenuOpen) this.setPinsMenuOpen(false);
+      if (this.shortcutsMenuOpen) this.setShortcutsMenuOpen(false);
     }
     this.targetMenuOpen = open;
     if (this.targetPickerEl) {
@@ -1942,6 +2170,8 @@ class FoveoOverlay {
       this.pins = sent.pins.map(p => ({ ...p, isNew: false }));
       this.redactions = [...sent.redactions];
       this.redactionSecrets = new Map(sent.redactionSecrets);
+      this.undoStack = [];
+      this.redoStack = [];
       this.sentToBridge = true;
     }
     this.activate();
