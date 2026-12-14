@@ -64,6 +64,7 @@ For a fast local dry-run without Keychain signing or notarization:
 gh release create v0.1.0 \
   apps/mac/.build/release-dmg/Foveo-0.1.0.dmg \
   apps/mac/.build/release-dmg/Foveo-0.1.0.dmg.sha256 \
+  --target "$(git rev-parse HEAD)" \
   --title "Foveo v0.1.0" \
   --generate-notes
 ```
@@ -80,14 +81,18 @@ Configure these five repository secrets in **Settings > Secrets and variables > 
 | `APPLE_TEAM_ID` | 10-character Apple Developer Team ID |
 | `APPLE_APP_PASSWORD` | App-specific password generated at `account.apple.com` |
 
-Once those secrets exist, either push a tag (`git tag v0.1.0 && git push origin v0.1.0`) or run the **Release Mac DMG** workflow manually from the **Actions** tab with a `version` input.
+Once those secrets exist, either push a tag (`git tag v0.1.0 && git push origin v0.1.0`) or run the **Release Mac DMG** workflow manually from the **Actions** tab with `version` set and `publish_release` enabled (leaving `publish_release` off builds, notarizes, and uploads workflow artifacts without creating or updating a GitHub Release).
 
 ## 5. Update the Homebrew Cask
 
-Update `version` and `sha256` in `release/mac/foveo.rb` (and in your Homebrew tap's `Casks/foveo.rb`) with the digest from `Foveo-<version>.dmg.sha256`:
+Update `version` and `sha256` in `release/mac/foveo.rb` (and in your Homebrew tap's `Casks/foveo.rb`) using the checksum of the exact published DMG:
+
+- **Option A (local build):**
 
 ```sh
 cat apps/mac/.build/release-dmg/Foveo-0.1.0.dmg.sha256
 ```
+
+- **Option B (GitHub Actions build):** copy the pre-rendered `foveo.rb` from the workflow run's `Foveo-<version>-macos` artifact (or read the `.dmg.sha256` asset attached to the GitHub Release), since CI stamps `github.run_number` as `CFBundleVersion` and produces its own DMG digest.
 
 Users can then install with `brew install --cask <your-tap>/foveo` or download `Foveo-<version>.dmg` straight from GitHub Releases.

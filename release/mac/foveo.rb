@@ -16,7 +16,12 @@ cask "foveo" do
 
   app "Foveo.app"
 
-  uninstall quit: "io.github.leonmiltiadou.foveo"
+  uninstall quit:   "io.github.leonmiltiadou.foveo",
+            script: {
+              executable: "#{appdir}/Foveo.app/Contents/MacOS/Foveo",
+              args:       ["--uninstall"],
+              sudo:       false,
+            }
 
   zap trash: [
     "~/.foveo",

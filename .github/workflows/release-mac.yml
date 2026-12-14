@@ -182,13 +182,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
+          BUILT_SHA: ${{ github.sha }}
         run: |
           DMG="apps/mac/.build/release-dmg/Foveo-${VERSION}.dmg"
           SHA="apps/mac/.build/release-dmg/Foveo-${VERSION}.dmg.sha256"
+          REMOTE_TAG_SHA="$(git ls-remote --tags origin "refs/tags/${TAG}^{}" "refs/tags/${TAG}" | awk 'NR==1 {sha=$1} /\^\{\}$/ {sha=$1} END {print sha}')"
+          if [[ -n "$REMOTE_TAG_SHA" && "$REMOTE_TAG_SHA" != "$BUILT_SHA" ]]; then
+            echo "::error::Remote tag $TAG points to $REMOTE_TAG_SHA, which does not match built commit $BUILT_SHA. Refusing to overwrite release assets."
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
+            if [[ -z "$REMOTE_TAG_SHA" ]]; then
+              RELEASE_TARGET="$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)"
+              RESOLVED_TARGET="$(git rev-parse --verify "${RELEASE_TARGET}^{commit}" 2>/dev/null || git rev-parse --verify "origin/${RELEASE_TARGET}^{commit}" 2>/dev/null || true)"
+              if [[ "$RESOLVED_TARGET" != "$BUILT_SHA" ]]; then
+                echo "::error::Existing release $TAG targets '$RELEASE_TARGET' ($RESOLVED_TARGET), which does not match built commit $BUILT_SHA."
+                exit 1
+              fi
+            fi
             gh release upload "$TAG" "$DMG" "$SHA" --clobber
           else
             gh release create "$TAG" "$DMG" "$SHA" \
+              --target "$BUILT_SHA" \
               --title "Foveo $TAG" \
               --generate-notes
           fi
