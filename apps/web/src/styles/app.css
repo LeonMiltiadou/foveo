@@ -83,6 +83,7 @@ h1 {
 .primary { gap: 10px; padding: 0 20px; color: var(--inverse); background: var(--ink); border-color: var(--ink) }
 .primary:hover { color: white; background: #333336 }
 .intro small { display: block; margin-top: 18px; color: var(--muted); font-size: 13px }
+.intro small a { display: inline; text-decoration: underline; text-underline-offset: 2px }
 #install { border-top: 1px solid var(--line); padding: 48px 0 68px; color: var(--muted); font-size: 15px }
 h2 { color: var(--ink); letter-spacing: -.05em; font-weight: 620; font-size: 36px; margin-bottom: 24px }
 .platforms { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px }
