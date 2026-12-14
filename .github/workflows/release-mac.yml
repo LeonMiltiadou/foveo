@@ -1,0 +1,209 @@
+name: Release Mac DMG
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (for example 0.1.0)"
+        required: true
+        type: string
+      publish_release:
+        description: "Publish DMG + SHA-256 to GitHub Release v<version>"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release-mac:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Validate release signing and notarization secrets
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          missing=()
+          [[ -n "$MACOS_CERT_P12" ]] || missing+=("MACOS_CERT_P12")
+          [[ -n "$MACOS_CERT_PASSWORD" ]] || missing+=("MACOS_CERT_PASSWORD")
+          [[ -n "$APPLE_ID" ]] || missing+=("APPLE_ID")
+          [[ -n "$APPLE_TEAM_ID" ]] || missing+=("APPLE_TEAM_ID")
+          [[ -n "$APPLE_APP_PASSWORD" ]] || missing+=("APPLE_APP_PASSWORD")
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "::error::Missing required macOS release secrets: ${missing[*]}. Refusing to build an unsigned release DMG - see release/mac/MAC-RELEASE.md."
+            exit 1
+          fi
+
+      - name: Resolve release version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            raw="$REF_NAME"
+          else
+            raw="$INPUT_VERSION"
+          fi
+          ver="${raw#v}"
+          if [[ -z "$ver" || ! "$ver" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+            echo "::error::Invalid release version '$raw'"
+            exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build MCP bridge and run Mac test suite
+        run: |
+          npm ci
+          npm run build:mcp
+          (cd apps/mac && ./scripts/ci-test.sh)
+
+      - name: Import Developer ID certificate and notarytool profile
+        id: signing
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/foveo-release.keychain-db"
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+
+          printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          existing_keychains=()
+          while IFS= read -r line; do
+            trimmed="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
+            [[ -n "$trimmed" ]] && existing_keychains+=("$trimmed")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${existing_keychains[@]}"
+
+          security import "$CERT_PATH" \
+            -k "$KEYCHAIN_PATH" \
+            -P "$MACOS_CERT_PASSWORD" \
+            -t cert \
+            -f pkcs12 \
+            -A
+          # Required on headless runners so codesign can read the private key without a GUI prompt.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" >/dev/null
+          rm -f "$CERT_PATH"
+
+          SIGN_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application:/ {print $2; exit}')"
+          if [[ -z "$SIGN_IDENTITY" ]]; then
+            echo "::error::No 'Developer ID Application' identity found in MACOS_CERT_P12."
+            exit 1
+          fi
+
+          xcrun notarytool store-credentials "foveo-notary" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --keychain "$KEYCHAIN_PATH"
+
+          echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
+          echo "sign_identity=$SIGN_IDENTITY" >> "$GITHUB_OUTPUT"
+
+      - name: Build, sign, notarize, and staple universal DMG
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          SIGN_IDENTITY: ${{ steps.signing.outputs.sign_identity }}
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
+        run: |
+          ./apps/mac/scripts/package-dmg.sh \
+            --version "$VERSION" \
+            --build-number "$BUILD_NUMBER" \
+            --arch universal \
+            --sign "$SIGN_IDENTITY" \
+            --notarize-profile "foveo-notary" \
+            --notary-keychain "$KEYCHAIN_PATH"
+
+      - name: Render Homebrew Cask with release SHA-256
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          SHA_FILE="apps/mac/.build/release-dmg/Foveo-${VERSION}.dmg.sha256"
+          SHA_VALUE="$(awk '{print $1}' "$SHA_FILE")"
+          sed \
+            -e "s/version \".*\"/version \"${VERSION}\"/" \
+            -e "s/sha256 \".*\"/sha256 \"${SHA_VALUE}\"/" \
+            release/mac/foveo.rb > "$RUNNER_TEMP/foveo.rb"
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          if [[ -f "$RUNNER_TEMP/foveo-release.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/foveo-release.keychain-db" || rm -f "$RUNNER_TEMP/foveo-release.keychain-db"
+          fi
+
+      - name: Upload DMG, SHA-256, and rendered Homebrew Cask artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Foveo-${{ steps.meta.outputs.version }}-macos
+          if-no-files-found: error
+          path: |
+            apps/mac/.build/release-dmg/Foveo-${{ steps.meta.outputs.version }}.dmg
+            apps/mac/.build/release-dmg/Foveo-${{ steps.meta.outputs.version }}.dmg.sha256
+            ${{ runner.temp }}/foveo.rb
+
+      - name: Publish assets to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILT_SHA: ${{ github.sha }}
+        run: |
+          DMG="apps/mac/.build/release-dmg/Foveo-${VERSION}.dmg"
+          SHA="apps/mac/.build/release-dmg/Foveo-${VERSION}.dmg.sha256"
+          REMOTE_TAG_SHA="$(git ls-remote --tags origin "refs/tags/${TAG}^{}" "refs/tags/${TAG}" | awk 'NR==1 {sha=$1} /\^\{\}$/ {sha=$1} END {print sha}')"
+          if [[ -n "$REMOTE_TAG_SHA" && "$REMOTE_TAG_SHA" != "$BUILT_SHA" ]]; then
+            echo "::error::Remote tag $TAG points to $REMOTE_TAG_SHA, which does not match built commit $BUILT_SHA. Refusing to overwrite release assets."
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [[ -z "$REMOTE_TAG_SHA" ]]; then
+              RELEASE_TARGET="$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)"
+              RESOLVED_TARGET="$(git rev-parse --verify "${RELEASE_TARGET}^{commit}" 2>/dev/null || git rev-parse --verify "origin/${RELEASE_TARGET}^{commit}" 2>/dev/null || true)"
+              if [[ "$RESOLVED_TARGET" != "$BUILT_SHA" ]]; then
+                echo "::error::Existing release $TAG targets '$RELEASE_TARGET' ($RESOLVED_TARGET), which does not match built commit $BUILT_SHA."
+                exit 1
+              fi
+            fi
+            gh release upload "$TAG" "$DMG" "$SHA" --clobber
+          else
+            gh release create "$TAG" "$DMG" "$SHA" \
+              --target "$BUILT_SHA" \
+              --title "Foveo $TAG" \
+              --generate-notes
+          fi
