@@ -8,6 +8,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
     var onCopy: () -> Void = {}
     var onSend: () -> Void = {}
     var onDone: () -> Void = {}
+    var onFlatten: () -> Void = {}
 
     /// The text annotation being typed into, and the field floating over it.
     struct TextEdit {
@@ -73,8 +74,9 @@ final class CanvasView: NSView, NSMenuItemValidation {
     // Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        FoveoTheme.background.setFill()
+        MacChrome.canvasNS.setFill()
         bounds.fill()
+        drawDots(in: dirtyRect)
         guard let cg = NSGraphicsContext.current?.cgContext else { return }
 
         let g = geometry
@@ -117,6 +119,21 @@ final class CanvasView: NSView, NSMenuItemValidation {
             if sel.tool != .counter { path.setLineDash([5, 4], count: 2, phase: 0) }
             FoveoTheme.focus.setStroke()
             path.stroke()
+        }
+    }
+
+    /// The calm dotted ground the capture floats on, on an 18pt grid.
+    private func drawDots(in rect: NSRect) {
+        let step: CGFloat = 18
+        MacChrome.canvasDotNS.setFill()
+        var y = (rect.minY / step).rounded(.down) * step + step / 2
+        while y < rect.maxY {
+            var x = (rect.minX / step).rounded(.down) * step + step / 2
+            while x < rect.maxX {
+                NSRect(x: x - 0.5, y: y - 0.5, width: 1, height: 1).fill()
+                x += step
+            }
+            y += step
         }
     }
 
@@ -337,11 +354,28 @@ final class CanvasView: NSView, NSMenuItemValidation {
     @objc func copy(_ sender: Any?) { onCopy() }
     @objc func delete(_ sender: Any?) { model.deleteSelection() }
 
+    // The Tools menu
+
+    @objc func chooseTool(_ sender: Any?) {
+        guard let raw = (sender as? NSMenuItem)?.representedObject as? String, let tool = Tool(rawValue: raw) else { return }
+        commitText()
+        model.tool = tool
+    }
+    @objc func resetCrop(_ sender: Any?) { commitText(); model.resetCrop() }
+    @objc func flattenEdits(_ sender: Any?) { onFlatten() }
+    @objc func removeAllAnnotations(_ sender: Any?) { commitText(); model.clearAll() }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(undo(_:)): return model.canUndo
         case #selector(redo(_:)): return model.canRedo
         case #selector(delete(_:)): return model.selection != nil
+        case #selector(chooseTool(_:)):
+            item.state = (item.representedObject as? String) == model.tool.rawValue ? .on : .off
+            return true
+        case #selector(resetCrop(_:)): return model.markup.crop != nil
+        case #selector(flattenEdits(_:)): return model.markup.hasEditableMarks
+        case #selector(removeAllAnnotations(_:)): return !model.markup.items.isEmpty
         default: return true
         }
     }

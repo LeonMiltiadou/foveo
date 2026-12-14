@@ -10,7 +10,6 @@ final class StudioState {
     private(set) var page = StudioPage.captures(.all)
     private(set) var editor: CanvasView?
     var query = ""
-    var inboxFilter = StudioInbox.Filter.open
     var inboxQuery = ""
     var inboxSelectedID: String?
 
@@ -41,6 +40,7 @@ final class StudioState {
         let canvas = CanvasView(model: model)
         canvas.onDone = { [weak self] in self?.finish() }
         canvas.onCopy = { [weak self] in self?.finish(then: Actions.copy) }
+        canvas.onFlatten = { [weak self] in self?.finish(then: Actions.flatten) }
         canvas.onSend = { [weak self] in Task { await self?.sendNow() } }
         editor = canvas
     }
@@ -122,11 +122,12 @@ final class FoveoStudioWindow: NSWindowController, NSWindowDelegate {
         self.state = state
         let window = StudioNSWindow(
             contentRect: NSRect(origin: .zero, size: Self.size),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
         window.title = "Foveo"
-        window.backgroundColor = FoveoTheme.background
+        window.titleVisibility = .hidden
+        window.backgroundColor = MacChrome.windowNS
         window.titlebarAppearsTransparent = true
         window.contentMinSize = NSSize(width: 900, height: 510)
         window.isReleasedWhenClosed = false

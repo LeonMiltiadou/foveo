@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ServiceManagement
 import SwiftUI
 
@@ -126,22 +127,29 @@ enum SettingsSection: String, CaseIterable {
         switch self {
         case .general: "gearshape"
         case .shortcuts: "command"
-        case .connections: "point.3.connected.trianglepath.dotted"
-        case .library: "photo.on.rectangle"
+        case .connections: "powerplug"
+        case .library: "folder"
         case .about: "info.circle"
         }
     }
 }
 
-/// The native Settings window (⌘,): toolbar icon tabs for General, Shortcuts, Connections,
-/// Library and About, apart from the main Foveo window.
+/// Which Settings tab is showing. The window controller remembers it between launches.
+@MainActor
+final class SettingsNavigation: ObservableObject {
+    @Published var section: SettingsSection
+    init(_ section: SettingsSection) { self.section = section }
+}
+
+/// The Settings window (⌘,): five icon tabs over calm grouped cards, apart from the main Foveo window.
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private(set) static var shared: SettingsWindowController?
-    static let size = CGSize(width: 620, height: 600)
+    static let size = CGSize(width: 640, height: 700)
 
-    let tabs: SettingsTabs
+    let navigation: SettingsNavigation
     private let defaults: UserDefaults
+    private var watch: AnyCancellable?
 
     static func showBridge() { show(.connections) }
 
@@ -160,71 +168,93 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     init(model: SettingsModel? = nil, setup: BridgeSetup? = nil, defaults: UserDefaults = .standard) {
-        let model = model ?? SettingsModel()
-        let setup = setup ?? BridgeSetup()
         self.defaults = defaults
-        tabs = SettingsTabs(defaults: defaults)
-        tabs.tabStyle = .toolbar
-        tabs.transitionOptions = [.crossfade, .allowUserInteraction]
-        for section in SettingsSection.allCases {
-            let host = NSHostingController(rootView: SettingsContent(model: model, section: section, setup: setup)
-                .frame(width: Self.size.width, height: Self.size.height))
-            host.sizingOptions = []
-            host.view.frame = CGRect(origin: .zero, size: Self.size)
-            host.preferredContentSize = Self.size
-            let item = NSTabViewItem(viewController: host)
-            item.label = section.title
-            item.identifier = section.rawValue
-            item.image = NSImage(systemSymbolName: section.symbol, accessibilityDescription: section.title)
-            tabs.addTabViewItem(item)
-        }
-        let window = NSWindow(contentViewController: tabs)
-        window.styleMask = [.titled, .closable, .miniaturizable]
-        window.toolbarStyle = .preference
+        navigation = SettingsNavigation(Self.savedSection(defaults))
+        let host = NSHostingController(rootView: SettingsRoot(model: model ?? SettingsModel(), setup: setup ?? BridgeSetup(),
+                                                              navigation: navigation))
+        host.sizingOptions = []
+        let window = NSWindow(contentViewController: host)
+        window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.backgroundColor = MacChrome.windowNS
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.setContentSize(Self.size)
         super.init(window: window)
         window.delegate = self
-        select(Self.savedSection(defaults))
+        watch = navigation.$section.sink { [weak self] section in
+            self?.window?.title = section.title
+            self?.defaults.set(section.rawValue, forKey: DefaultsKey.settingsTab)
+        }
         window.center()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    var section: SettingsSection {
-        SettingsSection.allCases.indices.contains(tabs.selectedTabViewItemIndex)
-            ? SettingsSection.allCases[tabs.selectedTabViewItemIndex] : .general
-    }
+    var section: SettingsSection { navigation.section }
 
-    func select(_ section: SettingsSection) {
-        guard let index = SettingsSection.allCases.firstIndex(of: section) else { return }
-        tabs.selectedTabViewItemIndex = index
-        window?.title = section.title
-        defaults.set(section.rawValue, forKey: DefaultsKey.settingsTab)
-    }
+    func select(_ section: SettingsSection) { navigation.section = section }
 
     func windowWillClose(_ notification: Notification) {
         if Self.shared === self { Self.shared = nil }
     }
 }
 
-/// Keeps the window title and the remembered tab in step with the toolbar.
-final class SettingsTabs: NSTabViewController {
-    private let defaults: UserDefaults
+/// The whole Settings window: the tab's name under the traffic lights, five icon-over-label tabs, then the tab.
+struct SettingsRoot: View {
+    let model: SettingsModel
+    let setup: BridgeSetup
+    @ObservedObject var navigation: SettingsNavigation
 
-    init(defaults: UserDefaults) {
-        self.defaults = defaults
-        super.init(nibName: nil, bundle: nil)
+    init(model: SettingsModel, setup: BridgeSetup, navigation: SettingsNavigation) {
+        self.model = model
+        self.setup = setup
+        self.navigation = navigation
     }
 
-    required init?(coder: NSCoder) { fatalError() }
+    init(model: SettingsModel, setup: BridgeSetup, initial: SettingsSection) {
+        self.init(model: model, setup: setup, navigation: SettingsNavigation(initial))
+    }
 
-    override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
-        super.tabView(tabView, didSelect: tabViewItem)
-        guard let raw = tabViewItem?.identifier as? String, let section = SettingsSection(rawValue: raw) else { return }
-        view.window?.title = section.title
-        defaults.set(section.rawValue, forKey: DefaultsKey.settingsTab)
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 6) {
+                Text(navigation.section.title).font(.system(size: 13, weight: .semibold))
+                    .frame(height: 28)
+                HStack(spacing: 4) {
+                    ForEach(SettingsSection.allCases, id: \.self) { section in tab(section) }
+                }
+                .padding(.bottom, 10)
+            }
+            .frame(maxWidth: .infinity)
+            .background(WindowDragArea())
+            Hairline()
+            SettingsContent(model: model, section: navigation.section, setup: setup)
+                .id(navigation.section)
+        }
+        .studioChrome(MacChrome.window)
+        .ignoresSafeArea(.container, edges: .top)
+    }
+
+    private func tab(_ section: SettingsSection) -> some View {
+        let selected = navigation.section == section
+        return Button { navigation.section = section } label: {
+            VStack(spacing: 4) {
+                Image(systemName: section.symbol).font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(selected ? FoveoTheme.accent : FoveoTheme.secondary)
+                    .frame(height: 22)
+                Text(section.title).font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(selected ? FoveoTheme.ink : FoveoTheme.secondary)
+                    .fixedSize()
+            }
+            .padding(.horizontal, 10).frame(minWidth: 70).frame(height: 52)
+            .background(selected ? MacChrome.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .keyboardShortcut(KeyEquivalent(Character(String((SettingsSection.allCases.firstIndex(of: section) ?? 0) + 1))))
     }
 }
 
@@ -244,18 +274,25 @@ struct SettingsContent: View {
     var body: some View {
         Group {
             switch section {
-            case .general: general
-            case .shortcuts: shortcuts
+            case .general: page { general }
+            case .shortcuts: page { shortcuts }
             case .connections: BridgeSettingsView(setup: setup)
-            case .library: library
+            case .library: page { library }
             case .about: about
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .studioChrome()
+        .studioChrome(MacChrome.window)
         .onAppear { model.saveFolder = ScreenshotPrefs.macOSFolder }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             model.saveFolder = ScreenshotPrefs.macOSFolder
+        }
+    }
+
+    private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) { content() }
+                .padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 24)
         }
     }
 
@@ -267,110 +304,104 @@ struct SettingsContent: View {
         }
     }
 
-    private func toggle(_ title: String, detail: String? = nil, isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
-            }
-        }
-        .toggleStyle(.switch)
+    private func footnote(_ text: String) -> some View {
+        Text(text).font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary)
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4).padding(.top, -12)
     }
 
+    private func menu<Value: Hashable>(_ selection: Binding<Value>, _ choices: [(String, Value)]) -> some View {
+        Picker("", selection: selection) {
+            ForEach(choices, id: \.1) { Text($0.0).tag($0.1) }
+        }
+        .labelsHidden().pickerStyle(.menu).fixedSize()
+    }
+
+    @ViewBuilder
     private var general: some View {
-        Form {
-            Section {
-                toggle("Open Foveo when I log in", isOn: $model.openAtLogin)
-                toggle("Copy new captures to the clipboard",
-                       isOn: Binding(get: { model.copyOnCapture }, set: { model.copyOnCapture = $0 }))
+        SettingsGroup("Startup") {
+            SettingsToggle("Open at login", isOn: $model.openAtLogin)
+        }
+        SettingsGroup("After capture") {
+            SettingsToggle("Copy image to clipboard",
+                           isOn: Binding(get: { model.copyOnCapture }, set: { model.copyOnCapture = $0 }))
+            SettingsRow("Shrink the floating stack") {
+                menu(Binding(get: { model.shrinkAfter }, set: { model.shrinkAfter = $0 }),
+                     AppSettings.shrinkChoices.map { (Self.shrinkLabel($0), $0) })
             }
-            Section("Floating stack") {
-                Picker("Shrink the stack", selection: Binding(get: { model.shrinkAfter }, set: { model.shrinkAfter = $0 })) {
-                    ForEach(AppSettings.shrinkChoices, id: \.self) { seconds in
-                        Text(Self.shrinkLabel(seconds)).tag(seconds)
-                    }
-                }
-                toggle("Hide the macOS floating thumbnail",
-                       isOn: Binding(get: { model.hideNativeThumbnail }, set: { model.hideNativeThumbnail = $0 }))
-            }
-            Section("Updates") {
-                toggle("Check for updates automatically", isOn: Binding(
-                    get: { updater.automaticallyChecksForUpdates },
-                    set: { updater.automaticallyChecksForUpdates = $0 }
-                ))
+            SettingsToggle("Hide the macOS floating thumbnail", detail: "Foveo's stack shows new captures instead",
+                           isOn: Binding(get: { model.hideNativeThumbnail }, set: { model.hideNativeThumbnail = $0 }))
+        }
+        SettingsGroup("Updates") {
+            SettingsToggle("Check for updates automatically", isOn: Binding(
+                get: { updater.automaticallyChecksForUpdates },
+                set: { updater.automaticallyChecksForUpdates = $0 }
+            ))
+            SettingsRow("Foveo \(appVersion)") {
+                Button("Check Now") { updater.checkForUpdates() }
+                    .buttonStyle(StudioButton(small: true))
+                    .disabled(updater.isActive && !updater.canCheckForUpdates)
             }
         }
-        .formStyle(.grouped)
     }
 
+    @ViewBuilder
     private var shortcuts: some View {
-        Form {
-            Section {
-                ForEach(HotKeys.Key.allCases, id: \.self) { key in
-                    Toggle(isOn: Binding(get: { model.shortcutEnabled(key) }, set: { model.setShortcutEnabled(key, $0) })) {
-                        HStack(spacing: 10) {
-                            Image(systemName: key.symbol).foregroundStyle(.secondary).frame(width: 18)
-                            Text(key.summary)
-                            Spacer()
-                            Keycap(key.label)
-                        }
+        SettingsGroup("Capture") {
+            ForEach(HotKeys.Key.allCases, id: \.self) { key in
+                SettingsRow(key.summary, symbol: key.symbol) {
+                    HStack(spacing: 12) {
+                        Keycap(key.label)
+                        Toggle(key.summary, isOn: Binding(get: { model.shortcutEnabled(key) },
+                                                          set: { model.setShortcutEnabled(key, $0) }))
+                            .toggleStyle(.coral).accessibilityLabel(key.summary)
                     }
-                    .toggleStyle(.switch)
-                    .accessibilityLabel(key.summary)
                 }
-            } footer: {
-                Text("Turn off any shortcut you’d rather leave to other apps.").font(.caption).foregroundStyle(.secondary)
-            }
-            Section {
-                toggle("Use Foveo for \(HotKeys.Key.four.label)", detail: "Replaces the macOS area screenshot with Foveo’s.",
-                       isOn: Binding(get: { model.takeOverArea }, set: { model.takeOverArea = $0 }))
             }
         }
-        .formStyle(.grouped)
+        footnote("Turn off any shortcut you’d rather leave to other apps.")
+        SettingsGroup("macOS") {
+            SettingsToggle("Use Foveo for \(HotKeys.Key.four.label)", detail: "Replaces the macOS area screenshot with Foveo’s",
+                           isOn: Binding(get: { model.takeOverArea }, set: { model.takeOverArea = $0 }))
+        }
     }
 
+    @ViewBuilder
     private var library: some View {
-        Form {
-            Section("Captures") {
-                LabeledContent("Save captures to") {
-                    HStack(spacing: 6) {
-                        Image(systemName: "folder").foregroundStyle(.secondary)
-                        Text(displayPath(model.saveFolder)).lineLimit(1).truncationMode(.middle)
-                    }
-                }
-                HStack(spacing: 8) {
-                    if !model.savesToLibrary {
-                        Button("Use Foveo Folder") { model.useLibrary() }
-                    }
-                    Button("Choose Folder…") { model.chooseFolder() }
-                    Spacer()
-                    Button("Show in Finder") { if Outside.allows("finder") { NSWorkspace.shared.open(model.saveFolder) } }
+        SettingsGroup("Captures") {
+            SettingsRow("Save captures to") {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder").foregroundStyle(FoveoTheme.secondary)
+                    Text(displayPath(model.saveFolder)).font(MacChrome.mono).foregroundStyle(FoveoTheme.secondary)
+                        .lineLimit(1).truncationMode(.middle)
                 }
             }
-            Section {
-                Picker("Copied, dragged or sent", selection: Binding(get: { model.cleanupUsedDays }, set: { model.cleanupUsedDays = $0 })) {
-                    Text("Clear after 1 day").tag(1)
-                    Text("Clear after 3 days").tag(3)
-                    Text("Clear after 7 days").tag(7)
-                    Text("Keep forever").tag(0)
+            HStack(spacing: 8) {
+                if !model.savesToLibrary {
+                    Button("Use Foveo Folder") { model.useLibrary() }.buttonStyle(StudioButton(small: true))
                 }
-                Picker("Never used", selection: Binding(get: { model.cleanupUntouchedDays }, set: { model.cleanupUntouchedDays = $0 })) {
-                    Text("Clear after 7 days").tag(7)
-                    Text("Clear after 14 days").tag(14)
-                    Text("Clear after 30 days").tag(30)
-                    Text("Keep forever").tag(0)
-                }
-            } header: {
-                Text("Keep captures")
-            } footer: {
-                Text("Loose captures move to the Trash after this. Starred, edited and filed captures stay.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Button("Choose Folder…") { model.chooseFolder() }.buttonStyle(StudioButton(small: true))
+                Spacer()
+                Button("Show in Finder") { if Outside.allows("finder") { NSWorkspace.shared.open(model.saveFolder) } }
+                    .buttonStyle(StudioButton(small: true, ghost: true))
             }
-            Section {
-                Button("Move Desktop Screenshots…") { Library.offerToClearDesktop(store: .shared) }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+        }
+        SettingsGroup("Keep captures") {
+            SettingsRow("Copied, dragged or sent") {
+                menu(Binding(get: { model.cleanupUsedDays }, set: { model.cleanupUsedDays = $0 }),
+                     [("Clear after 1 day", 1), ("Clear after 3 days", 3), ("Clear after 7 days", 7), ("Keep forever", 0)])
+            }
+            SettingsRow("Never used") {
+                menu(Binding(get: { model.cleanupUntouchedDays }, set: { model.cleanupUntouchedDays = $0 }),
+                     [("Clear after 7 days", 7), ("Clear after 14 days", 14), ("Clear after 30 days", 30), ("Keep forever", 0)])
             }
         }
-        .formStyle(.grouped)
+        footnote("Loose captures move to the Trash after this. Starred, edited and filed captures stay.")
+        SettingsGroup("Desktop") {
+            SettingsRow("Screenshots on the Desktop", detail: "Move them into your capture folder") {
+                Button("Move…") { Library.offerToClearDesktop(store: .shared) }.buttonStyle(StudioButton(small: true))
+            }
+        }
     }
 
     private var about: some View {
@@ -379,10 +410,10 @@ struct SettingsContent: View {
             FoveoMark(size: 72)
             VStack(spacing: 4) {
                 Text("Foveo").font(.system(size: 22, weight: .semibold))
-                Text("Version \(appVersion)").font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                Text("Version \(appVersion)").font(.system(size: 12, design: .monospaced)).foregroundStyle(FoveoTheme.secondary)
             }
             Text("Point at it. Pin it. Your agent sees exactly what you mean.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.system(size: 13)).foregroundStyle(FoveoTheme.secondary)
             HStack(spacing: 8) {
                 Button("Check for Updates…") { updater.checkForUpdates() }
                     .buttonStyle(StudioButton(small: true))
@@ -392,16 +423,12 @@ struct SettingsContent: View {
             }
             .padding(.top, 4)
             Spacer(minLength: 0)
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Uninstall Foveo").fontWeight(.medium)
-                    Text("Restores macOS screenshot settings and keeps your captures.").font(.caption).foregroundStyle(.secondary)
+            SettingsGroup {
+                SettingsRow("Uninstall Foveo", detail: "Restores macOS screenshot settings and keeps your captures") {
+                    Button("Uninstall…", role: .destructive) { Uninstaller.confirmAndRun() }
+                        .buttonStyle(StudioButton(small: true))
                 }
-                Spacer()
-                Button("Uninstall…", role: .destructive) { Uninstaller.confirmAndRun() }
-                    .buttonStyle(StudioButton(small: true))
             }
-            .padding(.horizontal, 16).padding(.vertical, 12).studioCard()
         }
         .padding(24)
     }

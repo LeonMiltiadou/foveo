@@ -75,9 +75,9 @@ struct SendToAI: View {
     private var title: String {
         switch placement {
         case .header: "Send All"
-        case .editor, .card: "Send"
+        case .card: "Send"
+        case .editor, .library, .tile: "Send to agent"
         case .inbox: confirmed ? "Sent" : "Send Again"
-        case .library, .tile: "Send to agent"
         }
     }
 
@@ -110,7 +110,6 @@ struct SendToAI: View {
                     title: title,
                     symbol: placement == .header ? nil : (confirmed ? "checkmark" : "paperplane"),
                     keycap: placement == .editor ? "⌘↩" : nil,
-                    targetName: placement == .editor ? rememberedTarget?.name : nil,
                     primary: placement.isPrimary,
                     busy: isBusy,
                     shortcutEnabled: placement == .editor && !showing,
@@ -200,7 +199,6 @@ private struct SplitSendButton: View {
     let title: String
     let symbol: String?
     let keycap: String?
-    var targetName: String? = nil
     let primary: Bool
     let busy: Bool
     let shortcutEnabled: Bool
@@ -213,7 +211,7 @@ private struct SplitSendButton: View {
     @State private var hoverOptions = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8)
+        let shape = RoundedRectangle(cornerRadius: 7)
         let active = enabled && !busy
         let highlight = primary ? Color.white : FoveoTheme.ink
         HStack(spacing: 0) {
@@ -223,12 +221,6 @@ private struct SplitSendButton: View {
                         Image(systemName: symbol)
                     }
                     Text(title)
-                    if let targetName {
-                        Text("→ \(targetName)")
-                            .font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.tail)
-                            .frame(maxWidth: 120, alignment: .leading)
-                            .opacity(0.85)
-                    }
                     if let keycap {
                         Keycap(keycap, inverted: primary)
                     }
@@ -263,11 +255,11 @@ private struct SplitSendButton: View {
         }
         .fixedSize(horizontal: true, vertical: true)
         .foregroundStyle(primary ? FoveoTheme.onAccent : FoveoTheme.ink)
-        .background(primary ? FoveoTheme.accent : FoveoTheme.card, in: shape)
+        .background(primary ? FoveoTheme.accent : MacChrome.raised, in: shape)
         .clipShape(shape)
-        .overlay(shape.strokeBorder(primary ? .clear : FoveoTheme.line).allowsHitTesting(false))
+        .overlay(shape.strokeBorder(primary ? Color.black.opacity(0.18) : MacChrome.line2).allowsHitTesting(false))
         .compositingGroup()
-        .shadow(color: .black.opacity(0.05), radius: 1, y: 1)
+        .shadow(color: primary ? FoveoTheme.accent.opacity(0.3) : .black.opacity(0.07), radius: primary ? 4 : 1, y: 1)
         .opacity(!enabled ? 0.45 : (busy ? 0.72 : 1))
         .disabled(busy)
     }

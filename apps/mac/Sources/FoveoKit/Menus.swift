@@ -8,6 +8,7 @@ enum MainMenu {
         let main = NSMenu()
         main.addSubmenu(appMenu())
         main.addSubmenu(editMenu())
+        main.addSubmenu(toolsMenu())
         let windows = windowMenu()
         main.addSubmenu(windows)
         NSApp.windowsMenu = windows
@@ -39,6 +40,24 @@ enum MainMenu {
         menu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         menu.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        return menu
+    }
+
+    /// The editor's tools and its rarer actions, so the toolbar stays to the five everyday tools.
+    static func toolsMenu() -> NSMenu {
+        let menu = NSMenu(title: "Tools")
+        for tool in Tool.offered {
+            // Shown rather than bound: a bare letter as a key equivalent would fire while typing a note.
+            let item = ClosureMenuItem.hinted(tool.title, hint: tool.key.uppercased(),
+                                              action: #selector(EditorActions.chooseTool(_:)))
+            item.representedObject = tool.rawValue
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Reset Crop", action: #selector(EditorActions.resetCrop(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Save Edits Into Image", action: #selector(EditorActions.flattenEdits(_:)), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Remove All Annotations", action: #selector(EditorActions.removeAllAnnotations(_:)), keyEquivalent: "")
         return menu
     }
 
@@ -75,6 +94,14 @@ enum MainMenu {
 @objc private protocol UndoActions {
     func undo(_ sender: Any?)
     func redo(_ sender: Any?)
+}
+
+/// The editor canvas's Tools menu actions, found through the responder chain.
+@objc private protocol EditorActions {
+    func chooseTool(_ sender: Any?)
+    func resetCrop(_ sender: Any?)
+    func flattenEdits(_ sender: Any?)
+    func removeAllAnnotations(_ sender: Any?)
 }
 
 private extension NSMenu {
@@ -229,15 +256,24 @@ final class ClosureMenuItem: NSMenuItem {
         self.handler = handler
         super.init(title: title, action: #selector(fire), keyEquivalent: "")
         target = self
-        if let hint {
-            // Shown rather than bound: the shortcuts are global hot keys, not menu key equivalents.
-            let text = NSMutableAttributedString(string: title)
-            text.append(NSAttributedString(
-                string: "   \(hint)",
-                attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.menuFont(ofSize: 0)]
-            ))
-            attributedTitle = text
-        }
+        // Shown rather than bound: the shortcuts are global hot keys, not menu key equivalents.
+        if let hint { attributedTitle = Self.title(title, hint: hint) }
+    }
+
+    /// A responder-chain item with its shortcut shown beside the title rather than bound.
+    static func hinted(_ title: String, hint: String, action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.attributedTitle = self.title(title, hint: hint)
+        return item
+    }
+
+    private static func title(_ title: String, hint: String) -> NSAttributedString {
+        let text = NSMutableAttributedString(string: title)
+        text.append(NSAttributedString(
+            string: "   \(hint)",
+            attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: NSFont.menuFont(ofSize: 0)]
+        ))
+        return text
     }
 
     required init(coder: NSCoder) { fatalError() }

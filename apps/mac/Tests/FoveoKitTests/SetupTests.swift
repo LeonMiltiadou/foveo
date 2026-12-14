@@ -225,11 +225,11 @@ struct SetupTests {
         }
 
         try render(WelcomeView(permitted: false, login: false, requestedPermission: true, loginFailed: true) {},
-                   "welcome-recovery", width: 560, height: 436)
+                   "welcome-recovery", width: WelcomeWindow.size.width, height: WelcomeWindow.size.height)
         ScreenCapturePermission.relaunch(resumeWelcome: true)
         #expect(Outside.blocked.last == "relaunch")
-        try render(WelcomeView(permitted: false, login: false) {}, "welcome", width: 560, height: 436)
-        try render(WelcomeView(permitted: true, login: false) {}, "welcome-remote", width: 560, height: 436)
+        try render(WelcomeView(permitted: false, login: false) {}, "welcome", width: WelcomeWindow.size.width, height: WelcomeWindow.size.height)
+        try render(WelcomeView(permitted: true, login: false) {}, "welcome-remote", width: WelcomeWindow.size.width, height: WelcomeWindow.size.height)
         try render(BridgeSettingsView(setup: local), "local", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
         try render(BridgeSettingsView(setup: remote), "remote", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
         await local.check(.refresh, read: { _ in UUID().uuidString },
@@ -242,11 +242,11 @@ struct SetupTests {
         local.status = "Ready on this Mac"
         local.enabled = ["Claude Code", "Cursor"]
         local.agents = ["Claude Code", "Codex", "Cursor", "Gemini"]
-        try render(WelcomeView(permitted: true, login: false) {}, "welcome-ready", width: 560, height: 436)
+        try render(WelcomeView(permitted: true, login: false) {}, "welcome-ready", width: WelcomeWindow.size.width, height: WelcomeWindow.size.height)
         try render(BridgeSettingsView(setup: local), "ready", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
         local.connected = false
         local.status = nil
         local.agents = []
-        try render(WelcomeView(permitted: false, login: false) {}, "no-agents", width: 560, height: 436)
+        try render(WelcomeView(permitted: false, login: false) {}, "no-agents", width: WelcomeWindow.size.width, height: WelcomeWindow.size.height)
     }
 }

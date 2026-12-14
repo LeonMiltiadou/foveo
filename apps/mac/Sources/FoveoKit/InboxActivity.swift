@@ -232,6 +232,24 @@ final class InboxActivity {
     /// One calm line for the menu bar and sidebar: where pins go, or what to do first.
     var hubStatus: String { ready ? "Hub active · " + location : "Connect an agent" }
     var connectionTitle: String { remote && ready ? "Hub active · " + location : title }
+    /// The agents this Hub serves, by name: connected ones first, then the ones set up on this Mac.
+    var agentNames: [String] { clients.isEmpty ? configuredAgents : clients }
+    /// Where pins go, in a few words for the menu bar footer: "Claude Code & Cursor", "Codex + 2 more", "studio".
+    var targetSummary: String {
+        if remote { return location }
+        let names = agentNames
+        switch names.count {
+        case 0: return location
+        case 1, 2: return names.joined(separator: " & ")
+        default: return "\(names[0]) + \(names.count - 1) more"
+        }
+    }
+    /// The shortest target for the sidebar foot, which never truncates: "2 agents", "studio", "This Mac".
+    var shortTarget: String {
+        if remote { return location }
+        let count = agentNames.count
+        return count == 0 ? location : "\(count) agent\(count == 1 ? "" : "s")"
+    }
     var remote: Bool { !BridgeSetup.isLocal(destination) }
     var ready: Bool { online && (remote || !clients.isEmpty || !configuredAgents.isEmpty) }
     var title: String {

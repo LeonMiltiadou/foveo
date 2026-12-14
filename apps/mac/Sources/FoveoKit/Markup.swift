@@ -37,7 +37,7 @@ enum Tool: String, Codable, CaseIterable, Identifiable {
 
     /// Tools the editor still offers. Older files can still carry the others, so those cases stay decodable.
     static let offered: [Tool] = [.counter, .arrow, .rect, .redact, .crop, .text, .highlighter]
-    /// The tools the toolbar shows up front. Text and Highlighter sit behind a quieter menu.
+    /// The tools the toolbar shows up front. Text and Highlighter live in the Tools menu and on T and H.
     static let primary: [Tool] = [.counter, .arrow, .rect, .redact, .crop]
     static let secondary: [Tool] = [.text, .highlighter]
 
@@ -109,6 +109,8 @@ struct Annotation: Codable, Identifiable, Equatable {
     var covered: Data?
     /// The face actually drawn into the screenshot, independent of the selected drawing colour.
     var flattenedFace: RGBA?
+    /// A pin you have ticked off in the notes list while reviewing. Only the notes list shows it.
+    var done: Bool?
 
     var start: CGPoint { points.first ?? .zero }
     var end: CGPoint { points.last ?? .zero }

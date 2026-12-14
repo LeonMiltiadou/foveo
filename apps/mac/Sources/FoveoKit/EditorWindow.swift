@@ -88,13 +88,14 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
 
         let window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: width, height: height),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
         window.title = model.shot.url.deletingPathExtension().lastPathComponent
         window.subtitle = "\(model.base.width) × \(model.base.height)"
-        window.backgroundColor = FoveoTheme.background
+        window.backgroundColor = MacChrome.windowNS
         window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
         window.minSize = CGSize(width: 700, height: 420)
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
@@ -105,10 +106,10 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         canvas.onCopy = { [weak self] in self?.saveCloseThen(.copy) }
         canvas.onSend = { [weak self] in Task { await self?.sendNow() } }
         canvas.onDone = { [weak self] in self?.window?.performClose(nil) }
+        canvas.onFlatten = { [weak self] in self?.saveCloseThen(.flatten) }
         window.contentView = NSHostingView(rootView: EditorView(
             model: model, canvas: canvas,
             copy: { [weak self] in self?.saveCloseThen(.copy) },
-            flatten: { [weak self] in self?.saveCloseThen(.flatten) },
             done: { [weak self] in self?.window?.performClose(nil) },
             sent: { [weak self] in self?.completeSend() }
         ))
