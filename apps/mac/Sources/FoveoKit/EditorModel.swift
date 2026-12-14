@@ -56,6 +56,8 @@ final class EditorModel: ObservableObject {
     @Published var markup: Markup
     @Published var showsPins = true
     @Published var sending = false
+    @Published var preparedSend: SendPopover.Session?
+    @Published var isSendingDirect = false
     private var editingNote: UUID?
     @Published var tool: Tool = .arrow {
         didSet {

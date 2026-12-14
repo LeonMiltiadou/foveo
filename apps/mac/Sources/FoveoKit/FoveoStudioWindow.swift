@@ -47,7 +47,44 @@ final class StudioState {
         let canvas = CanvasView(model: model)
         canvas.onDone = { [weak self] in self?.finish() }
         canvas.onCopy = { [weak self] in self?.finish(then: Actions.copy) }
+        canvas.onSend = { [weak self] in Task { await self?.sendNow() } }
         editor = canvas
+    }
+
+    @discardableResult
+    func completeSend() -> Bool {
+        finish { ShotStore.shared.dismiss(url: $0.url) }
+    }
+
+    @discardableResult
+    func sendNow(
+        connect: (() throws -> BridgeClient)? = nil,
+        readyLocal: (@MainActor () async throws -> BridgeClient)? = nil,
+        store: LocalInboxStore? = nil,
+        board: NSPasteboard? = nil
+    ) async -> SendPopover.Session.Outcome? {
+        guard let active = editor, !active.model.isSendingDirect, active.saveEdits() else { return nil }
+        active.model.isSendingDirect = true
+        defer { active.model.isSendingDirect = false }
+        let result = await SendToAI.deliver(
+            shots: [active.model.shot],
+            connect: connect,
+            readyLocal: readyLocal,
+            store: store,
+            board: board
+        )
+        switch result.outcome {
+        case .sent:
+            if editor === active {
+                _ = completeSend()
+            } else {
+                ShotStore.shared.dismiss(url: active.model.shot.url)
+            }
+        case .copiedFallback, .failed:
+            active.model.preparedSend = result.session
+            active.model.sending = true
+        }
+        return result.outcome
     }
 
     @discardableResult

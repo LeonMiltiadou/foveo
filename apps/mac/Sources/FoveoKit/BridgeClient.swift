@@ -65,7 +65,7 @@ struct BridgeTarget: Decodable, Identifiable, Hashable {
     let name: String
 }
 
-struct BridgeReceipt: Decodable {
+struct BridgeReceipt: Decodable, Equatable {
     let batchId: String
     let prompt: String
     let dispatched: Bool?

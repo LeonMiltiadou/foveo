@@ -7,9 +7,10 @@ enum Clipboard {
     /// The clipboard, or for Foveo Dev a private pasteboard, so testing never replaces what you copied.
     static let board: NSPasteboard = AppIdentity.current.pasteboardName.map { NSPasteboard(name: .init($0)) } ?? .general
 
-    static func write(string: String) {
-        board.clearContents()
-        board.setString(string, forType: .string)
+    static func write(string: String, to pasteboard: NSPasteboard? = nil) {
+        let target = pasteboard ?? board
+        target.clearContents()
+        target.setString(string, forType: .string)
     }
 
     /// Several files at once, for pasting into a chat or a pull request.

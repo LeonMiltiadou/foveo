@@ -59,6 +59,23 @@ final class InboxActivity {
         }
     }
 
+    func refreshNow(connect: (() throws -> BridgeClient)? = nil) async {
+        guard connect != nil || Outside.allows("inbox-activity") else { return }
+        do {
+            let client: BridgeClient
+            if let connect {
+                client = try connect()
+            } else if destination == BridgeSettings.defaultURL {
+                client = try await LocalInbox.shared.ready()
+            } else {
+                client = try BridgeSettings.client()
+            }
+            await refreshReceipts { try await client.batches() }
+        } catch {
+            if !Task.isCancelled { receiptsUnavailable = true }
+        }
+    }
+
     func captures(for batch: BatchSummary, in items: [LibraryIndex.Item]) -> [LibraryIndex.Item] {
         let key = Usage.receiptKey(batch.id, destination: destination)
         return items.filter { $0.kind == .still && $0.receiptsByInbox[key.inbox]?.contains(key.batch) == true }
@@ -129,6 +146,10 @@ struct ObserveInbox: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onReceive(NotificationCenter.default.publisher(for: .bridgePaired)) { _ in repair = UUID() }
+            .onReceive(NotificationCenter.default.publisher(for: .foveoBatchSent)) { _ in
+                guard enabled && showBatches else { return }
+                Task { await activity.refreshNow() }
+            }
             .task(id: address + repair.uuidString) { if enabled { await activity.follow(address, showBatches: showBatches) } }
     }
 }
