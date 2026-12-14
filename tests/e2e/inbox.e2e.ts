@@ -240,6 +240,10 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
       expect(await view.evaluate('getComputedStyle(document.querySelector("#toggle-btn")).backgroundColor'))
         .toBe('rgb(224, 82, 60)');
       expect(await view.evaluate('document.querySelectorAll("#receipts > .row").length')).toBe(3);
+      // 1px desktop shots get the page sketch, and the ready dot is white ink, not green.
+      expect(await view.evaluate('Array.from(document.querySelectorAll("#receipts > .row .th"), th => th.querySelector("svg rect") ? "sketch" : "empty")'))
+        .toEqual(['sketch', 'sketch', 'sketch']);
+      expect(await view.evaluate('getComputedStyle(document.querySelector("#status-dot")).backgroundColor')).toBe('rgb(245, 245, 247)');
       await view.fits('inbox-dark');
       await view.evaluate('document.querySelector("#settings-btn").click()');
       await view.fits('settings-dark');
@@ -454,6 +458,21 @@ test('enriched GET /batches, authenticated thumbnails, and resolve / reopen / cl
       ],
     });
     expect(batch2.pageUrl).toBeUndefined();
+
+    // The popup shows the real screenshot of the Chrome batch, fetched with the pairing
+    // token, and a page sketch with pin spots for the 1px desktop shots. Never an empty box.
+    const thumbs = () => popupPage.evaluate(() => Array.from(document.querySelectorAll('#receipts > .row .th'), th => {
+      const img = th.querySelector('img');
+      if (img) return img.complete && img.naturalWidth > 0 ? 'photo' : 'loading';
+      return th.querySelector('svg rect') ? `sketch:${th.querySelectorAll('circle.pd').length}` : 'empty';
+    }));
+    await expect.poll(thumbs).toEqual(['sketch:0', 'sketch:2', 'photo']);
+    expect(await popupPage.evaluate(() => document.querySelector<HTMLImageElement>('#receipts > .row:last-child .th img')!.src))
+      .toMatch(/^data:image\/png;base64,/);
+    expect(await popupPage.evaluate(() => getComputedStyle(document.querySelector('#receipts > .row:nth-child(2) circle.pd')!).fill))
+      .toBe('none');
+    await popupPage.setViewportSize({ width: 340, height: 420 });
+    await popupPage.screenshot({ path: test.info().outputPath('popup-thumbnails.png') });
 
     expect(batch3).toMatchObject({
       batchId: '#3',

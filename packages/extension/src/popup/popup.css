@@ -30,7 +30,8 @@ h1 { font-size: 14.5px; line-height: 20px; font-weight: 600; letter-spacing: -.0
 #back-btn:hover { background: var(--seg) }
 .chip { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: 999px; background: var(--subtle); font-size: 11.5px; font-weight: 500; color: var(--secondary); white-space: nowrap }
 #status-dot { width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--tertiary) }
-.chip.is-connected #status-dot { background: var(--emerald); box-shadow: none }
+/* Green means resolved and nothing else: a ready hub is a solid ink dot. */
+.chip.is-connected #status-dot { background: var(--ink); box-shadow: none }
 .chip.is-unauthorized #status-dot { box-shadow: inset 0 0 0 1.5px var(--coral) }
 #settings-btn { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: var(--secondary); flex: none }
 #settings-btn:hover { background: var(--seg); color: var(--ink) }
@@ -81,7 +82,17 @@ h1 { font-size: 14.5px; line-height: 20px; font-weight: 600; letter-spacing: -.0
 .ibh span:last-child { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 11.5px }
 .row { display: flex; align-items: center; gap: 11px; width: 100%; padding: 7px 14px; text-align: left; transition: background-color .12s }
 .row:hover { background: var(--seg) }
-.th { width: 40px; height: 30px; border-radius: 5px; overflow: hidden; box-shadow: 0 0 0 1px var(--border); flex: none; background: var(--subtle); object-fit: cover; object-position: top left }
+.th { display: block; width: 40px; height: 30px; border-radius: 5px; overflow: hidden; box-shadow: 0 0 0 1px var(--border); flex: none; background: var(--subtle) }
+.th img, .th svg { display: block; width: 40px; height: 30px; stroke: none }
+.th img { object-fit: cover; object-position: top left }
+.th .b0 { fill: var(--subtle) }
+.th .b1 { fill: var(--surface) }
+.th .b2 { fill: var(--border-strong) }
+.th .b3 { fill: var(--secondary); opacity: .35 }
+.th .pd { stroke: #fff; stroke-width: 1 }
+.th .pd.queued { fill: none; stroke: var(--secondary); stroke-opacity: .55 }
+.th .pd.read { fill: var(--coral) }
+.th .pd.resolved { fill: var(--emerald) }
 .rt { flex: 1; min-width: 0 }
 .rt b { display: block; font-weight: 500; font-size: 13px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .rt b i { font-style: normal; color: var(--secondary); font-weight: 400 }
