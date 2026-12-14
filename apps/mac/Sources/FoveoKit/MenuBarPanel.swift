@@ -298,11 +298,10 @@ private struct HeroCapture: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: 11)
         configuration.label
             .foregroundStyle(.white)
-            .background(MacChrome.coralCardGradient, in: shape)
+            .background(shape.fill(MacChrome.coralCardGradient).shadow(color: FoveoTheme.accent.opacity(0.5), radius: 9, y: 6))
             .overlay(alignment: .top) { Color.white.opacity(0.3).frame(height: 1).padding(.horizontal, 8) }
             .overlay(shape.strokeBorder(MacChrome.coralEdge, lineWidth: 0.5))
             .brightness(configuration.isPressed ? -0.05 : hover ? 0.04 : 0)
-            .shadow(color: FoveoTheme.accent.opacity(0.5), radius: 9, y: 6)
             .scaleEffect(configuration.isPressed ? 0.99 : 1)
             .contentShape(shape)
             .onHover { hover = $0 }
@@ -397,7 +396,8 @@ private struct RecentCapture: View {
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.black.opacity(0.25), lineWidth: 0.5))
-                        .shadow(color: .black.opacity(hover ? 0.3 : 0.18), radius: hover ? 7 : 4, y: hover ? 4 : 2)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(MacChrome.raised)
+                            .shadow(color: .black.opacity(hover ? 0.3 : 0.18), radius: hover ? 7 : 4, y: hover ? 4 : 2))
                         .offset(y: hover ? -1.5 : 0)
                         .contentShape(Rectangle())
                 }

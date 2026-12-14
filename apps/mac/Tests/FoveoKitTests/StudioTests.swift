@@ -601,14 +601,20 @@ extension StudioTests {
         }
 
         /// Pixels that differ from their neighbour 2pt to the right or below: text and shapes, never a smooth glow.
+        /// Reads raw channel values: converting each sample to an NSColor made this check dominate the suite on CI.
         func countEdges(in rep: NSBitmapImageRep, rect: CGRect, threshold: CGFloat) -> Int {
             var hits = 0
+            var a = [Int](repeating: 0, count: 4), b = a
+            func differs(_ x: Int, _ y: Int, _ nx: Int, _ ny: Int) -> Bool {
+                guard nx < rep.pixelsWide, ny < rep.pixelsHigh else { return false }
+                rep.getPixel(&a, atX: x, y: y)
+                rep.getPixel(&b, atX: nx, y: ny)
+                return CGFloat((0..<3).reduce(0) { $0 + abs(a[$1] - b[$1]) }) / 255 > threshold
+            }
             for py in stride(from: Int(rect.minY * 2), to: Int(rect.maxY * 2), by: 2) {
-                for px in stride(from: Int(rect.minX * 2), to: Int(rect.maxX * 2), by: 2) {
-                    guard let pixel = rep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB),
-                          let right = rep.colorAt(x: px + 4, y: py)?.usingColorSpace(.sRGB),
-                          let below = rep.colorAt(x: px, y: py + 4)?.usingColorSpace(.sRGB) else { continue }
-                    if distance(pixel, right) > threshold || distance(pixel, below) > threshold { hits += 1 }
+                for px in stride(from: Int(rect.minX * 2), to: Int(rect.maxX * 2), by: 2)
+                    where differs(px, py, px + 4, py) || differs(px, py, px, py + 4) {
+                    hits += 1
                 }
             }
             return hits

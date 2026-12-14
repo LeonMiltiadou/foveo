@@ -77,12 +77,12 @@ extension View {
     /// A card raised off its surface: the raised fill, a hairline edge, light on the top edge and a soft shadow.
     func raisedCard(radius: CGFloat = 12, fill: Color = MacChrome.raised, lifted: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
-        return background(fill, in: shape)
+        // The shadow sits on the card's shape alone: shadowing the content would blur every glyph and cost far more to draw.
+        return background(shape.fill(fill).shadow(color: MacChrome.cardShadow, radius: lifted ? 14 : 7, y: lifted ? 9 : 4))
             .overlay(shape.strokeBorder(lifted ? MacChrome.line2 : MacChrome.line, lineWidth: 0.5))
             .overlay(alignment: .top) {
                 MacChrome.specular.frame(height: 1).padding(.horizontal, radius * 0.75).allowsHitTesting(false)
             }
-            .shadow(color: MacChrome.cardShadow, radius: lifted ? 14 : 7, y: lifted ? 9 : 4)
     }
 }
 
@@ -181,11 +181,10 @@ struct CoralButton: ButtonStyle {
         let shape = RoundedRectangle(cornerRadius: radius)
         configuration.label
             .foregroundStyle(.white)
-            .background(MacChrome.coralGradient, in: shape)
+            .background(shape.fill(MacChrome.coralGradient).shadow(color: FoveoTheme.accent.opacity(0.45), radius: 6, y: 4))
             .overlay(alignment: .top) { Color.white.opacity(0.3).frame(height: 1).padding(.horizontal, radius * 0.6) }
             .overlay(shape.strokeBorder(MacChrome.coralEdge, lineWidth: 0.5))
             .brightness(configuration.isPressed ? -0.05 : hover ? 0.04 : 0)
-            .shadow(color: FoveoTheme.accent.opacity(0.45), radius: 6, y: 4)
             .contentShape(shape)
             .offset(y: configuration.isPressed ? 0.5 : 0)
             .onHover { hover = $0 }
@@ -202,10 +201,9 @@ struct RaisedButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
         configuration.label
-            .background(hover && enabled ? MacChrome.fill3 : MacChrome.raised, in: shape)
+            .background(shape.fill(hover && enabled ? MacChrome.fill3 : MacChrome.raised).shadow(color: .black.opacity(0.12), radius: 1, y: 1))
             .overlay(alignment: .top) { MacChrome.specular.frame(height: 1).padding(.horizontal, radius * 0.6) }
             .overlay(shape.strokeBorder(MacChrome.line2, lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
             .overlay(shape.fill(Color.black.opacity(configuration.isPressed ? 0.08 : 0)).allowsHitTesting(false))
             .contentShape(shape)
             .opacity(enabled ? 1 : 0.45)

@@ -409,9 +409,8 @@ struct LibraryTile: View {
         }
         .padding(4)
         .background(MacChrome.overlayGlass, in: RoundedRectangle(cornerRadius: 9))
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 9))
+        .background(RoundedRectangle(cornerRadius: 9).fill(.ultraThinMaterial).shadow(color: .black.opacity(0.3), radius: 8, y: 4))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(MacChrome.line2, lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
         .environment(\.quickBarLabels, featured)
     }
 
@@ -532,9 +531,8 @@ struct PinCountBadge: View {
         }
         .font(.system(size: small ? 9 : 10.5, weight: .bold)).foregroundStyle(.white)
         .padding(.horizontal, small ? 4 : 6).frame(minWidth: small ? 15 : 19).frame(height: small ? 15 : 19)
-        .background(FoveoTheme.accent, in: Capsule())
+        .background(Capsule().fill(FoveoTheme.accent).shadow(color: .black.opacity(0.3), radius: 3, y: 1.5))
         .overlay(Capsule().strokeBorder(.white, lineWidth: 1.5).padding(-1))
-        .shadow(color: .black.opacity(0.3), radius: 3, y: 1.5)
         .fixedSize()
         .accessibilityLabel("\(count) pin\(count == 1 ? "" : "s")")
     }
@@ -652,9 +650,9 @@ private struct FilterPill: View {
             .font(.system(size: 11.5, weight: .semibold))
             .foregroundStyle(on ? FoveoTheme.onInk : hover ? FoveoTheme.ink : FoveoTheme.secondary)
             .padding(.horizontal, 11).frame(height: 26)
-            .background(on ? FoveoTheme.ink : hover ? MacChrome.fill : .clear, in: Capsule())
+            .background(Capsule().fill(on ? FoveoTheme.ink : hover ? MacChrome.fill : .clear)
+                .shadow(color: .black.opacity(on ? 0.25 : 0), radius: 4, y: 2))
             .overlay(Capsule().strokeBorder(on ? .clear : MacChrome.line2, lineWidth: 0.5))
-            .shadow(color: .black.opacity(on ? 0.25 : 0), radius: 4, y: 2)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

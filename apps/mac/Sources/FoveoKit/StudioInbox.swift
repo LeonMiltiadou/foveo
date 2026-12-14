@@ -882,9 +882,8 @@ private struct InboxDetailInspector: View {
                 .padding(.horizontal, 9).padding(.vertical, 8)
                 .frame(maxWidth: 230, alignment: .leading)
                 .background(MacChrome.overlayGlass, in: RoundedRectangle(cornerRadius: 10))
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .background(RoundedRectangle(cornerRadius: 10).fill(.ultraThinMaterial).shadow(color: .black.opacity(0.25), radius: 10, y: 5))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(MacChrome.line2, lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
                 .padding(10)
             }
         }
