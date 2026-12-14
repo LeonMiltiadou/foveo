@@ -90,8 +90,9 @@ struct StudioUpgradeTests {
         #expect(AppVersion.current(bundle) == "0.1.2")
     }
 
-    @Test func topOfTodayIsFeaturedOnlyWhenItEarnsIt() {
-        let now = Date()
+    @Test func topOfTodayIsFeaturedOnlyWhenItEarnsIt() throws {
+        // Midday, so every "minutes ago" capture is still Today whenever the suite runs.
+        let now = try #require(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()))
         func groups(_ items: [LibraryIndex.Item]) -> [CaptureGroups.Group] { CaptureGroups.make(items, now: now) }
         let video = item("rec", .video, ago: 10, now: now)
         let pinned = item("pinned", ago: 10, pins: 2, now: now)
@@ -140,8 +141,23 @@ struct StudioUpgradeTests {
         activity.recent = [batch("#2", .queued), batch("#1", .resolved)]
         #expect(MenuBarPanel.agentLine(activity, items: []) == .open(1))
         activity.recent = [batch("#3", .read, reader: "claude-code"), batch("#2", .queued)]
+        #expect(MenuBarPanel.agentLine(activity, items: []) == .open(2), "A kept read receipt isn't live once the Hub is gone")
+        activity.online = true
         #expect(MenuBarPanel.agentLine(activity, items: []) == .reading(agent: "Claude Code", title: "Billing flow bug", open: 2))
         #expect(MenuBarPanel.recentCount == 4)
+    }
+
+    @Test func menuRecentKeepsTheIndexedBadgesForAShotStillOnTheStack() throws {
+        Outside.makeInert()
+        let folder = try TempFolder()
+        var indexed = LibraryIndex.Item(url: try folder.file("shot.png"), kind: .still,
+                                        created: Date(timeIntervalSince1970: 1), folder: nil, pinCount: 2)
+        indexed.redactionCount = 1
+        let store = ShotStore()
+        store.add(indexed.url, created: .distantFuture)
+        let recent = MenuBarPanel.recent([indexed], stack: store.shots)
+        #expect(recent.count == 1)
+        #expect(recent.first?.redactionCount == 1 && recent.first?.pinCount == 2)
     }
 
     @Test func statusPillsKeepEmeraldForResolved() {

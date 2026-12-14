@@ -45,12 +45,15 @@ struct MenuBarPanel: View {
             LibraryIndex.Item(url: $0.url, kind: $0.isVideo ? .video : .still, created: $0.created, folder: nil)
         }
         let newest = items.lazy.filter { $0.kind != .gif }.prefix(recentCount)
+        // The stack orders a shot it holds, but the index keeps its pins and redactions.
+        let indexed = Dictionary(items.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
         return Array((newest + pending).sorted { $0.created > $1.created }
             .filter { seen.insert($0.url).inserted }.prefix(recentCount))
+            .map { indexed[$0.url] ?? $0 }
     }
 
-    /// The live line above the footer: the agent reading a batch right now, else how many are open,
-    /// else all caught up. Nothing before the first batch.
+    /// The live line above the footer: the agent reading a batch while the Hub is up, else how many are open,
+    /// else caught up on the recent batches. Nothing before the first batch.
     enum AgentLine: Equatable {
         case reading(agent: String, title: String, open: Int)
         case open(Int)
@@ -59,7 +62,8 @@ struct MenuBarPanel: View {
 
     @MainActor static func agentLine(_ activity: InboxActivity, items: [LibraryIndex.Item]) -> AgentLine? {
         guard !activity.recent.isEmpty else { return nil }
-        if let reading = activity.recent.first(where: { $0.status == .read }) {
+        // A read receipt outlives the connection: only a live Hub says an agent is reading now.
+        if activity.online, let reading = activity.recent.first(where: { $0.status == .read }) {
             let title = StudioInbox.title(for: reading, captures: activity.captures(for: reading, in: items))
             return .reading(agent: StudioInbox.agent(for: reading) ?? "Your agent", title: title, open: activity.openCount)
         }
@@ -181,7 +185,7 @@ struct MenuBarPanel: View {
                 (Text("\(count) open").fontWeight(.semibold) + Text(" in your AI Inbox")).lineLimit(1)
             case .caughtUp:
                 Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(FoveoTheme.ready)
-                Text("All caught up. Every pin is resolved.").lineLimit(1)
+                Text("All caught up on recent batches.").lineLimit(1)
             }
             Spacer(minLength: 4)
             if let open {

@@ -7,7 +7,12 @@ struct StudioView: View {
     @State private var state: StudioState
     @State private var activity: InboxActivity
     @State private var selection: Set<URL>
-    @State private var notice: String?
+    /// Each notice restarts its own timer, even when the words repeat.
+    private struct Notice: Equatable {
+        let id = UUID()
+        let text: String
+    }
+    @State private var notice: Notice?
     private let version: String?
 
     init(index: LibraryIndex, selection: Set<URL> = [], state: StudioState? = nil,
@@ -29,7 +34,7 @@ struct StudioView: View {
                     .id(ObjectIdentifier(video))
             } else {
                 HStack(spacing: 0) {
-                    StudioRail(index: index, state: state, activity: activity, version: version) { notice = $0 }
+                    StudioRail(index: index, state: state, activity: activity, version: version) { notice = Notice(text: $0) }
                     Hairline(vertical: true)
                     Group {
                         switch state.page {
@@ -48,7 +53,7 @@ struct StudioView: View {
         .studioChrome(MacChrome.window)
         .overlay(alignment: .bottom) {
             if let notice {
-                Text(notice).font(.system(size: 12.5, weight: .medium)).multilineTextAlignment(.center)
+                Text(notice.text).font(.system(size: 12.5, weight: .medium)).multilineTextAlignment(.center)
                     .padding(.horizontal, 14).padding(.vertical, 9).frame(maxWidth: 420)
                     .background(MacChrome.raised, in: Capsule())
                     .overlay(Capsule().strokeBorder(MacChrome.line2, lineWidth: 0.5))

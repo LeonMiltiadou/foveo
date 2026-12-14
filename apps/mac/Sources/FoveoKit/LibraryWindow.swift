@@ -587,7 +587,11 @@ struct VideoPill: View {
             }
         }
         .fixedSize()
-        .task(id: item.url) { duration = await VideoDurations.seconds(for: item.url) }
+        .task(id: item.url) {
+            // A reused cell can move to another recording before this one's length arrives.
+            let seconds = await VideoDurations.seconds(for: item.url)
+            if !Task.isCancelled { duration = seconds }
+        }
     }
 }
 
@@ -614,7 +618,11 @@ struct KeyframeTrack: View {
             }
         }
         .frame(height: 3)
-        .task(id: item.url) { duration = await VideoDurations.seconds(for: item.url) }
+        .task(id: item.url) {
+            // A reused cell can move to another recording before this one's length arrives.
+            let seconds = await VideoDurations.seconds(for: item.url)
+            if !Task.isCancelled { duration = seconds }
+        }
         .accessibilityHidden(true)
     }
 }

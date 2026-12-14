@@ -436,7 +436,8 @@ struct StudioInbox: View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 760 || geometry.size.height < 560
             Group {
-                if ordered.isEmpty {
+                // Only a truly empty inbox drops the list: a search with no matches keeps its field, and its focus.
+                if activity.recent.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
                         header(compact: compact, wide: true)
                         Hairline()
@@ -466,6 +467,8 @@ struct StudioInbox: View {
                             )
                             .id(activeBatch.id)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            emptyState(compact: compact).frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
                 }
