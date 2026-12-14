@@ -5,11 +5,8 @@ import extensionZip from '../../../packages/extension/foveo-extension.zip?url';
 import { Demo } from './Demo';
 
 const repo = 'https://github.com/LeonMiltiadou/foveo';
-const commands = [
-  'npm ci',
-  'npm run build:mcp',
-  'node packages/mcp/dist/cli.js init --local --no-open',
-].join('\n');
+const npmPackage = 'https://www.npmjs.com/package/foveo';
+const command = 'npx foveo init';
 
 function Setup() {
   const [result, setResult] = useState('Copy');
@@ -18,7 +15,7 @@ function Setup() {
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(commands);
+      await navigator.clipboard.writeText(command);
       setResult('Copied');
     } catch {
       window.getSelection()?.selectAllChildren(document.getElementById('command')!);
@@ -54,17 +51,17 @@ function Setup() {
       </article>
     </div>
     <details>
-      <summary><Terminal size={16}/> Pair an agent from source <ChevronDown size={15}/></summary>
+      <summary><Terminal size={16}/> Pair an agent <ChevronDown size={15}/></summary>
       <p>Connect Chrome to a local MCP inbox to send screenshots and see when your agent reads or resolves a note.</p>
-      <p>Install Node.js 22 with npm, download the <a href={repo + '/archive/refs/heads/main.zip'}>Foveo source ZIP</a> and keep the unzipped folder for your agent. From its root (with <code>package.json</code>), run:</p>
+      <p>Requires Node.js 22 or later. Configure detected agents and pair with <a href={npmPackage}>foveo</a> on npm:</p>
       <div className="commands">
-        <pre id="command">{commands}</pre>
-        <button onClick={copy} aria-label="Copy setup commands">
+        <pre id="command">{command}</pre>
+        <button onClick={copy} aria-label="Copy setup command">
           {result === 'Copied' ? <Check size={15}/> : <Copy size={15}/>}
           <span role="status">{result}</span>
         </button>
       </div>
-      <p>Open the terminal link in this Chrome profile within 60 seconds. Reload your agent, click <b>Send to Agent</b> and paste the copied prompt into chat.</p>
+      <p>Open the printed link in this Chrome profile within 60 seconds. Reload your agent, click <b>Send to Agent</b> and paste the copied prompt into chat.</p>
       <a className="source" href={repo + '#local-setup'}>Setup and pairing help <ArrowUpRight size={14}/></a>
     </details>
   </section>;
