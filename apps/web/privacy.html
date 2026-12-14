@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en" class="adaptive">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Privacy Policy | Foveo</title>
+    <meta name="description" content="Foveo is 100% local-first: zero analytics, zero cloud servers, irreversible pixel redaction, and user-controlled MCP bridges." />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/src/styles/privacy.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header>
+        <a class="brand" href="/"><img src="/favicon.svg" width="32" height="32" alt="" />Foveo</a>
+        <nav aria-label="Primary">
+          <a href="/">Home</a>
+          <a href="https://github.com/LeonMiltiadou/foveo">GitHub ↗</a>
+        </nav>
+      </header>
+
+      <main>
+        <div class="eyebrow"><i aria-hidden="true"></i> Last updated December 2026</div>
+        <h1>Privacy Policy</h1>
+        <p class="lede">
+          Foveo does not operate cloud servers, user accounts, or analytics. Every screenshot, pin, and redaction stays in your browser, on your Mac, or on the private MCP bridge you explicitly choose to connect.
+        </p>
+
+        <div class="pillars" aria-label="Core privacy guarantees">
+          <div class="pillar">
+            <strong>100% local-first</strong>
+            <p>Captures stay on your machine or go directly to the private bridge URL you pair.</p>
+          </div>
+          <div class="pillar">
+            <strong>Zero telemetry</strong>
+            <p>No analytics scripts, tracking pixels, crash beacons, cookies, or data sales.</p>
+          </div>
+          <div class="pillar">
+            <strong>Pre-export redaction</strong>
+            <p>Opaque redaction blocks paint over pixels permanently before an image leaves the tab or app.</p>
+          </div>
+        </div>
+
+        <section id="no-collection">
+          <h2>What Foveo collects (nothing)</h2>
+          <p>
+            The Foveo website, Chrome extension, Mac app, and local MCP CLI collect <b>zero personal or browsing data</b> on behalf of Foveo. There are no Foveo-operated backend servers receiving your captures, prompts, URLs, or usage metrics, and no user data is ever sold or shared with third parties.
+          </p>
+        </section>
+
+        <section id="where-data-goes">
+          <h2>Where your screenshots and notes go</h2>
+          <p>
+            Nothing is captured or transmitted passively while you browse. Foveo acts only when you explicitly start a capture or toggle Pin Mode:
+          </p>
+          <ul>
+            <li><b>Copy Prompt (standalone):</b> formats your pinned notes and element context locally inside the active tab and writes Markdown straight to your system clipboard. No network request is made.</li>
+            <li><b>Send to Agent (paired MCP bridge):</b> sends annotated PNGs, pin positions, notes, and page context directly to the bridge URL you paired (by default <code>http://127.0.0.1:47832</code> storing batches in <code>~/.foveo</code> on your own computer, or a private HTTPS bridge you explicitly confirm, such as your own machine over Tailscale Serve).</li>
+            <li><b>Page diagnostics scope:</b> browser submissions include the active page URL, title, viewport dimensions, pinned element selectors/styles/framework component hints, recent console error text, and failed request method, path, and status code. Query strings, URL fragments, credentials, request headers, and request/response bodies are stripped from failed network entries.</li>
+            <li><b>Optional dispatch webhook:</b> if you start your own bridge with <code>--targets-url</code>, batch metadata is forwarded only to that self-configured endpoint when you select a target.</li>
+          </ul>
+        </section>
+
+        <section id="redaction">
+          <h2>Irreversible pixel redaction</h2>
+          <p>
+            When you draw a redaction box in Chrome or Foveo for Mac, Foveo composites solid opaque blocks onto a new bitmap before exporting or posting the PNG. Raw unredacted viewport captures are never sent to the bridge.
+          </p>
+          <p>
+            Redaction covers image pixels only. Review page URLs, window titles, pinned DOM text, console errors, and your written notes before sharing a batch with an AI agent or teammate.
+          </p>
+        </section>
+
+        <section id="chrome-permissions">
+          <h2>Chrome extension permissions</h2>
+          <p>
+            Foveo’s Manifest V3 extension requests only the permissions required to annotate pages on demand and pair with your own bridge:
+          </p>
+          <dl class="permissions">
+            <div class="perm-row">
+              <dt><code>activeTab</code></dt>
+              <dd>Accesses the current tab and captures its visible viewport (<code>chrome.tabs.captureVisibleTab</code>) only after you click the Foveo toolbar icon or press <code>Alt+Shift+P</code>.</dd>
+            </div>
+            <div class="perm-row">
+              <dt><code>scripting</code></dt>
+              <dd>Injects the Pin Mode overlay and component inspector on demand when you toggle Pin Mode, instead of running heavy content scripts across every page you visit.</dd>
+            </div>
+            <div class="perm-row">
+              <dt><code>storage</code></dt>
+              <dd>Saves your paired bridge URL, authentication token, and per-origin target choice locally in <code>chrome.storage.local</code> on your device.</dd>
+            </div>
+            <div class="perm-row">
+              <dt><code>tabs</code></dt>
+              <dd>Identifies the active tab to toggle Pin Mode, coordinate popup status, and verify tab visibility during multi-view captures.</dd>
+            </div>
+            <div class="perm-row">
+              <dt><code>&lt;all_urls&gt;</code></dt>
+              <dd>Lets you annotate any production site, staging preview, or localhost port you are working on, connect to custom localhost or private HTTPS bridge hosts (such as Tailscale Serve), and complete one-click pairing on explicit <code>/pair*</code> bridge links (with mandatory confirmation on HTTPS hosts).</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section id="retention-and-open-source">
+          <h2>Retention, deletion, and open-source auditability</h2>
+          <p>
+            Saved MCP batches live on your own disk under <code>~/.foveo</code> (and Mac Studio captures under <code>~/Pictures/Foveo</code>) until you remove them or run <code>clear_pins</code>. Removing the Chrome extension deletes its local <code>chrome.storage.local</code> settings immediately.
+          </p>
+          <p>
+            Foveo is free and MIT-licensed open source. You can inspect every line of code or open a privacy question on <a href="https://github.com/LeonMiltiadou/foveo">GitHub</a>.
+          </p>
+        </section>
+      </main>
+
+      <footer>
+        <span>Foveo</span>
+        <a href="/privacy" aria-current="page">Privacy</a>
+        <a href="https://github.com/LeonMiltiadou/foveo/blob/main/LICENSE">MIT license</a>
+        <a href="https://github.com/LeonMiltiadou/foveo#what-gets-shared">What gets shared ↗</a>
+      </footer>
+    </div>
+  </body>
+</html>

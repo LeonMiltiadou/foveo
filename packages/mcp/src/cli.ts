@@ -60,6 +60,7 @@ function printHelp(): void {
       '  FOVEO_PUBLIC_URL          Public address for pair_device',
       '  FOVEO_TARGETS_URL         Optional orchestrator/IDE targets webhook base URL',
       '  FOVEO_TARGETS_TOKEN       Optional Bearer token sent to the targets webhook',
+      '  FOVEO_RETENTION_DAYS      Days to retain batches before auto-archive/prune (default: 7, 0 disables)',
       '',
     ].join('\n'),
   );

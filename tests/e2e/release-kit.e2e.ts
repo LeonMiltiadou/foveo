@@ -1,0 +1,135 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { expect, test } from '@playwright/test';
+import { preview } from 'vite';
+import { getFreePort, makeTempDir, parsePngDimensions, removeDirSafe, REPO_ROOT } from './helpers.js';
+
+test('public /privacy page renders cleanly in light and dark modes with zero errors', async ({ browser }) => {
+  const server = await preview({
+    root: path.join(REPO_ROOT, 'apps', 'web'),
+    preview: { host: '127.0.0.1', port: await getFreePort(), strictPort: true },
+  });
+  const baseUrl = server.resolvedUrls!.local[0].replace(/\/$/, '');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+
+  try {
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(`console: ${msg.text()}`);
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400) errors.push(`http ${res.status()}: ${res.url()}`);
+    });
+
+    await page.goto(baseUrl + '/');
+    const footerPrivacy = page.locator('footer').getByRole('link', { name: 'Privacy' });
+    await expect(footerPrivacy).toBeVisible();
+    await expect(footerPrivacy).toHaveAttribute('href', '/privacy');
+
+    // Verify zero horizontal overflow on narrow mobile landing footer
+    await page.setViewportSize({ width: 360, height: 740 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await footerPrivacy.click();
+    await expect(page).toHaveURL(/\/privacy$/);
+    await expect(page).toHaveTitle('Privacy Policy | Foveo');
+    await expect(page.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeVisible();
+
+    for (const perm of ['activeTab', 'scripting', 'storage', 'tabs', '<all_urls>']) {
+      await expect(page.locator('#chrome-permissions')).toContainText(perm);
+    }
+
+    // Check warm paper light & adaptive graphite dark themes
+    await page.emulateMedia({ colorScheme: 'light' });
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(251, 251, 253)');
+    await page.screenshot({ path: test.info().outputPath('privacy-light.png'), fullPage: true });
+
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(22, 22, 24)');
+    await page.screenshot({ path: test.info().outputPath('privacy-dark.png'), fullPage: true });
+
+    // Mobile responsive check on /privacy
+    await page.setViewportSize({ width: 360, height: 740 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+    server.httpServer.close();
+  }
+});
+
+test('Chrome Web Store release kit and npm tarball pass packaging and CLI smoke checks', async () => {
+  const temp = makeTempDir('fvo-release-kit-');
+  try {
+    // 1. Run build:cws and verify output archive + store asset dimensions
+    const cwsOut = execFileSync(process.execPath, [path.join(REPO_ROOT, 'release', 'chrome-web-store', 'build-cws.mjs')], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+    expect(cwsOut).toContain('Ready for Chrome Web Store upload');
+
+    const cwsZip = path.join(REPO_ROOT, 'release', 'chrome-web-store', 'foveo-chrome-web-store.zip');
+    expect(fs.existsSync(cwsZip)).toBe(true);
+
+    const screenshotsDir = path.join(REPO_ROOT, 'release', 'chrome-web-store', 'screenshots');
+    for (const shot of ['01-pin-mode.png', '02-redaction.png', '03-popup-inbox.png', '04-website-demo.png']) {
+      const dims = parsePngDimensions(fs.readFileSync(path.join(screenshotsDir, shot)));
+      expect(dims).toEqual({ width: 1280, height: 800 });
+    }
+    const promoDims = parsePngDimensions(
+      fs.readFileSync(path.join(REPO_ROOT, 'release', 'chrome-web-store', 'promo-small-440x280.png')),
+    );
+    expect(promoDims).toEqual({ width: 440, height: 280 });
+
+    // 2. Pack packages/mcp and install into isolated temp consumer dir
+    const mcpDir = path.join(REPO_ROOT, 'packages', 'mcp');
+    const npmArgs = ['pack', '--pack-destination', temp];
+    const packStdout = process.env.npm_execpath
+      ? execFileSync(process.execPath, [process.env.npm_execpath, ...npmArgs], { cwd: mcpDir, encoding: 'utf8' })
+      : execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', npmArgs, { cwd: mcpDir, encoding: 'utf8' });
+    const tgzName = packStdout.trim().split(/\r?\n/).pop()!;
+    const tgzPath = path.join(temp, tgzName);
+    expect(fs.existsSync(tgzPath)).toBe(true);
+
+    const consumer = path.join(temp, 'consumer');
+    fs.mkdirSync(path.join(consumer, '.cursor'), { recursive: true });
+    fs.writeFileSync(path.join(consumer, 'package.json'), '{"name":"smoke","private":true}\n');
+
+    const installArgs = ['install', tgzPath, '--no-audit', '--no-fund'];
+    if (process.env.npm_execpath) {
+      execFileSync(process.execPath, [process.env.npm_execpath, ...installArgs], { cwd: consumer, stdio: 'ignore' });
+    } else {
+      execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', installArgs, { cwd: consumer, stdio: 'ignore' });
+    }
+
+    const installedPkgDir = path.join(consumer, 'node_modules', 'foveo');
+    for (const requiredFile of ['package.json', 'README.md', 'LICENSE', 'SKILL.md', 'dist/cli.js', 'dist/index.js']) {
+      expect(fs.existsSync(path.join(installedPkgDir, requiredFile))).toBe(true);
+    }
+    expect(fs.existsSync(path.join(installedPkgDir, 'src'))).toBe(false);
+
+    const binCli = path.join(installedPkgDir, 'dist', 'cli.js');
+    const cleanEnv = {
+      ...process.env,
+      HOME: consumer,
+      USERPROFILE: consumer,
+      FOVEO_DIR: path.join(consumer, '.foveo'),
+    };
+    const helpOut = execFileSync(process.execPath, [binCli, '--help'], { cwd: consumer, env: cleanEnv, encoding: 'utf8' });
+    expect(helpOut).toContain('foveo - Local MCP inbox for desktop and Chrome captures');
+
+    const dryInitOut = execFileSync(process.execPath, [binCli, 'init', '--dry-run', '--only', 'cursor'], {
+      cwd: consumer,
+      env: cleanEnv,
+      encoding: 'utf8',
+    });
+    expect(dryInitOut).toContain('Server command: npx -y foveo');
+  } finally {
+    removeDirSafe(temp);
+  }
+});

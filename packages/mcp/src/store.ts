@@ -4,7 +4,7 @@ import { networkErrors } from './network.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ensureDirectories, getRuntimePaths } from './config.js';
+import { ensureDirectories, getRuntimePaths, resolveRetentionDays } from './config.js';
 import type {
   BatchRecord,
   BatchSummary,
@@ -16,6 +16,9 @@ import type {
   PinStatus,
   PinStoreData,
   PinSubmissionInput,
+  PruneExpiredBatchesResult,
+  RecentBatchItem,
+  RecentBatchPinItem,
   RuntimePaths,
 } from './types.js';
 
@@ -24,6 +27,55 @@ const MAX_CAPTURE_BYTES = 18 * 1024 * 1024; // 18 MB decoded PNG ceiling
 const LOCK_RETRY_MS = 20;
 const LOCK_TIMEOUT_MS = 4000;
 const STALE_LOCK_MS = 15000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_PRUNE_CHECK_INTERVAL_MS = 30_000;
+
+function hasOwnKey<T>(record: Record<string, T>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key);
+}
+
+function parseTimestampMs(iso: string | undefined): number | undefined {
+  if (typeof iso !== 'string' || !iso.trim()) return undefined;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+export function formatSourceLabel(options: {
+  source: 'browser' | 'desktop';
+  url?: string;
+  title?: string;
+  appName?: string;
+}): string {
+  if (options.source === 'desktop') {
+    const app = options.appName?.trim();
+    return app || 'Mac';
+  }
+
+  const rawUrl = options.url?.trim();
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.host) {
+        const host = parsed.host;
+        const segments = parsed.pathname.split('/').filter(Boolean);
+        if (segments.length === 0) return host;
+        if (segments.length <= 2) {
+          const joined = '/' + segments.join('/');
+          if (joined.length <= 32) return `${host}${joined}`;
+        }
+        const firstTwo = '/' + segments.slice(0, 2).join('/');
+        if (firstTwo.length <= 28) return `${host}${firstTwo}/…`;
+        const firstOne = '/' + segments[0];
+        if (firstOne.length <= 28) return `${host}${firstOne}${segments.length > 1 ? '/…' : ''}`;
+        return `${host}/${segments[0].slice(0, 24)}…`;
+      }
+    } catch {
+      // Fall back to page title or 'Browser'
+    }
+  }
+
+  return options.title?.trim() || 'Browser';
+}
 
 function captureIds(pin: PinRecord): string[] {
   return pin.captureIds ?? (pin.captureId ? [pin.captureId] : []);
@@ -72,9 +124,16 @@ function createEmptyStore(nextBatchNumber = 1): PinStoreData {
 
 export class PinStore {
   public readonly paths: RuntimePaths;
+  private lastPruneCheckMs = 0;
+  private lastPruneMtimeMs = -1;
 
   constructor(overrideDir?: string) {
     this.paths = getRuntimePaths(overrideDir);
+    try {
+      this.maybePruneExpiredBatches();
+    } catch {
+      // Ignore retention check errors during store initialization
+    }
   }
 
   public withLock<T>(fn: () => T): T {
@@ -182,21 +241,108 @@ export class PinStore {
     fs.renameSync(tmpPath, this.paths.storePath);
   }
 
+  private resolveSafeCaptureFilePath(fileName: string): string | null {
+    if (typeof fileName !== 'string' || !fileName.endsWith('.png')) return null;
+    if (
+      path.basename(fileName) !== fileName ||
+      fileName.includes('/') ||
+      fileName.includes('\\') ||
+      fileName.includes('\0') ||
+      fileName.includes('..')
+    ) {
+      return null;
+    }
+    const capturesRoot = path.resolve(this.paths.capturesDir);
+    const candidate = path.resolve(capturesRoot, fileName);
+    if (!candidate.startsWith(capturesRoot + path.sep)) return null;
+    try {
+      const st = fs.lstatSync(candidate);
+      if (!st.isFile() || st.isSymbolicLink()) return null;
+      const realRoot = fs.realpathSync(capturesRoot);
+      const realCandidate = fs.realpathSync(candidate);
+      if (!realCandidate.startsWith(realRoot + path.sep)) return null;
+      return realCandidate;
+    } catch {
+      return null;
+    }
+  }
+
+  private findBatchThumbnailFile(store: PinStoreData, batchKey: string, batchPins?: PinRecord[]): string | null {
+    const batchRec = hasOwnKey(store.batches, batchKey) ? store.batches[batchKey] : undefined;
+    const pins = (batchPins ?? store.pins.filter((p) => getEffectiveBatchKey(p) === batchKey))
+      .slice()
+      .sort((a, b) => a.number - b.number || a.createdAt.localeCompare(b.createdAt));
+
+    const candidateIds: string[] = [];
+    const seen = new Set<string>();
+    const pushCandidate = (id: string | undefined) => {
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      candidateIds.push(id);
+    };
+
+    pushCandidate(batchRec?.captureId);
+    for (const id of batchRec?.captureIds ?? []) pushCandidate(id);
+    for (const pin of pins) {
+      for (const id of captureIds(pin)) pushCandidate(id);
+    }
+    for (const cap of Object.values(store.captures)) {
+      if (normalizeBatchId(cap.batchId) === batchKey) {
+        pushCandidate(cap.id);
+      }
+    }
+
+    for (const capId of candidateIds) {
+      const rec = hasOwnKey(store.captures, capId) ? store.captures[capId] : undefined;
+      if (!rec) continue;
+      const safePath = this.resolveSafeCaptureFilePath(rec.fileName);
+      if (safePath) return safePath;
+    }
+
+    return null;
+  }
+
+  public readBatchThumbnail(rawBatchId: string | undefined): Buffer | null {
+    this.maybePruneExpiredBatches();
+    const batchId = normalizeBatchId(rawBatchId);
+    if (!batchId) return null;
+    const store = this.readStore();
+    const batchRec = hasOwnKey(store.batches, batchId) ? store.batches[batchId] : undefined;
+    const batchPins = store.pins.filter((p) => getEffectiveBatchKey(p) === batchId);
+    if (!batchRec && batchPins.length === 0) return null;
+
+    const filePath = this.findBatchThumbnailFile(store, batchId, batchPins);
+    if (!filePath) return null;
+
+    try {
+      const buf = fs.readFileSync(filePath);
+      if (buf.length < PNG_MAGIC.length || !buf.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
+        return null;
+      }
+      return buf;
+    } catch {
+      return null;
+    }
+  }
+
   private pruneUnreferencedAssets(store: PinStoreData): number {
     let prunedCaptures = 0;
     const referencedCaptures = new Set(store.pins.flatMap(captureIds));
     for (const batch of Object.values(store.batches)) {
+      if (batch.captureId) referencedCaptures.add(batch.captureId);
       for (const id of batch.captureIds ?? []) referencedCaptures.add(id);
     }
     for (const [id, rec] of Object.entries(store.captures)) {
       if (!referencedCaptures.has(id)) {
         delete store.captures[id];
         prunedCaptures += 1;
-        const oldFile = path.join(this.paths.capturesDir, path.basename(rec.fileName));
-        try {
-          if (fs.existsSync(oldFile)) fs.unlinkSync(oldFile);
-        } catch {
-          // ignore
+        const safePath = this.resolveSafeCaptureFilePath(rec.fileName);
+        if (safePath) {
+          try {
+            fs.unlinkSync(safePath);
+          } catch {
+            // ignore
+          }
         }
       }
     }
@@ -272,13 +418,22 @@ export class PinStore {
       store.nextBatchNumber = batchNumber + 1;
 
       for (const capture of captures) capture.batchId = batchId;
+      const rawBrowserNote =
+        typeof browser?.batchNote === 'string'
+          ? browser.batchNote.trim()
+          : typeof browser?.note === 'string'
+            ? browser.note.trim()
+            : '';
       const batch: BatchRecord = {
         source: input.source ?? 'browser',
         ...(input.source === 'desktop' ? {
           appName: input.appName, windowTitle: input.windowTitle, batchNote: input.batchNote,
           captureIds: captures.map(c => c.id),
           shotStatus: input.pins.length ? undefined : 'open',
-        } : {}),
+        } : {
+          ...(rawBrowserNote ? { batchNote: rawBrowserNote } : {}),
+          ...(captures.length ? { captureIds: captures.map(c => c.id) } : {}),
+        }),
         id: batchId,
         number: batchNumber,
         origin,
@@ -360,11 +515,25 @@ export class PinStore {
     return created;
   }
 
+  public setBatchTargetName(rawBatchId: string, targetName: string): void {
+    const batchId = normalizeBatchId(rawBatchId);
+    const trimmed = targetName.trim();
+    if (!batchId || !trimmed) return;
+    this.withLock(() => {
+      const store = this.readStore();
+      if (!hasOwnKey(store.batches, batchId)) return;
+      if (store.batches[batchId].targetName === trimmed) return;
+      store.batches[batchId].targetName = trimmed;
+      this.writeStoreAtomic(store);
+    });
+  }
+
   public getPins(filter: { status?: PinStatus | 'all'; url?: string; batchId?: string } = {}): {
     pins: PinRecord[];
     captures: CaptureRecord[];
     batches: Record<string, BatchRecord>;
   } {
+    this.maybePruneExpiredBatches();
     const store = this.readStore();
     const statusFilter = filter.status ?? 'open';
     const urlFilter = filter.url?.trim().toLowerCase();
@@ -442,18 +611,112 @@ export class PinStore {
     });
   }
 
-  public recentBatches(limit: number) {
-    // Derive resolution from the same pin and shot state as the MCP directory.
-    return this.getBatchSummaries('all').slice(0, limit).map(batch => ({
-      batchId: batch.id,
-      status: batch.openCount || batch.shotStatus === 'open' ? (batch.readAt ? 'read' : 'queued') : 'resolved',
-      readBy: batch.readBy, readAt: batch.readAt,
-      prompt: batchPrompt(batch.id), pinCount: batch.totalCount, source: batch.source ?? 'browser',
-      title: batch.title, createdAt: batch.createdAt,
-    }));
+  public recentBatches(limit: number): RecentBatchItem[] {
+    this.maybePruneExpiredBatches();
+    const store = this.readStore();
+    const grouped = new Map<string, PinRecord[]>();
+
+    for (const pin of store.pins) {
+      const key = getEffectiveBatchKey(pin);
+      const list = grouped.get(key) ?? [];
+      list.push(pin);
+      grouped.set(key, list);
+    }
+
+    interface CandidateBatch {
+      id: string;
+      number: number;
+      createdAt: string;
+      batchRec?: BatchRecord;
+      pins: PinRecord[];
+    }
+
+    const candidates: CandidateBatch[] = [];
+    for (const batch of Object.values(store.batches)) {
+      if (!batch.shotStatus || grouped.has(batch.id)) continue;
+      candidates.push({
+        id: batch.id,
+        number: batch.number,
+        createdAt: batch.createdAt,
+        batchRec: batch,
+        pins: [],
+      });
+    }
+
+    for (const [key, pins] of grouped.entries()) {
+      const batchRec = hasOwnKey(store.batches, key) ? store.batches[key] : undefined;
+      const sortedPins = pins
+        .slice()
+        .sort((a, b) => a.number - b.number || a.createdAt.localeCompare(b.createdAt));
+      const sample = sortedPins[0];
+      candidates.push({
+        id: batchRec?.id ?? key,
+        number: batchRec?.number ?? parseBatchNumber(key),
+        createdAt: batchRec?.createdAt ?? sample.createdAt,
+        batchRec,
+        pins: sortedPins,
+      });
+    }
+
+    candidates.sort((a, b) => b.number - a.number || b.createdAt.localeCompare(a.createdAt));
+
+    return candidates.slice(0, limit).map((entry): RecentBatchItem => {
+      const { id, createdAt, batchRec, pins } = entry;
+      const sample = pins[0];
+      const source: 'browser' | 'desktop' = batchRec?.source ?? sample?.source ?? 'browser';
+      const url = batchRec?.url ?? sample?.url ?? '';
+      const title = batchRec?.title ?? sample?.title ?? '';
+      const hasOpenPins = pins.some((p) => p.status === 'open');
+      const isOpen = pins.length > 0 ? hasOpenPins : batchRec?.shotStatus === 'open';
+      const status: 'queued' | 'read' | 'resolved' = isOpen
+        ? batchRec?.readAt
+          ? 'read'
+          : 'queued'
+        : 'resolved';
+
+      const latestPinResolvedAt = pins.reduce<string | undefined>(
+        (acc, p) => (p.resolvedAt && (!acc || p.resolvedAt > acc) ? p.resolvedAt : acc),
+        undefined,
+      );
+      const resolvedAt = status === 'resolved' ? (batchRec?.resolvedAt ?? latestPinResolvedAt) : undefined;
+      const note = batchRec?.batchNote?.trim() || undefined;
+      const targetName = batchRec?.targetName?.trim() || undefined;
+      const pageUrl = source === 'browser' && url.trim() ? url.trim() : undefined;
+      const pinItems: RecentBatchPinItem[] = pins.map((pin) => ({
+        id: pin.id,
+        number: pin.number,
+        note: pin.note,
+        status: pin.status,
+      }));
+
+      return {
+        batchId: id,
+        status,
+        ...(batchRec?.readBy !== undefined ? { readBy: batchRec.readBy } : {}),
+        ...(batchRec?.readAt !== undefined ? { readAt: batchRec.readAt } : {}),
+        prompt: batchPrompt(id),
+        pinCount: pinItems.length,
+        createdAt,
+        title,
+        source,
+        sourceLabel: formatSourceLabel({
+          source,
+          url,
+          title,
+          appName: batchRec?.appName,
+        }),
+        ...(pageUrl ? { pageUrl } : {}),
+        ...(note ? { note } : {}),
+        ...(targetName ? { targetName } : {}),
+        ...(resolvedAt ? { resolvedAt } : {}),
+        hasThumbnail: this.findBatchThumbnailFile(store, id, pins) !== null,
+        pins: pinItems,
+      };
+    });
   }
 
   public getBatchSummaries(status: PinStatus | 'all' = 'open'): BatchSummary[] {
+    this.maybePruneExpiredBatches();
     const store = this.readStore();
     const grouped = new Map<string, PinRecord[]>();
 
@@ -466,7 +729,7 @@ export class PinStore {
 
     const summaries: BatchSummary[] = [];
     for (const batch of Object.values(store.batches)) {
-      if (!batch.shotStatus || (status !== 'all' && status !== batch.shotStatus)) continue;
+      if (!batch.shotStatus || grouped.has(batch.id) || (status !== 'all' && status !== batch.shotStatus)) continue;
       summaries.push({
         ...batch, openCount: 0, resolvedCount: 0, totalCount: 0,
         previewNote: batch.batchNote?.slice(0, 120) || '(screenshot)',
@@ -558,6 +821,7 @@ export class PinStore {
         resolvedShots++;
       }
 
+      const touchedBatchKeys = new Set<string>();
       for (const pin of store.pins) {
         if (pin.status !== 'open') continue;
         const matches =
@@ -571,6 +835,18 @@ export class PinStore {
             pin.resolution = resolutionText;
           }
           resolvedIds.push(pin.id);
+          touchedBatchKeys.add(getEffectiveBatchKey(pin));
+        }
+      }
+
+      for (const key of touchedBatchKeys) {
+        if (!hasOwnKey(store.batches, key)) continue;
+        const stillHasOpen = store.pins.some((p) => getEffectiveBatchKey(p) === key && p.status === 'open');
+        if (!stillHasOpen) {
+          store.batches[key].resolvedAt = now;
+          if (resolutionText) {
+            store.batches[key].resolution = resolutionText;
+          }
         }
       }
 
@@ -578,6 +854,263 @@ export class PinStore {
       const remainingOpen = store.pins.filter((p) => p.status === 'open').length;
       return { resolvedShots, resolvedIds, remainingOpen, ...(batchId ? { batchId } : {}) };
     });
+  }
+
+  public resolveBatch(rawBatchId: string): { batchId: string; status: 'resolved' } | null {
+    const batchId = normalizeBatchId(rawBatchId);
+    if (!batchId) return null;
+
+    return this.withLock(() => {
+      const store = this.readStore();
+      const batch = hasOwnKey(store.batches, batchId) ? store.batches[batchId] : undefined;
+      const batchPins = store.pins.filter((p) => getEffectiveBatchKey(p) === batchId);
+      if (!batch && batchPins.length === 0) return null;
+
+      const now = new Date().toISOString();
+      let hadOpenPin = false;
+      for (const pin of batchPins) {
+        if (pin.status !== 'resolved') {
+          pin.status = 'resolved';
+          pin.resolvedAt = now;
+          hadOpenPin = true;
+        } else if (!pin.resolvedAt) {
+          pin.resolvedAt = now;
+        }
+      }
+
+      if (batch) {
+        const wasShotOpen = batch.shotStatus === 'open';
+        if (batchPins.length === 0) {
+          batch.shotStatus = 'resolved';
+        } else {
+          delete batch.shotStatus;
+        }
+        if (hadOpenPin || wasShotOpen || !batch.resolvedAt) {
+          batch.resolvedAt = now;
+        }
+      }
+
+      this.writeStoreAtomic(store);
+      return { batchId, status: 'resolved' };
+    });
+  }
+
+  public reopenBatch(rawBatchId: string): { batchId: string; status: 'open' } | null {
+    const batchId = normalizeBatchId(rawBatchId);
+    if (!batchId) return null;
+
+    return this.withLock(() => {
+      const store = this.readStore();
+      const batch = hasOwnKey(store.batches, batchId) ? store.batches[batchId] : undefined;
+      const batchPins = store.pins.filter((p) => getEffectiveBatchKey(p) === batchId);
+      if (!batch && batchPins.length === 0) return null;
+
+      for (const pin of batchPins) {
+        pin.status = 'open';
+        delete pin.resolvedAt;
+        delete pin.resolution;
+      }
+
+      if (batch) {
+        if (batchPins.length === 0) {
+          batch.shotStatus = 'open';
+        } else {
+          delete batch.shotStatus;
+        }
+        delete batch.resolvedAt;
+        delete batch.resolution;
+      }
+
+      this.writeStoreAtomic(store);
+      return { batchId, status: 'open' };
+    });
+  }
+
+  public clearResolvedBatches(): { clearedBatches: number; clearedPins: number } {
+    return this.withLock(() => {
+      const store = this.readStore();
+      const grouped = new Map<string, PinRecord[]>();
+      for (const pin of store.pins) {
+        const key = getEffectiveBatchKey(pin);
+        const list = grouped.get(key) ?? [];
+        list.push(pin);
+        grouped.set(key, list);
+      }
+
+      const resolvedKeys = new Set<string>();
+      for (const [key, pins] of grouped.entries()) {
+        if (pins.length > 0 && pins.every((p) => p.status === 'resolved')) {
+          resolvedKeys.add(key);
+        }
+      }
+      for (const [id, batch] of Object.entries(store.batches)) {
+        const key = normalizeBatchId(id) ?? id;
+        if (!grouped.has(key) && batch.shotStatus === 'resolved') {
+          resolvedKeys.add(key);
+        }
+      }
+
+      if (resolvedKeys.size === 0) {
+        return { clearedBatches: 0, clearedPins: 0 };
+      }
+
+      const beforePins = store.pins.length;
+      store.pins = store.pins.filter((p) => !resolvedKeys.has(getEffectiveBatchKey(p)));
+      const clearedPins = beforePins - store.pins.length;
+
+      for (const id of Object.keys(store.batches)) {
+        const key = normalizeBatchId(id) ?? id;
+        if (resolvedKeys.has(key)) {
+          delete store.batches[id];
+        }
+      }
+
+      this.pruneUnreferencedAssets(store);
+      this.writeStoreAtomic(store);
+      return { clearedBatches: resolvedKeys.size, clearedPins };
+    });
+  }
+
+  private inspectExpiredBatches(
+    store: PinStoreData,
+    cutoffMs: number,
+  ): { toDelete: Set<string>; toArchive: Set<string> } {
+    const grouped = new Map<string, PinRecord[]>();
+    for (const pin of store.pins) {
+      const key = getEffectiveBatchKey(pin);
+      const list = grouped.get(key) ?? [];
+      list.push(pin);
+      grouped.set(key, list);
+    }
+
+    const allKeys = new Set<string>(grouped.keys());
+    for (const [id, batch] of Object.entries(store.batches)) {
+      if (batch.shotStatus) {
+        allKeys.add(normalizeBatchId(id) ?? id);
+      }
+    }
+
+    const toDelete = new Set<string>();
+    const toArchive = new Set<string>();
+
+    for (const key of allKeys) {
+      const pins = grouped.get(key) ?? [];
+      const batchRec = hasOwnKey(store.batches, key) ? store.batches[key] : undefined;
+      const isOpen = pins.length > 0 ? pins.some((p) => p.status === 'open') : batchRec?.shotStatus === 'open';
+      const isResolved = !isOpen && (pins.length > 0 || batchRec?.shotStatus === 'resolved');
+
+      const minPinCreatedAt = pins.reduce<string | undefined>(
+        (acc, p) => (!acc || p.createdAt < acc ? p.createdAt : acc),
+        undefined,
+      );
+      const maxPinResolvedAt = pins.reduce<string | undefined>(
+        (acc, p) => (p.resolvedAt && (!acc || p.resolvedAt > acc) ? p.resolvedAt : acc),
+        undefined,
+      );
+      const createdAt = batchRec?.createdAt ?? minPinCreatedAt;
+
+      if (isResolved) {
+        const resolvedAt = batchRec?.resolvedAt ?? maxPinResolvedAt;
+        const ts = parseTimestampMs(resolvedAt ?? createdAt);
+        if (ts !== undefined && ts < cutoffMs) {
+          toDelete.add(key);
+        }
+      } else if (isOpen) {
+        const ts = parseTimestampMs(batchRec?.readAt ?? createdAt);
+        if (ts !== undefined && ts < cutoffMs) {
+          toArchive.add(key);
+        }
+      }
+    }
+
+    return { toDelete, toArchive };
+  }
+
+  public pruneExpiredBatches(retentionDays?: number, nowMs: number = Date.now()): PruneExpiredBatchesResult {
+    const days = resolveRetentionDays(retentionDays);
+    if (days <= 0 || !fs.existsSync(this.paths.storePath)) {
+      return { deletedBatches: 0, deletedPins: 0, archivedBatches: 0, deletedCaptures: 0 };
+    }
+
+    const cutoffMs = nowMs - days * DAY_MS;
+    const preview = this.inspectExpiredBatches(this.readStore(), cutoffMs);
+    if (preview.toDelete.size === 0 && preview.toArchive.size === 0) {
+      return { deletedBatches: 0, deletedPins: 0, archivedBatches: 0, deletedCaptures: 0 };
+    }
+
+    return this.withLock(() => {
+      const store = this.readStore();
+      const { toDelete, toArchive } = this.inspectExpiredBatches(store, cutoffMs);
+      if (toDelete.size === 0 && toArchive.size === 0) {
+        return { deletedBatches: 0, deletedPins: 0, archivedBatches: 0, deletedCaptures: 0 };
+      }
+
+      const nowIso = new Date(nowMs).toISOString();
+      const beforePins = store.pins.length;
+      if (toDelete.size > 0) {
+        store.pins = store.pins.filter((p) => !toDelete.has(getEffectiveBatchKey(p)));
+        for (const id of Object.keys(store.batches)) {
+          const key = normalizeBatchId(id) ?? id;
+          if (toDelete.has(key)) {
+            delete store.batches[id];
+          }
+        }
+      }
+      const deletedPins = beforePins - store.pins.length;
+
+      if (toArchive.size > 0) {
+        for (const pin of store.pins) {
+          if (toArchive.has(getEffectiveBatchKey(pin)) && pin.status === 'open') {
+            pin.status = 'resolved';
+            pin.resolvedAt = nowIso;
+          }
+        }
+        for (const id of Object.keys(store.batches)) {
+          const key = normalizeBatchId(id) ?? id;
+          if (!toArchive.has(key)) continue;
+          const batchRec = store.batches[id];
+          const hasPins = store.pins.some((p) => getEffectiveBatchKey(p) === key);
+          if (!hasPins) {
+            batchRec.shotStatus = 'resolved';
+          } else {
+            delete batchRec.shotStatus;
+          }
+          batchRec.resolvedAt = nowIso;
+        }
+      }
+
+      const deletedCaptures = this.pruneUnreferencedAssets(store);
+      this.writeStoreAtomic(store);
+      return {
+        deletedBatches: toDelete.size,
+        deletedPins,
+        archivedBatches: toArchive.size,
+        deletedCaptures,
+      };
+    });
+  }
+
+  private maybePruneExpiredBatches(): void {
+    const days = resolveRetentionDays();
+    if (days <= 0) return;
+    let mtimeMs: number;
+    try {
+      mtimeMs = fs.statSync(this.paths.storePath).mtimeMs;
+    } catch {
+      return;
+    }
+    const nowMs = Date.now();
+    const intervalMs = Math.max(250, Math.min(MAX_PRUNE_CHECK_INTERVAL_MS, Math.floor((days * DAY_MS) / 4)));
+    if (mtimeMs === this.lastPruneMtimeMs && nowMs - this.lastPruneCheckMs < intervalMs) {
+      return;
+    }
+    this.pruneExpiredBatches(days, nowMs);
+    this.lastPruneCheckMs = nowMs;
+    try {
+      this.lastPruneMtimeMs = fs.statSync(this.paths.storePath).mtimeMs;
+    } catch {
+      this.lastPruneMtimeMs = mtimeMs;
+    }
   }
 
   public clearPins(options: { batchId?: string } = {}): {
@@ -631,6 +1164,7 @@ export class PinStore {
   }
 
   public getStats(): { openCount: number; resolvedCount: number; totalCount: number; openBatchCount: number; resolvedBatchCount: number } {
+    this.maybePruneExpiredBatches();
     const store = this.readStore();
     let openCount = 0;
     let resolvedCount = 0;
