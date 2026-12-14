@@ -24,7 +24,8 @@ test('Chrome action popup fits before and after setup', async () => {
     expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(true);
     expect(await popup.evaluate('document.querySelector("#toggle-btn").hidden')).toBe(false);
     expect(await popup.evaluate('getComputedStyle(document.querySelector("#toggle-btn")).backgroundColor')).toBe('rgb(224, 82, 60)');
-    expect(await popup.evaluate('document.querySelector("#shortcut").textContent')).toBe('Alt+Shift+P');
+    const isMac = process.platform === 'darwin';
+    expect(await popup.evaluate('document.querySelector("#shortcut").textContent')).toBe(isMac ? '⌥⇧P' : 'Alt+Shift+P');
     expect(await popup.evaluate('document.body.innerText')).toContain('Works now with Copy.');
     expect(await popup.evaluate('document.body.innerText')).toContain('No account, no upload.');
     await popup.fits('unpaired');
@@ -32,8 +33,12 @@ test('Chrome action popup fits before and after setup', async () => {
     expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(false);
     expect(await popup.evaluate('document.querySelector("#back-label").textContent')).toBe('Connect an agent');
     // Three plain choices. The Mac app option only shows on a Mac.
-    expect(await popup.evaluate('document.querySelector("#opt-mac").hidden')).toBe(true);
-    expect(await popup.evaluate('document.querySelector("#opt-cli").open')).toBe(true);
+    expect(await popup.evaluate('document.querySelector("#opt-mac").hidden')).toBe(!isMac);
+    expect(await popup.evaluate(isMac ? 'document.querySelector("#opt-mac").open' : 'document.querySelector("#opt-cli").open')).toBe(true);
+    if (isMac) {
+      await popup.evaluate('document.querySelector("#opt-cli summary").click()');
+      expect(await popup.evaluate('document.querySelector("#opt-cli").open')).toBe(true);
+    }
     expect(await popup.evaluate('document.querySelector(".setup-foot a").href')).toBe('https://usefoveo.com/#install');
     expect(await popup.evaluate('document.body.innerText')).toContain('npx foveo init');
     expect(await popup.evaluate('document.querySelector("#cursor").href')).toContain('cursor://anysphere.cursor-deeplink/mcp/install?name=foveo');
@@ -137,8 +142,9 @@ test('Start Pin Mode and copy a redacted screenshot plus scrubbed prompt without
     await expect.poll(async () => (await cdp.send('Target.getTargets')).targetInfos
       .map(t => t.url).filter(url => url.includes(extensionId) && url.includes('popup'))).toEqual([`chrome-extension://${extensionId}/popup.html`]);
     const connect = await inspectPopup(cdp, extensionId);
+    const isMac = process.platform === 'darwin';
     await expect.poll(() => connect.evaluate('document.querySelector("#config").hidden')).toBe(false);
-    expect(await connect.evaluate('document.querySelector("#opt-cli").open')).toBe(true);
+    expect(await connect.evaluate(isMac ? 'document.querySelector("#opt-mac").open' : 'document.querySelector("#opt-cli").open')).toBe(true);
     await connect.evaluate('window.close()');
     await page.bringToFront();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Existing feedback');
@@ -184,6 +190,40 @@ test('Start Pin Mode and copy a redacted screenshot plus scrubbed prompt without
     // The person's own notes are never scrubbed.
     expect(items.text).toContain('Align the button');
     expect(items.text).not.toContain('redactions apply to screenshots only');
+
+    // Short covered values (<4 chars) and redacted text later removed from the DOM stay scrubbed.
+    await page.evaluate(() => {
+      const btn = document.createElement('button');
+      btn.id = 'short-code-btn';
+      btn.textContent = '123';
+      btn.style.cssText = 'position:fixed;left:24px;top:24px;padding:8px 14px;z-index:10;';
+      document.body.appendChild(btn);
+    });
+    await page.locator('#short-code-btn').click();
+    const shortInput = page.getByRole('textbox', { name: 'Pin note' });
+    await shortInput.fill('Check code');
+    await shortInput.press('Enter');
+    const shortRect = (await page.locator('#short-code-btn').boundingBox())!;
+    await page.locator('[data-tool="redact"]').click();
+    await expect(page.locator('[data-tool="redact"]')).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.move(shortRect.x - 4, shortRect.y - 4);
+    await page.mouse.down();
+    await page.mouse.move(shortRect.x + shortRect.width + 4, shortRect.y + shortRect.height + 4, { steps: 3 });
+    await page.mouse.up();
+    await expect(page.locator('.fvo-redact-box')).toHaveCount(2);
+    await page.evaluate(() => {
+      document.querySelector('#upgrade-btn')?.remove();
+      document.querySelector('#short-code-btn')?.remove();
+    });
+    await page.locator('[data-tool="pin"]').click();
+    await page.getByRole('button', { name: 'Copy', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('Check code');
+    const afterRemove = await page.evaluate(() => navigator.clipboard.readText());
+    expect(afterRemove).toContain('Redacted: 2 areas');
+    expect(afterRemove).not.toContain('Upgrade to Pro');
+    expect(afterRemove).not.toContain('"123"');
+    expect(afterRemove).toContain('#short-code-btn');
+
     await page.getByRole('button', { name: 'Exit Pin Mode' }).click();
     await expect(page.locator('.fvo-dock')).toBeHidden();
   } finally {

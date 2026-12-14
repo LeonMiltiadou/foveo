@@ -71,6 +71,10 @@ export interface RedactionBox {
   y: number;
   width: number;
   height: number;
+  positioning?: 'document' | 'fixed' | 'sticky';
+  viewportX?: number;
+  viewportY?: number;
+  drawnView?: ViewPosition;
 }
 
 export interface ViewPosition {

@@ -19,7 +19,16 @@ import { networkErrors } from '../../../mcp/src/network';
 import { currentView, takeSnapshot, canReuse, type Snapshot } from './captures';
 import { regionContext, extractElementContext, formatElementPill, formatStandalonePrompt } from './domContext';
 import { OVERLAY_CSS } from './styles';
-import { collectRedactedText, scrubDeep } from './redactScrub';
+import {
+  canVerifyRedactionsForView,
+  collectCoveredPinMatches,
+  collectRedactionMatches,
+  detectRedactionPositioning,
+  mergeRedactionCollections,
+  scrubDeep,
+  scrubPlacedPin,
+  type RedactionCollection,
+} from './redactScrub';
 
 // Stroke icons shared by the toolbar, menus and receipt (24px grid).
 const ICON = {
@@ -44,6 +53,7 @@ interface SentBatch {
   batchId: string;
   pins: PinWithElement[];
   redactions: RedactionBox[];
+  redactionSecrets: Map<string, RedactionCollection>;
   status: 'queued' | 'read' | 'resolved';
   readBy?: string;
 }
@@ -111,6 +121,7 @@ class FoveoOverlay {
   private bridgeState: BridgeConnectionState = 'unconfigured';
   private pins: PinWithElement[] = [];
   private redactions: RedactionBox[] = [];
+  private redactionSecrets = new Map<string, RedactionCollection>();
   private activePinId: string | null = null;
   private hoveredEl: Element | null = null;
   private hoverRaf: number | null = null;
@@ -598,13 +609,25 @@ class FoveoOverlay {
     } else if (width >= 10 && height >= 10) {
       this.annotationEpoch++;
       this.cancelAutoExit(false);
-      this.redactions.push({
+      const box: RedactionBox = {
         id: `red_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         x: x + window.scrollX,
         y: y + window.scrollY,
         width: Math.round(width),
         height: Math.round(height),
-      });
+        positioning: detectRedactionPositioning(x, y, width, height, this.host),
+        viewportX: Math.round(x),
+        viewportY: Math.round(y),
+        drawnView: currentView(),
+      };
+      this.redactionSecrets.set(
+        box.id,
+        mergeRedactionCollections(
+          collectRedactionMatches([box], this.host),
+          collectCoveredPinMatches(this.pins, [box]),
+        ),
+      );
+      this.redactions.push(box);
       this.renderRedactions();
       this.updateDockState();
     }
@@ -955,6 +978,7 @@ class FoveoOverlay {
   private resetAnnotations(): void {
     this.pins = [];
     this.redactions = [];
+    this.redactionSecrets.clear();
     this.sentToBridge = false;
     this.closePopover();
     this.renderPins();
@@ -1078,8 +1102,10 @@ class FoveoOverlay {
     for (const box of this.redactions) {
       const el = document.createElement('div');
       el.className = 'fvo-redact-box';
-      el.style.left = `${box.x - window.scrollX}px`;
-      el.style.top = `${box.y - window.scrollY}px`;
+      const left = box.positioning === 'fixed' && box.viewportX !== undefined ? box.viewportX : box.x - window.scrollX;
+      const top = box.positioning === 'fixed' && box.viewportY !== undefined ? box.viewportY : box.y - window.scrollY;
+      el.style.left = `${left}px`;
+      el.style.top = `${top}px`;
       el.style.width = `${box.width}px`;
       el.style.height = `${box.height}px`;
 
@@ -1100,6 +1126,7 @@ class FoveoOverlay {
         this.annotationEpoch++;
         this.cancelAutoExit(false);
         this.redactions = this.redactions.filter((r) => r.id !== box.id);
+        this.redactionSecrets.delete(box.id);
         this.renderRedactions();
         this.updateDockState();
       });
@@ -1673,11 +1700,12 @@ class FoveoOverlay {
     this.setSendContent('busy', 'Sending');
 
     try {
-      const views = new Set(sentPins.flatMap(p => p.snapshot ? [p.snapshot] : []));
       const redactions = [...this.redactions];
-      // What a redaction box hides on screen is also hidden from the text.
-      const secrets = collectRedactedText(redactions, this.host);
-      const pins = sentPins.map(p => ({ ...scrubDeep(p.placed, secrets), id: p.id, number: p.number, note: p.note }));
+      const views = [...new Set(sentPins.flatMap(p => p.snapshot ? [p.snapshot] : []))]
+        .filter(snapshot => canVerifyRedactionsForView(snapshot.view, redactions));
+      // What a redaction box hides on screen (then or now) is also hidden from the text.
+      const collection = this.collectAllRedactionSecrets(redactions, sentPins);
+      const pins = sentPins.map(p => ({ ...scrubPlacedPin(p.placed, redactions, collection), id: p.id, number: p.number, note: p.note }));
       const captures = [];
       for (const snapshot of views) {
         let rawDataUrl = await snapshot.image;
@@ -1698,7 +1726,7 @@ class FoveoOverlay {
       const response: SendPinsResult = await chrome.runtime.sendMessage({
         type: 'SEND_PINS',
         payload: {
-          ...scrubDeep({ url: window.location.href, title: document.title, ...queryMainBridgeErrors() }, secrets),
+          ...scrubDeep({ url: window.location.href, title: document.title, ...queryMainBridgeErrors() }, collection.global),
           viewport: currentView().viewport,
           captures,
           pins,
@@ -1726,7 +1754,7 @@ class FoveoOverlay {
         this.sendBtn.removeAttribute('aria-busy');
 
         if (batchId) {
-          this.lastSent = { batchId, pins: sentPins, redactions, status: 'queued' };
+          this.lastSent = { batchId, pins: sentPins, redactions, redactionSecrets: new Map(this.redactionSecrets), status: 'queued' };
         }
 
         if (!this.active) {
@@ -1802,17 +1830,20 @@ class FoveoOverlay {
     if (this.pins.length === 0) return;
 
     const redactions = [...this.redactions];
-    const secrets = collectRedactedText(redactions, this.host);
-    const views = [...new Set(this.pins.flatMap(p => p.snapshot ? [p.snapshot] : []))];
+    const collection = this.collectAllRedactionSecrets(redactions, this.pins);
+    const views = [...new Set(this.pins.flatMap(p => p.snapshot ? [p.snapshot] : []))]
+      .filter(snapshot => canVerifyRedactionsForView(snapshot.view, redactions));
+    const scrubbedPlaced = this.pins.map(p => scrubPlacedPin(p.placed, redactions, collection));
     // Scrub the page's words, never the person's own notes.
-    const input = scrubDeep({
-      url: window.location.href,
-      title: document.title,
-      viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 },
-      ...queryMainBridgeErrors(),
-      pins: this.pins.map((p) => ({ number: p.number, note: '', element: p.placed.element })),
-    }, secrets);
-    input.pins.forEach((pin, index) => { pin.note = this.pins[index].note; });
+    const input = {
+      ...scrubDeep({
+        url: window.location.href,
+        title: document.title,
+        viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 },
+        ...queryMainBridgeErrors(),
+      }, collection.global),
+      pins: this.pins.map((p, index) => ({ number: p.number, note: p.note, element: scrubbedPlaced[index].element })),
+    };
     const promptFor = (screenshotAttached: boolean) =>
       formatStandalonePrompt({ ...input, redactedAreas: redactions.length, screenshotAttached });
 
@@ -1820,7 +1851,7 @@ class FoveoOverlay {
     let copied = false;
     let withImage = false;
     if (views.length && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
-      const pins = this.pins.map(p => ({ ...scrubDeep(p.placed, secrets), id: p.id, number: p.number, note: p.note }));
+      const pins = this.pins.map((p, index) => ({ ...scrubbedPlaced[index], id: p.id, number: p.number, note: p.note }));
       const image = (async () => {
         const captures = [];
         for (const snapshot of views) {
@@ -1910,10 +1941,24 @@ class FoveoOverlay {
     if (!this.pins.length) {
       this.pins = sent.pins.map(p => ({ ...p, isNew: false }));
       this.redactions = [...sent.redactions];
+      this.redactionSecrets = new Map(sent.redactionSecrets);
       this.sentToBridge = true;
     }
     this.activate();
     void this.syncResolvedFromBridge();
+  }
+
+  private collectAllRedactionSecrets(redactions: RedactionBox[], pins: PinWithElement[]): RedactionCollection {
+    if (!redactions.length) return { global: [], short: [] };
+    const stored = redactions.flatMap(box => {
+      const col = this.redactionSecrets.get(box.id);
+      return col ? [col] : [];
+    });
+    return mergeRedactionCollections(
+      ...stored,
+      collectRedactionMatches(redactions, this.host),
+      collectCoveredPinMatches(pins, redactions),
+    );
   }
 
   private dismissReceipt(): void {

@@ -43,8 +43,8 @@ export async function compositeAnnotatedScreenshot(
 
     // 1. Replace the entire selected area with opaque pixels before annotation
     for (const box of redactions) {
-      const left = box.x - scrollX;
-      const top = box.y - scrollY;
+      const left = box.positioning === 'fixed' && box.viewportX !== undefined ? box.viewportX : box.x - scrollX;
+      const top = box.positioning === 'fixed' && box.viewportY !== undefined ? box.viewportY : box.y - scrollY;
       const rx = Math.max(0, Math.floor(left * scaleX));
       const ry = Math.max(0, Math.floor(top * scaleY));
       const rw = Math.min(bitmap.width, Math.ceil((left + box.width) * scaleX)) - rx;
