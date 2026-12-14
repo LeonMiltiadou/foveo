@@ -71,15 +71,15 @@
 .trows div{height:22px;border-radius:6px;background:var(--subtle)}
 .cap-dim{position:absolute;inset:0;background:rgba(10,10,12,.0);transition:background .4s}
 .view.on.play .cap-dim{background:rgba(10,10,12,.0)}
-.selr{position:absolute;left:400px;top:150px;width:520px;height:280px;box-shadow:0 0 0 1px rgba(255,255,255,.95),0 0 0 2000px rgba(12,12,14,.36);border-radius:2px;transform-origin:0 0}
+.selr{position:absolute;left:242px;top:113px;width:706px;height:336px;box-shadow:0 0 0 1px rgba(255,255,255,.95),0 0 0 2000px rgba(12,12,14,.36);border-radius:2px;transform-origin:0 0}
 .view.play .selr{animation:selGrow .8s var(--ease) both}
-@keyframes selGrow{0%{width:0;height:0;opacity:0}10%{opacity:1}100%{width:520px;height:280px;opacity:1}}
+@keyframes selGrow{0%{width:0;height:0;opacity:0}10%{opacity:1}100%{width:706px;height:336px;opacity:1}}
 .selr .c{position:absolute;width:16px;height:16px;border:0 solid #fff}
 .selr .c1{left:-3px;top:-3px;border-left-width:3px;border-top-width:3px;border-top-left-radius:4px}
 .selr .c2{right:-3px;top:-3px;border-right-width:3px;border-top-width:3px;border-top-right-radius:4px}
 .selr .c3{left:-3px;bottom:-3px;border-left-width:3px;border-bottom-width:3px;border-bottom-left-radius:4px}
 .selr .c4{right:-3px;bottom:-3px;border-right-width:3px;border-bottom-width:3px;border-bottom-right-radius:4px}
-.sz{position:absolute;left:0;top:-30px;font:500 11.5px/1 var(--mono);color:#fff;background:rgba(20,20,22,.82);padding:6px 8px;border-radius:6px;white-space:nowrap}
+.sz{position:absolute;left:0;bottom:-32px;font:500 11.5px/1 var(--mono);color:#fff;background:rgba(20,20,22,.82);padding:6px 8px;border-radius:6px;white-space:nowrap}
 .view.play .sz{animation:fadeIn .3s .7s both}
 .scene .pin{animation:none;opacity:0}
 .view.play .pin{animation:pinDrop .55s var(--spring) both}
