@@ -211,7 +211,7 @@ struct PairLink {
 }
 
 extension BridgeClient {
-    func chromePairURL() async throws -> URL {
+    func browserPairURL() async throws -> URL {
         if Self.local(base) { try await verifyLocalBridge() }
         struct Pair: Decodable { let nonce: String }
         let pair: Pair = try await fetch("pair/create", body: Data("{}".utf8))

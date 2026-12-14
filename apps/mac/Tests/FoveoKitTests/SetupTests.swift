@@ -1,5 +1,6 @@
 import SwiftUI
 import Testing
+import Vision
 @testable import FoveoKit
 
 @MainActor
@@ -162,6 +163,40 @@ struct SetupTests {
         #expect(activity.receiptsUnavailable && activity.recent.first?.prompt == receipt.prompt)
         await activity.refreshReceipts { [] }
         #expect(!activity.receiptsUnavailable && activity.recent.isEmpty)
+    }
+
+    @Test func pairBrowserCardLabelsRenderedOnScreen() throws {
+        Outside.makeInert()
+        let setup = BridgeSetup(saved: BridgeSettings.defaultURL)
+        setup.connected = true
+        setup.status = "Ready on this Mac"
+
+        let size = CGSize(width: 494, height: 500)
+        let host = NSHostingView(rootView: BridgeSettingsView(setup: setup)
+            .frame(width: size.width, height: size.height)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.displayScale, 2))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2),
+                                                pixelsHigh: Int(size.height * 2), bitsPerSample: 8,
+                                                samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        rep.size = size
+        host.cacheDisplay(in: CGRect(origin: .zero, size: size), to: rep)
+        let cgImage = try #require(rep.cgImage)
+
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
+        let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        #expect(lines.contains("Browser extension"))
+        #expect(lines.contains("Pair Browser"))
+        #expect(!lines.contains { $0.contains("Chrome") })
     }
 
     @Test func setupScreens() async throws {

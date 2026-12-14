@@ -8,7 +8,7 @@ final class BridgeSetup {
     }
 
     private let connector = AgentConnector()
-    private var client: BridgeClient?
+    var client: BridgeClient?
     var enabled = Set<String>()
     var activeAgents = Set<String>()
     private var connectionGeneration = UUID()
@@ -167,16 +167,19 @@ final class BridgeSetup {
         }
     }
 
-    func pairChrome() async {
-        guard Outside.allows("pair-chrome"), connected else { return }
+    func pairBrowser() async {
+        guard Outside.allows("pair-browser"), connected else { return }
+        await pairBrowser(open: NSWorkspace.shared.open)
+    }
+
+    func pairBrowser(open: (URL) -> Bool) async {
+        guard connected else { return }
         do {
             let active = try client ?? BridgeSettings.client()
-            let link = try await active.chromePairURL()
-            if let chrome = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
-                _ = try await NSWorkspace.shared.open([link], withApplicationAt: chrome, configuration: .init())
-            } else if !NSWorkspace.shared.open(link) { throw BridgeError.unreachable }
+            let link = try await active.browserPairURL()
+            guard open(link) else { throw BridgeError.unreachable }
             notice = "The link opens in your browser and expires in one minute."
-        } catch { notice = "Couldn’t open Chrome. Check your inbox connection and try again." }
+        } catch { notice = "Couldn’t open your browser. Check your inbox connection and try again." }
     }
 
     var remote: Bool {
