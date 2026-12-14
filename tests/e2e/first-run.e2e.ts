@@ -203,10 +203,12 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
       await page.getByRole('button', { name: 'Copy', exact: true }).click();
       await expect(page.locator('.fvo-toast')).toBeVisible();
       const toast = (await page.locator('.fvo-toast').boundingBox())!;
+      const toastColor = await page.locator('.fvo-toast').evaluate(el => getComputedStyle(el).backgroundColor);
       await page.locator('.fvo-send-btn').click();
       await expect(page.locator('.fvo-toast')).toContainText('Check Foveo batch #1 (get_pins).');
       expect(await clipboard()).toBe('Check Foveo batch #1 (get_pins).');
       await page.screenshot({ path: test.info().outputPath('sent.png') });
+      await expect(page.locator('.fvo-dock')).toBeHidden();
       expect(status()).toContain('Open batches: 1');
       const result = await client.callTool({ name: 'get_pins', arguments: { batchId: '#1', includeScreenshot: true } });
       const [report, image] = result.content as [{ text: string }, { mimeType: string; data: string }];
@@ -214,7 +216,6 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
       expect(report.text).toContain('CheckoutButton');
       expect(report.text).toContain('Make the full Checkout label visible.');
       expect(image.mimeType).toBe('image/png');
-      const toastColor = await page.locator('.fvo-toast').evaluate(el => getComputedStyle(el).backgroundColor);
       const covered = await page.evaluate(async ({ data, toast, toastColor }) => {
         const png = new Image();
         png.src = 'data:image/png;base64,' + data;
@@ -251,7 +252,11 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
       expect(remaining.structuredContent).toMatchObject({ batches: [{ id: '#1', source: 'browser' }] });
       expect((remaining.content as { data?: string }[])[1].data === image.data).toBe(true);
       await client.callTool({ name: 'resolve_pins', arguments: { batchId: '#1', resolution: 'Widened Checkout' } });
-      await expect(page.locator('.fvo-count')).toHaveText('1 resolved');
+      await expect(page.locator('.fvo-dock')).toBeHidden();
+      await worker.evaluate(() => chrome.action.openPopup());
+      const resolvedPopup = await inspectPopup(tab, id);
+      await expect.poll(() => resolvedPopup.evaluate('document.querySelector(".receipt-status")?.textContent')).toBe('Resolved');
+      await resolvedPopup.evaluate('window.close()');
       await page.screenshot({ path: test.info().outputPath('handoff.png') });
     } finally {
       await client.close();
