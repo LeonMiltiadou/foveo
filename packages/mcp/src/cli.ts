@@ -472,12 +472,14 @@ async function main(): Promise<void> {
   let session = '';
   let clientInfo: { name: string; version: string } | undefined;
   let shared: Promise<Client> | undefined;
+  let sharedFailed = false;
   let shuttingDown = false;
   let promoting = false;
   let failoverTimer: ReturnType<typeof setInterval> | undefined;
 
   const connectSharedClient = () => {
     if (!clientInfo) return;
+    sharedFailed = false;
     const client = new Client(clientInfo);
     shared = client
       .connect(
@@ -486,7 +488,9 @@ async function main(): Promise<void> {
         }),
       )
       .then(() => client);
-    void shared.catch(() => {});
+    void shared.catch(() => {
+      sharedFailed = true;
+    });
   };
 
   const tryPromoteToOwner = async (): Promise<void> => {
@@ -494,7 +498,11 @@ async function main(): Promise<void> {
     promoting = true;
     try {
       const alive = await probeExistingBridge(BRIDGE_HOST, port, config.token, 650);
-      if (alive || shuttingDown) return;
+      if (shuttingDown) return;
+      if (alive) {
+        if (sharedFailed) connectSharedClient();
+        return;
+      }
       const promoted = await startBridge(bridgeOptions);
       if (shuttingDown) {
         await promoted.close().catch(() => {});
@@ -538,6 +546,7 @@ async function main(): Promise<void> {
     if (currentBridge.pairing) {
       return await devicePairing(currentBridge.pairing, publicUrl ?? localUrl)(pairArgs);
     }
+    if (sharedFailed) connectSharedClient();
     if (!shared) {
       return {
         isError: true,

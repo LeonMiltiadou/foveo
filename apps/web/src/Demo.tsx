@@ -111,10 +111,13 @@ export function Demo() {
       'UI feedback for needle.example/cart:',
       ...pins.map((pin, index) => `${index + 1}. <${targets[pin.id].Button.displayName} /> - ${pin.note}`),
     ];
-    navigator.clipboard?.writeText(lines.join('\n')).catch(() => {});
-    setStandaloneCopied(true);
-    window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => setStandaloneCopied(false), 2000);
+    navigator.clipboard?.writeText(lines.join('\n')).then(() => {
+      setStandaloneCopied(true);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setStandaloneCopied(false), 2000);
+    }, () => {
+      setStandaloneCopied(false);
+    });
   }
 
   function start() {

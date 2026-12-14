@@ -184,13 +184,63 @@ function hasHttpTransportUrl(entry: Record<string, unknown>): boolean {
   return false;
 }
 
+function isMacNativeCommand(cmd: string): boolean {
+  const normalized = cmd.trim().replace(/\\/g, '/');
+  if (!normalized) return false;
+  return /\/Foveo\.app\/Contents\/MacOS\//i.test(normalized) || /(^|\/)foveo-mcp$/i.test(normalized);
+}
+
 function isMacNativeEntry(entry: Record<string, unknown>): boolean {
-  const cmd = typeof entry.command === 'string' ? entry.command : '';
-  if (/Foveo\.app|foveo-mcp/i.test(cmd)) return true;
-  if (Array.isArray(entry.args)) {
-    return entry.args.some((arg) => typeof arg === 'string' && /Foveo\.app|foveo-mcp/i.test(arg));
+  return typeof entry.command === 'string' && isMacNativeCommand(entry.command);
+}
+
+function stripJsonc(raw: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+    } else if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < raw.length && raw[i] !== '\n') i += 1;
+    } else if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i += 1;
+      i += 2;
+    } else {
+      out += ch;
+      i += 1;
+    }
   }
-  return false;
+  // Remove trailing commas before } or ] outside strings
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+function parseJsonConfig(raw: string, allowJsonc: boolean): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    if (!allowJsonc) throw err;
+    return JSON.parse(stripJsonc(raw));
+  }
 }
 
 function upsertJsonMcpConfig(
@@ -207,7 +257,7 @@ function upsertJsonMcpConfig(
     if (raw.length > 0) {
       let parsed: unknown;
       try {
-        parsed = JSON.parse(raw);
+        parsed = parseJsonConfig(raw, containerKey === 'servers');
       } catch {
         throw new Error(`Existing JSON file is malformed: ${configPath}`);
       }
@@ -410,7 +460,7 @@ export function upsertCodexTomlText(existingText: string, spec: ServerEntrySpec)
     }
 
     // Leave remote/HTTP Codex server entries and Mac native Foveo.app entries untouched
-    const isMacCommand = typeof commandSpan?.value === 'string' && /Foveo\.app|foveo-mcp/i.test(commandSpan.value);
+    const isMacCommand = typeof commandSpan?.value === 'string' && isMacNativeCommand(commandSpan.value);
     if (hasUrl || isMacCommand) {
       return {
         text: existingText,
@@ -661,10 +711,10 @@ export function configuredAgents(): string[] {
     try {
       const raw = fs.readFileSync(configPath, 'utf8');
       if (format === 'toml') return raw.split(/\r?\n/).some(line => CODEX_SECTION_HEADER_RE.test(line));
-      const parsed = JSON.parse(raw);
+      const parsed = parseJsonConfig(raw, format === 'json-vscode') as Record<string, unknown>;
       return format === 'json-vscode'
-        ? isPlainObject(parsed?.servers?.['foveo'])
-        : isPlainObject(parsed?.mcpServers?.['foveo']);
+        ? isPlainObject((parsed?.servers as Record<string, unknown> | undefined)?.['foveo'])
+        : isPlainObject((parsed?.mcpServers as Record<string, unknown> | undefined)?.['foveo']);
     } catch {
       return false;
     }

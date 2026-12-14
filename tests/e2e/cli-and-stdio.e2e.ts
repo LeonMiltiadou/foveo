@@ -568,6 +568,12 @@ test('init preserves httpUrl, serverUrl, and Mac native foveo-mcp entries withou
           : path.join(cliEnv.XDG_CONFIG_HOME, 'Code', 'User');
     fs.mkdirSync(vscodeDir, { recursive: true });
     const vscodePath = path.join(vscodeDir, 'mcp.json');
+    // Seed VS Code mcp.json with JSONC comments and trailing commas
+    fs.writeFileSync(
+      vscodePath,
+      '{\n  // Existing user MCP server\n  "servers": {\n    "existing": { "type": "stdio", "command": "echo", "args": ["hi"], },\n  },\n}\n',
+      'utf8',
+    );
 
     const res = await runBuiltCli(['init', '--no-pair', '--no-skill', '--port', String(port)], cliEnv);
     expect(res.code).toBe(0);
