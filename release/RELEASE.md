@@ -42,6 +42,7 @@ Publishing uses **npm OIDC Trusted Publishing** from GitHub Actions (`.github/wo
    - **Repository:** `foveo`
    - **Workflow filename:** `publish-npm.yml`
    - **Environment name:** *(leave blank)*
+   - **Allowed actions:** enable direct `npm publish` (npm defaults newer Trusted Publisher configs to `npm stage publish`, while this workflow runs direct `npm publish --provenance --access public`).
 
    Keep **Require two-factor authentication and disallow tokens** (Bypass 2FA OFF) enabled.
 
@@ -54,8 +55,8 @@ Publishing uses **npm OIDC Trusted Publishing** from GitHub Actions (`.github/wo
    Confirm the file list contains only `LICENSE`, `README.md`, `SKILL.md`, `package.json`, and `dist/*`.
 
 3. **Publish via GitHub Actions:**
-   - **Automatic on release:** publish a non-draft, non-prerelease GitHub Release tagged `v<version>` matching `packages/mcp/package.json`'s `"version"`. The `Publish npm package` workflow automatically builds `packages/mcp`, verifies metadata and tag parity, logs `npm pack --dry-run`, skips cleanly if `foveo@<version>` is already live, and runs `npm publish --provenance --access public`.
-   - **Manual trigger (or dry run):** go to **Actions → Publish npm package → Run workflow** on `main` (check **dry_run** to validate and inspect `npm pack --dry-run` without publishing, or leave it unchecked to publish the current `packages/mcp/package.json` version on demand).
+   - **Automatic on manual GitHub Release:** publish a non-draft, non-prerelease GitHub Release tagged `v<version>` matching `packages/mcp/package.json`'s `"version"`. The `Publish npm package` workflow automatically builds `packages/mcp`, verifies metadata and tag parity, logs `npm pack --dry-run`, skips cleanly if `foveo@<version>` is already live, and runs `npm publish --provenance --access public`.
+   - **Manual trigger (or dry run):** go to **Actions → Publish npm package → Run workflow** on `main` (check **dry_run** to validate and inspect `npm pack --dry-run` without publishing, or leave it unchecked to publish the current `packages/mcp/package.json` version on demand). Note: GitHub Releases created automatically by `release-mac.yml` using `GITHUB_TOKEN` do not fire `release: [published]` in GitHub Actions, so run this workflow manually after a tag-triggered Mac release.
 
 4. **Smoke-test the live published package from outside the repo:**
    ```sh
