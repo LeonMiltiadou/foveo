@@ -51,7 +51,7 @@ button:focus-visible { outline: 2px solid var(--coral); outline-offset: -2px }
 kbd { font: 500 11px var(--mono); padding: 1px 5px; border-radius: 5px; background: var(--seg); color: var(--ink) }
 
 /* Frosted floating chrome */
-.fvo-dock, .fvo-popover, .fvo-target-menu, .fvo-pins-menu, .fvo-start-hint, .fvo-receipt {
+.fvo-dock, .fvo-popover, .fvo-target-menu, .fvo-pins-menu, .fvo-shortcuts-menu, .fvo-start-hint, .fvo-receipt {
   position: fixed;
   width: max-content;
   max-width: calc(100% - 16px);
@@ -61,7 +61,7 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border-radius: 5px; backgrou
   border-radius: 14px;
   backdrop-filter: blur(20px) saturate(160%);
 }
-.fvo-dock, .fvo-popover, .fvo-pin, .fvo-redact-box, .fvo-pins-menu, .fvo-receipt { pointer-events: auto }
+.fvo-dock, .fvo-popover, .fvo-pin, .fvo-redact-box, .fvo-pins-menu, .fvo-shortcuts-menu, .fvo-receipt { pointer-events: auto }
 /* Outlines, hints and toasts never catch the mouse, even while a redaction is drawn. */
 .fvo-hover-box, .fvo-hover-pill, .fvo-pin-ring, .fvo-start-hint, .fvo-toast, .fvo-redact-preview { pointer-events: none }
 
@@ -285,7 +285,7 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border-radius: 5px; backgrou
 .fvo-cdot { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--on-ink) 60%, transparent) }
 
 /* Menus from the toolbar */
-.fvo-target-menu, .fvo-pins-menu {
+.fvo-target-menu, .fvo-pins-menu, .fvo-shortcuts-menu {
   display: none;
   z-index: 6;
   padding: 6px;
@@ -297,7 +297,26 @@ kbd { font: 500 11px var(--mono); padding: 1px 5px; border-radius: 5px; backgrou
   background: var(--surface);
   cursor: default;
 }
-.fvo-target-menu.is-open, .fvo-pins-menu.is-open { display: block; animation: popin .16s cubic-bezier(.2,.9,.3,1.1) }
+.fvo-shortcuts-menu { width: 244px; padding: 6px 8px 8px }
+.fvo-target-menu.is-open, .fvo-pins-menu.is-open, .fvo-shortcuts-menu.is-open { display: block; animation: popin .16s cubic-bezier(.2,.9,.3,1.1) }
+.fvo-shortcut-list { display: grid; gap: 2px }
+.fvo-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.fvo-shortcut-keys { display: inline-flex; align-items: center; gap: 3px; flex: none }
+.fvo-shortcut-keys kbd {
+  min-width: 22px;
+  text-align: center;
+  padding: 2px 6px;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
 .fvo-menu-head {
   display: flex;
   justify-content: space-between;
