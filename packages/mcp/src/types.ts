@@ -108,6 +108,39 @@ export interface BatchSummary extends Pick<BatchRecord, 'readBy' | 'readAt'> {
   targetName?: string;
 }
 
+export interface RecentBatchPinItem {
+  id: string;
+  number: number;
+  note: string;
+  status: PinStatus;
+}
+
+export interface RecentBatchItem {
+  batchId: string;
+  status: 'queued' | 'read' | 'resolved';
+  readBy?: string;
+  readAt?: string;
+  prompt: string;
+  pinCount: number;
+  createdAt: string;
+  title: string;
+  source: 'browser' | 'desktop';
+  sourceLabel: string;
+  pageUrl?: string;
+  note?: string;
+  targetName?: string;
+  resolvedAt?: string;
+  hasThumbnail: boolean;
+  pins: RecentBatchPinItem[];
+}
+
+export interface PruneExpiredBatchesResult {
+  deletedBatches: number;
+  deletedPins: number;
+  archivedBatches: number;
+  deletedCaptures: number;
+}
+
 interface CaptureInfo {
   pinNumbers: number[];
   viewport?: ViewportInfo;
@@ -153,6 +186,8 @@ export interface BrowserSubmission {
   title: string;
   viewport: ViewportInfo;
   pins: IncomingPinInput[];
+  batchNote?: string;
+  note?: string;
   consoleErrors?: ConsoleErrorEntry[];
   networkErrors?: NetworkErrorEntry[];
   screenshotDataUrl?: string;

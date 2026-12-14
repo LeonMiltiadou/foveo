@@ -13,6 +13,7 @@ const submission = z.object({
   appName: z.string().trim().optional(),
   windowTitle: z.string().optional(),
   batchNote: z.string().optional(),
+  note: z.string().optional(),
   url: z.string().trim().optional(),
   targetId: z.string().optional(),
   targetName: z.string().optional(),
@@ -35,7 +36,10 @@ export function parseDesktop(value: DesktopSubmission) {
     return { ...item, captureIndex };
   });
   return {
-    ...input, captures, pins,
+    ...input,
+    ...(input.batchNote === undefined && input.note !== undefined ? { batchNote: input.note } : {}),
+    captures,
+    pins,
     url: input.url || 'desktop://' + encodeURIComponent(input.appName || 'mac'),
     title: input.windowTitle || input.appName || 'Mac',
   };

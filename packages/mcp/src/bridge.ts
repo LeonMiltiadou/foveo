@@ -9,7 +9,7 @@ import { Clients } from './clients.js';
 import { offersTailscalePair, verifyTailscale } from './tailscale.js';
 import { Devices } from './devices.js';
 import { createPinMcpServer, devicePairing } from './server.js';
-import type { PinStore } from './store.js';
+import { normalizeBatchId, type PinStore } from './store.js';
 import type {
   DispatchTarget,
   DispatchWebhookPayload,
@@ -624,7 +624,18 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
     }
 
     const providedToken = extractAuthToken(req);
-    const deviceRoute = ['/health', '/captures', '/pins', '/pins/resolve', '/batches', '/targets'].includes(pathname);
+    const deviceRoute = [
+      '/health',
+      '/captures',
+      '/pins',
+      '/pins/resolve',
+      '/batches',
+      '/batches/thumbnail',
+      '/batches/resolve',
+      '/batches/reopen',
+      '/batches/clear-resolved',
+      '/targets',
+    ].includes(pathname);
     if (!verifyToken(token, providedToken) && !(deviceRoute && authenticateDevice(providedToken))) {
       sendJson(res, 401, { ok: false, error: 'Invalid or missing X-Foveo-Token header' }, origin);
       return;
@@ -657,6 +668,72 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           return;
         }
         sendJson(res, 200, { ok: true, batches: store.recentBatches(Math.min(limit, 100)) }, origin);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/batches/thumbnail') {
+        const rawBatchId = reqUrl.searchParams.get('batchId') ?? undefined;
+        const batchId = normalizeBatchId(rawBatchId);
+        if (!batchId) {
+          sendJson(res, 400, { ok: false, error: 'Missing batchId' }, origin);
+          return;
+        }
+        const png = store.readBatchThumbnail(batchId);
+        if (!png) {
+          sendJson(res, 404, { ok: false, error: 'Thumbnail not found' }, origin);
+          return;
+        }
+        setCorsHeaders(res, origin, isAllowedOrigin);
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'image/png');
+        res.setHeader('Content-Length', String(png.length));
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.end(png);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/batches/resolve') {
+        const body = (await readJsonBody(req)) as { batchId?: unknown };
+        const batchId = typeof body?.batchId === 'string' ? normalizeBatchId(body.batchId) : undefined;
+        if (!batchId) {
+          sendJson(res, 400, { ok: false, error: 'Missing batchId' }, origin);
+          return;
+        }
+        const result = store.resolveBatch(batchId);
+        if (!result) {
+          sendJson(res, 404, { ok: false, error: 'Batch not found' }, origin);
+          return;
+        }
+        sendJson(res, 200, { ok: true, batchId: result.batchId, status: result.status }, origin);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/batches/reopen') {
+        const body = (await readJsonBody(req)) as { batchId?: unknown };
+        const batchId = typeof body?.batchId === 'string' ? normalizeBatchId(body.batchId) : undefined;
+        if (!batchId) {
+          sendJson(res, 400, { ok: false, error: 'Missing batchId' }, origin);
+          return;
+        }
+        const result = store.reopenBatch(batchId);
+        if (!result) {
+          sendJson(res, 404, { ok: false, error: 'Batch not found' }, origin);
+          return;
+        }
+        sendJson(res, 200, { ok: true, batchId: result.batchId, status: result.status }, origin);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/batches/clear-resolved') {
+        await readJsonBody(req);
+        const result = store.clearResolvedBatches();
+        sendJson(
+          res,
+          200,
+          { ok: true, clearedBatches: result.clearedBatches, clearedPins: result.clearedPins },
+          origin,
+        );
         return;
       }
 
@@ -747,6 +824,9 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         }
 
         const resolvedTargetName = dispatchResult?.targetName ?? result.batch.targetName;
+        if (dispatchResult?.dispatched && resolvedTargetName && resolvedTargetName !== result.batch.targetName) {
+          store.setBatchTargetName(result.batchId, resolvedTargetName);
+        }
 
         sendJson(
           res,
