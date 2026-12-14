@@ -73,9 +73,9 @@ struct BridgeReceipt: Decodable, Equatable {
 }
 
 extension BridgeClient {
-    private func fetch<T: Decodable>(_ path: String, body: Data? = nil, missing: T? = nil) async throws -> T {
+    private func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = [], body: Data? = nil, missing: T? = nil) async throws -> T {
         let result: (Data, URLResponse)
-        do { result = try await Self.session.data(for: request(path, body: body)) }
+        do { result = try await Self.session.data(for: request(path, query: query, body: body)) }
         catch { throw BridgeError.unreachable }
         switch (result.1 as? HTTPURLResponse)?.statusCode {
         case 200, 201:
@@ -87,6 +87,21 @@ extension BridgeClient {
         case 413: throw BridgeError.batchLimit
         case 401, 403: throw BridgeError.unauthorized
         default: throw BridgeError.rejected
+        }
+    }
+
+    private func postAck(_ path: String, body: Data) async throws {
+        if isDefaultInbox { try await verifyLocalBridge() }
+        let result: (Data, URLResponse)
+        do { result = try await Self.session.data(for: request(path, body: body)) }
+        catch { throw BridgeError.unreachable }
+        switch (result.1 as? HTTPURLResponse)?.statusCode {
+        case 200, 201, 204:
+            return
+        case 401, 403:
+            throw BridgeError.unauthorized
+        default:
+            throw BridgeError.rejected
         }
     }
 
@@ -125,6 +140,44 @@ extension BridgeClient {
         struct List: Decodable { let batches: [BatchSummary] }
         let result: List = try await fetch("batches", missing: List(batches: []))
         return result.batches
+    }
+
+    func thumbnailData(for batchId: String) async throws -> Data {
+        if isDefaultInbox { try await verifyLocalBridge() }
+        let trimmed = batchId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw BridgeError.rejected }
+        var req = request("batches/thumbnail", query: [URLQueryItem(name: "batchId", value: trimmed)])
+        req.timeoutInterval = 15
+        let result: (Data, URLResponse)
+        do { result = try await Self.session.data(for: req) }
+        catch { throw BridgeError.unreachable }
+        switch (result.1 as? HTTPURLResponse)?.statusCode {
+        case 200:
+            guard !result.0.isEmpty else { throw BridgeError.rejected }
+            return result.0
+        case 401, 403:
+            throw BridgeError.unauthorized
+        default:
+            throw BridgeError.rejected
+        }
+    }
+
+    func resolveBatch(_ batchId: String) async throws {
+        let trimmed = batchId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw BridgeError.rejected }
+        let body = try JSONEncoder().encode(["batchId": trimmed])
+        try await postAck("batches/resolve", body: body)
+    }
+
+    func reopenBatch(_ batchId: String) async throws {
+        let trimmed = batchId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw BridgeError.rejected }
+        let body = try JSONEncoder().encode(["batchId": trimmed])
+        try await postAck("batches/reopen", body: body)
+    }
+
+    func clearResolvedBatches() async throws {
+        try await postAck("batches/clear-resolved", body: Data("{}".utf8))
     }
 
     func connectedTargets() async throws -> [BridgeTarget] {

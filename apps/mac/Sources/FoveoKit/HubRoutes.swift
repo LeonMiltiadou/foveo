@@ -70,7 +70,34 @@ final class HubRoutes {
             return try .json(["ok": true, "service": "foveo", "version": "0.1.0", "targetsEnabled": false,
                               "connectedClients": clients])
         case ("GET", "/batches"):
-            return try .json(["ok": true, "batches": store.read().summaries])
+            var limit = 50
+            if let rawLimit = query["limit"] as? String {
+                guard let parsed = Int(rawLimit), parsed >= 1 else { return .error(400) }
+                limit = min(parsed, 100)
+            }
+            return try .json(["ok": true, "batches": store.read().summaries(limit: limit)])
+        case ("GET", "/batches/thumbnail"):
+            let batchId = LocalInboxStore.Snapshot.batch(query.string("batchId"))
+            guard !batchId.isEmpty else { return .error(400) }
+            guard let png = try store.thumbnailData(for: batchId) else { return .error(404) }
+            return .png(png)
+        case ("POST", "/batches/resolve"):
+            let body = try request.json()
+            guard let rawId = body["batchId"] as? String else { return .error(400) }
+            let batchId = LocalInboxStore.Snapshot.batch(rawId)
+            guard !batchId.isEmpty else { return .error(400) }
+            guard let reply = try store.resolveBatch(batchId) else { return .error(404) }
+            return try .json(reply)
+        case ("POST", "/batches/reopen"):
+            let body = try request.json()
+            guard let rawId = body["batchId"] as? String else { return .error(400) }
+            let batchId = LocalInboxStore.Snapshot.batch(rawId)
+            guard !batchId.isEmpty else { return .error(400) }
+            guard let reply = try store.reopenBatch(batchId) else { return .error(404) }
+            return try .json(reply)
+        case ("POST", "/batches/clear-resolved"):
+            _ = try request.json()
+            return try .json(store.clearResolved())
         case ("GET", "/targets"): return try .json(["enabled": false, "targets": []])
         case ("POST", "/pair/create"):
             let nonce = try pairing.createNonce()
