@@ -25,8 +25,15 @@ final class LibraryIndex: ObservableObject {
         var editsDate: Date?
         /// The app and window it was taken in, when Foveo saw it happen ("Xcode · Checkout.swift").
         var source: String? = nil
+        /// Just the app part of `source`, when Foveo saw it ("Safari").
+        var sourceApp: String? = nil
         /// Pins on it that can still be edited, for "3 pins · 2 min ago".
         var pinCount = 0
+        /// Areas hidden on it (redactions), for the dark redaction badge.
+        var redactionCount = 0
+        /// A recording's keyframes that go to an agent, and its pins, in seconds.
+        var keyframes: [Double] = []
+        var pinTimes: [Double] = []
 
         var id: URL { url }
         var name: String { url.deletingPathExtension().lastPathComponent }
@@ -107,7 +114,8 @@ final class LibraryIndex: ObservableObject {
                 let loose = isLibrary && folder == nil && CaptureFile.isCapture(url)
                     && saveFolder.standardizedFileURL == libraryRoot.standardizedFileURL
                 let annotated = Markup.hasEdits(url)
-                let pinCount = annotated ? (Markup.load(for: url)?.pinCount ?? 0) : 0
+                let markup = annotated ? Markup.load(for: url) : nil
+                let video = markup?.video
                 let plan = loose ? Cleanup.plan(note: note, created: created, edited: annotated,
                                                 usedDays: usedDays, untouchedDays: untouchedDays) : nil
                 let source = [note.app, note.window].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
@@ -115,7 +123,11 @@ final class LibraryIndex: ObservableObject {
                                   annotated: annotated, sent: note.sentToAI != nil,
                                   receiptsByInbox: note.receiptsByInbox ?? [:],
                                   editsDate: annotated ? Markup.sidecarURL(for: url).modificationDate : nil,
-                                  source: source.isEmpty ? nil : source, pinCount: pinCount))
+                                  source: source.isEmpty ? nil : source, sourceApp: note.app?.nilIfBlank,
+                                  pinCount: markup?.pinCount ?? 0,
+                                  redactionCount: markup?.redactionCount ?? 0,
+                                  keyframes: video.map { edits in edits.frames.filter(edits.isSent).map(\.time) } ?? [],
+                                  pinTimes: video?.pins.map(\.time) ?? []))
             }
         }
         return items.sorted { $0.created > $1.created }

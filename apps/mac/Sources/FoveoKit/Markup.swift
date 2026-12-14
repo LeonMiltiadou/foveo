@@ -261,6 +261,9 @@ struct Markup: Codable, Equatable {
     /// Pins on a still, or on a recording's frames.
     var pinCount: Int { pins.count + (video?.pins.count ?? 0) }
 
+    /// Areas hidden on a still, or on every frame of a recording.
+    var redactionCount: Int { items.filter { $0.tool == .redact }.count + (video?.redactions.count ?? 0) }
+
     /// Whether a shot has edits kept beside it (arrows, boxes, hidden secrets).
     static func hasEdits(_ url: URL) -> Bool {
         FileManager.default.fileExists(atPath: sidecarURL(for: url).path)

@@ -1,21 +1,28 @@
 import SwiftUI
 
-/// The Foveo window: Captures and Inbox in a calm two-item sidebar, with the editor inline.
+/// The Foveo window: the branded rail (Library and Agent sections, the Hub), Captures or the AI Inbox beside
+/// it, and the editor inline.
 struct StudioView: View {
     @ObservedObject var index: LibraryIndex
     @State private var state: StudioState
     @State private var activity: InboxActivity
     @State private var selection: Set<URL>
+    /// Each notice restarts its own timer, even when the words repeat.
+    private struct Notice: Equatable {
+        let id = UUID()
+        let text: String
+    }
+    @State private var notice: Notice?
+    private let version: String?
 
     init(index: LibraryIndex, selection: Set<URL> = [], state: StudioState? = nil,
-         activity: InboxActivity? = nil, setup: BridgeSetup? = nil) {
+         activity: InboxActivity? = nil, setup: BridgeSetup? = nil, version: String? = AppVersion.current()) {
         self.index = index
+        self.version = version
         _selection = State(initialValue: selection)
         _state = State(initialValue: state ?? StudioState())
         _activity = State(initialValue: activity ?? InboxActivity())
     }
-
-    static let sidebarWidth: CGFloat = 210
 
     var body: some View {
         Group {
@@ -27,7 +34,7 @@ struct StudioView: View {
                     .id(ObjectIdentifier(video))
             } else {
                 HStack(spacing: 0) {
-                    sidebar.frame(width: Self.sidebarWidth)
+                    StudioRail(index: index, state: state, activity: activity, version: version) { notice = Notice(text: $0) }
                     Hairline(vertical: true)
                     Group {
                         switch state.page {
@@ -44,50 +51,23 @@ struct StudioView: View {
             }
         }
         .studioChrome(MacChrome.window)
+        .overlay(alignment: .bottom) {
+            if let notice {
+                Text(notice.text).font(.system(size: 12.5, weight: .medium)).multilineTextAlignment(.center)
+                    .padding(.horizontal, 14).padding(.vertical, 9).frame(maxWidth: 420)
+                    .background(MacChrome.raised, in: Capsule())
+                    .overlay(Capsule().strokeBorder(MacChrome.line2, lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
+                    .padding(.bottom, 20).allowsHitTesting(false)
+            }
+        }
+        .task(id: notice) {
+            guard notice != nil else { return }
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { notice = nil }
+        }
         .modifier(ObserveInbox(activity: activity, showBatches: true))
         .onChange(of: state.page) { selection.removeAll() }
-    }
-
-    /// Just two quiet places, Captures and Inbox, under the window's traffic lights, with the Hub at the foot.
-    private var sidebar: some View {
-        let capturesSelected: Bool = if case .captures = state.page { true } else { false }
-        return VStack(alignment: .leading, spacing: 2) {
-            Color.clear.frame(height: 40).background(WindowDragArea())
-            row("Captures", "photo.on.rectangle.angled", .captures(.all), selected: capturesSelected) {
-                Text("\(index.items.count)").font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(MacChrome.faint).opacity(index.items.isEmpty ? 0 : 1)
-            }
-            row("Inbox", "tray", .inbox, selected: state.page == .inbox) {
-                if activity.openCount > 0 {
-                    Text("\(activity.openCount)")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced)).foregroundStyle(.white)
-                        .padding(.horizontal, 6).frame(minWidth: 19, minHeight: 17)
-                        .background(FoveoTheme.accent, in: Capsule())
-                        .fixedSize()
-                }
-            }
-            Spacer(minLength: 0)
-            StudioConnection(activity: activity, showShortcut: true)
-        }
-        .padding(.horizontal, 10).padding(.bottom, 10)
-        .frame(maxHeight: .infinity)
-        .background(MacChrome.sidebar)
-    }
-
-    private func row<Trailing: View>(_ title: String, _ symbol: String, _ destination: StudioPage, selected: Bool,
-                                     @ViewBuilder trailing: () -> Trailing) -> some View {
-        Button { state.navigate(destination) } label: {
-            HStack(spacing: 9) {
-                Image(systemName: symbol).font(.system(size: 14))
-                    .foregroundStyle(selected ? FoveoTheme.accent : FoveoTheme.secondary).frame(width: 20)
-                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(FoveoTheme.ink).lineLimit(1)
-                Spacer(minLength: 0)
-                trailing()
-            }
-            .padding(.leading, 10).padding(.trailing, 8).frame(height: 30)
-        }
-        .buttonStyle(QuietButton(selected: selected))
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func inlineEditor(_ canvas: CanvasView) -> some View {
