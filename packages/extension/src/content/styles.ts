@@ -1,5 +1,7 @@
 import studio from '../shared/studio.css';
 
+// Pin Mode chrome. Colours, radii and motion come from the shared tokens in
+// studio.css (scripts/tokens.json); this file only lays them out.
 export const OVERLAY_CSS = `
 ${studio}
 /* Shadow host declarations need inner-context priority even on pages that
@@ -21,92 +23,125 @@ ${studio}
   inset: 0;
   overflow: clip;
   color: var(--ink);
-  font: 13px/1.45 var(--studio-font);
+  font: 13px/1.45 var(--font-sans);
   -webkit-font-smoothing: antialiased;
   user-select: none;
+  --seg: color-mix(in srgb, var(--ink) 5.5%, transparent);
+  --press: color-mix(in srgb, var(--ink) 9%, transparent);
+  --float: 0 0 0 .5px color-mix(in srgb, var(--ink) 5%, transparent), 0 2px 6px rgb(0 0 0 / 7%), 0 14px 36px -6px rgb(0 0 0 / 18%);
 }
+/* After a send only the receipt stays on the page. */
+.fvo-layer.is-idle > :not(.fvo-receipt) { display: none !important }
+.fvo-layer:not(.is-idle) > .fvo-receipt { display: none }
 *, *::before, *::after { box-sizing: border-box }
+svg { display: block; flex: none }
 button, textarea { font: inherit; color: inherit; border: 0; background: transparent; padding: 0; margin: 0 }
 button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
-  transition: scale .12s, box-shadow .15s;
+  transition: background-color .14s, color .14s, scale .12s, box-shadow .15s;
 }
-button:disabled { opacity: .48; cursor: default }
-button:enabled:hover { background-color: var(--hover) }
-button:enabled:active { scale: .96 }
-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
-.fvo-dock, .fvo-popover, .fvo-target-menu, .fvo-hover-pill, .fvo-toast, .fvo-start-hint {
+button:disabled { opacity: .45; cursor: default }
+button:enabled:active { scale: .97 }
+button:focus-visible { outline: 2px solid var(--coral); outline-offset: -2px }
+kbd { font: 500 11px var(--mono); padding: 1px 5px; border-radius: 5px; background: var(--seg); color: var(--ink) }
+
+/* Frosted floating chrome */
+.fvo-dock, .fvo-popover, .fvo-target-menu, .fvo-pins-menu, .fvo-start-hint, .fvo-receipt {
   position: fixed;
   width: max-content;
   max-width: calc(100% - 16px);
-  background: var(--surface);
-  border: 1px solid var(--edge);
-  box-shadow: var(--shadow);
+  background: var(--glass);
+  border: 1px solid var(--border);
+  box-shadow: var(--float);
   border-radius: 14px;
+  backdrop-filter: blur(20px) saturate(160%);
 }
-.fvo-dock, .fvo-popover, .fvo-pin, .fvo-redact-box { pointer-events: auto }
-.fvo-hover-box, .fvo-pin-ring {
-  position: fixed;
-  border: 1.5px solid var(--accent);
-  box-shadow: 0 0 0 1px #ffffff90;
-  border-radius: 5px;
-  background: transparent;
+.fvo-dock, .fvo-popover, .fvo-pin, .fvo-redact-box, .fvo-pins-menu, .fvo-receipt { pointer-events: auto }
+/* Outlines, hints and toasts never catch the mouse, even while a redaction is drawn. */
+.fvo-hover-box, .fvo-hover-pill, .fvo-pin-ring, .fvo-start-hint, .fvo-toast, .fvo-redact-preview { pointer-events: none }
+
+/* Hover: neutral ink outline. Coral is kept for what is actually pinned. */
+.fvo-hover-box, .fvo-pin-ring { position: fixed; border-radius: 6px; background: transparent }
+.fvo-hover-box {
+  display: none;
+  border: 1.5px solid var(--ink);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--surface) 55%, transparent);
 }
-.fvo-hover-box { display: none; background: color-mix(in srgb, var(--accent) 6%, transparent) }
 .fvo-hover-pill {
+  position: fixed;
   display: none;
   align-items: center;
-  gap: 9px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  font: 12px/16px var(--mono);
-  color: var(--ink);
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font: 500 11px/14px var(--mono);
+  color: var(--on-ink);
+  background: var(--ink);
+  box-shadow: 0 4px 12px -4px rgb(0 0 0 / 35%);
   white-space: nowrap;
   max-width: min(440px, 100% - 16px);
 }
-.fvo-hover-pill span, .fvo-popover-tag, .fvo-target-label, .fvo-target-option-title, .fvo-target-option-sub {
+.fvo-hover-pill span, .fvo-popover-tag, .fvo-target-option-title, .fvo-target-option-sub, .fvo-send-label,
+.fvo-mt b, .fvo-mt span, .fvo-receipt-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.fvo-hover-pill small { color: var(--muted); font: 11px/16px system-ui; padding-left: 9px; border-left: 1px solid var(--line) }
-.fvo-pin-ring { border-style: dashed; border-color: var(--pin); background: transparent }
-.fvo-region { border-width: 2px; border-radius: 2px; background: color-mix(in srgb, var(--pin) 4%, transparent); pointer-events: none }
-.fvo-pin-ring.is-resolved { border-color: var(--green) }
-.fvo-pin, .fvo-popover-num {
+.fvo-hover-pill small { opacity: .55; font: inherit }
+.fvo-pin-ring { border: 1.5px solid var(--coral); animation: fade .25s ease-out; transition: border-color .42s, background-color .42s }
+.fvo-region { background: var(--coral-soft); pointer-events: none }
+.fvo-pin-ring.is-resolved { border-color: var(--emerald) }
+.fvo-region.is-resolved { background: var(--emerald-soft) }
+
+/* The unified 24px pin: coral disc, white ring, hairline, soft shadow, mono numeral. */
+.fvo-pin, .fvo-popover-num, .fvo-mpin {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  background: var(--pin);
-  color: white;
-  font: 700 13px/1 var(--studio-font);
   border-radius: 50%;
+  background: var(--coral);
+  color: var(--on-accent);
+  font: 600 11.5px/1 var(--mono);
   font-variant-numeric: tabular-nums;
+  box-shadow: var(--collar);
 }
 .fvo-pin {
   position: fixed;
+  width: var(--pin-size);
+  height: var(--pin-size);
   translate: -50% -50%;
-  box-shadow: var(--collar);
   z-index: 1;
+  transition: background-color .42s ease, box-shadow .42s ease, scale .18s var(--spring);
 }
-.fvo-pin:enabled:hover { background: var(--pin) }
-.fvo-pin.is-resolved, .fvo-pin.is-resolved:enabled:hover, .fvo-popover-num.is-resolved { background: var(--green) }
-.fvo-pin:hover, .fvo-pin.is-active { scale: 1.1; z-index: 2 }
+.fvo-pin:enabled:hover, .fvo-pin.is-active { scale: 1.12; z-index: 2 }
 .fvo-pin:focus-visible { outline-offset: 3px }
+.fvo-pin > * { grid-area: 1 / 1 }
+.fvo-pin-n { transition: transform .25s ease, opacity .2s ease }
+.fvo-pin-ck { width: 13px; height: 13px }
+.fvo-pin-ck path { stroke-dasharray: 24; stroke-dashoffset: 24; transition: stroke-dashoffset .32s ease .16s }
+.fvo-pin.is-resolved, .fvo-popover-num.is-resolved, .fvo-mpin.is-resolved {
+  background: var(--emerald);
+  box-shadow: 0 0 0 2px var(--pin-ring), 0 0 0 3px var(--pin-hairline), 0 4px 10px -1px rgb(47 168 90 / 45%), 0 1px 2px rgb(0 0 0 / 20%);
+}
+.fvo-pin.is-resolved .fvo-pin-n { transform: scale(.3); opacity: 0 }
+.fvo-pin.is-resolved .fvo-pin-ck path { stroke-dashoffset: 0 }
+.fvo-pin.is-drop { animation: drop .56s cubic-bezier(.2,.9,.3,1.25) both }
+
+/* Note popover */
 .fvo-popover {
   display: none;
   z-index: 5;
-  width: 328px;
+  width: 300px;
+  padding: 10px;
   max-height: calc(100% - 16px);
   overflow: auto;
   overscroll-behavior: contain;
-  animation: appear .14s ease-out;
+  background: var(--surface);
+  animation: popin .18s cubic-bezier(.2,.9,.3,1.1);
 }
 .fvo-popover-head, .fvo-popover-foot, .fvo-popover-meta {
   display: flex;
@@ -115,227 +150,314 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
   justify-content: space-between;
   min-width: 0;
 }
-.fvo-popover-head { padding: 11px 11px 0 14px }
-.fvo-popover-num { flex: none; width: 22px; height: 22px; font-size: 12px }
-.fvo-popover-tag { background: var(--chrome); padding: 2px 7px; color: var(--muted); border-radius: 5px; font: 11px/16px var(--mono) }
-.fvo-icon-btn { color: var(--muted); width: 28px; height: 28px; flex: none; border-radius: 6px }
-.is-danger:enabled:hover { color: var(--pin); background: #ff686819 }
+.fvo-popover-head { margin-bottom: 8px }
+.fvo-popover-num { flex: none; width: 20px; height: 20px; font-size: 10.5px; box-shadow: 0 0 0 1.5px var(--pin-ring), 0 0 0 2.5px var(--pin-hairline) }
+.fvo-popover-tag { background: var(--seg); padding: 4px 7px; color: var(--ink); border-radius: 6px; font: 500 11.5px/1 var(--mono) }
+.fvo-icon-btn { color: var(--secondary); width: 26px; height: 26px; flex: none; border-radius: 7px }
+.fvo-icon-btn:enabled:hover { background: var(--seg); color: var(--ink) }
 .fvo-note-input {
   width: 100%;
   display: block;
-  padding: 10px 15px 14px;
-  font-size: 14px;
-  line-height: 21px;
-  min-height: 66px;
+  padding: 8px 10px;
+  font-size: 13.5px;
+  line-height: 1.4;
+  min-height: 62px;
   max-height: min(38vh, 230px);
   resize: none;
   outline: none;
   user-select: text;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  transition: border-color .15s, box-shadow .15s;
 }
-.fvo-note-input::placeholder { color: var(--muted) }
-.fvo-resolution-banner { margin: 0 14px 12px; color: var(--muted); overflow-wrap: anywhere; max-height: 22vh; overflow: auto }
-.fvo-popover-foot { border-top: 1px solid var(--line); padding: 9px 11px 9px 14px; gap: 6px }
-.fvo-hint { font-size: 11px; color: var(--muted); line-height: 1.6 }
-.fvo-hint b { font: 11px var(--mono); padding: 2px 4px; background: var(--chrome); border: 1px solid var(--line); border-radius: 4px; color: var(--ink); white-space: nowrap }
-/* Filter only the glass. The target menu stays fixed to the viewport. */
+.fvo-note-input:focus { border-color: var(--border-strong); box-shadow: 0 0 0 3px var(--seg) }
+.fvo-note-input::placeholder { color: var(--tertiary) }
+.fvo-resolution-banner {
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: var(--emerald-soft);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  max-height: 22vh;
+  overflow: auto;
+}
+.fvo-resolution-banner svg { color: var(--emerald) }
+.fvo-popover-foot { margin-top: 8px; gap: 6px }
+.fvo-hint { font-size: 11.5px; color: var(--tertiary); line-height: 1.6 }
+.fvo-hint b { font: 500 11px var(--mono); padding: 1px 5px; background: var(--seg); border-radius: 5px; color: var(--ink); white-space: nowrap }
+.fvo-save-btn { height: 28px; padding: 0 12px; border-radius: 8px; font-size: 12.5px; background: var(--ink); color: var(--on-ink) }
+.fvo-save-btn:enabled:hover { background: color-mix(in srgb, var(--ink) 84%, var(--bg)) }
+
+/* Toolbar: [● N pins ▾] [Pin | Redact] · [Copy] [Send to agent ▾] × */
+.fvo-dock {
+  z-index: 3;
+  inset: auto 0 22px;
+  margin: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  white-space: nowrap;
+  cursor: grab;
+  touch-action: none;
+  transition: box-shadow .2s;
+}
+/* Filter only the glass: a filtered dock would trap the fixed target menu inside it. */
+.fvo-dock { background: transparent; backdrop-filter: none }
 .fvo-dock::before {
   content: '';
   position: absolute;
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  background: color-mix(in srgb, var(--surface) 90%, transparent);
-  backdrop-filter: blur(20px);
+  background: var(--glass);
+  backdrop-filter: blur(20px) saturate(160%);
 }
-.fvo-dock {
-  background: transparent;
-  z-index: 3;
-  inset: auto 0 22px;
-  margin: auto;
+.fvo-dock.is-dragging { cursor: grabbing; box-shadow: var(--float), 0 24px 50px -12px rgb(0 0 0 / 28%) }
+.fvo-dock-btn {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--ink);
+  flex: none;
+}
+.fvo-dock-btn:enabled:hover, .fvo-dock-btn[aria-expanded="true"] { background: var(--seg) }
+.fvo-dock-btn.is-icon { width: 32px; padding: 0; color: var(--secondary) }
+.fvo-dock-btn.is-icon:enabled:hover { color: var(--ink) }
+.fvo-count { font-variant-numeric: tabular-nums }
+.fvo-count[aria-busy=true] { opacity: .6 }
+.fvo-chev { color: var(--tertiary); margin-left: -2px; display: flex }
+.fvo-tools { display: flex; padding: 2px; border-radius: 10px; background: var(--seg); flex: none }
+.fvo-tools .fvo-dock-btn { height: 28px; padding: 0 10px; border-radius: 8px; gap: 6px; color: var(--secondary) }
+.fvo-tools .fvo-dock-btn:enabled:hover { background: transparent; color: var(--ink) }
+.fvo-tools .fvo-dock-btn.is-active, .fvo-tools .fvo-dock-btn.is-active:enabled:hover {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 10%), 0 0 0 .5px var(--border-strong);
+}
+.fvo-divider { width: 1px; height: 18px; background: var(--border-strong); margin: 0 5px; flex: none }
+
+/* Status dots: hollow queued, solid coral open, half coral read, emerald done. */
+.fvo-dot, .fvo-target-option-dot {
+  position: relative;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.fvo-dot.is-wait { box-shadow: inset 0 0 0 1.5px var(--tertiary) }
+.fvo-dot.is-open { background: var(--coral); box-shadow: 0 0 0 2.5px var(--coral-soft) }
+.fvo-dot.is-read { box-shadow: inset 0 0 0 1.5px var(--coral); background: linear-gradient(90deg, var(--coral) 50%, transparent 50%) }
+.fvo-dot.is-read::after { content: ''; position: absolute; inset: -3px; border-radius: 50%; border: 1.5px solid var(--coral); animation: ping 1.1s ease-out infinite }
+.fvo-dot.is-done { background: var(--emerald); color: #fff }
+.fvo-target-option-dot { width: 8px; height: 8px; background: var(--tertiary) }
+.fvo-target-option-dot.is-live { background: var(--emerald) }
+.fvo-target-option-dot.is-idle { background: transparent; box-shadow: inset 0 0 0 1.5px var(--tertiary) }
+
+/* Send split button. Ink, never coral: coral belongs to pins. */
+.fvo-send-group { display: flex; margin-left: 2px; border-radius: 9px; background: var(--ink); color: var(--on-ink); flex: none; max-width: min(280px, 46vw) }
+.fvo-send-group .fvo-dock-btn { color: var(--on-ink); min-width: 0 }
+.fvo-send-btn { padding: 0 11px 0 10px; border-radius: 9px; min-width: 0 }
+.fvo-target-picker { display: flex }
+.fvo-target-picker .fvo-target-trigger {
+  width: 26px;
+  padding: 0;
+  border-radius: 0 9px 9px 0;
+  border-left: 1px solid color-mix(in srgb, var(--on-ink) 20%, transparent);
+}
+.fvo-send-group:has(.fvo-target-picker) .fvo-send-btn { border-radius: 9px 0 0 9px }
+.fvo-send-group .fvo-dock-btn:enabled:hover, .fvo-target-picker.is-open .fvo-target-trigger { background: color-mix(in srgb, var(--ink) 84%, var(--bg)) }
+.fvo-send-group .fvo-dock-btn:disabled { opacity: .55 }
+/* Sent is not resolved: the check stays ink. Emerald is kept for resolved pins. */
+.fvo-send-group.is-success .fvo-send-btn:disabled { opacity: 1 }
+.fvo-target-chevron { display: flex; transition: rotate .15s }
+.fvo-target-picker.is-open .fvo-target-chevron { rotate: 180deg }
+.fvo-send-btn[aria-busy=true]:disabled { opacity: .8 }
+.fvo-spin { width: 13px; height: 13px; border: 1.5px solid color-mix(in srgb, var(--on-ink) 35%, transparent); border-top-color: var(--on-ink); border-radius: 50%; animation: spin .65s linear infinite }
+.fvo-cdot { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--on-ink) 60%, transparent) }
+
+/* Menus from the toolbar */
+.fvo-target-menu, .fvo-pins-menu {
+  display: none;
+  z-index: 6;
+  padding: 6px;
+  width: 272px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  text-align: left;
+  color: var(--ink);
+  background: var(--surface);
+  cursor: default;
+}
+.fvo-target-menu.is-open, .fvo-pins-menu.is-open { display: block; animation: popin .16s cubic-bezier(.2,.9,.3,1.1) }
+.fvo-menu-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--tertiary);
+}
+.fvo-menu-count { font-family: var(--mono); letter-spacing: 0 }
+.fvo-menu-list { max-height: 248px; overflow-y: auto }
+.fvo-menu-item, .fvo-target-option {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  padding: 6px;
-  font-size: 12px;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 9px;
+  text-align: left;
+  min-width: 0;
+  justify-content: flex-start;
 }
-.fvo-mark { flex: none; margin-right: 2px }
+.fvo-menu-item:enabled:hover, .fvo-target-option:enabled:hover { background: var(--seg) }
+.fvo-mpin { width: 20px; height: 20px; font-size: 10.5px; flex: none; box-shadow: 0 0 0 1.5px var(--pin-ring), 0 0 0 2.5px var(--pin-hairline) }
+.fvo-mt { flex: 1; min-width: 0; display: grid }
+.fvo-mt b { font-weight: 500; font-size: 13px }
+.fvo-mt b.is-empty { color: var(--tertiary); font-weight: 400 }
+.fvo-mt span { font: 11px var(--mono); color: var(--secondary) }
+.fvo-menu-empty { padding: 12px 8px 14px; color: var(--secondary); font-size: 12.5px; white-space: normal }
+.fvo-menu-foot { display: flex; gap: 6px; padding: 6px 2px 2px; margin-top: 4px; border-top: 1px solid var(--border) }
+.fvo-menu-foot button { flex: 1; height: 32px; border-radius: 8px; font-size: 13px; color: var(--secondary) }
+.fvo-menu-foot button:enabled:hover { background: var(--seg); color: var(--ink) }
+/* Destructive stays neutral until armed, then red. Never coral. */
+.fvo-menu-foot .fvo-clear-btn.is-armed, .fvo-menu-foot .fvo-clear-btn.is-armed:enabled:hover { background: var(--danger); color: #fff }
+.fvo-target-option { justify-content: space-between }
+.fvo-target-option.is-selected .fvo-target-option-check { color: var(--ink) }
+.fvo-target-option-main { min-width: 0; flex: 1 }
+.fvo-target-option-row { display: flex; gap: 8px; align-items: center; font-size: 13px }
+.fvo-target-option-sub { display: block; color: var(--secondary); font-weight: 400; margin-top: 1px; font-size: 11px }
+.fvo-target-menu-divider { height: 1px; background: var(--border); margin: 5px }
+.fvo-target-empty { color: var(--secondary); padding: 10px 8px; overflow-wrap: anywhere; white-space: normal; font-size: 12.5px }
+
+/* Start hint and toasts sit beside the toolbar */
 .fvo-start-hint {
   z-index: 2;
-  padding: 6px 12px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-  background: color-mix(in srgb, var(--surface) 94%, transparent);
-  backdrop-filter: blur(16px);
-  pointer-events: none;
-  animation: appear .16s ease-out;
-}
-.fvo-start-hint[hidden] { display: none !important }
-.fvo-drag-handle { touch-action: none; cursor: grab; padding: 8px 4px; display: flex; color: var(--tertiary) }
-.fvo-drag-handle:active { cursor: grabbing }
-.fvo-status-pill {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  padding: 6px 11px;
+  border-radius: 999px;
   font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
-  padding: 4px 8px 4px 4px;
+  color: var(--secondary);
+  pointer-events: none;
+  white-space: nowrap;
+  animation: fade .2s ease-out;
 }
-.fvo-tools {
-  display: inline-flex;
+.fvo-start-hint b { color: var(--ink); font-weight: 500 }
+.fvo-start-hint[hidden] { display: none !important }
+.fvo-toast {
+  position: fixed;
+  z-index: 4;
+  display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 10px;
-  background: var(--chrome);
-  border: 1px solid var(--line);
-}
-.fvo-tools .fvo-dock-btn {
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 8px;
-  color: var(--muted);
-  font-weight: 550;
-}
-.fvo-tools .fvo-dock-btn:enabled:hover { color: var(--ink); background: transparent }
-.fvo-tools .fvo-dock-btn.is-active, .fvo-tools .fvo-dock-btn.is-active:enabled:hover {
-  background: light-dark(var(--surface), #2f2f35);
-  color: var(--ink);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 10%), 0 0 0 0.5px var(--line);
-}
-.fvo-tools .fvo-dock-btn.is-active svg { color: var(--accent) }
-.fvo-dot, .fvo-target-option-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tertiary); flex: none }
-.is-connected, .is-live { background: var(--green) }
-.is-unauthorized, .is-idle { background: var(--queued) }
-.fvo-divider { height: 18px; width: 1px; background: var(--line); margin: 0 3px }
-.fvo-dock-btn, .fvo-save-btn { height: 32px; padding: 0 10px; white-space: nowrap; border-radius: 9px }
-.fvo-dock-btn.is-icon { width: 32px; padding: 0; color: var(--muted) }
-.fvo-dock-btn.is-subtle { color: var(--muted); font-weight: 550 }
-.fvo-dock-btn.is-subtle:enabled:hover { color: var(--ink) }
-.fvo-dock-btn[hidden] { display: none !important }
-.fvo-save-btn, .fvo-dock-btn.is-primary {
+  gap: 8px;
+  max-width: calc(100% - 16px);
+  padding: 7px 13px 7px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--on-ink);
   background: var(--ink);
-  color: var(--inverse);
-  box-shadow: 0 1px 2px #0001;
+  box-shadow: var(--float);
+  opacity: 0;
+  translate: 0 6px;
+  scale: .97;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity .2s, translate .25s var(--spring), scale .25s var(--spring), visibility .2s;
 }
-.fvo-dock-btn.is-primary:disabled {
-  background: var(--hover);
-  color: var(--muted);
-  box-shadow: none;
-  opacity: 1;
+.fvo-toast.is-visible { opacity: 1; translate: 0; scale: 1; visibility: visible }
+.fvo-toast::before { content: ''; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--tertiary) }
+.fvo-toast.is-success::before { background: var(--on-ink) }
+.fvo-toast.is-warn::before { background: var(--coral) }
+
+/* Post-send receipt pill */
+.fvo-receipt {
+  inset: auto 0 22px;
+  margin: auto;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  animation: popin .22s cubic-bezier(.2,.9,.3,1.1);
 }
-.fvo-save-btn { height: 29px; font-size: 12px }
-.fvo-save-btn:enabled:hover, .fvo-dock-btn.is-primary:enabled:hover {
-  background: color-mix(in srgb, var(--ink) 90%, var(--paper));
-}
-.fvo-save-btn:focus-visible, .fvo-dock-btn.is-primary:focus-visible { outline-offset: 1px }
-.fvo-send-btn.is-success { opacity: 1 }
-.fvo-send-btn[aria-busy=true] { opacity: 1 }
-.fvo-send-btn[aria-busy=true]::before {
-  content: ''; width: 12px; height: 12px; border: 1.5px solid var(--tertiary);
-  border-top-color: currentColor; border-radius: 50%; animation: spin .65s linear infinite;
-}
-.fvo-done-btn { background: transparent; border: 1px solid var(--line); color: var(--ink); font-weight: 550 }
-.fvo-target-trigger { background-color: var(--chrome); border: 1px solid var(--line) }
-.fvo-copy-btn { min-width: 74px }
+.fvo-receipt-text { max-width: 260px; font-variant-numeric: tabular-nums }
+.fvo-receipt-view { height: 26px; padding: 0 10px; border-radius: 999px; background: var(--seg); font-size: 12px }
+.fvo-receipt-view:enabled:hover { background: var(--press) }
+.fvo-receipt-close { width: 26px; height: 26px; border-radius: 50%; color: var(--secondary) }
+.fvo-receipt-close:enabled:hover { background: var(--seg); color: var(--ink) }
+
+/* Redaction: a solid block, the same one the screenshot gets. */
 .fvo-layer.is-drawing { pointer-events: auto; cursor: crosshair }
 .fvo-redact-preview, .fvo-redact-box {
   position: fixed;
-  border: 1.5px dashed white;
-  background: #1d1d1f;
-  box-shadow: 0 0 0 1px #0006;
-
-  border-radius: 5px;
+  background: #000;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 6%);
 }
-.fvo-redact-preview { display: none }
+.fvo-redact-preview { display: none; opacity: .82 }
+.fvo-redact-box { animation: redin .28s cubic-bezier(.2,.9,.3,1.1) }
+.fvo-pin-ring.fvo-region:not(.is-resolved) { border-style: solid }
 .fvo-redact-label {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
-  color: white;
-  font: 600 11px/1 system-ui;
-  text-shadow: 0 1px 3px black;
+  color: rgb(255 255 255 / 55%);
+  font: 500 11px/1 var(--font-sans);
+  letter-spacing: .02em;
 }
 .fvo-redact-remove {
   position: absolute;
-  top: -1px;
-  right: -1px;
-  width: 23px;
-  height: 23px;
-  font-size: 17px;
-  background: var(--surface);
-  border: 1px solid white;
-  border-radius: 6px;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  font-size: 15px;
+  color: #fff;
+  border-radius: 5px;
+  background: rgb(255 255 255 / 14%);
   opacity: 0;
 }
-.fvo-redact-box:hover button, .fvo-redact-remove:focus-visible { opacity: 1; background: var(--surface) }
-.fvo-target-trigger { max-width: min(175px, 70vw) }
-.fvo-target-trigger svg { flex: none }
-.fvo-target-trigger.is-targeted, .fvo-target-picker.is-open .fvo-target-trigger { color: var(--accent) }
-.fvo-target-chevron { transition: rotate .15s }
-.fvo-target-picker.is-open .fvo-target-chevron { rotate: 180deg }
-.fvo-target-menu {
-  display: none;
-  padding: 6px;
-  width: 288px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  text-align: left;
-  border-radius: 13px;
-}
-.fvo-target-menu.is-open { display: block; animation: appear .14s ease-out }
-.fvo-target-option {
-  display: flex;
-  width: 100%;
-  justify-content: space-between;
-  padding: 9px 10px;
-  border-radius: 8px;
-  text-align: left;
-}
-.fvo-target-option.is-selected { color: var(--accent); background: var(--chrome) }
-.fvo-target-option-main { min-width: 0 }
-.fvo-target-option-row { display: flex; gap: 8px; align-items: center; font-size: 13px }
-.fvo-target-option-sub { display: block; color: var(--muted); font-weight: 400; margin-top: 2px; font-size: 11px }
-.fvo-target-menu-divider { height: 1px; background: var(--line); margin: 5px }
-.fvo-target-empty { color: var(--muted); padding: 10px; overflow-wrap: anywhere }
-.fvo-toast {
-  background: var(--ink);
-  color: var(--inverse);
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 12px;
-  padding: 10px 15px;
-  overflow-wrap: anywhere;
-  border-radius: 12px;
-  opacity: 0;
-  translate: 0 4px;
-  visibility: hidden;
-  transition: opacity .16s, translate .16s, visibility .16s;
-}
-.fvo-toast.is-visible { opacity: 1; translate: 0; visibility: visible }
-.fvo-toast::before { content: ''; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent) }
-.fvo-toast.is-success::before { background: var(--green) }
+.fvo-redact-box:hover button, .fvo-redact-remove:focus-visible { opacity: 1 }
+.fvo-redact-remove:enabled:hover { background: rgb(255 255 255 / 26%) }
+
 @keyframes spin { to { rotate: 360deg } }
-@keyframes appear { from { opacity: 0; translate: 0 3px } }
-@media (max-width: 720px) {
-  .fvo-dock-btn { padding: 0 7px }
-  .fvo-dock-btn[data-tool] svg { display: none }
-  .fvo-status-pill { padding-inline: 4px }
+@keyframes fade { from { opacity: 0 } }
+@keyframes popin { from { opacity: 0; translate: 0 4px; scale: .98 } }
+@keyframes ping { from { scale: .7; opacity: .7 } to { scale: 1.5; opacity: 0 } }
+@keyframes redin { from { clip-path: inset(0 100% 0 0) } to { clip-path: inset(0) } }
+@keyframes drop {
+  0% { transform: translateY(-18px) scale(.35); opacity: 0 }
+  55% { transform: translateY(2px) scale(1.1); opacity: 1 }
+  78% { transform: translateY(-1px) scale(.96) }
+  100% { transform: none }
 }
-@media (max-width: 600px) {
-  .fvo-dock { bottom: 8px; gap: 3px }
-  .fvo-divider, .fvo-mark { display: none }
+@media (max-width: 640px) {
+  .fvo-dock .fvo-lh, .fvo-start-hint .fvo-hx { display: none }
+  .fvo-tools .fvo-dock-btn { padding: 0 8px }
+  .fvo-copy-btn { width: 32px; padding: 0 }
+  .fvo-dock { bottom: 8px }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before { animation: none !important; transition: none !important }
+  *, *::before, *::after { animation: none !important; transition: none !important }
 }
 `;

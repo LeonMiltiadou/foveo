@@ -2,7 +2,7 @@
 
 Manifest V3 Chrome extension for live webpage pinning, irreversible pixel redaction, and DOM/component inspection (`Alt+Shift+P`).
 
-Use **Copy Prompt** standalone with zero setup, or pair with **Foveo for Mac** or `npx foveo init` to send annotated PNG screenshots directly to your AI coding agent over MCP.
+Use **Copy** standalone with zero setup, or pair with **Foveo for Mac** or `npx foveo init` to send annotated PNG screenshots directly to your AI coding agent over MCP.
 
 ## Build & Load Unpacked
 

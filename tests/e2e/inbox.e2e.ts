@@ -150,6 +150,12 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
     await page.goto(daemon.baseUrl + '/pair#' + nonce);
     await expect(page.locator('#fvo-pair-root')).toHaveAttribute('data-state', 'paired');
     expect(new URL(page.url()).hash).toBe('');
+    // Keep open stops the auto-close countdown, so this tab stays for the rest of the journey.
+    await page.locator('#fvo-pair-keep').click();
+    await expect(page.locator('#fvo-pair-countdown')).toHaveText('Tab kept open');
+    await expect(page.locator('#fvo-pair-keep')).toBeHidden();
+    await page.waitForTimeout(3_500);
+    expect(page.isClosed()).toBe(false);
     expect((await request('/pair/redeem', { code })).status).toBe(401);
     expect((await (await request('/devices')).json()).devices).toHaveLength(1);
     const siteUrl = site.resolvedUrls!.local[0];
@@ -159,7 +165,8 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
     const cdp = await browser.context.newCDPSession(page);
     await browser.serviceWorker.evaluate(() => chrome.action.openPopup());
     const popup = await inspectPopup(cdp, browser.extensionId);
-    const states = () => popup.evaluate('Array.from(document.querySelectorAll(".receipt-status"), el => el.textContent)');
+    // Status lines read "Queued", "Cursor is reading" or "Resolved · just now".
+    const states = () => popup.evaluate('Array.from(document.querySelectorAll(".receipt-status"), el => el.textContent.split(" · ")[0])');
     const first = await capture('Checkout');
     expect(await batches()).toMatchObject([{
       batchId: '#1', status: 'queued', pinCount: 0, prompt: first.prompt,
@@ -170,7 +177,7 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
     const health = await (await request('/health')).json();
     expect(health.connectedClients).toContainEqual({ name: 'Cursor', version: '1.0', lastSeenAt: expect.any(String) });
     expect((await batches())[0]).toMatchObject({ status: 'read', readBy: 'Cursor', readAt: expect.any(String) });
-    await expect.poll(states).toEqual(['Read by Cursor']);
+    await expect.poll(states).toEqual(['Cursor is reading']);
     await call(cursor, 'resolve_pins', { batchId: '#1' });
     expect((await batches())[0].status).toBe('resolved');
     await expect.poll(states).toEqual(['Resolved']);
@@ -182,37 +189,36 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
     expect((await batches()).map((b: {status: string}) => b.status)).toEqual(['queued', 'queued', 'resolved']);
     await call(cursor, 'get_pins', { batchId: '#2' });
     await call(other, 'get_pins', { batchId: '#2' });
-    await expect.poll(states).toEqual(['Queued', 'Read by Cursor', 'Resolved']);
+    await expect.poll(states).toEqual(['Queued', 'Cursor is reading', 'Resolved']);
     expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(true);
     expect(await popup.evaluate('document.querySelector("#settings-btn").hidden')).toBe(false);
-    expect(await popup.evaluate('Array.from(document.querySelectorAll("#receipts > div"), row => row.querySelectorAll("button").length)'))
-      .toEqual([1, 1, 0]);
+    // Each row is the page, its pins and a status dot: hollow, half coral, emerald.
+    expect(await popup.evaluate('Array.from(document.querySelectorAll("#receipts > .row .sd"), dot => dot.className)'))
+      .toEqual(['sd queued', 'sd read', 'sd resolved']);
+    expect(await popup.evaluate('document.querySelector("#receipts").textContent')).not.toMatch(/#\d/);
     await popup.fits('inbox');
     expect(await popup.evaluate('getComputedStyle(document.querySelector("#toggle-btn")).backgroundColor'))
-      .toBe('rgb(29, 29, 31)');
+      .toBe('rgb(224, 82, 60)');
     await popup.evaluate('document.querySelector("#settings-btn").click()');
     expect(await popup.evaluate('document.querySelector("#main-view").hidden')).toBe(true);
-    expect(await popup.evaluate('document.querySelector("#setup").open')).toBe(true);
     await popup.fits('editors');
-    const setupCopy = await popup.evaluate('document.querySelector("#setup-copy")?.textContent ?? ""');
+    const setupCopy = await popup.evaluate('document.querySelector("#config").textContent');
     expect(setupCopy).toContain('Pair Browser');
     expect(setupCopy).toContain('npx foveo init');
     expect(setupCopy).not.toContain('pair from source');
-    const [cursorLink, vscode] = await popup.evaluate('Array.from(document.querySelectorAll(".editors a"), a => a.href)');
-    const editorContainer = process.platform === 'darwin' ? '.mac-setup' : '.cli-setup';
-    expect(await page.locator(`${editorContainer} a[href^="cursor:"]`).getAttribute('href')).toBe(cursorLink);
-    expect(await page.locator(`${editorContainer} a[href^="vscode:"]`).getAttribute('href')).toBe(vscode);
-    const expectedRelay = process.platform === 'darwin'
-      ? { command: '/Applications/Foveo.app/Contents/MacOS/foveo-mcp', args: [] }
-      : { command: 'npx', args: ['-y', 'foveo'] };
+    // The Cursor and VS Code choices start the cross-platform relay, the same links the website offers.
+    const [cursorLink, vscode] = await popup.evaluate('[document.querySelector("#cursor").href, document.querySelector("#vscode").href]');
+    expect(await page.locator('.cli-setup a[href^="cursor:"]').getAttribute('href')).toBe(cursorLink);
+    expect(await page.locator('.cli-setup a[href^="vscode:"]').getAttribute('href')).toBe(vscode);
+    const expectedRelay = { command: 'npx', args: ['-y', 'foveo'] };
     const parsedCursor = new URL(cursorLink);
     expect(parsedCursor.searchParams.get('name')).toBe('foveo');
     expect(JSON.parse(atob(parsedCursor.searchParams.get('config')!))).toEqual(expectedRelay);
     expect(JSON.parse(decodeURIComponent(vscode.split('?')[1]))).toEqual({ name: 'foveo', type: 'stdio', ...expectedRelay });
     await popup.evaluate('document.querySelector("#back-btn").click()');
     expect(await popup.evaluate('document.querySelector("#main-view").hidden')).toBe(false);
-    await popup.evaluate('document.querySelectorAll("#receipts button")[0].click()');
-    await expect.poll(() => popup.evaluate('document.querySelectorAll("#receipts button")[0].textContent')).toBe('Copied');
+    await popup.evaluate('document.querySelector("#receipts .row").click()');
+    await expect.poll(() => popup.evaluate('document.querySelector("#receipts .receipt-status").textContent')).toBe('Copied prompt');
     await popup.evaluate('window.close()');
     await page.bringToFront();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(latest.prompt);
@@ -230,11 +236,10 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
       await dark.serviceWorker.evaluate(() => chrome.action.openPopup());
       const view = await inspectPopup(session, dark.extensionId);
       await expect.poll(() => view.evaluate('document.querySelectorAll(".receipt-status").length')).toBe(3);
-      expect(await view.evaluate('getComputedStyle(document.documentElement).backgroundColor')).toBe('rgb(22, 22, 24)');
+      expect(await view.evaluate('getComputedStyle(document.documentElement).backgroundColor')).toBe('rgb(21, 21, 24)');
       expect(await view.evaluate('getComputedStyle(document.querySelector("#toggle-btn")).backgroundColor'))
-        .toBe('rgb(245, 245, 247)');
-      expect(await view.evaluate('Array.from(document.querySelectorAll("#receipts > div"), row => row.querySelectorAll("button").length)'))
-        .toEqual([1, 1, 0]);
+        .toBe('rgb(224, 82, 60)');
+      expect(await view.evaluate('document.querySelectorAll("#receipts > .row").length')).toBe(3);
       await view.fits('inbox-dark');
       await view.evaluate('document.querySelector("#settings-btn").click()');
       await view.fits('settings-dark');
@@ -341,7 +346,7 @@ test('enriched GET /batches, authenticated thumbnails, and resolve / reopen / cl
     });
     const popupPage = await browser.context.newPage();
     await popupPage.goto(`chrome-extension://${browser.extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
-    await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+    await expect(popupPage.locator('#status-badge')).toHaveText('Hub ready');
 
     const appPage = await browser.context.newPage();
     await appPage.setViewportSize({ width: 1100, height: 640 });

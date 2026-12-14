@@ -1,5 +1,6 @@
 import { batchPrompt } from '../../../mcp/src/prompt';
 import type {
+  BatchStatusResult,
   BoundingBox,
   PlacedPin,
   ViewPosition,
@@ -18,6 +19,34 @@ import { networkErrors } from '../../../mcp/src/network';
 import { currentView, takeSnapshot, canReuse, type Snapshot } from './captures';
 import { regionContext, extractElementContext, formatElementPill, formatStandalonePrompt } from './domContext';
 import { OVERLAY_CSS } from './styles';
+import { collectRedactedText, scrubDeep } from './redactScrub';
+
+// Stroke icons shared by the toolbar, menus and receipt (24px grid).
+const ICON = {
+  pin: '<path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>',
+  redact: '<rect x="3" y="8" width="18" height="8" rx="1.6" fill="currentColor" stroke="none"/><path d="M3 19.5h8" opacity=".5"/>',
+  copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2.5"/><path d="M15.5 8.5V6A2.5 2.5 0 0 0 13 3.5H6A2.5 2.5 0 0 0 3.5 6v7A2.5 2.5 0 0 0 6 15.5h2.5"/>',
+  send: '<path d="M5 12h13M13 6l6 6-6 6"/>',
+  chev: '<path d="m6.5 9.5 5.5 5.5 5.5-5.5"/>',
+  x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  plug: '<path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0z"/><path d="M12 16v5"/>',
+  trash: '<path d="M4.5 7h15M10 11v6M14 11v6M6.5 7l.8 12a2 2 0 0 0 2 1.9h5.4a2 2 0 0 0 2-1.9l.8-12M9.5 7V4.8a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V7"/>',
+} as const;
+
+function icon(name: keyof typeof ICON, size = 15, stroke = 1.8): string {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+interface SentBatch {
+  batchId: string;
+  pins: PinWithElement[];
+  redactions: RedactionBox[];
+  status: 'queued' | 'read' | 'resolved';
+  readBy?: string;
+}
 
 interface PinWithElement extends LocalPin {
   placed: PlacedPin;
@@ -78,7 +107,7 @@ class FoveoOverlay {
   private static readonly AUTO_EXIT_DELAY_MS = 2600;
 
   private active = false;
-  private tool: 'pin' | 'region' | 'redact' = 'pin';
+  private tool: 'pin' | 'redact' = 'pin';
   private bridgeState: BridgeConnectionState = 'unconfigured';
   private pins: PinWithElement[] = [];
   private redactions: RedactionBox[] = [];
@@ -103,8 +132,17 @@ class FoveoOverlay {
   private targetMenuOpen = false;
   private targetPickerEl: HTMLDivElement | null = null;
   private targetTriggerBtn: HTMLButtonElement | null = null;
-  private targetLabelEl: HTMLSpanElement | null = null;
   private targetMenuEl: HTMLDivElement | null = null;
+
+  // Pins menu (list, jump to a pin, two-step Clear all)
+  private pinsMenuOpen = false;
+  private clearArmed = false;
+  private pinNodes = new Map<string, { btn: HTMLButtonElement; ring: HTMLDivElement }>();
+
+  // Post-send receipt: the last batch, kept after Pin Mode exits.
+  private lastSent: SentBatch | null = null;
+  private receiptTimer: number | null = null;
+  private copiedTimer: number | null = null;
 
   // Pin and Redact share one drag gesture.
   private dragStart: { x: number; y: number } | null = null;
@@ -133,9 +171,11 @@ class FoveoOverlay {
   private startHintEl!: HTMLDivElement;
   private statusDot!: HTMLSpanElement;
   private pinCountLabel!: HTMLSpanElement;
+  private pinsBtn!: HTMLButtonElement;
+  private pinsMenu!: HTMLDivElement;
+  private receiptEl!: HTMLDivElement;
   private sendBtn!: HTMLButtonElement;
   private copyBtn!: HTMLButtonElement;
-  private clearBtn!: HTMLButtonElement;
   private doneBtn!: HTMLButtonElement;
   private toastEl!: HTMLDivElement;
 
@@ -196,8 +236,8 @@ class FoveoOverlay {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
         </button>
       </div>
-      <textarea class="fvo-note-input" aria-label="Pin note" placeholder="Add a note or question"></textarea>
       <div class="fvo-resolution-banner" style="display:none"></div>
+      <textarea class="fvo-note-input" aria-label="Pin note" placeholder="What should change here?"></textarea>
       <div class="fvo-popover-foot">
         <span class="fvo-hint"><b>Enter</b> save · <b>Esc</b> cancel</span>
         <button type="button" class="fvo-save-btn">Save</button>
@@ -232,7 +272,11 @@ class FoveoOverlay {
     this.noteInput.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.isComposing) return;
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        this.commitActivePopover(false);
+        this.sendOrCopy();
+      } else if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         this.commitActivePopover(false);
       } else if (e.key === 'Escape') {
@@ -244,93 +288,96 @@ class FoveoOverlay {
     // Floating command bar
     this.dock = document.createElement('div');
     this.dock.className = 'fvo-dock';
+    this.dock.setAttribute('role', 'toolbar');
+    this.dock.setAttribute('aria-label', 'Foveo Pin Mode');
     this.dock.innerHTML = `
-      <div class="fvo-drag-handle" title="Drag Foveo toolbar">
-        <svg width="10" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="7" r="1.2"/><circle cx="8.5" cy="7" r="1.2"/><circle cx="3.5" cy="11" r="1.2"/><circle cx="8.5" cy="11" r="1.2"/></svg>
-      </div>
-      <svg class="fvo-mark" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-label="Foveo" role="img">
-        <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="2"/>
-        <circle cx="12" cy="12" r="6" stroke="currentColor" stroke-width="2"/>
-        <circle cx="12" cy="12" r="3" fill="var(--pin)"/>
-      </svg>
-      <div class="fvo-status-pill" title="Local MCP bridge status">
-        <span class="fvo-dot"></span>
-        <span class="fvo-count">0 pins</span>
-      </div>
-      <div class="fvo-tools" role="group" aria-label="Tools">
-        <button type="button" class="fvo-dock-btn" data-tool="pin" title="Click an element or drag a region">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 3l16 9-7 1-3 7zM14 15l5 6"/></svg>
-          Pin
-        </button>
-        <button type="button" class="fvo-dock-btn" data-tool="region" title="Drag to pin a region">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3" stroke-dasharray="4 2"/></svg>
-          Region
-        </button>
-        <button type="button" data-tool="redact" class="fvo-dock-btn fvo-blur-btn" title="Drag to redact sensitive areas" aria-pressed="false">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="14" rx="3" stroke-dasharray="3 3"/><path d="M7 12h10" stroke-width="4"/></svg>
-          Redact
-        </button>
-      </div>
-      <div class="fvo-divider"></div>
-      <button type="button" class="fvo-dock-btn is-primary fvo-send-btn" disabled>Send to Agent</button>
-      <button type="button" class="fvo-dock-btn fvo-copy-btn" title="Copy prompt with element details" disabled>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M16 5V4a2 2 0 0 0-2-2H5a3 3 0 0 0-3 3v9a2 2 0 0 0 2 2h1"/></svg>
-        <span>Copy</span>
+      <button type="button" class="fvo-dock-btn fvo-pins-btn" aria-haspopup="menu" aria-expanded="false" title="Pins on this page">
+        <span class="fvo-dot is-wait"></span><span class="fvo-count">No pins</span><span class="fvo-chev">${icon('chev', 13, 2)}</span>
       </button>
-      <button type="button" class="fvo-dock-btn is-icon is-danger fvo-clear-btn" title="Clear pins" aria-label="Clear pins" hidden disabled>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
-      </button>
-      <button type="button" class="fvo-dock-btn fvo-done-btn">Done</button>
+      <div class="fvo-tools" role="group" aria-label="Tool">
+        <button type="button" class="fvo-dock-btn" data-tool="pin" aria-pressed="true" title="Pin (P) · click anything, or drag a region">${icon('pin')}<span class="fvo-lh">Pin</span></button>
+        <button type="button" class="fvo-dock-btn fvo-blur-btn" data-tool="redact" aria-pressed="false" title="Redact (R) · drag over anything private">${icon('redact')}<span class="fvo-lh">Redact</span></button>
+      </div>
+      <span class="fvo-divider"></span>
+      <button type="button" class="fvo-dock-btn fvo-copy-btn" title="Copy prompt and screenshot" disabled>${icon('copy')}<span class="fvo-lh">Copy</span></button>
+      <div class="fvo-send-group">
+        <button type="button" class="fvo-dock-btn fvo-send-btn" disabled></button>
+      </div>
+      <button type="button" class="fvo-dock-btn is-icon fvo-done-btn" title="Exit Pin Mode (Esc)" aria-label="Exit Pin Mode">${icon('x', 15, 2)}</button>
     `;
 
     this.startHintEl = document.createElement('div');
     this.startHintEl.className = 'fvo-start-hint';
-    this.startHintEl.textContent = 'Click to pin or drag a box · Esc to exit';
+
+    this.pinsMenu = document.createElement('div');
+    this.pinsMenu.className = 'fvo-pins-menu';
+    this.pinsMenu.setAttribute('role', 'menu');
+    this.pinsMenu.setAttribute('aria-label', 'Pins on this page');
+
+    this.receiptEl = document.createElement('div');
+    this.receiptEl.className = 'fvo-receipt';
+    this.receiptEl.setAttribute('role', 'status');
+    this.receiptEl.innerHTML = `
+      <span class="fvo-dot is-wait"></span>
+      <span class="fvo-receipt-text"></span>
+      <button type="button" class="fvo-receipt-view">View</button>
+      <button type="button" class="fvo-receipt-close" aria-label="Dismiss">${icon('x', 13, 2)}</button>
+    `;
+    this.receiptEl.querySelector('.fvo-receipt-view')!.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.reviewLastSent();
+    });
+    this.receiptEl.querySelector('.fvo-receipt-close')!.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.dismissReceipt();
+    });
 
     this.statusDot = this.dock.querySelector('.fvo-dot')!;
     this.pinCountLabel = this.dock.querySelector('.fvo-count')!;
+    this.pinsBtn = this.dock.querySelector('.fvo-pins-btn')!;
     this.sendBtn = this.dock.querySelector('.fvo-send-btn')!;
     this.copyBtn = this.dock.querySelector('.fvo-copy-btn')!;
-    this.clearBtn = this.dock.querySelector('.fvo-clear-btn')!;
     this.doneBtn = this.dock.querySelector('.fvo-done-btn')!;
 
-    const dragHandle = this.dock.querySelector('.fvo-drag-handle') as HTMLDivElement;
-    dragHandle.addEventListener('pointerdown', (event) => {
+    // Drag the toolbar by its background: any spot that isn't a control.
+    this.dock.addEventListener('pointerdown', (event) => {
       if (event.button !== 0 || !event.isPrimary) return;
+      if ((event.target as Element).closest('button, .fvo-target-menu')) return;
       event.preventDefault();
       this.annotationEpoch++;
       this.cancelAutoExit();
-      // Keep the release (and resulting click) on the grip even past a clamped edge.
-      dragHandle.setPointerCapture(event.pointerId);
-      this.setTargetMenuOpen(false);
+      // Keep the release (and resulting click) on the toolbar even past a clamped edge.
+      this.dock.setPointerCapture(event.pointerId);
+      this.dock.classList.add('is-dragging');
+      this.closeMenus();
       const rect = this.dock.getBoundingClientRect();
       this.dockDrag = { offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top };
     });
-    dragHandle.addEventListener('pointermove', (event) => {
-      if (dragHandle.hasPointerCapture(event.pointerId)) this.moveDock(event.clientX, event.clientY);
+    this.dock.addEventListener('pointermove', (event) => {
+      if (this.dockDrag && this.dock.hasPointerCapture(event.pointerId)) this.moveDock(event.clientX, event.clientY);
     });
-    dragHandle.addEventListener('lostpointercapture', () => { this.dockDrag = null; });
+    this.dock.addEventListener('lostpointercapture', () => {
+      this.dockDrag = null;
+      this.dock.classList.remove('is-dragging');
+    });
 
-    for (const tool of ['pin', 'region', 'redact'] as const) {
+    this.pinsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setPinsMenuOpen(!this.pinsMenuOpen);
+    });
+    for (const tool of ['pin', 'redact'] as const) {
       this.dock.querySelector(`[data-tool="${tool}"]`)!.addEventListener('click', () => {
         this.selectTool(this.tool === tool ? 'pin' : tool);
       });
     }
     this.sendBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (this.needsPairing) {
-        window.open('https://usefoveo.com/#install', '_blank', 'noopener,noreferrer');
-      } else {
-        void this.handleSendToAgent();
-      }
+      if (this.needsPairing) this.openConnect();
+      else void this.handleSendToAgent();
     });
     this.copyBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       void this.handleCopyPrompt();
-    });
-    this.clearBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.clearAll();
     });
     this.doneBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -338,11 +385,12 @@ class FoveoOverlay {
     });
 
     this.layer.addEventListener('mousedown', (e) => {
-      if (this.targetMenuOpen && this.targetPickerEl) {
-        const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-        if (!path.includes(this.targetPickerEl)) {
-          this.setTargetMenuOpen(false);
-        }
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      if (this.targetMenuOpen && this.targetPickerEl && !path.includes(this.targetPickerEl)) {
+        this.setTargetMenuOpen(false);
+      }
+      if (this.pinsMenuOpen && !path.includes(this.pinsMenu) && !path.includes(this.pinsBtn)) {
+        this.setPinsMenuOpen(false);
       }
     });
 
@@ -358,8 +406,10 @@ class FoveoOverlay {
       this.pinsLayer,
       this.popover,
       this.dock,
+      this.pinsMenu,
       this.startHintEl,
       this.toastEl,
+      this.receiptEl,
     );
     this.shadow.appendChild(this.layer);
     document.documentElement.appendChild(this.host);
@@ -374,6 +424,8 @@ class FoveoOverlay {
       this.host.hidden = false;
       this.host.removeAttribute('data-capture');
     }
+    this.layer.classList.remove('is-idle');
+    this.stopReceiptPoll();
 
     document.addEventListener('mousemove', this.onMouseMove, true);
     document.addEventListener('mousedown', this.onMouseDown, true);
@@ -416,7 +468,7 @@ class FoveoOverlay {
     }
     this.active = false;
     this.tool = 'pin';
-    this.setTargetMenuOpen(false);
+    this.closeMenus();
     this.commitActivePopover(true);
     this.hideToast();
     this.hideHover();
@@ -438,7 +490,12 @@ class FoveoOverlay {
       this.syncTimer = null;
     }
 
-    if (this.host) {
+    // After a send, a small receipt stays so the batch can be followed and reopened.
+    if (this.lastSent && this.host) {
+      this.layer.classList.add('is-idle');
+      this.renderReceipt();
+      this.startReceiptPoll();
+    } else if (this.host) {
       this.host.hidden = true;
     }
   }
@@ -449,7 +506,7 @@ class FoveoOverlay {
     return path.includes(this.host);
   }
 
-  private selectTool(tool: 'pin' | 'region' | 'redact'): void {
+  private selectTool(tool: 'pin' | 'redact'): void {
     this.annotationEpoch++;
     this.cancelAutoExit(false);
     this.commitActivePopover(true);
@@ -457,8 +514,9 @@ class FoveoOverlay {
     this.dragStart = null;
     this.dragPreview.style.display = 'none';
     this.tool = tool;
+    this.closeMenus();
     if (tool === 'pin') this.hideToast();
-    else this.showToast(tool === 'redact' ? 'Drag to redact · Esc to finish' : 'Drag to pin a region · Esc to finish');
+    else this.showToast('Drag to redact · Esc to finish');
     this.updateDockState();
   }
 
@@ -472,7 +530,7 @@ class FoveoOverlay {
       return;
     }
 
-    if (this.tool !== 'pin' || this.activePinId || this.targetMenuOpen || this.isEventInsideOverlay(event)) {
+    if (this.tool !== 'pin' || this.activePinId || this.menuOpen || this.isEventInsideOverlay(event)) {
       this.hideHover();
       return;
     }
@@ -502,7 +560,7 @@ class FoveoOverlay {
     event.preventDefault();
     event.stopPropagation();
 
-    if (!event.isTrusted || this.targetMenuOpen) return;
+    if (!event.isTrusted || this.menuOpen) return;
     this.annotationEpoch++;
     this.cancelAutoExit();
     if (this.activePinId) {
@@ -531,7 +589,7 @@ class FoveoOverlay {
     const height = Math.abs(event.clientY - start.y);
 
     if (this.tool !== 'redact') {
-      if (this.tool === 'pin' && Math.hypot(width, height) < 8) {
+      if (Math.hypot(width, height) < 8) {
         const target = this.pickTargetElement(event.clientX, event.clientY);
         if (target) this.dropPin(target, event.clientX, event.clientY);
       } else if (width >= 16 && height >= 16) {
@@ -562,9 +620,9 @@ class FoveoOverlay {
     event.preventDefault();
     event.stopPropagation();
 
-    // If the opt-in target menu is open, clicking outside closes it cleanly without dropping a pin
-    if (this.targetMenuOpen) {
-      this.setTargetMenuOpen(false);
+    // An open menu closes on an outside click without dropping a pin
+    if (this.menuOpen) {
+      this.closeMenus();
       return;
     }
   };
@@ -581,6 +639,9 @@ class FoveoOverlay {
       } else if (this.targetMenuOpen) {
         this.setTargetMenuOpen(false);
         this.targetTriggerBtn?.focus();
+      } else if (this.pinsMenuOpen) {
+        this.setPinsMenuOpen(false);
+        this.pinsBtn.focus();
       } else if (this.activePinId) {
         this.cancelActivePopover();
       } else if (this.tool !== 'pin') {
@@ -588,6 +649,20 @@ class FoveoOverlay {
       } else {
         this.deactivate();
       }
+      return;
+    }
+    // Single-key tools and a send shortcut, never while typing into the page.
+    const origin = event.composedPath()[0] as HTMLElement | undefined;
+    const typing = origin && (origin.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(origin.tagName));
+    if (typing || event.altKey || this.activePinId) return;
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.sendOrCopy();
+    } else if (!event.metaKey && !event.ctrlKey && (event.key === 'p' || event.key === 'r')) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.selectTool(event.key === 'p' ? 'pin' : 'redact');
     }
   };
 
@@ -618,22 +693,32 @@ class FoveoOverlay {
       this.dock.style.inset = `${clamp(top, this.dock.offsetHeight, this.layer.clientHeight)}px auto auto ${clamp(left, this.dock.offsetWidth, this.layer.clientWidth)}px`;
     }
     if (this.targetMenuOpen && this.targetMenuEl && this.targetTriggerBtn) {
-      this.positionAccessory(this.targetMenuEl, this.targetTriggerBtn);
+      this.positionAccessory(this.targetMenuEl, this.sendBtn.parentElement as HTMLElement, 'end');
     }
+    if (this.pinsMenuOpen) this.positionAccessory(this.pinsMenu, this.pinsBtn, 'start');
     if (this.toastEl.classList.contains('is-visible')) this.positionAccessory(this.toastEl, this.dock);
-    const showHint = this.pins.length === 0 && this.tool === 'pin' && !this.targetMenuOpen && !this.toastEl.classList.contains('is-visible');
+    const showHint = this.pins.length === 0 && this.redactions.length === 0 && !this.menuOpen &&
+      !this.toastEl.classList.contains('is-visible');
     this.startHintEl.hidden = !showHint;
-    if (showHint) this.positionAccessory(this.startHintEl, this.dock);
+    if (showHint) {
+      this.startHintEl.innerHTML = this.tool === 'pin'
+        ? '<b>Click</b> to pin<span class="fvo-hx"> · <b>drag</b> for a region · <kbd>Esc</kbd> to exit</span>'
+        : '<b>Drag</b> over anything private';
+      this.positionAccessory(this.startHintEl, this.dock);
+    }
   }
 
-  private positionAccessory(panel: HTMLElement, anchor: HTMLElement): void {
+  private positionAccessory(panel: HTMLElement, anchor: HTMLElement, align: 'center' | 'start' | 'end' = 'center'): void {
     const dock = this.dock.getBoundingClientRect();
     const rect = anchor.getBoundingClientRect();
     const above = dock.top - 18;
     const below = this.layer.clientHeight - dock.bottom - 18;
     const up = above >= below || above >= Math.min(320, panel.scrollHeight + 2);
     panel.style.maxHeight = `${Math.max(32, Math.min(320, up ? above : below))}px`;
-    panel.style.left = `${clamp(rect.left + (rect.width - panel.offsetWidth) / 2, panel.offsetWidth, this.layer.clientWidth)}px`;
+    const left = align === 'start' ? rect.left - 5
+      : align === 'end' ? rect.right - panel.offsetWidth + 5
+        : rect.left + (rect.width - panel.offsetWidth) / 2;
+    panel.style.left = `${clamp(left, panel.offsetWidth, this.layer.clientWidth)}px`;
     panel.style.top = `${clamp(up ? dock.top - panel.offsetHeight - 10 : dock.bottom + 10, panel.offsetHeight, this.layer.clientHeight)}px`;
   }
 
@@ -718,7 +803,7 @@ class FoveoOverlay {
     if (!snapshot && views.size < 4) {
       snapshot = { view, image: this.capture(view) };
     } else if (!snapshot) {
-      this.showToast('Four screenshots saved. Additional views will send as notes only.');
+      this.showToast('Later views send notes only');
     }
 
     const pinId = `pin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -751,22 +836,23 @@ class FoveoOverlay {
 
     this.annotationEpoch++;
     this.cancelAutoExit();
-    this.setTargetMenuOpen(false);
+    this.closeMenus();
     this.activePinId = pin.id;
     this.hideHover();
 
     this.popoverNum.textContent = String(pin.number);
     this.popoverNum.className = `fvo-popover-num${pin.status === 'resolved' ? ' is-resolved' : ''}`;
     const label = pin.element.componentName
-      ? `${pin.element.componentName} · ${pin.element.tag}`
+      ? `<${pin.element.componentName} /> ${pin.element.tag}`
       : pin.element.selector;
     this.popoverTag.textContent = label;
     this.popoverTag.title = label;
     this.noteInput.value = pin.note;
 
     if (pin.status === 'resolved') {
-      this.resolutionBanner.style.display = 'block';
-      this.resolutionBanner.textContent = pin.resolution ? `Resolved: ${pin.resolution}` : 'Resolved by agent';
+      this.resolutionBanner.style.display = 'flex';
+      this.resolutionBanner.innerHTML = icon('check', 14, 2.4);
+      this.resolutionBanner.append(pin.resolution ? `Resolved: ${pin.resolution}` : 'Resolved by your agent');
     } else {
       this.resolutionBanner.style.display = 'none';
     }
@@ -880,7 +966,7 @@ class FoveoOverlay {
     window.clearTimeout(this.autoExitTimer);
     this.autoExitTimer = null;
     if (this.sendBtn) {
-      this.sendBtn.classList.remove('is-success');
+      this.sendBtn.parentElement?.classList.remove('is-success');
       this.sendBtn.style.width = '';
       this.sendBtn.removeAttribute('aria-label');
     }
@@ -890,11 +976,12 @@ class FoveoOverlay {
   }
 
   private clearAll(): void {
+    const marks = this.pins.length + this.redactions.length;
     this.annotationEpoch++;
     this.cancelAutoExit(false);
     this.resetAnnotations();
     this.updateDockState();
-    this.showToast('Cleared pins');
+    this.showToast(`Cleared ${plural(marks, 'mark')}`);
   }
 
   private recomputePinPositions(): void {
@@ -921,43 +1008,67 @@ class FoveoOverlay {
 
   private renderPins(): void {
     if (!this.pinsLayer) return;
-    this.pinsLayer.innerHTML = '';
-
+    // Nodes persist so the drop and resolve animations play once, not on every redraw.
+    const keep = new Set<string>();
     for (const pin of this.pins) {
+      keep.add(pin.id);
+      let node = this.pinNodes.get(pin.id);
+      if (!node) {
+        const ring = document.createElement('div');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fvo-pin is-drop';
+        btn.setAttribute('data-pin-id', pin.id);
+        btn.innerHTML = `<span class="fvo-pin-n"></span><svg class="fvo-pin-ck" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
+        window.setTimeout(() => btn.classList.remove('is-drop'), 700);
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (this.activePinId === pin.id) {
+            this.commitActivePopover(false);
+          } else {
+            if (this.activePinId) this.commitActivePopover(true);
+            this.openPopover(pin.id);
+          }
+        });
+        node = { btn, ring };
+        this.pinNodes.set(pin.id, node);
+      }
+      const { btn, ring } = node;
+      const resolved = pin.status === 'resolved';
       const box = pin.element.boundingBox;
       if (box.width > 0 && box.height > 0) {
-        const ring = document.createElement('div');
-        ring.className = `fvo-pin-ring${pin.status === 'resolved' ? ' is-resolved' : ''}`;
-        if (pin.placed.kind === 'region') ring.classList.add('fvo-region');
+        ring.className = `fvo-pin-ring${pin.placed.kind === 'region' ? ' fvo-region' : ''}${resolved ? ' is-resolved' : ''}`;
         ring.style.left = `${box.x}px`;
         ring.style.top = `${box.y}px`;
         ring.style.width = `${box.width}px`;
         ring.style.height = `${box.height}px`;
-        this.pinsLayer.appendChild(ring);
+        if (!ring.isConnected) this.pinsLayer.prepend(ring);
+      } else {
+        ring.remove();
       }
 
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `fvo-pin${pin.id === this.activePinId ? ' is-active' : ''}${pin.status === 'resolved' ? ' is-resolved' : ''}`;
-      if (pin.x < 0 || pin.y < 0 || pin.x > this.layer.clientWidth || pin.y > this.layer.clientHeight) continue;
-      btn.style.left = `${Math.max(17, Math.min(this.layer.clientWidth - 17, pin.x))}px`;
-      btn.style.top = `${Math.max(17, Math.min(this.layer.clientHeight - 17, pin.y))}px`;
-      btn.setAttribute('aria-label', `Edit pin ${pin.number}`);
-      btn.textContent = pin.status === 'resolved' ? '✓' : String(pin.number);
+      // Off-screen pins leave the layer until they scroll back into view.
+      if (pin.x < 0 || pin.y < 0 || pin.x > this.layer.clientWidth || pin.y > this.layer.clientHeight) {
+        btn.remove();
+        continue;
+      }
+      btn.classList.toggle('is-active', pin.id === this.activePinId);
+      btn.classList.toggle('is-resolved', resolved);
+      btn.style.left = `${Math.max(16, Math.min(this.layer.clientWidth - 16, pin.x))}px`;
+      btn.style.top = `${Math.max(16, Math.min(this.layer.clientHeight - 16, pin.y))}px`;
+      btn.firstElementChild!.textContent = String(pin.number);
+      btn.setAttribute('aria-label', `${resolved ? 'Resolved pin' : 'Edit pin'} ${pin.number}`);
       btn.title = pin.note ? `#${pin.number}: ${pin.note}` : `Pin #${pin.number}`;
-      btn.setAttribute('data-pin-id', pin.id);
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (this.activePinId === pin.id) {
-          this.commitActivePopover(false);
-        } else {
-          if (this.activePinId) this.commitActivePopover(true);
-          this.openPopover(pin.id);
-        }
-      });
-      this.pinsLayer.appendChild(btn);
+      if (!btn.isConnected) this.pinsLayer.appendChild(btn);
     }
+    for (const [id, node] of this.pinNodes) {
+      if (keep.has(id)) continue;
+      node.btn.remove();
+      node.ring.remove();
+      this.pinNodes.delete(id);
+    }
+    if (this.pinsMenuOpen) this.renderPinsMenu();
   }
 
   private renderRedactions(): void {
@@ -1007,58 +1118,187 @@ class FoveoOverlay {
     const savedPins = this.pins.filter((p) => !p.isNew || p.note.trim().length > 0);
     const resolvedCount = savedPins.filter((p) => p.status === 'resolved').length;
     const count = savedPins.length;
+    const open = count - resolvedCount;
 
-    if (count > 0 && resolvedCount === count) {
-      this.pinCountLabel.textContent = `${count} resolved`;
-    } else if (resolvedCount > 0) {
-      this.pinCountLabel.textContent = `${count - resolvedCount} open · ${resolvedCount} done`;
-    } else {
-      this.pinCountLabel.textContent = `${count} ${count === 1 ? 'pin' : 'pins'}`;
-    }
+    this.pinCountLabel.textContent = count === 0 ? 'No pins'
+      : open === 0 ? `${count} resolved`
+        : resolvedCount ? `${open} open · ${resolvedCount} done` : plural(count, 'pin');
+    this.statusDot.className = `fvo-dot ${count === 0 ? 'is-wait' : open === 0 ? 'is-done' : 'is-open'}`;
+    this.statusDot.innerHTML = count > 0 && open === 0 ? icon('check', 8, 3.2) : '';
 
-    this.statusDot.className = `fvo-dot${
-      this.bridgeState === 'connected'
-        ? ' is-connected'
-        : this.bridgeState === 'unauthorized'
-          ? ' is-unauthorized'
-          : ''
-    }`;
-
-    this.statusDot.parentElement!.title = this.bridgeState === 'connected' ? 'Connected to bridge' : 'Copy available without a bridge';
+    this.dock.dataset.bridge = this.bridgeState;
     this.layer.classList.toggle('is-drawing', this.tool !== 'pin');
     this.dock.querySelectorAll<HTMLButtonElement>('[data-tool]').forEach(button => {
       button.classList.toggle('is-active', button.dataset.tool === this.tool);
       button.setAttribute('aria-pressed', String(button.dataset.tool === this.tool));
     });
-    const offline = this.bridgeState === 'offline';
     this.copyBtn.disabled = count === 0;
-    this.copyBtn.classList.toggle('is-primary', this.needsPairing || offline);
-    this.copyBtn.querySelector('span')!.textContent = this.needsPairing ? 'Copy Prompt' : offline ? 'Copy instead' : 'Copy';
-    const isEmpty = count === 0 && this.redactions.length === 0;
-    this.clearBtn.disabled = isEmpty;
-    this.clearBtn.hidden = isEmpty;
 
     if (this.bridgeState !== 'connected' && this.targetPickerEl) this.removeTargetPicker();
     if (!this.isSending && this.autoExitTimer === null) {
+      const group = this.sendBtn.parentElement!;
       this.sendBtn.style.width = '';
       this.sendBtn.removeAttribute('aria-label');
-      const activeTarget = this.bridgeState === 'connected' && this.getSelectedTarget();
-      this.sendBtn.disabled = (count === 0 && !this.needsPairing) ||
-        (this.bridgeState === 'connected' && !this.originTargetLoaded);
-      this.sendBtn.classList.toggle('is-primary', this.bridgeState === 'connected');
-      this.sendBtn.classList.toggle('is-subtle', this.needsPairing || offline);
-      if (this.needsPairing) {
-        this.sendBtn.textContent = this.bridgeState === 'unauthorized' ? 'Reconnect MCP' : 'Connect MCP';
-        this.sendBtn.title = 'Open the Foveo setup guide in a new tab';
+      const connect = this.needsPairing || this.bridgeState === 'offline';
+      group.classList.toggle('is-connect', connect);
+      if (connect) {
+        // No hub to send to: the primary action becomes the way to connect one.
+        this.sendBtn.disabled = false;
+        this.setSendContent(this.bridgeState === 'offline' ? 'offline' : 'plug',
+          this.bridgeState === 'unauthorized' ? 'Pair again' : 'Connect agent');
+        this.sendBtn.title = this.bridgeState === 'offline'
+          ? 'Foveo hub is offline. Copy still works.'
+          : 'Connect a coding agent to send pins directly. Copy works now.';
       } else {
-        this.sendBtn.textContent = activeTarget ? 'Send' : 'Send to Agent';
+        const activeTarget = this.getSelectedTarget();
+        const missing = this.originTargetLoaded && this.selectedTargetId !== null && !activeTarget;
+        this.sendBtn.disabled = count === 0 || !this.originTargetLoaded;
+        this.setSendContent('send', activeTarget ? `Send to ${activeTarget.name}` : missing ? 'Choose target' : 'Send to agent');
         this.sendBtn.title = activeTarget
-          ? `Send pins directly to ${activeTarget.name}`
-          : 'Send pins + annotated screenshot to your coding agent';
+          ? `Send pins to ${activeTarget.name}`
+          : 'Send pins and the annotated screenshot to your coding agent (⌘/Ctrl+Enter)';
       }
     }
-
+    if (this.pinsMenuOpen) this.renderPinsMenu();
     this.positionDock();
+  }
+
+  private setSendContent(kind: 'send' | 'plug' | 'offline' | 'check' | 'busy', label: string): void {
+    const lead = kind === 'busy' ? '<span class="fvo-spin"></span>'
+      : kind === 'offline' ? '<span class="fvo-cdot"></span>'
+        : icon(kind, 15, kind === 'check' ? 2.4 : 2);
+    this.sendBtn.innerHTML = lead;
+    const text = document.createElement('span');
+    text.className = 'fvo-send-label';
+    text.textContent = label;
+    this.sendBtn.append(text);
+  }
+
+  private get menuOpen(): boolean {
+    return this.targetMenuOpen || this.pinsMenuOpen;
+  }
+
+  private closeMenus(): void {
+    if (this.targetMenuOpen) this.setTargetMenuOpen(false);
+    if (this.pinsMenuOpen) this.setPinsMenuOpen(false);
+  }
+
+  private setPinsMenuOpen(open: boolean): void {
+    if (open) {
+      this.annotationEpoch++;
+      this.cancelAutoExit();
+      this.setTargetMenuOpen(false);
+      this.commitActivePopover(true);
+      this.hideToast();
+      this.hideHover();
+    }
+    this.pinsMenuOpen = open;
+    this.clearArmed = false;
+    this.pinsBtn.setAttribute('aria-expanded', String(open));
+    this.pinsMenu.classList.toggle('is-open', open);
+    if (open) this.renderPinsMenu();
+    this.positionDock();
+  }
+
+  private renderPinsMenu(): void {
+    const pins = this.pins.filter((p) => !p.isNew || p.note.trim().length > 0);
+    const marks = pins.length + this.redactions.length;
+    const head = document.createElement('div');
+    head.className = 'fvo-menu-head';
+    head.innerHTML = '<span>Pins on this page</span><span class="fvo-menu-count"></span>';
+    head.lastElementChild!.textContent = `${pins.length}${this.redactions.length ? ` · ${this.redactions.length} redacted` : ''}`;
+    this.pinsMenu.replaceChildren(head);
+
+    if (!pins.length) {
+      const empty = document.createElement('div');
+      empty.className = 'fvo-menu-empty';
+      empty.textContent = 'Nothing yet. Click anything on the page to drop a pin.';
+      this.pinsMenu.append(empty);
+    } else {
+      const list = document.createElement('div');
+      list.className = 'fvo-menu-list';
+      for (const pin of pins) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'fvo-menu-item';
+        row.setAttribute('role', 'menuitem');
+        const resolved = pin.status === 'resolved';
+        row.innerHTML = `<span class="fvo-mpin${resolved ? ' is-resolved' : ''}">${resolved ? icon('check', 10, 3) : pin.number}</span><span class="fvo-mt"><b></b><span></span></span>`;
+        const title = row.querySelector('b')!;
+        title.textContent = pin.note || 'No note';
+        title.classList.toggle('is-empty', !pin.note);
+        row.querySelector('.fvo-mt > span')!.textContent = pin.placed.kind === 'region'
+          ? 'Region'
+          : pin.element.componentName ? `<${pin.element.componentName} />` : `<${pin.element.tag} />`;
+        row.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.setPinsMenuOpen(false);
+          this.jumpToPin(pin.id);
+        });
+        list.append(row);
+      }
+      this.pinsMenu.append(list);
+    }
+
+    if (marks > 0) {
+      // Destructive and two-step: neutral first, red only once armed.
+      const foot = document.createElement('div');
+      foot.className = 'fvo-menu-foot';
+      if (this.clearArmed) {
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'fvo-clear-cancel';
+        cancel.textContent = 'Cancel';
+        cancel.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.clearArmed = false;
+          this.renderPinsMenu();
+        });
+        foot.append(cancel);
+      }
+      const clear = document.createElement('button');
+      clear.type = 'button';
+      clear.className = `fvo-clear-btn${this.clearArmed ? ' is-armed' : ''}`;
+      clear.innerHTML = icon('trash', 14);
+      clear.append(this.clearArmed ? `Clear ${plural(marks, 'mark')}` : 'Clear all');
+      clear.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!this.clearArmed) {
+          this.clearArmed = true;
+          this.renderPinsMenu();
+          return;
+        }
+        this.setPinsMenuOpen(false);
+        this.clearAll();
+      });
+      foot.append(clear);
+      this.pinsMenu.append(foot);
+    }
+  }
+
+  private jumpToPin(pinId: string): void {
+    const pin = this.pins.find((p) => p.id === pinId);
+    if (!pin) return;
+    this.recomputePinPositions();
+    if (pin.y < 40 || pin.y > this.layer.clientHeight - 120) {
+      window.scrollBy({ top: pin.y - this.layer.clientHeight / 2.6, behavior: 'instant' });
+      this.recomputePinPositions();
+      this.renderPins();
+      this.renderRedactions();
+    }
+    this.openPopover(pin.id);
+  }
+
+  private sendOrCopy(): void {
+    if (this.bridgeState === 'connected') void this.handleSendToAgent();
+    else void this.handleCopyPrompt();
+  }
+
+  private openConnect(): void {
+    this.closeMenus();
+    void chrome.runtime.sendMessage({ type: 'OPEN_CONNECT' }).catch(() => {
+      window.open('https://usefoveo.com/#install', '_blank', 'noopener,noreferrer');
+    });
   }
 
   private getSelectedTarget(): DispatchTarget | null {
@@ -1070,6 +1310,7 @@ class FoveoOverlay {
     if (open) {
       this.annotationEpoch++;
       this.cancelAutoExit();
+      if (this.pinsMenuOpen) this.setPinsMenuOpen(false);
     }
     this.targetMenuOpen = open;
     if (this.targetPickerEl) {
@@ -1095,7 +1336,6 @@ class FoveoOverlay {
       this.targetPickerEl.remove();
       this.targetPickerEl = null;
       this.targetTriggerBtn = null;
-      this.targetLabelEl = null;
       this.targetMenuEl = null;
     }
   }
@@ -1112,12 +1352,9 @@ class FoveoOverlay {
     trigger.className = 'fvo-dock-btn fvo-target-trigger';
     trigger.setAttribute('aria-haspopup', 'listbox');
     trigger.setAttribute('aria-expanded', 'false');
-    trigger.title = 'Choose target agent or local inbox';
-    trigger.innerHTML = `
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
-      <span class="fvo-target-label">Local inbox</span>
-      <svg class="fvo-target-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-    `;
+    trigger.setAttribute('aria-label', 'Choose where to send');
+    trigger.title = 'Choose where to send';
+    trigger.innerHTML = `<span class="fvo-target-chevron">${icon('chev', 14, 2)}</span>`;
 
     const menu = document.createElement('div');
     menu.className = 'fvo-target-menu';
@@ -1141,11 +1378,10 @@ class FoveoOverlay {
       buttons[(next + buttons.length) % buttons.length]?.focus();
     });
     picker.append(trigger, menu);
-    this.dock.insertBefore(picker, this.sendBtn);
+    this.sendBtn.parentElement!.append(picker);
 
     this.targetPickerEl = picker;
     this.targetTriggerBtn = trigger;
-    this.targetLabelEl = trigger.querySelector('.fvo-target-label');
     this.targetMenuEl = menu;
   }
 
@@ -1157,19 +1393,18 @@ class FoveoOverlay {
     }
 
     this.ensureTargetPicker();
-    if (!this.targetTriggerBtn || !this.targetLabelEl || !this.targetMenuEl) return;
+    if (!this.targetTriggerBtn || !this.targetMenuEl) return;
 
     const activeTarget = this.getSelectedTarget();
     const missing = this.selectedTargetId !== null && !activeTarget;
-    this.targetLabelEl.textContent = activeTarget?.name ?? (missing ? 'Choose target' : 'Local inbox');
     this.targetTriggerBtn.classList.toggle('is-targeted', Boolean(activeTarget));
     this.targetTriggerBtn.title = activeTarget
-      ? `Target: ${activeTarget.name}`
-      : missing ? 'Your saved target is unavailable' : 'Target: Local inbox (copy batch prompt)';
+      ? `Sending to ${activeTarget.name}`
+      : missing ? 'Your saved target is unavailable' : 'Sending to the local inbox';
 
     const focused = this.targetMenuEl.querySelector<HTMLElement>(':focus')?.dataset.targetId;
     const scrollTop = this.targetMenuEl.scrollTop;
-    this.targetMenuEl.innerHTML = '';
+    this.targetMenuEl.innerHTML = '<div class="fvo-menu-head"><span>Send to</span></div>';
 
     const createOption = (opts: {
       id: string | null;
@@ -1222,7 +1457,7 @@ class FoveoOverlay {
       if (opts.selected) {
         const check = document.createElement('span');
         check.className = 'fvo-target-option-check';
-        check.textContent = '✓';
+        check.innerHTML = icon('check', 15, 2.2);
         btn.appendChild(check);
       }
 
@@ -1238,15 +1473,15 @@ class FoveoOverlay {
     if (missing) {
       const notice = document.createElement('div');
       notice.className = 'fvo-target-empty';
-      notice.textContent = 'Saved target unavailable. Choose a destination to continue.';
+      notice.textContent = 'Your saved target is gone. Choose where to send.';
       this.targetMenuEl.appendChild(notice);
     }
 
     this.targetMenuEl.appendChild(
       createOption({
         id: null,
-        title: 'Local inbox (copy #id)',
-        subtitle: 'Copy a Foveo batch prompt for any chat',
+        title: 'Local inbox',
+        subtitle: 'Copies a short prompt for any agent',
         selected: this.selectedTargetId === null,
       }),
     );
@@ -1271,8 +1506,8 @@ class FoveoOverlay {
       const empty = document.createElement('div');
       empty.className = 'fvo-target-empty';
       empty.textContent = this.targetsError
-        ? 'Targets unavailable. You can still use the local inbox.'
-        : 'No active targets reported - using local inbox.';
+        ? 'Targets unavailable. The local inbox still works.'
+        : 'No other targets right now.';
       this.targetMenuEl.appendChild(empty);
     }
 
@@ -1290,7 +1525,7 @@ class FoveoOverlay {
     this.originTargetLoaded = true;
     this.setTargetMenuOpen(false);
     this.renderTargetPicker();
-    this.targetTriggerBtn?.focus();
+    this.sendBtn.focus();
     void chrome.runtime
       .sendMessage({
         type: 'SET_ORIGIN_TARGET',
@@ -1402,12 +1637,13 @@ class FoveoOverlay {
       this.commitActivePopover(false);
     }
     this.recomputePinPositions();
-    if (this.pins.length === 0) return;
+    if (this.pins.length === 0 && this.bridgeState !== 'offline') return;
 
     if (this.isSending) return;
     if (this.bridgeState === 'offline') {
       if (await this.refreshBridgeHealth() === 'offline') {
         this.showOfflineHelp();
+        this.openConnect();
         return;
       }
       if (this.needsPairing || this.isSending) return;
@@ -1415,7 +1651,7 @@ class FoveoOverlay {
       await this.refreshTargets();
       if (this.isSending || !this.active || !this.pins.length) return;
       if (this.getSelectedTarget()) {
-        this.showToast('Reconnected · Check your target, then send again.');
+        this.showToast('Reconnected · Check target, resend');
         return;
       }
     }
@@ -1434,12 +1670,14 @@ class FoveoOverlay {
     this.sendBtn.setAttribute('aria-busy', 'true');
     this.sendBtn.disabled = true;
     this.sendBtn.setAttribute('aria-label', 'Sending');
-    this.sendBtn.textContent = selectedTarget ? '' : 'Sending';
+    this.setSendContent('busy', 'Sending');
 
     try {
       const views = new Set(sentPins.flatMap(p => p.snapshot ? [p.snapshot] : []));
       const redactions = [...this.redactions];
-      const pins = sentPins.map(p => ({ ...p.placed, id: p.id, number: p.number, note: p.note }));
+      // What a redaction box hides on screen is also hidden from the text.
+      const secrets = collectRedactedText(redactions, this.host);
+      const pins = sentPins.map(p => ({ ...scrubDeep(p.placed, secrets), id: p.id, number: p.number, note: p.note }));
       const captures = [];
       for (const snapshot of views) {
         let rawDataUrl = await snapshot.image;
@@ -1452,7 +1690,7 @@ class FoveoOverlay {
           this.sendBtn.removeAttribute('aria-busy');
           this.isSending = false;
           this.updateDockState();
-          this.showToast(`Screenshot missed. Return to pin #${pin.number} and send again, or use Copy.`);
+          this.showToast(`Screenshot missed · Revisit #${pin.number}`);
           return;
         }
         captures.push({ ...snapshot.view, rawDataUrl });
@@ -1460,10 +1698,8 @@ class FoveoOverlay {
       const response: SendPinsResult = await chrome.runtime.sendMessage({
         type: 'SEND_PINS',
         payload: {
-          url: window.location.href,
-          title: document.title,
+          ...scrubDeep({ url: window.location.href, title: document.title, ...queryMainBridgeErrors() }, secrets),
           viewport: currentView().viewport,
-          ...queryMainBridgeErrors(),
           captures,
           pins,
           redactions,
@@ -1489,8 +1725,12 @@ class FoveoOverlay {
         this.isSending = false;
         this.sendBtn.removeAttribute('aria-busy');
 
+        if (batchId) {
+          this.lastSent = { batchId, pins: sentPins, redactions, status: 'queued' };
+        }
+
         if (!this.active) {
-          this.sendBtn.classList.remove('is-success');
+          this.sendBtn.parentElement?.classList.remove('is-success');
           this.sendBtn.style.width = '';
           this.sendBtn.removeAttribute('aria-label');
           if (this.annotationEpoch === sendAnnotationEpoch) {
@@ -1501,40 +1741,33 @@ class FoveoOverlay {
 
         this.sentToBridge = true;
 
+        // Six words or fewer: the batch, where it went, and what is on the clipboard.
         if (!batchId) {
           // Backwards-compatible fallback when paired to a pre-batch bridge daemon
-          this.showToast(`Sent ${response.count ?? sentPins.length} pins to agent. Ask it to check your pins.`);
+          this.showToast(`Sent ${plural(response.count ?? sentPins.length, 'pin')}`);
         } else if (response.dispatched === true) {
           const targetLabel = response.targetName || selectedTarget?.name || 'target';
           this.showToast(`Sent ${batchId} → ${targetLabel}`);
         } else if (response.dispatched === false) {
-          this.showToast(
-            copied
-              ? `Saved as ${batchId} (dispatch failed) · Copied "${pointer}"`
-              : `Saved as ${batchId} (dispatch failed) · Use "${pointer}"`,
-          );
+          this.showToast(copied ? `Saved ${batchId} · Target failed · Copied` : `Saved ${batchId} · Target failed`, 'warn');
         } else {
-          this.showToast(
-            copied
-              ? `Sent as ${batchId} · Copied "${pointer}"`
-              : `Sent as ${batchId} · Tell your agent: "${pointer}"`,
-          );
+          this.showToast(copied ? `Sent ${batchId} · Prompt copied` : `Sent ${batchId} · Ask your agent`);
         }
 
         if (this.annotationEpoch !== sendAnnotationEpoch || this.activePinId !== null) {
-          this.sendBtn.classList.remove('is-success');
+          this.sendBtn.parentElement?.classList.remove('is-success');
           this.updateDockState();
           return;
         }
 
         this.sendBtn.setAttribute('aria-label', 'Sent');
-        this.sendBtn.classList.add('is-success');
-        this.sendBtn.textContent = selectedTarget ? '✓' : 'Sent ✓';
+        this.sendBtn.parentElement?.classList.add('is-success');
+        this.setSendContent('check', 'Sent');
         this.sendBtn.disabled = true;
 
         this.autoExitTimer = window.setTimeout(() => {
           this.autoExitTimer = null;
-          this.sendBtn.classList.remove('is-success');
+          this.sendBtn.parentElement?.classList.remove('is-success');
           this.sendBtn.style.width = '';
           this.sendBtn.removeAttribute('aria-label');
           this.resetAnnotations();
@@ -1551,12 +1784,12 @@ class FoveoOverlay {
     if (await this.refreshBridgeHealth() === 'offline') {
       this.showOfflineHelp();
     } else {
-      this.showToast(this.needsPairing ? 'Reconnect MCP or copy your prompt.' : 'Could not send. Try again or copy your prompt.');
+      this.showToast(this.needsPairing ? 'Pair again · Copy still works' : 'Couldn’t send · Try again', 'warn');
     }
   }
 
   private showOfflineHelp(): void {
-    this.showToast('Open or reload your coding agent to start the bridge, or click Copy instead to paste now.');
+    this.showToast('Hub offline · Copy still works', 'warn');
   }
 
   private async handleCopyPrompt(): Promise<void> {
@@ -1568,35 +1801,131 @@ class FoveoOverlay {
     this.recomputePinPositions();
     if (this.pins.length === 0) return;
 
-    const prompt = formatStandalonePrompt({
+    const redactions = [...this.redactions];
+    const secrets = collectRedactedText(redactions, this.host);
+    const views = [...new Set(this.pins.flatMap(p => p.snapshot ? [p.snapshot] : []))];
+    // Scrub the page's words, never the person's own notes.
+    const input = scrubDeep({
       url: window.location.href,
       title: document.title,
-      viewport: {
-        width: window.innerWidth,
-        height: window.innerHeight,
-        dpr: window.devicePixelRatio || 1,
-      },
+      viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 },
       ...queryMainBridgeErrors(),
-      pins: this.pins.map((p) => ({
-        number: p.number,
-        note: p.note,
-        element: p.placed.element,
-      })),
-    });
+      pins: this.pins.map((p) => ({ number: p.number, note: '', element: p.placed.element })),
+    }, secrets);
+    input.pins.forEach((pin, index) => { pin.note = this.pins[index].note; });
+    const promptFor = (screenshotAttached: boolean) =>
+      formatStandalonePrompt({ ...input, redactedAreas: redactions.length, screenshotAttached });
 
-    const copied = await this.copyTextToClipboard(prompt);
-    if (!copied) {
-      this.showToast('Could not copy. Check clipboard access.');
-    } else if (this.redactions.length > 0) {
-      this.showToast('Copied text prompt (redactions apply to screenshots only)');
-    } else {
-      this.showToast('Copied prompt');
+    // Start the clipboard write inside the click: the image follows as a promise.
+    let copied = false;
+    let withImage = false;
+    if (views.length && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      const pins = this.pins.map(p => ({ ...scrubDeep(p.placed, secrets), id: p.id, number: p.number, note: p.note }));
+      const image = (async () => {
+        const captures = [];
+        for (const snapshot of views) {
+          const rawDataUrl = await snapshot.image;
+          if (rawDataUrl) captures.push({ ...snapshot.view, rawDataUrl });
+        }
+        const res = captures.length
+          ? await chrome.runtime.sendMessage({ type: 'COMPOSITE_CAPTURES', captures, pins, redactions }) as { ok?: boolean; dataUrl?: string }
+          : undefined;
+        if (!res?.dataUrl) throw new Error('No screenshot');
+        return await (await fetch(res.dataUrl)).blob();
+      })();
+      try {
+        await navigator.clipboard.write([new ClipboardItem({
+          'text/plain': new Blob([promptFor(true)], { type: 'text/plain' }),
+          'image/png': image,
+        })]);
+        copied = withImage = true;
+      } catch {
+        copied = false;
+      }
     }
+    if (!copied) copied = await this.copyTextToClipboard(promptFor(false));
+
+    if (!copied) {
+      this.showToast('Couldn’t copy · Check clipboard access', 'warn');
+      return;
+    }
+    this.showToast(withImage ? 'Copied prompt + screenshot' : 'Copied prompt');
+    this.copyBtn.innerHTML = `${icon('check', 15, 2.2)}<span class="fvo-lh">Copied</span>`;
+    if (this.copiedTimer !== null) window.clearTimeout(this.copiedTimer);
+    this.copiedTimer = window.setTimeout(() => {
+      this.copiedTimer = null;
+      this.copyBtn.innerHTML = `${icon('copy')}<span class="fvo-lh">Copy</span>`;
+    }, 1500);
   }
 
-  private showToast(message: string): void {
+  // ── Post-send receipt ─────────────────────────────────────────────
+
+  private renderReceipt(): void {
+    const sent = this.lastSent;
+    if (!sent || !this.receiptEl) return;
+    const total = sent.pins.length;
+    const done = sent.pins.filter(p => p.status === 'resolved').length;
+    const status = done === total && total > 0 ? 'resolved' : sent.status;
+    const dot = this.receiptEl.querySelector('.fvo-dot')!;
+    dot.className = `fvo-dot ${status === 'resolved' ? 'is-done' : status === 'read' ? 'is-read' : 'is-wait'}`;
+    dot.innerHTML = status === 'resolved' ? icon('check', 8, 3.2) : '';
+    this.receiptEl.querySelector('.fvo-receipt-text')!.textContent = status === 'resolved'
+      ? `${sent.batchId} resolved`
+      : done > 0 ? `${sent.batchId} · ${done} of ${total} resolved`
+        : status === 'read' ? `${sent.readBy || 'Agent'} is reading ${sent.batchId}`
+          : `${sent.batchId} sent · Waiting for agent`;
+    this.receiptEl.dataset.status = status;
+  }
+
+  private startReceiptPoll(): void {
+    this.stopReceiptPoll();
+    const poll = async () => {
+      const sent = this.lastSent;
+      if (!sent || this.active) return this.stopReceiptPoll();
+      const res = await chrome.runtime.sendMessage({ type: 'BATCH_STATUS', batchId: sent.batchId })
+        .catch(() => undefined) as BatchStatusResult | undefined;
+      if (!res?.ok || this.lastSent !== sent) return;
+      sent.status = res.status ?? sent.status;
+      sent.readBy = res.readBy;
+      for (const remote of res.pins ?? []) {
+        const local = sent.pins.find(p => p.number === remote.number);
+        if (local) local.status = remote.status;
+      }
+      this.renderReceipt();
+      if (sent.status === 'resolved') this.stopReceiptPoll();
+    };
+    void poll();
+    this.receiptTimer = window.setInterval(() => void poll(), 4000);
+  }
+
+  private stopReceiptPoll(): void {
+    if (this.receiptTimer !== null) window.clearInterval(this.receiptTimer);
+    this.receiptTimer = null;
+  }
+
+  /** Reopen Pin Mode on the sent pins so resolved checks can be reviewed in place. */
+  private reviewLastSent(): void {
+    const sent = this.lastSent;
+    if (!sent) return;
+    if (!this.pins.length) {
+      this.pins = sent.pins.map(p => ({ ...p, isNew: false }));
+      this.redactions = [...sent.redactions];
+      this.sentToBridge = true;
+    }
+    this.activate();
+    void this.syncResolvedFromBridge();
+  }
+
+  private dismissReceipt(): void {
+    this.lastSent = null;
+    this.stopReceiptPoll();
+    if (!this.active && this.host) this.host.hidden = true;
+  }
+
+  private showToast(message: string, tone?: 'warn'): void {
     this.toastEl.textContent = message;
-    this.toastEl.classList.toggle('is-success', /^(Sent|Copied)/.test(message));
+    this.toastEl.classList.toggle('is-success', !tone && /^(Sent|Copied)/.test(message));
+    this.toastEl.classList.toggle('is-warn', tone === 'warn');
     this.toastEl.classList.add('is-visible');
     this.positionDock();
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);

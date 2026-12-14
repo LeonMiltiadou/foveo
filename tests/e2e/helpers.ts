@@ -184,11 +184,15 @@ export async function runBuiltCli(
   assertBuiltArtifacts();
 
   return new Promise((resolve, reject) => {
+    // Playwright forces colour for its own reporter; the CLI should see a plain pipe like an agent does.
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.FORCE_COLOR;
+    for (const [key, value] of Object.entries(envOverrides)) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
     const child = spawn(process.execPath, [MCP_CLI_PATH, ...args], {
-      env: {
-        ...process.env,
-        ...envOverrides,
-      },
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 

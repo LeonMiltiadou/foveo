@@ -5,7 +5,7 @@ Visual context for humans and AI agents. Try the live interactive demo in your b
 ![Foveo Pin Mode showing numbered visual pins and note popover on a live web page](release/chrome-web-store/screenshots/01-pin-mode.png)
 ![Foveo irreversible pixel redaction masking API secrets alongside a pin note](release/chrome-web-store/screenshots/02-redaction.png)
 
-**How the pieces fit together:** **Foveo for Mac** is a standalone desktop capture app with a built-in MCP hub; **Foveo for Chrome** pins live web pages and works standalone via **Copy Prompt** or paired with Foveo for Mac / `npx foveo init`.
+**How the pieces fit together:** **Foveo for Mac** is a standalone desktop capture app with a built-in MCP hub; **Foveo for Chrome** pins live web pages and works standalone via **Copy** or paired with Foveo for Mac / `npx foveo init`.
 
 Share a screenshot from your Mac or pin part of a page in Chrome. Use your notes to ask a question, get design feedback, request a feature, or report a bug. Paste the copied prompt (for example, `Check Foveo batch #1 (get_pins).`) into chat and your agent reads the annotated screenshot and notes straight from your local inbox.
 
@@ -16,10 +16,10 @@ Share a screenshot from your Mac or pin part of a page in Chrome. Use your notes
 
 ## Install
 
-**Copy Prompt works without an agent or Node.js.**
+**Copy works without an agent or Node.js.**
 
 1. Choose **Get the Chrome extension** on [usefoveo.com](https://usefoveo.com/#install) and unzip the download. In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the folder containing `manifest.json`.
-2. On a regular web page, open Foveo and click **Start Pin Mode**. Click an element or drag a box, type a note, and press Enter. Choose **Copy Prompt** and paste it into any chat.
+2. On a regular web page, open Foveo and click **Start Pin Mode**. Click an element or drag a box, type a note, and press Enter. Choose **Copy** and paste the prompt and screenshot into any chat.
 
 To build the extension yourself, use Node.js 20+ with npm. From the repository root, run `npm ci` and `npm run build:extension`, then load `packages/extension/dist` unpacked.
 
@@ -35,7 +35,7 @@ npx foveo init
 
 1. Open the private link printed in the terminal in the Chrome profile with Foveo installed. It expires in 60 seconds. For a fresh link, run `npx foveo pair`.
 2. Open or reload your agent. If setup found no agents, add the printed MCP configuration to your client first.
-3. Save a pin, choose **Send to Agent**, and paste the copied batch prompt into chat. The pins turn green when your agent calls `resolve_pins`. If the agent is offline, **Copy instead** still works.
+3. Save a pin, choose **Send to agent**, and paste the copied batch prompt into chat. A small receipt follows the batch, and the pins turn green when your agent calls `resolve_pins`. If the hub is offline, **Copy** still works.
 
 <details>
 <summary>From source (contributors)</summary>

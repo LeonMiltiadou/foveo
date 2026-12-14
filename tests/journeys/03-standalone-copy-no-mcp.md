@@ -11,16 +11,16 @@ You are a curious visitor who loaded the Chrome extension first without installi
 
 ## Steps to Execute
 1. **Verify offline/unpaired UX is graceful:**
-   - With an HTTP page active, open the Chrome toolbar popup and confirm **Start Pin Mode** is still immediately clickable even while the badge shows **Not paired** (no hard gate forcing MCP setup first).
+   - With an HTTP page active, open the Chrome toolbar popup and confirm **Start Pin Mode** is still immediately clickable even while the chip shows **Not connected** (no hard gate forcing MCP setup first).
 2. **Drop 2 pins on the page:**
    - Open the sample web page and start Pin Mode.
-   - Confirm the dock says **Click to pin or drag a box · Esc to exit**. Press Esc, start again and confirm **Copy Prompt** is primary alongside **Connect MCP**. The hint should disappear on the first click.
-   - Click **Connect MCP**. Check it opens the local setup guide and leaves your clipboard alone. Return to the original page.
+   - Confirm the hint says **Click to pin · drag for a region · Esc to exit**. Press Esc, start again and confirm **Copy** sits beside **Connect agent** where Send would be. The hint should disappear on the first click.
+   - Click **Connect agent**. Check it opens the toolbar popup on the connect choices and leaves your clipboard alone. Return to the original page.
    - Ask “What does this button say?” on one pin and “Is the label clear?” on the other.
-   - Confirm there are no bloated format tabs, dropdown menus, or cluttered chrome in the floating dock - just a single clean **Copy Prompt** action.
+   - Confirm there are no format tabs or cluttered chrome in the floating dock - just **Pin | Redact**, **Copy** and **Connect agent**.
 3. **Click 1-click Copy:**
-   - Click **Copy Prompt** in the floating dock.
-   - Verify the **Copied prompt** toast appears and the buttons stay in place.
+   - Click **Copy** in the floating dock.
+   - Verify the **Copied prompt + screenshot** toast appears and the buttons stay in place. Check the clipboard holds both the text and a PNG with the numbered pins.
 4. **Inspect the copied clipboard text:**
    - Check for `# Foveo Pins` and `## Pin Notes`. Answer both questions from the copied context without changing the app.
    - Read the exact clipboard text.
@@ -32,5 +32,5 @@ You are a curious visitor who loaded the Chrome extension first without installi
 
 ## Visual & UX Inspection Checklist
 - Take a screenshot of the floating dock while unpaired with 2 pins dropped.
-- Is it immediately obvious that **Copy Prompt** works standalone without MCP?
+- Is it immediately obvious that **Copy** works standalone without MCP?
 - Is the copied Markdown concise enough that a human developer would actually paste it into an AI chat?

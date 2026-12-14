@@ -11,32 +11,59 @@ interface PairResponse {
   };
 }
 
+const CLOSE_AFTER_SECONDS = 3;
+
 function updatePageUi(state: 'paired' | 'error', titleText: string, messageText: string, metaText?: string): void {
   const root = document.getElementById('fvo-pair-root');
-  const icon = document.getElementById('fvo-pair-icon');
+  const chip = document.getElementById('fvo-pair-chip');
   const title = document.getElementById('fvo-pair-title');
   const message = document.getElementById('fvo-pair-message');
   const meta = document.getElementById('fvo-pair-meta');
-  const help = document.getElementById('fvo-pair-help');
 
-  if (root) {
-    root.setAttribute('data-state', state);
+  root?.setAttribute('data-state', state);
+  if (chip) chip.textContent = state === 'paired' ? 'Paired' : 'Failed';
+  if (title) title.textContent = titleText;
+  if (message) message.textContent = messageText;
+  if (meta && metaText) meta.textContent = metaText;
+}
+
+/** "Press ⌥⇧P on any page", with real key caps for the shortcut. */
+function showShortcut(message: HTMLElement | null): void {
+  if (!message) return;
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  message.replaceChildren('Press ');
+  for (const key of mac ? ['⌥', '⇧', 'P'] : ['Alt', 'Shift', 'P']) {
+    const kbd = document.createElement('kbd');
+    kbd.textContent = key;
+    message.append(kbd);
   }
-  if (icon) {
-    icon.textContent = state === 'paired' ? '✓' : '!';
-  }
-  if (title) {
-    title.textContent = titleText;
-  }
-  if (message) {
-    message.textContent = messageText;
-  }
-  if (meta && metaText) {
-    meta.textContent = metaText;
-  }
-  if (help) {
-    help.hidden = true;
-  }
+  message.append(' on any page');
+}
+
+/** Close the tab after a short, visible countdown unless the person keeps it. */
+function startAutoClose(): void {
+  const root = document.getElementById('fvo-pair-root');
+  const label = document.getElementById('fvo-pair-countdown');
+  const keep = document.getElementById('fvo-pair-keep');
+  let left = CLOSE_AFTER_SECONDS;
+  const timer = window.setInterval(() => {
+    left -= 1;
+    if (left > 0) {
+      if (label) label.textContent = `Closing tab in ${left}s…`;
+      return;
+    }
+    window.clearInterval(timer);
+    if (label) label.textContent = 'Closing tab…';
+    void chrome.runtime.sendMessage({ type: 'CLOSE_PAIR_TAB' }).catch(() => {
+      if (label) label.textContent = 'You can close this tab.';
+    });
+  }, 1000);
+  keep?.addEventListener('click', () => {
+    window.clearInterval(timer);
+    root?.classList.add('kept');
+    if (label) label.textContent = 'Tab kept open';
+    keep.hidden = true;
+  }, { once: true });
 }
 
 async function runAutoPair(): Promise<void> {
@@ -80,12 +107,9 @@ async function runAutoPair(): Promise<void> {
     })) as PairResponse | undefined;
 
     if (response?.ok) {
-      updatePageUi(
-        'paired',
-        'Extension paired',
-        'You can close this tab.',
-        response.bridgeUrl || window.location.origin,
-      );
+      updatePageUi('paired', 'Paired.', '', response.bridgeUrl || window.location.origin);
+      showShortcut(document.getElementById('fvo-pair-message'));
+      startAutoClose();
       return;
     }
 

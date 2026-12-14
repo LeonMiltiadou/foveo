@@ -12,7 +12,8 @@ import {
   resolveTargetsToken,
   resolveTargetsUrl,
 } from './config.js';
-import { configuredAgents, configureAgents, formatInitSummary, installedSkills, openUrlInBrowser, serverEntry, upsertCodexTomlText } from './init.js';
+import { configuredAgents, configureAgents, formatInitSummary, installedSkills, nextAgentLabel, openUrlInBrowser, serverEntry, upsertCodexTomlText } from './init.js';
+import { box, header, pad, paint, shortcutLabel, SYMBOL } from './terminal.js';
 import { DEFAULT_CODE_TTL_MS, DEFAULT_PAIR_TTL_MS, isSourceCheckout, pairCommand, pairingTarget, PairingManager } from './pairing.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -31,7 +32,7 @@ function printHelp(): void {
         : 'Usage (via npx foveo or installed foveo):',
       '  foveo                 Start the stdio MCP server and localhost bridge',
       '  foveo init [flags]    Auto-configure installed coding agents and pair Chrome extension',
-      '  foveo status          Check the bridge, pairing, agents and open batches',
+      '  foveo status [--json] Check the hub, pairing, agents and open pins',
       '  foveo pair [flags]    Get a short pairing code, Mac link and local Chrome link',
       '  foveo devices         List paired devices on the running bridge',
       '  foveo revoke <id>     Remove one paired device immediately',
@@ -48,6 +49,7 @@ function printHelp(): void {
       '  --no-open                         Print the pairing link without opening the browser',
       '  --no-skill                        Skip installing the foveo skill',
       '  --no-pair                         Configure agents only (skip browser pairing step)',
+      '  --verbose                         Show config paths, skills and the server command',
       '  --port <port>                     Override localhost bridge port (default: 47832)',
       '',
       'Server / Daemon flags:',
@@ -143,36 +145,51 @@ function parsePortOverride(args: string[]): number | undefined {
   return parsed;
 }
 
+type PairOutcome = 'paired' | 'shown' | false;
+
+function minutes(ms: number): string {
+  const total = Math.max(1, Math.round(ms / 60_000));
+  return `${total} min`;
+}
+
 async function runPairFlow(options: {
   token: string;
   baseDir: string;
   port: number;
   noOpen: boolean;
   codeTarget?: string;
-}): Promise<boolean> {
+}): Promise<PairOutcome> {
   const host = BRIDGE_HOST;
   const timeoutMs = options.codeTarget ? DEFAULT_CODE_TTL_MS : DEFAULT_PAIR_TTL_MS;
+  const p = paint();
+  const out = (text: string) => process.stdout.write(text + '\n');
 
   function showLinks(pairUrl: string, expiresInMs: number, code?: string): void {
     if (options.codeTarget && code) {
       const macLink = `foveo://pair?url=${encodeURIComponent(options.codeTarget)}&code=${code}`;
-      process.stdout.write(`Pairing code (valid 5 min): ${code}\n1-click Mac link: ${macLink}\n`);
+      out(['', p.dim('Pair another device'),
+        `  ${pad(p.dim('Code'), 10)}${p.bold(code)}  ${p.dim('valid 5 min')}`,
+        `  ${pad(p.dim('Mac link'), 10)}${macLink}`].join('\n'));
     }
-    process.stdout.write(`Local Chrome pairing link (expires in ${Math.round(expiresInMs / 1000)}s):\n  ${pairUrl}\n`);
+    out(['', p.dim(options.codeTarget ? 'Or pair Chrome on this computer' : 'Pair Chrome'), box([
+      pairUrl,
+      p.dim(options.noOpen
+        ? `Open it in Chrome on this computer · expires in ${minutes(expiresInMs)}`
+        : `Opening in Chrome… · link expires in ${minutes(expiresInMs)}`),
+    ])].join('\n'));
     if (!options.noOpen) openUrlInBrowser(pairUrl);
-    process.stdout.write('Use the Chrome link on this computer only.\n');
   }
 
-  async function reuseBridge(): Promise<boolean | undefined> {
+  async function reuseBridge(): Promise<PairOutcome | undefined> {
     const existing = await requestPairNonceFromRunningBridge(host, options.port, options.token);
     if (!existing.ok) return undefined;
-    process.stdout.write(`Reusing running bridge at http://${host}:${options.port}\n`);
+    out(p.dim(`Hub already running at http://${host}:${options.port}`));
     const code = options.codeTarget ? await requestPairCodeFromRunningBridge(host, options.port, options.token) : undefined;
     if (code === null) {
-      process.stderr.write('Could not create a code. Update and restart the running bridge to enable short codes.\n');
+      process.stderr.write('Could not create a code. Update and restart the running hub to enable short codes.\n');
     }
     showLinks(existing.pairUrl, existing.expiresInMs, code ?? undefined);
-    return code !== null;
+    return code === null ? false : 'shown';
   }
 
   const reused = await reuseBridge();
@@ -212,8 +229,9 @@ async function runPairFlow(options: {
 
   const created = pairing.createNonce();
   const pairUrl = `http://${bridge.host}:${bridge.port}/pair#${created.nonce}`;
-  if (options.codeTarget) process.stdout.write('Choose one pairing method. The temporary bridge stops after pairing.\n');
+  if (options.codeTarget) out(p.dim('Use one of these. The temporary hub stops after pairing.'));
   showLinks(pairUrl, created.expiresInMs, options.codeTarget ? pairing.createCode().code : undefined);
+  out(p.dim('Waiting for Chrome to say hello…'));
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancelWait: ((reason: 'cancelled') => void) | null = null;
@@ -234,16 +252,12 @@ async function runPairFlow(options: {
     if (outcome === 'paired') {
       // Allow the extension's immediate /health verification request to complete cleanly
       await new Promise((r) => setTimeout(r, 1200));
-      process.stdout.write('Paired.\n');
-      return true;
+      if (options.codeTarget) out(`${p.emerald(SYMBOL.ok)} Paired`);
+      return 'paired';
     }
     if (outcome === 'timeout') {
       const source = isSourceCheckout();
-      process.stdout.write(
-        source
-          ? `Pairing timed out. From the source folder run ${pairCommand(options.port, true)}\n`
-          : `Pairing timed out. Run ${pairCommand(options.port, false)}\n`,
-      );
+      out(`${p.danger(SYMBOL.fail)} Pairing timed out. ${source ? 'From the source folder run' : 'Run'} ${pairCommand(options.port, source)}`);
       return false;
     }
     return false;
@@ -342,15 +356,39 @@ async function main(): Promise<void> {
   if (subcommand === 'status') {
     const paths = getRuntimePaths();
     const config = readValidConfig(paths.configPath);
-    const running = config && await probeExistingBridge(BRIDGE_HOST, port, config.token, 650);
+    const running = Boolean(config && await probeExistingBridge(BRIDGE_HOST, port, config.token, 650));
     const stats = new PinStore(paths.baseDir).getStats();
+    const agents = configuredAgents();
+    const skills = installedSkills();
+    const hubUrl = `http://${BRIDGE_HOST}:${port}`;
+    if (args.includes('--json')) {
+      process.stdout.write(JSON.stringify({
+        hub: { running, url: hubUrl },
+        pairing: { ready: Boolean(config) },
+        agents,
+        skills,
+        pins: { open: stats.openCount, openBatches: stats.openBatchCount },
+      }, null, 2) + '\n');
+      return;
+    }
+    const p = paint();
+    const row = (ok: boolean, label: string, value: string, detail: string, warn = false) =>
+      `  ${ok ? p.emerald(SYMBOL.on) : warn ? p.coral(SYMBOL.off) : p.dim(SYMBOL.off)} ${pad(p.dim(label), 10)}${pad(p.bold(value), 14)}${p.dim(detail)}`;
+    const next = !config ? 'run npx foveo init'
+      : stats.openBatchCount ? 'ask your agent to “check my Foveo pins”'
+      : `press ${shortcutLabel()} on any page to pin something`;
     process.stdout.write([
-      `Bridge: ${running ? 'running' : 'not running'} (http://${BRIDGE_HOST}:${port})`,
-      `Pairing token initialized: ${config ? 'yes' : 'no'}`,
-      `Installed skills: ${installedSkills().join(', ') || 'none'}`,
-      `Configured agents: ${configuredAgents().join(', ') || 'none'}`,
-      `Open batches: ${stats.openBatchCount}`,
-      ...(config && args.includes('--print-token') ? [config.token] : []),
+      header(p, 'Foveo', 'status'),
+      '',
+      row(running, 'Hub', running ? 'running' : 'not running', running ? hubUrl.replace('http://', '') : 'starts by itself when your agent runs'),
+      row(Boolean(config), 'Pairing', config ? 'ready' : 'not set up', config ? 'Chrome can pair with this hub' : 'no pairing token yet'),
+      row(agents.length > 0, 'Agents', agents.length ? `${agents.length} ready` : 'none', agents.join(', ') || 'no agent has Foveo configured'),
+      row(skills.length > 0, 'Skills', skills.length ? `${skills.length} installed` : 'none', skills.join(', ') || 'installed by foveo init'),
+      row(stats.openBatchCount === 0, 'Pins', stats.openCount ? `${stats.openCount} open` : 'all clear',
+        stats.openBatchCount ? `${stats.openBatchCount} ${stats.openBatchCount === 1 ? 'batch' : 'batches'} waiting for your agent` : 'nothing waiting', true),
+      '',
+      `  ${p.dim('Next ·')} ${next}`,
+      ...(config && args.includes('--print-token') ? ['', config.token] : []),
       '',
     ].join('\n'));
     return;
@@ -373,11 +411,16 @@ async function main(): Promise<void> {
       noSkill: args.includes('--no-skill'),
       only: only.length > 0 ? only : undefined,
     });
-    const summary = formatInitSummary(results, { dryRun, local, port, cliPath });
+    const summary = formatInitSummary(results, { dryRun, local, port, cliPath, verbose: args.includes('--verbose') });
     process.stdout.write(summary);
 
     const hasErrors = results.some((r) => r.status === 'error');
+    const p = paint();
+    const hubNote = p.dim('The hub starts by itself whenever your agent runs. Check it any time with foveo status.');
     if (dryRun || noPair) {
+      // With no agent configured the summary ends on the JSON to paste, so it stays parseable.
+      const anyConfigured = results.some((r) => ['configured', 'already-configured'].includes(r.status));
+      if (noPair && !dryRun && anyConfigured) process.stdout.write(hubNote + '\n');
       if (hasErrors) process.exitCode = 1;
       return;
     }
@@ -389,6 +432,14 @@ async function main(): Promise<void> {
       port,
       noOpen,
     });
+    // End on one next step: the agent to reload and the shortcut to press.
+    const agent = nextAgentLabel(results);
+    const then = agent ? `reload ${agent}, then press ${shortcutLabel()} on any page` : `press ${shortcutLabel()} on any page`;
+    if (paired === 'paired') {
+      process.stdout.write(`\n${p.emerald(SYMBOL.ok)} Paired Chrome ${p.dim('·')} ${then[0].toUpperCase() + then.slice(1)}\n${hubNote}\n`);
+    } else if (paired === 'shown') {
+      process.stdout.write(`\n${p.coral(SYMBOL.arrow)} Once Chrome pairs, ${then}\n${hubNote}\n`);
+    }
     if (!paired || hasErrors) process.exitCode = 1;
     return;
   }

@@ -216,7 +216,8 @@ test('Chrome connects in one click through HTTPS and falls back when Serve denie
     })()`);
     const connect = () => popup.evaluate('document.querySelector("#save-btn").click()');
     const ready = () => expect.poll(() => popup.evaluate('document.querySelector("#save-btn").innerText')).toBe('Connect');
-    await expect.poll(status).toBe('Not paired');
+    await expect.poll(status).toBe('Not connected');
+    await popup.evaluate('document.querySelector("#settings-btn").click()');
     await popup.evaluate('document.querySelector("#connection summary").click()');
     await enter();
     await ready();
@@ -224,7 +225,7 @@ test('Chrome connects in one click through HTTPS and falls back when Serve denie
     expect(await popup.evaluate('document.querySelectorAll("input:required").length')).toBe(1);
     await popup.fits('tailscale-connect');
     await connect();
-    await expect.poll(status).toBe('Connected');
+    await expect.poll(status).toBe('Hub ready');
     expect(attempts).toBe(1);
     expect(await popup.evaluate('document.querySelector("#server-url").value')).toBe(url);
     await popup.fits('tailscale-connected');
@@ -236,7 +237,8 @@ test('Chrome connects in one click through HTTPS and falls back when Serve denie
       .some(t => t.url === `chrome-extension://${browser.extensionId}/popup.html`)).toBe(false);
     await browser.serviceWorker.evaluate(() => chrome.action.openPopup());
     popup = await inspectPopup(cdp, browser.extensionId);
-    await expect.poll(status).toBe('Token mismatch');
+    await expect.poll(status).toBe('Pair again');
+    await popup.evaluate('document.querySelector("#settings-btn").click()');
     await popup.evaluate('document.querySelector("#connection summary").click()');
     expect(await popup.evaluate('document.querySelector("#server-url").value')).toBe(url);
     await ready();

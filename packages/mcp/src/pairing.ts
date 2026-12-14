@@ -200,6 +200,8 @@ export function renderPairingPageHtml(bridgeUrl: string, source = isSourceChecko
   const parsedPort = Number(new URL(bridgeUrl).port) || DEFAULT_PORT;
   const retryCommand = pairCommand(parsedPort, source);
   const escapedUrl = bridgeUrl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  // No other interpolation, backslash or backtick may appear in this template: the Mac app
+  // serves the raw text, so anything TypeScript would rewrite would ship broken on Mac.
   const html = `<!doctype html>
 <html lang="en" data-foveo-pair="1">
   <head>
@@ -207,105 +209,284 @@ export function renderPairingPageHtml(bridgeUrl: string, source = isSourceChecko
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="referrer" content="no-referrer" />
     <title>Pair Foveo</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14.5' fill='%23141416'/%3E%3Cg transform='translate(11 11) scale(.66)'%3E%3Cpath d='M6 21V13Q6 6 13 6H21M43 6H51Q58 6 58 13V21M58 43V51Q58 58 51 58H43M21 58H13Q6 58 6 51V43' fill='none' stroke='%23F5F5F7' stroke-width='5.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='32' cy='32' r='13' fill='%23fff'/%3E%3Ccircle cx='32' cy='32' r='10.5' fill='%23E0523C'/%3E%3C/g%3E%3C/svg%3E" />
     <style>
-      :root { color-scheme: dark; font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif }
+      /* tokens:start */
+      :root {
+        --coral: #E0523C;
+        --coral-hover: #CC4430;
+        --coral-soft: rgba(224,82,60,0.11);
+        --emerald: #2FA85A;
+        --emerald-soft: rgba(47,168,90,0.14);
+        --danger: #DC2626;
+        --on-accent: #FFFFFF;
+        --pin-size: 24px;
+        --pin-ring: #FFFFFF;
+        --pin-ring-width: 2px;
+        --pin-hairline: rgba(0,0,0,0.22);
+        --pin-shadow: 0 4px 10px rgba(20,20,22,0.22), 0 1px 2px rgba(20,20,22,0.2);
+        --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+        --font-serif: "Instrument Serif", Georgia, serif;
+        --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+        --r-sm: 8px;
+        --r-md: 12px;
+        --r-lg: 18px;
+        --ease: cubic-bezier(.2,.7,.2,1);
+        --spring: cubic-bezier(.34,1.56,.64,1);
+        --bg: #FAF9F7;
+        --surface: #FFFFFF;
+        --subtle: #F2F0EC;
+        --hover: #EBE8E3;
+        --ink: #141416;
+        --secondary: #5C5C66;
+        --tertiary: #8E8E96;
+        --border: rgba(20,20,22,0.09);
+        --border-strong: rgba(20,20,22,0.16);
+        --on-ink: #FAF9F7;
+        --glass: rgba(255,255,255,0.78);
+        --shadow: 0 1px 2px rgba(20,20,22,0.04), 0 10px 30px rgba(20,20,22,0.08);
+        --shadow-lg: 0 2px 4px rgba(20,20,22,0.04), 0 24px 60px rgba(20,20,22,0.12);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0D0D0F;
+          --surface: #151518;
+          --subtle: #1D1D22;
+          --hover: #26262C;
+          --ink: #F5F5F7;
+          --secondary: #9898A3;
+          --tertiary: #6E6E78;
+          --border: rgba(255,255,255,0.09);
+          --border-strong: rgba(255,255,255,0.16);
+          --on-ink: #141416;
+          --glass: rgba(29,29,34,0.78);
+          --shadow: 0 1px 2px rgba(0,0,0,0.4), 0 10px 30px rgba(0,0,0,0.4);
+          --shadow-lg: 0 2px 4px rgba(0,0,0,0.4), 0 24px 60px rgba(0,0,0,0.55);
+        }
+      }
+      /* tokens:end */
       * { box-sizing: border-box }
+      html { color-scheme: light dark }
       body {
         margin: 0;
         min-height: 100vh;
         display: grid;
         place-items: center;
-        padding: 20px;
-        background: radial-gradient(ellipse at 50% 40%, #1e293b, transparent 62%), #0f172a;
-        color: #f8fafc;
+        padding: 24px;
+        background: var(--bg);
+        color: var(--ink);
+        font: 15px/1.55 var(--font-sans);
         -webkit-font-smoothing: antialiased;
       }
-      main {
-        --signal: #38bdf8;
-        width: min(440px, 100%);
-        background: #1e293b;
-        border: 1px solid #ffffff20;
+      body::before {
+        content: '';
+        position: fixed;
+        inset: 0;
+        background-image: radial-gradient(var(--border) 1px, transparent 1px);
+        background-size: 22px 22px;
+        -webkit-mask-image: radial-gradient(ellipse at center, #000 10%, transparent 70%);
+        mask-image: radial-gradient(ellipse at center, #000 10%, transparent 70%);
+        pointer-events: none;
+      }
+      button, a.btn { font: inherit; color: inherit; cursor: pointer }
+      .pc {
+        position: relative;
+        width: min(460px, 100%);
+        background: var(--surface);
+        border: 1px solid var(--border);
         border-radius: 22px;
-        text-align: center;
-        box-shadow: 0 24px 70px #0005, inset 0 1px #ffffff08;
+        box-shadow: var(--shadow-lg);
         overflow: hidden;
+        text-align: center;
       }
-      [data-state="paired"] { --signal: #67dfaf }
-      [data-state="error"] { --signal: #ffca75 }
-      header, .route, .icon, footer { display: flex; justify-content: center; align-items: center }
-      header { gap: 7px; margin: 28px 0; font-size: 16px; font-weight: 650; letter-spacing: -.5px }
-      .route { margin: 32px 0 22px }
-      .route svg {
-        border: 1px solid #ffffff24;
-        padding: 13px;
-        border-radius: 15px;
-        background: linear-gradient(#343439, #26262c);
-        box-shadow: inset 0 1px #ffffff0f, 0 3px 8px #0003;
+      .pc-h { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 0 }
+      .brand { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 620; letter-spacing: -.01em }
+      .mk { display: block; flex: none }
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font: 500 11.5px/1 var(--mono);
+        padding: 6px 10px 6px 9px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        color: var(--secondary);
+        background: var(--bg);
+        transition: color .3s, background-color .3s, border-color .3s;
       }
-      .wire { border-top: 2px dotted #ffffff40; width: 42px; margin: 0 6px }
-      .icon {
-        width: 32px;
-        height: 32px;
+      .chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--tertiary) }
+      :is([data-state="waiting"], [data-state="connecting"]) .chip i { background: var(--coral); animation: breathe 1.4s ease-in-out infinite }
+      [data-state="paired"] .chip { color: var(--emerald); border-color: color-mix(in srgb, var(--emerald) 30%, transparent); background: var(--emerald-soft) }
+      [data-state="paired"] .chip i { background: var(--emerald) }
+      [data-state="error"] .chip i { background: var(--danger) }
+      @keyframes breathe { 0%, 100% { box-shadow: 0 0 0 0 var(--coral-soft) } 50% { box-shadow: 0 0 0 5px transparent } }
+      .route { display: flex; align-items: flex-start; justify-content: center; padding: 36px 28px 26px }
+      .node { display: flex; flex-direction: column; align-items: center; gap: 10px; flex: none; width: 76px }
+      .node > span { font-size: 12px; color: var(--secondary); font-weight: 520; white-space: nowrap }
+      .tile {
+        position: relative;
+        width: 58px;
+        height: 58px;
+        border-radius: 16px;
+        display: grid;
+        place-items: center;
+        background: var(--surface);
+        border: 1px solid var(--border-strong);
+        box-shadow: 0 1px 2px rgba(20,20,22,.05);
+        color: var(--ink);
+        transition: border-color .3s, opacity .3s;
+      }
+      .tile .glyph { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round }
+      .hub .tile { background: var(--subtle) }
+      .track { position: relative; flex: 1; min-width: 24px; max-width: 96px; height: 1px; margin-top: 29px; background: var(--border-strong) }
+      .dot {
+        position: absolute;
+        top: 50%;
+        left: 0;
+        width: 8px;
+        height: 8px;
+        margin: -4px 0 0 -4px;
         border-radius: 50%;
-        color: #0f172a;
-        background: var(--signal);
-        font: 700 18px system-ui;
-        box-shadow: 0 0 0 5px color-mix(in srgb, var(--signal) 10%, transparent);
+        background: var(--coral);
+        box-shadow: 0 0 0 4px var(--coral-soft);
+        opacity: 0;
       }
-      :is([data-state="waiting"], [data-state="connecting"]) .icon {
-        background: none;
-        border: 3px solid #ffffff22;
-        border-top-color: var(--signal);
-        animation: spin .9s linear infinite;
+      :is([data-state="waiting"], [data-state="connecting"]) .dot { animation: travel 1.6s cubic-bezier(.45,0,.25,1) infinite }
+      :is([data-state="waiting"], [data-state="connecting"]) .t2 .dot { animation-delay: .8s }
+      @keyframes travel { 0% { left: 0; opacity: 0 } 14% { opacity: 1 } 50% { left: 100%; opacity: 1 } 60%, 100% { left: 100%; opacity: 0 } }
+      .badge {
+        position: absolute;
+        right: -9px;
+        top: -9px;
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        background: var(--coral);
+        color: #fff;
+        font: 600 12px/1 var(--mono);
+        box-shadow: 0 0 0 2px #fff, 0 0 0 3px rgba(0,0,0,.22), 0 4px 10px rgba(20,20,22,.22);
+        transform: scale(0);
+        opacity: 0;
+        transition: background-color .26s var(--ease);
       }
-      @keyframes spin { to { transform: rotate(360deg) } }
-      @media (prefers-reduced-motion: reduce) { .icon { animation: none !important } }
-      h1 { margin: 0 24px 8px; font-size: 23px; letter-spacing: -.7px }
-      p, .help { margin: 0 32px; color: #c1c1cc; text-wrap: pretty; overflow-wrap: anywhere }
-      .help { margin-top: 16px; font-size: 13px }
-      code, kbd { color: #f8fafc; padding: 4px 7px; border-radius: 6px; background: #ffffff0c; border: 1px solid #ffffff1a }
-      code { display: inline-block; max-width: 100%; margin-top: 8px; user-select: all }
-      .next { margin-top: 18px; color: #dbdbe3; font-size: 13px }
-      main:not([data-state="paired"]) .next, main:not([data-state="error"]) .retry { display: none }
-      a { color: #7dd3fc }
-      button { font: inherit; font-weight: 650; color: #0f172a; background: var(--signal); border: none; border-radius: 9px; padding: 9px 18px; cursor: pointer }
-      button:hover { background: #7dd3fc }
-      footer { margin-top: 30px; gap: 8px; padding: 14px; background: #0f172a; border-top: 1px solid #ffffff14; font: 12px ui-monospace, monospace; color: #b0b0ba; overflow-wrap: anywhere }
-      footer::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--signal) }
+      .badge svg { width: 66%; height: 66%; fill: none; stroke: #fff; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 15; stroke-dashoffset: 15 }
+      [data-state="paired"] .badge { background: var(--emerald); animation: drop .56s var(--spring) forwards }
+      [data-state="paired"] .badge svg { transition: stroke-dashoffset .3s .3s var(--ease); stroke-dashoffset: 0 }
+      [data-state="paired"] .hub .tile, [data-state="paired"] .track { border-color: color-mix(in srgb, var(--emerald) 40%, transparent) }
+      [data-state="missing"] .chrome .tile { border-style: dashed; background: transparent; box-shadow: none }
+      [data-state="missing"] .chrome .glyph { opacity: .4 }
+      @keyframes drop { 0% { transform: translateY(-16px) scale(.5); opacity: 0 } 55% { opacity: 1 } 100% { transform: none; opacity: 1 } }
+      h1 { margin: 0 28px 6px; font-size: 25px; line-height: 1.15; letter-spacing: -.03em; font-weight: 620; text-wrap: balance }
+      .msg { margin: 0 32px; color: var(--secondary); text-wrap: pretty; overflow-wrap: anywhere }
+      kbd {
+        display: inline-block;
+        min-width: 22px;
+        margin: 0 1px;
+        padding: 1px 6px;
+        border-radius: 6px;
+        border: 1px solid var(--border-strong);
+        border-bottom-width: 2px;
+        background: var(--bg);
+        color: var(--ink);
+        font: 500 13px/1.5 var(--mono);
+      }
+      .act { margin: 22px 24px 0 }
+      .act > div, .retry { display: none }
+      [data-state="paired"] .a-paired, [data-state="missing"] .a-missing { display: block; animation: rise .4s var(--ease) }
+      :is([data-state="missing"], [data-state="error"]) .retry { display: flex; animation: rise .4s var(--ease) }
+      @keyframes rise { from { opacity: 0; transform: translateY(4px) } }
+      .cd { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--secondary); padding: 8px 14px 8px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg) }
+      .cd svg { width: 22px; height: 22px; transform: rotate(-90deg) }
+      .cd circle { fill: none; stroke-width: 2.2 }
+      .cd .trk { stroke: var(--border-strong) }
+      .cd .prog { stroke: var(--emerald); stroke-linecap: round; stroke-dasharray: 50.27; stroke-dashoffset: 0 }
+      [data-state="paired"] .cd .prog { animation: drain 3s linear forwards }
+      .kept .cd .prog { animation: none !important }
+      @keyframes drain { to { stroke-dashoffset: 50.27 } }
+      .linkbtn { margin-top: 12px; border: 0; background: none; padding: 0; color: var(--ink); font-weight: 600; font-size: 13px; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px }
+      .linkbtn:hover { text-decoration-color: var(--coral) }
+      .btnrow { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap }
+      .btn { display: inline-flex; align-items: center; gap: 7px; padding: 10px 18px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface); font-size: 14px; font-weight: 600; text-decoration: none }
+      .btn:hover { background: var(--hover) }
+      .btn.primary { border-color: transparent; background: var(--coral); color: var(--on-accent) }
+      .btn.primary:hover { background: var(--coral-hover) }
+      .btn:disabled { opacity: .55; cursor: default }
+      .retry { margin: 18px 24px 0; align-items: center; gap: 8px; text-align: left; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); padding: 10px 10px 10px 14px; font-size: 13px; color: var(--secondary) }
+      .retry p { flex: 1; min-width: 0; margin: 0 }
+      .retry code { display: block; margin-top: 4px; font: 13px/1.4 var(--mono); color: var(--ink); overflow-wrap: anywhere; user-select: all }
+      .retry code::before { content: '$ '; color: var(--tertiary) }
+      .iconbtn { border: 1px solid var(--border); background: var(--surface); border-radius: 8px; width: 32px; height: 32px; display: grid; place-items: center; flex: none; color: var(--secondary) }
+      .iconbtn:hover { color: var(--ink); border-color: var(--border-strong) }
+      .iconbtn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+      .iconbtn .ok, .iconbtn.done .copy { display: none }
+      .iconbtn.done .ok { display: block; color: var(--emerald) }
+      .pc-f { margin-top: 26px; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 13px 16px; border-top: 1px solid var(--border); background: var(--bg); font: 11.5px/1.3 var(--mono); color: var(--secondary); overflow-wrap: anywhere }
+      .pc-f i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--coral) }
+      [data-state="paired"] .pc-f i { background: var(--emerald) }
+      :is([data-state="missing"], [data-state="error"]) .pc-f i { background: var(--tertiary) }
+      [hidden] { display: none !important }
+      @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important } [data-state="paired"] .badge { transform: none; opacity: 1 } }
     </style>
   </head>
   <body>
-    <main id="fvo-pair-root" data-foveo-pair="1" data-state="waiting" aria-live="polite">
-      <header>
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="#38bdf8" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke="#38bdf8" fill="none" stroke-width="2"/><circle cx="12" cy="12" r="6" stroke="#38bdf8" fill="none" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="#f8fafc"/></svg>
-        Foveo
-      </header>
+    <main id="fvo-pair-root" class="pc" data-foveo-pair="1" data-state="waiting" aria-live="polite">
+      <div class="pc-h">
+        <div class="brand"><svg class="mk" viewBox="0 0 64 64" width="20" height="20" aria-hidden="true"><path d="M6 21V13Q6 6 13 6H21M43 6H51Q58 6 58 13V21M58 43V51Q58 58 51 58H43M21 58H13Q6 58 6 51V43" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="32" r="13" fill="#fff"/><circle cx="32" cy="32" r="10.5" fill="#E0523C"/></svg>Foveo</div>
+        <span class="chip"><i></i><span id="fvo-pair-chip">Live</span></span>
+      </div>
       <div class="route" aria-hidden="true">
-        <svg width="54" height="54" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
-        <span class="wire"></span>
-        <div id="fvo-pair-icon" class="icon"></div>
-        <span class="wire"></span>
-        <svg width="54" height="54" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="2" y="3" width="20" height="18" rx="4"/><path d="M2 9h20M6 6h.1M9 6h.1"/></svg>
+        <div class="node"><div class="tile"><svg class="glyph" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3.5"/><path d="m6.5 9.5 2.6 2.5-2.6 2.5M12 14.5h5"/></svg></div><span>Mac · CLI</span></div>
+        <div class="track"><i class="dot"></i></div>
+        <div class="node hub"><div class="tile"><svg class="mk" viewBox="0 0 64 64" width="28" height="28"><path d="M6 21V13Q6 6 13 6H21M43 6H51Q58 6 58 13V21M58 43V51Q58 58 51 58H43M21 58H13Q6 58 6 51V43" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="32" r="13" fill="#fff"/><circle cx="32" cy="32" r="10.5" fill="#E0523C"/></svg></div><span>Foveo hub</span></div>
+        <div class="track t2"><i class="dot"></i></div>
+        <div class="node chrome"><div class="tile"><svg class="glyph" viewBox="0 0 24 24"><rect x="2.5" y="3.5" width="19" height="17" rx="3.5"/><path d="M2.5 8.5h19"/><circle cx="5.6" cy="6" r=".4"/><circle cx="7.6" cy="6" r=".4"/></svg><span class="badge" id="fvo-pair-icon"><svg viewBox="0 0 24 24"><path d="M7 12.5l3.2 3.2L17 9"/></svg></span></div><span>Chrome</span></div>
       </div>
-      <h1 id="fvo-pair-title">Pairing extension…</h1>
-      <p id="fvo-pair-message">Connecting Chrome to your bridge.</p>
-      <div class="next">Open or reload your coding agent, then press<br><kbd id="shortcut">Alt+Shift+P</kbd> on a web page.</div>
-      <div class="help retry">Ask your agent for a new link, or run this in the source folder<br><code>${retryCommand}</code></div>
-      <div id="fvo-pair-help" class="help" hidden>
-        <button type="button" id="retry">Retry pairing</button>
-        <p class="help">Ask your agent for a new link, or run this in the source folder<br><code>${retryCommand}</code></p>
+      <h1 id="fvo-pair-title">Pairing with Chrome…</h1>
+      <p id="fvo-pair-message" class="msg">Keep this tab open. It only takes a second.</p>
+      <div class="act">
+        <div class="a-paired">
+          <span class="cd"><svg viewBox="0 0 22 22" aria-hidden="true"><circle class="trk" cx="11" cy="11" r="8"/><circle class="prog" cx="11" cy="11" r="8"/></svg><span id="fvo-pair-countdown">Closing tab in 3s…</span></span>
+          <div><button type="button" class="linkbtn" id="fvo-pair-keep">Keep open</button></div>
+        </div>
+        <div class="a-missing" id="fvo-pair-help">
+          <div class="btnrow">
+            <a class="btn primary" href="https://usefoveo.com/#install" target="_blank" rel="noopener noreferrer">Add Foveo to Chrome</a>
+            <button type="button" class="btn" id="retry">Retry pairing</button>
+          </div>
+        </div>
       </div>
-      <footer id="fvo-pair-meta">${escapedUrl}</footer>
+      <div class="retry">
+        <p>Or ask your agent for a new link, or run this in the source folder<br><code>${retryCommand}</code></p>
+        <button type="button" class="iconbtn" id="fvo-pair-copy" title="Copy command" aria-label="Copy command"><svg class="copy" viewBox="0 0 16 16"><rect x="5" y="5" width="8.5" height="8.5" rx="2"/><path d="M10.5 5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8a1.3 1.3 0 0 0-1.3 1.3v5.4a1.3 1.3 0 0 0 1.3 1.3H5"/></svg><svg class="ok" viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg></button>
+      </div>
+      <footer class="pc-f"><i></i><span id="fvo-pair-meta">${escapedUrl}</span></footer>
     </main>
     <script>
       (function () {
         var root = document.getElementById('fvo-pair-root');
-        var help = document.getElementById('fvo-pair-help');
         var title = document.getElementById('fvo-pair-title');
         var message = document.getElementById('fvo-pair-message');
-        var icon = document.getElementById('fvo-pair-icon');
+        var chip = document.getElementById('fvo-pair-chip');
+        var copy = document.getElementById('fvo-pair-copy');
+        var command = document.querySelector('.retry code');
 
-        if (/Mac/.test(navigator.platform)) document.getElementById('shortcut').textContent = 'Option+Shift+P';
+        // The Mac app swaps the command for its own menu action, leaving nothing to copy.
+        if (!command) copy.hidden = true;
+        copy.onclick = function () {
+          navigator.clipboard.writeText(command.textContent).then(function () {
+            copy.classList.add('done');
+            setTimeout(function () { copy.classList.remove('done'); }, 1400);
+          }, function () {});
+        };
+
+        function fail(heading, text) {
+          root.setAttribute('data-state', 'error');
+          chip.textContent = 'Failed';
+          title.textContent = heading;
+          message.textContent = text;
+        }
 
         // Reload so Chrome injects the newly installed content script. The
         // fragment stays in this tab and the original link is still single use.
@@ -315,25 +496,17 @@ export function renderPairingPageHtml(bridgeUrl: string, source = isSourceChecko
             const response = await fetch(location.pathname, { cache: 'no-store' });
             if (response.ok) return location.reload();
           } catch {}
-          root.dataset.state = 'error';
-          help.hidden = true;
-          icon.textContent = '!';
-          title.textContent = 'Pairing link expired';
-          message.textContent = 'Ask your agent for a new Foveo pairing link.';
+          fail('Pairing link expired', 'Ask your agent for a new Foveo pairing link.');
         };
         setTimeout(function () {
-          if (!root || root.getAttribute('data-state') !== 'waiting') return;
+          if (root.getAttribute('data-state') !== 'waiting') return;
           if (!window.location.hash || window.location.hash.length < 17) {
-            root.setAttribute('data-state', 'error');
-            if (icon) icon.textContent = '!';
-            if (title) title.textContent = 'Missing pairing code';
-            if (message) message.textContent = 'Ask your agent for a new Foveo pairing link.';
-          } else if (help) {
-            root.dataset.state = 'missing';
-            icon.textContent = '?';
-            title.textContent = 'Extension not detected yet';
-            message.innerHTML = '<a href="https://usefoveo.com/#install" target="_blank" rel="noopener noreferrer">Install Foveo in Chrome</a>, then return here and retry pairing.';
-            help.hidden = false;
+            fail('Missing pairing code', 'Ask your agent for a new Foveo pairing link.');
+          } else {
+            root.setAttribute('data-state', 'missing');
+            chip.textContent = 'Not found';
+            title.textContent = 'Foveo isn’t in this Chrome yet';
+            message.textContent = 'Add the extension, come back to this tab, then retry. The link stays valid a few more minutes.';
           }
         }, 1500);
       })();

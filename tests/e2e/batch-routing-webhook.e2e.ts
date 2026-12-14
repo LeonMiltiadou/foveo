@@ -49,7 +49,7 @@ async function activatePinModeOnPage(popupPage: Page, targetPage: Page): Promise
   expect(toggleRes.ok).toBe(true);
   expect(toggleRes.active).toBe(true);
   await expect(targetPage.locator('#foveo-root .fvo-dock')).toBeVisible();
-  await expect(targetPage.locator('#foveo-root .fvo-dot.is-connected')).toBeVisible();
+  await expect(targetPage.locator('#foveo-root .fvo-dock[data-bridge="connected"]')).toBeVisible();
 }
 
 test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => {
@@ -129,7 +129,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
 
     const popupPage = await context.newPage();
     await popupPage.goto(`chrome-extension://${extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
-    await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+    await expect(popupPage.locator('#status-badge')).toHaveText('Hub ready');
 
     // 1. Submit Batch #1 from Site A (default zero-clutter dock: no target picker rendered)
     const pageA = await context.newPage();
@@ -144,7 +144,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await noteInputA.press('Enter');
 
     await pageA.locator('#foveo-root .fvo-send-btn').click();
-    await expect(pageA.locator('#foveo-root .fvo-toast')).toContainText('Sent as #1 · Copied "Check Foveo batch #1 (get_pins)."');
+    await expect(pageA.locator('#foveo-root .fvo-toast')).toContainText('Sent #1 · Prompt copied');
     expect(await pageA.evaluate(() => navigator.clipboard.readText())).toBe('Check Foveo batch #1 (get_pins).');
     await expect(pageA.locator('#foveo-root .fvo-dock')).toBeHidden();
 
@@ -161,7 +161,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await noteInputB.press('Enter');
 
     await pageB.locator('#foveo-root .fvo-send-btn').click();
-    await expect(pageB.locator('#foveo-root .fvo-toast')).toContainText('Sent as #2 · Copied "Check Foveo batch #2 (get_pins)."');
+    await expect(pageB.locator('#foveo-root .fvo-toast')).toContainText('Sent #2 · Prompt copied');
     expect(await pageB.evaluate(() => navigator.clipboard.readText())).toBe('Check Foveo batch #2 (get_pins).');
     await expect(pageB.locator('#foveo-root .fvo-dock')).toBeHidden();
 
@@ -229,11 +229,12 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
 
       // Verify popup inbox reflects Batch #1 resolved while Batch #2 stays queued
       await popupPage.reload({ waitUntil: 'domcontentloaded' });
-      await expect(popupPage.locator('#receipts > div')).toHaveCount(2);
-      await expect(popupPage.locator('#receipts > div').nth(0)).toContainText('#2');
-      await expect(popupPage.locator('#receipts > div').nth(0).locator('.receipt-status')).toHaveText('Queued');
-      await expect(popupPage.locator('#receipts > div').nth(1)).toContainText('#1');
-      await expect(popupPage.locator('#receipts > div').nth(1).locator('.receipt-status')).toHaveText('Resolved');
+      await expect(popupPage.locator('#receipts > .row')).toHaveCount(2);
+      await expect(popupPage.locator('#receipts > .row').nth(0).locator('.receipt-title')).toContainText('· 1 pin');
+      await expect(popupPage.locator('#receipts > .row').nth(0).locator('.receipt-status')).toHaveText('Queued');
+      await expect(popupPage.locator('#receipts > .row').nth(0).locator('.sd')).toHaveClass(/queued/);
+      await expect(popupPage.locator('#receipts > .row').nth(1).locator('.receipt-status')).toHaveText(/^Resolved/);
+      await expect(popupPage.locator('#receipts > .row').nth(1).locator('.sd')).toHaveClass(/resolved/);
 
       // 3e. Now that only 1 open batch remains (#2), unfiltered get_pins() returns #2 directly with screenshot!
       const singleOpenRes = await client.callTool({
@@ -268,13 +269,13 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
 
       // 3g. Re-opening Pin Mode on Site B starts clean and sending a new pin creates Batch #3 without destroying Batch #2
       await activatePinModeOnPage(popupPage, pageB);
-      await expect(pageB.locator('#foveo-root .fvo-count')).toHaveText('0 pins');
+      await expect(pageB.locator('#foveo-root .fvo-count')).toHaveText('No pins');
       await pageB.locator('#dark-webhook-btn').click();
       await expect(noteInputB).toBeVisible();
       await noteInputB.fill('Second pin added on Analytics Studio');
       await noteInputB.press('Enter');
       await pageB.locator('#foveo-root .fvo-send-btn').click();
-      await expect(pageB.locator('#foveo-root .fvo-toast')).toContainText('Sent as #3 · Copied "Check Foveo batch #3 (get_pins)."');
+      await expect(pageB.locator('#foveo-root .fvo-toast')).toContainText('Sent #3 · Prompt copied');
       await expect(pageB.locator('#foveo-root .fvo-dock')).toBeHidden();
 
       const preservedBatch2 = await client.callTool({
@@ -366,7 +367,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
 
     const popupPage = await context.newPage();
     await popupPage.goto(`chrome-extension://${extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
-    await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+    await expect(popupPage.locator('#status-badge')).toHaveText('Hub ready');
 
     const appPage = await context.newPage();
     await appPage.setViewportSize({ width: 1100, height: 640 });
@@ -374,17 +375,21 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await activatePinModeOnPage(popupPage, appPage);
 
     // 1. Target picker pill renders beside Send when --targets-url is configured
+    // Routing lives in the Send button's chevron. The button names where pins go.
     const picker = appPage.locator('#foveo-root .fvo-target-picker');
     const trigger = appPage.locator('#foveo-root .fvo-target-trigger');
+    const sendButton = appPage.locator('#foveo-root .fvo-send-btn');
     await expect(picker).toBeVisible();
-    await expect(trigger).toContainText('Local inbox');
+    await expect(appPage.locator('#foveo-root .fvo-send-group .fvo-target-picker')).toHaveCount(1);
+    await expect(trigger).toHaveAttribute('aria-label', 'Choose where to send');
+    await expect(sendButton).toHaveText('Send to agent');
 
     // 2. Open target dropdown and verify Local inbox + live targets from GET /targets
     await trigger.click();
     const menu = appPage.locator('#foveo-root .fvo-target-menu.is-open');
     await expect(menu).toBeVisible();
     await expect(menu.locator('.fvo-target-option')).toHaveCount(3);
-    await expect(menu).toContainText('Local inbox (copy #id)');
+    await expect(menu).toContainText('Local inbox');
     await expect(menu).toContainText('Billing Frontend');
     await expect(menu).toContainText('acme/web · feat/billing-refresh');
     await expect(menu).toContainText('Analytics Studio');
@@ -396,8 +401,9 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await expect(menu).toBeHidden();
 
     // A dragged toolbar must keep the menu reachable after a viewport resize.
-    const grip = await appPage.locator('.fvo-drag-handle').boundingBox();
-    await appPage.mouse.move(grip!.x + 5, grip!.y + 6);
+    // The toolbar drags by its background, with no separate handle.
+    const bar = (await appPage.locator('.fvo-dock').boundingBox())!;
+    await appPage.mouse.move(bar.x + 2, bar.y + bar.height / 2);
     await appPage.mouse.down();
     await appPage.mouse.move(1099, 3, { steps: 4 });
     await appPage.mouse.up();
@@ -412,7 +418,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     // 3. Select "Billing Frontend", drop a pin, and click Send
     await menu.locator('.fvo-target-option[data-target-id="target-billing-ui"]').click();
     await expect(menu).toBeHidden();
-    await expect(trigger).toContainText('Billing Frontend');
+    await expect(sendButton).toHaveText('Send to Billing Frontend');
 
     await appPage.locator('#upgrade-btn').click();
     const noteInput = appPage.locator('#foveo-root .fvo-note-input');
@@ -463,7 +469,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
       // 6. Reload the page and re-open Pin Mode -> per-origin target memory restores "Billing Frontend"
       await appPage.reload({ waitUntil: 'load' });
       await activatePinModeOnPage(popupPage, appPage);
-      await expect(appPage.locator('#foveo-root .fvo-target-trigger')).toContainText('Billing Frontend');
+      await expect(appPage.locator('#foveo-root .fvo-send-btn')).toHaveText('Send to Billing Frontend');
 
       // 7. Simulate dispatch webhook outage -> batch #2 still saves safely & Chrome falls back to copying "Check Foveo batch #2 (get_pins)."
       webhook.setFailDispatch(true);
@@ -474,7 +480,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
 
       await appPage.locator('#foveo-root .fvo-send-btn').click();
       await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText(
-        'Saved as #2 (dispatch failed) · Copied "Check Foveo batch #2 (get_pins)."',
+        'Saved #2 · Target failed · Copied',
       );
       expect(await appPage.evaluate(() => navigator.clipboard.readText())).toBe('Check Foveo batch #2 (get_pins).');
       await expect(appPage.locator('#foveo-root .fvo-dock')).toBeHidden();
@@ -492,21 +498,23 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
 
     // Re-enter Pin Mode, drop a fresh pin, then reconnect while the destination list fails. No new batch until an explicit choice.
     await activatePinModeOnPage(popupPage, appPage);
-    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('0 pins');
+    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('No pins');
     await appPage.locator('#upgrade-btn').click();
     await expect(noteInput).toBeVisible();
     await noteInput.fill('Confirm destination after target outage');
     await noteInput.press('Enter');
 
     await daemon.stop();
-    await expect(appPage.getByRole('button', { name: 'Copy instead' })).toBeVisible();
+    // Offline, Send turns into "Connect agent" and Copy stays available.
+    await expect(appPage.locator('.fvo-send-btn')).toHaveText('Connect agent');
+    await expect(appPage.getByRole('button', { name: 'Copy', exact: true })).toBeEnabled();
     webhook.setFailDispatch(false);
     webhook.setFailTargets(true);
     daemon = await startBuiltDaemon({ port, storeDir, homeDir, targetsUrl: webhook.url, targetsToken: webhookSecret });
     const send = appPage.locator('.fvo-send-btn');
     await send.click();
-    await expect(trigger).toContainText('Choose target');
-    await expect(menu).toContainText('Saved target unavailable');
+    await expect(send).toHaveText('Choose target');
+    await expect(menu).toContainText('saved target is gone');
     const local = menu.getByRole('option', { name: /Local inbox/ });
     await expect(local).toHaveAttribute('aria-selected', 'false');
     const top = (await menu.boundingBox())!.y - 20;
@@ -517,10 +525,14 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     const status = await runBuiltCli(['status', '--port', String(port)], {
       HOME: homeDir, USERPROFILE: homeDir, FOVEO_DIR: storeDir,
     });
-    expect(status.stdout).toContain('Open batches: 2');
+    expect(status.stdout).toContain('2 batches waiting for your agent');
+    const statusJson = await runBuiltCli(['status', '--json', '--port', String(port)], {
+      HOME: homeDir, USERPROFILE: homeDir, FOVEO_DIR: storeDir,
+    });
+    expect(JSON.parse(statusJson.stdout)).toMatchObject({ hub: { running: true }, pairing: { ready: true }, pins: { openBatches: 2 } });
     await local.click();
     await send.click();
-    await expect(appPage.locator('.fvo-toast')).toContainText('Sent as #3');
+    await expect(appPage.locator('.fvo-toast')).toContainText('Sent #3');
     expect(await appPage.evaluate(() => navigator.clipboard.readText())).toBe('Check Foveo batch #3 (get_pins).');
     await expect(appPage.locator('.fvo-dock')).toBeHidden();
     expect(webhook.dispatches).toHaveLength(1);

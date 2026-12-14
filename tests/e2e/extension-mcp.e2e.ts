@@ -49,7 +49,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     const { context, extensionId } = browser;
     const popup = await context.newPage();
     await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-    await expect(popup.locator('#status-badge')).toHaveText('Not paired');
+    await expect(popup.locator('#status-badge')).toHaveText('Not connected');
     const pair = await fetch(daemon.baseUrl + '/pair/create', {
       method: 'POST', headers: { 'X-Foveo-Token': daemon.token },
     });
@@ -58,7 +58,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await expect(pairing.locator('#fvo-pair-root')).toHaveAttribute('data-state', 'paired');
     await pairing.close();
     await popup.reload();
-    await expect(popup.locator('#status-badge')).toHaveText('Connected');
+    await expect(popup.locator('#status-badge')).toHaveText('Hub ready');
 
     const page = await context.newPage();
     await page.setViewportSize({ width: 940, height: 370 });
@@ -71,7 +71,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       #trigger-error-btn { display: none }
     ` });
     await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'TOGGLE_ACTIVE_TAB' }));
-    await expect(page.locator('.fvo-dot.is-connected')).toBeVisible();
+    await expect(page.locator('.fvo-dock[data-bridge="connected"]')).toBeVisible();
     return { page, daemon, sampleApp };
   }
 
@@ -90,7 +90,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     }
     await expect(page.locator('.fvo-toast')).toContainText('notes only');
     await page.locator('.fvo-send-btn').click();
-    await expect(page.locator('.fvo-toast')).toContainText('Sent as #1');
+    await expect(page.locator('.fvo-toast')).toContainText('Sent #1');
     const client = new Client({ name: 'capture-limit', version: '1' });
     await client.connect(new StreamableHTTPClientTransport(new URL(daemon.baseUrl + '/mcp'), {
       requestInit: { headers: { Authorization: 'Bearer ' + daemon.token } },
@@ -161,8 +161,8 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await mouse.up();
     await page.keyboard.press('Escape');
     await expect(page.locator('.fvo-redact-box')).toHaveCount(1);
-    await page.getByRole('button', { name: 'Send to Agent' }).click();
-    await expect(page.locator('.fvo-toast')).toContainText('Sent as #1');
+    await page.getByRole('button', { name: 'Send to agent' }).click();
+    await expect(page.locator('.fvo-toast')).toContainText('Sent #1');
 
     const client = new Client({ name: 'region-journey', version: '1' });
     await client.connect(new StreamableHTTPClientTransport(new URL(daemon.baseUrl + '/mcp'), {
@@ -199,26 +199,27 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
           await img.decode();
           const ctx = new OffscreenCanvas(img.width, img.height).getContext('2d')!;
           ctx.drawImage(img, 0, 0);
-          const count = (x: number, y: number, w: number, h: number, color: 'vermilion' | 'amber') => {
+          // Coral pins and outlines, and the solid ink block a redaction becomes.
+          const count = (x: number, y: number, w: number, h: number, color: 'coral' | 'ink') => {
             const rgba = ctx.getImageData(x, y, w, h).data;
+            const [r, g, b] = color === 'coral' ? [224, 82, 60] : [20, 20, 22];
             let n = 0;
             for (let i = 0; i < rgba.length; i += 4) {
-              if (color === 'vermilion' ? rgba[i] === 224 && rgba[i+1] === 82 && rgba[i+2] === 60
-                : rgba[i] > 190 && rgba[i+1] > 110 && rgba[i+1] < 200 && rgba[i+2] < 60) n++;
+              if (rgba[i] === r && rgba[i+1] === g && rgba[i+2] === b) n++;
             }
             return n;
           };
           return {
-            badge: count(31, 62, 26, 26, 'vermilion'),
-            line: count(65, 74, 390, 2, 'vermilion'),
-            footer: count(600, 0, 300, 240, 'vermilion'),
-            redaction: count(0, 160, 500, 165, 'amber'),
+            badge: count(31, 62, 26, 26, 'coral'),
+            line: count(65, 74, 390, 2, 'coral'),
+            footer: count(600, 0, 300, 240, 'coral'),
+            redaction: count(0, 160, 500, 165, 'ink'),
           };
         }, image.data);
         if (!index) {
           expect(pixels.badge).toBeGreaterThan(250);
-          expect(pixels.line).toBeGreaterThan(300);
-          expect(pixels.line).toBeLessThan(600);
+          // A solid 2px outline along the region's top edge, like the page shows.
+          expect(pixels.line).toBeGreaterThan(700);
           expect(pixels.footer + pixels.redaction).toBe(0);
         } else {
           expect(pixels.badge + pixels.line).toBe(0);
@@ -255,7 +256,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       FOVEO_DIR: storeDir,
     });
     expect(pairCli.code).toBe(0);
-    expect(pairCli.stdout).toContain('Reusing running bridge');
+    expect(pairCli.stdout).toContain('Hub already running');
     const pairMatch = new RegExp(`(http://127\\.0\\.0\\.1:${port}/pair#([a-f0-9]{32}))`).exec(pairCli.stdout);
     expect(pairMatch).toBeTruthy();
     const pairUrl = pairMatch![1];
@@ -265,12 +266,14 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await pairPage.setViewportSize({ width: 720, height: 510 });
     await pairPage.goto(pairUrl, { waitUntil: 'domcontentloaded' });
     await expect(pairPage.locator('#fvo-pair-root')).toHaveAttribute('data-state', 'paired');
-    await expect(pairPage.locator('#fvo-pair-title')).toHaveText('Extension paired');
-    await expect(pairPage.locator('#fvo-pair-message')).toContainText('You can close this tab');
+    await expect(pairPage.locator('#fvo-pair-title')).toHaveText('Paired.');
+    await expect(pairPage.locator('#fvo-pair-message')).toContainText('on any page');
     await pairPage.screenshot({ path: test.info().outputPath('paired.png') });
     const strippedHash = await pairPage.evaluate(() => window.location.hash);
     expect(strippedHash).toBe('');
-    await pairPage.close();
+    // The pair tab counts down and closes itself; nothing is left for the person to tidy.
+    await expect(pairPage.locator('#fvo-pair-countdown')).toHaveText(/Closing tab in \ds…/);
+    await pairPage.waitForEvent('close', { timeout: 8_000 });
 
     // 3. Reusing the exact same single-use nonce must be rejected cleanly
     const reusePage = await context.newPage();
@@ -285,20 +288,20 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     // 4. Open extension popup and confirm green "Connected" badge + configured Bridge URL
     const popupPage = await context.newPage();
     await popupPage.goto(`chrome-extension://${extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
-    await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+    await expect(popupPage.locator('#status-badge')).toHaveText('Hub ready');
     await expect(popupPage.locator('#server-url')).toHaveValue(daemon.baseUrl);
     await expect(popupPage.locator('#inbox')).toBeHidden();
 
     await expect(popupPage.locator('#config')).toBeHidden();
     await popupPage.locator('#settings-btn').click();
-    await expect(popupPage.locator('#setup')).toHaveAttribute('open', '');
+    await expect(popupPage.locator('#current')).toBeVisible();
     await popupPage.locator('#connection summary').click();
     await expect(popupPage.locator('#code-input')).toBeEmpty();
     await popupPage.getByRole('button', { name: 'Use token instead' }).click();
     await popupPage.getByRole('button', { name: 'Show', exact: true }).click();
     // Assert a boolean so a regression cannot print a credential in the failure report.
     expect(await popupPage.locator('#token-input').evaluate((input: HTMLInputElement) => !input.value)).toBe(true);
-    await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+    await expect(popupPage.locator('#status-badge')).toHaveText('Hub ready');
     await popupPage.locator('#back-btn').click();
     await expect(popupPage.locator('#config')).toBeHidden();
 
@@ -324,7 +327,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     // Wait for floating dock to mount and report green bridge connection
     const dock = appPage.locator('#foveo-root .fvo-dock');
     await expect(dock).toBeVisible();
-    await expect(appPage.locator('#foveo-root .fvo-dot.is-connected')).toBeVisible();
+    await expect(appPage.locator('#foveo-root .fvo-dock[data-bridge="connected"]')).toBeVisible();
 
     // Trigger a real console.error inside the live page so main-bridge.js captures it
     await appPage.evaluate(() => {
@@ -421,8 +424,8 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await expect(sendBtn).toBeEnabled();
     await sendBtn.click();
     await expect(sendBtn).toHaveAttribute('aria-label', 'Sent');
-    await expect(sendBtn).toHaveText('Sent ✓');
-    await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText('Sent as #1 · Copied "Check Foveo batch #1 (get_pins)."');
+    await expect(sendBtn).toHaveText('Sent');
+    await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText('Sent #1 · Prompt copied');
     const autoCopiedPointer = await appPage.evaluate(() => navigator.clipboard.readText());
     expect(autoCopiedPointer).toBe('Check Foveo batch #1 (get_pins).');
 
@@ -505,7 +508,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       expect(dims.width).toBeGreaterThanOrEqual(800);
       expect(dims.height).toBeGreaterThanOrEqual(500);
 
-      // Verify the solid mask and border (amber stroke rgba(245, 158, 11, 0.9)) was actually composited around the redacted secret
+      // Verify the redacted secret became one solid ink block in the composited screenshot
       const redaction = await appPage.evaluate(
         async ({ dataUrl, box }) => {
           const img = new Image();
@@ -523,24 +526,18 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
           const rw = Math.min(img.width - rx, Math.round((box.width + 20) * scaleX));
           const rh = Math.min(img.height - ry, Math.round((box.height + 20) * scaleY));
           const pixels = ctx.getImageData(rx, ry, rw, rh).data;
-          let amberPixels = 0;
+          let inkPixels = 0;
           for (let i = 0; i < pixels.length; i += 4) {
-            const r = pixels[i];
-            const g = pixels[i + 1];
-            const b = pixels[i + 2];
-            // Amber stroke rgb(245, 158, 11) blended onto dark background
-            if (r > 180 && g > 110 && g < 200 && b < 60) {
-              amberPixels += 1;
-            }
+            if (pixels[i] === 20 && pixels[i + 1] === 20 && pixels[i + 2] === 22) inkPixels += 1;
           }
           const center = ctx.getImageData(Math.ceil(box.x * scaleX), Math.ceil(box.y * scaleY),
             Math.floor(box.width * scaleX), Math.floor(box.height * scaleY)).data;
-          const solid = center.every((value, i) => value === [29, 29, 31, 255][i % 4]);
-          return { amberPixels, solid };
+          const solid = center.every((value, i) => value === [20, 20, 22, 255][i % 4]);
+          return { inkPixels, solid };
         },
         { dataUrl: `data:image/png;base64,${content[1].data!}`, box: secretBox! },
       );
-      expect(redaction.amberPixels).toBeGreaterThan(50);
+      expect(redaction.inkPixels).toBeGreaterThan(50);
       expect(redaction.solid).toBe(true);
 
       // 13. Call resolve_pins via MCP and verify popup reflects resolved state while page stays clean out of Pin Mode
@@ -555,8 +552,10 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       // Confirm popup reflects the resolved batch in Recent AI Inbox
       await popupPage.reload({ waitUntil: 'domcontentloaded' });
       await expect(popupPage.locator('#inbox')).toBeVisible();
-      await expect(popupPage.locator('#receipts .receipt-title').first()).toContainText('#1');
-      await expect(popupPage.locator('#receipts .receipt-status').first()).toHaveText('Resolved');
+      // Rows read as the page and its pins, never a raw batch id.
+      await expect(popupPage.locator('#receipts .receipt-title').first()).toContainText('Acme Billing Workspace · 2 pins');
+      await expect(popupPage.locator('#receipts .receipt-title').first()).not.toContainText('#1');
+      await expect(popupPage.locator('#receipts .receipt-status').first()).toHaveText(/^Resolved/);
 
       // 14. Call clear_pins via MCP and confirm daemon store is empty
       const clearRes = await client.callTool({ name: 'clear_pins', arguments: {} });
@@ -584,7 +583,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     });
     expect(reopenRes).toMatchObject({ ok: true, active: true, pinCount: 0 });
     await expect(dock).toBeVisible();
-    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('0 pins');
+    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('No pins');
     await expect(appPage.locator('#foveo-root .fvo-pin')).toHaveCount(0);
     await expect(appPage.locator('#foveo-root .fvo-redact-box')).toHaveCount(0);
 
@@ -598,8 +597,9 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await expect(sendBtn).toBeEnabled();
     await sendBtn.click();
     const recovery = appPage.locator('.fvo-toast');
-    await expect(recovery).toContainText('Open or reload your coding agent');
-    await expect(copyBtn).toHaveText('Copy instead');
+    await expect(recovery).toHaveText('Hub offline · Copy still works');
+    await expect(sendBtn).toHaveText('Connect agent');
+    await expect(copyBtn).toHaveText('Copy');
     await expect(appPage.locator('.fvo-count')).toHaveText('1 pin');
     const rect = (await recovery.boundingBox())!;
     await appPage.screenshot({
@@ -607,8 +607,9 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
       clip: { x: 220, y: rect.y - 20, width: 660, height: 620 - rect.y },
     });
     await expect(copyBtn).toBeEnabled();
+    await appPage.bringToFront();
     await copyBtn.click();
-    await expect(appPage.locator('.fvo-toast')).toHaveText('Copied prompt');
+    await expect(appPage.locator('.fvo-toast')).toHaveText('Copied prompt + screenshot');
 
     const copiedPrompt = await appPage.evaluate(() => navigator.clipboard.readText());
     expect(copiedPrompt).toContain('# Foveo Pins');
@@ -619,7 +620,15 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     expect(copiedPrompt).toContain(sampleApp.url);
 
     // Resize around a long note, then drop and cancel pins at all four edges.
+    // Clear all lives in the pins menu and needs a second, red confirm.
+    await appPage.locator('.fvo-pins-btn').click();
     await appPage.locator('.fvo-clear-btn').click();
+    await expect(appPage.locator('.fvo-clear-btn')).toHaveText('Clear 1 mark');
+    await expect(appPage.locator('.fvo-clear-btn')).toHaveCSS('background-color', 'rgb(220, 38, 38)');
+    await expect(appPage.locator('.fvo-pin')).toHaveCount(1);
+    await appPage.locator('.fvo-clear-btn').click();
+    await expect(appPage.locator('.fvo-pin')).toHaveCount(0);
+    await expect(appPage.locator('.fvo-toast')).toHaveText('Cleared 1 mark');
     await appPage.setViewportSize({ width: 375, height: 420 });
     await appPage.addStyleTag({ content: '.shell { position:fixed; inset:0; background:white }' });
     const editor = appPage.locator('.fvo-popover');
@@ -638,18 +647,18 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     // 16. Verify manual Bridge URL + Save & Test in popup rejects wrong token and reconnects with valid token
     await popupPage.bringToFront();
     await popupPage.reload({ waitUntil: 'domcontentloaded' });
-    await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+    await expect(popupPage.locator('#status-badge')).toHaveText('Hub ready');
     await popupPage.locator('#settings-btn').click();
     await popupPage.locator('#connection summary').click();
     await popupPage.getByRole('button', { name: 'Use token instead' }).click();
     await popupPage.locator('#token-input').fill('wrong-token-value');
     await popupPage.locator('#save-btn').click();
-    await expect(popupPage.locator('#status-badge')).toHaveText('Token mismatch');
+    await expect(popupPage.locator('#status-badge')).toHaveText('Pair again');
 
     await popupPage.locator('#server-url').fill(daemon.baseUrl);
     await popupPage.locator('#token-input').fill(daemon.token);
     await popupPage.locator('#save-btn').click();
-    await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+    await expect(popupPage.locator('#status-badge')).toHaveText('Hub ready');
   });
 
   test('auto-exits Pin Mode after Send, starts clean on re-entry, and cancels auto-exit when adding a pin during the confirmation delay', async () => {
@@ -679,7 +688,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
 
     const popupPage = await context.newPage();
     await popupPage.goto(`chrome-extension://${extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
-    await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+    await expect(popupPage.locator('#status-badge')).toHaveText('Hub ready');
 
     const appPage = await context.newPage();
     await appPage.setViewportSize({ width: 1100, height: 620 });
@@ -706,7 +715,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     const toast = appPage.locator('#foveo-root .fvo-toast');
 
     await expect(dock).toBeVisible();
-    await expect(appPage.locator('#foveo-root .fvo-dot.is-connected')).toBeVisible();
+    await expect(appPage.locator('#foveo-root .fvo-dock[data-bridge="connected"]')).toBeVisible();
 
     await appPage.locator('#upgrade-btn').click({ position: { x: 5, y: 5 } });
     await expect(noteInput).toBeVisible();
@@ -725,21 +734,44 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
 
     await sendBtn.click();
     await expect(sendBtn).toHaveAttribute('aria-label', 'Sent');
-    await expect(sendBtn).toHaveText('Sent ✓');
-    await expect(toast).toContainText('Sent as #1 · Copied "Check Foveo batch #1 (get_pins)."');
+    await expect(sendBtn).toHaveText('Sent');
+    await expect(toast).toContainText('Sent #1 · Prompt copied');
     await appPage.screenshot({ path: test.info().outputPath('auto-exit-confirm.png'), animations: 'disabled' });
 
     await expect(dock).toBeHidden({ timeout: 4_000 });
-    await expect(appPage.locator('#foveo-root')).toHaveAttribute('hidden', '');
     await expect(appPage.locator('#foveo-root .fvo-pin')).toHaveCount(0);
     await expect(appPage.locator('#foveo-root .fvo-redact-box')).toHaveCount(0);
     expect(await getTabState()).toEqual({ active: false, pinCount: 0, supported: true });
+    // Only a small receipt stays, following the batch until the agent resolves it.
+    const receipt = appPage.locator('#foveo-root .fvo-receipt');
+    await expect(receipt).toBeVisible();
+    await expect(receipt).toContainText('#1 sent · Waiting for agent');
     await appPage.screenshot({ path: test.info().outputPath('auto-exit-clean.png'), animations: 'disabled' });
+    await fetch(`${daemon!.baseUrl}/batches/resolve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Foveo-Token': daemon!.token },
+      body: JSON.stringify({ batchId: '#1' }),
+    });
+    await expect(receipt).toContainText('#1 resolved', { timeout: 10_000 });
+    await expect(receipt.locator('.fvo-dot')).toHaveClass(/is-done/);
+    // View reopens Pin Mode on the sent pins so the resolved check can be reviewed in place.
+    await receipt.getByRole('button', { name: 'View' }).click();
+    await expect(dock).toBeVisible();
+    await expect(receipt).toBeHidden();
+    await expect(appPage.locator('#foveo-root .fvo-pin.is-resolved')).toHaveCount(1);
+    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('1 resolved');
+    await appPage.screenshot({ path: test.info().outputPath('receipt-review.png'), animations: 'disabled' });
+    await appPage.locator('#foveo-root .fvo-pins-btn').click();
+    await appPage.locator('#foveo-root .fvo-clear-btn').click();
+    await appPage.locator('#foveo-root .fvo-clear-btn').click();
+    await appPage.getByRole('button', { name: 'Exit Pin Mode' }).click();
+    await receipt.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(appPage.locator('#foveo-root')).toHaveAttribute('hidden', '');
 
     // 2. Re-opening Pin Mode starts fresh without stale sent pins or redactions
     expect(await togglePinMode()).toMatchObject({ ok: true, active: true, pinCount: 0 });
     await expect(dock).toBeVisible();
-    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('0 pins');
+    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('No pins');
     await expect(appPage.locator('#foveo-root .fvo-start-hint')).toBeVisible();
     await expect(appPage.locator('#foveo-root .fvo-pin')).toHaveCount(0);
     await expect(appPage.locator('#foveo-root .fvo-redact-box')).toHaveCount(0);
@@ -752,8 +784,8 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await noteInput.press('Enter');
 
     await sendBtn.click();
-    await expect(sendBtn).toHaveText('Sent ✓');
-    await expect(toast).toContainText('Sent as #2');
+    await expect(sendBtn).toHaveText('Sent');
+    await expect(toast).toContainText('Sent #2');
 
     // Start placing a second pin while the confirmation window is still active
     await appPage.locator('#dark-webhook-btn').click({ position: { x: 5, y: 5 } });
@@ -767,11 +799,11 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await expect(appPage.locator('#foveo-root .fvo-pin')).toHaveCount(2);
     await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('2 pins');
     await expect(sendBtn).toBeEnabled();
-    await expect(sendBtn).toHaveText('Send to Agent');
+    await expect(sendBtn).toHaveText('Send to agent');
 
     // Sending again dispatches Batch #3, keeps confirmation readable past 1.5s, then auto-exits cleanly
     await sendBtn.click();
-    await expect(toast).toContainText('Sent as #3');
+    await expect(toast).toContainText('Sent #3');
     await appPage.waitForTimeout(1_400);
     await expect(dock).toBeVisible();
     await expect(dock).toBeHidden({ timeout: 5_000 });
@@ -779,17 +811,17 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
 
     // 4. Manual Esc exit during the confirmation window also clears sent pins for next entry
     expect(await togglePinMode()).toMatchObject({ ok: true, active: true, pinCount: 0 });
-    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('0 pins');
+    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('No pins');
     await appPage.locator('#upgrade-btn').click({ position: { x: 5, y: 5 } });
     await noteInput.fill('Manual fast exit after send');
     await noteInput.press('Enter');
     await sendBtn.click();
-    await expect(toast).toContainText('Sent as #4');
+    await expect(toast).toContainText('Sent #4');
     await appPage.keyboard.press('Escape');
     await expect(dock).toBeHidden();
 
     expect(await togglePinMode()).toMatchObject({ ok: true, active: true, pinCount: 0 });
-    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('0 pins');
+    await expect(appPage.locator('#foveo-root .fvo-count')).toHaveText('No pins');
     await expect(appPage.locator('#foveo-root .fvo-pin')).toHaveCount(0);
   });
 });

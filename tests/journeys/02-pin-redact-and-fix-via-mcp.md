@@ -13,13 +13,13 @@ You are a developer reviewing a local web app that has both light and dark UI se
 ## Steps to Execute
 1. **Activate Pin Mode on the app tab:**
    - Open the sample web app and toggle Pin Mode via the extension.
-   - Confirm the floating bottom dock appears with a green connected indicator dot (`0 pins`).
+   - Confirm the floating bottom dock reads `[● No pins] [Pin | Redact] · [Copy] [Send to agent] ×`. Hover a few elements and check the neutral outline and `<Component />` label.
    - Trigger the live console error on the page.
 2. **Drop Pin #1 on the light section:**
    - Click the primary CTA button.
    - Verify the note popover opens immediately with cursor focus inside the textarea.
    - Type a concise fix note (e.g. `"Align CTA button vertically with billing heading"`) and press `Enter`.
-   - Confirm numbered badge `1` and its dashed element highlight ring appear cleanly.
+   - Confirm the coral numbered pin `1` and its element ring appear cleanly.
 3. **Test accidental-click `Esc` cancellation:**
    - Click an unrelated paragraph/element by mistake.
    - Immediately press `Esc` without typing a note.
@@ -27,25 +27,26 @@ You are a developer reviewing a local web app that has both light and dark UI se
 4. **Drop Pin #2 on the dark section:**
    - Click the dark-card button, enter `"Increase text contrast on the dark webhook button"`, and click **Save**.
    - Take a screenshot of the page showing both pins on light & dark surfaces plus the floating dock.
-5. **Pixelate the sensitive secret region:**
-   - Click the **Redact** button in the floating dock (confirm active highlight + crosshair cursor).
+5. **Redact the sensitive secret region:**
+   - Click **Redact** in the floating dock or press `R` (confirm active highlight + crosshair cursor).
    - Drag a rectangle covering the fake API key string and release.
-   - Confirm the `"Redacted"` preview box covers the key cleanly, then exit Redact mode and take a screenshot.
-6. **Send to Agent:**
-   - Click **Send to Agent** in the floating dock.
-   - Confirm `"Sent ✓"` and the confirmation toast appear, and check the returned PNG for any trace of the dock or note editor.
+   - Confirm the black `"Redacted"` box covers the key cleanly, then press `P` to return to Pin and take a screenshot.
+6. **Send to agent:**
+   - Click **Send to agent** in the floating dock (or press Cmd/Ctrl+Enter).
+   - Confirm **Sent** and a short toast such as `Sent #1 · Prompt copied` appear, and check the returned PNG for any trace of the dock or note editor.
+   - Exit Pin Mode and check the small receipt pill reads `#1 sent · Waiting for agent`.
 7. **Act as the AI coding agent via live Streamable HTTP MCP:**
    - Connect a real MCP client to `http://127.0.0.1:<PORT>/mcp` with `Authorization: Bearer <token>`.
    - Call `get_pins` (`status: "open"`, `includeScreenshot: true`).
    - Save the returned base64 PNG to disk and **visually inspect it**!
    - Verify:
-     - Both fix notes, exact CSS selectors, element text excerpts, computed styles, and the captured `console.error` are present in the text response.
+     - Both fix notes, exact CSS selectors, element text excerpts, computed styles, and the captured `console.error` are present in the text response, and the fake key shows only as `[REDACTED]`.
      - In the returned PNG: numbered pins `1` and `2` are crisp and legible on both light and dark backgrounds, dashed target rings align with the clicked elements, the floating dock is NOT captured in the screenshot, and the fake API key is **irreversibly covered with a solid mask and unreadable**.
 8. **Resolve pins and verify Chrome live sync:**
    - Call `resolve_pins` (`all: true`, `resolution: "Centered CTA and increased dark webhook button contrast"`).
    - Return to the live Chrome tab and wait for the overlay's bridge sync (~4 seconds).
    - Take a screenshot of the resolved overlay state.
-   - Verify both pin badges turn **green with `✓`** and the dock status updates to `2 resolved`.
+   - Verify the receipt pill reads `#1 resolved`, **View** restores both pins as **green with `✓`**, and the pins button reads `2 resolved`.
    - Call `clear_pins` and verify the daemon's `/health` counts return to `0` open / `0` resolved.
 
 ## Edge and editing checks

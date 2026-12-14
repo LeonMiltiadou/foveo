@@ -81,13 +81,13 @@ test('public /privacy page renders cleanly in light and dark modes with zero err
       await expect(page.locator('#chrome-permissions')).toContainText(perm);
     }
 
-    // Check warm paper light & adaptive graphite dark themes
+    // The shared design tokens: warm paper light and near-black dark.
     await page.emulateMedia({ colorScheme: 'light' });
-    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(251, 251, 253)');
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(250, 249, 247)');
     await page.screenshot({ path: test.info().outputPath('privacy-light.png'), fullPage: true });
 
     await page.emulateMedia({ colorScheme: 'dark' });
-    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(22, 22, 24)');
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(13, 13, 15)');
     await page.screenshot({ path: test.info().outputPath('privacy-dark.png'), fullPage: true });
 
     // Mobile responsive check on /privacy
@@ -104,6 +104,13 @@ test('public /privacy page renders cleanly in light and dark modes with zero err
 test('Chrome Web Store release kit and npm tarball pass packaging and CLI smoke checks', async () => {
   const temp = makeTempDir('fvo-release-kit-');
   try {
+    // 0. Every surface reads the same design tokens: the generated files must match tokens.json.
+    const tokensOut = execFileSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'generate-tokens.mjs'), '--check'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+    expect(tokensOut).toContain('Design tokens are up to date.');
+
     // 1. Run build:cws and verify output archive + store asset dimensions
     const cwsOut = execFileSync(process.execPath, [path.join(REPO_ROOT, 'release', 'chrome-web-store', 'build-cws.mjs')], {
       cwd: REPO_ROOT,
@@ -152,8 +159,10 @@ test('Chrome Web Store release kit and npm tarball pass packaging and CLI smoke 
     expect(fs.existsSync(path.join(installedPkgDir, 'src'))).toBe(false);
 
     const binCli = path.join(installedPkgDir, 'dist', 'cli.js');
+    // A consumer's plain pipe: no colour forced by the test runner.
     const cleanEnv = {
       ...process.env,
+      FORCE_COLOR: undefined,
       HOME: consumer,
       USERPROFILE: consumer,
       FOVEO_DIR: path.join(consumer, '.foveo'),
