@@ -3,9 +3,9 @@ import QuickLookThumbnailing
 import SwiftUI
 
 enum LibraryFilter: Hashable {
-    case all, starred, sent, folder(String)
+    case all, starred, folder(String)
 
-    static let pills: [Self] = [.all, .starred, .sent]
+    static let pills: [Self] = [.all, .starred]
 
     var isFolder: Bool {
         if case .folder = self { return true }
@@ -16,7 +16,6 @@ enum LibraryFilter: Hashable {
         switch self {
         case .all: "All"
         case .starred: "Starred"
-        case .sent: "Sent"
         case .folder(let path): path
         }
     }
@@ -25,7 +24,6 @@ enum LibraryFilter: Hashable {
         switch self {
         case .all: "Captures"
         case .starred: "Starred"
-        case .sent: "Sent"
         case .folder(let path): path
         }
     }
@@ -34,7 +32,6 @@ enum LibraryFilter: Hashable {
         switch self {
         case .all: "square.grid.2x2"
         case .starred: "star"
-        case .sent: "paperplane"
         case .folder: "folder"
         }
     }
@@ -43,7 +40,6 @@ enum LibraryFilter: Hashable {
         let included: Bool = switch self {
         case .all: true
         case .starred: item.kept
-        case .sent: item.sent
         case .folder(let path): item.folder == path || item.folder?.hasPrefix(path + "/") == true
         }
         return included && (query.isEmpty || [item.name, item.source, item.folder].contains {
@@ -208,7 +204,6 @@ private struct EmptyLibrary: View {
         switch filter {
         case .all: "Press ⇧⌘4 to capture an area."
         case .starred: "Select a capture and click the star to keep it."
-        case .sent: "Screenshots you send to AI will appear here."
         case .folder: "Choose Captures to see your whole library."
         }
     }

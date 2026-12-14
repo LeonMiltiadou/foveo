@@ -103,8 +103,19 @@ package struct BridgeClient: Sendable {
         }
     }
 
-    package func request(_ path: String, body: Data? = nil) -> URLRequest {
-        var request = URLRequest(url: base.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData,
+    private static let queryUnreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+
+    package func request(_ path: String, query: [URLQueryItem] = [], body: Data? = nil) -> URLRequest {
+        var endpoint = base.appendingPathComponent(path)
+        if !query.isEmpty, var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) {
+            components.percentEncodedQueryItems = query.map { item in
+                let name = item.name.addingPercentEncoding(withAllowedCharacters: Self.queryUnreserved) ?? item.name
+                let value = item.value?.addingPercentEncoding(withAllowedCharacters: Self.queryUnreserved)
+                return URLQueryItem(name: name, value: value)
+            }
+            if let resolved = components.url { endpoint = resolved }
+        }
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData,
                                  timeoutInterval: body == nil ? 5 : 30)
         request.setValue(token, forHTTPHeaderField: "X-Foveo-Token")
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
