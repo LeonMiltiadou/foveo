@@ -47,6 +47,13 @@ test('public /privacy page renders cleanly in light and dark modes with zero err
     await expect(page.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeVisible();
     await expect(page.locator('#retention-and-open-source')).toContainText('Foveo for Mac captures');
     await expect(page.locator('#retention-and-open-source')).not.toContainText('Mac Studio captures');
+    await expect(page.locator('#where-data-goes')).toContainText('Copy (standalone)');
+    await expect(page.locator('#where-data-goes')).toContainText('Send to agent (paired MCP bridge)');
+    await expect(page.locator('#redaction')).toContainText('[REDACTED]');
+    // The shared site header and footer, and a neutral marker: emerald is only for resolved pins.
+    await expect(page.locator('header.nav .brand')).toHaveText('Foveo');
+    await expect(page.locator('footer.site-foot').getByRole('link', { name: 'Privacy' })).toHaveAttribute('aria-current', 'page');
+    await expect(page.locator('.eyebrow i')).not.toHaveCSS('background-color', 'rgb(47, 168, 90)');
 
     // Verify SEO and favicon assets exist in apps/web/dist and are served with HTTP 200
     for (const asset of ['apple-touch-icon.png', 'favicon.ico', 'robots.txt', 'sitemap.xml']) {
@@ -66,9 +73,13 @@ test('public /privacy page renders cleanly in light and dark modes with zero err
       Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' });
     });
     await macPage.goto(baseUrl + '/');
-    await expect(macPage.locator('.intro').getByRole('link', { name: 'Download for Mac' })).toBeVisible();
+    await expect(macPage.locator('.hero').getByRole('link', { name: 'Download for Mac' })).toBeVisible();
+    await expect(macPage.locator('.hero')).toContainText('6 MB');
+    await expect(macPage.locator('#install .mac-setup')).toBeVisible();
+    await expect(macPage.locator('#install .cli-setup')).toBeHidden();
     await expect(macPage.locator('#install .mac-setup')).toContainText('Built-in local MCP hub - no Node or CLI required');
-    await expect(macPage.locator('#install summary')).toContainText('Using Linux, Windows, or Chrome only?');
+    await expect(macPage.locator('#install .mac-setup .keys')).toHaveText('⌃⇧A');
+    await expect(macPage.locator('#install .mac-setup summary')).toContainText('Want pins on web pages too?');
     const macCursor = await macPage.locator('#install .mac-setup a[href^="cursor:"]').getAttribute('href');
     expect(macCursor).toContain('name=foveo');
     expect(JSON.parse(atob(new URL(macCursor!).searchParams.get('config')!))).toEqual({
@@ -89,6 +100,17 @@ test('public /privacy page renders cleanly in light and dark modes with zero err
     await page.emulateMedia({ colorScheme: 'dark' });
     await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(13, 13, 15)');
     await page.screenshot({ path: test.info().outputPath('privacy-dark.png'), fullPage: true });
+
+    // The header toggle overrides the system and is remembered; choosing the system's theme again forgets it.
+    const toggle = page.getByRole('button', { name: 'Switch light or dark' });
+    await toggle.click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(250, 249, 247)');
+    await page.reload();
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(250, 249, 247)');
+    await page.getByRole('button', { name: 'Switch light or dark' }).click();
+    await expect(page.locator('html')).not.toHaveAttribute('data-theme', /./);
+    await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(13, 13, 15)');
 
     // Mobile responsive check on /privacy
     await page.setViewportSize({ width: 360, height: 740 });

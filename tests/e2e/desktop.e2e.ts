@@ -49,7 +49,7 @@ test('desktop shots and numbered stacks keep their own images, notes and lifecyc
     expect(quick.text).toContain('resolve_pins');
     expect(quick.context).toMatchObject({ pins: [], batches: [{ appName: shot.appName, windowTitle: shot.windowTitle }] });
     const status = await runBuiltCli(['status'], { HOME: home, USERPROFILE: home, FOVEO_DIR: '', FOVEO_HOME: storeDir, FOVEO_PORT: String(port) });
-    expect(status.stdout).toContain('Open batches: 1');
+    expect(status.stdout).toContain('1 batch waiting for your agent');
 
     const pins = [
       { number: 2, note: 'Raise contrast', captureIndex: 4, bounds: { x: 8, y: 80, width: 380, height: 40 } },

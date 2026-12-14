@@ -234,7 +234,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     }
   });
 
-  test('1-click /pair#<nonce>, Pin Mode + Esc cancel + redaction + Send to Agent -> Streamable HTTP MCP get_pins/resolve_pins/clear_pins + standalone Copy', async () => {
+  test('1-click /pair#<nonce>, Pin Mode + Esc cancel + redaction + Send to agent -> Streamable HTTP MCP get_pins/resolve_pins/clear_pins + standalone Copy', async () => {
     const port = await getFreePort();
     const homeDir = `${tempRoot}/home`;
     const storeDir = `${tempRoot}/store`;
@@ -418,7 +418,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await expect(appPage.locator('.fvo-pin')).toHaveCount(2);
     await capture('dock');
 
-    // 10. Click Send to Agent (real captureVisibleTab + OffscreenCanvas compositing + POST /pins)
+    // 10. Click Send to agent (real captureVisibleTab + OffscreenCanvas compositing + POST /pins)
     await expect(appPage.locator('#foveo-root .fvo-target-picker')).toHaveCount(0);
     const sendBtn = appPage.locator('#foveo-root .fvo-send-btn');
     await expect(sendBtn).toBeEnabled();

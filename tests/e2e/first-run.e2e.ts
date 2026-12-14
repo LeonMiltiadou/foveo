@@ -10,7 +10,7 @@ import { inspectPopup } from './toolbar.js';
 import { getFreePort, makeTempDir, removeDirSafe, runBuiltCli, startBuiltDaemon, EXTENSION_DIST_PATH } from './helpers.js';
 
 test('install the site ZIP, copy a pin, then build and pair from the visible commands and resolve it', async () => {
-  test.setTimeout(180_000);
+  test.setTimeout(240_000);
   const temp = makeTempDir('fvo-visitor-');
   const server = await preview({ root: 'apps/web', preview: { host: '127.0.0.1', port: await getFreePort(), strictPort: true } });
   const url = server.resolvedUrls!.local[0];
@@ -46,12 +46,40 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute('href', /^\.?\/apple-touch-icon\.png$/);
     await expect(page.locator('link[rel="icon"][href$="favicon.ico"]')).toHaveCount(1);
     const macDmgUrl = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.1/Foveo-0.1.1.dmg';
+    const hero = page.locator('.hero');
     if (process.platform === 'darwin') {
-      await expect(page.locator('.intro').getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
+      await expect(hero.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
+      await expect(hero).toContainText('6 MB');
     } else {
-      await expect(page.locator('.intro').getByRole('link', { name: 'Get Chrome & CLI' })).toHaveAttribute('href', '#install');
+      await expect(hero.getByRole('link', { name: 'Get Chrome & CLI' })).toHaveAttribute('href', '#install');
     }
     await tryDemo(page);
+
+    // The install track follows the visitor's platform; the switch shows the others.
+    const install = page.locator('#install');
+    const osSwitch = install.locator('.os-switch');
+    await osSwitch.getByRole('button', { name: 'macOS' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-os', 'macos');
+    await expect(hero.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
+    const macTrack = install.locator('.mac-setup');
+    await expect(macTrack.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
+    await expect(macTrack).toContainText('Foveo-0.1.1.dmg · 6 MB · Universal · Notarized');
+    await expect(macTrack).toContainText('Built-in local MCP hub - no Node or CLI required');
+    await expect(macTrack.locator('.keys')).toHaveText('⌃⇧A');
+    await expect(macTrack.locator('summary')).toContainText('Chrome Web Store review pending');
+    await expect(macTrack.locator('details')).not.toHaveAttribute('open', '');
+    const macCursor = await macTrack.locator('a[href^="cursor:"]').getAttribute('href');
+    expect(JSON.parse(atob(new URL(macCursor!).searchParams.get('config')!)).command).toContain('Foveo.app');
+    await install.screenshot({ path: test.info().outputPath('install-mac.png') });
+    await osSwitch.getByRole('button', { name: 'Linux / Windows' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-os', 'linux');
+    await expect(hero.getByRole('link', { name: 'Get Chrome & CLI' })).toBeVisible();
+    await expect(install).toContainText('Copy works on its own, no pairing');
+    await expect(install).toContainText('Chrome Web Store review pending');
+    await expect(install.locator('.cli-setup a[href^="cursor:"]')).toHaveAttribute('href', /name=foveo/);
+    await expect(install.locator('.cli-setup a[href^="cursor:"]')).not.toHaveAttribute('href', /Foveo\.app/);
+    const pairStatus = install.locator('.cli-setup .status');
+    await expect(pairStatus).toHaveText('Press Alt+Shift+P on this page to check');
     const download = page.waitForEvent('download');
     await page.getByRole('link', { name: 'Get the Chrome extension' }).click();
     const zip = join(temp, 'download.zip');
@@ -86,36 +114,43 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await page.setViewportSize({ width: 1280, height: 820 });
     await page.evaluate(() => window.scrollTo(0, 0));
     await toggle();
-    const copyPrompt = page.getByRole('button', { name: 'Copy Prompt' });
+    const dock = page.locator('.fvo-dock');
+    const copyPrompt = dock.getByRole('button', { name: 'Copy', exact: true });
     await expect(copyPrompt).toBeVisible();
-    const region = page.getByRole('button', { name: 'Region', exact: true });
-    await region.click();
-    await expect(region).toHaveAttribute('aria-pressed', 'true');
-    await page.mouse.click(100, 160);
-    await expect(page.locator('.fvo-pin')).toHaveCount(0);
+    // The page notices the real extension's toolbar and ticks off step 1.
+    await expect(pairStatus).toHaveText('Extension detected · not paired yet');
+    await expect(page.locator('[data-tool="pin"]')).toHaveAttribute('aria-pressed', 'true');
+    // Dragging in Pin draws a region; Esc on the fresh region drops it.
     await page.mouse.move(80, 220);
     await page.mouse.down();
     await page.mouse.move(535, 380, { steps: 4 });
     await page.mouse.up();
     await expect(page.locator('.fvo-popover-tag')).toContainText('Region');
     await page.keyboard.press('Escape');
-    await page.keyboard.press('Escape');
-    await expect(page.locator('[data-tool="pin"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.fvo-pin')).toHaveCount(0);
+    await expect(dock).toBeVisible();
     await page.locator('#checkout').click({ position: { x: 4, y: 4 } });
-    const input = page.getByRole('textbox', { name: 'Pin note' });
+    const input = page.locator('#foveo-root').getByRole('textbox', { name: 'Pin note' });
     await input.fill('Make the full Checkout label visible.');
     await input.press('Enter');
+    // A pin's screenshot is taken from the view it was dropped in; remember it for the send later.
+    const checkoutView = await page.evaluate(() => scrollY);
     await page.locator('h1').click({ position: { x: 10, y: 5 } });
     await input.fill('What would you say in the headline?');
+    // The note sits beside, above or below the headline, never on top of it.
     const heading = (await page.locator('h1').boundingBox())!;
     const editor = (await page.locator('.fvo-popover').boundingBox())!;
-    expect(editor.x).toBeGreaterThan(heading.x + heading.width);
-    await expect(page.locator('.fvo-pin')).toHaveCount(2);
+    const overlaps = editor.x < heading.x + heading.width && heading.x < editor.x + editor.width
+      && editor.y < heading.y + heading.height && heading.y < editor.y + editor.height;
+    expect(overlaps).toBe(false);
+    // The saved Checkout pin is further down the page; the headline's draft pin is the one on screen.
+    await expect(page.locator('#foveo-root .fvo-count')).toHaveText('1 pin');
+    await expect(page.locator('.fvo-pin')).toHaveCount(1);
     await expect(page.locator('#foveo-root')).not.toHaveAttribute('data-capture', '');
     for (const scheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await expect(page.locator('.fvo-popover')).toHaveCSS('background-color',
-        scheme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(34, 34, 38)');
+        scheme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(21, 21, 24)');
       await page.screenshot({ path: test.info().outputPath('pin-mode-' + scheme + '.png'), animations: 'disabled' });
     }
     await page.emulateMedia({ colorScheme: 'light' });
@@ -124,43 +159,26 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
     await expect.poll(clipboard).toContain('#checkout');
     expect(await clipboard()).toContain('Make the full Checkout label visible.');
-    await expect(page.locator('.fvo-toast')).toHaveText('Copied prompt');
+    await expect(page.locator('.fvo-toast')).toHaveText(/^Copied prompt/);
     await expect(page.locator('#foveo-root')).toHaveCSS('opacity', '1');
     await page.screenshot({ path: test.info().outputPath('standalone.png'), animations: 'disabled' });
     await page.locator('.fvo-done-btn').click();
 
-    const install = page.locator('#install');
-    await expect(install).toContainText('Mac app = desktop capture + built-in MCP hub');
-    await expect(install).toContainText('Copy Prompt works without pairing');
-    await expect(install).toContainText('Chrome Web Store review in progress');
-    await expect(install.locator('details')).not.toHaveAttribute('open', '');
-    if (process.platform === 'darwin') {
-      await expect(install.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
-      await expect(install).toContainText('macOS 14+ · Universal · Signed & Notarized');
-      await install.locator('summary').click();
-    } else {
-      await expect(install).toContainText('Node.js 20');
-      await expect(install.locator('.cli-setup a[href^="cursor:"]')).toHaveAttribute('href', /name=foveo/);
-      await expect(install.locator('.cli-setup a[href^="cursor:"]')).not.toHaveAttribute('href', /Foveo\.app/);
-      await install.locator('summary').click();
-      await expect(install.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
-    }
     await expect(install).toContainText('Node.js 20');
     await expect(install.getByRole('link', { name: 'foveo', exact: true })).toHaveAttribute('href',
       'https://www.npmjs.com/package/foveo');
     const copySetup = install.getByRole('button', { name: 'Copy setup command' });
     await copySetup.click();
     await copySetup.click();
-    await expect(install.getByRole('status')).toHaveText('Copied');
+    await expect(install.locator('.cmd [role="status"]')).toHaveText('Copied');
     const copied = await clipboard();
     expect(copied).toBe('npx foveo init');
-    expect(await install.locator('pre').textContent()).toBe(copied);
+    expect(await install.locator('.cmd pre').textContent()).toBe(copied);
     const initArgs = [cli, 'init', '--local', '--no-open'];
     await install.screenshot({ path: test.info().outputPath('install.png') });
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await install.screenshot({ path: test.info().outputPath('install-mobile.png') });
-    await install.locator('summary').click();
 
     // Test the branch's sources, not a second download of the older main branch.
     // No prebuilt CLI, node_modules or Git checkout in the visitor's folder.
@@ -183,32 +201,33 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     const link = () => output.match(/http:\/\/127\.0\.0\.1:\d+\/pair#[a-f0-9]{32}/)?.[0];
     await expect.poll(() => Boolean(link())).toBe(true);
     const pair = await context.newPage();
+    const pairClosed = pair.waitForEvent('close', { timeout: 20_000 });
     await pair.setViewportSize({ width: 510, height: 560 });
     await pair.goto(link()!);
-    await expect(pair.getByText('Extension paired')).toBeVisible();
+    await expect(pair.locator('#fvo-pair-title')).toHaveText('Paired.');
     expect(await pair.evaluate(() => !location.hash)).toBe(true);
     await pair.screenshot({ path: test.info().outputPath('paired.png') });
-    await pair.close();
+    // The pair tab closes itself after its countdown.
+    await pairClosed;
     expect((await exited)[0]).toBe(0);
-    expect(output.includes('open or reload Cursor')).toBe(true);
+    expect(output).toMatch(/reload Cursor/i);
     expect(output.includes(process.platform === 'darwin' ? 'Option+Shift+P' : 'Alt+Shift+P')).toBe(true);
 
     // The configuration written by init must point to the source build.
     const entry = JSON.parse(readFileSync(join(temp, '.cursor', 'mcp.json'), 'utf8')).mcpServers.foveo;
     expect(entry).toEqual({ command: 'node', args: [join(source, cli), '--port', String(port)] });
     await page.bringToFront();
-    await page.setViewportSize({ width: 1200, height: 900 });
-    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.evaluate(y => window.scrollTo(0, y), checkoutView);
     await toggle();
-    const fallback = page.getByRole('button', { name: 'Copy instead' });
+    // Paired, but the hub only runs while an agent has it open: Send becomes Connect agent, Copy still works.
+    const sendBtn = page.locator('.fvo-send-btn');
+    await expect(sendBtn).toHaveText('Connect agent');
+    const fallback = dock.getByRole('button', { name: 'Copy', exact: true });
     await expect(fallback).toBeVisible();
-    const handle = page.locator('.fvo-drag-handle');
-    await handle.hover();
-    await page.mouse.down();
-    await page.mouse.move(20, 20, { steps: 6 });
-    await page.mouse.up();
-    await page.locator('.fvo-send-btn').click();
-    await expect(page.locator('.fvo-toast')).toContainText('Open or reload');
+    await sendBtn.click();
+    await expect(page.locator('.fvo-toast')).toContainText('Hub offline · Copy still works');
+    await page.bringToFront();
     await fallback.click();
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('#checkout');
     const status = () => execFileSync(process.execPath, [cli, 'status'], {
@@ -223,18 +242,21 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
       expect(tools.find(t => t.name === 'resolve_pins')?.inputSchema.properties).toMatchObject({
         pinIds: { type: 'array', items: { type: 'string' } },
       });
-      await expect(page.locator('.fvo-dot.is-connected')).toBeVisible();
+      await expect(page.locator('.fvo-dock[data-bridge="connected"]')).toBeVisible();
+      await expect(sendBtn).toHaveText('Send to agent');
+      // The install step sees the live, paired extension too.
+      await expect(pairStatus).toHaveText('Extension detected · paired');
       // Send while the copied confirmation is visible. It must not appear in the PNG.
-      await page.locator('.fvo-dock').getByRole('button', { name: 'Copy', exact: true }).click();
+      await dock.getByRole('button', { name: 'Copy', exact: true }).click();
       await expect(page.locator('.fvo-toast')).toBeVisible();
       const toast = (await page.locator('.fvo-toast').boundingBox())!;
       const toastColor = await page.locator('.fvo-toast').evaluate(el => getComputedStyle(el).backgroundColor);
-      await page.locator('.fvo-send-btn').click();
-      await expect(page.locator('.fvo-toast')).toContainText('Check Foveo batch #1 (get_pins).');
+      await sendBtn.click();
+      await expect(page.locator('.fvo-toast')).toContainText('Sent #1 · Prompt copied');
       expect(await clipboard()).toBe('Check Foveo batch #1 (get_pins).');
       await page.screenshot({ path: test.info().outputPath('sent.png') });
       await expect(page.locator('.fvo-dock')).toBeHidden();
-      expect(status()).toContain('Open batches: 1');
+      expect(status()).toContain('1 batch waiting for your agent');
       const result = await client.callTool({ name: 'get_pins', arguments: { batchId: '#1', includeScreenshot: true } });
       const [report, image] = result.content as [{ text: string }, { mimeType: string; data: string }];
       expect(report.text).toContain('#checkout');
@@ -280,17 +302,17 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
       await expect(page.locator('.fvo-dock')).toBeHidden();
       await worker.evaluate(() => chrome.action.openPopup());
       const resolvedPopup = await inspectPopup(tab, id);
-      await expect.poll(() => resolvedPopup.evaluate('document.querySelector(".receipt-status")?.textContent')).toBe('Resolved');
+      await expect.poll(() => resolvedPopup.evaluate('document.querySelector(".receipt-status")?.textContent')).toMatch(/^Resolved/);
       await resolvedPopup.evaluate('window.close()');
       await page.screenshot({ path: test.info().outputPath('handoff.png') });
     } finally {
       await client.close();
     }
     const offline = status();
-    expect(offline).toContain('Bridge: not running');
-    expect(offline).toContain('Pairing token initialized: yes');
-    expect(offline).toContain('Configured agents: Cursor');
-    expect(offline).toContain('Open batches: 0');
+    expect(offline).toMatch(/Hub\s+not running/);
+    expect(offline).toMatch(/Pairing\s+ready/);
+    expect(offline).toMatch(/Agents\s+1 ready\s+Cursor/);
+    expect(offline).toMatch(/Pins\s+all clear\s+nothing waiting/);
   } finally {
     await context.close();
     if (init?.exitCode === null) init.kill('SIGTERM');
@@ -300,22 +322,34 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
 });
 
 async function tryDemo(page: Page) {
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Show exactly');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Point at it.');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Your agent gets the code.');
   await page.evaluate(async () => { await document.fonts.ready; });
   const demo = page.getByRole('region', { name: 'Interactive demo' });
+  const state = demo.locator('.wrap');
+  const toolbar = demo.getByRole('toolbar', { name: 'Foveo toolbar' });
   const checkout = demo.locator('#checkout');
   const price = demo.locator('#price');
   const badge = demo.locator('#edition');
+  // The live page only: the terminal's screenshot thumbnail is a copy of it.
+  const live = demo.locator('.bw');
+  const pins = live.locator('.ovl .pin');
   const note = demo.getByRole('textbox', { name: 'Pin note' });
+  const terminal = demo.getByRole('log', { name: 'Agent terminal' });
   const reset = demo.getByRole('button', { name: 'Reset' });
-  const redact = demo.getByRole('button', { name: 'Redact' });
-  const send = demo.getByRole('button', { name: 'Send to Agent' });
+  const redact = toolbar.getByRole('button', { name: 'Redact' });
+  const pinTool = toolbar.getByRole('button', { name: 'Pin', exact: true });
+  const copy = toolbar.locator('.tb-copy');
+  const send = toolbar.locator('.send');
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
   const clipped = () => checkout.evaluate(el => el.scrollWidth > el.clientWidth);
-  const overlap = () => badge.evaluate(el =>
-    el.getBoundingClientRect().bottom > document.querySelector('.info strong')!.getBoundingClientRect().top);
+  const overlap = () => badge.evaluate(el => {
+    const a = el.getBoundingClientRect(), b = document.querySelector('#plan-name')!.getBoundingClientRect();
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  });
   const fits = async () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    expect(await demo.locator('button:visible, input:visible, .pin, .pill, pre:visible').evaluateAll(elements =>
+    expect(await demo.locator('button:visible, textarea:visible, .tb').evaluateAll(elements =>
       elements.every(el => {
         const box = el.getBoundingClientRect();
         return box.width > 0 && box.left >= 0 && box.right <= innerWidth;
@@ -325,110 +359,152 @@ async function tryDemo(page: Page) {
     await page.mouse.move(0, 0);
     await page.screenshot({ path: test.info().outputPath(name + '.png'), animations: 'disabled', fullPage: true });
   };
-  const prompt = 'Check Foveo batch #1 (get_pins).';
+  const broken = async () => {
+    await expect.poll(clipped).toBe(true);
+    await expect.poll(overlap).toBe(true);
+    await expect(price).toHaveCSS('color', 'rgb(207, 207, 207)');
+  };
+
   await fits();
   await page.setViewportSize({ width: 1280, height: 900 });
   await fits();
   await screenshot('landing');
   await page.screenshot({ path: test.info().outputPath('hero.png') });
-  await page.getByRole('button', { name: 'Try the demo' }).click();
-  await expect(note).toBeFocused();
-  await expect(note).toHaveValue('Widen this button.');
-  await note.press('Escape');
-  expect(await clipped()).toBe(true);
-  expect(await overlap()).toBe(true);
-  await expect(send).toBeDisabled();
-  await checkout.hover();
-  await expect(demo.locator('.pill')).toHaveText(/<CheckoutButton \/> \d+ × \d+/);
-  await checkout.click();
-  await expect(demo.locator('.cue')).toBeHidden();
-  await note.press('Escape');
-  await expect(demo.locator('.pin')).toHaveCount(0);
-  await price.hover();
-  await expect(demo.locator('.pill')).toContainText('<Price />');
-  await price.click();
-  await note.press('Enter');
-  await demo.getByRole('button', { name: /Darken the price.*Edit/ }).click();
-  await note.fill('Darken this price.');
-  await note.press('Enter');
-  await expect(demo.locator('.notes button')).toHaveCount(1);
-  await checkout.click();
-  await note.press('Enter');
-  await expect(demo.locator('.price .pin')).toHaveText('1');
-  await expect(demo.locator('.checkout .pin')).toHaveText('2');
-  await expect(demo.locator('.checkout .pin')).toHaveCSS('background-color', 'rgb(224, 82, 60)');
-  await redact.click();
-  await expect(demo.getByRole('img', { name: 'Redacted' })).toBeVisible();
-  await expect(demo).not.toContainText('SAMPLE ONLY');
-  await badge.click();
-  await expect(note).toBeFocused();
-  await fits();
-  await screenshot('editing');
-  await demo.screenshot({ path: test.info().outputPath('demo-note.png'), animations: 'disabled' });
-  await demo.getByRole('button', { name: 'Save pin' }).click();
-  await expect(demo.locator('.edition .pin')).toHaveText('3');
-  await send.click();
-  await expect(demo.getByText(prompt)).toBeVisible();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(prompt);
-  await demo.getByText('MCP payload').click();
-  const payload = demo.locator('pre');
-  await expect(payload).toBeVisible();
-  expect(JSON.parse((await payload.textContent())!)).toMatchObject({
-    redacted: true,
-    pins: [
-      { number: 1, note: 'Darken this price.', element: { selector: '#price', componentName: 'Price',
-        computedStyles: { color: 'rgb(207, 207, 207)' } } },
-      { number: 2, element: { selector: '#checkout', componentName: 'CheckoutButton',
-        outerHtml: '<button id="checkout">Checkout</button>' } },
-      { number: 3, element: { selector: '#edition', componentName: 'EditionBadge' } },
-    ],
-  });
-  await fits();
-  await screenshot('payload');
-  await demo.getByText('MCP payload').click();
-  await expect(demo.locator('.pin[aria-label="Resolved"]')).toHaveCount(3);
-  await expect(demo.locator('.pin').first()).toHaveCSS('background-color', 'rgb(47, 168, 90)');
-  await expect(price).toHaveCSS('color', 'rgb(29, 29, 31)');
+
+  // 1. Scrolled into view, the demo plays itself once: three pins, a redaction, send, resolve.
+  await demo.locator('.stage').scrollIntoViewIfNeeded();
+  await expect(state).toHaveAttribute('data-state', 'autoplay');
+  await expect(state).toHaveAttribute('data-state', 'resolved', { timeout: 30_000 });
+  await expect(pins).toHaveCount(3);
+  await expect(live.locator('.ovl .pin.done')).toHaveCount(3);
+  await expect(pins.first()).toHaveCSS('background-color', 'rgb(47, 168, 90)');
+  await expect(live.locator('.red-blk')).toHaveCount(1);
+  await expect(terminal).toContainText('get_pins({ batchId: "#1" })');
+  await expect(terminal).toContainText('resolve_pins({ batchId: "#1" })');
+  await expect(terminal).toContainText('Text under it sent as [REDACTED].');
+  await expect(price).toHaveCSS('color', 'rgb(20, 20, 22)');
   await expect.poll(clipped).toBe(false);
   await expect.poll(overlap).toBe(false);
+  await expect(toolbar.locator('.tb-count')).toHaveText(/3\s*resolved/);
+  await demo.screenshot({ path: test.info().outputPath('demo-autoplay.png'), animations: 'disabled' });
+
+  // 2. Reset brings the bugs back; then it is the visitor's turn.
+  await reset.click();
+  await expect(pins).toHaveCount(0);
+  await expect(live.locator('.red-blk')).toHaveCount(0);
+  await broken();
+  await expect(demo.locator('.hint-chip')).toContainText('Your turn.');
+
+  // 3. Pin the faint price, check the hover label on Checkout, then pin it too.
+  await price.click();
+  await expect(note).toBeFocused();
+  await note.fill('Darken this price.');
+  await note.press('Enter');
+  await expect(note).toBeHidden();
+  await expect(pins).toHaveCount(1);
+  await expect(pins.first()).toHaveText('1');
+  await expect(pins.first()).toHaveCSS('background-color', 'rgb(224, 82, 60)');
+  await checkout.hover();
+  await expect(demo.locator('.hov')).toHaveText('<CheckoutButton />');
+  await checkout.click();
+  await expect(demo.locator('.pop code')).toHaveText('<CheckoutButton />');
+  await note.fill('Label is clipped');
+  await note.press('Enter');
+  await pins.first().click();
+  await expect(note).toHaveValue('Darken this price.');
+  await note.press('Escape');
+  await expect(pins).toHaveCount(2);
+  await expect(toolbar.locator('.tb-count')).toHaveText(/2\s*pins/);
+
+  // 4. Copy writes the real Foveo prompt with element context.
+  await copy.click();
+  await expect.poll(clipboard).toContain('# Foveo Pins');
+  let prompt = await clipboard();
+  expect(prompt).toContain('Darken this price.');
+  expect(prompt).toContain('`#price`');
+  expect(prompt).toContain('`CheckoutButton`');
+  await expect(copy).toHaveText('Copied');
+
+  // 5. Send with the live key on screen: the guard offers to black it out first.
+  await send.click();
+  const guard = demo.getByRole('alertdialog', { name: 'Live secret on screen' });
+  await expect(guard).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(guard).toBeHidden();
+  // Redact by dragging across the key, then pin the key's row: its text leaves as [REDACTED].
+  await redact.click();
+  await expect(redact).toHaveAttribute('aria-pressed', 'true');
+  const key = (await live.locator('[data-secret]').boundingBox())!;
+  await page.mouse.move(key.x - 4, key.y - 3);
+  await page.mouse.down();
+  await page.mouse.move(key.x + key.width + 4, key.y + key.height + 3, { steps: 5 });
+  await page.mouse.up();
+  await expect(live.locator('.red-blk')).toHaveCount(1);
+  await pinTool.click();
+  await demo.locator('#api-key label').click();
+  await note.fill('Mask all but the last 4');
+  await note.press('Enter');
+  await copy.click();
+  await expect.poll(clipboard).toContain('Mask all but the last 4');
+  prompt = await clipboard();
+  expect(prompt).toContain('[REDACTED]');
+  expect(prompt).not.toContain('sk_live_94f8a2c1e0b7d3');
+  expect(prompt).toContain('Redacted: 1 area');
+  await fits();
+  await screenshot('editing');
+
+  // 6. Send: the batch prompt is copied and the agent fixes, then resolves, every pin.
+  await send.click();
+  await expect(guard).toBeHidden();
+  await expect.poll(clipboard).toBe('Check Foveo batch #1 (get_pins).');
+  await expect(page.locator('.toast')).toContainText('Sent #1 · Prompt copied');
+  await expect(state).toHaveAttribute('data-state', 'resolved', { timeout: 20_000 });
+  await expect(live.locator('.ovl .pin.done')).toHaveCount(3);
+  await expect(terminal).toContainText('<CheckoutButton />');
+  await expect(terminal).toContainText('#checkout');
+  await expect(terminal).toContainText('"Darken this price."');
+  await expect(price).toHaveCSS('color', 'rgb(20, 20, 22)');
+  await expect.poll(clipped).toBe(false);
+  // The badge was not pinned, so it stays broken.
+  expect(await overlap()).toBe(true);
+  await fits();
   await screenshot('resolved');
-  await demo.getByText('MCP payload').click();
   await demo.screenshot({ path: test.info().outputPath('demo-result.png'), animations: 'disabled' });
+
+  // 7. Close the toolbar, reopen it from the launcher, then Reset with the keyboard.
+  await toolbar.getByRole('button', { name: 'Close Foveo' }).click();
+  const launcher = demo.getByRole('button', { name: 'Open Foveo' });
+  await expect(launcher).toBeFocused();
+  await launcher.press('Enter');
+  await expect(pinTool).toBeFocused();
   await reset.press('Enter');
-  await expect(checkout).toBeFocused();
-  await expect(checkout).toHaveCSS('outline-style', 'solid');
-  await expect(demo.locator('.pin')).toHaveCount(0);
-  await expect(demo.getByText(prompt)).toBeHidden();
-  await expect(redact).toHaveAttribute('aria-pressed', 'false');
-  await expect.poll(clipped).toBe(true);
-  await expect.poll(overlap).toBe(true);
-  await checkout.blur();
+  await expect(pins).toHaveCount(0);
+  await broken();
+
+  // 8. On a phone: pin Checkout from the keyboard, then Redact & send from the guard.
   await page.setViewportSize({ width: 390, height: 844 });
   await fits();
   await screenshot('mobile');
-  await badge.click();
-  await fits();
-  await note.press('Escape');
-  await price.click();
-  await fits();
-  await note.press('Escape');
+  await checkout.focus();
   await checkout.press('Enter');
+  await expect(note).toBeFocused();
   await fits();
+  await note.fill('Widen this button.');
   await screenshot('mobile-note');
   await note.press('Enter');
-  await redact.click();
-  await redact.click();
-  await expect(demo).toContainText('SAMPLE ONLY');
   await send.click();
-  await expect(demo.locator('.pin[aria-label="Resolved"]')).toHaveCount(1);
+  await expect(guard).toBeVisible();
+  await guard.getByRole('button', { name: 'Redact & send' }).click();
+  await expect(state).toHaveAttribute('data-state', 'resolved', { timeout: 20_000 });
+  await expect(live.locator('.ovl .pin.done')).toHaveCount(1);
+  await expect(live.locator('.red-blk')).toHaveCount(1);
   await expect.poll(clipped).toBe(false);
   expect(await overlap()).toBe(true);
   await expect(price).toHaveCSS('color', 'rgb(207, 207, 207)');
-  await demo.getByText('MCP payload').click();
   await fits();
-  expect(JSON.parse((await payload.textContent())!).redacted).toBe(false);
   await reset.click();
-  await expect(demo.locator('.pin')).toHaveCount(0);
+  await expect(pins).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 900 });
 }
 
 test('install after opening a pairing link and retry in the original tab', async () => {
@@ -450,16 +526,17 @@ test('install after opening a pairing link and retry in the original tab', async
     };
     const pair = await context.newPage();
     await pair.goto(await freshLink());
-    await expect(pair.getByText('Extension not detected yet')).toBeVisible();
-    await expect(pair.locator('#fvo-pair-help code')).toHaveText(['node packages/mcp/dist/cli.js', ...args].join(' '));
+    await expect(pair.locator('#fvo-pair-root')).toHaveAttribute('data-state', 'missing');
+    await expect(pair.locator('#fvo-pair-title')).toHaveText('Foveo isn’t in this Chrome yet');
+    await expect(pair.locator('.retry code')).toHaveText(['node packages/mcp/dist/cli.js', ...args].join(' '));
     await pair.screenshot({ path: test.info().outputPath('missing.png') });
     const cdp = await context.browser()!.newBrowserCDPSession();
     await cdp.send('Extensions.loadUnpacked', { path: EXTENSION_DIST_PATH });
     await pair.getByRole('button', { name: 'Retry pairing' }).click();
-    await expect(pair.getByText('Extension paired')).toBeVisible();
+    await expect(pair.locator('#fvo-pair-title')).toHaveText('Paired.');
     const fresh = await context.newPage();
     await fresh.goto(await freshLink());
-    await expect(fresh.getByText('Extension paired')).toBeVisible();
+    await expect(fresh.locator('#fvo-pair-title')).toHaveText('Paired.');
   } finally {
     await context.close();
     await daemon.stop();

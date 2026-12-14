@@ -12,7 +12,7 @@ Share a screenshot from your Mac or pin part of a page in Chrome. Use your notes
 - **[Foveo for Mac](apps/mac)** freezes the screen, stacks screenshots, and picks up macOS screen recordings. Mark up a shot, cover sensitive pixels, add numbered notes, and send one image or a whole stack to your agent.
 - **[Foveo for Chrome](packages/extension)** captures elements and regions across scrolls with CSS selectors, framework component hints, computed styles, console errors, and failed requests. Copy a prompt without pairing, or send annotated PNGs over MCP.
 - **[Local MCP bridge & CLI](packages/mcp)** accepts both desktop shots/stacks and Chrome batches in one local `~/.foveo` inbox, and configures detected AI agents in one command.
-- **[Interactive demo](https://usefoveo.com)** ([source](apps/web)) lets you pin the clipped Checkout button in a playable record shop, redact a private note, and watch **Send to Agent** play out locally.
+- **[Interactive demo](https://usefoveo.com)** ([source](apps/web)) plays itself once, then hands you a checkout page with three real bugs and a live API key: pin what's wrong, black out the key, **Copy** the prompt or choose **Send to agent** and watch a simulated agent read the pins, fix the code and resolve them.
 
 ## Install
 
@@ -86,7 +86,7 @@ In Foveo for Mac, open **AI & Chrome** and choose where your agent runs.
 - **This Mac** lets you toggle on each installed agent. Restart the agent to load Foveo. To send from the Chrome extension too, click **Pair Browser**.
 - **Remote Machine** lists **Nearby & Tailscale Machines**. If your bridge uses [Tailscale Serve](packages/mcp/README.md#through-tailscale-serve), click **Connect** beside the computer to pair in one click.
 
-1. Press **⇧⌘A** for **Capture & Pin** and select an area. The editor opens with Pin active.
+1. Press **⌃⇧A** for **Capture & Pin** and select an area. The editor opens with Pin active.
 2. Click a spot, type a question or note, and press Return. Click the badge to edit or delete it, or Command-drag to move it. Press **X** to cover sensitive pixels with a solid block.
 3. Click **Send to AI** on a card or in the editor. **Send All to AI** sends the expanded stack's stills oldest first, numbering pins across the batch. Add an optional note, choose a target if available, and press Return. Paste the copied prompt into your agent.
 

@@ -2,7 +2,7 @@
 
 Standalone macOS desktop capture app, visual annotator, and built-in MCP hub (`macOS 14+`, Universal).
 
-Freeze any window or region (`⇧⌘A`), drop numbered pins, paint irreversible redaction blocks (`X`), stack multiple shots or screen recordings, and send directly to your local or remote AI coding agents. Captures are stored locally in `~/Pictures/Foveo` by default.
+Freeze any window or region (`⌃⇧A`), drop numbered pins, paint irreversible redaction blocks (`X`), stack multiple shots or screen recordings, and send directly to your local or remote AI coding agents. Captures are stored locally in `~/Pictures/Foveo` by default.
 
 ## Download
 

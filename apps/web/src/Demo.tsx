@@ -1,271 +1,181 @@
-import { batchPrompt } from '../../../packages/mcp/src/prompt';
-import { isMacOS } from '../../../packages/extension/src/shared/install';
-import { useEffect, useRef, useState, type ComponentProps } from 'react';
-import { ArrowDownToLine, Check, ChevronDown, Copy, CornerDownLeft, Disc3, LockKeyhole, MousePointer2, RotateCcw, Send, ShoppingBag, X } from 'lucide-react';
-import { extractElementContext } from '../../../packages/extension/src/content/domContext';
-import { RecordSleeve } from './Record';
+import { useEffect, useRef, type ComponentProps } from 'react';
+import { I, Mark } from './icons';
+import { mountDemo } from './demo/engine';
 
-const prompt = batchPrompt('#1');
-const macDownload = 'https://github.com/LeonMiltiadou/foveo/releases/download/v0.1.1/Foveo-0.1.1.dmg';
-
+// The three bugs are real React components, so Foveo's own inspector (and the Chrome extension,
+// if you open it on this page) reads the same component names an agent would.
 function CheckoutButton(props: ComponentProps<'button'>) {
-  return <button {...props}>Checkout</button>;
+  return <button type="button" {...props}>Checkout · $24/mo</button>;
 }
-function Price(props: ComponentProps<'button'>) {
-  return <button {...props}>$28.00</button>;
+function PriceTag(props: ComponentProps<'span'>) {
+  return <span {...props}>$24</span>;
 }
-function EditionBadge(props: ComponentProps<'button'>) {
-  return <button {...props}>Limited</button>;
+function PlanBadge(props: ComponentProps<'span'>) {
+  return <span {...props}>Most popular</span>;
 }
+// Production builds drop function names; these keep the component names readable.
 CheckoutButton.displayName = 'CheckoutButton';
-Price.displayName = 'Price';
-EditionBadge.displayName = 'EditionBadge';
+PriceTag.displayName = 'PriceTag';
+PlanBadge.displayName = 'PlanBadge';
 
-const targets = {
-  checkout: { Button: CheckoutButton, note: 'Widen this button.' },
-  price: { Button: Price, note: 'Darken the price.' },
-  edition: { Button: EditionBadge, note: 'Move the badge up.' },
-};
-
-type Target = keyof typeof targets;
-type Pin = { id: Target; note: string };
-type DemoPin = { number: number; note: string; element: ReturnType<typeof extractElementContext> };
-
-function Note({ pin, save, close }: { pin: Pin; save: (pin: Pin) => void; close: () => void }) {
-  const [note, setNote] = useState(pin.note);
-  return <form className="note" onSubmit={event => {
-    event.preventDefault();
-    if (note.trim()) save({ ...pin, note: note.trim() });
-  }} onKeyDown={event => {
-    if (event.key === 'Escape') close();
-  }} onMouseDown={event => {
-    // Keep focus in the editor when tapping a button in browsers that blur on press.
-    if ((event.target as Element).closest('button')) event.preventDefault();
-  }} onBlur={event => {
-    if (!event.currentTarget.contains(event.relatedTarget)) close();
-  }}>
-    <div><code>&lt;{targets[pin.id].Button.displayName} /&gt;</code>
-      <button type="button" onClick={close} aria-label="Cancel note"><X size={15}/></button>
+function CheckoutPage() {
+  return <div className="pg" data-mode="pin">
+    <div className="pg-top">
+      <div className="pg-logo" id="acme-logo" data-fv="AcmeLogo" data-file="src/components/Logo.tsx:4"><span className="sq"/>acme</div>
+      <div className="pg-nav" id="app-nav" data-fv="AppNav" data-file="src/components/AppNav.tsx:11">
+        <span>Overview</span><span className="on">Billing</span><span>Team</span>
+      </div>
+      <div className="pg-av" id="avatar" data-fv="Avatar" data-file="src/components/Avatar.tsx:7">AL</div>
     </div>
-    <div className="note-field">
-      <input autoFocus onFocus={event => event.target.select()} aria-label="Pin note"
-        value={note} onChange={event => setNote(event.target.value)}/>
-      <button className="save" disabled={!note.trim()} aria-label="Save pin"><CornerDownLeft size={15}/></button>
+    <div className="pg-head">
+      <div>
+        <div className="pg-crumb">Billing / Upgrade</div>
+        <div className="pg-h" id="page-title" data-fv="PageTitle" data-file="src/billing/Checkout.tsx:18">Checkout</div>
+      </div>
+      <div className="pg-step" id="steps" data-fv="StepIndicator" data-file="src/billing/Steps.tsx:9">Step 2 of 2</div>
     </div>
-  </form>;
-}
-
-function PixelMask() {
-  return <svg role="img" aria-label="Redacted" width="104" height="16" viewBox="0 0 26 4">
-    {Array.from({ length: 104 }, (_, i) =>
-      <rect key={i} x={i % 26} y={Math.floor(i / 26)} width="1" height="1" opacity={0.25 + (i * 13 % 21) / 30}/>
-    )}
-  </svg>;
-}
-
-export function Demo() {
-  const mac = isMacOS();
-  const [pins, setPins] = useState<Pin[]>([]);
-  const [draft, setDraft] = useState<Pin>();
-  const [redacted, setRedacted] = useState(false);
-  const [sent, setSent] = useState<DemoPin[]>();
-  const [resolved, setResolved] = useState(0);
-  const [copied, setCopied] = useState(false);
-  const [standaloneCopied, setStandaloneCopied] = useState(false);
-  const copyTimer = useRef<number>();
-  const [hover, setHover] = useState<Target>();
-  const [size, setSize] = useState('');
-  const pinCount = pins.length + (draft && !pins.some(pin => pin.id === draft.id) ? 1 : 0);
-
-  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
-
-  useEffect(() => {
-    if (!hover) return;
-    const observer = new ResizeObserver(([entry]) => {
-      const { width, height } = entry.target.getBoundingClientRect();
-      setSize(Math.round(width) + ' × ' + Math.round(height));
-    });
-    observer.observe(document.getElementById(hover)!);
-    return () => observer.disconnect();
-  }, [hover]);
-
-  useEffect(() => {
-    if (!sent || resolved === sent.length) return;
-    const timer = window.setTimeout(() => setResolved(resolved + 1), resolved ? 550 : 850);
-    return () => window.clearTimeout(timer);
-  }, [sent, resolved]);
-
-  function reset() {
-    setDraft(undefined);
-    setPins([]);
-    setHover(undefined);
-    setSent(undefined);
-    setResolved(0);
-    setRedacted(false);
-    setCopied(false);
-    setStandaloneCopied(false);
-  }
-
-  function copyStandalone() {
-    const lines = [
-      'UI feedback for needle.example/cart:',
-      ...pins.map((pin, index) => `${index + 1}. <${targets[pin.id].Button.displayName} /> - ${pin.note}`),
-    ];
-    navigator.clipboard?.writeText(lines.join('\n')).then(() => {
-      setStandaloneCopied(true);
-      window.clearTimeout(copyTimer.current);
-      copyTimer.current = window.setTimeout(() => setStandaloneCopied(false), 2000);
-    }, () => {
-      setStandaloneCopied(false);
-    });
-  }
-
-  function start() {
-    if (sent) {
-      reset();
-      setDraft({ id: 'checkout', note: targets.checkout.note });
-    } else {
-      edit('checkout');
-    }
-    document.getElementById('demo')?.scrollIntoView({ block: 'center' });
-  }
-
-  function send() {
-    setSent(pins.map(({ id, note }, index) => ({
-      number: index + 1, note,
-      element: extractElementContext(document.getElementById(id)!, { componentName: targets[id].Button.displayName }),
-    })));
-    navigator.clipboard?.writeText(prompt).then(() => setCopied(true), () => setCopied(false));
-  }
-
-  function finish(pin?: Pin) {
-    if (pin) setPins(pins.some(p => p.id === pin.id)
-      ? pins.map(p => p.id === pin.id ? pin : p)
-      : [...pins, pin]);
-    setDraft(undefined);
-    if (draft) document.getElementById(draft.id)?.focus({ preventScroll: true });
-  }
-
-  function edit(id: Target) {
-    setDraft(pins.find(pin => pin.id === id) ?? { id, note: targets[id].note });
-  }
-
-  function target(id: Target) {
-    const { Button } = targets[id];
-    const index = pins.findIndex(p => p.id === id);
-    const editing = draft?.id === id;
-    const pinned = index >= 0 || editing;
-    const fixed = index >= 0 && index < resolved;
-    const inspect = hover === id && !draft && !sent;
-    const hint = id === 'checkout' && !pins.length && !draft && (!hover || hover === id) && !redacted;
-
-    return <div className={'target ' + id} data-fixed={fixed} data-highlight={inspect || pinned || hint}>
-      <Button id={id} disabled={!!sent}
-        onPointerEnter={event => { if (event.pointerType !== 'touch') setHover(id); }}
-        onPointerLeave={() => setHover(undefined)}
-        onClick={() => edit(id)}/>
-      {hint && <button className="cue" aria-label="Pin Checkout" onClick={() => edit(id)}>+</button>}
-      {inspect && <code className="pill">&lt;{Button.displayName} /&gt; <span>{size}</span></code>}
-      {pinned && <span className="pin" aria-label={fixed ? 'Resolved' : undefined}>
-        {fixed ? <Check size={16} strokeWidth={3}/> : index >= 0 ? index + 1 : pins.length + 1}
-      </span>}
-      {editing && <Note pin={draft} save={finish} close={() => finish()}/>}
-    </div>;
-  }
-
-  return <div className="hero">
-    <section className="intro">
-      <h1>Show exactly<br/>what you mean.</h1>
-      <p>Pin a note to a screenshot or a web page. Ask a teammate or an AI agent a question, review a design or flag a bug.</p>
-      <div className="actions">
-        {mac ? (
-          <a className="button primary" href={macDownload}>Download for Mac <ArrowDownToLine size={16}/></a>
-        ) : (
-          <a className="button primary" href="#install">Get Chrome &amp; CLI <ArrowDownToLine size={16}/></a>
-        )}
-        <button className="button" onClick={start}>
-          <MousePointer2 size={16}/> Try the demo
-        </button>
-      </div>
-      {mac ? (
-        <small>macOS 14+ · Universal · Signed &amp; Notarized, 5 MB · Built-in local MCP hub. <a href="#install">Chrome &amp; CLI</a></small>
-      ) : (
-        <small>Free &amp; open source · Chrome extension + <code>npx foveo init</code>. <a href="#install">Also on macOS</a></small>
-      )}
-    </section>
-    <section id="demo" className="demo" aria-label="Interactive demo">
-      <div className="demo-heading">
-        <span><i/> Live demo</span>
-        <button data-dirty={Boolean(pins.length || draft || redacted || sent)} onClick={() => {
-          reset();
-          requestAnimationFrame(() => document.getElementById('checkout')?.focus({ preventScroll: true }));
-        }}><RotateCcw size={14}/> Reset</button>
-      </div>
-      <div className="browser">
-        <div className="bar">
-          <span className="lights" aria-hidden="true"><i/><i/><i/></span>
-          <code><LockKeyhole size={11}/>needle.example/cart</code>
+    <div className="pg-grid">
+      <div className="pg-card" id="plan-card" data-fv="PlanCard" data-file="src/billing/PlanCard.tsx:12">
+        <div className="plan-title">
+          <span id="plan-name" data-fv="PlanName" data-file="src/billing/PlanCard.tsx:16">Pro plan</span>
+          <PlanBadge id="edition" className="badge" data-fv="PlanBadge" data-file="src/billing/PlanCard.tsx:18"
+            data-css="position: absolute; left: 58px; top: -9px" role="button" tabIndex={0}/>
         </div>
-        <div className="shop">
-          <div className="store"><b><Disc3 size={24}/> Needle</b><span><ShoppingBag size={16}/> Cart (1)</span></div>
-          <div className="album">
-            <RecordSleeve/>
-            <div className="info">
-              <strong>Blue Hour</strong>
-              <span>Luna Vale · 12″ vinyl</span>
-              {target('edition')}
-              {target('price')}
-            </div>
-          </div>
-          <div className="checkout-row">
-            <div className="key">Private note{redacted ? <PixelMask/> : <code>SAMPLE ONLY</code>}</div>
-            {target('checkout')}
-          </div>
+        <div className="price">
+          <PriceTag id="price" className="amt" data-fv="PriceTag" data-file="src/billing/PriceTag.tsx:9"
+            data-css="color: #CFCFCF (contrast 1.6:1 on white)" role="button" tabIndex={0}/>
+          <span className="per">/ month, billed monthly</span>
         </div>
-        {!sent && pins.length > 0 && <div className="notes">
-          {pins.map((pin, index) => <button key={pin.id} onClick={() => edit(pin.id)}>
-            <b>{index + 1}</b><span>{pin.note}</span> Edit
-          </button>)}
-        </div>}
-        <div className="toolbar">
-          {!sent ? <>
-            <span className="mode" role="status"><MousePointer2 size={16} fill="currentColor"/>
-              {pinCount ? pinCount + (pinCount === 1 ? ' pin' : ' pins') : 'Pin mode'}
-            </span>
-            <button className="redact" aria-pressed={redacted} onClick={() => {
-              setRedacted(!redacted);
-            }}><i/> Redact</button>
-            <button className="demo-copy" disabled={!pins.length || !!draft} onClick={copyStandalone}
-              title="Copy Markdown notes without MCP">
-              {standaloneCopied ? <Check size={14}/> : <Copy size={14}/>}
-              {standaloneCopied ? 'Copied' : 'Copy'}
-            </button>
-            <button className="send" disabled={!pins.length || !!draft} onClick={send}>Send to Agent <Send size={15}/></button>
-          </> : <>
-            <span role="status" className={resolved === sent.length ? 'done' : 'reading'}>
-              {resolved === sent.length
-                ? <><Check size={17}/> {resolved} Resolved</>
-                : resolved ? 'Reviewing pin ' + (resolved + 1) + '…' : 'Reading pins…'}
-            </span>
-            <small>Simulated response</small>
-          </>}
-        </div>
-        {sent && <div className="result">
-          <span>{copied ? 'Prompt copied' : 'Copy this prompt'}</span>
-          <code>{prompt}</code>
-          <details>
-            <summary>MCP payload <ChevronDown size={14}/></summary>
-            <pre>{JSON.stringify({ redacted, pins: sent }, null, 2)}</pre>
-          </details>
-        </div>}
+        <ul className="feat" id="features" data-fv="FeatureList" data-file="src/billing/PlanCard.tsx:24">
+          <li>Unlimited projects</li><li>10 seats included</li><li>Priority support</li>
+        </ul>
       </div>
-      {!sent && <p className="guide" aria-live="polite">
-        {draft ? 'Edit the note, then press Enter to save.' : pins.length
-          ? 'Send to Agent simulates an MCP reply, or Copy to paste notes without MCP.'
-          : 'Try clicking Checkout, the price or the Limited badge.'}
-      </p>}
-    </section>
+      <div className="pg-card" id="account" data-fv="AccountDetails" data-file="src/billing/Account.tsx:8">
+        <div className="fld" id="billing-email" data-fv="BillingEmail" data-file="src/billing/Account.tsx:14">
+          <label>Billing email</label><div className="val" data-pii="">alex@acme.dev</div>
+        </div>
+        <div className="fld" id="api-key" data-fv="ApiKey" data-file="src/billing/Account.tsx:21">
+          <label>API key · live</label><div className="val key" data-secret="">sk_live_94f8a2c1e0b7d3</div>
+        </div>
+        <div className="fld" id="payment" data-fv="PaymentMethod" data-file="src/billing/Account.tsx:29">
+          <label>Payment</label><div className="val">Visa •••• 4242<span className="dim">12/28</span></div>
+        </div>
+      </div>
+    </div>
+    <div className="pg-foot" id="summary" data-fv="OrderSummary" data-file="src/billing/Summary.tsx:6">
+      <div className="tot"><span>Total today</span><b>$24.00</b></div>
+      <CheckoutButton id="checkout" className="cta" data-fv="CheckoutButton" data-file="src/billing/Checkout.tsx:42"
+        data-css="max-width: 84px; overflow: hidden; text-overflow: ellipsis"/>
+    </div>
+    <div className="ovl">
+      <div className="hov"><b/></div>
+      <div className="pop" hidden role="dialog" aria-label="Pin note editor">
+        <div className="pop-h"><span className="mp">1</span><code/></div>
+        <textarea aria-label="Pin note" placeholder="What's wrong here?" rows={2}/>
+        <div className="pop-f">
+          <button type="button" className="del">Delete</button>
+          <button type="button" className="save" aria-label="Save pin">Save <kbd>↵</kbd></button>
+        </div>
+      </div>
+    </div>
   </div>;
 }
 
-Demo.displayName = 'Demo';
+const agents = [
+  { name: 'Claude Code', cmd: 'claude' },
+  { name: 'Cursor', cmd: 'cursor-agent' },
+  { name: 'Codex', cmd: 'codex' },
+];
+
+function Toolbar() {
+  return <>
+    {/* [● N pins ▾] [Pin | Redact] · [Copy] [Send to agent ▾] × */}
+    <div className="tb" role="toolbar" aria-label="Foveo toolbar">
+      <button type="button" className="tb-count zero" aria-haspopup="menu" aria-label="Pins on this page">
+        <span className="dot"/><b className="tb-n">0</b><span className="lg tb-nl">pins</span><I name="chev"/>
+      </button>
+      <div className="seg" role="group" aria-label="Tool">
+        <button type="button" className="m-pin" aria-pressed="true"><I name="pin"/><span className="sl">Pin</span></button>
+        <button type="button" className="m-red" aria-pressed="false"><I name="redact"/><span className="sl">Redact</span></button>
+      </div>
+      <span className="sep"/>
+      <button type="button" className="tb-copy" title="Copy prompt"><I name="copy"/><span className="lg tb-copy-l">Copy</span></button>
+      <div className="split">
+        <button type="button" className="send"><span className="spin"/><I name="send"/>
+          <span className="send-l"><span className="lg">Send to agent</span><span className="sm">Send</span></span>
+        </button>
+        <button type="button" className="caret" aria-label="Choose agent" aria-haspopup="menu"><I name="chev"/></button>
+      </div>
+      <button type="button" className="x" aria-label="Close Foveo"><I name="x"/></button>
+      <div className="menu l menu-pins" hidden role="menu"/>
+      <div className="menu r menu-agent" hidden role="menu">
+        <div className="mh">Send to</div>
+        {agents.map((agent, i) => <button type="button" key={agent.cmd} role="menuitemradio" data-agent={agent.name}
+          data-cmd={agent.cmd} aria-checked={i === 0}><I name="check" className="ck"/>{agent.name}<span className="sub">MCP</span></button>)}
+        <hr/>
+        <button type="button" className="agent-copy" role="menuitem"><I name="copy"/>Copy as prompt instead</button>
+      </div>
+    </div>
+    <div className="guard" hidden role="alertdialog" aria-label="Live secret on screen">
+      <p><b>A live secret is on screen.</b> <code>sk_live_94f8…</code> would be in the screenshot. Black it out before sending?</p>
+      <div className="row">
+        <button type="button" className="ghost g-any">Send anyway</button>
+        <button type="button" className="go g-red">Redact &amp; send</button>
+      </div>
+    </div>
+    <button type="button" className="launcher" hidden aria-label="Open Foveo" title="Open Foveo"><Mark/></button>
+  </>;
+}
+
+export function Demo() {
+  const stage = useRef<HTMLDivElement>(null);
+  useEffect(() => mountDemo(stage.current!), []);
+
+  return <section className="sec demo-sec" id="demo" aria-label="Interactive demo">
+    <div className="wrap" ref={stage}>
+      <div className="sec-h">
+        <div>
+          <div className="eyebrow"><i/>Live demo</div>
+          <h2>Pin it. Black it out. <em>Send it.</em></h2>
+          <p>A checkout page with three real bugs and one live key. Click what's wrong, redact the secret, send it to your agent.</p>
+        </div>
+        <div className="demo-ctl">
+          <button type="button" className="btn btn-ghost btn-sm replay"><I name="replay"/>Replay</button>
+          <button type="button" className="btn btn-ghost btn-sm reset"><I name="reset"/>Reset</button>
+        </div>
+      </div>
+
+      <div className="hint" aria-live="polite">
+        <div className="hint-chip"><span className="dot"/><span className="ht">Click anything on the page to drop a pin</span><span className="bar"><i/></span></div>
+      </div>
+
+      <div className="stage">
+        <div className="bw">
+          <div className="bw-bar">
+            <div className="dots" aria-hidden="true"><i/><i/><i/></div>
+            <div className="url"><I name="lock"/><b>app.acme.dev</b>/billing/checkout</div>
+            <div className="ext" title="Foveo is on"><Mark/></div>
+          </div>
+          <div className="bw-body">
+            <CheckoutPage/>
+            <Toolbar/>
+          </div>
+        </div>
+
+        <div className="term">
+          <div className="term-bar">
+            <div className="dots" aria-hidden="true"><i/><i/><i/></div>
+            <div className="term-title">claude - ~/acme/web</div>
+            <div className="mcp"><i/>foveo mcp</div>
+          </div>
+          <div className="term-body" role="log" aria-label="Agent terminal"/>
+        </div>
+
+        <div className="ghost-cur" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 3l14 7.6-6.2 1.6L9.6 18z" fill="#141416" stroke="#fff" strokeWidth="1.6" strokeLinejoin="round"/></svg>
+        </div>
+      </div>
+      <p className="works">Simulated agent, real Foveo context. Works with <b>Claude Code</b> · <b>Cursor</b> · <b>Codex</b> · <b>VS Code</b> · any MCP client</p>
+    </div>
+  </section>;
+}

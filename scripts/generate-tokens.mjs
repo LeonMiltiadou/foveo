@@ -35,19 +35,18 @@ const shared = {
 const collar = `0 0 0 ${tokens.pin.ringWidth}px ${tokens.pin.ring}, 0 0 0 ${tokens.pin.ringWidth + 1}px ${tokens.pin.hairline}, ${tokens.pin.shadow}`;
 
 function studioCss() {
-  // Old names stay as aliases until apps/web moves to the new ones, so the site keeps building.
-  const legacy = {
-    studioFont: 'var(--font-sans)', paper: 'var(--bg)', chrome: 'var(--subtle)', line: 'var(--border)',
-    edge: 'var(--border-strong)', muted: 'var(--secondary)', inverse: 'var(--on-ink)', accent: 'var(--coral)',
-    pin: 'var(--coral)', green: 'var(--emerald)', queued: 'var(--tertiary)', reading: 'var(--coral)', collar,
-  };
+  // Adaptive pages follow the system appearance; data-theme on <html> lets the website's toggle
+  // pin light or dark. The extension's layer always follows the system.
+  const dark = (indent) => block('', tokens.dark).split('\n').slice(1, -1).map((l) => indent + l.trimStart()).join('\n');
   return [
     `/* ${HEADER}`,
-    '   The website stays light. Extension views and .adaptive pages follow the system appearance. */',
-    block(':root, .fvo-layer', { ...shared, ...tokens.light, ...legacy }),
+    '   Extension views and .adaptive pages follow the system appearance, or <html data-theme> when set. */',
+    block(':root, .fvo-layer', { ...shared, ...tokens.light, collar }),
+    ':root.adaptive[data-theme="light"] {\n  color-scheme: light;\n}',
     '@media (prefers-color-scheme: dark) {',
-    `  :root.adaptive, .fvo-layer {\n    color-scheme: dark;\n${block('', tokens.dark).split('\n').slice(1, -1).map((l) => '  ' + l).join('\n')}\n  }`,
+    `  :root.adaptive:not([data-theme="light"]), .fvo-layer {\n    color-scheme: dark;\n${dark('    ')}\n  }`,
     '}',
+    `:root.adaptive[data-theme="dark"] {\n  color-scheme: dark;\n${dark('  ')}\n}`,
     '',
   ].join('\n');
 }
