@@ -1,15 +1,16 @@
 import { once } from 'node:events';
 import { request as forward } from 'node:http';
 import { createServer } from 'node:https';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { preview } from 'vite';
 import {
-  type DaemonHandle, getFreePort, launchChromiumWithExtension, makeTempDir, removeDirSafe,
-  runBuiltCli, startBuiltDaemon, MINIMAL_PNG_DATA_URL, testCertificate,
+  type DaemonHandle, getFreePort, launchChromiumWithExtension, makeTempDir, parsePngDimensions,
+  removeDirSafe, runBuiltCli, startBuiltDaemon, startMockTargetsWebhookServer, startSampleAppServer,
+  MINIMAL_PNG_DATA_URL, testCertificate,
 } from './helpers.js';
 import { inspectPopup } from './toolbar.js';
 
@@ -280,6 +281,468 @@ test('Chrome asks before pairing through a real HTTPS reverse proxy and keeps it
     proxy.close();
     await agent.close();
     await daemon.stop();
+    removeDirSafe(home);
+  }
+});
+
+test('enriched GET /batches, authenticated thumbnails, and resolve / reopen / clear-resolved work end-to-end across real Chrome extension and paired device tokens', async () => {
+  const home = makeTempDir('foveo-split-inbox-');
+  const storeDir = join(home, 'store');
+  const port = await getFreePort();
+  const webhook = await startMockTargetsWebhookServer({
+    targets: [
+      { id: 'target-billing', name: 'Billing Frontend', subtitle: 'acme/web', status: 'active' },
+    ],
+  });
+  const site = await startSampleAppServer({
+    title: 'Acme Billing Workspace',
+    heading: 'Billing & Usage Overview',
+    buttonLabel: 'Upgrade to Pro',
+    path: '/billing',
+  });
+  const daemon = await startBuiltDaemon({
+    homeDir: home,
+    storeDir,
+    port,
+    targetsUrl: webhook.url,
+  });
+  const browser = await launchChromiumWithExtension(join(home, 'chrome-profile'));
+  const admin = await connect(daemon, 'Studio');
+
+  try {
+    // 1. Issue a paired device token (like Mac app / remote Chrome pairing) AND pair the unpacked Chrome extension
+    const macInvite = await invite(admin, daemon, daemon.baseUrl);
+    const redeemRes = await fetch(daemon.baseUrl + '/pair/redeem', {
+      method: 'POST',
+      body: JSON.stringify({ code: macInvite.code }),
+    });
+    expect(redeemRes.status).toBe(200);
+    const { token: deviceToken } = (await redeemRes.json()) as { token: string };
+    expect(Boolean(deviceToken) && deviceToken !== daemon.token).toBe(true);
+
+    const extInvite = await invite(admin, daemon, daemon.baseUrl);
+    const pairTab = await browser.context.newPage();
+    await pairTab.goto(daemon.baseUrl + '/pair#' + extInvite.nonce, { waitUntil: 'domcontentloaded' });
+    await expect(pairTab.locator('#fvo-pair-root')).toHaveAttribute('data-state', 'paired');
+    await pairTab.close();
+
+    // 2. Capture Batch #1 from the real unpacked Chrome extension with targetName "Billing Frontend" and 2 pins
+    await browser.context.grantPermissions(['clipboard-read', 'clipboard-write'], {
+      origin: new URL(site.url).origin,
+    });
+    const popupPage = await browser.context.newPage();
+    await popupPage.goto(`chrome-extension://${browser.extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
+    await expect(popupPage.locator('#status-badge')).toHaveText('Connected');
+
+    const appPage = await browser.context.newPage();
+    await appPage.setViewportSize({ width: 1100, height: 640 });
+    await appPage.goto(site.url, { waitUntil: 'load' });
+    await appPage.bringToFront();
+    const toggleRes = await popupPage.evaluate(async () => {
+      return (await chrome.runtime.sendMessage({ type: 'TOGGLE_ACTIVE_TAB' })) as { ok?: boolean; active?: boolean };
+    });
+    expect(toggleRes.ok).toBe(true);
+    await expect(appPage.locator('#foveo-root .fvo-dock')).toBeVisible();
+
+    await appPage.locator('#foveo-root .fvo-target-trigger').click();
+    await appPage.locator('#foveo-root .fvo-target-option[data-target-id="target-billing"]').click();
+
+    const noteInput = appPage.locator('#foveo-root .fvo-note-input');
+    await appPage.locator('#upgrade-btn').click();
+    await expect(noteInput).toBeVisible();
+    await noteInput.fill('Tighten horizontal padding on Upgrade CTA');
+    await noteInput.press('Enter');
+
+    await appPage.locator('#dark-webhook-btn').click();
+    await expect(noteInput).toBeVisible();
+    await noteInput.fill('Increase contrast on Configure Webhooks button');
+    await noteInput.press('Enter');
+
+    await appPage.locator('#foveo-root .fvo-send-btn').click();
+    await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText('Sent #1 → Billing Frontend');
+
+    // 3. Submit Batch #2 (desktop with batchNote, targetName, and out-of-order pin numbers) and Batch #3 (pinless desktop shot) using paired device token
+    const deviceClient = api(daemon, deviceToken);
+    const adminClient = api(daemon, daemon.token);
+
+    const desktopRes = await deviceClient.request('/captures', {
+      source: 'desktop',
+      appName: 'Preview',
+      windowTitle: 'Design Spec v2',
+      batchNote: 'Compare spacing against mobile mockups',
+      targetName: 'Mac Review',
+      captures: [{ screenshotDataUrl: MINIMAL_PNG_DATA_URL }],
+      pins: [
+        { number: 2, note: 'Footer baseline feels 4px low', x: 120, y: 300 },
+        { number: 1, note: 'Centre the hero headline', x: 80, y: 40 },
+      ],
+    });
+    expect(desktopRes.status).toBe(201);
+
+    const shotRes = await deviceClient.request('/captures', {
+      source: 'desktop',
+      captures: [{ screenshotDataUrl: MINIMAL_PNG_DATA_URL }],
+      pins: [],
+    });
+    expect(shotRes.status).toBe(201);
+
+    // 4. Verify enriched GET /batches contract for both master token and paired device token
+    const masterBatches = await adminClient.batches();
+    const pairedBatches = await deviceClient.batches();
+    expect(pairedBatches).toEqual(masterBatches);
+    expect(pairedBatches).toHaveLength(3);
+
+    const [batch3, batch2, batch1] = pairedBatches;
+
+    expect(batch1).toMatchObject({
+      batchId: '#1',
+      status: 'queued',
+      prompt: 'Check Foveo batch #1 (get_pins).',
+      pinCount: 2,
+      title: 'Acme Billing Workspace',
+      source: 'browser',
+      sourceLabel: `127.0.0.1:${site.port}/billing`,
+      pageUrl: site.url,
+      targetName: 'Billing Frontend',
+      hasThumbnail: true,
+      pins: [
+        {
+          id: expect.any(String),
+          number: 1,
+          note: 'Tighten horizontal padding on Upgrade CTA',
+          status: 'open',
+        },
+        {
+          id: expect.any(String),
+          number: 2,
+          note: 'Increase contrast on Configure Webhooks button',
+          status: 'open',
+        },
+      ],
+    });
+    expect(batch1.note).toBeUndefined();
+    expect(batch1.resolvedAt).toBeUndefined();
+
+    expect(batch2).toMatchObject({
+      batchId: '#2',
+      status: 'queued',
+      prompt: 'Check Foveo batch #2 (get_pins).',
+      pinCount: 2,
+      title: 'Design Spec v2',
+      source: 'desktop',
+      sourceLabel: 'Preview',
+      note: 'Compare spacing against mobile mockups',
+      targetName: 'Mac Review',
+      hasThumbnail: true,
+      pins: [
+        { id: expect.any(String), number: 1, note: 'Centre the hero headline', status: 'open' },
+        { id: expect.any(String), number: 2, note: 'Footer baseline feels 4px low', status: 'open' },
+      ],
+    });
+    expect(batch2.pageUrl).toBeUndefined();
+
+    expect(batch3).toMatchObject({
+      batchId: '#3',
+      status: 'queued',
+      pinCount: 0,
+      title: 'Mac',
+      source: 'desktop',
+      sourceLabel: 'Mac',
+      hasThumbnail: true,
+      pins: [],
+    });
+
+    // 5. Verify GET /batches/thumbnail authentication, PNG payload, headers, and strict path containment
+    expect((await fetch(`${daemon.baseUrl}/batches/thumbnail?batchId=%231`)).status).toBe(401);
+    expect(
+      (await fetch(`${daemon.baseUrl}/batches/thumbnail?batchId=%231`, { headers: { 'X-Foveo-Token': 'wrong-token' } }))
+        .status,
+    ).toBe(401);
+    expect((await deviceClient.request('/batches/thumbnail')).status).toBe(400);
+    const missingThumb = await deviceClient.request('/batches/thumbnail?batchId=%23999');
+    expect(missingThumb.status).toBe(404);
+    expect(await missingThumb.json()).toEqual({ ok: false, error: 'Thumbnail not found' });
+
+    const masterThumbRes = await adminClient.request('/batches/thumbnail?batchId=%231');
+    expect(masterThumbRes.status).toBe(200);
+    expect(masterThumbRes.headers.get('content-type')).toBe('image/png');
+    expect(masterThumbRes.headers.get('cache-control')).toBe('private, max-age=300');
+    const masterThumbBuf = Buffer.from(await masterThumbRes.arrayBuffer());
+    const dims = parsePngDimensions(masterThumbBuf);
+    expect(dims.width).toBeGreaterThan(200);
+    expect(dims.height).toBeGreaterThan(200);
+
+    const deviceThumbRes = await deviceClient.request('/batches/thumbnail?batchId=%231');
+    expect(deviceThumbRes.status).toBe(200);
+    expect(deviceThumbRes.headers.get('content-type')).toBe('image/png');
+    const deviceThumbBuf = Buffer.from(await deviceThumbRes.arrayBuffer());
+    expect(deviceThumbBuf.equals(masterThumbBuf)).toBe(true);
+
+    // Unprefixed batchId=1 also resolves cleanly
+    const plainIdThumbRes = await deviceClient.request('/batches/thumbnail?batchId=1');
+    expect(plainIdThumbRes.status).toBe(200);
+    expect(Buffer.from(await plainIdThumbRes.arrayBuffer()).equals(masterThumbBuf)).toBe(true);
+
+    // Path traversal & symlink escape attempt inside store.json must never be served
+    const storePath = join(storeDir, 'store.json');
+    const capturesDir = join(storeDir, 'captures');
+    const outsidePng = join(home, 'outside-secret.png');
+    writeFileSync(outsidePng, masterThumbBuf);
+    const symlinkInCaptures = join(capturesDir, 'escape_link.png');
+    symlinkSync(outsidePng, symlinkInCaptures);
+
+    const originalStoreRaw = readFileSync(storePath, 'utf8');
+    const tampered = JSON.parse(originalStoreRaw) as {
+      batches: Record<string, { captureId?: string }>;
+      captures: Record<string, { fileName: string }>;
+    };
+    const batch3CapId = tampered.batches['#3'].captureId!;
+    const realBatch3FileName = tampered.captures[batch3CapId].fileName;
+
+    tampered.captures[batch3CapId].fileName = '../config.json';
+    writeFileSync(storePath, JSON.stringify(tampered, null, 2));
+    expect((await deviceClient.request('/batches/thumbnail?batchId=%233')).status).toBe(404);
+    expect((await deviceClient.batches()).find((b: { batchId: string }) => b.batchId === '#3').hasThumbnail).toBe(
+      false,
+    );
+
+    tampered.captures[batch3CapId].fileName = 'escape_link.png';
+    writeFileSync(storePath, JSON.stringify(tampered, null, 2));
+    expect((await deviceClient.request('/batches/thumbnail?batchId=%233')).status).toBe(404);
+
+    // Restore valid store & remove test symlink
+    tampered.captures[batch3CapId].fileName = realBatch3FileName;
+    writeFileSync(storePath, JSON.stringify(tampered, null, 2));
+    writeFileSync(storePath, originalStoreRaw);
+
+    // 6. Verify unauthenticated POST /batches/{resolve,reopen,clear-resolved} all return 401
+    for (const endpoint of ['/batches/resolve', '/batches/reopen', '/batches/clear-resolved']) {
+      const unauth = await fetch(daemon.baseUrl + endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ batchId: '#1' }),
+      });
+      expect(unauth.status).toBe(401);
+    }
+
+    // Validate 400 and 404 error responses on /batches/resolve and /batches/reopen
+    expect((await deviceClient.request('/batches/resolve', {})).status).toBe(400);
+    expect((await deviceClient.request('/batches/resolve', { batchId: '#999' })).status).toBe(404);
+    expect((await deviceClient.request('/batches/reopen', {})).status).toBe(400);
+    expect((await deviceClient.request('/batches/reopen', { batchId: '#999' })).status).toBe(404);
+
+    // 7. Full lifecycle: resolve -> GET /batches shows resolved -> reopen -> shows open -> resolve -> clear-resolved removes resolved batches & PNGs on disk
+    const storeBeforeLifecycle = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      batches: Record<string, { captureId?: string; captureIds?: string[] }>;
+      captures: Record<string, { fileName: string; batchId?: string }>;
+    };
+    const filesForBatch = (id: string) =>
+      Object.values(storeBeforeLifecycle.captures)
+        .filter((c) => c.batchId === id)
+        .map((c) => join(capturesDir, c.fileName));
+
+    const batch1Files = filesForBatch('#1');
+    const batch2Files = filesForBatch('#2');
+    const batch3Files = filesForBatch('#3');
+    expect(batch1Files.length).toBeGreaterThan(0);
+    expect(batch2Files).toHaveLength(1);
+    expect(batch3Files).toHaveLength(1);
+    for (const f of [...batch1Files, ...batch2Files, ...batch3Files]) {
+      expect(existsSync(f)).toBe(true);
+    }
+
+    // Resolve #1 via paired device token
+    const resolve1 = await deviceClient.request('/batches/resolve', { batchId: '#1' });
+    expect(resolve1.status).toBe(200);
+    expect(await resolve1.json()).toEqual({ ok: true, batchId: '#1', status: 'resolved' });
+
+    let current = await deviceClient.batches();
+    let b1 = current.find((b: { batchId: string }) => b.batchId === '#1');
+    expect(b1.status).toBe('resolved');
+    expect(typeof b1.resolvedAt).toBe('string');
+    expect(b1.pins.every((p: { status: string }) => p.status === 'resolved')).toBe(true);
+
+    // Reopen #1 via paired device token
+    const reopen1 = await deviceClient.request('/batches/reopen', { batchId: '#1' });
+    expect(reopen1.status).toBe(200);
+    expect(await reopen1.json()).toEqual({ ok: true, batchId: '#1', status: 'open' });
+
+    current = await deviceClient.batches();
+    b1 = current.find((b: { batchId: string }) => b.batchId === '#1');
+    expect(b1.status).toBe('queued');
+    expect(b1.resolvedAt).toBeUndefined();
+    expect(b1.pins.every((p: { status: string }) => p.status === 'open')).toBe(true);
+
+    // Resolve and reopen pinless desktop batch #3 too, then resolve both #1 and #3
+    expect((await deviceClient.request('/batches/resolve', { batchId: '#3' })).status).toBe(200);
+    expect((await deviceClient.batches()).find((b: { batchId: string }) => b.batchId === '#3').status).toBe('resolved');
+    expect((await deviceClient.request('/batches/reopen', { batchId: '#3' })).status).toBe(200);
+    expect((await deviceClient.batches()).find((b: { batchId: string }) => b.batchId === '#3').status).toBe('queued');
+
+    expect((await deviceClient.request('/batches/resolve', { batchId: '1' })).status).toBe(200);
+    expect((await deviceClient.request('/batches/resolve', { batchId: '#3' })).status).toBe(200);
+
+    // Partially resolve 1 of 2 pins on #2 so #2 stays open - clear-resolved must NOT touch #2 or its shared PNG
+    const firstPinOfBatch2 = batch2.pins[0].id;
+    expect((await deviceClient.request('/pins/resolve', { pinIds: [firstPinOfBatch2] })).status).toBe(200);
+
+    // Clear all resolved batches (#1 with 2 pins + #3 with 0 pins)
+    const clearRes = await deviceClient.request('/batches/clear-resolved', {});
+    expect(clearRes.status).toBe(200);
+    expect(await clearRes.json()).toEqual({ ok: true, clearedBatches: 2, clearedPins: 2 });
+
+    const remainingBatches = await deviceClient.batches();
+    expect(remainingBatches.map((b: { batchId: string }) => b.batchId)).toEqual(['#2']);
+    expect(remainingBatches[0].status).toBe('queued');
+    expect(remainingBatches[0].hasThumbnail).toBe(true);
+    expect(remainingBatches[0].pins.map((p: { status: string }) => p.status)).toEqual(['resolved', 'open']);
+
+    for (const f of [...batch1Files, ...batch3Files]) {
+      expect(existsSync(f)).toBe(false);
+    }
+    for (const f of batch2Files) {
+      expect(existsSync(f)).toBe(true);
+    }
+    expect((await deviceClient.request('/batches/thumbnail?batchId=%231')).status).toBe(404);
+    expect((await deviceClient.request('/batches/thumbnail?batchId=%232')).status).toBe(200);
+  } finally {
+    await admin.close();
+    await browser.close();
+    await daemon.stop();
+    await site.close();
+    await webhook.close();
+    removeDirSafe(home);
+  }
+});
+
+test('7-day automatic retention deletes expired resolved batches + PNGs, auto-archives >7-day stale open batches, respects FOVEO_RETENTION_DAYS=0, and avoids rewriting disk on idle polls', async () => {
+  const home = makeTempDir('foveo-retention-');
+  const storeDir = join(home, 'store');
+  const port = await getFreePort();
+  let daemon = await startBuiltDaemon({ homeDir: home, storeDir, port });
+  const client = api(daemon, daemon.token);
+
+  try {
+    // Create 4 batches with real PNG files on disk:
+    // #1: resolved 8 days ago -> should be deleted + PNG pruned
+    // #2: created 10 days ago, resolved 2 days ago -> should stay resolved (uses resolvedAt ?? createdAt)
+    // #3: open, created 9 days ago, never read -> should auto-archive to resolved with fresh resolvedAt (keeps PNG until next window)
+    // #4: open, created 10 days ago, read 2 days ago -> should stay open 'read' (uses readAt ?? createdAt)
+    await client.capture('Old Resolved Window', [{ number: 1, note: 'Expired resolved pin' }]);
+    await client.capture('Recently Resolved Window', [{ number: 1, note: 'Freshly resolved pin' }]);
+    await client.capture('Forgotten Open Window', [{ number: 1, note: 'Abandoned open pin' }]);
+    await client.capture('Recently Read Open Window', [{ number: 1, note: 'Active open pin' }]);
+
+    expect((await client.request('/batches/resolve', { batchId: '#1' })).status).toBe(200);
+    expect((await client.request('/batches/resolve', { batchId: '#2' })).status).toBe(200);
+
+    await daemon.stop();
+
+    const DAY = 24 * 60 * 60 * 1000;
+    const baseNow = Date.now();
+    const tenDaysAgo = new Date(baseNow - 10 * DAY).toISOString();
+    const nineDaysAgo = new Date(baseNow - 9 * DAY).toISOString();
+    const eightDaysAgo = new Date(baseNow - 8 * DAY).toISOString();
+    const twoDaysAgo = new Date(baseNow - 2 * DAY).toISOString();
+
+    const storePath = join(storeDir, 'store.json');
+    const capturesDir = join(storeDir, 'captures');
+    const storeData = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      batches: Record<string, { createdAt: string; resolvedAt?: string; readAt?: string; readBy?: string }>;
+      pins: Array<{ batchId?: string; createdAt: string; resolvedAt?: string }>;
+      captures: Record<string, { batchId?: string; fileName: string }>;
+    };
+
+    const fileByBatch = (id: string) => {
+      const rec = Object.values(storeData.captures).find((c) => c.batchId === id)!;
+      return join(capturesDir, rec.fileName);
+    };
+    const file1 = fileByBatch('#1');
+    const file2 = fileByBatch('#2');
+    const file3 = fileByBatch('#3');
+    const file4 = fileByBatch('#4');
+    expect(readdirSync(capturesDir).filter((f) => f.endsWith('.png'))).toHaveLength(4);
+
+    storeData.batches['#1'].createdAt = tenDaysAgo;
+    storeData.batches['#1'].resolvedAt = eightDaysAgo;
+    storeData.batches['#2'].createdAt = tenDaysAgo;
+    storeData.batches['#2'].resolvedAt = twoDaysAgo;
+    storeData.batches['#3'].createdAt = nineDaysAgo;
+    storeData.batches['#4'].createdAt = tenDaysAgo;
+    storeData.batches['#4'].readAt = twoDaysAgo;
+    storeData.batches['#4'].readBy = 'Cursor';
+
+    for (const pin of storeData.pins) {
+      if (pin.batchId === '#1') {
+        pin.createdAt = tenDaysAgo;
+        pin.resolvedAt = eightDaysAgo;
+      } else if (pin.batchId === '#2') {
+        pin.createdAt = tenDaysAgo;
+        pin.resolvedAt = twoDaysAgo;
+      } else if (pin.batchId === '#3') {
+        pin.createdAt = nineDaysAgo;
+      } else if (pin.batchId === '#4') {
+        pin.createdAt = tenDaysAgo;
+      }
+    }
+    writeFileSync(storePath, JSON.stringify(storeData, null, 2));
+
+    // 1. With FOVEO_RETENTION_DAYS=0, auto-pruning is disabled
+    daemon = await startBuiltDaemon({ homeDir: home, storeDir, port, retentionDays: 0 });
+    const disabledBatches = await api(daemon, daemon.token).batches();
+    expect(disabledBatches.map((b: { batchId: string }) => b.batchId)).toEqual(['#4', '#3', '#2', '#1']);
+    expect(disabledBatches.find((b: { batchId: string }) => b.batchId === '#3').status).toBe('queued');
+    expect(existsSync(file1)).toBe(true);
+    await daemon.stop();
+
+    // 2. Restart with default 7-day retention: #1 is deleted + PNG removed, #3 auto-archives to resolved, #2 and #4 remain as expected
+    daemon = await startBuiltDaemon({ homeDir: home, storeDir, port });
+    const liveClient = api(daemon, daemon.token);
+    const afterPrune = await liveClient.batches();
+    expect(afterPrune.map((b: { batchId: string }) => b.batchId)).toEqual(['#4', '#3', '#2']);
+
+    const b4 = afterPrune.find((b: { batchId: string }) => b.batchId === '#4');
+    const b3 = afterPrune.find((b: { batchId: string }) => b.batchId === '#3');
+    const b2 = afterPrune.find((b: { batchId: string }) => b.batchId === '#2');
+
+    expect(b4).toMatchObject({ batchId: '#4', status: 'read', readBy: 'Cursor', hasThumbnail: true });
+    expect(b2).toMatchObject({ batchId: '#2', status: 'resolved', resolvedAt: twoDaysAgo, hasThumbnail: true });
+    expect(b3).toMatchObject({
+      batchId: '#3',
+      status: 'resolved',
+      hasThumbnail: true,
+      pins: [{ id: expect.any(String), number: 1, note: 'Abandoned open pin', status: 'resolved' }],
+    });
+    expect(Date.parse(b3.resolvedAt)).toBeGreaterThanOrEqual(baseNow - 5_000);
+
+    expect(existsSync(file1)).toBe(false);
+    expect(existsSync(file2)).toBe(true);
+    expect(existsSync(file3)).toBe(true);
+    expect(existsSync(file4)).toBe(true);
+
+    const health = await (await liveClient.request('/health')).json();
+    expect(health.openBatchCount).toBe(1);
+    expect(health.resolvedBatchCount).toBe(2);
+
+    // 3. Repeated polling must not rewrite store.json when nothing changed
+    const mtimeAfterPrune = statSync(storePath).mtimeMs;
+    await new Promise((r) => setTimeout(r, 50));
+    await liveClient.batches();
+    await liveClient.request('/health');
+    expect(statSync(storePath).mtimeMs).toBe(mtimeAfterPrune);
+
+    // 4. After the next 7-day retention window elapses, auto-archived batch #3 ages out and its PNG is deleted too
+    await daemon.stop();
+    const { PinStore } = await import('../../packages/mcp/dist/index.js');
+    const directStore = new PinStore(storeDir);
+    const secondWindow = directStore.pruneExpiredBatches(7, Date.now() + 8 * DAY);
+    expect(secondWindow.deletedBatches).toBe(2); // #2 and #3 both >7d post-resolvedAt
+    expect(secondWindow.archivedBatches).toBe(1); // #4 now >7d post-readAt -> auto-archived
+    expect(existsSync(file2)).toBe(false);
+    expect(existsSync(file3)).toBe(false);
+    expect(existsSync(file4)).toBe(true);
+  } finally {
+    await daemon.stop().catch(() => {});
     removeDirSafe(home);
   }
 });
