@@ -50,11 +50,14 @@ struct LocalInboxStore {
     private var file: URL { directory.appendingPathComponent("store.json") }
     private var images: URL { directory.appendingPathComponent("captures") }
 
+    private static let fractionalISO8601 = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let standardISO8601 = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     static func parseDate(_ value: String) -> Date? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        return (try? Date(trimmed, strategy: .iso8601.time(includingFractionalSeconds: true)))
-            ?? (try? Date(trimmed, strategy: .iso8601))
+        return (try? fractionalISO8601.parse(trimmed))
+            ?? (try? standardISO8601.parse(trimmed))
     }
 
     func prepare() throws -> String {

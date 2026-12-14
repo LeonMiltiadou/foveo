@@ -29,9 +29,8 @@ struct BatchSummary: Decodable, Identifiable, Equatable {
     var id: String { batchId }
 
     static func parseISO8601(_ value: String?) -> Date? {
-        guard let value, !value.isEmpty else { return nil }
-        return (try? Date(value, strategy: .iso8601.time(includingFractionalSeconds: true)))
-            ?? (try? Date(value, strategy: .iso8601))
+        guard let value else { return nil }
+        return LocalInboxStore.parseDate(value)
     }
 
     var createdDate: Date? { Self.parseISO8601(createdAt) }
