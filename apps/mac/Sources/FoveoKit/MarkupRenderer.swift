@@ -65,6 +65,7 @@ enum MarkupRenderer {
         case .text: drawText(a)
         case .counter: drawCounter(a)
         case .redact: drawSolidBlock(a.rect)
+        case .crop: break
         }
     }
 
@@ -152,14 +153,19 @@ enum MarkupRenderer {
         (a.text as NSString).draw(at: a.start, withAttributes: a.textAttributes)
     }
 
+    /// The shared pin spec, scaled to the badge: a faint dark hairline (which carries the soft
+    /// annotation shadow), a white ring 2/24 of the diameter and a coral face.
     private static func drawCounter(_ a: Annotation) {
         let radius = a.counterRadius
-        RGBA.white.ns.setFill()
+        FoveoThemeTokens.Pin.hairline.ns.setFill()
         NSBezierPath(ovalIn: a.bounds).fill()
         NSGraphicsContext.current?.cgContext.setShadow(offset: .zero, blur: 0, color: nil)
+        let hairline = max(0.75, radius * 0.035)
+        FoveoThemeTokens.Pin.ring.ns.setFill()
+        NSBezierPath(ovalIn: a.bounds.insetBy(dx: hairline, dy: hairline)).fill()
         RGBA.coral.ns.setFill()
-        let collar = radius * 0.1
-        NSBezierPath(ovalIn: a.bounds.insetBy(dx: collar, dy: collar)).fill()
+        let ring = radius * 2 * FoveoThemeTokens.Pin.ringWidth / FoveoThemeTokens.Pin.size
+        NSBezierPath(ovalIn: a.bounds.insetBy(dx: hairline + ring, dy: hairline + ring)).fill()
         drawNumber(a)
     }
 
@@ -249,7 +255,9 @@ enum MarkupRenderer {
 
     /// Flattens the screenshot with its markup into a new image.
     static func render(base: CGImage, markup: Markup, renumbering pins: [Annotation] = []) -> CGImage? {
-        let size = CGSize(width: base.width, height: base.height)
+        let full = CGSize(width: base.width, height: base.height)
+        let content = markup.content(in: full)
+        let size = content.size
         let pad = padding(for: size, markup.beautify)
         let canvas = CGSize(width: size.width + pad * 2, height: size.height + pad * 2)
         guard let rep = NSBitmapImageRep(
@@ -271,8 +279,9 @@ enum MarkupRenderer {
             let r = corner(for: size, markup.beautify)
             NSBezierPath(roundedRect: imageRect, xRadius: r, yRadius: r).addClip()
         }
-        cg.translateBy(x: pad, y: pad)
-        drawBase(base, in: CGRect(origin: .zero, size: size))
+        cg.translateBy(x: pad - content.minX, y: pad - content.minY)
+        content.clip()
+        drawBase(base, in: CGRect(origin: .zero, size: full))
         for pin in pins { renumber(pin) }
         draw(markup.items)
 

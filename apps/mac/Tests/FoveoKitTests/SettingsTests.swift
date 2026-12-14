@@ -44,11 +44,11 @@ import Testing
         status.menuNeedsUpdate(menu)
         let titles = menu.items.map { $0.attributedTitle?.string ?? $0.title }
         let dock = status.dockMenu().items.map { $0.attributedTitle?.string ?? $0.title }
-        #expect(titles.contains { $0.hasPrefix("Capture & Pin for AI") && $0.contains("⌃⇧A") })
+        #expect(titles.contains { $0.hasPrefix("Capture & Pin") && $0.contains("⌃⇧A") })
         #expect(titles.contains { $0.hasPrefix("Capture Area") })
         #expect(titles.contains { $0.hasPrefix("Capture Window") })
         #expect(titles.contains { $0.hasPrefix("Capture Full Screen") })
-        #expect(titles.contains("Open Studio"))
+        #expect(titles.contains("Open Foveo"))
         #expect(!titles.contains("Open Library"))
         #expect(titles.contains("Settings…"))
         #expect(titles.contains { $0.hasPrefix("Clear Stack") })

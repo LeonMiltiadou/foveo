@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The editor window's contents: the toolbar above the canvas.
+/// The editor's contents: a slim toolbar above the canvas, a floating inspector near whatever
+/// you are working on, and the pin notes beside it.
 struct EditorView: View {
     @ObservedObject var model: EditorModel
     let canvas: CanvasView
@@ -20,7 +21,6 @@ struct EditorView: View {
             ViewThatFits(in: .horizontal) {
                 toolbar(compact: false)
                 toolbar(compact: true)
-                toolbar(compact: true, toolsMenu: true)
             }
             .controlSize(.regular)
             .frame(maxWidth: .infinity)
@@ -31,15 +31,19 @@ struct EditorView: View {
 
             HStack(spacing: 0) {
                 CanvasRepresentable(canvas: canvas)
+                    .overlay {
+                        GeometryReader { proxy in
+                            SelectionInspector(model: model, canvas: canvas, size: proxy.size)
+                        }
+                    }
                 if model.showsPins {
                     Hairline(vertical: true)
                     PinSidebar(model: model, canvas: canvas)
-                        .frame(width: 244).background(FoveoTheme.panel)
+                        .frame(width: 252).background(FoveoTheme.panel)
                 }
             }
         }
         .studioChrome()
-        .modifier(ObserveInbox(activity: activity, enabled: !inline))
         .onChange(of: model.markup.pins.count) { before, after in
             if after > before { model.showsPins = true }
         }
@@ -49,31 +53,22 @@ struct EditorView: View {
         }
     }
 
-    private func toolbar(compact: Bool, toolsMenu: Bool = false) -> some View {
+    private func toolbar(compact: Bool) -> some View {
         HStack(spacing: compact ? 6 : 10) {
             if let backTitle {
                 Button(action: done) {
                     HStack(spacing: 5) {
                         Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
-                        if !toolsMenu { Text(backTitle).font(.callout.weight(.medium)) }
+                        if !compact { Text(backTitle).font(.callout.weight(.medium)) }
                     }
-                    .padding(.horizontal, toolsMenu ? 6 : 8).frame(height: 28)
+                    .padding(.horizontal, compact ? 6 : 8).frame(height: 28)
                 }
                 .buttonStyle(QuietButton())
                 .keyboardShortcut("[")
                 .help("Back to \(backTitle) (⌘[)")
                 Hairline(vertical: true).frame(height: 20)
             }
-            ToolsGroup(model: model, compact: toolsMenu)
-            let formatTool = model.selected?.tool ?? model.tool
-            if formatTool != .counter && formatTool != .redact {
-                Hairline(vertical: true).frame(height: 20)
-                PaletteGroup(model: model, compact: compact)
-                Hairline(vertical: true).frame(height: 20)
-                SizeGroup(model: model)
-            }
-
-            Spacer(minLength: 8)
+            ToolsGroup(model: model, compact: compact)
 
             HStack(spacing: 2) {
                 Button { canvas.commitText(); model.undo() } label: {
@@ -84,6 +79,8 @@ struct EditorView: View {
                 }.buttonStyle(QuietButton()).disabled(!model.canRedo).help("Redo (⇧⌘Z)")
 
                 Menu {
+                    Button("Reset Crop") { canvas.commitText(); model.resetCrop() }
+                        .disabled(model.markup.crop == nil)
                     Button("Save Edits Into Image", action: flatten)
                         .disabled(!model.markup.hasEditableMarks)
                     Divider()
@@ -97,14 +94,14 @@ struct EditorView: View {
                 .help("More actions")
             }
 
-            if !inline && !toolsMenu {
-                ConnectionButton(activity: activity).frame(maxWidth: 152)
-            }
+            Spacer(minLength: 8)
+
             Button(action: copy) {
-                if toolsMenu { Image(systemName: "doc.on.doc") } else { HStack(spacing: 5) { Text("Copy"); Keycap("⌘C") } }
+                if compact { Image(systemName: "doc.on.doc") } else { HStack(spacing: 6) { Text("Copy"); Keycap("⌘C") } }
             }
             .buttonStyle(StudioButton(small: true))
-            .help("Copy with annotations and close (⌘C)")
+            .help("Copy the image and notes, then close (⌘C)")
+            .accessibilityLabel("Copy")
             SendToAI(
                 shots: [model.shot],
                 placement: .editor,
@@ -121,18 +118,17 @@ struct EditorView: View {
                 .buttonStyle(QuietButton()).foregroundStyle(.secondary)
                 .help("Keep edits and close (Return)")
             }
-            Hairline(vertical: true).frame(height: 20)
             Button {
                 canvas.commitText()
                 model.showsPins.toggle()
                 canvas.window?.makeFirstResponder(canvas)
             } label: {
                 Image(systemName: "sidebar.right")
-                    .foregroundStyle(model.showsPins ? FoveoTheme.accent : FoveoTheme.secondary)
+                    .foregroundStyle(model.showsPins ? FoveoTheme.ink : FoveoTheme.secondary)
                     .frame(width: 28, height: 28).contentShape(Rectangle())
             }
             .buttonStyle(QuietButton(selected: model.showsPins))
-            .help("Pins & Notes").accessibilityLabel("Toggle Pins & Notes")
+            .help("Notes").accessibilityLabel("Toggle notes")
         }
         .buttonStyle(.plain).padding(.horizontal, compact ? 10 : 14)
     }
@@ -144,129 +140,186 @@ struct CanvasRepresentable: NSViewRepresentable {
     func updateNSView(_ view: CanvasView, context: Context) {}
 }
 
+/// Pin, Arrow, Box, Redact and Crop up front; Text and Highlighter tucked behind a small menu.
 private struct ToolsGroup: View {
     @ObservedObject var model: EditorModel
     let compact: Bool
 
     var body: some View {
-        if compact {
+        HStack(spacing: 2) {
+            ForEach(Tool.primary) { tool in
+                Button { model.tool = tool } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: tool.symbol)
+                        if tool == .counter && !compact { Text("Pin") }
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: tool == .counter && !compact ? 56 : 30, height: 30)
+                    .foregroundStyle(model.tool == tool ? (tool == .counter ? FoveoTheme.accent : FoveoTheme.ink)
+                                                        : FoveoTheme.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(QuietButton(selected: model.tool == tool))
+                .accessibilityAddTraits(model.tool == tool ? .isSelected : [])
+                .accessibilityLabel(tool.title)
+                .help("\(tool.title) (\(tool.key.uppercased()))")
+            }
+            let extra = Tool.secondary.contains(model.tool)
             Menu {
-                ForEach(Tool.offered) { tool in
-                    Button { model.tool = tool } label: { Label("\(tool.title) (\(tool.key.uppercased()))", systemImage: tool.symbol) }
+                ForEach(Tool.secondary) { tool in
+                    Button { model.tool = tool } label: {
+                        Label("\(tool.title) (\(tool.key.uppercased()))", systemImage: tool.symbol)
+                    }
                 }
             } label: {
-                Label(model.tool.title, systemImage: model.tool.symbol)
+                Image(systemName: extra ? model.tool.symbol : "ellipsis")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(extra ? FoveoTheme.ink : FoveoTheme.secondary)
+                    .frame(width: 26, height: 30)
             }
+            .menuIndicator(.hidden)
+            .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Drawing tools")
-        } else {
-            HStack(spacing: 2) {
-                ForEach(Tool.offered) { tool in
-                    Button {
-                        model.tool = tool
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: tool.symbol)
-                            if tool == .counter { Text("Pin") }
-                        }
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(width: tool == .counter ? 55 : 29, height: 30)
-                        .foregroundStyle(model.tool == tool ? FoveoTheme.ink : FoveoTheme.secondary)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(QuietButton(selected: model.tool == tool))
-                    .accessibilityAddTraits(model.tool == tool ? .isSelected : [])
-                    .accessibilityLabel(tool.title)
-                    .help("\(tool.title) (\(tool.key.uppercased()))")
-                }
-            }
-            .padding(3)
-            .studioCard(radius: 10)
+            .background(extra ? FoveoTheme.inset : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .help("Text and Highlighter")
+            .accessibilityLabel("More tools")
         }
+        .padding(3)
+        .studioCard(radius: 10)
     }
 }
 
-private struct Swatch: View {
+/// A CleanShot-style floating inspector: colour and size for the selected mark (or the active
+/// drawing tool), a calm note for redactions, and the crop size with a reset.
+struct SelectionInspector: View {
+    @ObservedObject var model: EditorModel
+    let canvas: CanvasView
+    let size: CGSize
+
+    enum Kind: Equatable { case stroke, redaction, crop }
+
+    /// What the inspector shows for the current selection or tool, or nil when it stays hidden.
+    @MainActor static func kind(for model: EditorModel) -> Kind? {
+        if let selected = model.selected {
+            switch selected.tool {
+            case .counter, .select, .crop: return nil
+            case .redact: return .redaction
+            default: return .stroke
+            }
+        }
+        switch model.tool {
+        case .crop: return model.markup.crop == nil ? nil : .crop
+        case .redact: return .redaction
+        case .counter, .select: return nil
+        default: return .stroke
+        }
+    }
+
+    var body: some View {
+        if let kind = Self.kind(for: model) {
+            content(kind)
+                .padding(.horizontal, 10).frame(height: 36)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(FoveoTheme.border, lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                .fixedSize()
+                .position(anchor(kind))
+                .transition(.opacity)
+                .animation(.easeOut(duration: FoveoThemeTokens.Motion.hoverMs / 1000), value: kind)
+        }
+    }
+
+    /// Just above the selected mark when there is one, otherwise top centre of the canvas.
+    private func anchor(_ kind: Kind) -> CGPoint {
+        let half: CGFloat = 18
+        let rect: CGRect? = if let selected = model.selected {
+            canvas.geometry.toView(selected.bounds)
+        } else if kind == .crop, let crop = model.markup.crop {
+            canvas.geometry.toView(crop)
+        } else {
+            nil
+        }
+        guard let rect, rect.width.isFinite else { return CGPoint(x: size.width / 2, y: 14 + half) }
+        var y = rect.minY - 14 - half
+        if y < half + 6 { y = min(rect.maxY + 14 + half, size.height - half - 6) }
+        let x = min(max(rect.midX, 150), max(150, size.width - 150))
+        return CGPoint(x: x, y: max(half + 6, y))
+    }
+
+    @ViewBuilder
+    private func content(_ kind: Kind) -> some View {
+        switch kind {
+        case .stroke:
+            HStack(spacing: 6) {
+                ForEach(RGBA.palette, id: \.self) { color in
+                    Button { model.pickColor(color) } label: {
+                        ColorSwatch(color: color, selected: model.color == color)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Colour")
+                }
+                Hairline(vertical: true).frame(height: 18).padding(.horizontal, 2)
+                ForEach(StrokeSize.allCases) { stroke in
+                    Button { model.pickSize(stroke) } label: {
+                        Circle().fill(FoveoTheme.ink)
+                            .frame(width: stroke.dotDiameter, height: stroke.dotDiameter)
+                            .frame(width: 24, height: 24)
+                            .background(model.strokeSize == stroke ? FoveoTheme.inset : .clear, in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("\(stroke.title) (\(stroke.key))")
+                    .accessibilityLabel(stroke.title)
+                }
+                if model.selected != nil { deleteButton }
+            }
+        case .redaction:
+            HStack(spacing: 8) {
+                Image(systemName: "eye.slash.fill").foregroundStyle(FoveoTheme.ink)
+                Text("Solid block · burned in before it leaves your Mac")
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(FoveoTheme.secondary)
+                if model.selected != nil { deleteButton }
+            }
+        case .crop:
+            let crop = model.markup.content(in: model.imageSize)
+            HStack(spacing: 8) {
+                Image(systemName: "crop").foregroundStyle(FoveoTheme.ink)
+                Text("\(Int(crop.width)) × \(Int(crop.height))")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit()).foregroundStyle(FoveoTheme.secondary)
+                Button("Reset") { model.resetCrop() }
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(FoveoTheme.accent)
+            }
+        }
+    }
+
+    private var deleteButton: some View {
+        Button {
+            canvas.commitText()
+            model.deleteSelection()
+            canvas.window?.makeFirstResponder(canvas)
+        } label: {
+            Image(systemName: "trash").font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
+                .frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help("Delete (⌫)").accessibilityLabel("Delete")
+    }
+}
+
+private struct ColorSwatch: View {
     let color: RGBA
     let selected: Bool
 
     var body: some View {
         Circle()
             .fill(Color(nsColor: color.ns))
-            .frame(width: 13, height: 13)
-            .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
+            .frame(width: 14, height: 14)
+            .overlay(Circle().strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
             .padding(2.5)
             .overlay(Circle().strokeBorder(selected ? FoveoTheme.ink : .clear, lineWidth: 1.5))
     }
 }
 
-private struct PaletteGroup: View {
-    @ObservedObject var model: EditorModel
-    let compact: Bool
-    @State private var open = false
-
-    var body: some View {
-        if compact {
-            Button { if Outside.allows("editor-palette") { open.toggle() } } label: { Swatch(color: model.color, selected: true) }
-                .buttonStyle(.plain)
-                .help("Colour")
-                .popover(isPresented: $open, arrowEdge: .bottom) {
-                    HStack(spacing: 5) { swatches }.padding(10)
-                }
-        } else {
-            HStack(spacing: 5) { swatches }
-        }
-    }
-
-    private var swatches: some View {
-        ForEach(RGBA.palette, id: \.self) { c in
-            Button {
-                model.pickColor(c)
-                open = false
-            } label: {
-                Swatch(color: c, selected: model.color == c)
-            }
-            .buttonStyle(.plain)
-        }
-    }
-}
-
-private struct SizeGroup: View {
-    @ObservedObject var model: EditorModel
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(StrokeSize.allCases) { size in
-                Button {
-                    model.pickSize(size)
-                } label: {
-                    Circle()
-                        .fill(Color.primary)
-                        .frame(width: size.dotDiameter, height: size.dotDiameter)
-                        .frame(width: 24, height: 24)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(model.strokeSize == size ? FoveoTheme.inset : .clear))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("\(size.title) (\(size.key))")
-            }
-        }
-    }
-}
-
-struct PinBadge: View {
-    let number: Int
-    var size: CGFloat = 23
-
-    var body: some View {
-        Text("\(number)").font(.system(size: size * 0.5, weight: .semibold)).monospacedDigit()
-            .lineLimit(1).minimumScaleFactor(0.5).foregroundStyle(.white).padding(2)
-            .frame(width: size, height: size).background(FoveoTheme.pin, in: Circle())
-            .overlay(Circle().strokeBorder(.white, lineWidth: 1.25))
-            .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
-    }
-}
-
+/// The pin notes, styled like the Chrome extension's note popover: a numbered pin, then the note.
 private struct PinSidebar: View {
     @ObservedObject var model: EditorModel
     let canvas: CanvasView
@@ -275,11 +328,9 @@ private struct PinSidebar: View {
     var body: some View {
         let pins = model.markup.pins
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text("Pins & Notes").font(.callout.weight(.semibold))
-                if !pins.isEmpty {
-                    Text("\(pins.count)").font(.callout).monospacedDigit().foregroundStyle(.secondary)
-                }
+            HStack(spacing: 7) {
+                Text("Notes").font(.system(size: 13, weight: .semibold))
+                CountPill(count: pins.count)
                 Spacer()
                 Button { model.showsPins = false } label: {
                     Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -291,12 +342,12 @@ private struct PinSidebar: View {
             if pins.isEmpty {
                 VStack(spacing: 12) {
                     PinBadge(number: 1, size: 30)
-                    Text("Click the screenshot to place your first pin.")
-                        .font(.callout.weight(.medium)).multilineTextAlignment(.center)
+                    Text("Drop a pin on the capture.\nEach pin gets a note here.")
+                        .font(.callout).multilineTextAlignment(.center)
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if model.tool != .counter {
                         Button { model.startPinning() } label: {
-                            HStack(spacing: 6) { Text("Pin Tool"); Keycap("P") }
+                            HStack(spacing: 6) { Text("Pin"); Keycap("P") }
                         }.buttonStyle(StudioButton(small: true))
                     }
                 }.padding(22).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -323,44 +374,47 @@ private struct PinSidebar: View {
 
     private func row(_ pin: Annotation) -> some View {
         let locked = model.index(of: pin.id) == nil
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Button {
-                    canvas.commitText()
-                    model.selectPin(pin.id)
-                    canvas.window?.makeFirstResponder(canvas)
-                } label: {
-                    HStack(spacing: 8) {
-                        PinBadge(number: pin.number, size: 22)
-                        Text(locked ? "Saved into image" : "Pin \(pin.number)").font(.callout.weight(.medium))
-                        Spacer()
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(locked)
-                if !locked {
-                    Button {
-                        canvas.commitText()
-                        guard model.index(of: pin.id) != nil else { return }
-                        model.selectPin(pin.id)
-                        model.deleteSelection()
-                        canvas.window?.makeFirstResponder(canvas)
-                    } label: {
-                        Image(systemName: "trash").font(.caption).foregroundStyle(.secondary).frame(width: 24, height: 24)
-                    }
-                    .buttonStyle(QuietButton()).help("Delete pin \(pin.number)").accessibilityLabel("Delete pin \(pin.number)")
+        let selected = model.selection == pin.id
+        return HStack(alignment: .top, spacing: 10) {
+            Button {
+                canvas.commitText()
+                model.selectPin(pin.id)
+                canvas.window?.makeFirstResponder(canvas)
+            } label: {
+                PinBadge(number: pin.number, size: 22)
+            }.buttonStyle(.plain).disabled(locked).accessibilityLabel("Select pin \(pin.number)")
+            VStack(alignment: .leading, spacing: 3) {
+                if locked {
+                    Text(pin.text.isEmpty ? "Saved into image" : pin.text).foregroundStyle(.secondary)
+                } else {
+                    TextField("What should the agent look at?", text: Binding(
+                        get: { model.index(of: pin.id).map { model.markup.items[$0].text } ?? "" },
+                        set: { model.updateNote(pin.id, text: $0) }
+                    ), axis: .vertical)
+                    .textFieldStyle(.plain).lineLimit(1...8).focused($editing, equals: pin.id)
+                    .accessibilityLabel("Note for pin \(pin.number)")
+                    .onSubmit { canvas.window?.makeFirstResponder(canvas) }
                 }
             }
-            if locked { Text(pin.text).foregroundStyle(.secondary) }
-            else {
-                TextField("Add a note", text: Binding(
-                    get: { model.index(of: pin.id).map { model.markup.items[$0].text } ?? "" },
-                    set: { model.updateNote(pin.id, text: $0) }
-                ), axis: .vertical)
-                .textFieldStyle(.plain).lineLimit(1...8).focused($editing, equals: pin.id)
-                .accessibilityLabel("Note for pin \(pin.number)")
-                .onSubmit { canvas.window?.makeFirstResponder(canvas) }
+            .font(.system(size: 13)).padding(.top, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !locked {
+                Button {
+                    canvas.commitText()
+                    guard model.index(of: pin.id) != nil else { return }
+                    model.selectPin(pin.id)
+                    model.deleteSelection()
+                    canvas.window?.makeFirstResponder(canvas)
+                } label: {
+                    Image(systemName: "trash").font(.caption).foregroundStyle(.tertiary).frame(width: 22, height: 22)
+                }
+                .buttonStyle(QuietButton()).help("Delete pin \(pin.number)").accessibilityLabel("Delete pin \(pin.number)")
             }
         }
-        .padding(11).studioCard(radius: 10, fill: FoveoTheme.card)
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(model.selection == pin.id ? FoveoTheme.accent : .clear))
+        .padding(10)
+        .studioCard(radius: FoveoThemeTokens.Radius.md, fill: FoveoTheme.card)
+        .overlay(RoundedRectangle(cornerRadius: FoveoThemeTokens.Radius.md)
+            .strokeBorder(selected ? FoveoTheme.accent : .clear, lineWidth: 1.5))
+        .shadow(color: .black.opacity(selected ? 0.08 : 0.03), radius: selected ? 6 : 2, y: 1)
     }
 }

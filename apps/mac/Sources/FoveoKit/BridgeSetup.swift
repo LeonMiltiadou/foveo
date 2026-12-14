@@ -9,6 +9,8 @@ final class BridgeSetup {
 
     private let connector = AgentConnector()
     var client: BridgeClient?
+    /// The Hub Chrome was last paired with from this Mac.
+    var chromePairedHub: String? = ChromePairing.hub()
     var enabled = Set<String>()
     var activeAgents = Set<String>()
     private var connectionGeneration = UUID()
@@ -187,10 +189,12 @@ final class BridgeSetup {
 
     func pairBrowser() async {
         guard Outside.allows("pair-browser"), connected else { return }
-        await pairBrowser(open: NSWorkspace.shared.open)
+        await pairBrowser(open: BrowserOpener.openPreferringChrome)
     }
 
-    func pairBrowser(open: (URL) -> Bool) async {
+    /// Pairs Chrome with the Hub this Mac is using right now, so Mac and Chrome never drift to
+    /// different Hubs. The link is minted by that Hub and opened in Chrome when it's installed.
+    func pairBrowser(open: (URL) -> Bool, defaults: UserDefaults = .standard) async {
         guard connected else { return }
         failedConfigSnippet = nil
         snippetCopied = false
@@ -198,9 +202,14 @@ final class BridgeSetup {
             let active = try client ?? BridgeSettings.client()
             let link = try await active.browserPairURL()
             guard open(link) else { throw BridgeError.unreachable }
-            notice = "The link opens in your browser and expires in five minutes."
-        } catch { notice = "Couldn’t open your browser. Check your inbox connection and try again." }
+            ChromePairing.record(hub: saved, defaults: defaults)
+            chromePairedHub = ChromePairing.hub(defaults: defaults)
+            notice = "Finish in the Chrome tab that just opened. The link works for five minutes."
+        } catch { notice = "Couldn’t open Chrome. Check your Hub connection and try again." }
     }
+
+    /// Whether Chrome was last paired with the Hub this Mac uses.
+    var chromeSync: ChromePairing.Sync { ChromePairing.sync(current: saved, pairedTo: chromePairedHub) }
 
     func copyPairLink() async {
         guard Outside.allows("pair-browser"), connected else { return }
@@ -210,9 +219,11 @@ final class BridgeSetup {
             let active = try client ?? BridgeSettings.client()
             let link = try await active.browserPairURL()
             Clipboard.write(string: link.absoluteString)
-            notice = "Pairing link copied. Paste it into your browser (expires in five minutes)."
+            ChromePairing.record(hub: saved)
+            chromePairedHub = ChromePairing.hub()
+            notice = "Pairing link copied. Paste it into Chrome within five minutes."
         } catch {
-            notice = "Couldn’t create a pairing link. Check your inbox connection and try again."
+            notice = "Couldn’t create a pairing link. Check your Hub connection and try again."
         }
     }
 
@@ -435,10 +446,10 @@ final class BridgeSetup {
                 status = local ? "Not connected yet" : "Enter the code from your remote machine."
             case .unauthorized where !remote:
                 rejectedLocalURL = localOverride
-                status = localOverride == nil ? "Your AI app rejected the connection. Run setup again."
-                    : "Your AI app rejected the saved connection."
+                status = localOverride == nil ? "Your agent app rejected the connection. Run setup again."
+                    : "Your agent app rejected the saved connection."
             case .unreachable where !remote:
-                status = "Open or restart your AI app, then check again."
+                status = "Open or restart your agent app, then check again."
             default:
                 status = error.localizedDescription
             }
@@ -448,4 +459,49 @@ final class BridgeSetup {
 
 extension Notification.Name {
     static let bridgePaired = Notification.Name("FoveoBridgePaired")
+}
+
+/// Remembers which Hub Chrome was paired with from this Mac, so Settings can say whether Mac and
+/// Chrome send to the same place.
+@MainActor
+enum ChromePairing {
+    static let key = "chrome.pairedHub"
+
+    enum Sync: Equatable {
+        case notPaired
+        case sameHub
+        case otherHub(String)
+    }
+
+    static func hub(defaults: UserDefaults = .standard) -> String? { defaults.string(forKey: key) }
+
+    static func record(hub: String, defaults: UserDefaults = .standard) {
+        defaults.set(TargetMemory.hubKey(hub), forKey: key)
+    }
+
+    static func sync(current: String, pairedTo: String?) -> Sync {
+        guard let pairedTo, !pairedTo.isEmpty else { return .notPaired }
+        if TargetMemory.hubKey(current) == TargetMemory.hubKey(pairedTo) { return .sameHub }
+        let host = BridgeSetup.isLocal(pairedTo) ? "This Mac" : (URL(string: pairedTo)?.host.map(InboxActivity.displayHost) ?? pairedTo)
+        return .otherHub(host)
+    }
+}
+
+/// Opens pairing links in Google Chrome when it's installed, so the extension that gets paired is
+/// the one in Chrome, not whatever the default browser happens to be.
+@MainActor
+enum BrowserOpener {
+    static let chromeBundleIDs = ["com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev",
+                                  "com.google.Chrome.canary"]
+
+    static func openPreferringChrome(_ url: URL) -> Bool {
+        let workspace = NSWorkspace.shared
+        guard let chrome = chromeBundleIDs.lazy.compactMap({ workspace.urlForApplication(withBundleIdentifier: $0) }).first else {
+            return workspace.open(url)
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        workspace.open([url], withApplicationAt: chrome, configuration: configuration)
+        return true
+    }
 }

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum StudioPage: Equatable {
-    case captures(LibraryFilter), inbox, settings
+    case captures(LibraryFilter), inbox
 }
 
 @MainActor @Observable
@@ -13,27 +13,16 @@ final class StudioState {
     var inboxFilter = StudioInbox.Filter.open
     var inboxQuery = ""
     var inboxSelectedID: String?
-    private(set) var section: SettingsSection
-    private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        section = defaults.string(forKey: DefaultsKey.settingsTab).map(SettingsSection.init(stored:)) ?? .connections
-    }
+    init(defaults: UserDefaults = .standard) {}
 
-    func selectSection(_ value: SettingsSection) {
-        section = value
-        defaults.set(value.rawValue, forKey: DefaultsKey.settingsTab)
-    }
-
-    func navigate(_ destination: StudioPage, section: SettingsSection? = nil) {
+    func navigate(_ destination: StudioPage) {
         guard finish() else { return }
         if destination != page {
             query = ""
             inboxQuery = ""
         }
         page = destination
-        if let section { selectSection(section) }
     }
 
     func edit(_ shot: Shot, pin: Bool = true) {
@@ -49,7 +38,6 @@ final class StudioState {
             return
         }
         if pin { model.startPinning() }
-        if page == .settings { page = .captures(.all) }
         let canvas = CanvasView(model: model)
         canvas.onDone = { [weak self] in self?.finish() }
         canvas.onCopy = { [weak self] in self?.finish(then: Actions.copy) }
@@ -109,12 +97,12 @@ final class FoveoStudioWindow: NSWindowController, NSWindowDelegate {
     static let size = NSSize(width: 1120, height: 720)
     let state: StudioState
 
-    static func show(_ page: StudioPage? = nil, section: SettingsSection? = nil) {
-        guard Outside.allows(page == .settings ? "settings-window" : "library-window") else { return }
+    static func show(_ page: StudioPage? = nil) {
+        guard Outside.allows("library-window") else { return }
         let controller = shared ?? FoveoStudioWindow(state: StudioState(), index: .shared)
         shared = controller
         LibraryIndex.shared.start()
-        if let page { controller.state.navigate(page, section: section) }
+        if let page { controller.state.navigate(page) }
         NSApp.activate()
         controller.window?.makeKeyAndOrderFront(nil)
         ActivityLog.record(.libraryOpen, ["items": LibraryIndex.shared.items.count])
@@ -137,7 +125,7 @@ final class FoveoStudioWindow: NSWindowController, NSWindowDelegate {
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
-        window.title = "Foveo Studio"
+        window.title = "Foveo"
         window.backgroundColor = FoveoTheme.background
         window.titlebarAppearsTransparent = true
         window.contentMinSize = NSSize(width: 900, height: 510)

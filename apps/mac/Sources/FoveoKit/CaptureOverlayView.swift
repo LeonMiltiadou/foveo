@@ -67,8 +67,6 @@ final class CaptureOverlayView: NSView {
     private static let minimumSelectionSide: CGFloat = 3
     private static let areaDimming: CGFloat = 0.32
     private static let windowDimming: CGFloat = 0.18
-    /// How far up from the bottom of the screen the hint sits.
-    private static let hintInset: CGFloat = 96
 
     private let frozen: FrozenScreen
     private let windows: [(window: PickableWindow, rect: CGRect)]
@@ -165,7 +163,7 @@ final class CaptureOverlayView: NSView {
 
     /// Everything the sheet will draw in its current state, with room for badges, shadows and outlines.
     private func drawnArea() -> CGRect {
-        var area = CGRect(x: 0, y: bounds.height - Self.hintInset - 40, width: bounds.width, height: 60)   // the hint
+        var area = hudFrame.insetBy(dx: -4, dy: -4)   // the HUD, which carries the hint
         if let h = hovered, mode == .window { area = area.union(h.rect.insetBy(dx: -8, dy: -8)) }
         if let sel = selection { area = area.union(sel.insetBy(dx: -8, dy: -8)).union(CGRect(x: sel.minX - 200, y: sel.maxY, width: sel.width + 220, height: 48)) }
         if let m = mouse, !spaceHeld {
@@ -202,14 +200,11 @@ final class CaptureOverlayView: NSView {
         defer { if dirtyRect.intersects(hudFrame) { drawHUD() } }
         if mode == .window, let h = hovered {
             drawWindowHighlight(h)
-            drawHint("Click a window to capture it  ·  ⌥ click for no shadow  ·  Esc to cancel")
             return
         }
 
         if let sel = selection, sel.width > 0 || sel.height > 0 {
             drawSelection(sel)
-        } else {
-            drawHint("Drag to capture an area  ·  Esc to cancel")
         }
 
         if let m = mouse, !spaceHeld { drawLoupe(at: m) }
@@ -250,12 +245,6 @@ final class CaptureOverlayView: NSView {
         NSColor.black.withAlphaComponent(0.72).setFill()
         NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2).fill()
         (text as NSString).draw(at: CGPoint(x: rect.minX + 8, y: rect.minY + 4), withAttributes: attrs)
-    }
-
-    /// Only on the screen the mouse is on, so the instructions don't repeat across every display.
-    private func drawHint(_ text: String) {
-        guard frozen.screen == NSScreen.containing(NSEvent.mouseLocation) else { return }
-        drawBadge(text, at: CGPoint(x: bounds.midX, y: bounds.height - Self.hintInset), centered: true)
     }
 
     // MARK: Loupe
@@ -346,28 +335,36 @@ final class CaptureOverlayView: NSView {
     }
 
     var hudFrame: CGRect {
-        CGRect(x: bounds.midX - 176, y: bounds.height - 64, width: 352, height: 44)
+        CGRect(x: bounds.midX - Self.hudWidth / 2, y: bounds.height - 68, width: Self.hudWidth, height: 44)
     }
+
+    private static let hudWidth: CGFloat = 540
 
     func refreshHUD() { sheet.setNeedsDisplay(hudFrame) }
 
+    /// Area and Window (a segmented control), then the Pin after toggle chip. The hint fills the rest.
     private var segments: [CGRect] {
-        let frame = hudFrame.insetBy(dx: 5, dy: 5)
-        var x = frame.minX
-        return [CGFloat(96), 108, 138].map { width in
-            defer { x += width }
-            return CGRect(x: x, y: frame.minY, width: width, height: frame.height)
+        let frame = hudFrame.insetBy(dx: 6, dy: 6)
+        let area = CGRect(x: frame.minX, y: frame.minY, width: 82, height: frame.height)
+        let window = CGRect(x: area.maxX, y: frame.minY, width: 92, height: frame.height)
+        let pin = CGRect(x: window.maxX + 10, y: frame.minY, width: 118, height: frame.height)
+        return [area, window, pin]
+    }
+
+    /// The one-line instruction inside the bar.
+    static func hint(for mode: CaptureController.Mode) -> String {
+        switch mode {
+        case .area: "Drag to select · Space for window · Esc to cancel"
+        case .window: "Click a window · ⌥ no shadow · Esc to cancel"
         }
     }
 
     func chooseHUD(at point: CGPoint) -> Bool {
         guard hudFrame.contains(point) else { return false }
         switch segments.firstIndex(where: { $0.contains(point) }) {
-        case 0:
-            controller.setPin(false)
-            controller.setMode(.area)
-        case 1: controller.setPin(!controller.pinOnCapture)
-        case 2: controller.setMode(mode == .area ? .window : .area)
+        case 0: controller.setMode(.area)
+        case 1: controller.setMode(.window)
+        case 2: controller.setPin(!controller.pinOnCapture)
         default: break
         }
         return true
@@ -375,36 +372,103 @@ final class CaptureOverlayView: NSView {
 
     private func drawHUD() {
         let bezel = NSBezierPath(roundedRect: hudFrame.insetBy(dx: 0.5, dy: 0.5), xRadius: 22, yRadius: 22)
-        FoveoTheme.surface.withAlphaComponent(0.86).setFill()
+        FoveoTheme.glass.setFill()
         bezel.fill()
         FoveoTheme.edge.setStroke()
+        bezel.lineWidth = 0.5
         bezel.stroke()
-        let active = [!controller.pinOnCapture && mode == .area, controller.pinOnCapture, mode == .window]
-        let labels = ["Capture", "Pin", "Window"]
-        let keys = ["", "Tab", "Space"]
-        for (i, frame) in segments.enumerated() {
-            if active[i] {
-                FoveoTheme.text.setFill()
-                NSBezierPath(roundedRect: frame, xRadius: 17, yRadius: 17).fill()
-            }
-            let ink = active[i] ? FoveoTheme.inverse : FoveoTheme.text
-            let title = NSAttributedString(string: labels[i], attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: ink
-            ])
-            let key = NSAttributedString(string: keys[i], attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium), .foregroundColor: ink
-            ])
-            let keyWidth = keys[i].isEmpty ? 0 : key.size().width + 10
-            let width = title.size().width + (keyWidth > 0 ? keyWidth + 8 : 0)
-            let start = frame.midX - width / 2
-            title.draw(at: CGPoint(x: start, y: frame.midY - title.size().height / 2))
-            if keyWidth > 0 {
-                let cap = CGRect(x: start + width - keyWidth, y: frame.midY - 9, width: keyWidth, height: 18)
-                ink.withAlphaComponent(0.09).setFill()
-                NSBezierPath(roundedRect: cap, xRadius: 5, yRadius: 5).fill()
-                key.draw(at: CGPoint(x: cap.minX + 5, y: cap.midY - key.size().height / 2))
-            }
+
+        // Segmented track behind Area | Window.
+        let track = segments[0].union(segments[1])
+        FoveoTheme.text.withAlphaComponent(0.07).setFill()
+        NSBezierPath(roundedRect: track, xRadius: track.height / 2, yRadius: track.height / 2).fill()
+        let selected = mode == .area ? segments[0] : segments[1]
+        FoveoTheme.surface.setFill()
+        let thumb = NSBezierPath(roundedRect: selected.insetBy(dx: 2, dy: 2), xRadius: (selected.height - 4) / 2,
+                                 yRadius: (selected.height - 4) / 2)
+        NSGraphicsContext.saveGraphicsState()
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.12)
+        shadow.shadowBlurRadius = 3
+        shadow.shadowOffset = NSSize(width: 0, height: -1)
+        shadow.set()
+        thumb.fill()
+        NSGraphicsContext.restoreGraphicsState()
+        drawSegmentLabel("Area", symbol: "viewfinder", in: segments[0], active: mode == .area)
+        drawSegmentLabel("Window", symbol: "macwindow", in: segments[1], active: mode == .window)
+
+        // Pin after ⇥: a chip that lights up coral when on.
+        let chip = segments[2].insetBy(dx: 0, dy: 2)
+        let on = controller.pinOnCapture
+        let chipPath = NSBezierPath(roundedRect: chip, xRadius: chip.height / 2, yRadius: chip.height / 2)
+        if on {
+            FoveoTheme.coralColor.withAlphaComponent(0.14).setFill()
+            chipPath.fill()
+            FoveoTheme.coralColor.withAlphaComponent(0.5).setStroke()
+        } else {
+            FoveoTheme.edge.setStroke()
         }
+        chipPath.lineWidth = 1
+        chipPath.stroke()
+        let dot = CGRect(x: chip.minX + 10, y: chip.midY - 5, width: 10, height: 10)
+        (on ? FoveoTheme.coralColor : FoveoTheme.text.withAlphaComponent(0.35)).setFill()
+        NSBezierPath(ovalIn: dot).fill()
+        NSColor.white.setStroke()
+        let ring = NSBezierPath(ovalIn: dot.insetBy(dx: -1, dy: -1))
+        ring.lineWidth = 1.5
+        ring.stroke()
+        let ink = on ? FoveoTheme.coralColor : FoveoTheme.text
+        let title = NSAttributedString(string: "Pin after", attributes: [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: ink
+        ])
+        title.draw(at: CGPoint(x: dot.maxX + 7, y: chip.midY - title.size().height / 2))
+        drawKeycap("⇥", at: CGPoint(x: dot.maxX + 7 + title.size().width + 6, y: chip.midY), ink: ink)
+
+        // The single hint line.
+        let hintRect = CGRect(x: segments[2].maxX + 14, y: hudFrame.minY, width: hudFrame.maxX - segments[2].maxX - 30,
+                              height: hudFrame.height)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let hint = NSAttributedString(string: Self.hint(for: mode), attributes: [
+            .font: NSFont.systemFont(ofSize: 12, weight: .regular),
+            .foregroundColor: FoveoTheme.text.withAlphaComponent(0.62),
+            .paragraphStyle: style,
+        ])
+        let height = hint.size().height
+        hint.draw(in: CGRect(x: hintRect.minX, y: hintRect.midY - height / 2, width: hintRect.width, height: height))
+    }
+
+    private func drawSegmentLabel(_ text: String, symbol: String, in frame: CGRect, active: Bool) {
+        let ink = active ? FoveoTheme.text : FoveoTheme.text.withAlphaComponent(0.6)
+        let title = NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: 12.5, weight: active ? .semibold : .medium), .foregroundColor: ink
+        ])
+        let config = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .medium)
+        let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        let iconSize = icon?.size ?? .zero
+        let width = iconSize.width + 5 + title.size().width
+        let start = frame.midX - width / 2
+        if let icon {
+            let tinted = NSImage(size: iconSize, flipped: false) { rect in
+                icon.draw(in: rect)
+                ink.set()
+                rect.fill(using: .sourceAtop)
+                return true
+            }
+            tinted.draw(in: CGRect(x: start, y: frame.midY - iconSize.height / 2, width: iconSize.width, height: iconSize.height),
+                        from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+        title.draw(at: CGPoint(x: start + iconSize.width + 5, y: frame.midY - title.size().height / 2))
+    }
+
+    private func drawKeycap(_ key: String, at origin: CGPoint, ink: NSColor) {
+        let label = NSAttributedString(string: key, attributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: ink
+        ])
+        let cap = CGRect(x: origin.x, y: origin.y - 9, width: label.size().width + 10, height: 18)
+        ink.withAlphaComponent(0.1).setFill()
+        NSBezierPath(roundedRect: cap, xRadius: 5, yRadius: 5).fill()
+        label.draw(at: CGPoint(x: cap.minX + 5, y: cap.midY - label.size().height / 2))
     }
 
     // MARK: Mouse

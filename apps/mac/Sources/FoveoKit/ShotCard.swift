@@ -74,7 +74,12 @@ struct ShotCard: View {
                         .onChange(of: sending) { store.sendPopoverOpen = sending }
                         .onDisappear { if sending { store.sendPopoverOpen = false } }
                     } else {
-                        Button { Actions.edit(shot) } label: { Label("Open", systemImage: "arrow.up.right.square") }
+                        Button { Actions.edit(shot) } label: { Label("Open", systemImage: "play.rectangle") }
+                            .help("Open in its default app")
+                        Button {
+                            if Outside.allows("finder") { NSWorkspace.shared.activateFileViewerSelecting([shot.url]) }
+                        } label: { Label("Reveal", systemImage: "folder") }
+                            .help("Show in Finder")
                     }
                 }.buttonStyle(QuietButton()).labelStyle(CardAction())
             }.padding(10)

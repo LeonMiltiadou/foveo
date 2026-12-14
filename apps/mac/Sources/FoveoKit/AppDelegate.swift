@@ -106,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pairing = true
         let alert = NSAlert()
         alert.messageText = "Connect Foveo to \(host)?"
-        alert.informativeText = "Screenshots and notes you send to AI will go to \(link.url.absoluteString). Only connect to a machine you trust."
+        alert.informativeText = "Captures and notes you send to your agent will go to \(link.url.absoluteString). Only connect to a machine you trust."
         alert.addButton(withTitle: "Connect")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { pairing = false; return }
@@ -143,7 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setUpStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        let icon = NSImage(named: "MenuBarTemplate") ?? NSImage(systemSymbolName: "scope", accessibilityDescription: "Foveo")
+        let icon: NSImage? = FoveoMark.menuBarTemplate()
         icon?.size = NSSize(width: 18, height: 18)
         icon?.isTemplate = true
         icon?.accessibilityDescription = "Foveo"

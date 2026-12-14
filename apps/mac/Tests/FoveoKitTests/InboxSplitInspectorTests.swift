@@ -250,7 +250,8 @@ struct InboxSplitInspectorTests {
         let enriched = try JSONDecoder().decode([BatchSummary].self, from: enrichedJSON)
         let batch = try #require(enriched.first)
         #expect(batch.batchId == "#12")
-        #expect(batch.label == "Read by Gemini")
+        #expect(batch.label == "Reading")
+        #expect(batch.reader == "Gemini")
         #expect(batch.source == "browser")
         #expect(batch.sourceLabel == "foveo-ten.vercel.app/pricing")
         #expect(batch.pageUrl == "https://foveo-ten.vercel.app/pricing")
@@ -448,21 +449,21 @@ struct InboxSplitInspectorTests {
         activity.online = true
         activity.clients = []
         #expect(StudioInbox.statusLine(for: activity).ready == true)
-        #expect(StudioInbox.statusLine(for: activity).text == "Ready · studio")
+        #expect(StudioInbox.statusLine(for: activity).text == "Hub active · studio")
 
         activity.online = false
         #expect(StudioInbox.statusLine(for: activity).ready == false)
-        #expect(StudioInbox.statusLine(for: activity).text == "Offline · studio")
+        #expect(StudioInbox.statusLine(for: activity).text == "Hub offline · studio")
 
         activity.destination = BridgeSettings.defaultURL
         activity.online = true
         activity.clients = []
         #expect(StudioInbox.statusLine(for: activity).ready == false)
-        #expect(StudioInbox.statusLine(for: activity).text == "No AI clients connected")
+        #expect(StudioInbox.statusLine(for: activity).text == "Connect an agent")
 
         activity.clients = ["Cursor"]
         #expect(StudioInbox.statusLine(for: activity).ready == true)
-        #expect(StudioInbox.statusLine(for: activity).text == "Connected: Cursor")
+        #expect(StudioInbox.statusLine(for: activity).text == "Hub active · Cursor")
 
         activity.destination = "https://studio.example.ts.net"
         let now = Date()
@@ -530,6 +531,12 @@ struct InboxSplitInspectorTests {
 
         let browserInsp = StudioInbox.inspectorActions(for: fromPin, captures: [])
         #expect(!browserInsp.isMacCapture && !browserInsp.hasSendAgain && browserInsp.hasCopyPrompt)
+        // A browser batch whose image is still on the Hub can be sent again from here.
+        var storedImage = fromPin
+        storedImage.hasThumbnail = true
+        #expect(StudioInbox.inspectorActions(for: storedImage, captures: []).hasSendAgain)
+        #expect(StudioInbox.canSendAgain(storedImage, captures: []))
+        #expect(!StudioInbox.canSendAgain(fromPin, captures: []))
         #expect(browserInsp.openPageURL?.absoluteString == "https://foveo-ten.vercel.app")
         #expect(browserInsp.canMarkDone && !browserInsp.canReopen)
 
@@ -756,10 +763,10 @@ struct InboxSplitInspectorTests {
         activity.clients = []
         activity.configuredAgents = ["Claude Code", "VS Code"]
         #expect(activity.ready)
-        #expect(activity.title == "Ready · Claude Code, VS Code")
+        #expect(activity.title == "Hub active · Claude Code, VS Code")
         let configuredStatus = StudioInbox.statusLine(for: activity)
         #expect(configuredStatus.ready)
-        #expect(configuredStatus.text == "Configured: Claude Code, VS Code")
+        #expect(configuredStatus.text == "Hub active · Claude Code, VS Code")
 
         activity.online = false
         activity.configuredAgents = []
@@ -768,7 +775,7 @@ struct InboxSplitInspectorTests {
         #expect(!activity.ready)
         let offlineStatus = StudioInbox.statusLine(for: activity)
         #expect(!offlineStatus.ready)
-        #expect(offlineStatus.text == "No AI clients connected")
+        #expect(offlineStatus.text == "Connect an agent")
     }
 
     @Test func renderOnboardingAuditVisualProofs() async throws {
@@ -822,7 +829,7 @@ struct InboxSplitInspectorTests {
         setup.enabled = ["Claude Code", "VS Code"]
         setup.activeAgents = ["Claude Code"]
         try await render(
-            SettingsContent(model: SettingsModel(), section: .constant(.connections), setup: setup),
+            SettingsContent(model: SettingsModel(), section: .connections, setup: setup),
             name: "settings-connections",
             size: CGSize(width: 780, height: 580)
         )
@@ -843,9 +850,62 @@ struct InboxSplitInspectorTests {
 
         // 4. Settings -> Preferences (shortcuts with toggles + ⌃⇧A)
         try await render(
-            SettingsContent(model: SettingsModel(), section: .constant(.preferences), setup: setup),
-            name: "settings-preferences",
+            SettingsContent(model: SettingsModel(), section: .general, setup: setup),
+            name: "settings-general",
             size: CGSize(width: 780, height: 640)
         )
+    }
+
+    @Test func browserBatchSendsAgainFromTheHubsStoredImage() async throws {
+        Outside.makeInert()
+        let harness = try await EnrichedHubHarness()
+        defer { harness.hub.stop() }
+        let (browserPNG, _) = try renderSyntheticBrowserPNG(headline: "Pricing that reads", accent: .orange)
+        let payload: JSONObject = [
+            "source": "browser",
+            "url": "https://foveo-ten.vercel.app/pricing",
+            "title": "Foveo Pricing",
+            "viewport": ["width": 1440, "height": 900, "dpr": 2],
+            "screenshotDataUrl": "data:image/png;base64," + browserPNG.base64EncodedString(),
+            "pins": [
+                ["number": 1, "note": "Make the primary button full contrast", "element": ["selector": "button.cta"]],
+                ["number": 2, "note": "Tighten the badge padding", "element": ["selector": "span.badge"]],
+            ] as [JSONObject],
+        ]
+        _ = try await harness.rawPost("pins", payload, origin: "chrome-extension://foveotest", status: 201)
+        let original = try #require(try await harness.client.batches().first)
+        #expect(original.source == "browser" && original.hasThumbnail == true)
+        // No local captures, but the Hub still has the image: Send Again stays available.
+        #expect(StudioInbox.actions(for: original, captures: []).hasSendAgain)
+        #expect(StudioInbox.inspectorActions(for: original, captures: []).hasSendAgain)
+
+        let activity = InboxActivity()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let target = BridgeTarget(id: "web-thread", name: "Web Polish")
+        let outcome = await StudioInbox.resendStored(original, note: "Check again after the fix", target: target,
+                                                     activity: activity, connect: { harness.client }, board: board)
+        guard case .sent(let receipt) = outcome else {
+            Issue.record("Expected the browser batch to send again, got \(outcome)")
+            return
+        }
+        #expect(receipt.batchId == "#2")
+        #expect(board.string(forType: .string) == receipt.prompt)
+        let resent = try #require(try await harness.client.batches().first { $0.batchId == "#2" })
+        #expect(resent.status == .queued)
+        #expect(resent.pins?.map(\.number) == [1, 2])
+        #expect(resent.pins?.map(\.note) == ["Make the primary button full contrast", "Tighten the badge padding"])
+        #expect(resent.targetName == "Web Polish")
+        #expect(resent.note == "Check again after the fix")
+        #expect(resent.hasThumbnail == true)
+        #expect(try await harness.client.thumbnailData(for: "#2") == browserPNG)
+        #expect(activity.recent.contains { $0.batchId == "#2" })
+
+        var imageless = original
+        imageless.hasThumbnail = false
+        #expect(!StudioInbox.canSendAgain(imageless, captures: []))
+        let refused = await StudioInbox.resendStored(imageless, activity: activity, connect: { harness.client })
+        #expect(refused == .failed("This batch has no saved screenshot to send"))
+        #expect(try await harness.client.batches().count == 2)
     }
 }

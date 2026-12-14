@@ -334,13 +334,13 @@ extension BridgeTests {
         }
         let link = try #require(opened)
         #expect(link.path == "/pair")
-        #expect(setup.notice == "The link opens in your browser and expires in five minutes.")
+        #expect(setup.notice == "Finish in the Chrome tab that just opened. The link works for five minutes.")
         let nonce = try #require(link.fragment)
         let redeemed = try await inbox.call("pair/redeem", ["nonce": nonce], auth: nil, origin: "chrome-extension://example")
         #expect(redeemed.string("token") == inbox.client.token)
 
         await setup.pairBrowser { _ in false }
-        #expect(setup.notice == "Couldn’t open your browser. Check your inbox connection and try again.")
+        #expect(setup.notice == "Couldn’t open Chrome. Check your Hub connection and try again.")
 
         inbox.hub.stop()
         stopped = true
@@ -349,7 +349,7 @@ extension BridgeTests {
             Issue.record("Unreachable inbox opened a browser link")
             return false
         }
-        #expect(setup.notice == "Couldn’t open your browser. Check your inbox connection and try again.")
+        #expect(setup.notice == "Couldn’t open Chrome. Check your Hub connection and try again.")
     }
 
     @Test func preservesAnExistingCLITokenAndUnnumberedShots() async throws {

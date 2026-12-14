@@ -53,10 +53,16 @@ struct StudioInbox: View {
         let canReopen: Bool
     }
 
+    /// Mac batches resend from their captures; any batch whose screenshot the Hub kept (Browser
+    /// batches included) can be re-queued from that image and its notes.
+    static func canSendAgain(_ batch: BatchSummary, captures: [LibraryIndex.Item]) -> Bool {
+        !captures.isEmpty || batch.hasThumbnail == true
+    }
+
     static func actions(for batch: BatchSummary, captures: [LibraryIndex.Item]) -> RowActions {
         RowActions(
             hasCopyPrompt: true,
-            hasSendAgain: !captures.isEmpty,
+            hasSendAgain: canSendAgain(batch, captures: captures),
             hasOpenInEditor: !captures.isEmpty,
             extraCaptureCount: max(0, captures.count - 1)
         )
@@ -66,7 +72,7 @@ struct StudioInbox: View {
         let hasLocal = !captures.isEmpty
         return InspectorActions(
             isMacCapture: hasLocal,
-            hasSendAgain: hasLocal,
+            hasSendAgain: canSendAgain(batch, captures: captures),
             hasCopyPrompt: true,
             hasOpenInEditor: hasLocal,
             extraCaptureCount: max(0, captures.count - 1),
@@ -90,19 +96,19 @@ struct StudioInbox: View {
         if activity.remote {
             if activity.ready {
                 if activity.clients.isEmpty {
-                    return (true, "Ready · \(activity.location)")
+                    return (true, "Hub active · \(activity.location)")
                 }
-                return (true, "Ready · \(activity.location) · \(activity.clients.joined(separator: ", "))")
+                return (true, "Hub active · \(activity.location) · \(activity.clients.joined(separator: ", "))")
             }
-            return (false, "Offline · \(activity.location)")
+            return (false, "Hub offline · \(activity.location)")
         }
         if !activity.clients.isEmpty {
-            return (true, "Connected: " + activity.clients.joined(separator: ", "))
+            return (true, "Hub active · " + activity.clients.joined(separator: ", "))
         }
         if activity.online && !activity.configuredAgents.isEmpty {
-            return (true, "Configured: " + activity.configuredAgents.joined(separator: ", "))
+            return (true, "Hub active · " + activity.configuredAgents.joined(separator: ", "))
         }
-        return (false, "No AI clients connected")
+        return (false, "Connect an agent")
     }
 
     private static func singleLine(_ text: String?) -> String? {
@@ -277,11 +283,11 @@ struct StudioInbox: View {
             parts.append("Sent")
         }
         if batch.status == .read || batch.readBy != nil || batch.readAt != nil {
-            let reader = batch.readBy.map(AgentConnector.displayName) ?? "AI"
+            let reader = batch.reader.map { " · \($0)" } ?? ""
             if let read = batch.readDate {
-                parts.append("Read by \(reader) \(stamp(read))")
+                parts.append("Reading\(reader) \(stamp(read))")
             } else {
-                parts.append("Read by \(reader)")
+                parts.append("Reading\(reader)")
             }
         }
         if batch.status == .resolved {
@@ -298,6 +304,42 @@ struct StudioInbox: View {
         captures
             .sorted { $0.created < $1.created }
             .map { Shot(url: $0.url, created: $0.created, loadPreview: false) }
+    }
+
+    /// Re-queues a batch the Hub only has a screenshot for (a Browser batch) as a new batch, with
+    /// the same notes in the same order.
+    @MainActor
+    static func resendStored(
+        _ batch: BatchSummary,
+        note: String = "",
+        target: BridgeTarget? = nil,
+        activity: InboxActivity,
+        connect: (() throws -> BridgeClient)? = nil,
+        board: NSPasteboard? = nil
+    ) async -> SendPopover.Session.Outcome {
+        guard batch.hasThumbnail == true else { return .failed("This batch has no saved screenshot to send") }
+        do {
+            let client = try await activity.hubClient(connect: connect)
+            let png = try await client.thumbnailData(for: batch.batchId)
+            let notes = (batch.pins ?? []).sorted { $0.number < $1.number }.map { (number: $0.number, note: $0.note) }
+            let source = singleLine(batch.sourceLabel)?.replacingOccurrences(of: "Browser · ", with: "")
+            let resent = try DesktopBatch(
+                resending: png,
+                appName: source ?? "Browser",
+                windowTitle: singleLine(batch.title) ?? "",
+                url: validWebURL(batch.pageUrl)?.absoluteString,
+                note: note.isEmpty ? (batch.note ?? "") : note,
+                pins: notes,
+                target: target
+            )
+            let receipt = try await client.send(resent)
+            Clipboard.write(string: receipt.prompt, to: board)
+            NotificationCenter.default.post(name: .foveoBatchSent, object: nil)
+            await activity.refreshNow(connect: connect)
+            return .sent(receipt)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
     }
 
     @MainActor
@@ -425,14 +467,14 @@ struct StudioInbox: View {
         let status = Self.statusLine(for: activity)
         return HStack(spacing: compact ? 10 : 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("AI Inbox")
+                Text("Inbox")
                     .font(FoveoTheme.title)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                Button { state.navigate(.settings, section: .connections) } label: {
+                Button { SettingsWindowController.show(.connections) } label: {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(status.ready ? FoveoTheme.ready : FoveoTheme.queued)
+                            .fill(status.ready ? FoveoTheme.accent : FoveoTheme.queued)
                             .frame(width: 6, height: 6)
                         Text(status.text)
                             .font(.callout)
@@ -442,7 +484,7 @@ struct StudioInbox: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .help("Connections & Settings")
+                .help("Settings → Connections")
             }
 
             Spacer(minLength: 6)
@@ -456,11 +498,11 @@ struct StudioInbox: View {
                         try? await activity.clearResolvedBatches()
                     }
                 } label: {
-                    Text("Clear Resolved")
+                    Text("Clear resolved")
                 }
                 .buttonStyle(StudioButton(small: true))
                 .disabled(clearingResolved)
-                .help("Remove all resolved batches and their stored thumbnails")
+                .help("Remove all resolved batches and their stored screenshots")
             }
 
             filterPills
@@ -498,11 +540,9 @@ struct StudioInbox: View {
                 Button {
                     state.inboxFilter = option
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 6) {
                         Text(option.title)
-                        Text("(\(count))")
-                            .monospacedDigit()
-                            .foregroundStyle(selected ? FoveoTheme.secondary : FoveoTheme.tertiary)
+                        if count > 0 { CountPill(count: count, prominent: selected && option == .open) }
                     }
                     .font(.callout.weight(selected ? .semibold : .medium))
                     .foregroundStyle(selected ? FoveoTheme.ink : FoveoTheme.secondary)
@@ -569,14 +609,14 @@ struct StudioInbox: View {
                     .foregroundStyle(FoveoTheme.secondary)
                     .frame(width: 64, height: 58)
                     .studioCard(radius: 12)
-                Text("Inbox offline")
+                Text("Hub offline")
                     .font(.system(size: 18, weight: .semibold))
-                Text("Can’t reach \(activity.location) right now. Foveo will reconnect automatically.")
+                Text("Can’t reach \(activity.location) right now. Foveo reconnects on its own.")
                     .font(.callout)
                     .foregroundStyle(FoveoTheme.secondary)
                     .frame(maxWidth: 360)
                 Button("Open Connections") {
-                    state.navigate(.settings, section: .connections)
+                    SettingsWindowController.show(.connections)
                 }
                 .buttonStyle(StudioButton(primary: true, small: true))
                 .padding(.top, 4)
@@ -603,23 +643,27 @@ struct StudioInbox: View {
             .padding(24)
         } else if state.inboxFilter == .open {
             VStack(spacing: 13) {
-                Image(systemName: activity.resolvedCount > 0 ? "checkmark.circle" : "tray")
-                    .font(.system(size: 32, weight: .light))
-                    .foregroundStyle(activity.resolvedCount > 0 ? FoveoTheme.ready : FoveoTheme.secondary)
-                    .frame(width: 68, height: 60)
-                    .studioCard(radius: 12)
-                Text("All caught up")
+                if activity.resolvedCount > 0 {
+                    StatusDot(status: .resolved, size: 44)
+                        .frame(width: 68, height: 60)
+                } else {
+                    Image(systemName: "tray")
+                        .font(.system(size: 32, weight: .light))
+                        .foregroundStyle(FoveoTheme.secondary)
+                        .frame(width: 68, height: 60)
+                        .studioCard(radius: 12)
+                }
+                Text(activity.resolvedCount > 0 ? "Inbox Zero" : "Nothing sent yet")
                     .font(FoveoTheme.title)
                 if activity.resolvedCount > 0 {
-                    Text("No open batches waiting on your AI.")
+                    Text("Nothing is waiting on your agent.")
                         .font(.callout)
                         .foregroundStyle(FoveoTheme.secondary)
                     HStack(spacing: 8) {
                         Button {
                             state.inboxFilter = .resolved
                         } label: {
-                            Text("View Resolved (\(activity.resolvedCount))")
-                                .monospacedDigit()
+                            HStack(spacing: 6) { Text("Resolved"); CountPill(count: activity.resolvedCount) }
                         }
                         .buttonStyle(StudioButton(small: true))
 
@@ -633,7 +677,7 @@ struct StudioInbox: View {
                     }
                     .padding(.top, 4)
                 } else {
-                    Text("Send a capture or pin a browser page to track when notes are read and resolved.")
+                    Text("Send a capture or pin a web page in Chrome. You’ll see when your agent reads and resolves it.")
                         .font(.callout)
                         .foregroundStyle(FoveoTheme.secondary)
                         .frame(maxWidth: 380)
@@ -646,8 +690,8 @@ struct StudioInbox: View {
                     .buttonStyle(StudioButton(primary: true))
                     .padding(.top, 6)
                     if !activity.ready {
-                        StudioConnection(activity: activity, state: state)
-                            .frame(width: 156)
+                        StudioConnection(activity: activity)
+                            .frame(width: 190)
                     }
                 }
             }
@@ -660,17 +704,16 @@ struct StudioInbox: View {
                     .foregroundStyle(FoveoTheme.secondary)
                     .frame(width: 64, height: 58)
                     .studioCard(radius: 12)
-                Text("No resolved batches")
+                Text("Nothing resolved yet")
                     .font(.system(size: 18, weight: .semibold))
-                Text("Completed batches stay here for 7 days before auto-pruning.")
+                Text("Resolved batches stay here for 7 days.")
                     .font(.callout)
                     .foregroundStyle(FoveoTheme.secondary)
                 if activity.openCount > 0 {
                     Button {
                         state.inboxFilter = .open
                     } label: {
-                        Text("View Open (\(activity.openCount))")
-                            .monospacedDigit()
+                        HStack(spacing: 6) { Text("Open"); CountPill(count: activity.openCount) }
                     }
                     .buttonStyle(StudioButton(small: true))
                     .padding(.top, 4)
@@ -701,9 +744,14 @@ private struct InboxQueueRow: View {
         Button(action: select) {
             HStack(alignment: .center, spacing: 10) {
                 BatchSmallThumbnail(batch: batch, captures: captures, activity: activity)
-                    .frame(width: 56, height: 38)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(FoveoTheme.line))
+                    .frame(width: 72, height: 48)
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(FoveoTheme.line))
+                    .overlay(alignment: .bottomTrailing) {
+                        StatusDot(status: batch.status, size: 12)
+                            .background(Circle().fill(FoveoTheme.card).padding(-2))
+                            .offset(x: 4, y: 4)
+                    }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(headline)
@@ -714,9 +762,8 @@ private struct InboxQueueRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     HStack(spacing: 5) {
-                        Circle()
-                            .fill(batch.statusColor)
-                            .frame(width: 6, height: 6)
+                        Text(batch.label)
+                        Text("·")
                         Text(batch.batchId)
                             .monospacedDigit()
                         Text("·")
@@ -824,6 +871,8 @@ private struct InboxDetailInspector: View {
     @State private var bridgePreview: NSImage?
     @State private var localPreview: NSImage?
     @State private var updatingStatus = false
+    @State private var resending = false
+    @State private var resendError: String?
 
     var body: some View {
         let headline = StudioInbox.headline(for: batch, captures: captures)
@@ -837,10 +886,8 @@ private struct InboxDetailInspector: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 7) {
                     HStack(spacing: 6) {
-                        Circle()
-                            .fill(batch.statusColor)
-                            .frame(width: 6, height: 6)
-                        Text(batch.label)
+                        StatusDot(status: batch.status, size: 10)
+                        Text(batch.reader.map { batch.status == .read ? "Reading · \($0)" : batch.label } ?? batch.label)
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(FoveoTheme.ink)
                             .lineLimit(1)
@@ -900,7 +947,7 @@ private struct InboxDetailInspector: View {
 
                     if !batchNote.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Batch Note")
+                            Text("Note")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(FoveoTheme.tertiary)
                             Text(batchNote)
@@ -915,7 +962,7 @@ private struct InboxDetailInspector: View {
 
                     if !pins.isEmpty {
                         VStack(alignment: .leading, spacing: 7) {
-                            Text(pins.count == 1 ? "1 Pin Note" : "\(pins.count) Pin Notes")
+                            Text(pins.count == 1 ? "1 note" : "\(pins.count) notes")
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(FoveoTheme.tertiary)
                                 .monospacedDigit()
@@ -923,12 +970,7 @@ private struct InboxDetailInspector: View {
                             VStack(spacing: 6) {
                                 ForEach(pins) { pin in
                                     HStack(alignment: .top, spacing: 10) {
-                                        Text("\(pin.number)")
-                                            .font(.system(size: 11, weight: .bold, design: .rounded))
-                                            .monospacedDigit()
-                                            .foregroundStyle(.white)
-                                            .frame(width: 20, height: 20)
-                                            .background(Circle().fill(FoveoTheme.pin))
+                                        PinBadge(number: pin.number, size: 22, resolved: pin.status == "resolved")
 
                                         Text(pin.note.isEmpty ? "Pinned location (no note)" : pin.note)
                                             .font(.system(size: 13))
@@ -1048,6 +1090,18 @@ private struct InboxDetailInspector: View {
         }
     }
 
+    private var copyButton: some View {
+        Button {
+            Clipboard.write(string: batch.prompt)
+            copied = batch.id
+        } label: {
+            Label(copied == batch.id ? "Copied" : "Copy", systemImage: copied == batch.id ? "checkmark" : "doc.on.doc")
+        }
+        .buttonStyle(StudioButton(small: true))
+        .help("Copy the prompt for \(batch.batchId)")
+        .accessibilityLabel("Copy")
+    }
+
     private func footerBar(actions: StudioInbox.InspectorActions, wide: Bool) -> some View {
         HStack(spacing: wide ? 8 : 6) {
             if actions.isMacCapture {
@@ -1062,18 +1116,7 @@ private struct InboxDetailInspector: View {
                     }
                 )
 
-                Button {
-                    Clipboard.write(string: batch.prompt)
-                    copied = batch.id
-                } label: {
-                    Label(
-                        copied == batch.id ? "Copied" : "Copy Prompt",
-                        systemImage: copied == batch.id ? "checkmark" : "doc.on.doc"
-                    )
-                }
-                .buttonStyle(StudioButton(small: true))
-                .help("Copy prompt for \(batch.batchId)")
-                .accessibilityLabel("Copy Prompt")
+                copyButton
 
                 if let first = captures.first {
                     Button { edit(first) } label: {
@@ -1093,17 +1136,30 @@ private struct InboxDetailInspector: View {
                     }
                 }
             } else {
-                Button {
-                    Clipboard.write(string: batch.prompt)
-                    copied = batch.id
-                } label: {
-                    Label(
-                        copied == batch.id ? "Copied" : "Copy Prompt",
-                        systemImage: copied == batch.id ? "checkmark" : "doc.on.doc"
-                    )
+                if actions.hasSendAgain {
+                    Button {
+                        guard !resending else { return }
+                        resending = true
+                        resendError = nil
+                        let current = batch
+                        Task {
+                            defer { resending = false }
+                            switch await StudioInbox.resendStored(current, activity: activity) {
+                            case .sent: sent = current.id
+                            case .failed(let message): resendError = message
+                            case .copiedFallback: break
+                            }
+                        }
+                    } label: {
+                        Label(sent == batch.id ? "Sent" : "Send Again",
+                              systemImage: sent == batch.id ? "checkmark" : "paperplane")
+                    }
+                    .buttonStyle(StudioButton(primary: true, small: true))
+                    .disabled(resending)
+                    .help(resendError ?? "Send the saved screenshot and notes again as a new batch")
                 }
-                .buttonStyle(StudioButton(primary: true, small: true))
-                .help("Copy prompt for \(batch.batchId)")
+
+                copyButton
 
                 if let pageURL = actions.openPageURL {
                     Button {

@@ -195,9 +195,10 @@ struct SetupTests {
         request.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
         let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-        #expect(lines.contains("Browser extension"))
-        #expect(lines.contains("Pair Browser"))
-        #expect(!lines.contains { $0.contains("Chrome") })
+        #expect(lines.contains("Foveo for Chrome"))
+        #expect(lines.contains("Pair Chrome"))
+        #expect(lines.contains("Built-in Hub"))
+        #expect(!lines.contains { $0.localizedCaseInsensitiveContains("bridge") || $0.localizedCaseInsensitiveContains("daemon") })
     }
 
     @Test func setupScreens() async throws {
@@ -229,20 +230,20 @@ struct SetupTests {
         #expect(Outside.blocked.last == "relaunch")
         try render(WelcomeView(permitted: false, login: false) {}, "welcome", width: 560, height: 436)
         try render(WelcomeView(permitted: true, login: false) {}, "welcome-remote", width: 560, height: 436)
-        try render(BridgeSettingsView(setup: local), "local", width: 494, height: 500)
-        try render(BridgeSettingsView(setup: remote), "remote", width: 494, height: 500)
+        try render(BridgeSettingsView(setup: local), "local", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
+        try render(BridgeSettingsView(setup: remote), "remote", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
         await local.check(.refresh, read: { _ in UUID().uuidString },
                           connect: { _, _ in throw BridgeError.unauthorized }, persist: { _, _ in Issue.record("Unexpected save") })
-        try render(BridgeSettingsView(setup: local), "recovery", width: 494, height: 500)
+        try render(BridgeSettingsView(setup: local), "recovery", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
         await local.check(.refresh, read: { _ in UUID().uuidString },
                           connect: { _, _ in throw BridgeError.unreachable }, persist: { _, _ in Issue.record("Unexpected save") })
-        try render(BridgeSettingsView(setup: local), "offline", width: 494, height: 500)
+        try render(BridgeSettingsView(setup: local), "offline", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
         local.connected = true
         local.status = "Ready on this Mac"
         local.enabled = ["Claude Code", "Cursor"]
         local.agents = ["Claude Code", "Codex", "Cursor", "Gemini"]
         try render(WelcomeView(permitted: true, login: false) {}, "welcome-ready", width: 560, height: 436)
-        try render(BridgeSettingsView(setup: local), "ready", width: 494, height: 500)
+        try render(BridgeSettingsView(setup: local), "ready", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
         local.connected = false
         local.status = nil
         local.agents = []

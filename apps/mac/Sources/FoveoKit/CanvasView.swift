@@ -22,6 +22,8 @@ final class CanvasView: NSView, NSMenuItemValidation {
 
     private var bag = Set<AnyCancellable>()
     private var drawingID: UUID?
+    /// Where the current crop drag started, and the crop before it (to undo a click).
+    private var cropping: (start: CGPoint, before: CGRect?)?
     private var moving: (id: UUID, last: CGPoint, moved: Bool)?
 
     /// Sizes in view points, so they feel the same at any zoom.
@@ -103,6 +105,10 @@ final class CanvasView: NSView, NSMenuItemValidation {
         MarkupRenderer.draw(model.markup.items, skipping: textEdit?.removeButton == nil ? textEdit?.id : nil)
         cg.restoreGState()
 
+        if let crop = model.markup.crop {
+            drawCrop(g.toView(crop), image: g.toView(CGRect(origin: .zero, size: g.imageSize)))
+        }
+
         if let sel = model.selected, sel.id != textEdit?.id {
             let outset = -Metrics.selectionOutset
             let rect = g.toView(sel.bounds).insetBy(dx: outset, dy: outset)
@@ -112,6 +118,31 @@ final class CanvasView: NSView, NSMenuItemValidation {
             FoveoTheme.focus.setStroke()
             path.stroke()
         }
+    }
+
+    /// Dims what the crop leaves out and frames what it keeps, with corner ticks like the HUD.
+    private func drawCrop(_ crop: CGRect, image: CGRect) {
+        let outside = NSBezierPath(rect: image)
+        outside.append(NSBezierPath(rect: crop))
+        outside.windingRule = .evenOdd
+        NSColor.black.withAlphaComponent(0.55).setFill()
+        outside.fill()
+        let frame = NSBezierPath(rect: crop.insetBy(dx: -0.5, dy: -0.5))
+        frame.lineWidth = 1
+        NSColor.white.withAlphaComponent(0.9).setStroke()
+        frame.stroke()
+        let tick = min(16, crop.width / 3, crop.height / 3)
+        let corners = NSBezierPath()
+        for (x, y, dx, dy) in [(crop.minX, crop.minY, 1.0, 1.0), (crop.maxX, crop.minY, -1.0, 1.0),
+                               (crop.maxX, crop.maxY, -1.0, -1.0), (crop.minX, crop.maxY, 1.0, -1.0)] {
+            corners.move(to: CGPoint(x: x + dx * tick, y: y))
+            corners.line(to: CGPoint(x: x, y: y))
+            corners.line(to: CGPoint(x: x, y: y + dy * tick))
+        }
+        corners.lineWidth = 3
+        corners.lineCapStyle = .round
+        NSColor.white.setStroke()
+        corners.stroke()
     }
 
     override func resetCursorRects() {
@@ -156,6 +187,10 @@ final class CanvasView: NSView, NSMenuItemValidation {
             beginEditing(pin.id, isNew: true)
         } else if model.tool == .text {
             placeText(at: p)
+        } else if model.tool == .crop {
+            model.selection = nil
+            model.checkpoint()
+            cropping = (p, model.markup.crop)
         } else {
             beginShape(at: p)
         }
@@ -191,7 +226,10 @@ final class CanvasView: NSView, NSMenuItemValidation {
 
     override func mouseDragged(with event: NSEvent) {
         let p = point(event)
-        if let i = model.index(of: drawingID) {
+        if let crop = cropping {
+            let end = event.modifierFlags.contains(.shift) ? squareConstrained(from: crop.start, to: p) : p
+            model.crop(from: crop.start, to: end)
+        } else if let i = model.index(of: drawingID) {
             let a = model.markup.items[i]
             if a.tool.isFreehand {
                 if let last = a.points.last, hypot(p.x - last.x, p.y - last.y) > Metrics.minFreehandSpacing / geometry.scale {
@@ -213,6 +251,15 @@ final class CanvasView: NSView, NSMenuItemValidation {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let crop = cropping {
+            let kept = model.markup.crop
+            if kept == nil || kept!.width * geometry.scale < Metrics.minShapeLength
+                || kept!.height * geometry.scale < Metrics.minShapeLength {
+                model.markup.crop = crop.before
+                model.dropCheckpoint()
+            }
+            cropping = nil
+        }
         if let i = model.index(of: drawingID) {
             let a = model.markup.items[i]
             let tiny = a.tool.isFreehand
