@@ -316,6 +316,10 @@ if [[ "$SIGN_APPCAST" -eq 1 ]]; then
   DMG_LENGTH="$(stat -f%z "$DMG_PATH")"
   PUB_DATE="$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")"
   RELEASE_URL="https://github.com/LeonMiltiadou/foveo/releases/download/v${VERSION}/Foveo-${VERSION}.dmg"
+  # Release notes are written by hand into the committed appcast; re-signing that version keeps them.
+  NOTES="$(xmllint --xpath "//item[*[local-name()='shortVersionString']='${VERSION}']/description" \
+    "$REPO_ROOT/apps/web/public/appcast.xml" 2>/dev/null || true)"
+  [[ -z "$NOTES" ]] || NOTES=$'\n      '"$NOTES"
   mkdir -p "$(dirname "$APPCAST_OUT")"
   cat > "$APPCAST_OUT" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
@@ -330,7 +334,7 @@ if [[ "$SIGN_APPCAST" -eq 1 ]]; then
       <pubDate>${PUB_DATE}</pubDate>
       <sparkle:version>${BUILD_NUMBER}</sparkle:version>
       <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>${NOTES}
       <enclosure
         url="${RELEASE_URL}"
         sparkle:edSignature="${ED_SIG}"

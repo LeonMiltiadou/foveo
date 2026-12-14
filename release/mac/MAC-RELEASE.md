@@ -105,6 +105,7 @@ Users can then install with `brew install --cask <your-tap>/foveo` or download `
 Whenever you publish a new Mac release version:
 
 1. Commit the signed `apps/web/public/appcast.xml` (generated locally via `--sign-appcast` or copied from the GitHub Actions `Foveo-<version>-macos` workflow artifact when `SPARKLE_EDDSA_KEY` is configured).
+   Add the release notes as a `<description>` on the new item first; signing the same version again keeps them.
 2. Update the direct DMG download URLs (and file size if changed) in:
    - `README.md` (`### Mac` download link)
    - `apps/web/src/App.tsx` (`macDownload` constant) and any other `apps/web/src/` DMG download references
