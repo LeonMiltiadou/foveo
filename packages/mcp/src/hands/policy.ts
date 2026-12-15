@@ -68,13 +68,17 @@ export function readPolicy(baseDir: string): PolicyRead {
   return read;
 }
 
-export function writePolicy(baseDir: string, patch: Partial<Policy>): Policy {
-  const current = readPolicy(baseDir);
-  if (current.error) throw new Error(`Fix ${handsPaths(baseDir).policy} first: ${current.error}`);
-  const next = PolicySchema.parse({ ...current.policy, ...patch });
-  fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
-  writePrivate(handsPaths(baseDir).policy, JSON.stringify(next, null, 2) + '\n');
-  return next;
+/** Read, change and write under the store lock, so two concurrent edits never undo each other. */
+export function writePolicy(store: PinStore, patch: Partial<Policy>): Policy {
+  const baseDir = store.paths.baseDir;
+  return store.withLock(() => {
+    cache.delete(handsPaths(baseDir).policy);
+    const current = readPolicy(baseDir);
+    if (current.error) throw new Error(`Fix ${handsPaths(baseDir).policy} first: ${current.error}`);
+    const next = PolicySchema.parse({ ...current.policy, ...patch });
+    writePrivate(handsPaths(baseDir).policy, JSON.stringify(next, null, 2) + '\n');
+    return next;
+  });
 }
 
 interface StoredToken {
@@ -97,13 +101,21 @@ export class HandsTokens {
     this.paths = handsPaths(store.paths.baseDir);
   }
 
+  /** Only a missing file is an empty store. Anything unreadable stops here, so it is never overwritten. */
   private read(): StoredToken[] {
+    let text: string;
     try {
-      const parsed = JSON.parse(fs.readFileSync(this.paths.tokens, 'utf8')) as StoredToken[];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
+      text = fs.readFileSync(this.paths.tokens, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw new Error(`Cannot read ${this.paths.tokens}`);
     }
+    const parsed = JSON.parse(text) as unknown;
+    const valid = Array.isArray(parsed) && parsed.every((t) => t && typeof t === 'object' &&
+      typeof t.id === 'string' && typeof t.tokenHash === 'string' && typeof t.expiresAt === 'string' &&
+      Array.isArray(t.scopes) && t.scopes.every((scope: unknown) => ScopeSchema.safeParse(scope).success));
+    if (!valid) throw new Error(`${this.paths.tokens} is not a valid token store`);
+    return parsed as StoredToken[];
   }
 
   private save(tokens: StoredToken[]): void {
@@ -133,7 +145,13 @@ export class HandsTokens {
     if (!token || !TOKEN_RE.test(token)) return null;
     const hash = Buffer.from(hashToken(token), 'hex');
     const now = Date.now();
-    const found = this.read().find((t) => /^[a-f0-9]{64}$/.test(t.tokenHash) &&
+    let stored: StoredToken[];
+    try {
+      stored = this.read();
+    } catch {
+      return null;
+    }
+    const found = stored.find((t) => /^[a-f0-9]{64}$/.test(t.tokenHash) &&
       timingSafeEqual(hash, Buffer.from(t.tokenHash, 'hex')));
     if (!found || !(Date.parse(found.expiresAt) > now)) return null;
     return { id: found.id, scopes: new Set(found.scopes) };

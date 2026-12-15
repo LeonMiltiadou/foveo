@@ -203,8 +203,12 @@ export type Verb = z.output<typeof VerbSchema>;
 export const SurfaceSchema = z.enum(["browser","mac"]);
 export type Surface = z.output<typeof SurfaceSchema>;
 
-export const PlanStatusSchema = z.enum(["previewed","waiting","running","paused","done","stopped","paused_by_user","stopped_by_user","denied","error"]);
+export const PlanStatusSchema = z.enum(["previewed","waiting","running","paused","stopping","done","stopped","paused_by_user","stopped_by_user","denied","error"]);
 export type PlanStatus = z.output<typeof PlanStatusSchema>;
+
+/** How an executor ends a run. Pauses are reported as events; the plan stays active until one of these. */
+export const FinalStatusSchema = z.enum(["done","stopped","stopped_by_user","denied","error"]).describe("How an executor ends a run. Pauses are reported as events; the plan stays active until one of these.");
+export type FinalStatus = z.output<typeof FinalStatusSchema>;
 
 export const StepStatusSchema = z.enum(["ok","failed","unknown","not_run"]);
 export type StepStatus = z.output<typeof StepStatusSchema>;
@@ -501,7 +505,7 @@ export const PreviewResultSchema = z.strictObject({
 export type PreviewResult = z.output<typeof PreviewResultSchema>;
 
 export const RunResultSchema = z.strictObject({
-  status: PlanStatusSchema,
+  status: FinalStatusSchema,
   reason: z.string().max(64).optional(),
   steps: z.array(StepResultSchema).max(15),
   context: z.string().max(16000).optional(),

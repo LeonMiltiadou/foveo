@@ -40,6 +40,8 @@ export interface Principal {
   kind: 'admin' | 'token' | 'mcp';
   id: string;
   scopes: ReadonlySet<Scope>;
+  /** False once the token behind a long-lived connection expires or is revoked. */
+  valid?: () => boolean;
 }
 
 export const ALL_SCOPES: ReadonlySet<Scope> = new Set(['hands:read', 'hands:run', 'hands:decide', 'hands:executor']);
@@ -165,7 +167,8 @@ const COMMAND_TIMEOUT_MS = 10_000;
 const RUN_TIMEOUT_MS = 10 * 60_000;
 const STOP_CONFIRM_MS = 5_000;
 const MAX_PLANS = 64;
-const MAX_REQUESTS = 256;
+const MAX_REQUESTS = 4096;
+const REQUEST_TTL_MS = 24 * 3600_000;
 const MAX_SUBSCRIBERS = 32;
 const MAX_EXECUTORS = 8;
 const SLOW_READER_BYTES = 1024 * 1024;
@@ -204,6 +207,7 @@ interface Plan {
   generation?: number;
   preview?: Array<{ i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier }>;
   verdict?: Verdict;
+  askAll?: boolean;
   steps: StepResult[];
   context?: string;
   decision_id?: string;
@@ -227,6 +231,7 @@ interface DecisionRecord {
 interface Subscriber {
   res: http.ServerResponse;
   decider: boolean;
+  valid: () => boolean;
   heartbeat: ReturnType<typeof setInterval>;
 }
 
@@ -267,7 +272,7 @@ export class HandsHub {
   private executors = new Map<string, Executor>();
   private pending = new Map<string, Pending>();
   private plans = new Map<string, Plan>();
-  private requests = new Map<string, { bodyHash: string; plan_id: string }>();
+  private requests = new Map<string, { bodyHash: string; plan_id: string; at: number }>();
   private decisions = new Map<string, DecisionRecord>();
   private active?: Plan;
   private readonly sweep: ReturnType<typeof setInterval>;
@@ -366,7 +371,9 @@ export class HandsHub {
     const sub: Subscriber = {
       res,
       decider: principal.scopes.has('hands:decide'),
-      heartbeat: setInterval(() => this.write(sub, ': keep-alive\n\n'), 15_000),
+      valid: principal.valid ?? (() => true),
+      // The heartbeat also ends the stream once the token behind it expires or is revoked.
+      heartbeat: setInterval(() => (sub.valid() ? this.write(sub, ': keep-alive\n\n') : this.drop(sub)), 15_000),
     };
     sub.heartbeat.unref?.();
     res.on('close', () => this.drop(sub));
@@ -385,7 +392,11 @@ export class HandsHub {
 
   private deciders(): number {
     let n = 0;
-    for (const sub of this.subscribers) if (sub.decider && !sub.res.destroyed) n += 1;
+    for (const sub of [...this.subscribers]) {
+      if (!sub.decider || sub.res.destroyed) continue;
+      if (sub.valid()) n += 1;
+      else this.drop(sub);
+    }
     return n;
   }
 
@@ -415,13 +426,32 @@ export class HandsHub {
     this.emit('executor.disconnected', { executor: ex.id, surface: ex.surface, label: ex.label });
   }
 
-  private pickExecutor(surface: Surface): Executor {
+  /** An explicit target goes to the executor that advertised it; otherwise the most recently seen one. */
+  private pickExecutor(surface: Surface, target?: string): Executor {
     let best: Executor | undefined;
     for (const ex of this.executors.values()) {
-      if (ex.connected && ex.surface === surface && (!best || ex.lastSeen > best.lastSeen)) best = ex;
+      if (!ex.connected || ex.surface !== surface) continue;
+      if (target && !ex.targets.some((t) => t.id === target)) continue;
+      if (!best || ex.lastSeen > best.lastSeen) best = ex;
+    }
+    if (!best && target && [...this.executors.values()].some((ex) => ex.connected && ex.surface === surface)) {
+      throw new HandsError(404, 'unknown_target', `No connected executor offers ${target}. Check hands_status for targets.`);
     }
     if (!best) throw new HandsError(503, 'no_executor', `No ${surface} executor is connected. Turn Hands on in Foveo for Chrome.`);
     return best;
+  }
+
+  /** While Hands is off an executor may only collect the stop or decision for the plan it is running. */
+  teardown(principal: Principal): ExecutorCommand | null {
+    for (const ex of this.executors.values()) {
+      if (!ex.key.startsWith(`${principal.id}:`)) continue;
+      const index = ex.queue.findIndex((c) => c.kind === 'stop' || c.kind === 'decide');
+      if (index >= 0) {
+        ex.lastSeen = Date.now();
+        return ex.queue.splice(index, 1)[0];
+      }
+    }
+    return null;
   }
 
   private deliver(ex: Executor, command: ExecutorCommand, front = false): void {
@@ -540,7 +570,7 @@ export class HandsHub {
 
   async look(body: unknown): Promise<Record<string, unknown>> {
     const input: LookInput = parseOrThrow(LookInputSchema, body);
-    const ex = this.pickExecutor('browser');
+    const ex = this.pickExecutor('browser', input.target);
     const result = await this.send(ex, { id: newId('c'), kind: 'look', input }, COMMAND_TIMEOUT_MS) as z.output<typeof LookResultSchema>;
     if (originMatches(result.binding.origin, this.policy().deny_origins)) {
       throw new HandsError(403, 'denied_origin', 'This site is on the Hands deny list.');
@@ -630,8 +660,7 @@ export class HandsHub {
 
   /** Ask the executor to resolve and classify without side effects, then hash the result. */
   private async resolvePlan(plan: Plan): Promise<void> {
-    const policy = this.policy();
-    const ex = this.pickExecutor('browser');
+    const ex = this.pickExecutor('browser', plan.input.target);
     plan.executor = ex.key;
     const result = await this.send(ex, { id: newId('c'), kind: 'preview', plan: plan.input }, COMMAND_TIMEOUT_MS) as z.output<typeof PreviewResultSchema>;
     const byIndex = new Map<number, PreviewStep>(result.steps.map((s) => [s.i, s]));
@@ -639,13 +668,12 @@ export class HandsHub {
     plan.generation = result.generation;
     plan.preview = plan.input.steps.map((step, index) => {
       const resolved = byIndex.get(index + 1);
-      const rule = ruleTier(step, policy);
       return {
         i: index + 1,
         do: step.do,
         ...('target' in step && step.target ? { target: step.target } : {}),
         resolved: resolved?.resolved ?? 'late',
-        tier: combineTier(rule, resolved?.tier ?? 'unknown'),
+        tier: resolved?.tier ?? 'unknown',
       };
     });
     plan.plan_hash = sha256(canonicalJson({
@@ -658,20 +686,22 @@ export class HandsHub {
         return { i: index + 1, resolved: resolved?.resolved ?? 'late', fingerprint: resolved?.fingerprint ?? null, ref: resolved?.ref ?? null };
       }),
     }));
-    const binding = result.binding;
-    const denied = originMatches(binding.origin, policy.deny_origins) ||
-      (binding.app !== undefined && policy.deny_apps.some((a) => a.toLowerCase() === binding.app!.toLowerCase()));
-    const blocked = denied || plan.preview.some((s) => s.tier === 'blocked');
-    plan.verdict = blocked ? 'blocked' : this.needsDecision(plan, policy) ? 'needs_decision' : 'runnable';
-    if (denied) plan.reason = 'denied_origin';
+    this.classify(plan, this.policy());
   }
 
-  private needsDecision(plan: Plan, policy: Policy): boolean {
-    const asked = originMatches(plan.binding?.origin, policy.ask_origins) ||
-      (plan.binding?.app !== undefined && policy.ask_apps.some((a) => a.toLowerCase() === plan.binding!.app!.toLowerCase()));
+  /** Tiers and verdict against the policy in force now. Run again right before dispatch. */
+  private classify(plan: Plan, policy: Policy): void {
+    const binding = plan.binding;
+    plan.preview = plan.preview?.map((step, index) => ({ ...step, tier: step.tier === 'blocked' ? 'blocked' : combineTier(ruleTier(plan.input.steps[index], policy), step.tier) }));
+    const denied = originMatches(binding?.origin, policy.deny_origins) ||
+      (binding?.app !== undefined && policy.deny_apps.some((a) => a.toLowerCase() === binding.app!.toLowerCase()));
+    plan.askAll = originMatches(binding?.origin, policy.ask_origins) ||
+      (binding?.app !== undefined && policy.ask_apps.some((a) => a.toLowerCase() === binding.app!.toLowerCase()));
     const sensitive = plan.preview?.some((s) => s.tier === 'submit') ?? false;
-    if (policy.approval === 'external' && policy.decide_on === 'every_plan') return true;
-    return asked || sensitive;
+    const everyPlan = policy.approval === 'external' && policy.decide_on === 'every_plan';
+    plan.verdict = denied || plan.preview?.some((s) => s.tier === 'blocked') ? 'blocked'
+      : everyPlan || plan.askAll || sensitive ? 'needs_decision' : 'runnable';
+    if (denied) plan.reason = 'denied_origin';
   }
 
   private previewBody(plan: Plan): Record<string, unknown> {
@@ -689,7 +719,7 @@ export class HandsHub {
     if (plan.status === 'error' && plan.reason === 'plan_hash_mismatch') {
       return { status: 409, body: { ok: false, error: 'plan_hash_mismatch', expected_plan_hash: plan.expected_plan_hash, ...this.view(plan) } };
     }
-    if (plan.status === 'running' || plan.status === 'paused') return { status: 202, body: { ok: true, ...this.view(plan) } };
+    if (plan.status === 'running' || plan.status === 'paused' || plan.status === 'stopping') return { status: 202, body: { ok: true, ...this.view(plan) } };
     return { status: 200, body: { ok: plan.status !== 'error', ...this.view(plan) } };
   }
 
@@ -730,11 +760,15 @@ export class HandsHub {
 
     if (!input.request_id) throw new HandsError(400, 'request_id_required', 'Pass request_id so a retry never repeats an action.');
     const bodyHash = sha256(canonicalJson(input));
+    for (const [id, entry] of this.requests) {
+      if (Date.now() - entry.at < REQUEST_TTL_MS) break;
+      this.requests.delete(id);
+    }
     const seen = this.requests.get(input.request_id);
     if (seen) {
       if (seen.bodyHash !== bodyHash) throw new HandsError(409, 'conflict', 'This request_id was already used with a different plan.');
       const earlier = this.plans.get(seen.plan_id);
-      if (!earlier) throw new HandsError(410, 'expired', 'The earlier result for this request_id is no longer kept.');
+      if (!earlier) throw new HandsError(410, 'expired', 'The earlier result for this request_id is no longer kept. Use a new request_id only if you are sure it did not run.');
       if (options.wait) await this.waitFor(earlier, HANDS_RULES.limits.runWaitMs);
       return this.respond(earlier);
     }
@@ -745,7 +779,7 @@ export class HandsHub {
     plan.expected_plan_hash = input.expected_plan_hash;
     this.active = plan;
     this.remember(plan);
-    this.requests.set(input.request_id, { bodyHash, plan_id: plan.plan_id });
+    this.requests.set(input.request_id, { bodyHash, plan_id: plan.plan_id, at: Date.now() });
     while (this.requests.size > MAX_REQUESTS) this.requests.delete(this.requests.keys().next().value!);
     try {
       await this.resolvePlan(plan);
@@ -768,26 +802,39 @@ export class HandsHub {
   }
 
   private finish(plan: Plan, status: PlanStatus, reason?: string): void {
+    // A finished plan's open decisions can no longer be answered.
+    for (const decision of this.decisions.values()) {
+      if (decision.plan_id === plan.plan_id && !decision.done) decision.resolve({ decision: 'deny', reason: 'plan_finished' });
+    }
     this.setStatus(plan, status, reason);
     if (this.active === plan) this.active = undefined;
     this.emit('plan.finished', { plan_id: plan.plan_id, status, reason, steps: plan.steps, origin: plan.binding?.origin });
   }
 
   private async drive(plan: Plan): Promise<void> {
+    const stopped = () => this.finish(plan, 'stopped', plan.stopping === 'pause' ? 'paused' : 'stopped');
     try {
-      const policy = this.policy();
-      if (plan.verdict === 'blocked') return this.finish(plan, 'denied', plan.reason ?? 'blocked');
+      let policy = this.policy();
+      let decided: Decision | undefined;
+      // Classify again against the current policy before dispatch: a deny entry or a new approval
+      // rule added while the preview or a decision was pending still applies.
+      for (let round = 0; round < 2; round += 1) {
+        if (plan.stopping) return stopped();
+        policy = this.policy();
+        if (!policy.enabled) return this.finish(plan, 'stopped', 'hands_off');
+        this.classify(plan, policy);
+        if (plan.verdict === 'blocked') return this.finish(plan, 'denied', plan.reason ?? 'blocked');
+        if (decided || policy.approval !== 'external' || plan.verdict !== 'needs_decision') break;
+        const outcome = await this.decide(plan);
+        if (plan.stopping) return stopped();
+        if (outcome.decision === 'deny') return this.finish(plan, 'denied', outcome.reason);
+        decided = outcome.decision;
+      }
       const sensitive = (plan.preview ?? []).filter((s) => s.tier === 'submit').map((s) => s.i);
       const everyStep = plan.input.steps.map((_, i) => i + 1);
-      // Built-in approval: the executor's own pill asks before each sensitive step, or every step on an ask-first site.
-      let ask: number[] = policy.approval !== 'builtin' ? [] : sensitive.length || plan.verdict !== 'needs_decision' ? sensitive : everyStep;
-      if (policy.approval === 'external' && plan.verdict === 'needs_decision') {
-        const outcome = await this.decide(plan);
-        if (plan.stopping) return this.finish(plan, 'stopped', plan.stopping === 'pause' ? 'paused' : 'stopped');
-        if (outcome.decision === 'deny') return this.finish(plan, 'denied', outcome.reason);
-        if (outcome.decision === 'ask_human') ask = sensitive.length ? sensitive : everyStep;
-      }
-      if (plan.stopping) return this.finish(plan, 'stopped', plan.stopping === 'pause' ? 'paused' : 'stopped');
+      // The executor's own pill asks first: every step on an ask-first site, otherwise each sensitive step.
+      let ask: number[] = plan.askAll ? everyStep : sensitive;
+      if (policy.approval === 'external') ask = decided === 'ask_human' ? (sensitive.length ? sensitive : everyStep) : [];
       const ex = this.executors.get(plan.executor ?? '');
       if (!ex?.connected) return this.finish(plan, 'error', 'executor_lost');
       this.setStatus(plan, 'running');
@@ -853,6 +900,7 @@ export class HandsHub {
     const outcome: { decision: Decision; reason: string } = policy.approval === 'external'
       ? await this.decide(plan, step)
       : { decision: 'ask_human', reason: 'builtin' };
+    if (this.active !== plan) return;
     this.deliver(ex, { id: newId('c'), kind: 'decide', plan_id: plan.plan_id, step, decision: plan.stopping ? 'deny' : outcome.decision }, true);
   }
 
@@ -888,6 +936,8 @@ export class HandsHub {
           if (pending.command.kind !== 'run' || pending.command.plan_id !== plan.plan_id) continue;
           clearTimeout(pending.timer);
           this.pending.delete(commandId);
+          const owner = this.executors.get(pending.executor);
+          if (owner) owner.queue = owner.queue.filter((c) => c.id !== commandId);
           pending.reject(new HandsError(504, 'stop_unconfirmed'));
         }
       }, STOP_CONFIRM_MS).unref?.();
@@ -896,7 +946,8 @@ export class HandsHub {
       this.setStatus(plan, 'paused', 'paused');
       this.emit('plan.paused', { plan_id: plan.plan_id, by: 'agent' });
     } else {
-      this.setStatus(plan, 'stopped', 'stopped');
+      // Stopped once the executor confirms, or after STOP_CONFIRM_MS as stop_unconfirmed.
+      this.setStatus(plan, 'stopping', 'stopping');
     }
     return { ok: true, ...this.view(plan) };
   }

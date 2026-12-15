@@ -125,7 +125,12 @@
     },
     "PlanStatus": {
       "type": "string",
-      "enum": ["previewed", "waiting", "running", "paused", "done", "stopped", "paused_by_user", "stopped_by_user", "denied", "error"]
+      "enum": ["previewed", "waiting", "running", "paused", "stopping", "done", "stopped", "paused_by_user", "stopped_by_user", "denied", "error"]
+    },
+    "FinalStatus": {
+      "description": "How an executor ends a run. Pauses are reported as events; the plan stays active until one of these.",
+      "type": "string",
+      "enum": ["done", "stopped", "stopped_by_user", "denied", "error"]
     },
     "StepStatus": {
       "type": "string",
@@ -535,7 +540,7 @@
     "RunResult": {
       "type": "object",
       "properties": {
-        "status": { "$ref": "#/$defs/PlanStatus" },
+        "status": { "$ref": "#/$defs/FinalStatus" },
         "reason": { "type": "string", "maxLength": 64 },
         "steps": { "type": "array", "items": { "$ref": "#/$defs/StepResult" }, "maxItems": 15 },
         "context": { "type": "string", "maxLength": 16000 }

@@ -263,12 +263,13 @@ async function mint(scopes: string): Promise<string> {
 
 async function waitForPlan(planId: string, done: (status: string) => boolean = (s) => !['running', 'paused', 'waiting'].includes(s)) {
   const deadline = Date.now() + 10_000;
+  let last: Json = {};
   while (Date.now() < deadline) {
-    const { body } = await api('GET', `/v1/hands/plans/${planId}`, tokens.read);
-    if (done(body.status)) return body;
+    last = (await api('GET', `/v1/hands/plans/${planId}`, tokens.read)).body;
+    if (done(last.status)) return last;
     await new Promise((r) => setTimeout(r, 25));
   }
-  throw new Error(`Plan ${planId} did not settle`);
+  throw new Error(`Plan ${planId} did not settle: ${JSON.stringify({ status: last.status, reason: last.reason })}`);
 }
 
 const notePlan = (requestId: string, extra: Json = {}) => ({
@@ -471,13 +472,13 @@ test('stop jumps the queue, is idempotent and reports the in-flight step as unkn
   const stopAt = Date.now();
   const stop = await api('POST', `/v1/hands/plans/${planId}/stop`, tokens.run, { action: 'stop' });
   expect(stop.status).toBe(200);
-  expect(stop.body).toMatchObject({ status: 'stopped' });
+  expect(['stopping', 'stopped']).toContain(stop.body.status);
   await expect.poll(() => page.stops.some((s) => s.plan_id === planId)).toBe(true);
   expect(Date.now() - stopAt).toBeLessThan(2_000);
-  expect((await api('POST', `/v1/hands/plans/${planId}/stop`, tokens.run, { action: 'stop' })).body).toMatchObject({ status: 'stopped' });
+  expect(['stopping', 'stopped']).toContain((await api('POST', `/v1/hands/plans/${planId}/stop`, tokens.run, { action: 'stop' })).body.status);
   expect((await api('POST', `/v1/hands/plans/${planId}/stop`, tokens.read, { action: 'stop' })).status).toBe(403);
 
-  const settled = await waitForPlan(planId, () => page.stops.length > 0);
+  const settled = await waitForPlan(planId, (status) => status === 'stopped');
   expect(settled.status).toBe('stopped');
   await expect.poll(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.plan?.steps?.[1]?.status).toBe('not_run');
   page.hold = null;
@@ -488,7 +489,8 @@ test('stop jumps the queue, is idempotent and reports the in-flight step as unkn
   page.ignoreStop = true;
   const hung = await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-hung'));
   await expect.poll(() => page.runs).toBeGreaterThan(0);
-  expect((await api('POST', `/v1/hands/plans/${hung.body.plan_id}/stop`, tokens.run, {})).body).toMatchObject({ status: 'stopped' });
+  // Until the executor confirms, the plan says stopping and the slot stays held.
+  expect((await api('POST', `/v1/hands/plans/${hung.body.plan_id}/stop`, tokens.run, {})).body).toMatchObject({ status: 'stopping' });
   expect((await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-while-hung'))).body).toMatchObject({ error: 'busy' });
   await expect.poll(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.plan?.reason, { timeout: 10_000 }).toBe('stop_unconfirmed');
   expect((await api('GET', `/v1/hands/plans/${hung.body.plan_id}`, tokens.read)).body.status).toBe('stopped');
@@ -496,6 +498,18 @@ test('stop jumps the queue, is idempotent and reports the in-flight step as unkn
   page.hold.resolve();
   page.hold = null;
   expect((await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-after-hung'))).body.status).toBe('done');
+
+  // Turning Hands off stops a running plan, and its executor can still collect that stop.
+  page.hold = deferred();
+  const running = await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-turned-off'));
+  await expect.poll(async () => (await api('GET', `/v1/hands/plans/${running.body.plan_id}`, tokens.read)).body.steps?.[0]?.status).toBe('unknown');
+  await config('--disable');
+  expect((await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-while-off'))).body).toMatchObject({ error: 'hands_off' });
+  await expect.poll(() => page.stops.some((s) => s.plan_id === running.body.plan_id), { timeout: 10_000 }).toBe(true);
+  expect((await waitForPlan(running.body.plan_id, (status) => status === 'stopped')).status).toBe('stopped');
+  page.hold = null;
+  await config('--enable');
+  await expect.poll(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.browser?.executors).toBeGreaterThan(0);
 });
 
 test('external approval fails closed, only hands:decide can decide, and plan_hash binds the decision', async () => {

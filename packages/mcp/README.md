@@ -181,11 +181,11 @@ A wrapper can drive Hands itself over `http://127.0.0.1:47832/v1/hands/` with a 
 | `POST /v1/hands/look` | `hands:read` | Compact outline with refs such as `g4:e12` |
 | `POST /v1/hands/plans` | `hands:run` | `mode: "preview"` returns `plan_hash` and changes nothing. `mode: "run"` needs `request_id`; add `expected_plan_hash` to run exactly what was previewed (`409 plan_hash_mismatch` otherwise) and `?wait=1` to wait up to 20 seconds |
 | `GET /v1/hands/plans/:id` | `hands:run` or `hands:read` | Current state and result |
-| `POST /v1/hands/plans/:id/stop` | `hands:run` | `{"action": "pause" \| "stop"}`, idempotent and never queued |
+| `POST /v1/hands/plans/:id/stop` | `hands:run` | `{"action": "pause" \| "stop"}`, idempotent and never queued. A stop reads `stopping` until the executor confirms, and frees the slot after 5 seconds if it never does |
 | `POST /v1/hands/decisions/:id` | `hands:decide` | `{"decision": "allow" \| "deny" \| "ask_human", "plan_hash"}` |
 | `GET /v1/hands/events` | `hands:read` | Server-sent events with a monotonic `seq`, resumable with `Last-Event-ID` |
 
-`plan_hash` is the SHA-256 of the RFC 8785 canonical JSON of the protocol version, the binding (tab and origin), the look generation, the steps and the fingerprint of every target resolved at preview. The same `request_id` with the same body returns the earlier result without running again; with a different body it returns `409 conflict`. One plan runs at a time; a second gets `409 busy`.
+`plan_hash` is the SHA-256 of the RFC 8785 canonical JSON of the protocol version, the binding (tab and origin), the look generation, the steps and the fingerprint of every target resolved at preview. The same `request_id` with the same body returns the earlier result without running again; with a different body it returns `409 conflict`. The hub remembers request ids for 24 hours while it runs; once a result is no longer kept the id returns `410 expired`, and a hub restart ends any running plan without replaying it. One plan runs at a time; a second gets `409 busy`.
 
 ### Policy
 

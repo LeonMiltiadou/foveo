@@ -18,7 +18,10 @@ export function registerHandsTools(server: McpServer, call: HandsToolCall, visib
     server.registerTool(
       tool.name,
       { title: tool.title, description: tool.description, inputSchema: tool.input },
-      async (args: unknown) => call(tool.name, args),
+      // Re-check at call time: the policy may have changed since this list was built.
+      async (args: unknown) => (tool.name === 'hands_stop' || visible()
+        ? call(tool.name, args)
+        : { isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, error: 'hands_unavailable' }) }] }),
     ));
   const sync = () => {
     const show = visible();

@@ -198,7 +198,10 @@ export type Verb = "press" | "fill" | "type" | "key" | "select" | "toggle" | "sc
 
 export type Surface = "browser" | "mac";
 
-export type PlanStatus = "previewed" | "waiting" | "running" | "paused" | "done" | "stopped" | "paused_by_user" | "stopped_by_user" | "denied" | "error";
+export type PlanStatus = "previewed" | "waiting" | "running" | "paused" | "stopping" | "done" | "stopped" | "paused_by_user" | "stopped_by_user" | "denied" | "error";
+
+/** How an executor ends a run. Pauses are reported as events; the plan stays active until one of these. */
+export type FinalStatus = "done" | "stopped" | "stopped_by_user" | "denied" | "error";
 
 export type StepStatus = "ok" | "failed" | "unknown" | "not_run";
 
@@ -446,7 +449,7 @@ export type PreviewResult = {
 };
 
 export type RunResult = {
-  status: PlanStatus;
+  status: FinalStatus;
   reason?: string;
   steps: StepResult[];
   context?: string;

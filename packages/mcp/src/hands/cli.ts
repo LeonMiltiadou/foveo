@@ -59,7 +59,7 @@ function configCommand(args: string[], baseDir: string): void {
     const value = getFlagValues(args, `--${key.replace('_', '-')}`).at(-1);
     if (value !== undefined) patch[key] = list(value);
   }
-  const policy = Object.keys(patch).length ? writePolicy(baseDir, patch) : readPolicy(baseDir).policy;
+  const policy = Object.keys(patch).length ? writePolicy(new PinStore(baseDir), patch) : readPolicy(baseDir).policy;
   const { error } = readPolicy(baseDir);
   if (error) process.stderr.write(`[foveo] ${handsPaths(baseDir).policy} is invalid, so Hands stays off: ${error}\n`);
   out(JSON.stringify(policy, null, 2));
@@ -194,7 +194,7 @@ export async function runHandsCli(args: string[], port: number): Promise<void> {
     if (!id) {
       const { data } = await client.call('GET', '/v1/hands/status');
       const plan = data.plan as { plan_id: string; status: string } | null;
-      if (!plan || !['running', 'paused', 'waiting', 'paused_by_user'].includes(plan.status)) return out('Nothing is running.');
+      if (!plan || !['running', 'paused', 'waiting', 'paused_by_user', 'stopping'].includes(plan.status)) return out('Nothing is running.');
       id = plan.plan_id;
     }
     const { status, data } = await client.call('POST', `/v1/hands/plans/${encodeURIComponent(id)}/stop`, {

@@ -127,9 +127,18 @@ enum HandsPlanStatus: String, Codable, CaseIterable, Sendable {
     case `waiting` = "waiting"
     case `running` = "running"
     case `paused` = "paused"
+    case `stopping` = "stopping"
     case `done` = "done"
     case `stopped` = "stopped"
     case `pausedByUser` = "paused_by_user"
+    case `stoppedByUser` = "stopped_by_user"
+    case `denied` = "denied"
+    case `error` = "error"
+}
+
+enum HandsFinalStatus: String, Codable, CaseIterable, Sendable {
+    case `done` = "done"
+    case `stopped` = "stopped"
     case `stoppedByUser` = "stopped_by_user"
     case `denied` = "denied"
     case `error` = "error"
@@ -650,7 +659,7 @@ struct HandsPreviewResult: Codable, Equatable, Sendable {
 }
 
 struct HandsRunResult: Codable, Equatable, Sendable {
-    var `status`: HandsPlanStatus
+    var `status`: HandsFinalStatus
     var `reason`: String?
     var `steps`: [HandsStepResult]
     var `context`: String?
