@@ -69,30 +69,26 @@ extension BridgeTests {
         process.standardOutput = output
         try process.run()
         defer { if process.isRunning { process.terminate() } }
-        func rpc(_ id: Int, _ method: String, _ params: JSONObject = [:]) throws -> JSONObject {
+        // Read off the main actor: a blocking pipe read there would stall every other main-actor test.
+        let reader = LineReader(output.fileHandleForReading, process: process)
+        func rpc(_ id: Int, _ method: String, _ params: JSONObject = [:]) async throws -> JSONObject {
             let message: JSONObject = ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
             try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data([10]))
-            var data = Data()
-            while data.last != 10 {
-                let chunk = output.fileHandleForReading.availableData
-                try #require(!chunk.isEmpty)
-                data.append(chunk)
-            }
-            let reply = try #require(JSONSerialization.jsonObject(with: data) as? JSONObject)
+            let reply = try await reader.next()
             #expect(reply["id"] as? Int == id)
             return try #require(reply["result"] as? JSONObject)
         }
-        _ = try rpc(1, "initialize", ["clientInfo": ["name": "Cursor", "version": "1"]])
+        _ = try await rpc(1, "initialize", ["clientInfo": ["name": "Cursor", "version": "1"]])
         #expect(try await inbox.client.connectedClients() == ["Cursor"])
         try input.fileHandleForWriting.write(contentsOf: Data("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".utf8))
-        let list = try rpc(2, "tools/list")
+        let list = try await rpc(2, "tools/list")
         #expect((list["tools"] as? [JSONObject])?.count == 4)
         _ = try await inbox.rpc("initialize", ["clientInfo": ["name": "Codex"]])
-        _ = try rpc(3, "tools/call", ["name": "get_pins", "arguments": ["batchId": "#1"]])
+        _ = try await rpc(3, "tools/call", ["name": "get_pins", "arguments": ["batchId": "#1"]])
         let batch = try #require(try await inbox.client.batches().first)
         #expect(batch.status == .read && batch.readBy == "Cursor" && batch.readAt != nil)
         #expect(batch.pinCount == 1 && !batch.prompt.isEmpty && !batch.createdAt.isEmpty)
-        _ = try rpc(4, "tools/call", ["name": "resolve_pins", "arguments": ["batchId": "#1"]])
+        _ = try await rpc(4, "tools/call", ["name": "resolve_pins", "arguments": ["batchId": "#1"]])
         #expect(try await inbox.client.batches().first?.status == .resolved)
         try input.fileHandleForWriting.close()
         process.waitUntilExit()
@@ -157,7 +153,8 @@ extension BridgeTests {
         if case .copied(queued: false) = session.state {} else { Issue.record("Should flag the failed save") }
     }
 
-    @Test(.timeLimit(.minutes(1))) func idleRelayRefreshesItsOwnHandshake() async throws {
+    // Measures the hub, not the UI: off the main actor, so a busy suite cannot eat its five-second window.
+    @Test(.timeLimit(.minutes(1))) nonisolated func idleRelayRefreshesItsOwnHandshake() async throws {
         let inbox = try await TestInbox()
         defer { inbox.hub.stop() }
         let hello = #"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{"clientInfo":{"name":"Cursor"}}}"#
@@ -194,7 +191,7 @@ extension BridgeTests {
         defer { if process.isRunning { process.terminate() } }
         let hello = #"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{"clientInfo":{"name":"Cursor"}}}"#
         try input.fileHandleForWriting.write(contentsOf: Data((hello + "\n").utf8))
-        try #require(!output.fileHandleForReading.availableData.isEmpty)
+        _ = try await LineReader(output.fileHandleForReading, process: process).next()
         #expect(try await inbox.client.connectedClients() == ["Cursor"])
         try input.fileHandleForWriting.write(contentsOf: Data("invalid\n".utf8))
         try input.fileHandleForWriting.close()

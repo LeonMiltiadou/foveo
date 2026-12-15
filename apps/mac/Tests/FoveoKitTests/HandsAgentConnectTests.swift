@@ -1,10 +1,13 @@
 import Foundation
+import Network
 import Testing
 @testable import FoveoKit
 
 /// Agents on this Mac reaching Hands: the loopback hub while Eyes is remote, live MCP handshakes,
 /// `notifications/tools/list_changed`, and what Settings → Hands makes of it all. Nothing here opens a
 /// window, touches the real `~/.foveo`, an agent's config or the saved Hub address.
+// One at a time: each test runs a hub, and several spawn the relay, which is enough load on a small CI runner.
+@Suite(.serialized)
 @MainActor
 struct HandsAgentConnectTests {
     init() { Outside.makeInert() }
@@ -198,9 +201,12 @@ struct HandsAgentConnectTests {
     @Test(.timeLimit(.minutes(1))) nonisolated func stdioRelayReintroducesItsClientAndOutlastsTheHub() async throws {
         let inbox = try await TestInbox()
         defer { inbox.hub.stop() }
+        // The relay reaches the hub through a proxy the test can take down without freeing a port.
+        let proxy = try await LoopbackProxy(target: try #require(inbox.url.port))
+        defer { proxy.stop() }
         let process = Process()
         process.executableURL = DevApp.root.appendingPathComponent(".build/debug/foveo-mcp")
-        process.environment = ["FOVEO_HOME": inbox.hub.store.directory.path, "FOVEO_PORT": String(try #require(inbox.url.port))]
+        process.environment = ["FOVEO_HOME": inbox.hub.store.directory.path, "FOVEO_PORT": String(proxy.port)]
         let input = Pipe(), output = Pipe()
         process.standardInput = input
         process.standardOutput = output
@@ -214,23 +220,33 @@ struct HandsAgentConnectTests {
         try send(MCPWire.initialize("claude-ai"))
         #expect(try await reader.next()["id"] as? Int == 1)
 
-        // The hub forgets the client between two requests, as a restarted hub would: the relay notices
-        // and introduces its client again.
+        // The hub forgets the client between two requests, as a restarted hub would. The relay introduces
+        // its client again, and the list it serves is recorded against the new session.
         let forgotten = try #require(inbox.hub.mcpClients().first?.id)
         try await MCPWire.delete(inbox.url, token: inbox.client.token, session: forgotten)
         #expect(inbox.hub.mcpClients().isEmpty)
         try send(MCPWire.request(2, "tools/list"))
         #expect(!MCPWire.toolNames(try await reader.next()).isEmpty)
-        let again = inbox.hub.mcpClients()
-        #expect(again.map(\.agent) == ["Claude Desktop"] && again.first?.id != forgotten)
+        var clients = inbox.hub.mcpClients()
+        #expect(clients.map(\.agent) == ["Claude Desktop"] && clients.first?.id != forgotten)
+        #expect(clients.first?.handsVisible == false)
 
-        // Gone during a request: the client gets an answer, not a dead server, and the relay stays.
-        inbox.hub.stop()
+        // Unreachable during a request: the client gets an answer, not a dead server, and the relay stays.
+        proxy.down = true
         try send(MCPWire.request(3, "tools/list"))
         let reply = try await reader.next()
         #expect(reply["id"] as? Int == 3)
         #expect((reply["error"] as? JSONObject)?["code"] as? Int == -32000)
         #expect(process.isRunning)
+
+        // Back again: the next request re-introduces the client first, then goes through.
+        let before = try #require(clients.first?.id)
+        proxy.down = false
+        try send(MCPWire.request(4, "tools/list"))
+        #expect(!MCPWire.toolNames(try await reader.next()).isEmpty)
+        clients = inbox.hub.mcpClients()
+        #expect(clients.map(\.agent) == ["Claude Desktop"] && clients.first?.id != before)
+        #expect(clients.first?.handsVisible == false)
 
         try input.fileHandleForWriting.close()
         process.waitUntilExit()
@@ -422,6 +438,13 @@ final class LineReader: @unchecked Sendable {
         self.process = process
     }
 
+    /// Whatever the pipe holds next, read on a GCD thread rather than the main actor or the cooperative pool.
+    static func chunk(_ handle: FileHandle) async -> Data {
+        await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .utility).async { done.resume(returning: handle.availableData) }
+        }
+    }
+
     /// One deadline for the whole line, however many chunks it takes. Cancelling the test ends the child too.
     func next(within seconds: Double = 20) async throws -> JSONObject {
         let process = process
@@ -435,15 +458,77 @@ final class LineReader: @unchecked Sendable {
                     buffer = Data(buffer[(end + 1)...])
                     return try #require(JSONSerialization.jsonObject(with: line) as? JSONObject)
                 }
-                let handle = handle
-                let chunk = await withCheckedContinuation { done in
-                    DispatchQueue.global(qos: .utility).async { done.resume(returning: handle.availableData) }
-                }
+                let chunk = await Self.chunk(handle)
                 try #require(!chunk.isEmpty, "no message within \(seconds) s")
                 buffer.append(chunk)
             }
         } onCancel: {
             if process?.isRunning == true { process?.terminate() }
+        }
+    }
+}
+
+/// A loopback TCP proxy in front of a test hub. While `down`, it drops every new connection, so clients see
+/// the hub as unreachable while the port they use stays bound. It rewrites the Host header, which the hub
+/// checks against its own port (the hub answers one request per connection, so only the first chunk has it).
+final class LoopbackProxy: @unchecked Sendable {
+    private let listener: NWListener
+    private let target: NWEndpoint.Port
+    private let queue = DispatchQueue(label: "foveo.tests.proxy")
+    private let lock = NSLock()
+    private var isDown = false
+    private(set) var port: UInt16 = 0
+
+    var down: Bool {
+        get { lock.withLock { isDown } }
+        set { lock.withLock { isDown = newValue } }
+    }
+
+    init(target: Int) async throws {
+        self.target = NWEndpoint.Port(rawValue: UInt16(target))!
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { [weak self] in self?.accept($0) }
+        let listener = listener, queue = queue
+        port = try await withCheckedThrowingContinuation { (done: CheckedContinuation<UInt16, Error>) in
+            var resumed = false
+            listener.stateUpdateHandler = { state in
+                guard !resumed else { return }
+                switch state {
+                case .ready: resumed = true; done.resume(returning: listener.port?.rawValue ?? 0)
+                case .failed(let error): resumed = true; done.resume(throwing: error)
+                default: break
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() { listener.cancel() }
+
+    private func accept(_ client: NWConnection) {
+        client.start(queue: queue)
+        guard !down else { return client.cancel() }
+        let upstream = NWConnection(host: "127.0.0.1", port: target, using: .tcp)
+        upstream.start(queue: queue)
+        let host = (Data("Host: 127.0.0.1:\(port)\r\n".utf8), Data("Host: 127.0.0.1:\(target.rawValue)\r\n".utf8))
+        pipe(client, to: upstream, rewrite: host)
+        pipe(upstream, to: client)
+    }
+
+    private func pipe(_ from: NWConnection, to: NWConnection, rewrite: (Data, Data)? = nil) {
+        from.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, done, error in
+            if var data, !data.isEmpty {
+                if let rewrite, let range = data.range(of: rewrite.0) { data.replaceSubrange(range, with: rewrite.1) }
+                to.send(content: data, completion: .contentProcessed { _ in })
+            }
+            if done || error != nil {
+                to.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in to.cancel() })
+                from.cancel()
+                return
+            }
+            self?.pipe(from, to: to)
         }
     }
 }

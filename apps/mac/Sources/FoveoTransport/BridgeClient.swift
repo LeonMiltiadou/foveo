@@ -277,7 +277,7 @@ package struct BridgeClient: Sendable {
                         lost = false
                     }
                 }
-                let data: Data?
+                var data: Data?
                 do {
                     data = try await relay(line, sessionID: &sessionID)
                 } catch let error as URLError where Self.hubGone(error) {
@@ -290,7 +290,13 @@ package struct BridgeClient: Sendable {
                     // The hub came back between requests and forgot the client: introduce it again.
                     var fresh: String?
                     if (try? await relay(hello, sessionID: &fresh)) != nil { sessionID = fresh }
-                    if sessionID == nil { lost = true }
+                    if sessionID == nil {
+                        lost = true
+                    } else if message?["method"] as? String == "tools/list" {
+                        // Listing is safe to repeat: list again under the new session, so the hub records what
+                        // this client can now see.
+                        data = try await relay(line, sessionID: &sessionID)
+                    }
                 }
                 if let id = sessionID, id != previous {
                     heartbeat?.cancel()
