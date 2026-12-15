@@ -34,6 +34,14 @@ struct TestInbox {
         return try #require(JSONSerialization.jsonObject(with: data) as? JSONObject)
     }
 
+    /// Whether `token` is accepted by the hub, and that it is not the master token.
+    func acceptsDeviceToken(_ token: String) async throws -> Bool {
+        var request = URLRequest(url: url.appendingPathComponent("health"), timeoutInterval: 5)
+        request.setValue(token, forHTTPHeaderField: "X-Foveo-Token")
+        let (_, response) = try await BridgeClient.session.data(for: request)
+        return (response as? HTTPURLResponse)?.statusCode == 200 && token != client.token
+    }
+
     func rpc(_ method: String, _ params: JSONObject = [:]) async throws -> JSONObject {
         let reply = try await call("mcp", ["jsonrpc": "2.0", "id": 42, "method": method, "params": params], auth: "Authorization")
         #expect(reply["id"] as? Int == 42)
@@ -285,9 +293,9 @@ extension BridgeTests {
         let url = try #require(URL(string: "foveo://pair?url=\(address)&code=\(code.lowercased())"))
         let link = try PairLink(url)
         _ = try await inbox.call("pair/redeem", ["code": code], status: 403, auth: nil, origin: "https://example.org")
-        var saved = false
-        _ = try await link.connect { url, token in saved = url == inbox.url && token == inbox.client.token }
-        #expect(saved)
+        var saved: String?
+        _ = try await link.connect { url, token in saved = url == inbox.url ? token : nil }
+        #expect(try await inbox.acceptsDeviceToken(try #require(saved)))
         _ = try await inbox.call("pair/redeem", ["code": code], status: 401, auth: nil)
         for attempt in 2...6 {
             _ = try await inbox.call("pair/redeem", ["code": "BAD-BAD"], status: attempt < 5 ? 401 : 429, auth: nil)
@@ -303,8 +311,7 @@ extension BridgeTests {
         _ = try await inbox.call("pair/redeem", ["nonce": nonce], status: 403, auth: nil)
         _ = try await inbox.call("pair/redeem", ["nonce": nonce], status: 403, auth: nil, origin: "http://localhost:1")
         let browser = try await inbox.call("pair/redeem", ["nonce": nonce], auth: nil, origin: "chrome-extension://example")
-        let matches = browser.string("token") == inbox.client.token
-        #expect(matches)
+        #expect(try await inbox.acceptsDeviceToken(browser.string("token")))
         _ = try await inbox.call("pair/redeem", ["nonce": nonce], status: 401, auth: nil, origin: inbox.url.absoluteString)
     }
 
@@ -337,7 +344,7 @@ extension BridgeTests {
         #expect(setup.notice == "Finish in the browser tab that just opened. The link works for five minutes.")
         let nonce = try #require(link.fragment)
         let redeemed = try await inbox.call("pair/redeem", ["nonce": nonce], auth: nil, origin: "chrome-extension://example")
-        #expect(redeemed.string("token") == inbox.client.token)
+        #expect(try await inbox.acceptsDeviceToken(redeemed.string("token")))
 
         await setup.pairBrowser { _ in false }
         #expect(setup.notice == "Couldn’t open your browser. Check your Hub connection and try again.")
@@ -434,7 +441,7 @@ extension BridgeTests {
         #expect(url.path == "/pair")
         let nonce = try #require(url.fragment)
         let redeemed = try await inbox.call("pair/redeem", ["nonce": nonce], auth: nil, origin: "chrome-extension://example")
-        #expect(redeemed.string("token") == inbox.client.token)
+        #expect(try await inbox.acceptsDeviceToken(redeemed.string("token")))
         let expired = try await inbox.call("pair/redeem", ["nonce": nonce], status: 401, auth: nil, origin: "chrome-extension://example")
         #expect(expired.string("error") == "Pairing link expired")
     }
@@ -486,14 +493,14 @@ extension BridgeTests {
         let initBody = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"cursor"}}}"#
         let initRaw = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:47832\r\nAuthorization: Bearer \(token)\r\nContent-Length: \(initBody.utf8.count)\r\n\r\n\(initBody)"
         #expect(try initReq.append(Data(initRaw.utf8)))
-        let initResp = try routes.respond(to: initReq)
+        let initResp = try #require(try routes.respond(to: initReq).response)
         #expect(initResp.status == 200)
         #expect(initResp.sessionID != nil)
 
         let healthReq = HubRequest()
         let healthRaw = "GET /health HTTP/1.1\r\nHost: 127.0.0.1:47832\r\nAuthorization: Bearer \(token)\r\n\r\n"
         #expect(try healthReq.append(Data(healthRaw.utf8)))
-        let healthResp = try routes.respond(to: healthReq)
+        let healthResp = try #require(try routes.respond(to: healthReq).response)
         let health = try #require(try JSONSerialization.jsonObject(with: healthResp.body) as? JSONObject)
         let clients = try #require(health["connectedClients"] as? [JSONObject])
         #expect(clients.map { $0.string("name") } == ["cursor"])

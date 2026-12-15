@@ -4,7 +4,10 @@ final class HubRoutes {
     let base: URL
     let store: LocalInboxStore
     private let token: String
+    private let devices: HubDevices
     private var pairing = HubPairing()
+    /// Serves `/v1/hands/*` once Hands runs in Swift. Set by the hub, read only on the hub queue.
+    var provider: HubRouteProvider?
     // Accessed only on the hub queue. Never infer a reader from the most recent handshake.
     private var sessions: [String: (name: String, seen: Date)] = [:]
 
@@ -20,45 +23,86 @@ final class HubRoutes {
         base = URL(string: "http://127.0.0.1:\(port)")!
         self.store = store
         self.token = token
+        devices = HubDevices(store: store)
     }
 
-    func respond(to request: HubRequest) throws -> HubResponse {
+    /// Settles who is calling. The master token is admin, a device token is whatever that device was issued.
+    private func principal(for provided: String) -> HubPrincipal? {
+        if HubIdentity.matches(provided, token) { return .admin }
+        return devices.authenticate(provided)
+    }
+
+    /// A paired device gets its own token, never the master one, and only the scopes pairing grants.
+    private func pairedToken(origin: String?) throws -> String {
+        let browser = origin?.hasPrefix("chrome-extension://") == true || origin?.hasPrefix("moz-extension://") == true
+        return try devices.issue(label: browser ? "Browser extension" : "Paired device",
+                                 scopes: HubDevices.pairingScopes).token
+    }
+
+    private enum Admission {
+        case answered(HubResponse)
+        case authorized(HubPrincipal)
+    }
+
+    func respond(to request: HubRequest) throws -> HubOutcome {
+        switch try admit(request) {
+        case .answered(let response):
+            return .response(response)
+        case .authorized(let principal):
+            if HandsOrigin.isHandsPath(request.url.path) {
+                guard let provider else { return .response(.error(404)) }
+                return try provider.respond(to: request, principal: principal)
+            }
+            return .response(try respondToEyes(request, principal: principal))
+        }
+    }
+
+    /// Host, origin, pairing, then token and scope. Nothing past this point runs for a caller who fails here.
+    private func admit(_ request: HubRequest) throws -> Admission {
         let path = request.url.path
         let method = request.method
         let hosts = [base.host!, "localhost"].map { "\($0):\(base.port!)" }
-        guard let host = request.headers["host"], hosts.contains(host.lowercased()) else { return .error(403) }
+        guard let host = request.headers["host"], hosts.contains(host.lowercased()) else { return .answered(.error(403)) }
         let origin = request.headers["origin"]
         if let origin {
-            let local = hosts.contains { "http://" + $0 == origin }
-            let browser = origin.range(of: #"^(chrome|moz)-extension://[a-zA-Z0-9-]+$"#, options: .regularExpression) != nil
-            let mcp = path == "/mcp" && (try? BridgeClient.endpoint(origin)).map(BridgeClient.local) == true
-            guard browser || mcp || (local && ["/pair", "/pair/redeem"].contains(path)) else { return .error(403) }
+            if HandsOrigin.isHandsPath(path) {
+                // Browsers never reach the driver routes. The executor channel takes exactly the pinned extension.
+                let pinned = HandsOrigin.pinnedExtensionID(in: store.directory)
+                guard HandsOrigin.allows(origin: origin, path: path, pinnedExtensionID: pinned) else {
+                    return .answered(.error(403))
+                }
+            } else {
+                let local = hosts.contains { "http://" + $0 == origin }
+                let browser = origin.range(of: #"^(chrome|moz)-extension://[a-zA-Z0-9-]+$"#, options: .regularExpression) != nil
+                let mcp = path == "/mcp" && (try? BridgeClient.endpoint(origin)).map(BridgeClient.local) == true
+                guard browser || mcp || (local && ["/pair", "/pair/redeem"].contains(path)) else { return .answered(.error(403)) }
+            }
             request.allowedOrigin = origin
         }
-        if method == "OPTIONS" { return HubResponse(status: 204) }
+        if method == "OPTIONS" { return .answered(HubResponse(status: 204)) }
         var query = JSONObject()
         for item in request.url.queryItems ?? [] { query[item.name] = item.value ?? "" }
         switch (method, path) {
         case ("GET", "/identify"):
             let challenge = query.string("challenge")
-            guard challenge.range(of: "^[a-fA-F0-9]{16,128}$", options: .regularExpression) != nil else { return .error(400) }
-            return try .json(["ok": true, "service": "foveo", "proof": HubIdentity.proof(token, challenge: challenge)])
+            guard challenge.range(of: "^[a-fA-F0-9]{16,128}$", options: .regularExpression) != nil else { return .answered(.error(400)) }
+            return .answered(try .json(["ok": true, "service": "foveo", "proof": HubIdentity.proof(token, challenge: challenge)]))
         case ("GET", "/pair"):
-            return HubResponse(status: 200, body: try InboxResources.pairingPage(base), html: true)
+            return .answered(HubResponse(status: 200, body: try InboxResources.pairingPage(base), html: true))
         case ("POST", "/pair/redeem"):
             let body = try request.json()
-            guard body.count == 1 else { return .error(400) }
+            guard body.count == 1 else { return .answered(.error(400)) }
             if let nonce = body["nonce"] as? String {
-                guard origin != nil else { return .error(403) }
+                guard origin != nil else { return .answered(.error(403)) }
                 guard pairing.consumeNonce(nonce) else {
-                    return try .json(["ok": false, "error": "Pairing link expired"], 401)
+                    return .answered(try .json(["ok": false, "error": "Pairing link expired"], 401))
                 }
             } else if let code = body["code"] as? String {
                 let status = pairing.consumeCode(code)
-                guard status == 200 else { return try .json(["error": status == 429 ? "rate_limited" : "invalid"], status) }
-                return try .json(["ok": true, "token": token])
-            } else { return .error(400) }
-            return try .json(["ok": true, "token": token, "bridgeUrl": base.absoluteString])
+                guard status == 200 else { return .answered(try .json(["error": status == 429 ? "rate_limited" : "invalid"], status)) }
+                return .answered(try .json(["ok": true, "token": try pairedToken(origin: origin)]))
+            } else { return .answered(.error(400)) }
+            return .answered(try .json(["ok": true, "token": try pairedToken(origin: origin), "bridgeUrl": base.absoluteString]))
         default: break
         }
 
@@ -66,7 +110,16 @@ final class HubRoutes {
         let bearer = auth.lowercased().hasPrefix("bearer ") ? String(auth.dropFirst(7)) : ""
         let legacy = path == "/mcp" ? nil : request.headers["x-pin-token"]
         let provided = request.headers["x-foveo-token"] ?? legacy ?? bearer
-        guard HubIdentity.matches(provided, token) else { return .error(401) }
+        guard let caller = principal(for: provided) else { return .answered(.error(401)) }
+        guard caller.permits(HubAccess.requirement(method: method, path: path)) else { return .answered(.error(403)) }
+        return .authorized(path == "/mcp" ? caller.forMCPSession : caller)
+    }
+
+    private func respondToEyes(_ request: HubRequest, principal: HubPrincipal) throws -> HubResponse {
+        let path = request.url.path
+        let method = request.method
+        var query = JSONObject()
+        for item in request.url.queryItems ?? [] { query[item.name] = item.value ?? "" }
         switch (method, path) {
         case ("GET", "/health"):
             return try .json(["ok": true, "service": "foveo", "version": "0.1.2", "targetsEnabled": false,
@@ -101,6 +154,11 @@ final class HubRoutes {
             _ = try request.json()
             return try .json(store.clearResolved())
         case ("GET", "/targets"): return try .json(["enabled": false, "targets": []])
+        case ("GET", "/devices"):
+            return try .json(["ok": true, "devices": devices.list()])
+        case ("DELETE", _) where path.hasPrefix("/devices/"):
+            guard try devices.revoke(String(path.dropFirst("/devices/".count))) else { return .error(404) }
+            return try .json(["ok": true])
         case ("POST", "/pair/create"):
             let nonce = try pairing.createNonce()
             return try .json(["ok": true, "nonce": nonce, "pairUrl": "\(base)/pair#\(nonce)",

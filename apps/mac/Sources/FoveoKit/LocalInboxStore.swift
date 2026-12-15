@@ -90,7 +90,7 @@ struct LocalInboxStore {
     }
 
     // Share the CLI's exclusive-create lock and stale lock recovery. Never run on the UI thread.
-    private func locked<T>(_ operation: () throws -> T) throws -> T {
+    func locked<T>(_ operation: () throws -> T) throws -> T {
         let lock = directory.appendingPathComponent(".store.lock")
         let deadline = Date().addingTimeInterval(4)
         while true {
