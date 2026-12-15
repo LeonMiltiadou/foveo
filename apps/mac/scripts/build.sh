@@ -92,6 +92,11 @@ if [ "$1" = "install" ]; then
   pkill -f "Foveo.app/Contents/MacOS/Foveo" 2>/dev/null && sleep 0.5 || true
   rm -rf /Applications/Foveo.app
   cp -R $APP /Applications/
+  # Nudge LaunchServices so Spotlight, Raycast and the Dock pick up a changed icon instead of a cached one.
+  # Both calls are quiet and non-disruptive: no Finder or Dock restart, and failures never stop the install.
+  touch /Applications/Foveo.app 2>/dev/null || true
+  LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+  [ -x "$LSREGISTER" ] && "$LSREGISTER" -f /Applications/Foveo.app >/dev/null 2>&1 || true
   open /Applications/Foveo.app
   echo "Installed to /Applications and launched"
 fi

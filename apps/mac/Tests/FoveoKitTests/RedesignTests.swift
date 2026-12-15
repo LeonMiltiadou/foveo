@@ -163,6 +163,30 @@ struct RedesignTests {
         #expect(SettingsSection.allCases.map(\.symbol).allSatisfy { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil })
     }
 
+    /// Renders the mark at 2x in the given appearance and returns its pixels.
+    private func renderMark(size: CGFloat, dark: Bool) throws -> NSBitmapImageRep {
+        let host = NSHostingView(rootView: FoveoMark(size: size).environment(\.displayScale, 2))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: size, height: size),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = host
+        host.setFrameSize(CGSize(width: size, height: size))
+        host.layoutSubtreeIfNeeded()
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        return rep
+    }
+
+    @Test func brandMarkIsTheDarkDockTileInBothAppearances() throws {
+        let light = try renderMark(size: 64, dark: false)
+        let dark = try renderMark(size: 64, dark: true)
+        // A point inside the tile, clear of the brackets and pin: the charcoal fill, never an inverted light square.
+        for rep in [light, dark] {
+            let px = try #require(rep.colorAt(x: rep.pixelsWide / 2, y: Int(Double(rep.pixelsHigh) * 0.1))?.usingColorSpace(.sRGB))
+            #expect(px.redComponent < 0.2 && px.greenComponent < 0.2 && px.blueComponent < 0.2)
+        }
+    }
+
     @Test func menuBarMarkIsACrispTemplate() {
         let mark = FoveoMark.menuBarTemplate()
         #expect(mark.isTemplate)

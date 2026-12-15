@@ -61,17 +61,26 @@ enum FoveoTheme {
 /// The Foveo mark: a viewfinder of four corner brackets around a coral pin.
 struct FoveoMark: View {
     var size: CGFloat = 22
-    /// Draw on an ink tile, like the app icon. Plain marks sit directly on the surface.
+    /// Draw on the dark app-icon tile. Plain marks sit directly on the surface.
     var tile = true
 
+    // The tile is the Dock icon in every appearance: charcoal squircle, light brackets, coral pin.
+    // It never inverts in Dark Mode, so the Dock, Studio, Menu Bar and About all show one mark.
+    private static let tileFill = Color(nsColor: FoveoThemeTokens.Light.ink.ns)
+    private static let tileBrackets = Color(nsColor: FoveoThemeTokens.Dark.ink.ns)
+
     var body: some View {
+        let radius = size * 0.226
         ZStack {
             if tile {
-                RoundedRectangle(cornerRadius: size * 0.226).fill(FoveoTheme.ink)
+                RoundedRectangle(cornerRadius: radius).fill(Self.tileFill)
+                // Same faint inner highlight as the icon, so the dark tile keeps a crisp edge on a dark sidebar.
+                RoundedRectangle(cornerRadius: radius)
+                    .strokeBorder(.white.opacity(0.14), lineWidth: max(0.5, size / 64))
             }
             let inner = tile ? size * 0.594 : size
             ViewfinderCorners()
-                .stroke(tile ? FoveoTheme.onInk : FoveoTheme.ink,
+                .stroke(tile ? Self.tileBrackets : FoveoTheme.ink,
                         style: StrokeStyle(lineWidth: inner * 4.5 / 64, lineCap: .round, lineJoin: .round))
                 .frame(width: inner, height: inner)
             Circle().fill(.white).frame(width: inner * 26 / 64)
