@@ -10,6 +10,7 @@
   },
   "files": [
     "dist",
+    "hands/hands.schema.json",
     "SKILL.md",
     "README.md",
     "LICENSE"

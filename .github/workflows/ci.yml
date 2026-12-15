@@ -15,6 +15,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run hands:check
       - run: npx playwright install --with-deps chromium
       - run: xvfb-run -a --server-args="-screen 0 1440x900x24" npm run test:e2e
 

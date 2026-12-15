@@ -11,6 +11,8 @@
   "scripts": {
     "dev": "npm --workspace=@foveo/web run dev",
     "tokens": "node scripts/generate-tokens.mjs",
+    "hands": "node scripts/generate-hands.mjs",
+    "hands:check": "node scripts/generate-hands.mjs --check",
     "brand": "node scripts/brand.mjs",
     "build": "npm --workspace=@foveo/web run build",
     "build:mcp": "npm --workspace=packages/mcp run build",
