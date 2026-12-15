@@ -204,6 +204,35 @@ private func still(_ folder: TempFolder, _ name: String = "shot.png", size: CGSi
         #expect(model.zoomLabel == "Fit" && model.canZoomActualSize)
     }
 
+    @Test func actualSizeIsExactEvenWhenItIsJustPastFit() throws {
+        // A 1000×500 capture at 1 pixel per point in a 1046×556 canvas: Actual Size is about 1.01x Fit.
+        let (model, _) = try editor(size: CGSize(width: 1000, height: 500), view: CGSize(width: 1046, height: 556))
+        let actual = model.viewportLayout.actualZoom
+        #expect(actual > 1 && actual < Viewport.fitSnap)
+        model.zoomActualSize()
+        #expect(abs(model.zoomLevel - actual) < 0.0001 && model.zoomLabel == "100%")
+        // From further in, one press gets there too; it isn't mistaken for a pinch back to Fit.
+        model.setZoom(2)
+        model.zoomActualSize()
+        #expect(abs(model.zoomLevel - actual) < 0.0001)
+        model.zoomOut()
+        #expect(model.viewport == Viewport(), "an ordinary zoom-out near Fit still lands on Fit")
+    }
+
+    @Test func aResizeTellsTheZoomControlToLookAgain() throws {
+        let (model, _) = try editor()
+        model.setZoom(2)
+        var changes = 0
+        let watch = model.objectWillChange.sink { changes += 1 }
+        defer { watch.cancel() }
+        let before = model.zoomLabel
+        // Zoom and pan stay valid, but Fit is now a different size, so the percentage is too.
+        model.viewSize = CGSize(width: 1200, height: 800)
+        model.reclampViewport()
+        #expect(changes > 0)
+        #expect(model.zoomLabel != before)
+    }
+
     @Test func zoomLabelReadsAsAPercentageOfRealSize() throws {
         let (model, _) = try editor(size: CGSize(width: 3000, height: 1800), view: CGSize(width: 1056, height: 700))
         model.setZoom(2)
@@ -515,6 +544,7 @@ private func still(_ folder: TempFolder, _ name: String = "shot.png", size: CGSi
         // ⌘= is the key ⌘+ sits on, so it zooms in too.
         let equals = menu.items.first { $0.keyEquivalent == "=" }
         #expect(equals?.action == #selector(ZoomActions.zoomIn(_:)) && equals?.keyEquivalentModifierMask == .command)
+        #expect(equals?.allowsKeyEquivalentWhenHidden == true, "a hidden item only answers its key if it's told to")
     }
 
     @Test func keyPressesReachTheZoomActions() throws {
@@ -527,20 +557,32 @@ private func still(_ folder: TempFolder, _ name: String = "shot.png", size: CGSi
         }
         _ = NSApplication.shared
         let spy = Spy()
-        let menu = MainMenu.viewMenu()
+        let target = MainMenu.viewMenu()
+        let menu = target
         menu.autoenablesItems = false
         for item in menu.items { item.target = spy }
-        func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags) throws -> Bool {
+        func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags, in menu: NSMenu? = nil) throws -> Bool {
             let made = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                                                       windowNumber: 0, context: nil, characters: characters,
                                                       charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
-            return menu.performKeyEquivalent(with: try #require(made))
+            return (menu ?? target).performKeyEquivalent(with: try #require(made))
         }
         #expect(try press("=", 24, .command))
         #expect(try press("+", 24, [.command, .shift]))
         #expect(try press("-", 27, .command))
         #expect(try press("0", 29, .command))
         #expect(spy.calls == ["in", "in", "out", "fit"])
+        // ⌘= on its own: only the hidden item can answer it.
+        let alone = NSMenu()
+        alone.autoenablesItems = false
+        let source = MainMenu.viewMenu()
+        let hidden = try #require(source.items.first { $0.keyEquivalent == "=" })
+        source.removeItem(hidden)
+        hidden.target = spy
+        alone.addItem(hidden)
+        spy.calls = []
+        #expect(try press("=", 24, .command, in: alone))
+        #expect(spy.calls == ["in"])
     }
 
     @Test func shortcutsSheetListsZoom() {

@@ -12,6 +12,8 @@ protocol ViewportZooming: AnyObject {
     var viewportLayout: ViewportLayout { get }
     /// What Fit reads as on screen, as a percentage of the picture's real size.
     var fitPercent: CGFloat { get }
+    /// Tells whatever shows the zoom (the status-line control) to look again, when only the view's size changed.
+    func viewportMetricsChanged()
 }
 
 extension ViewportZooming {
@@ -40,11 +42,11 @@ extension ViewportZooming {
     func zoomIn() { setZoom(zoomLevel * Viewport.step) }
     func zoomOut() { setZoom(zoomLevel / Viewport.step) }
     func zoomToFit() { viewport = Viewport() }
-    func zoomActualSize() { setZoom(viewportLayout.actualZoom) }
+    func zoomActualSize() { setZoom(viewportLayout.actualZoom, snapsToFit: false) }
 
     /// Zooms to a multiple of Fit around a view point (the middle of the view when none).
-    func setZoom(_ zoom: CGFloat, around anchor: CGPoint? = nil) {
-        viewport = viewport.zoomed(to: zoom, around: anchor ?? centre, in: viewportLayout)
+    func setZoom(_ zoom: CGFloat, around anchor: CGPoint? = nil, snapsToFit: Bool = true) {
+        viewport = viewport.zoomed(to: zoom, around: anchor ?? centre, snapsToFit: snapsToFit, in: viewportLayout)
     }
 
     /// Multiplies the zoom by `factor` around a view point, as a pinch does.
@@ -61,7 +63,7 @@ extension ViewportZooming {
     /// Brings zoom and pan back inside what the view can show, after it changed size or the picture changed.
     func reclampViewport() {
         let fixed = current
-        if fixed != viewport { viewport = fixed }
+        if fixed != viewport { viewport = fixed } else { viewportMetricsChanged() }
     }
 
     /// A two-finger double-tap: back to Fit when zoomed in, otherwise in to the real size (or a good close look).
@@ -162,7 +164,8 @@ struct ViewportEvents<Model: ViewportZooming>: NSViewRepresentable {
             stop()
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.magnify, .smartMagnify, .scrollWheel]) { [weak self] event in
-                self?.route(event) ?? event
+                guard let self else { return event }
+                return self.route(event)
             }
         }
 

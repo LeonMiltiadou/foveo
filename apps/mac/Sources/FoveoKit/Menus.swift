@@ -52,6 +52,8 @@ enum MainMenu {
         menu.addItem(withTitle: "Zoom In", action: #selector(ZoomActions.zoomIn(_:)), keyEquivalent: "+")
         let equals = menu.addItem(withTitle: "Zoom In", action: #selector(ZoomActions.zoomIn(_:)), keyEquivalent: "=")
         equals.isHidden = true
+        // Hidden items skip their key equivalent otherwise.
+        equals.allowsKeyEquivalentWhenHidden = true
         menu.addItem(withTitle: "Zoom Out", action: #selector(ZoomActions.zoomOut(_:)), keyEquivalent: "-")
         menu.addItem(withTitle: "Actual Size", action: #selector(ZoomActions.zoomActualSize(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "Zoom to Fit", action: #selector(ZoomActions.zoomToFit(_:)), keyEquivalent: "0")

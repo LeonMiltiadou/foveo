@@ -52,10 +52,11 @@ struct Viewport: Equatable {
     }
 
     /// Zooms to `target`, keeping whatever is under `anchor` (a view point) where it is.
-    func zoomed(to target: CGFloat, around anchor: CGPoint, in layout: ViewportLayout) -> Viewport {
+    /// `snapsToFit` lets a zoom-out that ends just short of Fit land on it; Actual Size asks for its exact zoom instead.
+    func zoomed(to target: CGFloat, around anchor: CGPoint, snapsToFit: Bool = true, in layout: ViewportLayout) -> Viewport {
         let from = clamped(in: layout)
         var to = min(max(1, target), layout.maxZoom)
-        if to < from.zoom, to <= Self.fitSnap { to = 1 }
+        if snapsToFit, to < from.zoom, to <= Self.fitSnap { to = 1 }
         let centre = CGPoint(x: layout.viewSize.width / 2, y: layout.viewSize.height / 2)
         let ratio = to / from.zoom
         // The anchor sits at (anchor - centre) from the picture's centre minus the pan; scaling keeps that spot fixed.

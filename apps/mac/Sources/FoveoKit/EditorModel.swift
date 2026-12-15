@@ -130,6 +130,7 @@ final class EditorModel: ObservableObject, ViewportZooming {
 
     var viewportLayout: ViewportLayout { geometry(viewSize: viewSize).layout }
     var fitPercent: CGFloat { geometry(viewSize: viewSize).fitScale * pixelScale * 100 }
+    func viewportMetricsChanged() { objectWillChange.send() }
 
     // Undo
 

@@ -108,6 +108,8 @@ final class VideoEditorModel: ObservableObject, ViewportZooming {
         return ViewportLayout(fitSize: fit.size, viewSize: viewSize, margin: Self.zoomMargin, actualZoom: max(1, actual))
     }
 
+    func viewportMetricsChanged() { objectWillChange.send() }
+
     var fitPercent: CGFloat {
         let width = clip?.size.width ?? 0
         return width > 0 ? Self.fit(aspect: aspect, in: viewSize).width * Self.pixelScale / width * 100 : 100
