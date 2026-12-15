@@ -53,6 +53,7 @@
     "step.finished",
     "plan.paused",
     "plan.resumed",
+    "step.asking",
     "human.took_over",
     "plan.finished",
     "executor.connected",
@@ -155,7 +156,7 @@
     },
     "EventKind": {
       "type": "string",
-      "enum": ["plan.received", "plan.previewed", "decision.needed", "decision.made", "plan.started", "step.started", "step.finished", "plan.paused", "plan.resumed", "human.took_over", "plan.finished", "executor.connected", "executor.disconnected"]
+      "enum": ["plan.received", "plan.previewed", "decision.needed", "decision.made", "plan.started", "step.started", "step.finished", "plan.paused", "plan.resumed", "step.asking", "human.took_over", "plan.finished", "executor.connected", "executor.disconnected"]
     },
     "Ref": {
       "description": "Generation-stamped element ref from hands_look: g<look>:e<element> or g<look>:f<frame>:e<element>.",
@@ -631,10 +632,10 @@
       "additionalProperties": false
     },
     "ExecutorEvent": {
-      "description": "Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause.",
+      "description": "Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step, so the plan reads waiting until the next step starts.",
       "type": "object",
       "properties": {
-        "kind": { "type": "string", "enum": ["step.started", "step.finished", "plan.paused", "plan.resumed", "human.took_over", "decision.request", "targets"] },
+        "kind": { "type": "string", "enum": ["step.started", "step.finished", "plan.paused", "plan.resumed", "step.asking", "human.took_over", "decision.request", "targets"] },
         "plan_id": { "type": "string", "maxLength": 64 },
         "step": { "type": "integer", "minimum": 1, "maximum": 15 },
         "do": { "$ref": "#/$defs/Verb" },

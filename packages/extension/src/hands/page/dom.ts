@@ -103,6 +103,12 @@ export const CONTEXT = new Set(['heading', 'dialog', 'alertdialog', 'alert', 'st
 export function isVisible(el: Element): boolean {
   if (!el.isConnected) return false;
   if (el.closest('[aria-hidden="true"], [inert]')) return false;
+  return isPainted(el);
+}
+
+/** Whether the element can show up in a screenshot: has a box and is not hidden by CSS. */
+export function isPainted(el: Element): boolean {
+  if (!el.isConnected) return false;
   const html = el as HTMLElement;
   if (typeof html.checkVisibility === 'function' && !html.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true } as CheckVisibilityOptions)) {
     return false;

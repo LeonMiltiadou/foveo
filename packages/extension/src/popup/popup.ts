@@ -334,6 +334,8 @@ async function setHands(enabled: boolean): Promise<void> {
   try {
     const next = await chrome.runtime.sendMessage({ type: 'HANDS_SET', enabled }) as HandsView | undefined;
     if (next) renderHands(next);
+    // The switch on the main view hides with Hands off; a notice about that Off shows in Settings.
+    if (next && !next.enabled && next.error && !settingsOpen) openSettings();
   } finally {
     handsSwitch.disabled = false;
     handsLiveSwitch.disabled = false;

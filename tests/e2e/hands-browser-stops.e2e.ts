@@ -36,7 +36,8 @@ test('a browser confirm mid-plan stops it and nothing after runs', async () => {
     ],
   });
   expect(run.json).toMatchObject({ status: 'stopped', reason: 'dialog' });
-  expect(statuses(run.json)).toEqual(['ok', 'not_run', 'not_run']);
+  // The dialog report comes from the page, so the press that raised it is reported as unknown.
+  expect(statuses(run.json)).toEqual(['unknown', 'not_run', 'not_run']);
   expect(String(run.json.context)).toContain('Discard everything?');
   expect(dialogs).toEqual(['Discard everything?']);
   await expect(page.locator('#status')).toHaveText('Kept');
@@ -166,4 +167,22 @@ test('a custom combobox picks from its own list, never from another list with th
   await expect(page.locator('#status')).not.toHaveText('Base: Large');
   await page.close();
   expect(rig.pageErrors).toEqual([]);
+});
+
+test('a ref whose control changed is never taken as gone', async () => {
+  const page = await openLab(rig, 'widgets.html');
+  const first = await tool(rig, 'hands_look', {});
+  const refresh = refFor(first.text, /button "Refresh list"/);
+  // Same element, still on screen, new name: the old ref no longer proves which control it meant.
+  await page.evaluate(() => { document.getElementById('refresh')!.textContent = 'Reload list'; });
+  await tool(rig, 'hands_look', {});
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Check the old button is gone', request_id: 'changed-not-gone', pace: 'fast',
+    steps: [{ do: 'assert', expect: { gone: { ref: refresh } } }],
+  });
+  expect(run.json).toMatchObject({ status: 'stopped' });
+  expect(statuses(run.json)).toEqual(['failed']);
+  expect(String(run.json.context)).toContain('Foveo cannot tell');
+  await expect(page.getByRole('button', { name: 'Reload list' })).toBeVisible();
+  await page.close();
 });

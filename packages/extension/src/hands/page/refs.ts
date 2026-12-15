@@ -3,7 +3,7 @@
 
 import type { Target } from '../generated';
 import {
-  CONTEXT, INTERACTIVE, checkedOf, clean, composedChildren, composedParent, fingerprint, isSecure, isVisible,
+  CONTEXT, INTERACTIVE, checkedOf, clean, composedChildren, composedParent, fingerprint, isPainted, isSecure, isVisible,
   nameOf, roleOf, textOf, walk,
 } from './dom';
 import { isFoveoHost } from '../../shared/foveoRoot';
@@ -20,13 +20,9 @@ export function noteGeneration(gen: number): void {
   currentGen = gen;
   fingerprints.set(gen, new Map());
   for (const old of [...fingerprints.keys()]) if (old <= gen - KEEP_GENERATIONS) fingerprints.delete(old);
-  // Forget numbers whose element is gone or that no retained generation still lists.
-  const kept = new Set<number>();
-  for (const map of fingerprints.values()) for (const n of map.keys()) kept.add(n);
-  for (const [n, ref] of byNumber) {
-    const el = ref.deref();
-    if (!el || (!el.isConnected && !kept.has(n))) byNumber.delete(n);
-  }
+  // Forget numbers whose element the browser has collected. A detached element the page still holds
+  // keeps its number, so it resolves again if the page puts it back.
+  for (const [n, ref] of byNumber) if (!ref.deref()) byNumber.delete(n);
 }
 
 /** The element's stable number in this frame, recorded with its fingerprint in the current generation. */
@@ -46,7 +42,14 @@ export const refText = (n: number) => `g${currentGen}:e${n}`;
 
 export type Resolved =
   | { ok: true; el: Element; n: number }
-  | { ok: false; error: 'stale_ref' | 'ambiguous_target' | 'not_found'; candidates?: string[]; detail?: string };
+  | { ok: false; error: 'stale_ref' | 'ambiguous_target' | 'not_found'; candidates?: string[]; detail?: ResolveDetail };
+
+/**
+ * Why a target did not resolve, when that matters to a gone check. gone: the element has left the page.
+ * changed / bad_ref: the ref no longer proves which element it meant. incomplete: the search was cut short.
+ * too_large: a match was found but the search could not prove it is the only one.
+ */
+export type ResolveDetail = 'gone' | 'changed' | 'bad_ref' | 'incomplete' | 'too_large';
 
 /** A ref from this generation resolves directly; an older one gets one identity re-check. */
 export function byRef(ref: string): Resolved {
@@ -54,11 +57,13 @@ export function byRef(ref: string): Resolved {
   if (!match) return { ok: false, error: 'stale_ref', detail: 'bad_ref' };
   const gen = Number(match[1]);
   const n = Number(match[2]);
+  if (n >= nextNumber) return { ok: false, error: 'stale_ref', detail: 'bad_ref' };
+  // Issued here and no longer held (collected) or not in the page: that element is gone.
   const el = byNumber.get(n)?.deref();
-  if (!el || !el.isConnected) return { ok: false, error: 'stale_ref' };
+  if (!el || !el.isConnected) return { ok: false, error: 'stale_ref', detail: 'gone' };
   if (gen === currentGen) return { ok: true, el, n };
   const seen = fingerprints.get(gen)?.get(n);
-  if (!seen || seen !== fingerprint(el)) return { ok: false, error: 'stale_ref' };
+  if (!seen || seen !== fingerprint(el)) return { ok: false, error: 'stale_ref', detail: 'changed' };
   return { ok: true, el, n };
 }
 
@@ -141,9 +146,9 @@ export function resolveTarget(target: Target): Resolved {
     if (!lifted.includes(pick)) lifted.push(pick);
   }
   // A search cut short cannot prove a match is the only one (or the nth).
-  if (incomplete && lifted.length) {
-    return { ok: false, error: 'ambiguous_target', candidates: candidatesOut(lifted), detail: 'The page is too large to be sure this is the only match. Use a ref or a role and name.' };
-  }
+  if (incomplete && lifted.length) return { ok: false, error: 'ambiguous_target', candidates: candidatesOut(lifted), detail: 'too_large' };
+  // Nor can it prove there is no match at all.
+  if (incomplete) return { ok: false, error: 'not_found', detail: 'incomplete' };
   if (target.nth !== undefined) {
     const el = lifted[target.nth];
     return el ? { ok: true, el, n: register(el) } : { ok: false, error: 'not_found' };
@@ -313,18 +318,19 @@ export function look(args: LookArgs): LookOut {
 }
 
 /**
- * What a screenshot must black out, measured now: every visible secure field and every iframe in the
- * whole document, whatever a look's scope or outline pruning left out.
+ * What a screenshot must black out, measured now: every painted secure field and every iframe in the
+ * whole document, whatever a look's scope or outline pruning left out. Painted, not visible to
+ * assistive tech: aria-hidden or inert content still shows in the picture.
  */
 export function masks(): { href: string; secure: Array<[number, number, number, number]>; frames: FrameRect[]; vw: number; sx: number; sy: number } {
   const secure: Array<[number, number, number, number]> = [];
   const frames: FrameRect[] = [];
   for (const el of walk(document)) {
     if (el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement) {
-      if (isVisible(el)) frames.push({ src: (el as HTMLIFrameElement).src || 'about:srcdoc', rect: rectOf(el) });
+      if (isPainted(el)) frames.push({ src: (el as HTMLIFrameElement).src || 'about:srcdoc', rect: rectOf(el) });
       continue;
     }
-    if (isSecure(el) && isVisible(el)) secure.push(rectOf(el));
+    if (isSecure(el) && isPainted(el)) secure.push(rectOf(el));
   }
   return { href: location.href, secure, frames, vw: innerWidth, sx: scrollX, sy: scrollY };
 }

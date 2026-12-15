@@ -17,6 +17,8 @@
     <label>One-time code <input name="otp" autocomplete="one-time-code" inputmode="numeric" value="{{CANARY}}" /></label>
     <p id="backup-label" class="hint">Backup verification code</p>
     <input name="backup" aria-labelledby="backup-label" value="{{CANARY}}" />
+    <!-- Hidden from assistive tech but still painted: it must still be blacked out in a screenshot. -->
+    <label aria-hidden="true">Saved card <input name="savedcard" autocomplete="cc-number" value="{{CANARY}}" readonly /></label>
   </form>
   <form class="card" aria-label="Payment" onsubmit="return false">
     <label>Card number <input name="cardnumber" autocomplete="cc-number" value="{{CANARY}}" /></label>

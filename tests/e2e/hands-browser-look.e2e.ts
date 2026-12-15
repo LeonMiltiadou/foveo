@@ -117,6 +117,8 @@ const imageOf = (raw: Record<string, unknown>) =>
 
 test('secure fields carry no value in the outline and are blacked out in the image', async () => {
   const page = await openLab(rig, 'secure.html');
+  // Tall enough that every field is on screen in the picture.
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 1100 });
   const look = await tool(rig, 'hands_look', { image: 'window' });
   expect(JSON.stringify(look.raw)).not.toContain(rig.canary);
   // Password, one-time code, a code labelled through aria-labelledby, card number, CVC and gift card.
@@ -124,9 +126,13 @@ test('secure fields carry no value in the outline and are blacked out in the ima
   const image = imageOf(look.raw);
   expect(image?.mimeType).toBe('image/jpeg');
 
-  // Every secret field is solid ink in the picture, while the page around it stays light.
-  const fields = ['password', 'otp', 'backup', 'cardnumber', 'cvc', 'gift'];
+  // Every secret field is solid ink in the picture, while the page around it stays light. That includes
+  // a card field hidden from assistive tech (so not in the outline) that the page still paints.
+  const fields = ['password', 'otp', 'backup', 'cardnumber', 'cvc', 'gift', 'savedcard'];
   const boxes = await Promise.all(fields.map(async (name) => (await page.locator(`[name=${name}]`).boundingBox())!));
+  // Each field is on screen, so a dark sample is the mask and not an edge of the picture.
+  const height = await page.evaluate(() => innerHeight);
+  boxes.forEach((box, i) => expect(box.y + box.height, `${fields[i]} is below the fold`).toBeLessThan(height));
   const shot = await brightest(page, image!.data!, boxes);
   shot.boxes.forEach((value, i) => expect(value, `${fields[i]} is not blacked out`).toBeLessThan(120));
   expect(shot.page).toBeGreaterThan(600);
@@ -151,4 +157,15 @@ test('secure fields carry no value in the outline and are blacked out in the ima
   await widgets.close();
   await page.close();
   expect(rig.pageErrors).toEqual([]);
+});
+
+test('a crop around a ref that has left the page returns no picture, not the whole window', async () => {
+  const page = await openLab(rig, 'secure.html');
+  const look = await tool(rig, 'hands_look', {});
+  const pay = refFor(look.text, /button "Pay now"/);
+  await page.evaluate(() => document.getElementById('pay')!.remove());
+  const cropped = await tool(rig, 'hands_look', { image: { crop: pay } });
+  expect(imageOf(cropped.raw)).toBeUndefined();
+  expect(cropped.text).toContain('No image: that ref is no longer on the page.');
+  await page.close();
 });

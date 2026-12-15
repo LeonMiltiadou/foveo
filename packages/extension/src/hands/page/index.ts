@@ -13,8 +13,8 @@ export interface HandsPageApi {
   look: (args: LookArgs) => ReturnType<typeof look>;
   resolve: (args: { target: Target }) => ResolveOut;
   act: (args: ActArgs) => ReturnType<typeof act>;
-  expect: (args: { expect: Parameters<typeof checkExpect>[0] }) => string | undefined;
-  arm: (args: { on: boolean }) => boolean;
+  expect: (args: { expect: Parameters<typeof checkExpect>[0] }) => { passed: true } | { passed: false; detail: string };
+  arm: (args: { on: boolean }) => Promise<boolean>;
   pointer: (args: { on: boolean }) => boolean;
   pill: (args: PillState) => boolean;
   /** Hides Foveo's UI for a screenshot; on, it returns what to black out, measured at that moment. */
@@ -42,11 +42,13 @@ const api: HandsPageApi = {
     return { ok: true, ref: refText(found.n), role: info.role, name: info.name, fingerprint: fingerprint(found.el), secure: info.secure, foveo: info.foveo };
   },
   act,
-  expect: ({ expect }) => checkExpect(expect),
-  arm: ({ on }) => {
-    const armed = arm(on);
+  expect: ({ expect }) => {
+    const failed = checkExpect(expect);
+    return failed ? { passed: false, detail: failed } : { passed: true };
+  },
+  arm: async ({ on }) => {
     if (!on) bracket(null);
-    return armed === on;
+    return arm(on);
   },
   pointer: ({ on }) => {
     watchPointerMoves(on);

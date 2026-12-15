@@ -11,6 +11,9 @@ export type GuardMessage =
   | { type: 'pill'; action: string; seq?: number };
 
 let port: chrome.runtime.Port | null = null;
+/** The service worker answered on this port, so input reported here reaches it. */
+let ready = false;
+let onReady: Array<() => void> = [];
 let armed = false;
 /** Bumped on every human input; a step compares it before and after acting. */
 export let humanSeq = 0;
@@ -33,14 +36,39 @@ export function post(message: GuardMessage): void {
 }
 
 function connect(): void {
+  ready = false;
   try {
-    port = chrome.runtime.connect({ name: 'foveo-hands' });
-    port.onDisconnect.addListener(() => {
+    const opened = chrome.runtime.connect({ name: 'foveo-hands' });
+    port = opened;
+    opened.onMessage.addListener((message: { type?: string }) => {
+      if (message?.type !== 'ready' || port !== opened) return;
+      ready = true;
+      for (const wake of onReady.splice(0)) wake();
+    });
+    opened.onDisconnect.addListener(() => {
+      if (port !== opened) return;
       port = null;
+      ready = false;
     });
   } catch {
     port = null;
   }
+}
+
+/** Resolves true once the service worker has confirmed this frame's port (up to a second). */
+function confirmed(): Promise<boolean> {
+  if (ready) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const wake = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    const timer = setTimeout(() => {
+      onReady = onReady.filter((w) => w !== wake);
+      resolve(ready);
+    }, 1000);
+    onReady.push(wake);
+  });
 }
 
 /** The service worker stopped the plan: any step still running here ends at its next check. */
@@ -101,12 +129,21 @@ const onDialog = (event: Event) => {
   send({ type: 'dialog', kind, message: typeof message === 'string' ? message.slice(0, 200) : '' });
 };
 
-/** While a plan runs: listen for the person, and hold a port so the service worker stays awake. */
-export function arm(on: boolean): boolean {
+/**
+ * While a plan runs: listen for the person, and hold a port so the service worker stays awake.
+ * Arming counts only once the worker has confirmed the port: without it, the person's input could
+ * stop a step here but never pause the plan.
+ */
+export async function arm(on: boolean): Promise<boolean> {
+  setArmed(on);
+  return on ? confirmed() : true;
+}
+
+function setArmed(on: boolean): void {
   if (on === armed) {
     // A restarted service worker closed the port: open it again so input still reaches it.
     if (on && !port) connect();
-    return armed;
+    return;
   }
   armed = on;
   const opts = { capture: true, passive: true } as const;
@@ -134,14 +171,17 @@ export function arm(on: boolean): boolean {
       // Already gone.
     }
     port = null;
+    ready = false;
   }
-  return armed;
 }
 
 /** Pointer travel only counts while the plan is running; while asking or paused the person may move freely. */
 export function watchPointerMoves(on: boolean): void {
   watchPointer = on;
+  // A fresh baseline: travel while paused or asking never counts toward the next window.
   travel = 0;
+  lastX = NaN;
+  lastY = NaN;
 }
 
 export const isArmed = () => armed;

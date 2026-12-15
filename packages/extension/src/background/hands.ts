@@ -37,7 +37,8 @@ interface HandsStored {
 
 type Leave = { serverUrl: string; token: string };
 
-const LEAVE_PENDING = 'Off here. Foveo will also turn it off in the hub once it can reach it.';
+// Nothing runs in the background while Hands is off, so the retry needs this menu (or a browser restart).
+const LEAVE_PENDING = 'Off here. The hub turns off too the next time this menu opens with Foveo running.';
 const LEAVE_UNCONFIRMED = 'Off here. If the hub still has Hands on, run foveo hands config --disable.';
 
 export interface HandsState {
@@ -225,6 +226,10 @@ async function applySwitch(enabled: boolean): Promise<HandsState> {
 }
 
 export function stopActivePlan(): boolean {
+  if (!plan && starting) {
+    starting.early = 'stop_by_user';
+    return true;
+  }
   if (!plan) return false;
   plan.halt('stopped_by_user', 'stopped_by_user');
   return true;
@@ -319,14 +324,16 @@ function startLoop(): void {
   })();
 }
 
-async function hubPost(route: 'result' | 'event', body: unknown): Promise<void> {
+/** True when the hub accepted the post. */
+async function hubPost(route: 'result' | 'event', body: unknown): Promise<boolean> {
   const saved = await stored();
-  if (!saved.token || !saved.serverUrl) return;
-  await fetch(`${saved.serverUrl}/v1/hands/executor/${route}`, {
+  if (!saved.token || !saved.serverUrl) return false;
+  const response = await fetch(`${saved.serverUrl}/v1/hands/executor/${route}`, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
     headers: { Authorization: `Bearer ${saved.token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }).catch(() => undefined);
+  return Boolean(response?.ok);
 }
 
 const reply = (id: string, result: Record<string, unknown> | null, error?: string) =>
@@ -341,6 +348,9 @@ async function handle(command: ExecutorCommand, loop: number): Promise<void> {
       if (plan?.planId === command.plan_id) {
         if (command.action === 'stop') plan.halt('stopped', 'stopped');
         else plan.pause('agent');
+      } else if (starting?.planId === command.plan_id) {
+        // The run is still finding its tab: it applies this before arming anything.
+        starting.early = command.action === 'stop' ? 'stop' : starting.early ?? 'pause';
       }
     } else if (command.kind === 'decide') {
       if (plan?.planId === command.plan_id) plan.decided(command.step, command.decision);
@@ -454,19 +464,33 @@ async function call<K extends keyof Api>(tabId: number, frameId: number, name: K
   return undefined;
 }
 
-/** For async page operations: executeScript awaits a returned promise. */
-async function callAsync<K extends keyof Api>(tabId: number, frameId: number, name: K, args: Parameters<Api[K]>[0], ms: number): Promise<Awaited<ReturnType<Api[K]>> | 'timeout' | undefined> {
+/** The id of the document now loaded in a frame, if Chrome reports one. */
+async function documentOf(tabId: number, frameId: number): Promise<string | undefined> {
+  try {
+    const [first] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: () => 0 });
+    return first?.documentId;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * For async page operations: executeScript awaits a returned promise. With a document id the call
+ * goes only to that document; 'replaced' means the frame now holds another one and nothing ran.
+ */
+async function callAsync<K extends keyof Api>(tabId: number, frameId: number, name: K, args: Parameters<Api[K]>[0], ms: number, documentId?: string): Promise<Awaited<ReturnType<Api[K]>> | 'timeout' | 'replaced' | undefined> {
   let results;
   try {
     results = await withTimeout(chrome.scripting.executeScript({
-      target: { tabId, frameIds: [frameId] },
+      target: documentId ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [frameId] },
       func: async (fn: string, input: unknown) => {
         const hands = (window as unknown as { __foveoHands?: Record<string, (a: unknown) => unknown> }).__foveoHands;
         return hands ? await hands[fn](input) : undefined;
       },
       args: [name, args ?? null],
     }), ms);
-  } catch {
+  } catch (error) {
+    if (documentId && /document/i.test(String((error as Error)?.message ?? '')) && await documentOf(tabId, frameId) !== documentId) return 'replaced';
     return undefined;
   }
   if (results === 'timeout') return 'timeout';
@@ -614,7 +638,8 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
   };
   if (wantImage) {
     const image = await captureImage(tab, typeof input.image === 'object' ? input.image.crop : undefined);
-    if (image) result.image = image;
+    if (image === 'no_crop') result.outline = `${composed.outline}\n(No image: that ref is no longer on the page. Look again for a fresh ref.)`;
+    else if (image) result.image = image;
     else result.outline = `${composed.outline}\n(No image: bring the tab to the front and look again.)`;
   }
   return result;
@@ -629,7 +654,21 @@ type Masks = ReturnType<typeof pageMasks>;
  * are measured by every frame at capture time and again right after it; if the tab, the page or
  * the layout changed in between, no picture is returned.
  */
-async function captureImage(tab: chrome.tabs.Tab, crop?: string): Promise<string | undefined> {
+const capturing = new Map<number, Promise<unknown>>();
+
+/** One capture at a time per tab, so one capture's clean-up never shows Foveo's UI in another's picture. */
+function captureImage(tab: chrome.tabs.Tab, crop?: string): Promise<string | 'no_crop' | undefined> {
+  const tabId = tab.id!;
+  const next = (capturing.get(tabId) ?? Promise.resolve()).then(() => captureOnce(tab, crop), () => captureOnce(tab, crop));
+  const settled = next.catch(() => undefined);
+  capturing.set(tabId, settled);
+  void settled.then(() => {
+    if (capturing.get(tabId) === settled) capturing.delete(tabId);
+  });
+  return next;
+}
+
+async function captureOnce(tab: chrome.tabs.Tab, crop?: string): Promise<string | 'no_crop' | undefined> {
   const tabId = tab.id!;
   const front = async () => (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0];
   const before = await front();
@@ -669,26 +708,23 @@ async function captureImage(tab: chrome.tabs.Tab, crop?: string): Promise<string
   };
   for (const frame of top.frames) {
     const owners = children.filter((c) => c.href === frame.src);
-    // A frame Foveo cannot read, or cannot tell apart from another, is blacked out whole.
-    if (owners.length !== 1 || offsetFor(frame.src) === undefined) {
+    // A frame's own coordinates cannot be mapped onto the picture exactly (borders, padding, transforms),
+    // so a frame with anything to hide, or one Foveo cannot read or tell apart, is blacked out whole.
+    if (owners.length !== 1 || offsetFor(frame.src) === undefined || owners[0].secure.length || owners[0].frames.length) {
       masks.push(frame.rect);
-      continue;
     }
-    const [ox, oy] = frame.rect;
-    for (const r of owners[0].secure) masks.push([r[0] + ox, r[1] + oy, r[2], r[3]]);
-    for (const nested of owners[0].frames) masks.push([nested.rect[0] + ox, nested.rect[1] + oy, nested.rect[2], nested.rect[3]]);
   }
   let cropRect: Rect | undefined;
   if (crop) {
+    // A crop that cannot be placed returns no picture, never the whole window instead.
     const split = splitRef(crop);
-    if (split) {
-      const rect = await call(tabId, split.frameId, 'rect', { ref: split.local });
-      if (rect && rect !== 'timeout') {
-        const child = split.frameId ? measured.find((f) => f.frameId === split.frameId)?.result : undefined;
-        const offset = split.frameId ? (child ? offsetFor(child.href) : undefined) : [0, 0, 0, 0] as Rect;
-        cropRect = offset ? [rect[0] + offset[0] - 24, rect[1] + offset[1] - 24, rect[2] + 48, rect[3] + 48] : undefined;
-      }
-    }
+    if (!split) return 'no_crop';
+    const rect = await call(tabId, split.frameId, 'rect', { ref: split.local });
+    if (!rect || rect === 'timeout') return 'no_crop';
+    const child = split.frameId ? measured.find((f) => f.frameId === split.frameId)?.result : undefined;
+    const offset = split.frameId ? (child ? offsetFor(child.href) : undefined) : [0, 0, 0, 0] as Rect;
+    if (!offset) return 'no_crop';
+    cropRect = [rect[0] + offset[0] - 24, rect[1] + offset[1] - 24, rect[2] + 48, rect[3] + 48];
   }
   const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
   const scale = bitmap.width / Math.max(1, top.vw);
@@ -790,7 +826,8 @@ class ActivePlan {
   /** Frames whose input guard acknowledged arming. */
   armed = new Set<number>();
   /** The hub has heard the person's Resume before the plan sends anything else. */
-  resumed: Promise<void> = Promise.resolve();
+  /** Settles true once the hub has accepted the person's Resume. */
+  resumed: Promise<boolean> = Promise.resolve(true);
   readonly finished: Promise<void>;
   done!: () => void;
 
@@ -859,7 +896,13 @@ class ActivePlan {
     if (this.gate !== 'paused') return;
     this.gate = 'running';
     this.pausedBy = undefined;
-    this.resumed = hubPost('event', { kind: 'plan.resumed', plan_id: this.planId, step: this.cursor + 1 });
+    this.resumed = (async () => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (await hubPost('event', { kind: 'plan.resumed', plan_id: this.planId, step: this.cursor + 1 })) return true;
+        await sleep(500);
+      }
+      return false;
+    })();
     void call(this.tabId, 0, 'pointer', { on: true }, 1500);
     this.wake();
   }
@@ -987,7 +1030,7 @@ async function arm(active: ActivePlan): Promise<boolean> {
 /** The frame about to act must be listening for the person, or the step does not run. */
 async function armFrame(active: ActivePlan, frameId: number): Promise<boolean> {
   if (active.armed.has(frameId)) return true;
-  const ok = await call(active.tabId, frameId, 'arm', { on: true }, 2000);
+  const ok = await callAsync(active.tabId, frameId, 'arm', { on: true }, 2000);
   if (ok === true) active.armed.add(frameId);
   return ok === true;
 }
@@ -1056,7 +1099,9 @@ function localizeStep(step: Step, frameId: number | undefined): { step: Step; fr
   return crossed ? undefined : { step: copy, frameId: frame };
 }
 
-let starting = false;
+/** A run that is still finding its tab, and any Stop or Pause that arrived meanwhile. */
+type Starting = { planId: string; early?: 'stop' | 'stop_by_user' | 'pause' };
+let starting: Starting | null = null;
 
 async function run(command: RunCommand, loop: number): Promise<void> {
   const results: StepResult[] = command.plan.steps.map((_, i) => ({ i: i + 1, status: 'not_run' }));
@@ -1065,26 +1110,31 @@ async function run(command: RunCommand, loop: number): Promise<void> {
     ...(context ? { context: context.slice(0, 15_900) } : {}),
   });
   if (plan || starting) return void finish('error', 'busy');
-  starting = true;
+  const pending: Starting = { planId: command.plan_id };
+  starting = pending;
   let tab: chrome.tabs.Tab;
   try {
     // Run where the hub previewed and approved, never on whatever tab is in front now.
     const bound = command.binding;
     tab = bound?.tab !== undefined ? await chrome.tabs.get(bound.tab) : await pickTab(command.plan.target);
     if (bound?.origin && originOf(tab.url) !== bound.origin) {
-      starting = false;
+      starting = null;
       return void finish('stopped', 'origin_changed', 'The tab is no longer on the site that was approved. Look again.');
     }
   } catch {
-    starting = false;
+    starting = null;
     return void finish('error', 'no_tab');
   }
-  starting = false;
+  starting = null;
   // Hands was switched off while the tab was being picked: nothing starts.
   if (state.loop !== loop) return void finish('stopped', 'hands_off');
+  // A Stop that arrived while the tab was being picked: nothing starts.
+  if (pending.early === 'stop') return void finish('stopped', 'stopped', 'Stopped. Nothing ran.');
+  if (pending.early === 'stop_by_user') return void finish('stopped_by_user', 'stopped_by_user', 'The person stopped the plan. Nothing ran.');
   if (blocked(tab.url)) return void finish('denied', 'browser_page', REASON_TEXT.browser_page);
   const active = new ActivePlan(command, tab.id!);
   plan = active;
+  if (pending.early === 'pause') active.pause('agent');
   let url = stripHash(tab.url);
   let origin = originOf(tab.url);
   let stop: { status: FinalStatus; reason: string; detail?: string; candidates?: string[]; find?: string } | undefined;
@@ -1106,7 +1156,11 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         continue;
       }
       if (active.is('stopped')) break;
-      await active.resumed;
+      // The hub must know the plan is running again before the next step goes out.
+      if (!(await active.resumed)) {
+        stop = { status: 'error', reason: 'hub_unreachable', detail: 'Foveo could not tell the hub the plan resumed, so it stopped.' };
+        break;
+      }
       const index = active.cursor;
       const n = index + 1;
       const step = active.steps[index];
@@ -1121,6 +1175,8 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         stop = { status: 'stopped', reason: originOf(current.url) === origin ? 'url_changed' : 'origin_changed' };
         break;
       }
+      // The document checked here is the one the step may act on; a replacement (even at the same address) stops it.
+      const topDoc = await documentOf(active.tabId, 0);
 
       // Resolve the target now, at the moment the step runs.
       let frameId = 0;
@@ -1177,6 +1233,8 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         }
         if (decision === 'ask_human') {
           if (localRef) void call(active.tabId, frameId, 'mark', { ref: localRef }, 1500).catch(() => undefined);
+          // The plan now waits on the person, whichever approval mode sent the step here.
+          void hubPost('event', { kind: 'step.asking', plan_id: active.planId, step: n, do: step.do });
           const answer = await active.askPill(askText(step, name));
           if (answer === 'stop' || active.is('stopped')) {
             if (!active.is('stopped')) {
@@ -1199,9 +1257,19 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         stop = { status: 'stopped', reason: 'step_failed', detail: 'A check inside a step must look in the same frame as the step.' };
         break;
       }
+      if (step.do === 'open' && localized.frameId !== undefined) {
+        // The check runs on the page that opens, which has none of this page's frames.
+        stop = { status: 'stopped', reason: 'step_failed', detail: 'A check after open cannot use a ref from a frame. Use a role and name.' };
+        break;
+      }
       if (!target && localized.frameId !== undefined) frameId = localized.frameId;
       if (step.do !== 'open' && !(await armFrame(active, frameId))) {
         stop = { status: 'stopped', reason: 'page_unresponsive' };
+        break;
+      }
+      const actDoc = step.do === 'open' ? undefined : frameId === 0 ? topDoc : await documentOf(active.tabId, frameId);
+      if (topDoc && await documentOf(active.tabId, 0) !== topDoc) {
+        stop = { status: 'stopped', reason: 'url_changed' };
         break;
       }
 
@@ -1219,17 +1287,24 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       } else {
         const deadline = step.do === 'wait' ? Math.min(step.ms ?? 10_000, 10_000) + 3000 : step.do === 'type' ? 8000 + step.text.length * 20 : 8000;
         const dialogSeen = active.changed(deadline + 500).then(() => 'signal' as const);
-        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, ref: localRef, fingerprint, pace: active.pace }, deadline);
+        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, ref: localRef, fingerprint, pace: active.pace }, deadline, actDoc);
         let raced = await Promise.race([acting, dialogSeen]);
         if (raced === 'signal' && !active.dialog) raced = await withTimeout(acting, active.is('stopped') ? 1500 : deadline) as typeof raced;
+        if (raced === 'replaced') {
+          // The page swapped in another document before the step reached it: nothing ran.
+          results[index] = { i: n, status: 'not_run' };
+          stop = { status: 'stopped', reason: 'url_changed' };
+          break;
+        }
         out = raced === 'signal' ? undefined : raced as ActOut | 'timeout' | undefined;
       }
       const ms = Date.now() - started;
 
-      // A browser dialog opened during the step: the click landed, the person answers the dialog.
+      // The page reported a browser dialog. The report comes from page code, so it proves nothing about
+      // the step: stop, and call the step unknown. The person answers the dialog.
       if (active.dialog) {
-        results[index] = { i: n, status: 'ok', effect: 'unverified', ms };
-        void hubPost('event', { kind: 'step.finished', plan_id: active.planId, step: n, do: step.do, status: 'ok', effect: 'unverified', ms });
+        results[index] = { i: n, status: 'unknown', ms };
+        void hubPost('event', { kind: 'step.finished', plan_id: active.planId, step: n, do: step.do, status: 'unknown', ms });
         stop = { status: 'stopped', reason: 'dialog', detail: `A browser ${active.dialog.kind} opened: "${active.dialog.message}". The person can answer it; look again afterwards.` };
         break;
       }
@@ -1300,14 +1375,15 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       }
       if (step.do === 'open' && 'expect' in localized.step && localized.step.expect) {
         // An inline check on open runs on the page it opened.
-        const failed = await call(active.tabId, 0, 'expect', { expect: (localized.step as Extract<Step, { do: 'open' }>).expect! }, 4000);
-        if (failed === 'timeout') {
+        const checked = await call(active.tabId, 0, 'expect', { expect: (localized.step as Extract<Step, { do: 'open' }>).expect! }, 4000);
+        // No reply means no check ran, which is never a pass.
+        if (!checked || checked === 'timeout') {
           stop = { status: 'stopped', reason: 'page_unresponsive' };
           break;
         }
-        if (failed) {
+        if (!checked.passed) {
           results[index] = { ...results[index], status: 'failed' };
-          stop = { status: 'stopped', reason: 'expect_failed', detail: failed };
+          stop = { status: 'stopped', reason: 'expect_failed', detail: checked.detail };
           break;
         }
       }
@@ -1393,6 +1469,17 @@ async function resolveStep(active: ActivePlan, target: Target): Promise<
 
 function onPort(port: chrome.runtime.Port): void {
   if (port.name !== 'foveo-hands') return;
+  // The page counts itself armed only after this, so its input is known to reach the worker.
+  try {
+    port.postMessage({ type: 'ready' });
+  } catch {
+    return;
+  }
+  port.onDisconnect.addListener(() => {
+    const active = plan;
+    const frameId = port.sender?.frameId;
+    if (active && port.sender?.tab?.id === active.tabId && frameId !== undefined) active.armed.delete(frameId);
+  });
   port.onMessage.addListener((message: GuardMessage) => {
     // OK on a hand-back clears the frame, which may sit in a child frame.
     if (message.type === 'pill' && message.action === 'dismiss' && port.sender?.tab?.id !== undefined) {

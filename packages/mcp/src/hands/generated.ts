@@ -96,7 +96,7 @@ export const HANDS_RULES = {
   }
 } as const;
 
-export const HANDS_EVENTS = ["plan.received","plan.previewed","decision.needed","decision.made","plan.started","step.started","step.finished","plan.paused","plan.resumed","human.took_over","plan.finished","executor.connected","executor.disconnected"] as const;
+export const HANDS_EVENTS = ["plan.received","plan.previewed","decision.needed","decision.made","plan.started","step.started","step.finished","plan.paused","plan.resumed","step.asking","human.took_over","plan.finished","executor.connected","executor.disconnected"] as const;
 
 export const HANDS_ROUTES = [
   {
@@ -225,7 +225,7 @@ export type Decision = z.output<typeof DecisionSchema>;
 export const StopActionSchema = z.enum(["pause","stop"]);
 export type StopAction = z.output<typeof StopActionSchema>;
 
-export const EventKindSchema = z.enum(["plan.received","plan.previewed","decision.needed","decision.made","plan.started","step.started","step.finished","plan.paused","plan.resumed","human.took_over","plan.finished","executor.connected","executor.disconnected"]);
+export const EventKindSchema = z.enum(["plan.received","plan.previewed","decision.needed","decision.made","plan.started","step.started","step.finished","plan.paused","plan.resumed","step.asking","human.took_over","plan.finished","executor.connected","executor.disconnected"]);
 export type EventKind = z.output<typeof EventKindSchema>;
 
 /** Generation-stamped element ref from hands_look: g<look>:e<element> or g<look>:f<frame>:e<element>. */
@@ -574,9 +574,9 @@ export const ExecutorResultSchema = z.strictObject({
 }).describe("The executor's answer to one command. result is checked against LookResult, PreviewResult or RunResult by command kind.");
 export type ExecutorResult = z.output<typeof ExecutorResultSchema>;
 
-/** Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. */
+/** Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step, so the plan reads waiting until the next step starts. */
 export const ExecutorEventSchema = z.strictObject({
-  kind: z.enum(["step.started","step.finished","plan.paused","plan.resumed","human.took_over","decision.request","targets"]),
+  kind: z.enum(["step.started","step.finished","plan.paused","plan.resumed","step.asking","human.took_over","decision.request","targets"]),
   plan_id: z.string().max(64).optional(),
   step: z.number().int().min(1).max(15).optional(),
   do: VerbSchema.optional(),
@@ -586,7 +586,7 @@ export const ExecutorEventSchema = z.strictObject({
   ms: z.number().int().min(0).optional(),
   reason: z.string().max(64).optional(),
   targets: z.array(ControlTargetSchema).max(200).optional(),
-}).describe("Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause.");
+}).describe("Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step, so the plan reads waiting until the next step starts.");
 export type ExecutorEvent = z.output<typeof ExecutorEventSchema>;
 
 export const HANDS_TOOLS = [

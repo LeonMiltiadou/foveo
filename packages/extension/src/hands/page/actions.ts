@@ -257,9 +257,10 @@ function optionMatch(select: HTMLSelectElement, want: string): HTMLOptionElement
 function presence(target: Target): 'present' | 'gone' | 'unsure' {
   const found = resolveTarget(target);
   if (found.ok) return isVisible(found.el) ? 'present' : 'gone';
-  if (found.error === 'not_found') return 'gone';
-  // A ref whose element left the page is gone; a malformed ref or a lost scope says nothing.
-  if (found.error === 'stale_ref' && 'ref' in target && found.detail !== 'bad_ref') return 'gone';
+  // A search cut short proves nothing either way.
+  if (found.error === 'not_found') return found.detail === 'incomplete' ? 'unsure' : 'gone';
+  // Only a ref whose element has left the page is gone. A changed or unknown ref, or a lost scope, says nothing.
+  if (found.error === 'stale_ref' && 'ref' in target && found.detail === 'gone') return 'gone';
   return 'unsure';
 }
 
@@ -287,7 +288,7 @@ export function checkExpect(expect: Expect | undefined, el?: Element): string | 
   if (expect.gone) {
     const state = presence(expect.gone);
     if (state === 'present') return 'expected gone: still there';
-    if (state === 'unsure') return 'expected gone: the target is ambiguous or its scope is gone';
+    if (state === 'unsure') return 'expected gone: Foveo cannot tell (the ref changed, the target is ambiguous, or the page is too large to search)';
   }
   if (expect.text && !renderedText(100_000).toLowerCase().includes(expect.text.toLowerCase())) {
     return 'expected text not found';

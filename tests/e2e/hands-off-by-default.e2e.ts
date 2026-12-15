@@ -122,10 +122,10 @@ test('an Off the hub missed stays pending, says so, and reaches the hub once it 
   await popup.goto(`chrome-extension://${rig.browser.extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
   await popup.locator('#hands-live .switch').click();
   await expect(popup.locator('#hands-live')).toBeHidden();
-  await popup.locator('#settings-btn').click();
+  // The notice is about that Off, so Settings opens to show it.
   await expect(popup.locator('#hands-switch')).not.toBeChecked();
   await expect(popup.locator('#hands-note')).toBeVisible();
-  await expect(popup.locator('#hands-note')).toHaveText('Off here. Foveo will also turn it off in the hub once it can reach it.');
+  await expect(popup.locator('#hands-note')).toHaveText('Off here. The hub turns off too the next time this menu opens with Foveo running.');
   await popup.close();
   // The leave is kept for that hub until it answers.
   const pending = await rig.browser.serviceWorker.evaluate(() => chrome.storage.local.get('foveoHands'));

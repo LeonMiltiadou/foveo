@@ -561,6 +561,8 @@ export class HandsHub {
       plan.stopping = undefined;
       this.setStatus(plan, 'running');
     }
+    // The pill is asking the person (built-in approval, or an external decider said ask_human): the plan waits on them.
+    if (input.kind === 'step.asking' && plan.status === 'running' && !plan.stopping) this.setStatus(plan, 'waiting', 'asking_in_pill');
     // After a question in the pill, the next step starting means the person answered it.
     if (input.kind === 'step.started' && plan.status === 'waiting' && !plan.stopping) this.setStatus(plan, 'running');
     if (input.kind === 'step.started' && input.step) plan.steps[input.step - 1] = { i: input.step, status: 'unknown' };
