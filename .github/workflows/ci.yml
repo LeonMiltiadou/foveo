@@ -22,6 +22,10 @@ jobs:
   mac-app:
     runs-on: macos-15
     timeout-minutes: 20
+    env:
+      # The tests that put a real window on screen hold the main thread for most of a run, so they get a step
+      # of their own. Keep this list in step with `VisibleScreenTests.enabled` in apps/mac/Tests.
+      ON_SCREEN_TESTS: plansOnANativeWindowThroughRealAccessibility|tryItOnASampleFillsTheWholeForm|pillAndBracketsStayOutOfCaptures
     defaults:
       run:
         working-directory: apps/mac
@@ -40,4 +44,7 @@ jobs:
         working-directory: .
       - run: swift build
       - run: swift build -c release
-      - run: swift test
+      - name: swift test (everything else)
+        run: swift test --skip "$ON_SCREEN_TESTS"
+      - name: swift test (on-screen tests)
+        run: swift test --filter "$ON_SCREEN_TESTS"

@@ -3,7 +3,8 @@ import Testing
 
 /// Tests that must put something real on screen (a lab window, the Hands pill) run on CI and when asked
 /// for with `FOVEO_VISIBLE_TESTS=1`. A plain local `swift test` skips them, so it never pops a window,
-/// flashes a HUD, or takes focus from whoever is working.
+/// flashes a HUD, or takes focus from whoever is working. CI runs them in a step of their own, so they don't
+/// hold the main thread while the rest of the suite runs: name each one in `ON_SCREEN_TESTS` in ci.yml.
 enum VisibleScreenTests {
     static let enabled: Bool = isEnabled(ProcessInfo.processInfo.environment)
 
