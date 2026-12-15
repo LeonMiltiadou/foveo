@@ -52,8 +52,11 @@ final class LocalHub: @unchecked Sendable {
         // Tests may only create an isolated, ephemeral loopback listener.
         let isolated = port == 0 && store.directory.resolvingSymlinksInPath().path.hasPrefix(
             FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/")
-        let allowed = await MainActor.run { Outside.allows("local-hub") }
-        guard isolated || allowed else { throw BridgeError.unreachable }
+        // An isolated test hub never waits on the main actor for a check that does not apply to it.
+        if !isolated {
+            let allowed = await MainActor.run { Outside.allows("local-hub") }
+            guard allowed else { throw BridgeError.unreachable }
+        }
         return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {

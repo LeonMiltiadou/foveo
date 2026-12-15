@@ -22,7 +22,8 @@ struct HandsAgentConnectTests {
         #expect(S.loopbackAction(eyesIsRemote: false, enabled: false, running: true) == .none)
     }
 
-    @Test(.timeLimit(.minutes(1))) func remoteEyesHubStartsLoopbackHandsAndStopsItWhenHandsTurnsOff() async throws {
+    // The main actor is shared with CI's on-screen Accessibility tests, which hold it for a while.
+    @Test(.timeLimit(.minutes(2))) func remoteEyesHubStartsLoopbackHandsAndStopsItWhenHandsTurnsOff() async throws {
         let folder = try TempFolder()
         let directory = folder.url.appendingPathComponent(".foveo")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -69,7 +70,7 @@ struct HandsAgentConnectTests {
 
     // MARK: Live MCP handshakes
 
-    @Test(.timeLimit(.minutes(1))) func handshakeTracksClientAndWhetherItsToolListHoldsHands() async throws {
+    @Test(.timeLimit(.minutes(1))) nonisolated func handshakeTracksClientAndWhetherItsToolListHoldsHands() async throws {
         let hub = try await HandsTestHub()
         defer { hub.stop() }
         let url = hub.inbox.url, token = hub.inbox.client.token
@@ -107,7 +108,7 @@ struct HandsAgentConnectTests {
 
     // MARK: notifications/tools/list_changed
 
-    @Test(.timeLimit(.minutes(1))) func httpStreamHearsToolsListChangedWhenHandsFlips() async throws {
+    @Test(.timeLimit(.minutes(1))) nonisolated func httpStreamHearsToolsListChangedWhenHandsFlips() async throws {
         let hub = try await HandsTestHub()
         defer { hub.stop() }
         let url = hub.inbox.url, token = hub.inbox.client.token
@@ -129,7 +130,7 @@ struct HandsAgentConnectTests {
         #expect(try await MCPWire.nextData(&lines)?["method"] as? String == "notifications/tools/list_changed")
     }
 
-    @Test(.timeLimit(.minutes(1))) func stdioRelayPushesToolsListChangedWhenHandsFlips() async throws {
+    @Test(.timeLimit(.minutes(1))) nonisolated func stdioRelayPushesToolsListChangedWhenHandsFlips() async throws {
         let hub = try await HandsTestHub()
         defer { hub.stop() }
         let process = Process()
@@ -169,7 +170,7 @@ struct HandsAgentConnectTests {
         #expect(process.terminationStatus == 0)
     }
 
-    @Test func relayWatchReadsOnlyWhatTheHubWouldShow() {
+    @Test nonisolated func relayWatchReadsOnlyWhatTheHubWouldShow() {
         func visible(_ json: String?) -> Bool { HandsToolsWatch.toolsVisible(json.map { Data($0.utf8) }) }
         #expect(visible(#"{"enabled":true}"#))
         #expect(visible(#"{"enabled":true,"clients":"mcp"}"#))
@@ -290,7 +291,7 @@ enum MCPWire {
 
 /// Newline-delimited JSON from a pipe, one message at a time. The blocking read runs off the main actor,
 /// so a slow child process never stalls the other tests that need it.
-final class LineReader {
+final class LineReader: @unchecked Sendable {
     private let handle: FileHandle
     private var buffer = Data()
     init(_ handle: FileHandle) { self.handle = handle }
@@ -302,8 +303,11 @@ final class LineReader {
                 buffer = Data(buffer[(end + 1)...])
                 return try #require(JSONSerialization.jsonObject(with: line) as? JSONObject)
             }
+            // A GCD thread, not one of the few cooperative threads the rest of the suite runs on.
             let handle = handle
-            let chunk = await Task.detached { handle.availableData }.value
+            let chunk = await withCheckedContinuation { done in
+                DispatchQueue.global(qos: .utility).async { done.resume(returning: handle.availableData) }
+            }
             try #require(!chunk.isEmpty)
             buffer.append(chunk)
         }
