@@ -7,6 +7,14 @@ import Testing
 final class RawClient: @unchecked Sendable {
     let fd: Int32
     private var buffer = Data()
+    // Blocking reads run here, never on Swift's small cooperative pool, so they cannot starve other async tests.
+    private static let io = DispatchQueue(label: "foveo.tests.raw-client", attributes: .concurrent)
+
+    private func blocking<T: Sendable>(_ work: @escaping @Sendable (RawClient) -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            Self.io.async { continuation.resume(returning: work(self)) }
+        }
+    }
 
     init(port: UInt16, receiveBuffer: Int32? = nil) throws {
         fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -31,7 +39,9 @@ final class RawClient: @unchecked Sendable {
     }
 
     /// New bytes, an empty Data at end of stream, or nil if nothing arrived in time.
-    func read(timeout: TimeInterval) -> Data? {
+    func read(timeout: TimeInterval) async -> Data? { await blocking { $0.readNow(timeout: timeout) } }
+
+    private func readNow(timeout: TimeInterval) -> Data? {
         var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         guard poll(&poller, 1, Int32(timeout * 1000)) > 0 else { return nil }
         var bytes = [UInt8](repeating: 0, count: 64 * 1024)
@@ -40,7 +50,11 @@ final class RawClient: @unchecked Sendable {
     }
 
     /// Reads until the text appears, the stream ends or time runs out. Returns what was read, through the text.
-    func read(until marker: String, timeout: TimeInterval = 3) -> String {
+    func read(until marker: String, timeout: TimeInterval = 3) async -> String {
+        await blocking { $0.readNow(until: marker, timeout: timeout) }
+    }
+
+    private func readNow(until marker: String, timeout: TimeInterval) -> String {
         let needle = Data(marker.utf8)
         let end = Date().addingTimeInterval(timeout)
         var from = buffer.startIndex
@@ -51,7 +65,7 @@ final class RawClient: @unchecked Sendable {
                 return text
             }
             from = max(buffer.startIndex, buffer.endIndex - needle.count + 1)
-            guard Date() < end, let chunk = read(timeout: max(0.01, end.timeIntervalSinceNow)), !chunk.isEmpty else { break }
+            guard Date() < end, let chunk = readNow(timeout: max(0.01, end.timeIntervalSinceNow)), !chunk.isEmpty else { break }
             buffer.append(chunk)
         }
         defer { buffer = Data() }
@@ -59,10 +73,12 @@ final class RawClient: @unchecked Sendable {
     }
 
     /// True once the server has closed its end.
-    func sawEnd(timeout: TimeInterval = 3) -> Bool {
+    func sawEnd(timeout: TimeInterval = 3) async -> Bool { await blocking { $0.sawEndNow(timeout: timeout) } }
+
+    private func sawEndNow(timeout: TimeInterval) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
-            guard let chunk = read(timeout: max(0.01, end.timeIntervalSinceNow)) else { continue }
+            guard let chunk = readNow(timeout: max(0.01, end.timeIntervalSinceNow)) else { continue }
             if chunk.isEmpty { return true }
         }
         return false
@@ -205,7 +221,7 @@ func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) async -> B
         #expect(stopTimes.min()! < .milliseconds(100) && stopTimes.max()! < .seconds(2), "stop took \(stopTimes) with a poll parked")
 
         // The stop is what finished the parked poll, and it is the poll's answer.
-        let answer = poll.read(until: "\"kind\":\"stop\"")
+        let answer = await poll.read(until: "\"kind\":\"stop\"")
         #expect(answer.hasPrefix("HTTP/1.1 200") && answer.hasSuffix("\"kind\":\"stop\""))
         #expect(await eventually { provider.ends == [.completed] })
     }
@@ -218,11 +234,11 @@ func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) async -> B
         let poll = try fixture.client()
         let started = ContinuousClock.now
         poll.send(fixture.request("GET", "/v1/hands/executor/poll"))
-        let answer = poll.read(until: "\r\n\r\n")
+        let answer = await poll.read(until: "\r\n\r\n")
         #expect(answer.hasPrefix("HTTP/1.1 204"))
         #expect(ContinuousClock.now - started < .seconds(3))
         #expect(await eventually { provider.ends == [.timedOut] })
-        #expect(poll.sawEnd())
+        #expect(await poll.sawEnd())
     }
 
     @Test(.timeLimit(.minutes(1))) func aParkedPollThatDisconnectsIsForgotten() async throws {
@@ -257,14 +273,14 @@ func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) async -> B
         // The next long-lived one is refused rather than crowding anything out.
         let extra = try fixture.client()
         extra.send(fixture.request("GET", "/v1/hands/events"))
-        #expect(extra.read(until: "\r\n\r\n").hasPrefix("HTTP/1.1 503"))
+        #expect(await extra.read(until: "\r\n\r\n").hasPrefix("HTTP/1.1 503"))
         #expect(try await fixture.http("GET", "/health").status == 200)
         // A freed slot is reusable.
         provider.parked.first?.complete(HubResponse(status: 204))
         #expect(await eventually { provider.ends.contains(.completed) })
         let again = try fixture.client()
         again.send(fixture.request("GET", "/v1/hands/events"))
-        #expect(again.read(until: "\r\n\r\n").contains("text/event-stream"))
+        #expect(await again.read(until: "\r\n\r\n").contains("text/event-stream"))
         withExtendedLifetime(held) {}
     }
 
@@ -274,7 +290,7 @@ func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) async -> B
         let provider = try #require(fixture.provider)
         let reader = try fixture.client()
         reader.send(fixture.request("GET", "/v1/hands/events"))
-        let head = reader.read(until: "\r\n\r\n")
+        let head = await reader.read(until: "\r\n\r\n")
         #expect(head.hasPrefix("HTTP/1.1 200"))
         #expect(head.contains("Content-Type: text/event-stream"))
         #expect(!head.contains("Content-Length"))
@@ -284,15 +300,15 @@ func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) async -> B
         // The stream is exempt from the ordinary 30 second cap and does not hold up other requests.
         #expect(try await fixture.http("GET", "/health").status == 200)
         #expect(stream.send(event: "plan.started", data: "one", id: "1"))
-        #expect(reader.read(until: "data: one\n\n") == "id: 1\nevent: plan.started\ndata: one\n\n")
-        #expect(reader.read(timeout: 0.2) == nil, "nothing more should arrive until the next event")
+        #expect(await reader.read(until: "data: one\n\n") == "id: 1\nevent: plan.started\ndata: one\n\n")
+        #expect(await reader.read(timeout: 0.2) == nil, "nothing more should arrive until the next event")
         try await Task.sleep(for: .milliseconds(300))
         #expect(stream.send(data: "two\nlines", id: "2"))
-        #expect(reader.read(until: "data: lines\n\n") == "id: 2\ndata: two\ndata: lines\n\n")
+        #expect(await reader.read(until: "data: lines\n\n") == "id: 2\ndata: two\ndata: lines\n\n")
         #expect(try await fixture.http("GET", "/health").status == 200)
 
         stream.close()
-        #expect(reader.sawEnd())
+        #expect(await reader.sawEnd())
         #expect(await eventually { provider.ends == [.completed] })
         #expect(!stream.send(data: "after"))
     }
@@ -304,7 +320,7 @@ func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) async -> B
         do {
             let reader = try fixture.client()
             reader.send(fixture.request("GET", "/v1/hands/events"))
-            _ = reader.read(until: "\r\n\r\n")
+            _ = await reader.read(until: "\r\n\r\n")
             #expect(await eventually { provider.streams.count == 1 })
         }
         #expect(await eventually { provider.ends == [.disconnected] })
@@ -320,12 +336,12 @@ func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) async -> B
 
         let healthy = try fixture.client()
         healthy.send(fixture.request("GET", "/v1/hands/events"))
-        _ = healthy.read(until: "\r\n\r\n")
+        _ = await healthy.read(until: "\r\n\r\n")
         let stalled = try fixture.client(receiveBuffer: 2048)
         stalled.send(fixture.request("GET", "/v1/hands/events"))
         #expect(await eventually { provider.streams.count == 2 })
         // The stalled reader never reads again. The healthy one keeps up.
-        let received = Task.detached { healthy.read(until: "healthy-marker", timeout: 20).contains("healthy-marker") }
+        let received = Task.detached { await healthy.read(until: "healthy-marker", timeout: 20).contains("healthy-marker") }
 
         let payload = String(repeating: "x", count: 16 * 1024)
         var times = [Duration]()
@@ -371,8 +387,8 @@ func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) async -> B
         defer { fixture.hub.stop() }
         let reader = try fixture.client()
         reader.send(fixture.request("GET", "/v1/hands/events"))
-        _ = reader.read(until: "\r\n\r\n")
-        #expect(reader.read(until: ": keepalive\n\n", timeout: 3) == ": keepalive\n\n")
+        _ = await reader.read(until: "\r\n\r\n")
+        #expect(await reader.read(until: ": keepalive\n\n", timeout: 3) == ": keepalive\n\n")
     }
 
     @Test(.timeLimit(.minutes(1))) func stoppingTheHubEndsParkedAndStreamingConnections() async throws {
@@ -385,7 +401,9 @@ func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) async -> B
         #expect(await eventually { provider.parked.count == 1 && provider.streams.count == 1 })
         fixture.hub.stop()
         #expect(provider.ends == [.shutdown, .shutdown])
-        #expect(poll.sawEnd() && events.sawEnd())
+        let pollEnded = await poll.sawEnd()
+        let eventsEnded = await events.sawEnd()
+        #expect(pollEnded && eventsEnded)
     }
 
     @Test func ordinaryRequestsStillCloseAfterOneAnswerAndKeepTheirHeaders() async throws {
@@ -393,9 +411,9 @@ func eventually(_ seconds: TimeInterval = 3, _ condition: () -> Bool) async -> B
         defer { fixture.hub.stop() }
         let client = try fixture.client()
         client.send(fixture.request("GET", "/health"))
-        let answer = client.read(until: "\"ok\":true")
+        let answer = await client.read(until: "\"ok\":true")
         #expect(answer.hasPrefix("HTTP/1.1 200"))
         #expect(answer.contains("Connection: close") && answer.contains("Content-Length:"))
-        #expect(client.sawEnd())
+        #expect(await client.sawEnd())
     }
 }
