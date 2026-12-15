@@ -107,7 +107,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the repository layout and pull reques
 
 - `npm run dev` starts the web app. Its build packages the extension download. On Vercel, use the repository root with Node.js 22.x. Run `npm ci` and `npm run build` so both workspaces are available. Serve only `apps/web/dist`. Deploy the tested commit explicitly (automatic Git deployments are disabled in `vercel.json`).
 - `npm test` builds the TypeScript projects and runs the [end-to-end suite](tests/e2e). Install Chromium first with `npx playwright install --with-deps chromium`. Headless Linux also needs Xvfb.
-- In `apps/mac`, `swift test` runs against the built Node bridge on an ephemeral loopback port with a temporary store. The release build enables a hidden Dev app check that leaves the desktop and clipboard alone.
+- In `apps/mac`, `swift test` runs against the built Node bridge on an ephemeral loopback port with a temporary store. The release build enables a hidden Dev app check that leaves the desktop and clipboard alone. Tests that must open a real window or the Hands pill are skipped locally so `swift test` stays silent; they run on CI, or with `FOVEO_VISIBLE_TESTS=1 swift test`.
 - Follow the [QA journeys](tests/journeys) with a temporary home and a fresh Chromium profile.
 - Edit the [SVG mark](packages/extension/public/icons/foveo.svg) and run `node scripts/brand.mjs` to regenerate the PNG icons, favicon, and social preview.
 

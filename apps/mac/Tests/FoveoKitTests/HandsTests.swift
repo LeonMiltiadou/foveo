@@ -263,7 +263,7 @@ struct HandsTests {
         return results
     }
 
-    @Test(.timeLimit(.minutes(2))) func plansOnANativeWindowThroughRealAccessibility() async throws {
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2))) func plansOnANativeWindowThroughRealAccessibility() async throws {
         let results = try await lab()
 
         // Eight steps, one call: fill, fill, choose, tick, press, wait, check, focus. No clipboard at all.
@@ -327,7 +327,7 @@ struct HandsTests {
     }
 
     /// Settings > Hands > Try it on a sample, in its own host so it runs beside the other lab test.
-    @Test(.timeLimit(.minutes(2))) func tryItOnASampleFillsTheWholeForm() async throws {
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2))) func tryItOnASampleFillsTheWholeForm() async throws {
         let results = try await lab(HandsLabHarness.rehearsalScenarios)
         // Started the way the button starts it, with the window only just on screen: the whole form is
         // filled and saved (it used to end at once, "window closed").
@@ -359,7 +359,7 @@ struct HandsTests {
 
     // MARK: HUD
 
-    @Test func pillAndBracketsStayOutOfCaptures() {
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason)) func pillAndBracketsStayOutOfCaptures() {
         let hud = HandsHUD()
         hud.show(HandsHUDState(mode: .running, intent: "Saving the draft", step: "Step 1/2 · Clicking \"Save\"",
                                target: CGRect(x: 200, y: 200, width: 80, height: 30)))
