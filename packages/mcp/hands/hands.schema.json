@@ -522,7 +522,8 @@
         "generation": { "type": "integer", "minimum": 0 },
         "binding": { "$ref": "#/$defs/Binding" },
         "outline": { "type": "string", "maxLength": 64000 },
-        "partial": { "type": "boolean" }
+        "partial": { "type": "boolean" },
+        "image": { "description": "JPEG data URL when image was asked for. Foveo's own pill and brackets are hidden and secure fields are blacked out before capture", "type": "string", "pattern": "^data:image/jpeg;base64,[A-Za-z0-9+/=]+$", "maxLength": 900000 }
       },
       "required": ["generation", "binding", "outline"],
       "additionalProperties": false

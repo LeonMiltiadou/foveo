@@ -41,6 +41,7 @@ Key capabilities:
 - Automatic DOM context: CSS selectors, bounding boxes, key computed styles, React/Vue/Svelte component names, console errors, and sanitized failed request statuses.
 - Irreversible pixel redaction: solid redaction blocks paint permanently over sensitive pixels on an offscreen bitmap before any screenshot is exported or posted.
 - Recent AI Inbox in the toolbar popup: see whether your latest batches are Queued, being read by your agent, or Resolved, and re-copy any batch prompt in one click.
+- Foveo Hands (opt-in preview, off by default): let your paired AI agent click and type in a tab while you watch. A coral frame shows what it is about to touch, any mouse move or key press pauses it, sending, paying or deleting asks you first, and password, one-time code and card fields are always left to you.
 - Remote & Tailscale Serve support: pair securely with a development machine on `127.0.0.1` or over your private HTTPS Tailscale Serve listener using single-use pairing codes.
 
 100% local-first & open source (MIT):
@@ -71,32 +72,34 @@ Upload these exact-dimension 24-bit RGB PNGs from `release/chrome-web-store/`:
 
 ## 2. Privacy Practices Tab
 
+> **Draft for the Hands preview, not submitted.** The permission list is unchanged. Review the Hands wording below before the next store submission.
+
 ### Single Purpose Description
 
 ```text
-Allow developers and designers to pin visual notes and redact sensitive regions on web pages, then copy a structured prompt or send annotated screenshots and page diagnostics to their own paired AI coding agent (MCP bridge).
+Allow developers and designers to pin visual notes and redact sensitive regions on web pages, then copy a structured prompt or send annotated screenshots and page diagnostics to their own paired AI coding agent (MCP bridge). When the user turns on Foveo Hands, the same paired agent can also click and type on the page the user is reviewing, with the user watching and able to take over at any time.
 ```
 
 ### Permission Justifications *(matches `packages/extension/public/manifest.json` 1:1)*
 
 #### `activeTab`
 ```text
-Used only when the user explicitly clicks the Foveo toolbar action or presses Alt+Shift+P to inspect the current tab and capture visible viewport screenshots (`chrome.tabs.captureVisibleTab`) for the user's annotated feedback batch. No passive background captures ever occur.
+Used only when the user explicitly clicks the Foveo toolbar action or presses Alt+Shift+P to inspect the current tab and capture visible viewport screenshots (`chrome.tabs.captureVisibleTab`) for the user's annotated feedback batch. With Foveo Hands turned on, a screenshot is also taken when the user's paired agent asks to see the page; password and card fields are blacked out first. No passive background captures ever occur.
 ```
 
 #### `scripting`
 ```text
-Used to inject Foveo's Pin Mode overlay (`content.js`) and framework component/console error inspector (`main-bridge.js`) on demand when the user toggles Pin Mode on the active tab, avoiding persistent content scripts on every page load.
+Used to inject Foveo's Pin Mode overlay (`content.js`) and framework component/console error inspector (`main-bridge.js`) on demand when the user toggles Pin Mode on the active tab, avoiding persistent content scripts on every page load. With Foveo Hands turned on by the user, `hands.js` is injected only into the tab the user's paired agent is acting on, when it acts.
 ```
 
 #### `storage`
 ```text
-Used (`chrome.storage.local`) solely to store the user's paired local or private MCP bridge URL, authentication token, and per-origin dispatch target preference on their own device.
+Used (`chrome.storage.local`) solely to store the user's paired local or private MCP bridge URL, authentication token, and per-origin dispatch target preference on their own device, plus whether Foveo Hands is on and its local executor token.
 ```
 
 #### `tabs`
 ```text
-Used to identify the active tab when toggling Pin Mode via keyboard shortcut or popup button, exchange Pin Mode state messages between the toolbar popup and active tab overlay, and confirm tab focus before capturing visible viewport bitmaps.
+Used to identify the active tab when toggling Pin Mode via keyboard shortcut or popup button, exchange Pin Mode state messages between the toolbar popup and active tab overlay, and confirm tab focus before capturing visible viewport bitmaps. With Foveo Hands turned on, the titles and addresses of open tabs are shared only with the user's local hub so their agent can choose which tab to act on.
 ```
 
 #### Host Permission (`<all_urls>`) & `/pair*` Content Script

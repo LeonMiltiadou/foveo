@@ -1,0 +1,156 @@
+// Stop guards on real pages: a browser dialog, a page dialog, an unexpected URL change, an
+// ambiguous late-bound target, a stale ref and a control that ignores scripted clicks. Each stops
+// the plan at once, leaves the rest not_run and hands back fresh refs.
+import { expect, test } from '@playwright/test';
+import { openLab, refFor, startHandsRig, tool, turnHandsOn, type HandsRig } from './hands-helpers.js';
+
+test.describe.configure({ mode: 'serial' });
+
+let rig: HandsRig;
+
+test.beforeAll(async () => {
+  rig = await startHandsRig('stops');
+  await turnHandsOn(rig);
+});
+
+test.afterAll(async () => {
+  await rig?.close();
+});
+
+const statuses = (json: Record<string, any>) => (json.steps as Array<{ status: string }>).map((s) => s.status);
+
+test('a browser confirm mid-plan stops it and nothing after runs', async () => {
+  const page = await openLab(rig, 'widgets.html');
+  const dialogs: string[] = [];
+  // The person answers the dialog a moment later.
+  page.on('dialog', (dialog) => {
+    dialogs.push(dialog.message());
+    setTimeout(() => void dialog.dismiss(), 600);
+  });
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Reset and search', request_id: 'stop-confirm', pace: 'fast',
+    steps: [
+      { do: 'press', target: { role: 'button', name: 'Reset everything' } },
+      { do: 'fill', target: { role: 'textbox', name: 'Search' }, text: 'should not appear' },
+      { do: 'press', target: { role: 'button', name: 'Refresh list' } },
+    ],
+  });
+  expect(run.json).toMatchObject({ status: 'stopped', reason: 'dialog' });
+  expect(statuses(run.json)).toEqual(['ok', 'not_run', 'not_run']);
+  expect(String(run.json.context)).toContain('Discard everything?');
+  expect(dialogs).toEqual(['Discard everything?']);
+  await expect(page.locator('#status')).toHaveText('Kept');
+  await expect(page.locator('[name=search]')).toHaveValue('');
+  await page.close();
+});
+
+test('a page dialog that opens unexpectedly stops the plan; an expected one does not', async () => {
+  const page = await openLab(rig, 'widgets.html');
+  const surprise = await tool(rig, 'hands_run', {
+    intent: 'Open settings then search', request_id: 'stop-modal', pace: 'fast',
+    steps: [
+      { do: 'press', target: { role: 'button', name: 'Open settings' } },
+      { do: 'fill', target: { role: 'textbox', name: 'Search' }, text: 'nope' },
+    ],
+  });
+  expect(surprise.json).toMatchObject({ status: 'stopped', reason: 'dialog' });
+  expect(statuses(surprise.json)).toEqual(['ok', 'not_run']);
+  expect(String(surprise.json.context)).toContain('dialog "Settings"');
+  await page.locator('#close-settings').evaluate((b: HTMLButtonElement) => b.click());
+
+  const expected = await tool(rig, 'hands_run', {
+    intent: 'Turn on dark mode', request_id: 'stop-modal-expected', pace: 'fast',
+    steps: [
+      { do: 'press', target: { role: 'button', name: 'Open settings' }, expect: { visible: { role: 'dialog', name: 'Settings' } } },
+      { do: 'toggle', target: { role: 'checkbox', name: 'Dark mode' }, on: true },
+      { do: 'press', target: { role: 'button', name: 'Close' } },
+    ],
+  });
+  expect(expected.json).toMatchObject({ status: 'done' });
+  await expect(page.locator('[name=dark]')).toBeChecked();
+  await page.close();
+});
+
+test('an unexpected URL change stops the plan and returns fresh refs', async () => {
+  const page = await openLab(rig, 'widgets.html');
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Go on and search', request_id: 'stop-url', pace: 'fast',
+    steps: [
+      { do: 'press', target: { role: 'button', name: 'Next step' } },
+      { do: 'fill', target: { role: 'textbox', name: 'Search' }, text: 'nope' },
+    ],
+  });
+  expect(run.json).toMatchObject({ status: 'stopped', reason: 'url_changed' });
+  expect(statuses(run.json)).toEqual(['ok', 'not_run']);
+  expect(String(run.json.context)).toMatch(/textbox "Search" \[g\d+:e\d+\]/);
+  await expect(page).toHaveURL(/\/widgets\/step-2$/);
+  await expect(page.locator('[name=search]')).toHaveValue('');
+
+  // Declared with expect.url, the same move is fine.
+  await page.goto(rig.lab.url('widgets.html'));
+  const declared = await tool(rig, 'hands_run', {
+    intent: 'Go on and search', request_id: 'stop-url-declared', pace: 'fast',
+    steps: [
+      { do: 'press', target: { role: 'button', name: 'Next step' }, expect: { url: '/widgets/step-2' } },
+      { do: 'fill', target: { role: 'textbox', name: 'Search' }, text: 'found it' },
+    ],
+  });
+  expect(declared.json).toMatchObject({ status: 'done' });
+  await expect(page.locator('[name=search]')).toHaveValue('found it');
+  await page.close();
+});
+
+test('an ambiguous late-bound target stops with the candidates as refs', async () => {
+  const page = await openLab(rig, 'widgets.html');
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Edit the note', request_id: 'stop-ambiguous', pace: 'fast',
+    steps: [
+      { do: 'press', target: { role: 'button', name: 'Edit' } },
+      { do: 'fill', target: { role: 'textbox', name: 'Search' }, text: 'nope' },
+    ],
+  });
+  expect(run.json).toMatchObject({ status: 'stopped', reason: 'ambiguous_target' });
+  expect(statuses(run.json)).toEqual(['failed', 'not_run']);
+  expect(String(run.json.context).match(/button "Edit" \[g\d+:e\d+\]/g)).toHaveLength(2);
+  await expect(page.locator('[name=search]')).toHaveValue('');
+  await page.close();
+});
+
+test('a stale ref stops with fresh refs, never a nearest-match guess', async () => {
+  const page = await openLab(rig, 'widgets.html');
+  const look = await tool(rig, 'hands_look', { find: 'Archive' });
+  const old = refFor(look.text, /button "Archive note 1A"/);
+  const refresh = await tool(rig, 'hands_run', {
+    intent: 'Refresh the list', request_id: 'stop-stale-refresh', pace: 'fast',
+    steps: [{ do: 'press', target: { role: 'button', name: 'Refresh list' } }],
+  });
+  expect(refresh.json).toMatchObject({ status: 'done' });
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Archive the first note', request_id: 'stop-stale', pace: 'fast',
+    steps: [
+      { do: 'press', target: { ref: old } },
+      { do: 'fill', target: { role: 'textbox', name: 'Search' }, text: 'nope' },
+    ],
+  });
+  expect(run.json).toMatchObject({ status: 'stopped', reason: 'stale_ref' });
+  expect(statuses(run.json)).toEqual(['failed', 'not_run']);
+  expect(String(run.json.context)).toMatch(/button "Archive note 2A" \[g\d+:e\d+\]/);
+  await page.close();
+});
+
+test('a control that ignores scripted clicks is reported as a no-op, honestly', async () => {
+  const page = await openLab(rig, 'widgets.html');
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Verify', request_id: 'stop-trusted', pace: 'fast',
+    steps: [
+      { do: 'press', target: { role: 'button', name: 'Verify you are human' } },
+      { do: 'fill', target: { role: 'textbox', name: 'Search' }, text: 'nope' },
+    ],
+  });
+  expect(run.json).toMatchObject({ status: 'stopped', reason: 'needs_trusted_input' });
+  expect(run.json.steps[0]).toMatchObject({ status: 'ok', effect: 'noop' });
+  expect(run.json.steps[1]).toMatchObject({ status: 'not_run' });
+  await expect(page.locator('#status')).toHaveText('');
+  await page.close();
+  expect(rig.pageErrors).toEqual([]);
+});

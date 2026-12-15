@@ -11,6 +11,7 @@ import {
 } from '../shared/types';
 import { normalizeServerUrl, parseServerUrl } from '../shared/url';
 import { compositeAnnotatedScreenshot, stackScreenshots } from './compositor';
+import { handsState, initHands, setHandsEnabled, stopActivePlan } from './hands';
 
 const STORAGE_KEY = 'foveoSettings';
 const ORIGIN_TARGET_KEY_PREFIX = 'foveoOriginTarget:';
@@ -370,7 +371,14 @@ async function flashRestrictedBadge(tabId?: number): Promise<void> {
   }
 }
 
+// Hands stays off until the popup's switch turns it on: with it off this only reads one setting.
+initHands(loadSettings);
+
 chrome.commands.onCommand.addListener(async (command) => {
+  if (command === 'hands-stop') {
+    stopActivePlan();
+    return;
+  }
   if (command !== 'toggle-pin-mode') return;
   const tab = await getActiveTab();
   if (!tab?.id || !canPin(tab.url)) {
@@ -601,6 +609,23 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         sendResponse({ ok: true });
         return;
       }
+
+      case 'HANDS_STATE':
+        sendResponse(await handsState());
+        return;
+
+      case 'HANDS_SET':
+        // Only the popup may turn Hands on or off, never a page.
+        if (!isPopup(sender.url)) {
+          sendResponse({ enabled: false, connected: false, error: 'Turn Hands on from the Foveo popup.' });
+          return;
+        }
+        sendResponse(await setHandsEnabled(message.enabled === true));
+        return;
+
+      case 'HANDS_STOP':
+        sendResponse({ ok: stopActivePlan() });
+        return;
 
       case 'CLEAR_BRIDGE_PINS': {
         const settings = await loadSettings();

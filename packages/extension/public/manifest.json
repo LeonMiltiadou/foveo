@@ -46,6 +46,13 @@
         "mac": "Alt+Shift+P"
       },
       "description": "Toggle Foveo overlay on the active tab"
+    },
+    "hands-stop": {
+      "suggested_key": {
+        "default": "Alt+Shift+X",
+        "mac": "Alt+Shift+X"
+      },
+      "description": "Stop Foveo Hands at once"
     }
   },
   "permissions": [

@@ -36,6 +36,11 @@
         <button id="retry-btn" type="button" class="sbtn">Retry</button>
       </div>
       <p id="page-hint" class="lead"><span id="hint-text">Click to pin, drag for a region.</span> <button id="connect-link" type="button" class="go" hidden>Connect an agent to send directly →</button></p>
+      <div id="hands-live" class="offrow hands-live" hidden>
+        <i class="hdot"></i><span id="hands-live-text">Hands is on</span>
+        <button id="hands-stop" type="button" class="sbtn ink" hidden>Stop</button>
+        <label class="switch" title="Hands"><input id="hands-live-switch" type="checkbox" role="switch" aria-label="Hands" /><i></i></label>
+      </div>
       <aside id="inbox" hidden>
         <div class="ibh"><span>Recent</span><span id="inbox-count"></span></div>
         <div id="receipts" aria-live="polite"></div>
@@ -48,6 +53,12 @@
         <span class="mt"><b id="current-name">Foveo hub</b><span id="current-sub">Connected on this device</span></span>
         <button id="disconnect-btn" type="button" class="sbtn">Disconnect</button>
       </div>
+      <div id="hands" class="cur hands" hidden>
+        <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V6.5Q4 4 6.5 4H9M15 4h2.5Q20 4 20 6.5V9M20 15v2.5q0 2.5-2.5 2.5H15M9 20H6.5Q4 20 4 17.5V15"/><path d="M10 9.5v5l1.4-1.3 1 2.3 1-.5-1-2.2h2z" class="fill"/></svg></span>
+        <span class="mt"><b>Hands <span class="rec soft">Preview</span></b><span id="hands-sub">Let your agent use this browser</span></span>
+        <label class="switch" title="Hands"><input id="hands-switch" type="checkbox" role="switch" aria-label="Hands" /><i></i></label>
+      </div>
+      <p id="hands-note" class="hands-note" role="status" hidden></p>
       <p id="setup-copy" class="intro">Pins go straight to your agent. Copy keeps working either way.</p>
       <div id="setup" class="opts">
         <details id="opt-mac" name="connect">

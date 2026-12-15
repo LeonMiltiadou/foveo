@@ -1,0 +1,95 @@
+// A fresh install has Hands off: no switch on, no polling, no hands_* tools, and Pin Mode exactly as
+// before. Turning Hands on and off again from the popup leaves nothing running behind.
+import fs from 'node:fs';
+import path from 'node:path';
+import { expect, test } from '@playwright/test';
+import { openLab, startHandsRig, status, turnHandsOn, type HandsRig } from './hands-helpers.js';
+
+test.describe.configure({ mode: 'serial' });
+
+let rig: HandsRig;
+
+test.beforeAll(async () => {
+  rig = await startHandsRig('off');
+});
+
+test.afterAll(async () => {
+  await rig?.close();
+});
+
+// Every Hands request the service worker made, with when it started (entries land when they end).
+const handsRequests = () => rig.browser.serviceWorker.evaluate(() =>
+  performance.getEntriesByType('resource').filter((e) => e.name.includes('/v1/hands')).map((e) => e.name));
+const handsStarts = () => rig.browser.serviceWorker.evaluate(() =>
+  performance.getEntriesByType('resource').filter((e) => e.name.includes('/v1/hands')).map((e) => e.startTime));
+const handsTools = async () => (await rig.mcp.listTools()).tools.map((t) => t.name).filter((n) => n.startsWith('hands_'));
+
+async function openPopup() {
+  const popup = await rig.browser.context.newPage();
+  await popup.setViewportSize({ width: 340, height: 560 });
+  await popup.goto(`chrome-extension://${rig.browser.extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
+  await expect(popup.locator('#status-badge')).toHaveText('Hub ready');
+  return popup;
+}
+
+test('a fresh install has Hands off and makes no Hands requests', async () => {
+  const popup = await openPopup();
+  await expect(popup.locator('#hands-live')).toBeHidden();
+  await popup.locator('#settings-btn').click();
+  await expect(popup.locator('#hands')).toBeVisible();
+  await expect(popup.locator('#hands-switch')).not.toBeChecked();
+  await expect(popup.locator('#hands-note')).toHaveText('Passwords and card fields stay with you.');
+  await popup.close();
+
+  // Give a stray loop time to show itself, then check every side.
+  await new Promise((r) => setTimeout(r, 2_500));
+  expect(await rig.browser.serviceWorker.evaluate(() => chrome.storage.local.get('foveoHands'))).toEqual({});
+  expect(await handsRequests()).toEqual([]);
+  expect(fs.existsSync(path.join(rig.home, 'store', 'hands.json'))).toBe(false);
+  const hub = await status(rig);
+  expect(hub.enabled).toBe(false);
+  expect(hub.surfaces?.browser?.executors ?? 0).toBe(0);
+  expect(await handsTools()).toEqual([]);
+});
+
+test('Pin Mode is unchanged while Hands is off', async () => {
+  const page = await openLab(rig, 'form.html');
+  const popup = await rig.browser.context.newPage();
+  await popup.goto(`chrome-extension://${rig.browser.extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
+  await page.bringToFront();
+  await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'TOGGLE_ACTIVE_TAB' }));
+  await expect(page.locator('#foveo-root .fvo-dock')).toBeVisible();
+  expect(await page.locator('#foveo-root [data-foveo-hands]').count()).toBe(0);
+  expect(await page.evaluate(() => 'foveoHands' in window || '__foveoHands' in window)).toBe(false);
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  await page.getByRole('textbox', { name: 'Pin note' }).fill('Make this button clearer');
+  await page.getByRole('textbox', { name: 'Pin note' }).press('Enter');
+  await expect(page.locator('#foveo-root .fvo-count')).toHaveText('1 pin');
+  expect(await handsRequests()).toEqual([]);
+  expect(rig.pageErrors).toEqual([]);
+  await popup.close();
+  await page.close();
+});
+
+test('turning Hands on and off again leaves no tools, executor or polling behind', async () => {
+  await turnHandsOn(rig);
+  expect((await handsTools()).sort()).toEqual(['hands_look', 'hands_run', 'hands_status', 'hands_stop']);
+  expect((await handsRequests()).some((u) => u.endsWith('/v1/hands/executor/enroll'))).toBe(true);
+
+  const popup = await openPopup();
+  await expect(popup.locator('#hands-live')).toBeVisible();
+  await popup.locator('#hands-live .switch').click();
+  await expect(popup.locator('#hands-live')).toBeHidden();
+  await popup.close();
+
+  await expect.poll(async () => (await status(rig)).surfaces?.browser?.executors ?? 0, { timeout: 30_000 }).toBe(0);
+  expect((await status(rig)).enabled).toBe(false);
+  expect(await handsTools()).toEqual([]);
+  // The executor token is gone; only the off switch is remembered.
+  expect(await rig.browser.serviceWorker.evaluate(() => chrome.storage.local.get('foveoHands'))).toEqual({ foveoHands: { enabled: false } });
+  // The goodbye to the hub is the last Hands request; after it nothing polls again.
+  await expect.poll(async () => (await handsRequests()).some((u) => u.endsWith('/v1/hands/executor/leave'))).toBe(true);
+  const offAt = Math.max(...await handsStarts());
+  await new Promise((r) => setTimeout(r, 3_000));
+  expect((await handsStarts()).filter((t) => t > offAt)).toEqual([]);
+});

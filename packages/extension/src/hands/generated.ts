@@ -440,6 +440,8 @@ export type LookResult = {
   binding: Binding;
   outline: string;
   partial?: boolean;
+  /** JPEG data URL when image was asked for. Foveo's own pill and brackets are hidden and secure fields are blacked out before capture */
+  image?: string;
 };
 
 export type PreviewResult = {

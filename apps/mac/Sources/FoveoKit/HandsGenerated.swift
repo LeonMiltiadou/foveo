@@ -637,12 +637,14 @@ struct HandsLookResult: Codable, Equatable, Sendable {
     var `binding`: HandsBinding
     var `outline`: String
     var `partial`: Bool?
+    var `image`: String?
 
     enum CodingKeys: String, CodingKey {
         case `generation` = "generation"
         case `binding` = "binding"
         case `outline` = "outline"
         case `partial` = "partial"
+        case `image` = "image"
     }
 }
 

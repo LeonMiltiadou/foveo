@@ -171,7 +171,10 @@ export type RuntimeMessage =
   | { type: 'BATCH_THUMBNAIL'; batchId: string }
   | { type: 'COMPOSITE_CAPTURES'; captures: SendPinsPayload['captures']; pins: SendPinsPayload['pins']; redactions: SendPinsPayload['redactions'] }
   | { type: 'CLOSE_PAIR_TAB' }
-  | { type: 'DISCONNECT' };
+  | { type: 'DISCONNECT' }
+  | { type: 'HANDS_STATE' }
+  | { type: 'HANDS_SET'; enabled: boolean }
+  | { type: 'HANDS_STOP' };
 
 /** What the post-send pill needs from the hub about one batch. */
 export interface BatchStatusResult {

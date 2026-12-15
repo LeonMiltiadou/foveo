@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Hands Lab · Checkout</title>
+  <link rel="stylesheet" href="/lab.css" />
+</head>
+<body>
+<main>
+  <h1>Checkout</h1>
+  <p class="lede">Secure fields hold canary text that must never leave the page.</p>
+  <form class="card" aria-label="Sign in" onsubmit="return false">
+    <label>Email <input name="email" type="email" /></label>
+    <label>Password <input name="password" type="password" value="{{CANARY}}" /></label>
+    <label>One-time code <input name="otp" autocomplete="one-time-code" inputmode="numeric" value="{{CANARY}}" /></label>
+  </form>
+  <form class="card" aria-label="Payment" onsubmit="return false">
+    <label>Card number <input name="cardnumber" autocomplete="cc-number" value="{{CANARY}}" /></label>
+    <label>CVC <input name="cvc" autocomplete="cc-csc" value="{{CANARY}}" /></label>
+    <div class="row">
+      <button type="button" id="pay" class="primary">Pay now</button>
+      <button type="button" id="delete">Delete account</button>
+    </div>
+    <p id="status" role="status"></p>
+  </form>
+</main>
+<script>
+  const status = document.getElementById('status');
+  for (const [id, route, text] of [['pay', '/api/pay', 'Paid'], ['delete', '/api/delete', 'Deleted']]) {
+    document.getElementById(id).addEventListener('click', async () => {
+      await fetch(route, { method: 'POST' });
+      status.textContent = text;
+    });
+  }
+</script>
+</body>
+</html>

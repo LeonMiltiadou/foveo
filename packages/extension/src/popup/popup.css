@@ -132,6 +132,24 @@ h1 { font-size: 14.5px; line-height: 20px; font-weight: 600; letter-spacing: -.0
 .cur { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 12px; border: 1px solid var(--border); border-radius: 11px; margin-bottom: 12px }
 .cur .mt b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 
+/* Hands: off by default, one calm switch */
+.switch { position: relative; width: 30px; height: 18px; flex: none; cursor: pointer }
+.switch input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; cursor: pointer }
+.switch i { position: absolute; inset: 0; border-radius: 999px; background: var(--border-strong); transition: background-color .15s; pointer-events: none }
+.switch i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--surface); box-shadow: 0 1px 2px rgb(0 0 0 / 20%); transition: translate .15s var(--ease) }
+.switch input:checked + i { background: var(--ink) }
+.switch input:checked + i::after { translate: 12px 0 }
+.switch input:focus-visible + i { outline: 2px solid var(--coral); outline-offset: 2px }
+.switch input:disabled + i { opacity: .5 }
+.hands .tile svg .fill { fill: currentColor; stroke: none }
+.rec.soft { background: var(--seg); color: var(--secondary) }
+.hands-note { margin: -6px 2px 12px; font-size: 12px; line-height: 17px; color: var(--secondary) }
+.hands-live { margin-top: 10px }
+.hands-live > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.hdot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ink) }
+.hands-live.is-running .hdot { background: var(--coral) }
+.hands-live .sbtn { height: 24px; padding: 0 9px; font-size: 12px }
+
 .adv { margin-top: 8px }
 .adv summary { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 4px; font-size: 12px; font-weight: 500; color: var(--secondary); border-radius: 7px; cursor: pointer; list-style: none }
 .adv summary:hover { color: var(--ink) }

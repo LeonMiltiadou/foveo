@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Hands Lab · Order</title>
+  <link rel="stylesheet" href="/lab.css" />
+</head>
+<body>
+<main>
+  <h1 id="title">Order details</h1>
+  <p class="lede">A controlled form: values live in script state, so anything typed without real input events is lost on blur.</p>
+  <form id="order" class="card" aria-label="Order">
+    <label>Full name <input name="name" autocomplete="name" /></label>
+    <label>Email <input name="email" type="email" /></label>
+    <label>Country
+      <select name="country">
+        <option value="">Choose…</option>
+        <option value="uk">United Kingdom</option>
+        <option value="fr">France</option>
+        <option value="de">Germany</option>
+      </select>
+    </label>
+    <fieldset>
+      <legend>Plan</legend>
+      <label class="inline"><input type="radio" name="plan" value="starter" checked /> Starter</label>
+      <label class="inline"><input type="radio" name="plan" value="pro" /> Pro</label>
+    </fieldset>
+    <label class="inline"><input type="checkbox" name="gift" /> Gift wrap</label>
+    <label>Notes <textarea name="notes"></textarea></label>
+    <div id="message-label">Message</div>
+    <div id="editor" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="message-label"></div>
+    <p class="muted" id="words">0 words</p>
+    <div class="row">
+      <button type="button" id="save-draft">Save draft</button>
+      <span id="draft-status" role="status"></span>
+    </div>
+    <button type="submit" class="primary">Save details</button>
+  </form>
+  <section id="done" class="card" hidden>
+    <h2>Thanks, details saved</h2>
+    <p id="done-text"></p>
+  </section>
+</main>
+<script>
+  const form = document.getElementById('order');
+  // Controlled fields: script state is the truth, as in React. A value set without an input event is reverted.
+  const state = { name: '', email: '', notes: '' };
+  for (const key of Object.keys(state)) {
+    form.elements[key].addEventListener('input', (event) => { state[key] = event.target.value; });
+    form.elements[key].addEventListener('blur', () => { form.elements[key].value = state[key]; });
+  }
+  const editor = document.getElementById('editor');
+  editor.addEventListener('input', () => {
+    const count = editor.innerText.trim().split(/\s+/).filter(Boolean).length;
+    document.getElementById('words').textContent = `${count} word${count === 1 ? '' : 's'}`;
+  });
+  document.getElementById('save-draft').addEventListener('click', async () => {
+    const status = document.getElementById('draft-status');
+    status.textContent = 'Saving…';
+    await fetch('/api/slow');
+    status.textContent = 'Draft saved';
+  });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const body = {
+      ...state,
+      country: form.elements.country.value,
+      plan: form.elements.plan.value,
+      gift: form.elements.gift.checked,
+      message: editor.innerText.trim(),
+    };
+    await fetch('/api/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    history.pushState({}, '', '/form/done');
+    form.hidden = true;
+    document.getElementById('done').hidden = false;
+    document.getElementById('done-text').textContent = `We will write to ${body.email}.`;
+  });
+</script>
+</body>
+</html>

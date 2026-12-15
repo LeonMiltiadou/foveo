@@ -40,6 +40,16 @@ const revealBtn = document.getElementById('reveal-btn') as HTMLButtonElement;
 const saveBtn = document.getElementById('save-btn') as HTMLButtonElement;
 const saveFeedback = document.getElementById('save-feedback') as HTMLSpanElement;
 const connection = document.querySelector<HTMLDetailsElement>('#connection')!;
+const handsBox = document.getElementById('hands')!;
+const handsSwitch = document.getElementById('hands-switch') as HTMLInputElement;
+const handsSub = document.getElementById('hands-sub')!;
+const handsNote = document.getElementById('hands-note')!;
+const handsLive = document.getElementById('hands-live')!;
+const handsLiveText = document.getElementById('hands-live-text')!;
+const handsLiveSwitch = document.getElementById('hands-live-switch') as HTMLInputElement;
+const handsStop = document.getElementById('hands-stop') as HTMLButtonElement;
+interface HandsView { enabled: boolean; connected: boolean; hubOff?: boolean; error?: string; plan?: { intent: string; step: number; total: number; mode: string } }
+let hands: HandsView = { enabled: false, connected: false };
 let lastStatus: BridgeHealthResult['status'] | undefined;
 let settingsOpen = false;
 let healthRequest = 0;
@@ -206,6 +216,8 @@ function syncView(): void {
   configSection.hidden = !inConfig;
   foot.hidden = inConfig;
   current.hidden = !connected;
+  handsBox.hidden = !connected && !hands.enabled;
+  handsNote.hidden = handsBox.hidden || !handsNote.textContent;
   setupCopy.textContent = connected ? 'Add another agent:' : 'Pins go straight to your agent. Copy keeps working either way.';
 }
 
@@ -293,6 +305,47 @@ async function refreshHealth(): Promise<void> {
   }
 }
 
+function renderHands(next: HandsView): void {
+  hands = next;
+  handsSwitch.checked = next.enabled;
+  handsLiveSwitch.checked = next.enabled;
+  const plan = next.plan;
+  handsSub.textContent = !next.enabled ? 'Let your agent use this browser'
+    : plan ? `Running · step ${plan.step} of ${plan.total}`
+      : next.hubOff ? 'On here, but off in the Foveo hub'
+        : next.connected ? 'On · your agent can use this browser' : 'On · connecting to Foveo…';
+  handsNote.textContent = next.error ?? 'Passwords and card fields stay with you.';
+  handsLive.hidden = !next.enabled;
+  handsLive.classList.toggle('is-running', Boolean(plan));
+  handsLiveText.textContent = plan ? `${plan.mode === 'paused' ? 'Paused' : plan.mode === 'asking' ? 'Asking' : 'Hands'} · ${plan.intent}` : next.connected ? 'Hands is on' : 'Hands is on · connecting…';
+  handsStop.hidden = !plan;
+  syncView();
+}
+
+async function refreshHands(): Promise<void> {
+  const next = await chrome.runtime.sendMessage({ type: 'HANDS_STATE' }) as HandsView | undefined;
+  if (next) renderHands(next);
+}
+
+async function setHands(enabled: boolean): Promise<void> {
+  handsSwitch.disabled = true;
+  handsLiveSwitch.disabled = true;
+  try {
+    const next = await chrome.runtime.sendMessage({ type: 'HANDS_SET', enabled }) as HandsView | undefined;
+    if (next) renderHands(next);
+  } finally {
+    handsSwitch.disabled = false;
+    handsLiveSwitch.disabled = false;
+  }
+}
+
+handsSwitch.addEventListener('change', () => void setHands(handsSwitch.checked));
+handsLiveSwitch.addEventListener('change', () => void setHands(handsLiveSwitch.checked));
+handsStop.addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'HANDS_STOP' });
+  await refreshHands();
+});
+
 async function init(): Promise<void> {
   const [serverUrl, tabState, flags] = await Promise.all([
     chrome.runtime.sendMessage({ type: 'GET_BRIDGE_URL' }) as Promise<string>,
@@ -313,7 +366,10 @@ async function init(): Promise<void> {
     toggleLabel.textContent = 'Stop Pin Mode';
   }
   renderHint();
+  await refreshHands();
   await refreshHealth();
+  // Hands state is local to this browser: reading it asks the service worker, never the network.
+  window.setInterval(() => void refreshHands(), 1000);
   // Pin Mode's "Connect agent" lands straight on the connect choices.
   const asked = Number(flags?.[OPEN_CONNECT_KEY]) || 0;
   if (location.hash === '#connect' || Date.now() - asked < 15_000) {

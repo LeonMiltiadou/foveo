@@ -2,10 +2,13 @@ import type http from 'node:http';
 import type { PinStore } from '../store.js';
 import { SurfaceSchema, TokenCreateInputSchema, type Scope } from './generated.js';
 import { ALL_SCOPES, HandsError, type HandsHub, type Principal } from './hub.js';
-import { HandsTokens } from './policy.js';
+import { HandsTokens, writePolicy } from './policy.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const EXTENSION_ORIGIN = /^chrome-extension:\/\/([a-p]{32})$/;
+const EXECUTOR_LABEL = 'Foveo for Chrome';
+const EXECUTOR_TTL_MS = 30 * 86_400_000;
 const FORWARD_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'forwarded', 'x-real-ip', 'tailscale-user-login', 'tailscale-user-name'];
 
 export interface HandsRouteContext {
@@ -92,7 +95,8 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
     if (origin !== undefined) {
       // Browsers never reach the driver routes. The executor channel takes exactly the pinned extension.
       const pinned = policy.pinnedExtensionId ? `chrome-extension://${policy.pinnedExtensionId}` : undefined;
-      if (!executorRoute || origin !== pinned) throw new HandsError(403, 'origin_refused');
+      const enrolling = path === '/v1/hands/executor/enroll' && EXTENSION_ORIGIN.test(origin);
+      if (!enrolling && (!executorRoute || origin !== pinned)) throw new HandsError(403, 'origin_refused');
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       if (method === 'OPTIONS') {
@@ -150,6 +154,32 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
         hub.result(principal, await readBody(req));
         return send(res, 200, { ok: true });
       }
+    }
+
+    if (method === 'POST' && path === '/v1/hands/executor/enroll') {
+      // Foveo for Chrome's Hands switch: the person turned Hands on in the popup. Only the admin
+      // token (held by a browser paired on this machine) may do this, and only from an extension,
+      // so a web page can never turn Hands on or pin itself.
+      need(principal, 'admin');
+      const extensionId = EXTENSION_ORIGIN.exec(origin ?? '')?.[1];
+      if (!extensionId) throw new HandsError(403, 'origin_refused', 'Only Foveo for Chrome can turn Hands on this way.');
+      await readBody(req);
+      for (const old of tokens.list()) if (old.label === EXECUTOR_LABEL) tokens.revoke(old.id);
+      writePolicy(ctx.store, { enabled: true, pinnedExtensionId: extensionId });
+      const created = tokens.create({ scopes: ['hands:executor'], ttl_ms: EXECUTOR_TTL_MS, label: EXECUTOR_LABEL });
+      res.setHeader('Access-Control-Allow-Origin', origin!);
+      res.setHeader('Vary', 'Origin');
+      return send(res, 201, { ok: true, token: created.token, expires_at: created.expires_at, extension_id: extensionId });
+    }
+
+    if (method === 'POST' && path === '/v1/hands/executor/leave') {
+      // The Hands switch turned off: Hands stops on this hub and the executor token is revoked.
+      need(principal, 'hands:executor');
+      await readBody(req);
+      if (policy.enabled) writePolicy(ctx.store, { enabled: false });
+      hub.stopAll();
+      if (principal.kind === 'token') tokens.revoke(principal.id);
+      return send(res, 200, { ok: true, enabled: false });
     }
 
     if (!policy.enabled) throw new HandsError(403, 'hands_off', 'Hands is off. Turn it on with foveo hands config --enable.');

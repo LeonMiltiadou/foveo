@@ -35,3 +35,4 @@ These prompts are real end-to-end QA scripts designed for an AI agent to run aga
 | 09 | [Pair in chat and follow a batch](09-chat-inbox.md) | Check device revocation, HTTPS pairing, first-reader receipts, editor links and prompt copying in the toolbar. |
 | 10 | [Connect through Tailscale](10-tailscale.md) | Pair Chrome in one click, revoke the device and check the manual fallback. |
 | 11 | [Drive Hands from a wrapper](11-hands-driver-contract.md) | Turn Hands on, mint scoped tokens, preview and run a plan, approve it from a decider, and check that nothing typed leaks into events or the log. |
+| 12 | [Let an agent use Chrome](12-hands-in-chrome.md) | Turn Hands on from the popup, watch an agent fill a form, take over mid-plan, and check that passwords, payments and deletes stay with you. |
