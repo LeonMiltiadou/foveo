@@ -326,7 +326,7 @@ struct HandsTests {
         #expect(mcp["log_has_text"] as? Bool == false)
     }
 
-    /// Settings > Hands > Try it on a sample, in its own host so it runs beside the other lab test.
+    /// Studio > Hands > Try it on a sample, in its own host so it runs beside the other lab test.
     @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2))) func tryItOnASampleFillsTheWholeForm() async throws {
         let results = try await lab(HandsLabHarness.rehearsalScenarios)
         // Started the way the button starts it, with the window only just on screen: the whole form is

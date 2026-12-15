@@ -70,7 +70,8 @@ struct ShortcutSection: Identifiable {
     static var window: ShortcutSection {
         ShortcutSection(title: "Foveo Window", rows: [
             row("⌘1", does: "Captures"),
-            row("⌘2", does: "Inbox"),
+            row("⌘2", does: "AI Inbox"),
+            row("⌘3", does: "Hands"),
             row("⌘F", does: "Search"),
             row("⌘N", does: "Capture & Pin"),
             row("⌘R", does: "Refresh the Inbox"),

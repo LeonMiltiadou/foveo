@@ -18,7 +18,7 @@ enum MainMenu {
 
     private static func appMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(withTitle: "About Foveo", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        menu.addItem(aboutItem())
         menu.addItem(checkForUpdatesItem())
         menu.addItem(.separator())
         menu.addItem(settingsItem())
@@ -93,9 +93,22 @@ enum MainMenu {
         return item
     }
 
-    static func settingsItem(open: @escaping @MainActor () -> Void = { SettingsWindowController.show() }) -> NSMenuItem {
+    /// Settings → About in the Foveo window: the version, updates and the setup guide.
+    static func aboutItem() -> NSMenuItem {
+        ClosureMenuItem(title: "About Foveo") { FoveoStudioWindow.showSettings(.about) }
+    }
+
+    /// Settings open inside the Foveo window, on the tab you used last.
+    static func settingsItem(open: @escaping @MainActor () -> Void = { FoveoStudioWindow.showSettings() }) -> NSMenuItem {
         let item = ClosureMenuItem(title: "Settings…") { open() }
         item.keyEquivalent = ","
+        return item
+    }
+
+    /// Studio → Hands, from the menu bar.
+    static func handsItem(open: @escaping @MainActor () -> Void = { FoveoStudioWindow.showHands() }) -> NSMenuItem {
+        let item = ClosureMenuItem(title: "Hands…") { open() }
+        item.image = NSImage(systemSymbolName: "hand.point.up.left", accessibilityDescription: nil)
         return item
     }
 
@@ -197,6 +210,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(recentlyDismissedItem())
         menu.addItem(.separator())
         menu.addItem(MainMenu.studioItem())
+        menu.addItem(MainMenu.handsItem())
         menu.addItem(MainMenu.settingsItem())
         menu.addItem(.separator())
         menu.addItem(MainMenu.checkForUpdatesItem())

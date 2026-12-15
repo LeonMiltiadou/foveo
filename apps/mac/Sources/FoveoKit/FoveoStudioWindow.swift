@@ -1,8 +1,26 @@
 import AppKit
 import SwiftUI
 
+/// Where the Foveo window is: Captures (with a filter), the AI Inbox, Hands, or one Settings tab.
 enum StudioPage: Equatable {
-    case captures(LibraryFilter), inbox
+    case captures(LibraryFilter), inbox, hands, settings(SettingsSection)
+
+    /// The editor's Back button names the page it returns to.
+    var title: String {
+        switch self {
+        case .captures: "Captures"
+        case .inbox: "Inbox"
+        case .hands: "Hands"
+        case .settings: "Settings"
+        }
+    }
+
+    var hasSearch: Bool {
+        switch self {
+        case .captures, .inbox: true
+        case .hands, .settings: false
+        }
+    }
 }
 
 @MainActor @Observable
@@ -25,7 +43,15 @@ final class StudioState {
         return editor?.model
     }
 
-    init(defaults: UserDefaults = .standard) {}
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    /// The Settings tab ⌘, opens on: the last one you used.
+    var settingsSection: SettingsSection {
+        if case .settings(let section) = page { return section }
+        return defaults.string(forKey: DefaultsKey.settingsTab).map(SettingsSection.init(stored:)) ?? .general
+    }
 
     func navigate(_ destination: StudioPage) {
         guard finish() else { return }
@@ -33,6 +59,7 @@ final class StudioState {
             query = ""
             inboxQuery = ""
         }
+        if case .settings(let section) = destination { defaults.set(section.rawValue, forKey: DefaultsKey.settingsTab) }
         page = destination
     }
 
@@ -45,8 +72,10 @@ final class StudioState {
             // Already in Captures, you keep your filter and search.
             if case .captures = page { navigate(page) } else { navigate(.captures(.all)) }
         case .inbox: navigate(.inbox)
+        case .hands: navigate(.hands)
+        case .settings: navigate(.settings(settingsSection))
         case .search:
-            guard !inEditor else { return false }
+            guard !inEditor, page.hasSearch else { return false }
             searchFocusRequest += 1
         case .capture: capture(.pin)
         case .refresh:
@@ -148,7 +177,11 @@ final class FoveoStudioWindow: NSWindowController, NSWindowDelegate {
     static let size = NSSize(width: 1120, height: 720)
     let state: StudioState
 
+    /// The page the last `show` asked for, so tests can follow a route while Foveo is inert.
+    private(set) static var requested: StudioPage?
+
     static func show(_ page: StudioPage? = nil) {
+        requested = page
         guard Outside.allows("library-window") else { return }
         let controller = shared ?? FoveoStudioWindow(state: StudioState(), index: .shared)
         shared = controller
@@ -159,6 +192,14 @@ final class FoveoStudioWindow: NSWindowController, NSWindowDelegate {
         controller.window?.makeKeyAndOrderFront(nil)
         ActivityLog.record(.libraryOpen, ["items": LibraryIndex.shared.items.count])
     }
+
+    /// Settings live in this window: ⌘,, the menus, the Hub card and every Connections link come here.
+    static func showSettings(_ section: SettingsSection? = nil) {
+        let saved = shared?.state.settingsSection ?? StudioState().settingsSection
+        show(.settings(section ?? saved))
+    }
+
+    static func showHands() { show(.hands) }
 
     static func capture(_ key: HotKeys.Key) {
         CaptureController.shared.capture(key, excluding: shared?.window?.windowNumber)

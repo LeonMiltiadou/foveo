@@ -157,7 +157,7 @@ class VideoHostWindow: FoveoWindow {
 
 /// The Foveo window's own shortcuts.
 enum StudioCommand: String, CaseIterable {
-    case captures = "1", inbox = "2", search = "f", capture = "n", refresh = "r"
+    case captures = "1", inbox = "2", hands = "3", settings = ",", search = "f", capture = "n", refresh = "r"
 
     init?(_ event: NSEvent) {
         guard event.type == .keyDown,

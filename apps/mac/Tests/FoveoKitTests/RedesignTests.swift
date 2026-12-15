@@ -155,12 +155,18 @@ struct RedesignTests {
     @Test func settingsOpensOnTheLastTab() throws {
         let preferences = try TestPreferences.make()
         defer { preferences.remove() }
-        #expect(SettingsWindowController.savedSection(preferences.defaults) == .general)
+        #expect(StudioState(defaults: preferences.defaults).settingsSection == .general)
         preferences.defaults.set("bridge", forKey: DefaultsKey.settingsTab)
-        #expect(SettingsWindowController.savedSection(preferences.defaults) == .connections)
+        #expect(StudioState(defaults: preferences.defaults).settingsSection == .connections)
         preferences.defaults.set("about", forKey: DefaultsKey.settingsTab)
-        #expect(SettingsWindowController.savedSection(preferences.defaults) == .about)
-        #expect(SettingsSection.allCases.map(\.symbol).allSatisfy { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil })
+        #expect(StudioState(defaults: preferences.defaults).settingsSection == .about)
+        // Choosing a tab in Studio is what remembers it.
+        let state = StudioState(defaults: preferences.defaults)
+        state.navigate(.settings(.library))
+        state.navigate(.captures(.all))
+        #expect(StudioState(defaults: preferences.defaults).settingsSection == .library)
+        #expect(state.settingsSection == .library)
+        #expect(["hand.point.up.left", "gearshape"].allSatisfy { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil })
     }
 
     /// Renders the mark at 2x in the given appearance and returns its pixels.

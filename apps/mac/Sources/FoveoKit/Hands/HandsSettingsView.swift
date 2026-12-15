@@ -10,7 +10,7 @@ struct HandsActivity: Identifiable, Equatable {
     let tookOver: Bool
 }
 
-/// What the Hands tab shows. Read from disk and the system on appear and every few seconds while open;
+/// What Studio → Hands shows. Read from disk and the system on appear and every few seconds while open;
 /// reading never prompts (`AXIsProcessTrusted` only reports).
 struct HandsSettingsSnapshot: Equatable {
     var enabled = false
@@ -88,6 +88,13 @@ final class HandsSettingsModel: ObservableObject {
         let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+    }
+
+    /// Just whether Hands is on, for the sidebar's pill. A cached read of hands.json; never prompts.
+    func peek() {
+        guard live else { return }
+        let enabled = HandsService.shared.enabled
+        if snapshot.enabled != enabled { snapshot.enabled = enabled }
     }
 
     func disappear() {
@@ -219,7 +226,7 @@ final class HandsSettingsModel: ObservableObject {
     }
 }
 
-/// Settings → Hands. Off by default; this is the only place it is turned on.
+/// Studio → Hands, under the pane's header. Off by default; this is the only place it is turned on.
 struct HandsSettingsView: View {
     @ObservedObject var model: HandsSettingsModel
 
@@ -227,12 +234,13 @@ struct HandsSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if model.snapshot.managed || model.snapshot.policyError != nil { banner }
-                SettingsGroup("Hands") {
+                SettingsGroup {
                     SettingsToggle("Let agents use this Mac",
                                    detail: "Agents can look at and act in the windows you allow. You can take over at any moment.",
                                    isOn: Binding(get: { model.snapshot.enabled }, set: { model.setEnabled($0) }))
                 }
                 if let error = model.error { note(error) }
+                agentsGroup
                 SettingsGroup("Ready to go") {
                     check("Hands is on", ok: model.snapshot.enabled, detail: model.snapshot.enabled ? nil : "Turn it on above")
                     SettingsRow("Accessibility", detail: model.snapshot.accessibility
@@ -248,7 +256,6 @@ struct HandsSettingsView: View {
                         status(model.snapshot.chrome == true ? "Connected" : "Not connected", ok: model.snapshot.chrome == true)
                     }
                 }
-                agentsGroup
                 SettingsGroup("Pace") {
                     SettingsRow("How fast Foveo moves", detail: model.pace == "calm"
                                 ? "Calm pauses before each step so you can follow along. Agents cannot speed it up."
@@ -285,7 +292,7 @@ struct HandsSettingsView: View {
                 }
                 note("Passwords, security prompts, the login window and Foveo itself are always off limits. Terminals, password managers and System Settings ask you first.")
             }
-            .padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 24)
+            .studioReadable()
         }
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
@@ -294,7 +301,7 @@ struct HandsSettingsView: View {
     // MARK: AI agents
 
     @ViewBuilder private var agentsGroup: some View {
-        SettingsGroup("AI agents") {
+        SettingsGroup("AI agents on this Mac") {
             if model.snapshot.agents.isEmpty {
                 SettingsRow("No AI agents found on this Mac",
                             detail: "Install Claude Code, Claude Desktop, Cursor or another MCP client, then come back",
@@ -302,16 +309,6 @@ struct HandsSettingsView: View {
             }
             ForEach(model.snapshot.agents) { row in
                 SettingsRow(row.name, detail: agentDetail(row), symbol: "sparkles") { agentAccessory(row) }
-            }
-            if model.snapshot.canCopyTestPrompt {
-                SettingsRow("Try it with your agent", detail: "Paste \u{201C}\(HandsSettingsModel.testPrompt)\u{201D} into a new chat",
-                            symbol: "text.bubble") {
-                    if model.promptCopied {
-                        pill("Copied", tint: FoveoTheme.ready)
-                    } else {
-                        Button("Copy Test Prompt") { model.copyTestPrompt() }.buttonStyle(StudioButton(small: true))
-                    }
-                }
             }
         }
         if let added = model.agentNote { note(added) }

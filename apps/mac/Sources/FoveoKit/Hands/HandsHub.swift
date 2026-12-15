@@ -366,7 +366,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
         guard let best else {
             throw HandsError(503, "no_executor", surface == "mac"
-                ? "No mac executor is connected. Turn on Hands in Foveo for Mac Settings and grant Accessibility."
+                ? "No mac executor is connected. Turn on Hands in Foveo for Mac (Hands in the sidebar) and grant Accessibility."
                 : "No browser executor is connected. Turn Hands on in Foveo for Chrome.")
         }
         return best
@@ -600,7 +600,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let browsers = list.filter { $0.string("surface") == "browser" && $0["connected"] as? Bool == true }.count
         let macs = list.filter { $0.string("surface") == "mac" && $0["connected"] as? Bool == true }.count
         var mac: JSONObject = ["available": enabled && macs > 0, "executors": macs]
-        if macs == 0 { mac["reason"] = "Turn on Hands in Foveo for Mac Settings and grant Accessibility." }
+        if macs == 0 { mac["reason"] = "Turn on Hands in Foveo for Mac (Hands in the sidebar) and grant Accessibility." }
         let plan = active ?? planOrder.reversed().compactMap { plans[$0] }.first { $0.status != "previewed" }
         var out: JSONObject = [
             "ok": true,

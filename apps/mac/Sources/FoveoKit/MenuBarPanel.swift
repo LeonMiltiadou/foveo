@@ -87,7 +87,7 @@ struct MenuBarPanel: View {
             Text("Foveo").font(.system(size: 14, weight: .semibold))
             Button {
                 close()
-                SettingsWindowController.show(.connections)
+                FoveoStudioWindow.showSettings(.connections)
             } label: {
                 HStack(spacing: 6) {
                     switch hub.state {
@@ -217,7 +217,7 @@ struct MenuBarPanel: View {
     private var connectBar: some View {
         Button {
             close()
-            SettingsWindowController.show(.connections)
+            FoveoStudioWindow.showSettings(.connections)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "powerplug").font(.system(size: 11)).foregroundStyle(FoveoTheme.secondary)
@@ -241,7 +241,7 @@ struct MenuBarPanel: View {
                 .keyboardShortcut("l")
             FooterButton(title: "Settings", symbol: "slider.horizontal.3", keys: "⌘,") {
                 close()
-                SettingsWindowController.show()
+                FoveoStudioWindow.showSettings()
             }
             .keyboardShortcut(",")
         }

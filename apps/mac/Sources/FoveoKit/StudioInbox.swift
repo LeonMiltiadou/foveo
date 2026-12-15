@@ -607,7 +607,7 @@ struct StudioInbox: View {
             InboxZero(title: "Hub offline",
                       message: "Can’t reach \(activity.location) right now. Foveo reconnects on its own.",
                       art: false) {
-                Button("Open Connections") { SettingsWindowController.show(.connections) }
+                Button("Open Connections") { FoveoStudioWindow.showSettings(.connections) }
                     .buttonStyle(StudioButton())
             }
         } else if searching {

@@ -171,6 +171,23 @@ struct MacDesignProofTests {
                           supportsTailscalePair: true),
         ]
 
+        let proofHands: @MainActor () -> HandsSettingsModel = {
+            HandsSettingsModel(snapshot: HandsSettingsSnapshot(enabled: true, accessibility: true, chrome: false, recent: [
+                HandsActivity(id: "p3", time: now.addingTimeInterval(-240), intent: "Fill in the sign-up form",
+                              outcome: "done", tookOver: false),
+                HandsActivity(id: "p2", time: now.addingTimeInterval(-3_600), intent: "Rename the draft and save it",
+                              outcome: "paused", tookOver: true),
+                HandsActivity(id: "p1", time: now.addingTimeInterval(-86_400), intent: "Archive last week's receipts",
+                              outcome: "stopped", tookOver: false),
+            ], agents: [
+                HandsAgentRow(name: "Claude Code", state: .liveWithHands, live: true),
+                HandsAgentRow(name: "Claude Desktop", state: .needsReload, live: true),
+                HandsAgentRow(name: "Cursor", state: .configured),
+                HandsAgentRow(name: "Codex", state: .notConnected),
+            ], eyesRemoteHost: "devbox"), pace: "calm")
+        }
+        HandsSettingsModel.make = proofHands
+        defer { HandsSettingsModel.make = { HandsSettingsModel() } }
         let state = StudioState(defaults: preferences.defaults)
         try await render(MenuBarProof(index: index, activity: activity), "menubar", CGSize(width: 380, height: 470), output)
         func studio(_ name: String, _ size: CGSize = CGSize(width: 1220, height: 760)) async throws {
@@ -200,29 +217,24 @@ struct MacDesignProofTests {
                          CGSize(width: 1220, height: 760), output)
         state.finish()
 
-        HandsSettingsModel.make = {
-            HandsSettingsModel(snapshot: HandsSettingsSnapshot(enabled: true, accessibility: true, chrome: false, recent: [
-                HandsActivity(id: "p3", time: now.addingTimeInterval(-240), intent: "Fill in the sign-up form",
-                              outcome: "done", tookOver: false),
-                HandsActivity(id: "p2", time: now.addingTimeInterval(-3_600), intent: "Rename the draft and save it",
-                              outcome: "paused", tookOver: true),
-                HandsActivity(id: "p1", time: now.addingTimeInterval(-86_400), intent: "Archive last week's receipts",
-                              outcome: "stopped", tookOver: false),
-            ], agents: [
-                HandsAgentRow(name: "Claude Code", state: .liveWithHands, live: true),
-                HandsAgentRow(name: "Claude Desktop", state: .needsReload, live: true),
-                HandsAgentRow(name: "Cursor", state: .configured),
-                HandsAgentRow(name: "Codex", state: .notConnected),
-            ], eyesRemoteHost: "devbox"), pace: "calm")
-        }
-        defer { HandsSettingsModel.make = { HandsSettingsModel() } }
+        // Hands and Settings inside Studio, at the usual size, the smallest window and a compact one.
+        state.navigate(.hands)
+        try await studio("studio-hands")
+        try await studio("studio-hands-min", FoveoStudioWindow.size)
+        try await studio("studio-hands-compact", CGSize(width: 900, height: 560))
         for section in SettingsSection.allCases {
-            let name = section == .general ? "settings" : "settings-\(section.rawValue)"
-            try await render(SettingsRoot(model: SettingsModel(), setup: setup, initial: section), name,
-                             SettingsWindowController.size, output)
+            state.navigate(.settings(section))
+            try await studio("studio-settings-\(section.rawValue)")
         }
+        state.navigate(.settings(.general))
+        try await studio("studio-settings-compact", CGSize(width: 900, height: 560))
+        HandsSettingsModel.make = { HandsSettingsModel(snapshot: HandsSettingsSnapshot(), pace: "calm") }
+        state.navigate(.hands)
+        try await studio("studio-hands-off")
+        state.navigate(.captures(.all))
+        HandsSettingsModel.make = proofHands
         try await render(HandsSettingsView(model: HandsSettingsModel.make()).background(FoveoTheme.canvas), "hands-settings-full",
-                         CGSize(width: SettingsWindowController.size.width, height: 1300), output)
+                         CGSize(width: StudioPaneLayout.paneSize.width, height: 1300), output)
         let pills: [(String, HandsHUDState)] = [
             ("running", HandsHUDState(mode: .running, intent: "Fill in the sign-up form", step: "Step 3/5 · Clicking \u{201C}Save\u{201D}")),
             ("paused", HandsHUDState(mode: .paused(byYou: true), intent: "Paused - you have control",

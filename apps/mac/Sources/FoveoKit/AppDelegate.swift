@@ -120,7 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 _ = try await link.connect(save: BridgeSettings.save)
                 if !BridgeClient.local(link.url) { LocalInbox.shared.stop() }
-                SettingsWindowController.showBridge()
+                FoveoStudioWindow.showSettings(.connections)
             } catch { Outside.alert(error) }
         }
     }

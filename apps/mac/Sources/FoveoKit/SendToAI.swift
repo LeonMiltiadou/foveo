@@ -762,7 +762,7 @@ struct SendPopover: View {
     private var connectButton: some View {
         Button("Connect an agent") {
             dismiss()
-            SettingsWindowController.showBridge()
+            FoveoStudioWindow.showSettings(.connections)
         }.buttonStyle(StudioButton(primary: true, small: true))
     }
 

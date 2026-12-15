@@ -21,10 +21,7 @@ final class SpyApplier: DockPolicyApplier {
 private extension WindowTraits {
     static let studio = WindowTraits(isTitled: true)
     static let editor = WindowTraits(isTitled: true)
-    static let settings = WindowTraits(isTitled: true)
     static let welcome = WindowTraits(isTitled: true)
-    /// The standard About panel: a plain titled panel at the normal level.
-    static let about = WindowTraits(isTitled: true)
     static let minimizedStudio = WindowTraits(isTitled: true, isVisible: false, isMiniaturized: true)
     static let closedStudio = WindowTraits(isTitled: true, isVisible: false)
     static let stack = WindowTraits(isTitled: false, isNonactivating: true)
@@ -48,7 +45,7 @@ private extension WindowTraits {
     // MARK: Which windows count
 
     @Test func realWindowsCountAndOverlaysNever() {
-        for real in [WindowTraits.studio, .editor, .settings, .welcome, .about] {
+        for real in [WindowTraits.studio, .editor, .welcome] {
             #expect(DockPolicy.countsAsOpen(real))
         }
         for overlay in [WindowTraits.stack, .handsPill, .menuBarPopover, .sendPopover, .captureOverlay, .alert] {
@@ -79,7 +76,6 @@ private extension WindowTraits {
             ("overlays only", [.stack, .handsPill, .menuBarPopover, .sendPopover, .captureOverlay], false),
             ("Studio open", [.studio, .stack], true),
             ("Editor open", [.editor], true),
-            ("Settings open", [.settings, .stack], true),
             ("Welcome open", [.welcome], true),
             ("minimized", [.minimizedStudio, .stack], true),
             ("last window closed", [.closedStudio, .stack], false),
@@ -135,7 +131,7 @@ private extension WindowTraits {
     }
 
     @Test func menuBarOnlyNeverShowsInTheDock() {
-        let (dock, spy) = controller(.menuBarOnly, windows: [.studio, .settings, .editor], policy: .accessory)
+        let (dock, spy) = controller(.menuBarOnly, windows: [.studio, .editor], policy: .accessory)
         dock.willShowWindow()
         dock.refresh(windowOpened: true)
         #expect(spy.set.isEmpty)
