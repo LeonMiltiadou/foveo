@@ -889,6 +889,15 @@ class ActivePlan {
     this.wake();
   }
 
+  /** True once the hub has accepted the latest Resume, however many Pause and Resume rounds happen meanwhile. */
+  async resumeAccepted(): Promise<boolean> {
+    for (;;) {
+      const pending = this.resumed;
+      if (!(await pending)) return false;
+      if (pending === this.resumed) return true;
+    }
+  }
+
   pausedPill(): Parameters<HandsPageApi['pill']>[0] {
     return this.pausedBy === 'you'
       ? { mode: 'paused', intent: 'Paused', step: 'You have control. Resume when ready.' }
@@ -1165,7 +1174,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       }
       if (active.is('stopped')) break;
       // The hub must know the plan is running again before the next step goes out.
-      if (!(await active.resumed)) {
+      if (!(await active.resumeAccepted())) {
         stop = { status: 'error', reason: 'hub_unreachable', detail: 'Foveo could not tell the hub the plan resumed, so it stopped.' };
         break;
       }
@@ -1305,7 +1314,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       if (!active.is('running')) continue;
       // Last checks before anything goes out, after every await above: a Pause and Resume in between
       // must have reached the hub, and the acting document must still be listening for the person.
-      if (!(await active.resumed)) {
+      if (!(await active.resumeAccepted())) {
         stop = { status: 'error', reason: 'hub_unreachable', detail: 'Foveo could not tell the hub the plan resumed, so it stopped.' };
         break;
       }
