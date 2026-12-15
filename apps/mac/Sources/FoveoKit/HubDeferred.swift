@@ -50,11 +50,14 @@ protocol HubRouteProvider: AnyObject, Sendable {
     func mcpTools(for principal: HubPrincipal) -> [JSONObject]
     /// Answers an MCP message itself (a Hands tool call), or nil to leave it to the Eyes inbox.
     func mcp(_ message: JSONObject, principal: HubPrincipal) -> HubOutcome?
+    /// Calls `changed` (from any queue) whenever the extra tools come or go.
+    func observeTools(_ changed: @escaping @Sendable () -> Void)
 }
 
 extension HubRouteProvider {
     func mcpTools(for principal: HubPrincipal) -> [JSONObject] { [] }
     func mcp(_ message: JSONObject, principal: HubPrincipal) -> HubOutcome? { nil }
+    func observeTools(_ changed: @escaping @Sendable () -> Void) {}
 }
 
 /// A connection held open for a deferred answer.

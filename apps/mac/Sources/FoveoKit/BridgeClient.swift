@@ -5,6 +5,7 @@ import FoveoTransport
 typealias BridgeClient = FoveoTransport.BridgeClient
 typealias BridgeError = FoveoTransport.BridgeError
 typealias HubIdentity = FoveoTransport.HubIdentity
+typealias HandsToolsWatch = FoveoTransport.HandsToolsWatch
 
 /// A manual pairing belongs to one endpoint. Changing the URL cannot forward another bridge's token.
 enum BridgeSettings {

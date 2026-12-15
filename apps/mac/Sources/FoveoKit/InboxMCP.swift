@@ -85,7 +85,7 @@ struct InboxMCP {
             let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
             let version = params.string("protocolVersion")
             result = ["protocolVersion": versions.contains(version) ? version : versions[0],
-                      "capabilities": ["tools": JSONObject()], "serverInfo": ["name": "foveo", "version": "0.1.2"]]
+                      "capabilities": ["tools": ["listChanged": true] as JSONObject], "serverInfo": ["name": "foveo", "version": "0.1.2"]]
         case "ping": result = [:]
         case "tools/list": result = ["tools": Self.tools + extraTools]
         case "tools/call":

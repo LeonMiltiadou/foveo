@@ -28,6 +28,18 @@ final class LocalHub: @unchecked Sendable {
             self.provider = provider
             routes?.provider = provider
         }
+        provider?.observeTools { [weak self, weak provider] in
+            guard let self else { return }
+            self.queue.async {
+                guard let provider, self.provider === provider else { return }
+                self.routes?.notifyToolsChanged()
+            }
+        }
+    }
+
+    /// The MCP clients that have made a real handshake with this hub, most recent first.
+    func mcpClients() -> [MCPClientSession] {
+        queue.sync { routes?.mcpSessions ?? [] }
     }
 
     // NWListener can deliver multiple terminal states. Consume the continuation once on queue.

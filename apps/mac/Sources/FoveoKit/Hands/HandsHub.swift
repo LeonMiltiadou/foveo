@@ -56,7 +56,41 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         sweeper = timer
     }
 
-    deinit { sweeper?.cancel() }
+    deinit {
+        sweeper?.cancel()
+        toolsWatch?.cancel()
+    }
+
+    // MARK: Tool list changes
+
+    private var toolsWatch: DispatchSourceTimer?
+    private var toolsObservers = [@Sendable () -> Void]()
+    private var lastToolsVisible: Bool?
+
+    /// Watches `hands.json` (one cached stat a second) and calls `changed` when the Hands tools come or go,
+    /// so the hub can send `notifications/tools/list_changed`. Also checked at once by `checkTools()`.
+    func observeTools(_ changed: @escaping @Sendable () -> Void) {
+        sync {
+            toolsObservers.append(changed)
+            if lastToolsVisible == nil { lastToolsVisible = toolsVisible }
+            guard toolsWatch == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(250))
+            timer.setEventHandler { [weak self] in self?.checkToolsOnQueue() }
+            timer.resume()
+            toolsWatch = timer
+        }
+    }
+
+    /// Notices a Hands on/off flip now rather than on the next tick.
+    func checkTools() { async { self.checkToolsOnQueue() } }
+
+    private func checkToolsOnQueue() {
+        let visible = toolsVisible
+        guard let last = lastToolsVisible, last != visible else { lastToolsVisible = visible; return }
+        lastToolsVisible = visible
+        for observer in toolsObservers { observer() }
+    }
 
     /// Runs on the hub's queue and waits for it. Never call from inside it.
     func sync<T>(_ work: () throws -> T) rethrows -> T {
@@ -69,6 +103,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     func close() {
         sync {
             sweeper?.cancel()
+            toolsWatch?.cancel()
+            toolsWatch = nil
+            toolsObservers.removeAll()
             for sub in subscribers.values { sub.stream.close() }
             subscribers.removeAll()
             for ex in executors.values { ex.takeParked()?(nil) }

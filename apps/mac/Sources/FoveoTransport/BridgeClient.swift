@@ -251,6 +251,13 @@ package struct BridgeClient: Sendable {
     private func runRelay() async throws {
         var sessionID: String?
         var heartbeat: Task<Void, Never>?
+        let output = RelayOutput()
+        // Hands flipped on or off: tell the client its tool list changed, so it lists again without a restart.
+        let watch = HandsToolsWatch(policy: Self.directory.appendingPathComponent("hands.json")) {
+            output.notifyIfReady(Self.toolsChanged)
+        }
+        watch.start()
+        defer { watch.stop() }
         do {
             while let line = readLine() {
                 let previous = sessionID
@@ -259,11 +266,12 @@ package struct BridgeClient: Sendable {
                     heartbeat?.cancel()
                     if let previous { await closeSession(previous) }
                     heartbeat = Task { await keepAlive(id) }
+                    output.ready()
                 }
                 guard let data else { continue }
                 let reply = try JSONSerialization.jsonObject(with: data)
                 let compact = try JSONSerialization.data(withJSONObject: reply, options: .withoutEscapingSlashes)
-                try FileHandle.standardOutput.write(contentsOf: compact + Data([10]))
+                try output.write(compact + Data([10]))
             }
         } catch {
             heartbeat?.cancel()
@@ -273,6 +281,8 @@ package struct BridgeClient: Sendable {
         heartbeat?.cancel()
         if let sessionID { await closeSession(sessionID) }
     }
+
+    package static let toolsChanged = Data(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.utf8) + Data([10])
 
     // Keep the idle stdio client visible without writing heartbeat replies to its stdout.
     package func keepAlive(_ id: String, interval: Duration = .seconds(300)) async {
@@ -294,5 +304,88 @@ package struct BridgeClient: Sendable {
         end.setValue(id, forHTTPHeaderField: "Mcp-Session-Id")
         end.timeoutInterval = 2
         _ = try? await Self.session.data(for: end)
+    }
+}
+
+/// The relay's stdout. Replies and notifications never interleave, and nothing is pushed before the
+/// client has a session (its `initialize` went through).
+private final class RelayOutput: @unchecked Sendable {
+    private let lock = NSLock()
+    private var initialized = false
+
+    func ready() { lock.withLock { initialized = true } }
+
+    func write(_ data: Data) throws {
+        try lock.withLock { try FileHandle.standardOutput.write(contentsOf: data) }
+    }
+
+    func notifyIfReady(_ data: Data) {
+        lock.withLock {
+            guard initialized else { return }
+            try? FileHandle.standardOutput.write(contentsOf: data)
+        }
+    }
+}
+
+/// Watches `~/.foveo/hands.json` for the Hands tools coming or going: one `stat` every couple of seconds,
+/// and a read only when the file changed. Calls `changed` on its own queue.
+package final class HandsToolsWatch: @unchecked Sendable {
+    private let policy: URL
+    private let interval: DispatchTimeInterval
+    private let changed: @Sendable () -> Void
+    private let queue = DispatchQueue(label: "foveo.mcp.hands-watch", qos: .utility)
+    private var timer: DispatchSourceTimer?
+    private var stamp: String?
+    private var visible: Bool
+
+    package init(policy: URL, interval: DispatchTimeInterval = .seconds(2), changed: @escaping @Sendable () -> Void) {
+        self.policy = policy
+        self.interval = interval
+        self.changed = changed
+        visible = false
+        (stamp, visible) = Self.read(policy)
+    }
+
+    /// Whether the policy lets MCP clients see the Hands tools: on, and not kept for drivers only.
+    package static func toolsVisible(_ data: Data?) -> Bool {
+        guard let data, let policy = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return policy["enabled"] as? Bool == true && (policy["clients"] as? String ?? "mcp") == "mcp"
+    }
+
+    private static func read(_ file: URL) -> (String?, Bool) {
+        var info = stat()
+        guard stat(file.path, &info) == 0 else { return (nil, false) }
+        let stamp = "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec):\(info.st_size):\(info.st_ino)"
+        return (stamp, toolsVisible(try? Data(contentsOf: file)))
+    }
+
+    package func start() {
+        queue.sync {
+            guard timer == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(500))
+            timer.setEventHandler { [weak self] in self?.check() }
+            timer.resume()
+            self.timer = timer
+        }
+    }
+
+    package func stop() {
+        queue.sync {
+            timer?.cancel()
+            timer = nil
+        }
+    }
+
+    private func check() {
+        var info = stat()
+        let now: String? = stat(policy.path, &info) == 0
+            ? "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec):\(info.st_size):\(info.st_ino)" : nil
+        guard now != stamp else { return }
+        let (next, shown) = Self.read(policy)
+        stamp = next
+        guard shown != visible else { return }
+        visible = shown
+        changed()
     }
 }

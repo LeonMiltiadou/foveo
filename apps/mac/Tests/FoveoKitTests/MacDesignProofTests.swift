@@ -208,7 +208,12 @@ struct MacDesignProofTests {
                               outcome: "paused", tookOver: true),
                 HandsActivity(id: "p1", time: now.addingTimeInterval(-86_400), intent: "Archive last week's receipts",
                               outcome: "stopped", tookOver: false),
-            ]), pace: "calm")
+            ], agents: [
+                HandsAgentRow(name: "Claude Code", state: .liveWithHands, live: true),
+                HandsAgentRow(name: "Claude Desktop", state: .needsReload, live: true),
+                HandsAgentRow(name: "Cursor", state: .configured),
+                HandsAgentRow(name: "Codex", state: .notConnected),
+            ], eyesRemoteHost: "devbox"), pace: "calm")
         }
         defer { HandsSettingsModel.make = { HandsSettingsModel() } }
         for section in SettingsSection.allCases {
@@ -217,7 +222,7 @@ struct MacDesignProofTests {
                              SettingsWindowController.size, output)
         }
         try await render(HandsSettingsView(model: HandsSettingsModel.make()).background(FoveoTheme.canvas), "hands-settings-full",
-                         CGSize(width: SettingsWindowController.size.width, height: 1100), output)
+                         CGSize(width: SettingsWindowController.size.width, height: 1300), output)
         let pills: [(String, HandsHUDState)] = [
             ("running", HandsHUDState(mode: .running, intent: "Fill in the sign-up form", step: "Step 3/5 · Clicking \u{201C}Save\u{201D}")),
             ("paused", HandsHUDState(mode: .paused(byYou: true), intent: "Paused - you have control",

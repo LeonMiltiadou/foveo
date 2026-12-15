@@ -20,6 +20,12 @@ struct HandsSettingsSnapshot: Equatable {
     var approval = "builtin"
     var policyError: String?
     var recent: [HandsActivity] = []
+    var agents: [HandsAgentRow] = []
+    /// The machine Eyes sends to, when it is not this Mac. Hands still runs here.
+    var eyesRemoteHost: String?
+
+    /// A brand-new person can paste this into their agent and watch Hands answer.
+    var canCopyTestPrompt: Bool { enabled && accessibility && agents.contains { $0.state != .notConnected } }
 
     /// A driver or an external controller decides, so Settings shows the policy read-only.
     var managed: Bool { clients == "driver-only" || approval == "external" }
@@ -57,8 +63,13 @@ final class HandsSettingsModel: ObservableObject {
     @Published var rehearsing = false
     @Published var rehearsalNote: String?
     @Published var error: String?
+    @Published var promptCopied = false
+    @Published var agentNote: String?
     private let live: Bool
     private var timer: Timer?
+    private var reading = false
+
+    static let testPrompt = AgentTestPrompt.text
 
     /// The tab's model. Replaced in the design proofs with a fixed snapshot.
     static var make: @MainActor () -> HandsSettingsModel = { HandsSettingsModel() }
@@ -94,10 +105,62 @@ final class HandsSettingsModel: ObservableObject {
         next.policyError = read.error
         next.accessibility = service.accessibilityGranted
         next.recent = HandsSettingsSnapshot.activity(from: service.policy.recent(limit: 200))
+        next.eyesRemoteHost = service.eyesIsRemote ? (URL(string: service.eyesAddress())?.host ?? "another machine") : nil
         snapshot = next
         Task { [weak self] in
             let chrome = await service.chromeConnected()
             self?.snapshot.chrome = chrome
+        }
+        readAgents(hub: service.inbox.hub, handsOn: next.enabled)
+    }
+
+    /// Agent configs can be large (`~/.claude.json`), so they are read off the main thread, one read at a time.
+    private func readAgents(hub: LocalHub?, handsOn: Bool) {
+        guard !reading else { return }
+        reading = true
+        Task { [weak self] in
+            let rows = await Task.detached(priority: .utility) {
+                let connector = AgentConnector()
+                let store = LocalInboxStore(directory: LocalInboxStore.directory)
+                let token = try? BridgeClient(url: URL(string: BridgeSettings.defaultURL)!, manualToken: "", config: store.config).token
+                let configured = token.map { Set(connector.configuredAgents(token: $0).map(\.rawValue)) } ?? []
+                return HandsAgentRow.rows(detected: connector.detected().map(\.rawValue), configured: configured,
+                                          sessions: hub?.mcpClients() ?? [], handsOn: handsOn)
+            }.value
+            guard let self else { return }
+            self.reading = false
+            self.snapshot.agents = rows
+        }
+    }
+
+    /// Adds Foveo to the agent's MCP config, the same way Settings → Connections does.
+    func connect(_ name: String) {
+        guard live else {
+            if let index = snapshot.agents.firstIndex(where: { $0.name == name }) {
+                snapshot.agents[index] = HandsAgentRow(name: name, state: .configured)
+            }
+            return
+        }
+        guard Outside.allows("configure-agent"), let agent = AgentConnector.Agent(rawValue: name) else { return }
+        do {
+            let token = try LocalInboxStore(directory: LocalInboxStore.directory).prepare()
+            try AgentConnector().set(agent, enabled: true, token: token)
+            error = nil
+            agentNote = "Added Foveo to \(name). Open \(name), or start a new chat, to connect."
+        } catch let failure as AgentConfigError {
+            error = failure.errorDescription
+        } catch {
+            self.error = "Couldn’t update \(name). Check its settings file, or connect it in Settings → Connections."
+        }
+        refresh()
+    }
+
+    func copyTestPrompt() {
+        if live { AgentTestPrompt.copy() }
+        promptCopied = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            self?.promptCopied = false
         }
     }
 
@@ -163,6 +226,7 @@ struct HandsSettingsView: View {
                         status(model.snapshot.chrome == true ? "Connected" : "Not connected", ok: model.snapshot.chrome == true)
                     }
                 }
+                agentsGroup
                 SettingsGroup("Pace") {
                     SettingsRow("How fast Foveo moves", detail: model.pace == "calm"
                                 ? "Calm pauses before each step so you can follow along. Agents cannot speed it up."
@@ -203,6 +267,66 @@ struct HandsSettingsView: View {
         }
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
+    }
+
+    // MARK: AI agents
+
+    @ViewBuilder private var agentsGroup: some View {
+        SettingsGroup("AI agents") {
+            if model.snapshot.agents.isEmpty {
+                SettingsRow("No AI agents found on this Mac",
+                            detail: "Install Claude Code, Claude Desktop, Cursor or another MCP client, then come back",
+                            symbol: "sparkles") { EmptyView() }
+            }
+            ForEach(model.snapshot.agents) { row in
+                SettingsRow(row.name, detail: agentDetail(row), symbol: "sparkles") { agentAccessory(row) }
+            }
+            if model.snapshot.canCopyTestPrompt {
+                SettingsRow("Try it with your agent", detail: "Paste \u{201C}\(HandsSettingsModel.testPrompt)\u{201D} into a new chat",
+                            symbol: "text.bubble") {
+                    if model.promptCopied {
+                        pill("Copied", tint: FoveoTheme.ready)
+                    } else {
+                        Button("Copy Test Prompt") { model.copyTestPrompt() }.buttonStyle(StudioButton(small: true))
+                    }
+                }
+            }
+        }
+        if let added = model.agentNote { note(added) }
+        if let host = model.snapshot.eyesRemoteHost {
+            note("Screenshots still go to \(host). Agents on this Mac reach Hands here, on this Mac only.")
+        }
+    }
+
+    private func agentDetail(_ row: HandsAgentRow) -> String {
+        switch row.state {
+        case .liveWithHands: "Connected · Hands tools loaded"
+        case .needsReload: "Connected before Hands was on. Start a new chat or reload \(row.name)."
+        case .configured where row.live: model.snapshot.enabled ? "Connected" : "Connected · Turn Hands on above to let it act"
+        case .configured: "Set up · Open or reload \(row.name) to connect"
+        case .notConnected: row.connectable ? "Not connected" : "Not connected · Add Foveo in its MCP settings"
+        }
+    }
+
+    @ViewBuilder private func agentAccessory(_ row: HandsAgentRow) -> some View {
+        switch row.state {
+        case .liveWithHands: status("Ready", ok: true)
+        case .needsReload: pill("Reload to enable Hands", tint: MacChrome.star)
+        case .configured: status(row.live ? "Connected" : "Configured", ok: false)
+        case .notConnected:
+            if row.connectable {
+                Button("Connect") { model.connect(row.name) }.buttonStyle(StudioButton(small: true))
+            }
+        }
+    }
+
+    private func pill(_ text: String, tint: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(tint).frame(width: 7, height: 7)
+            Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(FoveoTheme.ink)
+        }
+        .padding(.horizontal, 9).padding(.vertical, 4)
+        .background(tint.opacity(0.14), in: Capsule())
     }
 
     private var chromeDetail: String {
