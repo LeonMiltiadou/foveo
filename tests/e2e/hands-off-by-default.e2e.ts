@@ -3,17 +3,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
+import { startBuiltDaemon, type DaemonHandle } from './helpers.js';
 import { openLab, startHandsRig, status, tool, turnHandsOn, type HandsRig } from './hands-helpers.js';
 
 test.describe.configure({ mode: 'serial' });
 
 let rig: HandsRig;
+let restarted: DaemonHandle | undefined;
 
 test.beforeAll(async () => {
   rig = await startHandsRig('off');
 });
 
 test.afterAll(async () => {
+  await restarted?.stop();
   await rig?.close();
 });
 
@@ -106,4 +109,40 @@ test('turning Hands on and off again leaves no tools, executor or polling behind
   const offAt = Math.max(...await handsStarts());
   await new Promise((r) => setTimeout(r, 3_000));
   expect((await handsStarts()).filter((t) => t > offAt)).toEqual([]);
+});
+
+test('an Off the hub missed stays pending, says so, and reaches the hub once it is back', async () => {
+  await turnHandsOn(rig);
+  const { port, storeDir, baseUrl } = rig.daemon;
+  await rig.daemon.stop();
+
+  const popup = await rig.browser.context.newPage();
+  await popup.setViewportSize({ width: 340, height: 560 });
+  await popup.goto(`chrome-extension://${rig.browser.extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
+  await popup.locator('#hands-live .switch').click();
+  await expect(popup.locator('#hands-live')).toBeHidden();
+  await popup.locator('#settings-btn').click();
+  await expect(popup.locator('#hands-switch')).not.toBeChecked();
+  await expect(popup.locator('#hands-note')).toHaveText('Off here. Foveo will also turn it off in the hub once it can reach it.');
+  await popup.close();
+  // The leave is kept for that hub until it answers.
+  const pending = await rig.browser.serviceWorker.evaluate(() => chrome.storage.local.get('foveoHands'));
+  expect(pending.foveoHands.enabled).toBe(false);
+  expect(pending.foveoHands.token).toBeUndefined();
+  expect(pending.foveoHands.leaves.map((l: { serverUrl: string }) => l.serverUrl)).toEqual([baseUrl]);
+
+  // The hub comes back with Hands still on, because the Off never reached it.
+  restarted = await startBuiltDaemon({ homeDir: rig.home, storeDir, port });
+  expect((await status(rig)).enabled).toBe(true);
+
+  // Opening the popup retries the leave: the hub turns Hands off and the notice clears.
+  const again = await rig.browser.context.newPage();
+  await again.goto(`chrome-extension://${rig.browser.extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
+  await expect.poll(async () => (await status(rig)).enabled, { timeout: 15_000 }).toBe(false);
+  await expect.poll(() => rig.browser.serviceWorker.evaluate(() => chrome.storage.local.get('foveoHands')))
+    .toEqual({ foveoHands: { enabled: false } });
+  await again.reload({ waitUntil: 'domcontentloaded' });
+  await again.locator('#settings-btn').click();
+  await expect(again.locator('#hands-note')).toHaveText('Passwords and card fields stay with you.');
+  await again.close();
 });

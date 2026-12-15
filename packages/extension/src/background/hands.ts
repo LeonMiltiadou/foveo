@@ -29,9 +29,16 @@ interface HandsStored {
   enabled: boolean;
   token?: string;
   serverUrl?: string;
-  /** A token the hub has not yet confirmed revoking: kept only to retry the leave call. */
-  leave?: { serverUrl: string; token: string };
+  /** Tokens their hub has not yet confirmed revoking, one per hub: kept only to retry the leave call. */
+  leaves?: Leave[];
+  /** Hubs that refused the leave because they no longer knew the token: their own Hands switch may still be on. */
+  unconfirmed?: string[];
 }
+
+type Leave = { serverUrl: string; token: string };
+
+const LEAVE_PENDING = 'Off here. Foveo will also turn it off in the hub once it can reach it.';
+const LEAVE_UNCONFIRMED = 'Off here. If the hub still has Hands on, run foveo hands config --disable.';
 
 export interface HandsState {
   enabled: boolean;
@@ -69,11 +76,14 @@ const isLoopback = (url: string) => {
 
 export async function handsState(): Promise<HandsState> {
   const saved = await stored();
+  // Read from storage so the notice survives a service-worker restart until the hub confirms the Off.
+  const error = state.error ?? (saved.leaves?.length ? LEAVE_PENDING : saved.unconfirmed?.length ? LEAVE_UNCONFIRMED : undefined);
+  if (saved.leaves?.length) void retryLeave();
   return {
     enabled: saved.enabled,
     connected: saved.enabled && state.connected,
     ...(saved.enabled && state.hubOff ? { hubOff: true } : {}),
-    ...(state.error ? { error: state.error } : {}),
+    ...(error ? { error } : {}),
     ...(plan ? { plan: { intent: plan.intent, step: plan.cursor + 1, total: plan.steps.length, mode: plan.gate } } : {}),
   };
 }
@@ -87,29 +97,58 @@ export function setHandsEnabled(enabled: boolean): Promise<HandsState> {
   return next;
 }
 
-/** True once the hub has revoked the token (a 401 means it already had). */
-async function leaveHub(leave: { serverUrl: string; token: string }): Promise<boolean> {
+/**
+ * done: the hub turned Hands off and revoked the token.
+ * refused: the hub no longer accepts the token, so it cannot drive this browser, but its own switch may still be on.
+ * failed: the hub did not answer; try again later.
+ */
+async function leaveHub(leave: Leave): Promise<'done' | 'refused' | 'failed'> {
   try {
     const response = await fetch(`${leave.serverUrl}/v1/hands/executor/leave`, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3000),
       headers: { Authorization: `Bearer ${leave.token}`, 'Content-Type': 'application/json' }, body: '{}',
     });
-    return response.ok || response.status === 401;
+    return response.ok ? 'done' : response.status === 401 ? 'refused' : 'failed';
   } catch {
-    return false;
+    return 'failed';
   }
 }
 
-/** Finish an Off the hub missed (it was not running): revoke the old token as soon as it answers. */
-async function retryLeave(): Promise<void> {
-  const saved = await stored();
-  if (!saved.leave || !(await leaveHub(saved.leave))) return;
+/** Store the record with its pending lists tidied: one leave per hub, no empty lists. */
+async function save(next: HandsStored): Promise<void> {
+  const { leaves, unconfirmed, ...rest } = next;
+  const byHub = new Map((leaves ?? []).map((leave) => [leave.serverUrl, leave]));
+  const hubs = [...new Set(unconfirmed ?? [])].filter((url) => !byHub.has(url));
+  await chrome.storage.local.set({ [HANDS_KEY]: {
+    ...rest, ...(byHub.size ? { leaves: [...byHub.values()] } : {}), ...(hubs.length ? { unconfirmed: hubs } : {}),
+  } });
+}
+
+/** Try one pending leave and record what the hub said. A newer record written meanwhile is kept. */
+async function tryLeave(leave: Leave): Promise<void> {
+  const outcome = await leaveHub(leave);
+  if (outcome === 'failed') return;
   const now = await stored();
-  if (now.leave?.token === saved.leave.token) {
-    const { leave: _done, ...rest } = now;
-    void _done;
-    await chrome.storage.local.set({ [HANDS_KEY]: rest });
-  }
+  if (!now.leaves?.some((pending) => pending.token === leave.token)) return;
+  await save({
+    ...now,
+    leaves: now.leaves.filter((pending) => pending.token !== leave.token),
+    unconfirmed: outcome === 'refused' ? [...(now.unconfirmed ?? []), leave.serverUrl] : now.unconfirmed,
+  });
+}
+
+let leaving: Promise<void> | null = null;
+
+/** Finish an Off a hub missed (it was not running): revoke each old token once its hub answers. One pass at a time. */
+function retryLeave(): Promise<void> {
+  leaving ??= (async () => {
+    try {
+      for (const leave of (await stored()).leaves ?? []) await tryLeave(leave);
+    } finally {
+      leaving = null;
+    }
+  })();
+  return leaving;
 }
 
 async function applySwitch(enabled: boolean): Promise<HandsState> {
@@ -123,10 +162,13 @@ async function applySwitch(enabled: boolean): Promise<HandsState> {
       running.halt('stopped_by_user', 'hands_off');
       await Promise.race([running.finished, sleep(3000)]);
     }
-    const leave = saved.token && saved.serverUrl ? { serverUrl: saved.serverUrl, token: saved.token } : saved.leave;
-    await chrome.storage.local.set({ [HANDS_KEY]: { enabled: false, ...(leave ? { leave } : {}) } });
-    if (leave && await leaveHub(leave)) await chrome.storage.local.set({ [HANDS_KEY]: { enabled: false } });
-    else if (leave) state.error = 'Off here. Foveo will also turn it off in the hub once it can reach it.';
+    // The live token joins any older hub's pending leave; each stays until its hub answers.
+    const fresh = await stored();
+    const current = saved.token && saved.serverUrl ? [{ serverUrl: saved.serverUrl, token: saved.token }] : [];
+    await save({ enabled: false, leaves: [...(fresh.leaves ?? []), ...current], unconfirmed: fresh.unconfirmed });
+    // A pass already in flight may have read the list before this token joined it, so start a fresh one after it.
+    if (leaving) await leaving;
+    await retryLeave();
     return handsState();
   }
   const settings = await loadSettings();
@@ -156,8 +198,14 @@ async function applySwitch(enabled: boolean): Promise<HandsState> {
         : 'The hub did not turn Hands on.';
     return handsState();
   }
-  // Enrolling replaced any older executor token on the hub, so a pending leave is no longer needed.
-  await chrome.storage.local.set({ [HANDS_KEY]: { enabled: true, token: data.token, serverUrl: settings.serverUrl } });
+  // Enrolling replaced any older executor token on this hub, so only another hub's pending leave or notice stays.
+  const before = await stored();
+  await save({
+    enabled: true, token: data.token, serverUrl: settings.serverUrl,
+    leaves: before.leaves?.filter((leave) => leave.serverUrl !== settings.serverUrl),
+    unconfirmed: before.unconfirmed?.filter((url) => url !== settings.serverUrl),
+  });
+  if (before.leaves?.some((leave) => leave.serverUrl !== settings.serverUrl)) void retryLeave();
   startLoop();
   return handsState();
 }
@@ -221,8 +269,11 @@ function startLoop(): void {
       chrome.runtime.getPlatformInfo(() => void chrome.runtime.lastError);
       if (state.loop !== loop) return;
       if (response.status === 401) {
-        state.error = 'Hands was switched off on the hub. Turn it on again here.';
-        await chrome.storage.local.set({ [HANDS_KEY]: { enabled: false } });
+        state.error = 'The hub no longer accepts this browser. Turn Hands on again here.';
+        const { token: _dead, serverUrl: _url, ...rest } = await stored();
+        void _dead;
+        void _url;
+        await save({ ...rest, enabled: false });
         stopLoop();
         return;
       }
@@ -1352,6 +1403,6 @@ export function initHands(load: () => Promise<Settings>): void {
   chrome.runtime.onStartup.addListener(() => undefined);
   void stored().then((saved) => {
     if (saved.enabled) startLoop();
-    else if (saved.leave) void retryLeave();
+    if (saved.leaves?.length) void retryLeave();
   });
 }
