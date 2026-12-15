@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Hands Lab · Widgets</title>
+  <link rel="stylesheet" href="/lab.css" />
+</head>
+<body>
+<main>
+  <h1>Widgets</h1>
+  <p class="lede">Shadow DOM, a cross-origin frame, dialogs, route changes and a button that only answers real clicks.</p>
+
+  <section class="card" aria-label="Counter">
+    <h2>Counter</h2>
+    <lab-counter></lab-counter>
+  </section>
+
+  <section class="card" aria-label="Help">
+    <h2>Help</h2>
+    <iframe title="Help chat" src="{{FRAME_ORIGIN}}/frame.html"></iframe>
+  </section>
+
+  <section class="card" aria-label="Notes list">
+    <h2>Notes</h2>
+    <ul id="notes"></ul>
+    <div class="row">
+      <button type="button" id="refresh">Refresh list</button>
+    </div>
+    <div class="row">
+      <span>Title</span><button type="button">Edit</button>
+      <span>Summary</span><button type="button">Edit</button>
+    </div>
+    <label>Search <input name="search" /></label>
+  </section>
+
+  <section class="card" aria-label="Size picker">
+    <h2>Size</h2>
+    <!-- A custom combobox. Another list on the page also offers "Large": only this one's list counts. -->
+    <button type="button" id="size" role="combobox" aria-expanded="false" aria-controls="size-list">Size: none</button>
+    <ul id="size-list" role="listbox" aria-label="Sizes" hidden>
+      <li role="option" tabindex="-1">Small</li>
+      <li role="option" tabindex="-1">Large</li>
+    </ul>
+    <ul role="listbox" aria-label="Pizza bases">
+      <li role="option" tabindex="-1">Thin</li>
+      <li role="option" tabindex="-1">Large</li>
+    </ul>
+  </section>
+
+  <section class="card" aria-label="Actions">
+    <h2>Actions</h2>
+    <div class="row">
+      <button type="button" id="reset">Reset everything</button>
+      <button type="button" id="next">Next step</button>
+      <button type="button" id="human">Verify you are human</button>
+      <button type="button" id="settings">Open settings</button>
+    </div>
+    <p id="status" role="status"></p>
+  </section>
+
+  <nav class="card" aria-label="Recent orders">
+    <h2>Recent orders</h2>
+    <ul id="orders"></ul>
+  </nav>
+
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <h2 id="settings-title">Settings</h2>
+    <label class="inline"><input type="checkbox" name="dark" /> Dark mode</label>
+    <button type="button" id="close-settings">Close</button>
+  </dialog>
+</main>
+<script>
+  customElements.define('lab-counter', class extends HTMLElement {
+    constructor() {
+      super();
+      // Closed: page scripts outside cannot reach in.
+      const root = this.attachShadow({ mode: 'closed' });
+      root.innerHTML = '<button type="button">Add one</button> <output>Count: 0</output>';
+      let count = 0;
+      root.querySelector('button').addEventListener('click', () => {
+        count += 1;
+        root.querySelector('output').textContent = `Count: ${count}`;
+      });
+    }
+  });
+  document.getElementById('orders').innerHTML = Array.from({ length: 40 }, (_, i) =>
+    `<li><a href="/widgets/orders/${4400 + i}">Order ${4400 + i} · ${['Shipped', 'Packed', 'Delivered'][i % 3]}</a></li>`).join('');
+  let version = 0;
+  function renderNotes() {
+    version += 1;
+    document.getElementById('notes').innerHTML =
+      `<li><button type="button">Archive note ${version}A</button></li><li><button type="button">Archive note ${version}B</button></li>`;
+  }
+  renderNotes();
+  document.getElementById('refresh').addEventListener('click', renderNotes);
+  const status = document.getElementById('status');
+  document.getElementById('reset').addEventListener('click', () => {
+    status.textContent = confirm('Discard everything?') ? 'Discarded' : 'Kept';
+  });
+  const size = document.getElementById('size');
+  const sizeList = document.getElementById('size-list');
+  size.addEventListener('click', () => {
+    sizeList.hidden = !sizeList.hidden;
+    size.setAttribute('aria-expanded', String(!sizeList.hidden));
+  });
+  for (const option of sizeList.querySelectorAll('[role=option]')) {
+    option.addEventListener('click', () => {
+      size.textContent = `Size: ${option.textContent}`;
+      sizeList.hidden = true;
+      size.setAttribute('aria-expanded', 'false');
+    });
+  }
+  for (const option of document.querySelectorAll('[aria-label="Pizza bases"] [role=option]')) {
+    option.addEventListener('click', () => { status.textContent = `Base: ${option.textContent}`; });
+  }
+  document.getElementById('next').addEventListener('click', () => {
+    history.pushState({}, '', '/widgets/step-2');
+    status.textContent = 'Step 2';
+  });
+  document.getElementById('human').addEventListener('click', (event) => {
+    if (!event.isTrusted) return;
+    status.textContent = 'Verified';
+  });
+  document.getElementById('settings').addEventListener('click', () => document.getElementById('settings-dialog').showModal());
+  document.getElementById('close-settings').addEventListener('click', () => document.getElementById('settings-dialog').close());
+</script>
+</body>
+</html>

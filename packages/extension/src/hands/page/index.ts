@@ -1,0 +1,91 @@
+// dist/hands.js: injected into a tab's isolated world only when Hands acts there. Pin Mode's
+// content.js gains nothing. The service worker owns the plan; this file runs one bounded operation
+// at a time and answers.
+
+import type { Target } from '../generated';
+import { act, checkExpect, inspect, type ActArgs } from './actions';
+import { deepActive, fingerprint } from './dom';
+import { arm, interruptNow, post, watchPointerMoves } from './guard';
+import { byRef, currentGen, look, masks, rectForRef, refText, resolveTarget, type LookArgs } from './refs';
+import { bracket, setActionHandler, setCapture, setPill, type PillState } from './ui';
+
+export interface HandsPageApi {
+  look: (args: LookArgs) => ReturnType<typeof look>;
+  resolve: (args: { target: Target }) => ResolveOut;
+  act: (args: ActArgs) => ReturnType<typeof act>;
+  expect: (args: { expect: Parameters<typeof checkExpect>[0] }) => { passed: true } | { passed: false; detail: string };
+  arm: (args: { on: boolean }) => Promise<boolean>;
+  pointer: (args: { on: boolean }) => boolean;
+  pill: (args: PillState) => boolean;
+  /** Hides Foveo's UI for a screenshot; on, it returns what to black out, measured at that moment. */
+  capture: (args: { on: boolean }) => Promise<ReturnType<typeof masks> | true>;
+  masks: () => ReturnType<typeof masks>;
+  /** True in the one frame whose document has focus on something other than a child frame. */
+  focused: () => boolean;
+  interrupt: () => boolean;
+  rect: (args: { ref: string }) => [number, number, number, number] | undefined;
+  /** Frames the element a question or a hand-back is about. */
+  mark: (args: { ref: string }) => boolean;
+  state: () => { gen: number; href: string };
+}
+
+export type ResolveOut =
+  | { ok: true; ref: string; role: string; name: string; fingerprint: string; secure: boolean; foveo: boolean }
+  | { ok: false; error: string; candidates?: string[] };
+
+const api: HandsPageApi = {
+  look,
+  resolve: ({ target }) => {
+    const found = resolveTarget(target);
+    if (!found.ok) return { ok: false, error: found.error, ...(found.candidates ? { candidates: found.candidates } : {}) };
+    const info = inspect(found.el);
+    return { ok: true, ref: refText(found.n), role: info.role, name: info.name, fingerprint: fingerprint(found.el), secure: info.secure, foveo: info.foveo };
+  },
+  act,
+  expect: ({ expect }) => {
+    const failed = checkExpect(expect);
+    return failed ? { passed: false, detail: failed } : { passed: true };
+  },
+  arm: async ({ on }) => {
+    if (!on) bracket(null);
+    return arm(on);
+  },
+  pointer: ({ on }) => {
+    watchPointerMoves(on);
+    return true;
+  },
+  pill: (state) => {
+    if (window.top === window) setPill(state);
+    if (state.mode !== 'running' && state.mode !== 'asking') bracket(null);
+    return true;
+  },
+  capture: async ({ on }) => {
+    setCapture(on);
+    // Two frames so the hidden pill and brackets are really off screen before the capture.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    return on ? masks() : true;
+  },
+  masks,
+  focused: () => document.hasFocus() && !(deepActive() instanceof HTMLIFrameElement || deepActive() instanceof HTMLFrameElement),
+  interrupt: () => {
+    interruptNow();
+    return true;
+  },
+  rect: ({ ref }) => rectForRef(ref),
+  mark: ({ ref }) => {
+    const found = byRef(ref);
+    bracket(found.ok ? found.el : null);
+    return found.ok;
+  },
+  state: () => ({ gen: currentGen, href: location.href }),
+};
+
+type HandsWindow = Window & { __foveoHands?: HandsPageApi };
+const win = window as HandsWindow;
+if (!win.__foveoHands) {
+  win.__foveoHands = api;
+  setActionHandler((action, seq) => {
+    if (action === 'dismiss') setPill({ mode: 'hidden' });
+    post({ type: 'pill', action, ...(seq !== undefined ? { seq } : {}) });
+  });
+}

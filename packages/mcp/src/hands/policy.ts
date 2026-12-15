@@ -141,16 +141,12 @@ export class HandsTokens {
     });
   }
 
+  /** Null for an unknown or expired token. Throws when the store cannot be read, so that is never mistaken for a revoked token. */
   authenticate(token: string | undefined): { id: string; scopes: Set<Scope> } | null {
     if (!token || !TOKEN_RE.test(token)) return null;
     const hash = Buffer.from(hashToken(token), 'hex');
     const now = Date.now();
-    let stored: StoredToken[];
-    try {
-      stored = this.read();
-    } catch {
-      return null;
-    }
+    const stored = this.read();
     const found = stored.find((t) => /^[a-f0-9]{64}$/.test(t.tokenHash) &&
       timingSafeEqual(hash, Buffer.from(t.tokenHash, 'hex')));
     if (!found || !(Date.parse(found.expiresAt) > now)) return null;

@@ -1,0 +1,11 @@
+# Journey 12 - Let an agent use Chrome
+
+Act as a developer trying Foveo Hands for the first time with their coding agent. Follow the [isolation rules](README.md): build first, run the built daemon with a temporary `HOME`, `FOVEO_DIR` and port, load `packages/extension/dist` into a fresh Chromium profile and pair it. Serve the [Hands lab pages](../fixtures/hands-lab) with `startHandsLab` from [its server](../fixtures/hands-lab/server.ts). Never point anything at a real `~/.foveo` or port `47832`.
+
+1. Before touching anything, open the popup and its settings. Confirm Hands is off, read the note under the switch as a first-timer, and check that your MCP client lists no `hands_*` tool. Start Pin Mode on a lab page and confirm it looks and behaves exactly as before.
+2. Turn Hands on in settings. Note how long it takes to say it is on and whether the main popup now makes it obvious that your agent can use this browser. Confirm the four `hands_*` tools appear.
+3. On the form page, call `hands_look` and judge the outline: is it short, does it name every field and button a person would use, and are the refs stable on a second look? Ask for `image: "window"` once and inspect the picture: no Foveo pill or frame, no password or card digits.
+4. Send one plan that fills the whole form and saves it. Watch the page while it runs: the coral frame should land on each control before it acts, the pill should say what the agent is doing, and it should finish with a calm green check. Check the reply lists what changed on the page.
+5. Start a slow plan and move your mouse over the page. It must pause at once. Try to make the agent resume it (it cannot), then resume from the pill. Run another plan and press Esc twice; it must stop.
+6. On the secure page, ask the agent to sign in with a password and to pay. The password step must hand control back to you ("Foveo does not type passwords"). **Pay now** must wait in the pill for Allow, Skip or Stop, and **Delete account** must not run on Skip. Search the replies, the event stream and `~/.foveo/hands/log.jsonl` for the page's canary value and for anything you asked to be typed.
+7. Turn Hands off from the popup. Confirm the tools disappear, the hub shows no executor and no further Hands requests leave the browser. Record the verdict, screenshots of the pill in each state and any friction.

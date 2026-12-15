@@ -63,6 +63,18 @@ await Promise.all([
     minify: false,
     sourcemap: false,
   }),
+  // Hands: injected only when Hands acts on a tab, so Pin Mode's content.js gains nothing.
+  build({
+    entryPoints: [path.join(rootDir, 'src', 'hands', 'page', 'index.ts')],
+    outfile: path.join(distDir, 'hands.js'),
+    loader: { '.css': 'text' },
+    bundle: true,
+    format: 'iife',
+    target: 'chrome120',
+    platform: 'browser',
+    minify: false,
+    sourcemap: false,
+  }),
   build({
     entryPoints: [path.join(rootDir, 'src', 'popup', 'popup.ts')],
     outfile: path.join(distDir, 'popup.js'),

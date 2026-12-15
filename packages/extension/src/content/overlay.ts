@@ -19,6 +19,7 @@ import { networkErrors } from '../../../mcp/src/network';
 import { currentView, takeSnapshot, canReuse, type Snapshot } from './captures';
 import { regionContext, extractElementContext, formatElementPill, formatStandalonePrompt } from './domContext';
 import { OVERLAY_CSS } from './styles';
+import { foveoRoot, showLayer } from '../shared/foveoRoot';
 import {
   canVerifyRedactionsForView,
   collectCoveredPinMatches,
@@ -88,8 +89,6 @@ interface OverlayWindow extends Window {
 function clamp(value: number, size: number, limit: number): number {
   return Math.max(8, Math.min(value, limit - size - 8));
 }
-
-const HOST_ID = 'foveo-root';
 
 function queryMainBridgeComponent(el: Element): ComponentHint {
   try {
@@ -182,7 +181,7 @@ class FoveoOverlay {
   private dockCustomPos: { left: number; top: number } | null = null;
 
   // Shadow DOM nodes
-  private host: HTMLDivElement | null = null;
+  private host: HTMLElement | null = null;
   private shadow: ShadowRoot | null = null;
   private layer!: HTMLDivElement;
   private hoverBox!: HTMLDivElement;
@@ -231,9 +230,8 @@ class FoveoOverlay {
   private ensureDom(): void {
     if (this.host && document.contains(this.host)) return;
 
-    this.host = document.createElement('div');
-    this.host.id = HOST_ID;
-    this.shadow = this.host.attachShadow({ mode: 'open' });
+    // Shared with the Hands pill: one Foveo host, so a capture hides both and Hands never targets either.
+    ({ host: this.host, shadow: this.shadow } = foveoRoot());
 
     const style = document.createElement('style');
     style.textContent = OVERLAY_CSS;
@@ -476,7 +474,6 @@ class FoveoOverlay {
       this.receiptEl,
     );
     this.shadow.appendChild(this.layer);
-    document.documentElement.appendChild(this.host);
   }
 
   public activate(): void {
@@ -485,7 +482,7 @@ class FoveoOverlay {
     this.tool = 'pin';
     this.ensureDom();
     if (this.host) {
-      this.host.hidden = false;
+      showLayer(this.layer, true);
       this.host.removeAttribute('data-capture');
     }
     this.layer.classList.remove('is-idle');
@@ -560,7 +557,7 @@ class FoveoOverlay {
       this.renderReceipt();
       this.startReceiptPoll();
     } else if (this.host) {
-      this.host.hidden = true;
+      showLayer(this.layer, false);
     }
   }
 
@@ -2194,7 +2191,7 @@ class FoveoOverlay {
   private dismissReceipt(): void {
     this.lastSent = null;
     this.stopReceiptPoll();
-    if (!this.active && this.host) this.host.hidden = true;
+    if (!this.active && this.host) showLayer(this.layer, false);
   }
 
   private showToast(message: string, tone?: 'warn'): void {

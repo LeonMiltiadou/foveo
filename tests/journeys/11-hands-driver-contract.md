@@ -1,6 +1,6 @@
 # Journey 11 - Drive Hands from a wrapper
 
-Act as a developer who wants their own approval tool in front of Foveo Hands. Follow the [isolation rules](README.md): build first, then run the built daemon with a temporary `HOME`, `FOVEO_DIR` and port. The browser executor ships separately, so start a small loopback executor of your own that speaks the long-poll channel the way [the driver contract test](../e2e/hands-driver-contract.e2e.ts) does. Never point anything at a real `~/.foveo` or port `47832`.
+Act as a developer who wants their own approval tool in front of Foveo Hands. Follow the [isolation rules](README.md): build first, then run the built daemon with a temporary `HOME`, `FOVEO_DIR` and port. This journey checks the hub on its own, so instead of Chrome start a small loopback executor of your own that speaks the long-poll channel the way [the driver contract test](../e2e/hands-driver-contract.e2e.ts) does. Never point anything at a real `~/.foveo` or port `47832`.
 
 1. Start the daemon and connect an MCP client. Confirm only the Eyes tools are listed and `foveo hands status` says Hands is off. Read the `foveo hands --help` text as a first-timer and note anything unclear.
 2. Run `foveo hands config --enable --clients driver-only`. Mint an executor token, a `hands:read,hands:run` token and a `hands:decide` token with `foveo hands token create`. Check each is printed once and that `~/.foveo/hands/tokens.json` holds no token text. Confirm the MCP client still lists no `hands_*` tool.

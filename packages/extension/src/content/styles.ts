@@ -30,6 +30,7 @@ ${studio}
   --press: color-mix(in srgb, var(--ink) 9%, transparent);
   --float: 0 0 0 .5px color-mix(in srgb, var(--ink) 5%, transparent), 0 2px 6px rgb(0 0 0 / 7%), 0 14px 36px -6px rgb(0 0 0 / 18%);
 }
+.fvo-layer[hidden] { display: none !important }
 /* After a send only the receipt stays on the page. */
 .fvo-layer.is-idle > :not(.fvo-receipt) { display: none !important }
 .fvo-layer:not(.is-idle) > .fvo-receipt { display: none }

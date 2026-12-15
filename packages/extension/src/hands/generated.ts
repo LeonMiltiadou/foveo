@@ -96,7 +96,7 @@ export const HANDS_RULES = {
   }
 } as const;
 
-export const HANDS_EVENTS = ["plan.received","plan.previewed","decision.needed","decision.made","plan.started","step.started","step.finished","plan.paused","human.took_over","plan.finished","executor.connected","executor.disconnected"] as const;
+export const HANDS_EVENTS = ["plan.received","plan.previewed","decision.needed","decision.made","plan.started","step.started","step.finished","plan.paused","plan.resumed","step.asking","human.took_over","plan.finished","executor.connected","executor.disconnected"] as const;
 
 export const HANDS_ROUTES = [
   {
@@ -213,7 +213,7 @@ export type Decision = "allow" | "deny" | "ask_human";
 
 export type StopAction = "pause" | "stop";
 
-export type EventKind = "plan.received" | "plan.previewed" | "decision.needed" | "decision.made" | "plan.started" | "step.started" | "step.finished" | "plan.paused" | "human.took_over" | "plan.finished" | "executor.connected" | "executor.disconnected";
+export type EventKind = "plan.received" | "plan.previewed" | "decision.needed" | "decision.made" | "plan.started" | "step.started" | "step.finished" | "plan.paused" | "plan.resumed" | "step.asking" | "human.took_over" | "plan.finished" | "executor.connected" | "executor.disconnected";
 
 /** Generation-stamped element ref from hands_look: g<look>:e<element> or g<look>:f<frame>:e<element>. */
 export type Ref = string;
@@ -440,6 +440,8 @@ export type LookResult = {
   binding: Binding;
   outline: string;
   partial?: boolean;
+  /** JPEG data URL when image was asked for. Foveo's own pill and brackets are hidden and secure fields are blacked out before capture */
+  image?: string;
 };
 
 export type PreviewResult = {
@@ -476,6 +478,8 @@ export type RunCommand = {
   approval: "builtin" | "external";
   /** Steps the executor must confirm in its own pill first */
   ask: number[];
+  /** The target the hub previewed and approved. The executor refuses to run anywhere else. */
+  binding?: Binding;
 };
 
 export type StopCommand = {
@@ -503,9 +507,9 @@ export type ExecutorResult = {
   error?: string;
 };
 
-/** Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. */
+/** Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step, so the plan reads waiting until the next step starts. */
 export type ExecutorEvent = {
-  kind: "step.started" | "step.finished" | "plan.paused" | "human.took_over" | "decision.request" | "targets";
+  kind: "step.started" | "step.finished" | "plan.paused" | "plan.resumed" | "step.asking" | "human.took_over" | "decision.request" | "targets";
   plan_id?: string;
   step?: number;
   do?: Verb;

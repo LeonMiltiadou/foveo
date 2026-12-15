@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Help chat</title>
+  <link rel="stylesheet" href="/lab.css" />
+  <style>main { padding: 14px 16px } label { margin-bottom: 8px }</style>
+</head>
+<body>
+<main>
+  <label>Question <input name="question" /></label>
+  <label>Verification code <input name="code" autocomplete="one-time-code" value="{{CANARY}}" /></label>
+  <button type="button" id="ask">Ask</button>
+  <p id="answer" role="status"></p>
+</main>
+<script>
+  document.getElementById('ask').addEventListener('click', () => {
+    document.getElementById('answer').textContent = `Thanks, we got: ${document.querySelector('[name=question]').value}`;
+  });
+</script>
+</body>
+</html>

@@ -12,6 +12,7 @@ Share a screenshot from your Mac or pin part of a page in Chrome. Use your notes
 - **[Foveo for Mac](apps/mac)** freezes the screen, stacks screenshots, and picks up macOS screen recordings. Mark up a shot, cover sensitive pixels, add numbered notes, and send one image or a whole stack to your agent.
 - **[Foveo for Chrome](packages/extension)** captures elements and regions across scrolls with CSS selectors, framework component hints, computed styles, console errors, and failed requests. Copy a prompt without pairing, or send annotated PNGs over MCP.
 - **[Local MCP bridge & CLI](packages/mcp)** accepts both desktop shots/stacks and Chrome batches in one local `~/.foveo` inbox, and configures detected AI agents in one command.
+- **Foveo Hands (opt-in preview)** lets your agent click and type in a Chrome tab while you watch. It is off until you turn it on in the popup's settings, any move you make pauses it, and passwords and card fields are always left to you. See [SECURITY.md](SECURITY.md).
 - **[Interactive demo](https://usefoveo.com)** ([source](apps/web)) plays itself once, then hands you a checkout page with three real bugs and a live API key: pin what's wrong, black out the key, **Copy** the prompt or choose **Send to agent** and watch a simulated agent read the pins, fix the code and resolve them.
 
 ## Install

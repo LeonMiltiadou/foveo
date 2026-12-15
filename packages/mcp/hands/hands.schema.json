@@ -52,6 +52,8 @@
     "step.started",
     "step.finished",
     "plan.paused",
+    "plan.resumed",
+    "step.asking",
     "human.took_over",
     "plan.finished",
     "executor.connected",
@@ -154,7 +156,7 @@
     },
     "EventKind": {
       "type": "string",
-      "enum": ["plan.received", "plan.previewed", "decision.needed", "decision.made", "plan.started", "step.started", "step.finished", "plan.paused", "human.took_over", "plan.finished", "executor.connected", "executor.disconnected"]
+      "enum": ["plan.received", "plan.previewed", "decision.needed", "decision.made", "plan.started", "step.started", "step.finished", "plan.paused", "plan.resumed", "step.asking", "human.took_over", "plan.finished", "executor.connected", "executor.disconnected"]
     },
     "Ref": {
       "description": "Generation-stamped element ref from hands_look: g<look>:e<element> or g<look>:f<frame>:e<element>.",
@@ -522,7 +524,8 @@
         "generation": { "type": "integer", "minimum": 0 },
         "binding": { "$ref": "#/$defs/Binding" },
         "outline": { "type": "string", "maxLength": 64000 },
-        "partial": { "type": "boolean" }
+        "partial": { "type": "boolean" },
+        "image": { "description": "JPEG data URL when image was asked for. Foveo's own pill and brackets are hidden and secure fields are blacked out before capture", "type": "string", "pattern": "^data:image/jpeg;base64,[A-Za-z0-9+/=]+$", "maxLength": 900000 }
       },
       "required": ["generation", "binding", "outline"],
       "additionalProperties": false
@@ -577,7 +580,8 @@
         "plan_hash": { "$ref": "#/$defs/PlanHash" },
         "plan": { "$ref": "#/$defs/RunInput" },
         "approval": { "type": "string", "enum": ["builtin", "external"] },
-        "ask": { "description": "Steps the executor must confirm in its own pill first", "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 15 } }
+        "ask": { "description": "Steps the executor must confirm in its own pill first", "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 15 } },
+        "binding": { "description": "The target the hub previewed and approved. The executor refuses to run anywhere else.", "$ref": "#/$defs/Binding" }
       },
       "required": ["id", "kind", "plan_id", "plan_hash", "plan", "approval", "ask"],
       "additionalProperties": false
@@ -628,10 +632,10 @@
       "additionalProperties": false
     },
     "ExecutorEvent": {
-      "description": "Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier.",
+      "description": "Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step, so the plan reads waiting until the next step starts.",
       "type": "object",
       "properties": {
-        "kind": { "type": "string", "enum": ["step.started", "step.finished", "plan.paused", "human.took_over", "decision.request", "targets"] },
+        "kind": { "type": "string", "enum": ["step.started", "step.finished", "plan.paused", "plan.resumed", "step.asking", "human.took_over", "decision.request", "targets"] },
         "plan_id": { "type": "string", "maxLength": 64 },
         "step": { "type": "integer", "minimum": 1, "maximum": 15 },
         "do": { "$ref": "#/$defs/Verb" },

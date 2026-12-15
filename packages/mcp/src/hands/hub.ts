@@ -556,6 +556,15 @@ export class HandsHub {
       void this.decideLateStep(plan, input.step, ex);
       return;
     }
+    // Only the person's Resume ends a pause. A step.started sent before the pause landed must not.
+    if (input.kind === 'plan.resumed' && ['paused', 'paused_by_user'].includes(plan.status) && plan.stopping !== 'stop') {
+      plan.stopping = undefined;
+      this.setStatus(plan, 'running');
+    }
+    // The pill is asking the person (built-in approval, or an external decider said ask_human): the plan waits on them.
+    if (input.kind === 'step.asking' && plan.status === 'running' && !plan.stopping) this.setStatus(plan, 'waiting', 'asking_in_pill');
+    // After a question in the pill, the next step starting means the person answered it.
+    if (input.kind === 'step.started' && plan.status === 'waiting' && !plan.stopping) this.setStatus(plan, 'running');
     if (input.kind === 'step.started' && input.step) plan.steps[input.step - 1] = { i: input.step, status: 'unknown' };
     if (input.kind === 'step.finished' && input.step && input.status) {
       plan.steps[input.step - 1] = { i: input.step, status: input.status, ...(input.effect ? { effect: input.effect } : {}), ...(input.ms !== undefined ? { ms: input.ms } : {}) };
@@ -841,7 +850,7 @@ export class HandsHub {
       this.emit('plan.started', { plan_id: plan.plan_id, plan_hash: plan.plan_hash, origin: plan.binding?.origin });
       const result = await this.send(ex, {
         id: newId('c'), kind: 'run', plan_id: plan.plan_id, plan_hash: plan.plan_hash!, plan: plan.input,
-        approval: policy.approval, ask,
+        approval: policy.approval, ask, ...(plan.binding ? { binding: plan.binding } : {}),
       }, RUN_TIMEOUT_MS) as z.output<typeof RunResultSchema>;
       for (const step of result.steps) plan.steps[step.i - 1] = step;
       plan.context = result.context;
@@ -897,6 +906,8 @@ export class HandsHub {
   private async decideLateStep(plan: Plan, step: number, ex: Executor): Promise<void> {
     const policy = this.policy();
     // Built-in approval asks in the executor's own pill; the hub only decides under external approval.
+    // While the pill asks, the plan reads "waiting" so hands_run returns instead of holding the call.
+    if (policy.approval !== 'external' && !plan.stopping) this.setStatus(plan, 'waiting', 'asking_in_pill');
     const outcome: { decision: Decision; reason: string } = policy.approval === 'external'
       ? await this.decide(plan, step)
       : { decision: 'ask_human', reason: 'builtin' };
@@ -912,6 +923,11 @@ export class HandsHub {
     if (record.plan_hash !== input.plan_hash) throw new HandsError(409, 'plan_hash_mismatch', 'The plan changed since this decision was asked.');
     record.resolve({ decision: input.decision, reason: input.reason?.trim() || `decider_${input.decision}` });
     return { ok: true, decision_id: id, plan_id: record.plan_id, decision: input.decision };
+  }
+
+  /** Turning Hands off stops whatever is running. */
+  stopAll(): void {
+    if (this.active) this.stop(this.active.plan_id, { action: 'stop' });
   }
 
   /** Pause or stop. Idempotent, and never queued behind anything. */
@@ -965,8 +981,11 @@ export class HandsHub {
       if (!this.policy().enabled) return text({ ok: false, error: 'hands_off' }, true);
       if (name === 'hands_look') {
         const look = await this.look(args);
-        const { outline, note, ...meta } = look;
-        return text(`${JSON.stringify(meta)}\n\n${String(outline)}\n\n${String(note)}`);
+        const { outline, note, image, ...meta } = look;
+        const result = text(`${JSON.stringify(meta)}\n\n${String(outline)}\n\n${String(note)}`);
+        const jpeg = typeof image === 'string' ? /^data:image\/jpeg;base64,(.+)$/.exec(image)?.[1] : undefined;
+        if (jpeg) result.content.push({ type: 'image', data: jpeg, mimeType: 'image/jpeg' });
+        return result;
       }
       if (name === 'hands_run') {
         const { status, body } = await this.createPlan(args, { wait: true });

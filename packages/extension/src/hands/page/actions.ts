@@ -1,0 +1,562 @@
+// The closed grammar: twelve packaged operations. No selectors, no script, no clipboard.
+// Every action waits for the page to settle (mutations quiet, layout done) instead of sleeping.
+
+import type { Expect, Step, Target } from '../generated';
+import { checkedOf, deepActive, fingerprint, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
+import { humanSeq, lastHumanAt } from './guard';
+import { describe, register, refText, resolveTarget, type Resolved } from './refs';
+import { bracket, ripple } from './ui';
+
+export interface ActArgs {
+  step: Step;
+  /** The resolved target as a local ref (gN:eM), when the step has one. */
+  ref?: string;
+  /** The target's identity when it was resolved (and approved, for a step that asked first). */
+  fingerprint?: string;
+  pace: 'calm' | 'fast';
+  /** When the worker made its last checks before sending this step. Input here since then means do not start. */
+  since?: number;
+}
+
+export interface ActOut {
+  status: 'ok' | 'failed' | 'unknown' | 'not_run';
+  effect?: 'confirmed' | 'unverified' | 'noop';
+  /** Why the plan should stop after this step. */
+  stop?: string;
+  /** Short plain detail for context. */
+  detail?: string;
+  /** The step reached the page (an event was dispatched or a value changed). */
+  acted: boolean;
+  /** A URL change after this step is expected (links, submit controls, expect.url). */
+  navigates?: boolean;
+  /** Human input arrived while this step ran. */
+  interrupted?: boolean;
+  candidates?: string[];
+}
+
+const SUBMIT_TYPES = new Set(['submit', 'image']);
+
+function willNavigate(el: Element | undefined, step: Step): boolean {
+  if ('expect' in step && step.expect?.url) return true;
+  if (!el) return false;
+  for (let n: Element | null = el; n; n = n.parentElement) {
+    if (n instanceof HTMLAnchorElement && n.href) return true;
+  }
+  if (el instanceof HTMLButtonElement && el.form && (el.type || 'submit') === 'submit') return true;
+  if (el instanceof HTMLInputElement && el.form && SUBMIT_TYPES.has(el.type)) return true;
+  return false;
+}
+
+const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Watch the page (and every shadow root on the way to the target) for changes during an action. */
+class Watch {
+  count = 0;
+  last = performance.now();
+  private observers: MutationObserver[] = [];
+  readonly href = location.href;
+  readonly active = deepActive();
+  readonly modals = openModals();
+
+  constructor(private readonly el?: Element) {
+    const roots = new Set<Node>([document]);
+    for (let n: Node | null = el ?? null; n; ) {
+      const root = n.getRootNode();
+      if (root instanceof ShadowRoot) {
+        roots.add(root);
+        n = root.host;
+      } else n = null;
+    }
+    if (el) {
+      const inner = shadowOf(el);
+      if (inner) roots.add(inner);
+    }
+    for (const root of roots) {
+      const observer = new MutationObserver((records) => {
+        const relevant = records.filter((r) => !(r.target instanceof Element && isFoveo(r.target)));
+        if (!relevant.length) return;
+        this.count += relevant.length;
+        this.last = performance.now();
+      });
+      observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+      this.observers.push(observer);
+    }
+  }
+
+  /** Wait until mutations stay quiet, within a cap. */
+  async settle(pace: 'calm' | 'fast'): Promise<void> {
+    const quiet = pace === 'fast' ? 60 : 140;
+    const cap = pace === 'fast' ? 900 : 1500;
+    const start = performance.now();
+    await frames();
+    while (performance.now() - start < cap) {
+      if (performance.now() - this.last >= quiet && performance.now() - start >= quiet) break;
+      await sleep(25);
+    }
+  }
+
+  stop(): void {
+    for (const o of this.observers) o.disconnect();
+  }
+
+  changed(): boolean {
+    // Focus moving to the target is our own doing, not the page answering.
+    const active = deepActive();
+    return this.count > 0 || location.href !== this.href || (active !== this.active && active !== this.el);
+  }
+
+  newModal(): Element | undefined {
+    for (const el of openModals()) if (!this.modals.has(el)) return el;
+    return undefined;
+  }
+}
+
+function center(el: Element): { x: number; y: number } {
+  const r = el.getBoundingClientRect();
+  return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+}
+
+function inView(el: Element): void {
+  const r = el.getBoundingClientRect();
+  if (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) {
+    (el as HTMLElement).scrollIntoView?.({ block: 'center', inline: 'nearest', behavior: 'instant' as ScrollBehavior });
+  }
+}
+
+function pointerSequence(el: Element, types: string[]): void {
+  const { x, y } = center(el);
+  const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window, button: 0 };
+  for (const type of types) {
+    if (type.startsWith('pointer')) {
+      el.dispatchEvent(new PointerEvent(type, { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: type === 'pointerdown' ? 1 : 0 }));
+    } else {
+      el.dispatchEvent(new MouseEvent(type, { ...base, detail: type === 'click' || type.startsWith('mouse') ? 1 : 0, buttons: type === 'mousedown' ? 1 : 0 }));
+    }
+  }
+}
+
+function press(el: Element): void {
+  const { x, y } = center(el);
+  ripple(x, y);
+  pointerSequence(el, ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove', 'pointerdown', 'mousedown']);
+  if (el instanceof HTMLElement && el.tabIndex >= 0 && deepActive() !== el) el.focus({ preventScroll: true });
+  pointerSequence(el, ['pointerup', 'mouseup', 'click']);
+}
+
+function editable(el: Element): el is HTMLInputElement | HTMLTextAreaElement | HTMLElement {
+  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || (el as HTMLElement).isContentEditable;
+}
+
+function currentValue(el: Element): string {
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return el.value;
+  return (el as HTMLElement).innerText ?? el.textContent ?? '';
+}
+
+/** Insert text like a person typing: execCommand fires real beforeinput/input events and keeps undo. */
+function insertText(el: Element, text: string, replace: boolean): void {
+  const html = el as HTMLElement;
+  if (deepActive() !== el) html.focus({ preventScroll: true });
+  if (replace) {
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.select();
+    else {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = (el.getRootNode() as Document | ShadowRoot & { getSelection?: () => Selection }).getSelection?.() ?? getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    }
+  } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    try {
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+    } catch {
+      // Some input types have no selection.
+    }
+  }
+  const before = currentValue(el);
+  const ok = text ? document.execCommand('insertText', false, text) : document.execCommand('delete', false);
+  if (ok && currentValue(el) !== before) return;
+  // Fallback: the native setter, then the events frameworks listen to.
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    setter?.call(el, replace ? text : el.value + text);
+  } else if (replace) html.textContent = text;
+  else html.append(text);
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
+}
+
+const KEY_CODES: Record<string, string> = { Enter: 'Enter', Tab: 'Tab', Escape: 'Escape', Backspace: 'Backspace', Delete: 'Delete', Space: 'Space', ' ': 'Space' };
+
+function focusables(): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  for (const el of walk(document)) {
+    if (!(el instanceof HTMLElement) || el.tabIndex < 0 || (el as HTMLButtonElement).disabled) continue;
+    if (!isVisible(el) || isFoveo(el)) continue;
+    out.push(el);
+  }
+  return out;
+}
+
+function pressKey(target: Element, combo: string): void {
+  const parts = combo.split('+');
+  const name = parts.pop()!;
+  const mods = new Set(parts);
+  const key = name === 'Space' ? ' ' : name;
+  const init = {
+    key, code: KEY_CODES[name] ?? (name.length === 1 ? (/\d/.test(name) ? `Digit${name}` : `Key${name.toUpperCase()}`) : name),
+    bubbles: true, cancelable: true, composed: true,
+    ctrlKey: mods.has('Control'), altKey: mods.has('Alt'), shiftKey: mods.has('Shift'), metaKey: mods.has('Meta'),
+  };
+  const down = new KeyboardEvent('keydown', init);
+  const allowed = target.dispatchEvent(down);
+  if (allowed && key.length === 1 && !init.ctrlKey && !init.metaKey) target.dispatchEvent(new KeyboardEvent('keypress', init));
+  // Default actions a scripted key does not get by itself.
+  if (allowed) {
+    if ((init.ctrlKey || init.metaKey) && name.toLowerCase() === 'a' && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
+      target.select();
+    } else if (name === 'Enter') {
+      if (target instanceof HTMLInputElement && target.form && !['button', 'checkbox', 'radio'].includes(target.type)) target.form.requestSubmit();
+      else if (target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement || ['button', 'link'].includes(roleOf(target))) (target as HTMLElement).click();
+      else if (target instanceof HTMLTextAreaElement || (target as HTMLElement).isContentEditable) document.execCommand('insertLineBreak');
+    } else if (name === 'Space' && (target instanceof HTMLButtonElement || ['checkbox', 'radio', 'switch', 'button'].includes(roleOf(target)))) {
+      (target as HTMLElement).click();
+    } else if (name === 'Tab') {
+      const list = focusables();
+      const index = list.indexOf(target as HTMLElement);
+      const next = list[(index + (init.shiftKey ? -1 : 1) + list.length) % list.length];
+      next?.focus();
+    } else if ((name === 'Backspace' || name === 'Delete') && editable(target)) {
+      document.execCommand(name === 'Backspace' ? 'delete' : 'forwardDelete');
+    } else if (key.length === 1 && !init.ctrlKey && !init.metaKey && !init.altKey && editable(target)) {
+      document.execCommand('insertText', false, init.shiftKey ? key.toUpperCase() : key);
+    }
+  }
+  target.dispatchEvent(new KeyboardEvent('keyup', init));
+}
+
+/** Choose that exact option (by its index: two options may share a value). */
+function chooseOption(select: HTMLSelectElement, option: HTMLOptionElement): void {
+  select.focus({ preventScroll: true });
+  select.selectedIndex = option.index;
+  select.dispatchEvent(new Event('input', { bubbles: true }));
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function optionMatch(select: HTMLSelectElement, want: string): HTMLOptionElement | 'ambiguous' | undefined {
+  const opts = Array.from(select.options);
+  const lower = want.trim().toLowerCase();
+  const exact = opts.filter((o) => o.text.trim().toLowerCase() === lower || o.value.toLowerCase() === lower);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return 'ambiguous';
+  const partial = opts.filter((o) => o.text.toLowerCase().includes(lower));
+  if (partial.length === 1) return partial[0];
+  return partial.length ? 'ambiguous' : undefined;
+}
+
+/** Present means one visible match. Ambiguity or a broken scope is never taken as present or gone. */
+function presence(target: Target): 'present' | 'gone' | 'unsure' {
+  const found = resolveTarget(target);
+  if (found.ok) return isVisible(found.el) ? 'present' : 'gone';
+  // A search cut short proves nothing either way.
+  if (found.error === 'not_found') return found.detail === 'incomplete' ? 'unsure' : 'gone';
+  // Only a ref whose element has left the page is gone. A changed or unknown ref, or a lost scope, says nothing.
+  if (found.error === 'stale_ref' && 'ref' in target && found.detail === 'gone') return 'gone';
+  return 'unsure';
+}
+
+/** Text the person can see: hidden subtrees are skipped, open shadow roots and slots included. */
+function renderedText(limit: number): string {
+  let out = (document.body?.innerText ?? '').slice(0, limit);
+  for (const el of walk(document)) {
+    if (out.length >= limit) break;
+    if (!el.shadowRoot && !(el.getRootNode() instanceof ShadowRoot)) continue;
+    if (!isVisible(el)) continue;
+    for (const node of el.childNodes) if (node.nodeType === Node.TEXT_NODE) out += ` ${node.textContent ?? ''}`;
+  }
+  return out;
+}
+
+export function checkExpect(expect: Expect | undefined, el?: Element): string | undefined {
+  if (!expect) return undefined;
+  if (expect.visible) {
+    const state = presence(expect.visible);
+    if (state !== 'present') {
+      const found = resolveTarget(expect.visible);
+      return `expected visible: ${found.ok ? 'hidden' : found.error}`;
+    }
+  }
+  if (expect.gone) {
+    const state = presence(expect.gone);
+    if (state === 'present') return 'expected gone: still there';
+    if (state === 'unsure') return 'expected gone: Foveo cannot tell (the ref changed, the target is ambiguous, or the page is too large to search)';
+  }
+  if (expect.text && !renderedText(100_000).toLowerCase().includes(expect.text.toLowerCase())) {
+    return 'expected text not found';
+  }
+  if (expect.url && location.href !== expect.url && !location.href.includes(expect.url)) return 'expected url not reached';
+  if (expect.value !== undefined) {
+    if (!el) return 'expected value: no target';
+    if (isSecure(el)) return 'expected value: secure field';
+    if (currentValue(el).trim() !== expect.value.trim()) return 'expected value differs';
+  }
+  return undefined;
+}
+
+async function waitFor(check: () => boolean, ms: number, seq: number): Promise<'ok' | 'timeout' | 'interrupted'> {
+  const deadline = performance.now() + ms;
+  while (performance.now() < deadline) {
+    if (humanSeq !== seq) return 'interrupted';
+    if (check()) return 'ok';
+    await sleep(60);
+  }
+  if (humanSeq !== seq) return 'interrupted';
+  return check() ? 'ok' : 'timeout';
+}
+
+function lookup(ref: string | undefined): Resolved | undefined {
+  if (!ref) return undefined;
+  return resolveTarget({ ref });
+}
+
+const TOGGLE_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio']);
+
+/** Run one step on an already resolved target. Bounded: the service worker never waits on more. */
+export async function act(args: ActArgs): Promise<ActOut> {
+  const { step, pace } = args;
+  const seq = humanSeq;
+  // The person touched this frame after the worker's last check: their input wins, even if the worker missed it.
+  if (args.since !== undefined && lastHumanAt >= args.since) return { status: 'not_run', acted: false, interrupted: true };
+  const resolved = lookup(args.ref);
+  if (resolved && !resolved.ok) return { status: 'failed', stop: resolved.error, acted: false, candidates: resolved.candidates };
+  const el = resolved?.ok ? resolved.el : undefined;
+  if (el && isFoveo(el)) return { status: 'not_run', stop: 'foveo_ui', acted: false };
+  // The control must still be the one that was resolved (and approved): same role, name and kind.
+  const changed = () => Boolean(el && args.fingerprint && fingerprint(el) !== args.fingerprint);
+  if (changed()) return { status: 'not_run', stop: 'stale_ref', detail: 'The control changed before Foveo acted.', acted: false };
+
+  if (el) {
+    inView(el);
+    bracket(el);
+    if (pace === 'calm') await sleep(140);
+    if (humanSeq !== seq) return { status: 'not_run', acted: false, interrupted: true };
+    if (changed()) return { status: 'not_run', stop: 'stale_ref', detail: 'The control changed before Foveo acted.', acted: false };
+  }
+  const watch = new Watch(el);
+  let acted = false;
+  let effect: ActOut['effect'] = 'unverified';
+  let stop: string | undefined;
+  let detail: string | undefined;
+  try {
+    switch (step.do) {
+      case 'press': {
+        if (!el) return { status: 'failed', stop: 'not_found', acted: false };
+        if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') {
+          return { status: 'failed', stop: 'disabled', detail: 'The control is disabled.', acted: false };
+        }
+        press(el);
+        acted = true;
+        break;
+      }
+      case 'fill':
+      case 'type': {
+        const target = el ?? deepActive();
+        if (!target || !editable(target)) {
+          if (target instanceof HTMLSelectElement && step.do === 'fill') {
+            const option = optionMatch(target, step.text);
+            if (!option || option === 'ambiguous') return { status: 'failed', stop: option ? 'ambiguous_target' : 'not_found', acted: false };
+            if (target.selectedIndex !== option.index) {
+              chooseOption(target, option);
+              acted = true;
+            }
+            effect = target.selectedIndex === option.index ? 'confirmed' : 'unverified';
+            break;
+          }
+          return { status: 'failed', stop: 'not_editable', detail: 'That target does not take text.', acted: false };
+        }
+        if (isSecure(target)) return { status: 'not_run', stop: 'secure_field', acted: false };
+        if (!el) bracket(target);
+        if (step.do === 'fill') {
+          insertText(target, step.text, true);
+          acted = true;
+          if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) target.dispatchEvent(new Event('change', { bubbles: true }));
+          effect = currentValue(target).replace(/\s+/g, ' ').trim() === step.text.replace(/\s+/g, ' ').trim() ? 'confirmed' : 'unverified';
+        } else {
+          const before = currentValue(target);
+          // Chunked so the person can take over mid-way; never splits a surrogate pair.
+          const chars = Array.from(step.text);
+          for (let i = 0; i < chars.length; i += 20) {
+            if (humanSeq !== seq) return { status: 'unknown', acted: true, interrupted: true };
+            insertText(target, chars.slice(i, i + 20).join(''), false);
+            acted = true;
+            if (pace === 'calm' && chars.length > 20) await sleep(16);
+          }
+          if (humanSeq !== seq) return { status: 'unknown', acted: true, interrupted: true };
+          if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) target.dispatchEvent(new Event('change', { bubbles: true }));
+          effect = currentValue(target).length > before.length ? 'confirmed' : 'unverified';
+        }
+        break;
+      }
+      case 'key': {
+        const target = el ?? deepActive() ?? document.body;
+        if (isSecure(target)) return { status: 'not_run', stop: 'secure_field', acted: false };
+        if (el && deepActive() !== el) (el as HTMLElement).focus?.({ preventScroll: true });
+        pressKey(target, step.key);
+        acted = true;
+        break;
+      }
+      case 'select': {
+        if (!el) return { status: 'failed', stop: 'not_found', acted: false };
+        if (el instanceof HTMLSelectElement) {
+          const option = optionMatch(el, step.option);
+          if (!option || option === 'ambiguous') {
+            return { status: 'failed', stop: option ? 'ambiguous_target' : 'not_found', detail: `Options: ${Array.from(el.options).slice(0, 12).map((o) => o.text.trim()).join(', ')}`, acted: false };
+          }
+          if (el.selectedIndex === option.index) {
+            effect = 'confirmed';
+            detail = 'already selected';
+            break;
+          }
+          chooseOption(el, option);
+          acted = true;
+          effect = el.selectedIndex === option.index ? 'confirmed' : 'unverified';
+          break;
+        }
+        // A custom listbox or combobox: open it, then press the one option with that name, looking
+        // only inside the list this control owns.
+        if (roleOf(el) !== 'listbox') {
+          press(el);
+          acted = true;
+          await watch.settle(pace);
+          if (humanSeq !== seq) return { status: 'unknown', acted, interrupted: true };
+        }
+        const popup = ownedList(el);
+        if (!popup) {
+          return { status: 'failed', stop: 'not_found', detail: 'Could not tell which list belongs to that control. Look again and press the option by ref.', acted };
+        }
+        const option = resolveTarget({ role: 'option', name: step.option, within: refText(register(popup)) });
+        if (!option.ok) return { status: 'failed', stop: option.error, candidates: option.candidates, acted };
+        bracket(option.el);
+        if (humanSeq !== seq) return { status: 'unknown', acted, interrupted: true };
+        press(option.el);
+        acted = true;
+        break;
+      }
+      case 'toggle': {
+        if (!el) return { status: 'failed', stop: 'not_found', acted: false };
+        const before = checkedOf(el);
+        if (before === undefined && !TOGGLE_ROLES.has(roleOf(el))) return { status: 'failed', stop: 'not_toggle', acted: false };
+        if (before === step.on) {
+          effect = 'confirmed';
+          detail = 'already set';
+          break;
+        }
+        if (!step.on && roleOf(el) === 'radio') return { status: 'failed', stop: 'not_toggle', detail: 'A radio button is turned off by choosing another one.', acted: false };
+        press(el);
+        acted = true;
+        await watch.settle(pace);
+        effect = checkedOf(el) === step.on ? 'confirmed' : 'noop';
+        break;
+      }
+      case 'scroll': {
+        if (el && !step.by) {
+          (el as HTMLElement).scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+        } else {
+          const scroller = el ?? document.scrollingElement ?? document.documentElement;
+          const amount = step.by === 'page_up' ? -innerHeight * 0.85 : innerHeight * 0.85;
+          if (step.by === 'top') scroller.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+          else if (step.by === 'bottom') scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'instant' as ScrollBehavior });
+          else scroller.scrollBy({ top: amount, behavior: 'instant' as ScrollBehavior });
+        }
+        acted = true;
+        effect = 'confirmed';
+        break;
+      }
+      case 'hover': {
+        if (!el) return { status: 'failed', stop: 'not_found', acted: false };
+        pointerSequence(el, ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove']);
+        acted = true;
+        break;
+      }
+      case 'focus': {
+        if (!el) return { status: 'failed', stop: 'not_found', acted: false };
+        if (isSecure(el)) return { status: 'not_run', stop: 'secure_field', acted: false };
+        (el as HTMLElement).focus?.({ preventScroll: true });
+        acted = true;
+        effect = deepActive() === el ? 'confirmed' : 'unverified';
+        break;
+      }
+      case 'wait': {
+        const ms = Math.min(step.ms ?? 10_000, 10_000);
+        let outcome: 'ok' | 'timeout' | 'interrupted';
+        if (step.until) outcome = await waitFor(() => presence(step.until!) === 'present', ms, seq);
+        else if (step.gone) outcome = await waitFor(() => presence(step.gone!) === 'gone', ms, seq);
+        else outcome = (await waitFor(() => false, ms, seq)) === 'interrupted' ? 'interrupted' : 'ok';
+        if (outcome === 'interrupted') return { status: 'not_run', acted: false, interrupted: true };
+        if (outcome === 'timeout') return { status: 'failed', stop: 'wait_timeout', acted: false };
+        return { status: 'ok', effect: 'confirmed', acted: false };
+      }
+      case 'assert': {
+        const failed = checkExpect(step.expect);
+        return failed ? { status: 'failed', stop: 'assert_failed', detail: failed, acted: false } : { status: 'ok', effect: 'confirmed', acted: false };
+      }
+      case 'open':
+        // The service worker navigates the tab; the page never does.
+        return { status: 'failed', stop: 'internal', acted: false };
+    }
+    if (acted) await watch.settle(pace);
+  } finally {
+    watch.stop();
+  }
+
+  const interrupted = humanSeq !== seq;
+  const modal = watch.newModal();
+  if (acted && effect === 'unverified') {
+    if (step.do === 'press' || step.do === 'select' || step.do === 'key') {
+      effect = watch.changed() || modal ? 'confirmed' : 'noop';
+    } else if (watch.changed()) effect = 'confirmed';
+  }
+  const failedExpect = 'expect' in step ? checkExpect(step.expect, el) : undefined;
+  if (failedExpect) return { status: 'failed', effect, stop: 'expect_failed', detail: failedExpect, acted, interrupted };
+  if (modal && !('expect' in step && step.expect)) {
+    stop = 'dialog';
+    detail = `A dialog opened: ${describe(modal, roleOf(modal) || 'dialog')}`;
+  }
+  if (!stop && effect === 'noop' && step.do === 'press') {
+    stop = 'needs_trusted_input';
+    detail = `Nothing changed after pressing "${nameOf(el!, 60)}". It may only answer a real click.`;
+  }
+  if (!stop && effect === 'noop' && (step.do === 'toggle' || step.do === 'select')) stop = 'noop';
+  if (el && effect === 'confirmed') bracket(el, 'ok');
+  return {
+    status: 'ok', effect, acted, interrupted,
+    navigates: willNavigate(el, step),
+    ...(stop ? { stop } : {}),
+    ...(detail ? { detail } : {}),
+  };
+}
+
+/** The list a combobox or button opens: the one it names (aria-controls or aria-owns), or itself. */
+function ownedList(el: Element): Element | undefined {
+  if (roleOf(el) === 'listbox') return el;
+  const root = el.getRootNode() as Document | ShadowRoot;
+  for (const attr of ['aria-controls', 'aria-owns']) {
+    for (const id of (el.getAttribute(attr) ?? '').split(/\s+/).filter(Boolean)) {
+      const found = root.getElementById?.(id) ?? document.getElementById(id);
+      if (found && isVisible(found)) return found;
+    }
+  }
+  // Inside the control itself (a disclosure that renders its options as children).
+  for (const kid of walk(el)) if (roleOf(kid) === 'listbox' && isVisible(kid)) return kid;
+  return undefined;
+}
+
+/** What the service worker needs to classify a resolved target before acting. */
+export function inspect(el: Element): { role: string; name: string; secure: boolean; foveo: boolean; modal: boolean } {
+  return { role: roleOf(el), name: nameOf(el, 200), secure: isSecure(el), foveo: isFoveo(el), modal: isModal(el) };
+}
+
+export function targetOf(step: Step): Target | undefined {
+  return 'target' in step ? step.target : undefined;
+}
