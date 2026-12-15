@@ -57,7 +57,8 @@ export function byRef(ref: string): Resolved {
   if (!match) return { ok: false, error: 'stale_ref', detail: 'bad_ref' };
   const gen = Number(match[1]);
   const n = Number(match[2]);
-  if (n >= nextNumber) return { ok: false, error: 'stale_ref', detail: 'bad_ref' };
+  // Numbers start at 1; one this frame never issued says nothing about any element.
+  if (n < 1 || n >= nextNumber) return { ok: false, error: 'stale_ref', detail: 'bad_ref' };
   // Issued here and no longer held (collected) or not in the page: that element is gone.
   const el = byNumber.get(n)?.deref();
   if (!el || !el.isConnected) return { ok: false, error: 'stale_ref', detail: 'gone' };

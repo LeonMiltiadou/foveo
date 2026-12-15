@@ -184,5 +184,14 @@ test('a ref whose control changed is never taken as gone', async () => {
   expect(statuses(run.json)).toEqual(['failed']);
   expect(String(run.json.context)).toContain('Foveo cannot tell');
   await expect(page.getByRole('button', { name: 'Reload list' })).toBeVisible();
+
+  // A ref number the page never issued (they start at 1) is not proof of anything either.
+  const gen = /\[g(\d+):e\d+\]/.exec(first.text)![1];
+  const unknown = await tool(rig, 'hands_run', {
+    intent: 'Check a ref that was never issued', request_id: 'never-issued-not-gone', pace: 'fast',
+    steps: [{ do: 'assert', expect: { gone: { ref: `g${gen}:e0` } } }],
+  });
+  expect(unknown.json.status).not.toBe('done');
+  expect(statuses(unknown.json)).not.toEqual(['ok']);
   await page.close();
 });

@@ -497,7 +497,7 @@ async function callAsync<K extends keyof Api>(tabId: number, frameId: number, na
   return results[0]?.result as Awaited<ReturnType<Api[K]>> | undefined;
 }
 
-async function callAll<K extends keyof Api>(tabId: number, name: K, args: Parameters<Api[K]>[0], ms = 4000): Promise<Array<{ frameId: number; result: Awaited<ReturnType<Api[K]>> }>> {
+async function callAll<K extends keyof Api>(tabId: number, name: K, args: Parameters<Api[K]>[0], ms = 4000): Promise<Array<{ frameId: number; documentId?: string; result: Awaited<ReturnType<Api[K]>> }>> {
   try {
     const results = await withTimeout(chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
@@ -509,7 +509,7 @@ async function callAll<K extends keyof Api>(tabId: number, name: K, args: Parame
     }), ms);
     if (results === 'timeout') return [];
     return results.filter((r) => r.result !== undefined && r.result !== null)
-      .map((r) => ({ frameId: r.frameId, result: r.result as Awaited<ReturnType<Api[K]>> }));
+      .map((r) => ({ frameId: r.frameId, documentId: r.documentId, result: r.result as Awaited<ReturnType<Api[K]>> }));
   } catch {
     return [];
   }
@@ -824,7 +824,6 @@ class ActivePlan {
   askFailure?: 'page_unresponsive' | 'pause_timeout';
   private lastEsc?: number;
   /** Frames whose input guard acknowledged arming. */
-  armed = new Set<number>();
   /** The hub has heard the person's Resume before the plan sends anything else. */
   /** Settles true once the hub has accepted the person's Resume. */
   resumed: Promise<boolean> = Promise.resolve(true);
@@ -885,11 +884,15 @@ class ActivePlan {
     if (by === 'you') void hubPost('event', { kind: 'human.took_over', plan_id: this.planId, step: this.cursor + 1, reason: kind ?? 'pause' });
     // Whatever the page is doing for this step ends at its next check (typing stops mid-way).
     void callAll(this.tabId, 'interrupt', undefined as never, 1500);
-    void pill(this, by === 'you'
-      ? { mode: 'paused', intent: 'Paused', step: 'You have control. Resume when ready.' }
-      : { mode: 'paused', intent: 'Paused by your agent', step: 'Resume to let it carry on.' });
+    void pill(this, this.pausedPill());
     void call(this.tabId, 0, 'pointer', { on: false }, 1500);
     this.wake();
+  }
+
+  pausedPill(): Parameters<HandsPageApi['pill']>[0] {
+    return this.pausedBy === 'you'
+      ? { mode: 'paused', intent: 'Paused', step: 'You have control. Resume when ready.' }
+      : { mode: 'paused', intent: 'Paused by your agent', step: 'Resume to let it carry on.' };
   }
 
   resume(): void {
@@ -1018,21 +1021,25 @@ async function settleTab(tabId: number): Promise<chrome.tabs.Tab | undefined> {
 
 const stripHash = (url: string | undefined) => (url ?? '').split('#')[0];
 
-/** Arms the input guard in every frame; true only if the top frame acknowledged it. */
+/**
+ * The guard ports open right now, by document. A document is armed exactly while its port is here:
+ * if the port closes, the person's input there could no longer pause the plan, so nothing runs there.
+ */
+const livePorts = new Map<string, chrome.runtime.Port>();
+
+/** Arms the input guard in every frame; true only if the top document is armed. */
 async function arm(active: ActivePlan): Promise<boolean> {
   await inject(active.tabId).catch(() => undefined);
   await watchDialogs(active.tabId);
   const results = await callAll(active.tabId, 'arm', { on: true }, 2000);
-  active.armed = new Set(results.filter((r) => r.result === true).map((r) => r.frameId));
-  return active.armed.has(0);
+  return results.some((r) => r.frameId === 0 && r.result === true && r.documentId !== undefined && livePorts.has(r.documentId));
 }
 
-/** The frame about to act must be listening for the person, or the step does not run. */
-async function armFrame(active: ActivePlan, frameId: number): Promise<boolean> {
-  if (active.armed.has(frameId)) return true;
-  const ok = await callAsync(active.tabId, frameId, 'arm', { on: true }, 2000);
-  if (ok === true) active.armed.add(frameId);
-  return ok === true;
+/** The document about to act must be listening for the person right now, or the step does not run. */
+async function armFrame(active: ActivePlan, frameId: number, documentId: string): Promise<boolean> {
+  if (livePorts.has(documentId)) return true;
+  const ok = await callAsync(active.tabId, frameId, 'arm', { on: true }, 2000, documentId);
+  return ok === true && livePorts.has(documentId);
 }
 
 async function freshLook(active: ActivePlan, find?: string, maxChars = 3000): Promise<string> {
@@ -1144,8 +1151,9 @@ async function run(command: RunCommand, loop: number): Promise<void> {
     if (!(await arm(active))) {
       stop = { status: 'stopped', reason: 'page_unresponsive' };
     } else {
-      await call(active.tabId, 0, 'pointer', { on: true }, 1500);
-      await pill(active, { mode: 'running', intent: active.intent, step: `Step 1/${active.steps.length}` });
+      // A Pause that arrived while the tab was being found keeps its paused pill and pointer rule.
+      await call(active.tabId, 0, 'pointer', { on: active.is('running') }, 1500);
+      await pill(active, active.is('paused') ? active.pausedPill() : { mode: 'running', intent: active.intent, step: `Step 1/${active.steps.length}` });
     }
 
     while (!stop && active.cursor < active.steps.length) {
@@ -1165,7 +1173,9 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       const n = index + 1;
       const step = active.steps[index];
 
-      // The binding is re-checked before every step.
+      // The binding is re-checked before every step. The top document is read first, so the one checked
+      // below is that document or an older one, never a replacement loaded after the check.
+      const topDoc = await documentOf(active.tabId, 0);
       const current = await chrome.tabs.get(active.tabId).catch(() => undefined);
       if (!current) {
         stop = { status: 'error', reason: 'tab_closed' };
@@ -1175,8 +1185,10 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         stop = { status: 'stopped', reason: originOf(current.url) === origin ? 'url_changed' : 'origin_changed' };
         break;
       }
-      // The document checked here is the one the step may act on; a replacement (even at the same address) stops it.
-      const topDoc = await documentOf(active.tabId, 0);
+      if (!topDoc) {
+        stop = { status: 'stopped', reason: 'page_unresponsive' };
+        break;
+      }
 
       // Resolve the target now, at the moment the step runs.
       let frameId = 0;
@@ -1184,11 +1196,15 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       let fingerprint: string | undefined;
       let name: string | undefined;
       let lateSubmit = false;
+      let focusDoc: string | undefined;
       const target = 'target' in step ? step.target : undefined;
       if (!target && (step.do === 'type' || step.do === 'key' || step.do === 'fill')) {
         // No target: the keys go where the person's focus is, which may be inside a frame.
         const focused = (await callAll(active.tabId, 'focused', undefined as never, 1500)).filter((r) => r.result === true);
-        if (focused.length === 1) frameId = focused[0].frameId;
+        if (focused.length === 1 && focused[0].frameId !== 0) {
+          frameId = focused[0].frameId;
+          focusDoc = focused[0].documentId;
+        }
       }
       if (target) {
         const resolved = await resolveStep(active, target);
@@ -1262,13 +1278,18 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         stop = { status: 'stopped', reason: 'step_failed', detail: 'A check after open cannot use a ref from a frame. Use a role and name.' };
         break;
       }
-      if (!target && localized.frameId !== undefined) frameId = localized.frameId;
-      if (step.do !== 'open' && !(await armFrame(active, frameId))) {
+      if (!target && localized.frameId !== undefined && localized.frameId !== frameId) {
+        frameId = localized.frameId;
+        focusDoc = undefined;
+      }
+      // The document the step acts in. A child frame's is read after its target resolved there; a
+      // replacement since then has none of this page's refs, so a targeted step fails there.
+      const actDoc = step.do === 'open' ? undefined : frameId === 0 ? topDoc : focusDoc ?? await documentOf(active.tabId, frameId);
+      if (step.do !== 'open' && (!actDoc || !(await armFrame(active, frameId, actDoc)))) {
         stop = { status: 'stopped', reason: 'page_unresponsive' };
         break;
       }
-      const actDoc = step.do === 'open' ? undefined : frameId === 0 ? topDoc : await documentOf(active.tabId, frameId);
-      if (topDoc && await documentOf(active.tabId, 0) !== topDoc) {
+      if (await documentOf(active.tabId, 0) !== topDoc) {
         stop = { status: 'stopped', reason: 'url_changed' };
         break;
       }
@@ -1278,6 +1299,17 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       if (!active.is('running')) continue;
       await pill(active, { mode: 'running', intent: active.intent, step: `Step ${n}/${active.steps.length} · ${label(step, name)}` });
       if (!active.is('running')) continue;
+      // Last checks before anything goes out, after every await above: a Pause and Resume in between
+      // must have reached the hub, and the acting document must still be listening for the person.
+      if (!(await active.resumed)) {
+        stop = { status: 'error', reason: 'hub_unreachable', detail: 'Foveo could not tell the hub the plan resumed, so it stopped.' };
+        break;
+      }
+      if (!active.is('running')) continue;
+      if (actDoc && !livePorts.has(actDoc)) {
+        stop = { status: 'stopped', reason: 'page_unresponsive' };
+        break;
+      }
       const started = Date.now();
       let out: ActOut | 'timeout' | undefined;
       if (step.do === 'open') {
@@ -1475,10 +1507,10 @@ function onPort(port: chrome.runtime.Port): void {
   } catch {
     return;
   }
+  const documentId = port.sender?.documentId;
+  if (documentId) livePorts.set(documentId, port);
   port.onDisconnect.addListener(() => {
-    const active = plan;
-    const frameId = port.sender?.frameId;
-    if (active && port.sender?.tab?.id === active.tabId && frameId !== undefined) active.armed.delete(frameId);
+    if (documentId && livePorts.get(documentId) === port) livePorts.delete(documentId);
   });
   port.onMessage.addListener((message: GuardMessage) => {
     // OK on a hand-back clears the frame, which may sit in a child frame.
