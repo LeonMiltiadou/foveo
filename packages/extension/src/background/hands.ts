@@ -1329,7 +1329,20 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       const started = Date.now();
       let out: ActOut | 'timeout' | undefined;
       if (step.do === 'open') {
-        await chrome.tabs.update(active.tabId, { url: step.url });
+        // Sent only to the checked top document: if the page replaced it, Chrome refuses and nothing navigates.
+        const sent = await chrome.scripting.executeScript({
+          target: { tabId: active.tabId, documentIds: [topDoc] },
+          func: (to: string) => {
+            location.assign(to);
+            return true;
+          },
+          args: [step.url],
+        }).then((r) => r[0]?.result === true, () => false);
+        if (!sent) {
+          results[index] = { i: n, status: 'not_run' };
+          stop = { status: 'stopped', reason: 'url_changed' };
+          break;
+        }
         await sleep(100);
         out = { status: 'ok', effect: 'confirmed', acted: true, navigates: true };
       } else {

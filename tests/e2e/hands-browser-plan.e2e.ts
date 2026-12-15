@@ -101,3 +101,28 @@ test('the viewfinder brackets land on the target and the pill shows the step whi
   await expect(page.locator('[name=notes]')).toHaveValue('Checked twice.');
   await page.close();
 });
+
+test('open goes to another page on the same site and its check runs on the page it opened', async () => {
+  const page = await openLab(rig, 'form.html');
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Go to the widgets page', request_id: 'plan-open', pace: 'fast',
+    steps: [
+      { do: 'open', url: rig.lab.url('widgets.html'), expect: { visible: { role: 'heading', name: 'Widgets' } } },
+      { do: 'assert', expect: { text: 'Refresh list' } },
+    ],
+  });
+  expect(run.raw.isError, run.text).toBeFalsy();
+  expect(run.json).toMatchObject({ status: 'done' });
+  expect((run.json.steps as Array<{ status: string }>).map((s) => s.status)).toEqual(['ok', 'ok']);
+  await expect(page).toHaveURL(rig.lab.url('widgets.html'));
+  await expect(page.getByRole('heading', { name: 'Widgets' })).toBeVisible();
+
+  // A check that cannot pass on the opened page stops the plan there.
+  const failed = await tool(rig, 'hands_run', {
+    intent: 'Go back to the order form', request_id: 'plan-open-fail', pace: 'fast',
+    steps: [{ do: 'open', url: rig.lab.url('form.html'), expect: { text: 'This text is on no page' } }],
+  });
+  expect(failed.json).toMatchObject({ status: 'stopped', reason: 'expect_failed' });
+  await expect(page).toHaveURL(rig.lab.url('form.html'));
+  await page.close();
+});
