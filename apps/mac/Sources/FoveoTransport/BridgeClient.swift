@@ -294,8 +294,13 @@ package struct BridgeClient: Sendable {
                         lost = true
                     } else if message?["method"] as? String == "tools/list" {
                         // Listing is safe to repeat: list again under the new session, so the hub records what
-                        // this client can now see.
-                        data = try await relay(line, sessionID: &sessionID)
+                        // this client can now see. If the hub goes again meanwhile, keep the first answer and
+                        // reintroduce the client on its next request.
+                        do {
+                            data = try await relay(line, sessionID: &sessionID)
+                        } catch let error as URLError where Self.hubGone(error) {
+                            lost = true
+                        }
                     }
                 }
                 if let id = sessionID, id != previous {
