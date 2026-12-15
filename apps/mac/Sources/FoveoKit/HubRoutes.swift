@@ -286,6 +286,7 @@ final class HubRoutes {
             mcp.extraTools = provider?.mcpTools(for: principal) ?? []
             guard let reply = mcp.handle(message) else { return HubResponse(status: 202) }
             var response = try HubResponse.json(reply)
+            response.forgottenSession = !id.isEmpty && sessions[id] == nil && message.string("method") != "initialize"
             if message.string("method") == "tools/list",
                let result = reply["result"] as? JSONObject, let tools = result["tools"] as? [JSONObject] {
                 // What this client now believes it can call: Hands tools, or not.

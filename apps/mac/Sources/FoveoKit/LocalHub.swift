@@ -283,6 +283,8 @@ struct HubResponse {
     var html = false
     var contentType: String?
     var sessionID: String?
+    /// The request named an MCP session this hub does not know (it restarted): the relay re-introduces its client.
+    var forgottenSession = false
 
     static func json(_ value: JSONObject, _ status: Int = 200) throws -> Self {
         try Self(status: status, body: JSONSerialization.data(withJSONObject: value, options: .withoutEscapingSlashes))
@@ -306,6 +308,7 @@ struct HubResponse {
                   "Content-Type: \(mime)",
                   "Referrer-Policy: no-referrer", "X-Frame-Options: DENY", "X-Content-Type-Options: nosniff"]
         if let sessionID { lines.append("Mcp-Session-Id: \(sessionID)") }
+        if forgottenSession { lines.append("Foveo-Session: unknown") }
         if html { lines.append("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'") }
         if let origin {
             lines += ["Access-Control-Allow-Origin: \(origin)", "Vary: Origin",

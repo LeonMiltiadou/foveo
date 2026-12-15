@@ -195,12 +195,12 @@ struct HandsAgentConnectTests {
         #expect(count.value == 3)
     }
 
-    @Test(.timeLimit(.minutes(1))) nonisolated func stdioRelayAnswersAndStaysWhenTheHubGoesAway() async throws {
-        let hub = try await HandsTestHub()
+    @Test(.timeLimit(.minutes(1))) nonisolated func stdioRelayReintroducesItsClientAndOutlastsTheHub() async throws {
+        let inbox = try await TestInbox()
+        defer { inbox.hub.stop() }
         let process = Process()
         process.executableURL = DevApp.root.appendingPathComponent(".build/debug/foveo-mcp")
-        process.environment = ["FOVEO_HOME": hub.inbox.hub.store.directory.path,
-                               "FOVEO_PORT": String(try #require(hub.inbox.url.port))]
+        process.environment = ["FOVEO_HOME": inbox.hub.store.directory.path, "FOVEO_PORT": String(try #require(inbox.url.port))]
         let input = Pipe(), output = Pipe()
         process.standardInput = input
         process.standardOutput = output
@@ -214,11 +214,21 @@ struct HandsAgentConnectTests {
         try send(MCPWire.initialize("claude-ai"))
         #expect(try await reader.next()["id"] as? Int == 1)
 
-        // Hands off while Eyes is remote stops the loopback hub: the client gets an answer, not a dead server.
-        hub.stop()
+        // The hub forgets the client between two requests, as a restarted hub would: the relay notices
+        // and introduces its client again.
+        let forgotten = try #require(inbox.hub.mcpClients().first?.id)
+        try await MCPWire.delete(inbox.url, token: inbox.client.token, session: forgotten)
+        #expect(inbox.hub.mcpClients().isEmpty)
         try send(MCPWire.request(2, "tools/list"))
+        #expect(!MCPWire.toolNames(try await reader.next()).isEmpty)
+        let again = inbox.hub.mcpClients()
+        #expect(again.map(\.agent) == ["Claude Desktop"] && again.first?.id != forgotten)
+
+        // Gone during a request: the client gets an answer, not a dead server, and the relay stays.
+        inbox.hub.stop()
+        try send(MCPWire.request(3, "tools/list"))
         let reply = try await reader.next()
-        #expect(reply["id"] as? Int == 2)
+        #expect(reply["id"] as? Int == 3)
         #expect((reply["error"] as? JSONObject)?["code"] as? Int == -32000)
         #expect(process.isRunning)
 
@@ -412,22 +422,28 @@ final class LineReader: @unchecked Sendable {
         self.process = process
     }
 
+    /// One deadline for the whole line, however many chunks it takes. Cancelling the test ends the child too.
     func next(within seconds: Double = 20) async throws -> JSONObject {
-        while true {
-            if let end = buffer.firstIndex(of: 10) {
-                let line = buffer[buffer.startIndex..<end]
-                buffer = Data(buffer[(end + 1)...])
-                return try #require(JSONSerialization.jsonObject(with: line) as? JSONObject)
+        let process = process
+        let deadline = DispatchWorkItem { if process?.isRunning == true { process?.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: deadline)
+        defer { deadline.cancel() }
+        return try await withTaskCancellationHandler {
+            while true {
+                if let end = buffer.firstIndex(of: 10) {
+                    let line = buffer[buffer.startIndex..<end]
+                    buffer = Data(buffer[(end + 1)...])
+                    return try #require(JSONSerialization.jsonObject(with: line) as? JSONObject)
+                }
+                let handle = handle
+                let chunk = await withCheckedContinuation { done in
+                    DispatchQueue.global(qos: .utility).async { done.resume(returning: handle.availableData) }
+                }
+                try #require(!chunk.isEmpty, "no message within \(seconds) s")
+                buffer.append(chunk)
             }
-            let handle = handle, process = process
-            let deadline = DispatchWorkItem { if process?.isRunning == true { process?.terminate() } }
-            DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: deadline)
-            let chunk = await withCheckedContinuation { done in
-                DispatchQueue.global(qos: .utility).async { done.resume(returning: handle.availableData) }
-            }
-            deadline.cancel()
-            try #require(!chunk.isEmpty, "no message within \(seconds) s")
-            buffer.append(chunk)
+        } onCancel: {
+            if process?.isRunning == true { process?.terminate() }
         }
     }
 }

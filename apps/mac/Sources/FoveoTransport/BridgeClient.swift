@@ -161,6 +161,9 @@ package struct BridgeClient: Sendable {
         let (data, response) = try await Self.session.data(for: outbound)
         if let next = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Mcp-Session-Id") {
             sessionID = next
+        } else if (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Foveo-Session") == "unknown" {
+            // The hub restarted and forgot this session.
+            sessionID = nil
         }
         if (response as? HTTPURLResponse)?.statusCode == 202 { return nil }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BridgeError.rejected }
@@ -282,6 +285,12 @@ package struct BridgeClient: Sendable {
                     lost = true
                     if let id = message?["id"] { try output.write(Self.unreachable(id)) }
                     continue
+                }
+                if sessionID == nil, previous != nil, let hello {
+                    // The hub came back between requests and forgot the client: introduce it again.
+                    var fresh: String?
+                    if (try? await relay(hello, sessionID: &fresh)) != nil { sessionID = fresh }
+                    if sessionID == nil { lost = true }
                 }
                 if let id = sessionID, id != previous {
                     heartbeat?.cancel()
