@@ -3,7 +3,7 @@
 
 import type { Expect, Step, Target } from '../generated';
 import { checkedOf, deepActive, fingerprint, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
-import { humanSeq } from './guard';
+import { humanSeq, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, type Resolved } from './refs';
 import { bracket, ripple } from './ui';
 
@@ -14,6 +14,8 @@ export interface ActArgs {
   /** The target's identity when it was resolved (and approved, for a step that asked first). */
   fingerprint?: string;
   pace: 'calm' | 'fast';
+  /** When the worker made its last checks before sending this step. Input here since then means do not start. */
+  since?: number;
 }
 
 export interface ActOut {
@@ -324,6 +326,8 @@ const TOGGLE_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox',
 export async function act(args: ActArgs): Promise<ActOut> {
   const { step, pace } = args;
   const seq = humanSeq;
+  // The person touched this frame after the worker's last check: their input wins, even if the worker missed it.
+  if (args.since !== undefined && lastHumanAt >= args.since) return { status: 'not_run', acted: false, interrupted: true };
   const resolved = lookup(args.ref);
   if (resolved && !resolved.ok) return { status: 'failed', stop: resolved.error, acted: false, candidates: resolved.candidates };
   const el = resolved?.ok ? resolved.el : undefined;

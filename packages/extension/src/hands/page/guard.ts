@@ -17,6 +17,8 @@ let onReady: Array<() => void> = [];
 let armed = false;
 /** Bumped on every human input; a step compares it before and after acting. */
 export let humanSeq = 0;
+/** When the person last touched this frame (or the worker interrupted it), on the shared system clock. */
+export let lastHumanAt = 0;
 let watchPointer = true;
 let travel = 0;
 let lastX = NaN;
@@ -74,10 +76,12 @@ function confirmed(): Promise<boolean> {
 /** The service worker stopped the plan: any step still running here ends at its next check. */
 export function interruptNow(): void {
   humanSeq += 1;
+  lastHumanAt = Date.now();
 }
 
 function human(kind: 'pointer' | 'click' | 'wheel' | 'key' | 'touch'): void {
   humanSeq += 1;
+  lastHumanAt = Date.now();
   send({ type: 'human', kind });
 }
 
@@ -107,6 +111,7 @@ const onKey = (event: KeyboardEvent) => {
   if (event.key === 'Escape') {
     if (event.repeat) return;
     humanSeq += 1;
+    lastHumanAt = Date.now();
     send({ type: 'esc' });
     return;
   }

@@ -1202,6 +1202,10 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         // No target: the keys go where the person's focus is, which may be inside a frame.
         const focused = (await callAll(active.tabId, 'focused', undefined as never, 1500)).filter((r) => r.result === true);
         if (focused.length === 1 && focused[0].frameId !== 0) {
+          if (!focused[0].documentId) {
+            stop = { status: 'stopped', reason: 'page_unresponsive' };
+            break;
+          }
           frameId = focused[0].frameId;
           focusDoc = focused[0].documentId;
         }
@@ -1306,8 +1310,11 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         break;
       }
       if (!active.is('running')) continue;
-      if (actDoc && !livePorts.has(actDoc)) {
-        stop = { status: 'stopped', reason: 'page_unresponsive' };
+      const since = Date.now();
+      // An open navigates the top document, so that one must still be listening and still be the one checked.
+      const guardDoc = actDoc ?? topDoc;
+      if (!livePorts.has(guardDoc) || (step.do === 'open' && await documentOf(active.tabId, 0) !== topDoc)) {
+        stop = { status: 'stopped', reason: step.do === 'open' && livePorts.has(guardDoc) ? 'url_changed' : 'page_unresponsive' };
         break;
       }
       const started = Date.now();
@@ -1319,7 +1326,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       } else {
         const deadline = step.do === 'wait' ? Math.min(step.ms ?? 10_000, 10_000) + 3000 : step.do === 'type' ? 8000 + step.text.length * 20 : 8000;
         const dialogSeen = active.changed(deadline + 500).then(() => 'signal' as const);
-        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, ref: localRef, fingerprint, pace: active.pace }, deadline, actDoc);
+        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, ref: localRef, fingerprint, pace: active.pace, since }, deadline, actDoc);
         let raced = await Promise.race([acting, dialogSeen]);
         if (raced === 'signal' && !active.dialog) raced = await withTimeout(acting, active.is('stopped') ? 1500 : deadline) as typeof raced;
         if (raced === 'replaced') {
