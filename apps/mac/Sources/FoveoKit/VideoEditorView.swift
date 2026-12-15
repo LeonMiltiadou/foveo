@@ -245,7 +245,12 @@ struct VideoEditorView: View {
         return HStack(spacing: 8) {
             Text(parts.joined(separator: " · ")).font(MacChrome.mono).foregroundStyle(MacChrome.faint)
             Spacer(minLength: 12)
-            Text("Works in Claude, Cursor, Codex, Gemini").font(.system(size: 11.5)).foregroundStyle(MacChrome.faint)
+            // Gives way first, so the zoom control keeps its room in a narrow window.
+            ViewThatFits(in: .horizontal) {
+                Text("Works in Claude, Cursor, Codex, Gemini").font(.system(size: 11.5)).foregroundStyle(MacChrome.faint)
+                Color.clear.frame(width: 0, height: 0)
+            }
+            ZoomControl(model: model)
         }
         .lineLimit(1)
         .padding(.horizontal, 16).frame(height: 30)
@@ -269,26 +274,80 @@ private struct VideoCanvas: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let frame = Self.fit(aspect: model.aspect, in: proxy.size)
+            let frame = zoomedFrame(in: proxy.size)
             ZStack(alignment: .topLeading) {
+                // Behind the picture: listens for pinch, scroll and double-tap without taking a click.
+                ViewportEvents(model: model)
                 picture
                     .frame(width: frame.width, height: frame.height)
-                    .overlay { marks(in: frame.size) }
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(MacChrome.line2, lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.22), radius: 16, y: 8)
-                    .overlay(alignment: .bottom) { hint.padding(.bottom, 10) }
+                    // A shadow that big is slow to draw, and the picture fills the view anyway.
+                    .shadow(color: .black.opacity(model.isZoomed ? 0 : 0.22), radius: 16, y: 8)
                     .offset(x: frame.minX, y: frame.minY)
+                // Takes the clicks and drags in canvas coordinates, so zooming in never lets the picture
+                // reach out past the canvas and catch a click meant for the controls below.
+                Color.clear.contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { value in
+                            guard model.tool == .redact else { return }
+                            drag = (value.startLocation, value.location)
+                        }
+                        .onEnded { value in finishDrag(value, in: frame) })
+                marks(in: frame.size)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .offset(x: frame.minX, y: frame.minY)
+                overlays(in: frame)
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+            .clipped()
+            .overlay(alignment: .topLeading) {
+                let visible = frame.intersection(CGRect(origin: .zero, size: proxy.size))
+                if !visible.isNull {
+                    hint.padding(.bottom, 10)
+                        .frame(width: visible.width, height: visible.height, alignment: .bottom)
+                        .offset(x: visible.minX, y: visible.minY)
+                }
+            }
+            .onAppear { model.viewSize = proxy.size }
+            .onChange(of: proxy.size) {
+                model.viewSize = proxy.size
+                model.reclampViewport()
             }
         }
     }
 
-    /// The largest rect of this aspect that fits, centred.
-    static func fit(aspect: CGFloat, in size: CGSize) -> CGRect {
-        guard size.width > 0, size.height > 0, aspect > 0 else { return .zero }
-        var w = size.width, h = w / aspect
-        if h > size.height { h = size.height; w = h * aspect }
-        return CGRect(x: ((size.width - w) / 2).rounded(), y: ((size.height - h) / 2).rounded(), width: w.rounded(), height: h.rounded())
+    /// The recording's rect in the canvas: fitted and centred, then zoomed and panned.
+    private func zoomedFrame(in size: CGSize) -> CGRect {
+        let fit = VideoEditorModel.fit(aspect: model.aspect, in: size)
+        let view = model.viewport.clamped(in: model.viewportLayout)
+        let w = fit.width * view.zoom, h = fit.height * view.zoom
+        return CGRect(x: (size.width - w) / 2 + view.pan.x, y: (size.height - h) / 2 + view.pan.y, width: w, height: h)
+    }
+
+    private func finishDrag(_ value: DragGesture.Value, in frame: CGRect) {
+        leaveTextField()
+        drag = nil
+        guard frame.width > 0, frame.height > 0 else { return }
+        let a = fraction(value.startLocation, in: frame), b = fraction(value.location, in: frame)
+        switch model.tool {
+        case .pin:
+            // A click on the dotted ground around the recording isn't a pin.
+            guard (0...1).contains(a.x), (0...1).contains(a.y) else { return }
+            model.dropPin(x: a.x, y: a.y)
+        case .redact:
+            if hypot(value.translation.width, value.translation.height) < 4 {
+                model.selection = nil
+                model.flash("Drag over anything private to black it out")
+            } else {
+                model.redact(from: a, to: b)
+            }
+        }
+    }
+
+    /// A canvas point as a fraction of the recording, which is how pins and redactions are kept.
+    private func fraction(_ point: CGPoint, in frame: CGRect) -> CGPoint {
+        CGPoint(x: (point.x - frame.minX) / frame.width, y: (point.y - frame.minY) / frame.height)
     }
 
     @ViewBuilder private var picture: some View {
@@ -308,36 +367,22 @@ private struct VideoCanvas: View {
         }
     }
 
+    /// Redactions over the recording, so they move and scale with it.
     private func marks(in size: CGSize) -> some View {
         ZStack(alignment: .topLeading) {
-            Color.clear.contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                    .onChanged { value in
-                        guard model.tool == .redact else { return }
-                        drag = (value.startLocation, value.location)
-                    }
-                    .onEnded { value in
-                        leaveTextField()
-                        drag = nil
-                        let a = CGPoint(x: value.startLocation.x / size.width, y: value.startLocation.y / size.height)
-                        let b = CGPoint(x: value.location.x / size.width, y: value.location.y / size.height)
-                        switch model.tool {
-                        case .pin: model.dropPin(x: a.x, y: a.y)
-                        case .redact:
-                            if hypot(value.translation.width, value.translation.height) < 4 {
-                                model.selection = nil
-                                model.flash("Drag over anything private to black it out")
-                            } else {
-                                model.redact(from: a, to: b)
-                            }
-                        }
-                    })
             ForEach(model.edits.redactions) { box in
                 RedactionBlock(editing: model.tool == .redact, selected: model.selection == box.id,
                                select: { leaveTextField(); model.selection = box.id }) { model.deleteRedaction(box.id) }
                     .frame(width: box.width * size.width, height: box.height * size.height)
                     .offset(x: box.x * size.width, y: box.y * size.height)
             }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+    }
+
+    /// The drag in progress, and this moment's pins: in canvas points, so they stay the same size at any zoom.
+    private func overlays(in frame: CGRect) -> some View {
+        ZStack(alignment: .topLeading) {
             if let drag {
                 let rect = CGRect(x: min(drag.start.x, drag.end.x), y: min(drag.start.y, drag.end.y),
                                   width: abs(drag.end.x - drag.start.x), height: abs(drag.end.y - drag.start.y))
@@ -355,10 +400,9 @@ private struct VideoCanvas: View {
                 }
                 .buttonStyle(.plain)
                 .help("Pin \(model.edits.number(of: pin.id) ?? 0) at \(VideoEdits.stamp(pin.time))")
-                .offset(x: pin.x * size.width - size22 / 2, y: pin.y * size.height - size22 / 2)
+                .offset(x: frame.minX + pin.x * frame.width - size22 / 2, y: frame.minY + pin.y * frame.height - size22 / 2)
             }
         }
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
     }
 
     @ViewBuilder private var hint: some View {

@@ -284,7 +284,69 @@ struct MacDesignProofTests {
         state.finish()
     }
 
-    private func render<V: View>(_ view: V, _ name: String, _ size: CGSize, _ output: String) async throws {
+    /// The editors zoomed in, with the status-line control: Fit, zoomed, and zoomed in a half-screen window.
+    @Test func renderZoomedEditors() async throws {
+        guard let output = ProcessInfo.processInfo.environment["FOVEO_MAC_PROOFS"], !output.isEmpty else { return }
+        Outside.makeInert()
+        let folder = try TempFolder()
+        let url = folder.url.appendingPathComponent("Checkout button clip.png")
+        let page = try ProofPage.render(.checkout, size: CGSize(width: 2880, height: 1800))
+        try ImageFile.writePNG(page, to: url, pixelScale: 2)
+        let anchors = ProofPage.anchors(.checkout).map { CGPoint(x: $0.x * 2, y: $0.y * 2) }
+        let notes = ["Button label clips at this width.", "Total row sits a few pixels right.", "Spacing between rows is uneven."]
+        let markup = Markup(items: notes.enumerated().map { i, note in
+            Annotation(tool: .counter, points: [anchors[i]], color: .coral, width: StrokeSize.medium.width * 2, text: note, number: i + 1)
+        } + [Annotation(tool: .redact, points: [CGPoint(x: 1500, y: 880), CGPoint(x: 2100, y: 960)], color: .coral, width: 9, solid: true)])
+        #expect(markup.save(for: url))
+        Usage.update(url) { $0.app = "Safari"; $0.window = "Checkout button clip" }
+        let model = try #require(EditorModel(shot: Shot(url: url)))
+        let canvas = CanvasView(model: model)
+        let editor = EditorView(model: model, canvas: canvas, copy: {}, done: {})
+        let focus = anchors[0]
+        func zoom(_ level: CGFloat) -> @MainActor () -> Void {
+            { model.setZoom(level, around: model.geometry(viewSize: model.viewSize).toView(focus)) }
+        }
+        model.selection = model.markup.pins.first?.id
+        try await render(editor, "zoom-editor-fit", CGSize(width: 1220, height: 760), output)
+        try await render(editor, "zoom-editor-zoomed", CGSize(width: 1220, height: 760), output, settle: zoom(2.6))
+        model.zoomToFit()
+        try await render(editor, "zoom-editor-narrow-zoomed", CGSize(width: 720, height: 520), output, settle: zoom(3))
+        model.zoomToFit()
+        model.showsPins = false
+        try await render(editor, "zoom-editor-narrow-notes-hidden", CGSize(width: 720, height: 520), output, settle: zoom(4))
+
+        let movie = folder.url.appendingPathComponent("Upgrade modal flicker.mov")
+        let moviePage = try ProofPage.render(.settings, size: CGSize(width: 1440, height: 900))
+        try SyntheticMovie.make(movie, size: CGSize(width: 1440, height: 900), fps: 10, duration: 6.4) { context, _ in
+            context.saveGState()
+            context.translateBy(x: 0, y: 900)
+            context.scaleBy(x: 1, y: -1)
+            context.draw(moviePage, in: CGRect(x: 0, y: 0, width: 1440, height: 900))
+            context.restoreGState()
+        }
+        var edits = VideoEdits()
+        edits.addPin(at: 2.1, x: 0.5, y: 0.37, note: "Toggle column drifts right of the inputs.")
+        edits.addRedaction(from: CGPoint(x: 0.3, y: 0.62), to: CGPoint(x: 0.55, y: 0.68))
+        #expect(Markup(video: edits).save(for: movie))
+        let video = VideoEditorModel(shot: Shot(url: movie))
+        video.attach()
+        defer { video.detach() }
+        await video.load()
+        video.seek(2.1)
+        try await Task.sleep(for: .milliseconds(600))
+        func zoomVideo(_ level: CGFloat) -> @MainActor () -> Void {
+            { video.setZoom(level, around: CGPoint(x: video.viewSize.width * 0.5, y: video.viewSize.height * 0.45)) }
+        }
+        try await render(VideoEditorView(model: video, done: {}), "zoom-video-fit", CGSize(width: 1220, height: 760), output)
+        try await render(VideoEditorView(model: video, done: {}), "zoom-video-zoomed", CGSize(width: 1220, height: 760), output,
+                         settle: zoomVideo(3))
+        video.zoomToFit()
+        try await render(VideoEditorView(model: video, done: {}), "zoom-video-narrow-zoomed", CGSize(width: 720, height: 520), output,
+                         settle: zoomVideo(2.5))
+    }
+
+    private func render<V: View>(_ view: V, _ name: String, _ size: CGSize, _ output: String,
+                                 settle: @MainActor () -> Void = {}) async throws {
         for dark in [true, false] {
             let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
                 .environment(\.displayScale, 2).environment(\.controlActiveState, .key))
@@ -296,6 +358,10 @@ struct MacDesignProofTests {
             host.setFrameSize(size)
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(400))
+            host.layoutSubtreeIfNeeded()
+            // Once the canvas has its size: zoom in, the way a pinch would.
+            settle()
+            try await Task.sleep(for: .milliseconds(300))
             host.layoutSubtreeIfNeeded()
             let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2),
                 pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,

@@ -103,6 +103,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         shouldCascadeWindows = false
 
         window.delegate = self
+        window.zoomTarget = { [weak model] in model }
         canvas.onCopy = { [weak self] in self?.saveCloseThen(.copy) }
         canvas.onSend = { [weak self] in Task { await self?.sendNow() } }
         canvas.onDone = { [weak self] in self?.window?.performClose(nil) }

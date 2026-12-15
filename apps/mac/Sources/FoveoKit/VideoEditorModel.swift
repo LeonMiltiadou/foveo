@@ -5,7 +5,7 @@ import Combine
 /// One recording open in the Video Review & Pin editor: playback and the playhead, the smart keyframes,
 /// pins, redactions and voice note, and the send state the Send to agent button shares.
 @MainActor
-final class VideoEditorModel: ObservableObject {
+final class VideoEditorModel: ObservableObject, ViewportZooming {
     enum Tool: String { case pin, redact }
 
     let shot: Shot
@@ -33,6 +33,11 @@ final class VideoEditorModel: ObservableObject {
     @Published var preparedSend: SendPopover.Session?
     @Published var isSendingDirect = false
     let voice = VoiceNote()
+    /// How far the recording is zoomed and panned. Kept as you move between keyframes, so one small area
+    /// can be checked across frames. Only a view transform: pins and redactions stay in frame fractions.
+    @Published var viewport = Viewport()
+    /// The room the picture has in the review column, in points, kept up to date by the canvas.
+    var viewSize: CGSize = .zero
 
     static let maxUndoSteps = 100
 
@@ -80,6 +85,33 @@ final class VideoEditorModel: ObservableObject {
 
     var duration: Double { clip?.duration ?? shot.duration ?? 0 }
     var title: String { shot.url.deletingPathExtension().lastPathComponent }
+
+    // MARK: Zoom
+
+    /// Screen pixels per point, which Actual Size shows the recording at.
+    static var pixelScale: CGFloat { NSScreen.main?.backingScaleFactor ?? 2 }
+    /// The room kept around a recording that's bigger than its view.
+    static let zoomMargin: CGFloat = 16
+
+    /// The largest rect of this aspect that fits, centred.
+    static func fit(aspect: CGFloat, in size: CGSize) -> CGRect {
+        guard size.width > 0, size.height > 0, aspect > 0 else { return .zero }
+        var w = size.width, h = w / aspect
+        if h > size.height { h = size.height; w = h * aspect }
+        return CGRect(x: ((size.width - w) / 2).rounded(), y: ((size.height - h) / 2).rounded(), width: w.rounded(), height: h.rounded())
+    }
+
+    var viewportLayout: ViewportLayout {
+        let fit = Self.fit(aspect: aspect, in: viewSize)
+        let width = clip?.size.width ?? 0
+        let actual = fit.width > 0 && width > 0 ? width / Self.pixelScale / fit.width : 1
+        return ViewportLayout(fitSize: fit.size, viewSize: viewSize, margin: Self.zoomMargin, actualZoom: max(1, actual))
+    }
+
+    var fitPercent: CGFloat {
+        let width = clip?.size.width ?? 0
+        return width > 0 ? Self.fit(aspect: aspect, in: viewSize).width * Self.pixelScale / width * 100 : 100
+    }
 
     // MARK: Loading
 

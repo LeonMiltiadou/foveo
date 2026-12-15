@@ -10,6 +10,38 @@ class FoveoWindow: NSWindow {
         super.sendEvent(event)
     }
 
+    /// The editor in this window, so the View menu's zoom works wherever the keyboard is (a note field in the
+    /// sidebar, say). The screenshot canvas and this window answer the same actions; nearest first.
+    var zoomTarget: () -> (any ViewportZooming)? = { nil }
+
+    private static let zoomActions: Set<Selector> = [
+        #selector(ZoomActions.zoomIn(_:)), #selector(ZoomActions.zoomOut(_:)),
+        #selector(ZoomActions.zoomToFit(_:)), #selector(ZoomActions.zoomActualSize(_:)),
+    ]
+
+    @objc func zoomIn(_ sender: Any?) { zoomTarget()?.zoomIn() }
+    @objc func zoomOut(_ sender: Any?) { zoomTarget()?.zoomOut() }
+    @objc func zoomToFit(_ sender: Any?) { zoomTarget()?.zoomToFit() }
+    @objc func zoomActualSize(_ sender: Any?) { zoomTarget()?.zoomActualSize() }
+
+    override func responds(to selector: Selector!) -> Bool {
+        if let selector, Self.zoomActions.contains(selector) {
+            return MainActor.assumeIsolated { zoomTarget() != nil }
+        }
+        return super.responds(to: selector)
+    }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard let zoom = zoomTarget() else { return super.validateMenuItem(item) }
+        switch item.action {
+        case #selector(ZoomActions.zoomIn(_:)): return zoom.canZoomIn
+        case #selector(ZoomActions.zoomOut(_:)): return zoom.canZoomOut
+        case #selector(ZoomActions.zoomToFit(_:)): return zoom.canZoomToFit
+        case #selector(ZoomActions.zoomActualSize(_:)): return zoom.canZoomActualSize
+        default: return super.validateMenuItem(item)
+        }
+    }
+
     /// True when the window used the key itself.
     func handleKey(_ event: NSEvent) -> Bool {
         guard !typing, event.characters == "?",
