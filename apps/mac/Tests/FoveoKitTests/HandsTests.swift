@@ -315,6 +315,33 @@ struct HandsTests {
         #expect(mcp.string("name") == "Ada")
         #expect(mcp["logged_finish"] as? Bool == true)
         #expect(mcp["log_has_text"] as? Bool == false)
+
+        // Settings > Hands > Try it on a sample, started the way the button starts it: the window is only
+        // just on screen, yet the whole form is filled and saved (it used to end at once, "window closed").
+        let rehearsal = try #require(results["rehearsal"])
+        #expect(rehearsal.string("status") == "done", "\(rehearsal)")
+        #expect(rehearsal.string("message") == "Done. That is all a plan looks like.")
+        #expect(rehearsal.string("name") == "Ada Lovelace")
+        #expect(rehearsal.string("email") == "ada@example.com")
+        #expect(rehearsal.string("plan") == "Pro")
+        #expect(rehearsal["subscribed"] as? Bool == true)
+        #expect(rehearsal["saves"] as? Int == 1)
+
+        // Without Accessibility it says so plainly and opens nothing.
+        let untrusted = try #require(results["rehearsal-untrusted"])
+        #expect(untrusted.string("reason") == "needs_accessibility")
+        #expect(untrusted.string("message").contains("Accessibility"))
+        #expect(untrusted["opened_window"] as? Bool == false)
+    }
+
+    @Test func rehearsalNeverEndsWithABareCode() {
+        for (status, reason) in [("error", "window_closed"), ("error", "sample_window"), ("error", ""), ("error", "unknown_command"),
+                                 ("stopped", "secure_input"), ("denied", "foveo_ui"), ("error", "needs_accessibility"),
+                                 ("stopped_by_user", "accessibility_revoked"), ("stopped_by_user", "stopped_by_user"), ("stopped", "stopped")] {
+            let message = HandsRehearsalOutcome(status: status, reason: reason).message
+            #expect(message.hasSuffix(".") && !message.contains("(error)") && !message.contains("_"), "\(status) \(reason): \(message)")
+        }
+        #expect(HandsRehearsalOutcome(status: "error", reason: "").message == "The sample stopped early. Try again.")
     }
 
     // MARK: HUD

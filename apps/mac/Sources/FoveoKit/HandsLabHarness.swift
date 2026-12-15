@@ -6,7 +6,7 @@ import AppKit
 /// what it reports. Nothing in Foveo for Mac calls this. It lives in FoveoKit because the executor is
 /// internal; the host sees only this one entry point.
 package enum HandsLabHarness {
-    package static let scenarios = ["eight", "look", "guards", "takeover", "stop", "mcp"]
+    package static let scenarios = ["eight", "look", "guards", "takeover", "stop", "mcp", "rehearsal", "rehearsal-untrusted"]
 
     @MainActor
     package static func run(_ scenario: String) async -> [String: Any] {
@@ -75,8 +75,30 @@ package enum HandsLabHarness {
 
     private static func target(_ role: String, _ name: String) -> JSONObject { ["role": role, "name": name] }
 
+    /// The Settings "Try it on a sample" button, pressed for real: the real rehearsal on the real executor,
+    /// started the way Settings starts it, with no waiting for the window first.
+    @MainActor
+    private static func rehearsal(trusted: Bool) async throws -> [String: Any] {
+        let executor = HandsMacExecutor(liveInput: false)
+        executor.personPace = { "fast" }
+        let rehearsal = HandsRehearsal(executor: executor, trusted: { trusted })
+        var finished: [HandsRehearsalOutcome] = []
+        rehearsal.finished = { finished.append($0) }
+        rehearsal.start()
+        let sample = rehearsal.lab
+        let deadline = Date().addingTimeInterval(30)
+        while finished.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        return ["status": finished.first?.status ?? "timeout", "reason": finished.first?.reason ?? "",
+                "message": finished.first?.message ?? "", "opened_window": sample != nil,
+                "name": sample?.name.stringValue ?? "", "email": sample?.email.stringValue ?? "",
+                "plan": sample?.plan.titleOfSelectedItem ?? "", "subscribed": sample?.subscribe.state == .on,
+                "saves": sample?.saves ?? -1]
+    }
+
     @MainActor
     private static func body(_ scenario: String) async throws -> [String: Any] {
+        if scenario == "rehearsal" { return try await rehearsal(trusted: true) }
+        if scenario == "rehearsal-untrusted" { return try await rehearsal(trusted: false) }
         let lab = try await lab()
         defer { lab.close() }
         let executor = HandsMacExecutor(liveInput: false)

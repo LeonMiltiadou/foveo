@@ -73,6 +73,18 @@ final class HandsLab: NSObject, NSWindowDelegate {
         HandsGuard.allowOwn(windowID, true)
     }
 
+    /// True once the system lists this window and serves its Accessibility tree: the earliest Hands can
+    /// bind to it. Showing a window and being able to drive it are not the same moment.
+    func waitUntilDrivable(timeout: TimeInterval = 5) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if HandsWindows.list().contains(where: { $0.id == windowID }),
+               HandsWindows.element(for: windowID, pid: getpid()) != nil { return true }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return false
+    }
+
     func close() {
         HandsGuard.allowOwn(windowID, false)
         window.orderOut(nil)
@@ -107,42 +119,91 @@ final class HandsLab: NSObject, NSWindowDelegate {
     }
 }
 
+/// How a rehearsal ended, as Settings words it. Never a bare status code.
+struct HandsRehearsalOutcome: Equatable {
+    let status: String
+    let reason: String
+
+    var message: String {
+        switch (status, reason) {
+        case ("done", _): return "Done. That is all a plan looks like."
+        case ("stopped_by_user", "accessibility_revoked"), (_, "needs_accessibility"):
+            return "Foveo needs Accessibility to practise. Turn it on in System Settings, then try again."
+        case ("stopped_by_user", _): return "Stopped. Nothing after that step ran."
+        case (_, "window_closed"): return "The sample window closed before it finished. Try again."
+        case (_, "sample_window"): return "The sample window did not open. Try again."
+        case (_, "secure_input"): return "Secure typing is on in another app, so Foveo paused. Close any password prompt and try again."
+        case (_, "foveo_ui"), (_, "denied"): return "Foveo was not allowed to use the sample window. Try again."
+        case (_, ""): return "The sample stopped early. Try again."
+        default: return "The sample stopped early (\(reason.replacingOccurrences(of: "_", with: " "))). Try again."
+        }
+    }
+}
+
 /// Runs the rehearsal straight on the executor (no hub, no agent): the pill, the takeover and the stop
 /// work exactly as in a real plan.
 @MainActor
 final class HandsRehearsal: HandsExecutorSink, @unchecked Sendable {
-    private var lab: HandsLab?
+    private(set) var lab: HandsLab?
     private let executor: HandsMacExecutor
+    private let trusted: () -> Bool
     private var previous: HandsExecutorSink?
-    var finished: ((String) -> Void)?
+    var finished: ((HandsRehearsalOutcome) -> Void)?
 
-    init(executor: HandsMacExecutor) { self.executor = executor }
+    init(executor: HandsMacExecutor, trusted: @escaping () -> Bool = { AXIsProcessTrusted() }) {
+        self.executor = executor
+        self.trusted = trusted
+    }
 
     var isRunning: Bool { lab != nil }
 
     func start() {
         guard lab == nil, Outside.allows("hands-rehearsal") else { return }
+        // Without Accessibility there is nothing to practise with: say so, and never open a window that
+        // would just sit there.
+        guard trusted() else {
+            finished?(HandsRehearsalOutcome(status: "error", reason: "needs_accessibility"))
+            return
+        }
         let lab = HandsLab()
         self.lab = lab
         lab.show(activate: false)
         previous = executor.sink
         executor.sink = self
-        executor.receive(["id": "rehearsal", "kind": "run", "plan_id": "rehearsal-\(UUID().uuidString.prefix(8))",
-                          "plan": HandsLab.rehearsalPlan(target: lab.target), "approval": "builtin", "ask": [Int]()])
+        // The window only counts once the system lists it and serves its Accessibility tree. Starting the
+        // plan any sooner binds to a window that is "not there yet" and ends at once.
+        Task { @MainActor [weak self, weak lab] in
+            guard let self, let lab, self.lab === lab else { return }
+            guard await lab.waitUntilDrivable() else {
+                self.end(HandsRehearsalOutcome(status: "error", reason: "sample_window"))
+                return
+            }
+            self.executor.receive(["id": "rehearsal", "kind": "run", "plan_id": "rehearsal-\(UUID().uuidString.prefix(8))",
+                                   "plan": HandsLab.rehearsalPlan(target: lab.target), "approval": "builtin", "ask": [Int]()])
+        }
     }
 
     nonisolated func result(_ body: JSONObject) {
-        let status = ((body["result"] as? JSONObject)?.string("status")) ?? "error"
+        let result = body["result"] as? JSONObject
+        let status = result?.string("status").nonEmpty ?? "error"
+        let reason = result?.string("reason").nonEmpty ?? body.string("error")
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.executor.sink = self.previous
-            self.finished?(status)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-                self?.lab?.close()
-                self?.lab = nil
-            }
+            self?.end(HandsRehearsalOutcome(status: status, reason: reason))
+        }
+    }
+
+    private func end(_ outcome: HandsRehearsalOutcome) {
+        executor.sink = previous
+        finished?(outcome)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            self?.lab?.close()
+            self?.lab = nil
         }
     }
 
     nonisolated func event(_ body: JSONObject) -> Bool { true }
+}
+
+private extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
 }
