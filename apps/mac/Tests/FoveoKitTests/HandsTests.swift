@@ -237,9 +237,10 @@ struct HandsTests {
 
     /// Runs the sample-form scenarios in the `foveo-hands-lab` host: a launched app, which is what macOS
     /// needs before it serves a process's own Accessibility tree. One line of JSON per scenario.
-    private func lab() throws -> [String: JSONObject] {
+    private func lab(_ scenarios: [String] = []) throws -> [String: JSONObject] {
         let process = Process()
         process.executableURL = DevApp.root.appendingPathComponent(".build/debug/foveo-hands-lab")
+        process.arguments = scenarios
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -315,9 +316,13 @@ struct HandsTests {
         #expect(mcp.string("name") == "Ada")
         #expect(mcp["logged_finish"] as? Bool == true)
         #expect(mcp["log_has_text"] as? Bool == false)
+    }
 
-        // Settings > Hands > Try it on a sample, started the way the button starts it: the window is only
-        // just on screen, yet the whole form is filled and saved (it used to end at once, "window closed").
+    /// Settings > Hands > Try it on a sample, in its own host so it runs beside the other lab test.
+    @Test(.timeLimit(.minutes(2))) func tryItOnASampleFillsTheWholeForm() throws {
+        let results = try lab(HandsLabHarness.rehearsalScenarios)
+        // Started the way the button starts it, with the window only just on screen: the whole form is
+        // filled and saved (it used to end at once, "window closed").
         let rehearsal = try #require(results["rehearsal"])
         #expect(rehearsal.string("status") == "done", "\(rehearsal)")
         #expect(rehearsal.string("message") == "Done. That is all a plan looks like.")

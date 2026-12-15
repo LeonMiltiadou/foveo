@@ -98,7 +98,7 @@ final class HandsLab: NSObject, NSWindowDelegate {
 
     /// The rehearsal: a calm plan that fills the form one field at a time, slowly enough to practise
     /// taking over (move the mouse), resuming from the pill, and stopping with Esc twice.
-    static func rehearsalPlan(target: String) -> JSONObject {
+    static func rehearsalPlan(target: String, pause: Int = 900) -> JSONObject {
         [
             "target": target,
             "intent": "Practising on the sample form",
@@ -106,13 +106,13 @@ final class HandsLab: NSObject, NSWindowDelegate {
             "finish": "none",
             "steps": [
                 ["do": "fill", "target": ["role": "textbox", "name": "Name"], "text": "Ada Lovelace"],
-                ["do": "wait", "ms": 900],
+                ["do": "wait", "ms": pause],
                 ["do": "fill", "target": ["role": "textbox", "name": "Email"], "text": "ada@example.com"],
-                ["do": "wait", "ms": 900],
+                ["do": "wait", "ms": pause],
                 ["do": "select", "target": ["role": "combobox", "name": "Plan"], "option": "Pro"],
-                ["do": "wait", "ms": 900],
+                ["do": "wait", "ms": pause],
                 ["do": "toggle", "target": ["role": "checkbox", "name": "Subscribe to updates"], "on": true],
-                ["do": "wait", "ms": 900],
+                ["do": "wait", "ms": pause],
                 ["do": "press", "target": ["role": "button", "name": "Save"]],
             ] as [JSONObject],
         ]
@@ -149,6 +149,8 @@ final class HandsRehearsal: HandsExecutorSink, @unchecked Sendable {
     private let trusted: () -> Bool
     private var previous: HandsExecutorSink?
     var finished: ((HandsRehearsalOutcome) -> Void)?
+    /// Milliseconds between fields. Calm for a person watching; the tests shorten it.
+    var pause = 900
 
     init(executor: HandsMacExecutor, trusted: @escaping () -> Bool = { AXIsProcessTrusted() }) {
         self.executor = executor
@@ -179,7 +181,7 @@ final class HandsRehearsal: HandsExecutorSink, @unchecked Sendable {
                 return
             }
             self.executor.receive(["id": "rehearsal", "kind": "run", "plan_id": "rehearsal-\(UUID().uuidString.prefix(8))",
-                                   "plan": HandsLab.rehearsalPlan(target: lab.target), "approval": "builtin", "ask": [Int]()])
+                                   "plan": HandsLab.rehearsalPlan(target: lab.target, pause: self.pause), "approval": "builtin", "ask": [Int]()])
         }
     }
 

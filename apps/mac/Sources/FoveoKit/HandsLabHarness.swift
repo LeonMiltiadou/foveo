@@ -6,7 +6,8 @@ import AppKit
 /// what it reports. Nothing in Foveo for Mac calls this. It lives in FoveoKit because the executor is
 /// internal; the host sees only this one entry point.
 package enum HandsLabHarness {
-    package static let scenarios = ["eight", "look", "guards", "takeover", "stop", "mcp", "rehearsal", "rehearsal-untrusted"]
+    package static let scenarios = ["eight", "look", "guards", "takeover", "stop", "mcp"]
+    package static let rehearsalScenarios = ["rehearsal", "rehearsal-untrusted"]
 
     @MainActor
     package static func run(_ scenario: String) async -> [String: Any] {
@@ -82,6 +83,7 @@ package enum HandsLabHarness {
         let executor = HandsMacExecutor(liveInput: false)
         executor.personPace = { "fast" }
         let rehearsal = HandsRehearsal(executor: executor, trusted: { trusted })
+        rehearsal.pause = 50
         var finished: [HandsRehearsalOutcome] = []
         rehearsal.finished = { finished.append($0) }
         rehearsal.start()
