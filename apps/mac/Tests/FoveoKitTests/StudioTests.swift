@@ -49,7 +49,7 @@ struct StudioTests {
         #expect(SettingsSection(stored: "shortcuts") == .shortcuts)
         #expect(SettingsSection(stored: "about") == .about)
         #expect(SettingsSection(stored: "advanced") == .general)
-        #expect(SettingsSection.allCases.map(\.title) == ["General", "Shortcuts", "Connections", "Library", "About"])
+        #expect(SettingsSection.allCases.map(\.title) == ["General", "Shortcuts", "Connections", "Hands", "Library", "About"])
     }
 
     @Test func menuUsesNewestDistinctScreenshotsAndLiveStatus() throws {

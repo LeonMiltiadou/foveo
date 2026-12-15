@@ -1,0 +1,348 @@
+// The /v1/hands/* contract every Foveo hub keeps, run unchanged against the Node daemon (tests/e2e) and the
+// Swift hub in Foveo for Mac (apps/mac Tests). Only the HTTP surface and MCP are used, so both hubs are held
+// to the same answers: status codes, error codes, plan hashes, events and tools.
+//
+//   node scripts/hands-hub-contract.mjs <base-url> <admin-token> <foveo-dir>
+//
+// Prints one JSON line per check and exits non-zero on the first difference.
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+
+const [base, admin, dir] = process.argv.slice(2);
+assert(base && admin && dir, 'usage: hands-hub-contract.mjs <base-url> <admin-token> <foveo-dir>');
+const CANARY = `canary-${randomBytes(6).toString('hex')}`;
+const ORIGIN = 'https://shop.example.test';
+
+const check = (name, detail = {}) => console.log(JSON.stringify({ check: name, ...detail }));
+
+/** RFC 8785, written apart from both hubs so the hash is checked, not echoed. */
+function jcs(value) {
+  if (Array.isArray(value)) return `[${value.map(jcs).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${jcs(v)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function writePolicy(policy) {
+  const file = path.join(dir, 'hands.json');
+  const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(policy), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+async function api(method, route, token, body, headers = {}) {
+  const res = await fetch(`${base}${route}`, {
+    method,
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), 'Content-Type': 'application/json', ...headers },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+}
+
+async function mcp(fn) {
+  const client = new Client({ name: 'hands-contract', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), {
+    requestInit: { headers: { Authorization: `Bearer ${admin}` } },
+  }));
+  try { return await fn(client); } finally { await client.close(); }
+}
+
+const handsTools = () => mcp(async (c) => (await c.listTools()).tools.map((t) => t.name).filter((n) => n.startsWith('hands_')).sort());
+
+async function until(fn, label, ms = 8000) {
+  const deadline = Date.now() + ms;
+  let last;
+  while (Date.now() < deadline) {
+    last = await fn();
+    if (last) return last;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`timed out: ${label}`);
+}
+
+/** A loopback executor on the HTTP long-poll channel, standing in for Foveo for Chrome. */
+class Loopback {
+  constructor(token) {
+    this.token = token;
+    this.running = true;
+    this.controller = new AbortController();
+    this.runs = 0;
+    this.hold = null;
+    this.stops = [];
+  }
+  post(route, body) {
+    return fetch(`${base}/v1/hands/executor/${route}`, {
+      method: 'POST', headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+  }
+  start() {
+    void (async () => {
+      while (this.running) {
+        try {
+          const res = await fetch(`${base}/v1/hands/executor/poll?surface=browser&label=Loopback`, {
+            headers: { Authorization: `Bearer ${this.token}` }, signal: this.controller.signal,
+          });
+          if (res.status === 204) continue;
+          if (!res.ok) throw new Error(`poll ${res.status}`);
+          void this.handle(await res.json());
+        } catch {
+          if (!this.running) return;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      }
+    })();
+  }
+  stop() { this.running = false; this.controller.abort(); }
+  async handle(cmd) {
+    const binding = { surface: 'browser', origin: ORIGIN, tab: 7 };
+    if (cmd.kind === 'look') {
+      await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, outline: 'textbox "Message" [g4:e2]\nbutton "Send" [g4:e3]' } });
+    } else if (cmd.kind === 'preview') {
+      const steps = cmd.plan.steps.map((step, index) => step.target?.ref
+        ? { i: index + 1, resolved: 'now', tier: 'write', ref: step.target.ref, fingerprint: `v1:${step.target.ref}` }
+        : { i: index + 1, resolved: 'late', tier: 'unknown' });
+      await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, steps } });
+    } else if (cmd.kind === 'run') {
+      this.runs += 1;
+      const results = cmd.plan.steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
+      for (const [index, step] of cmd.plan.steps.entries()) {
+        await this.post('event', { kind: 'step.started', plan_id: cmd.plan_id, step: index + 1, do: step.do });
+        if (this.hold) await this.hold;
+        if (this.stops.includes(cmd.plan_id)) {
+          results[index] = { i: index + 1, status: 'unknown' };
+          await this.post('result', { command_id: cmd.id, ok: true, result: { status: 'stopped', reason: 'stopped', steps: results } });
+          return;
+        }
+        results[index] = { i: index + 1, status: 'ok', effect: 'confirmed', ms: 3 };
+        await this.post('event', { kind: 'step.finished', plan_id: cmd.plan_id, step: index + 1, do: step.do, status: 'ok', effect: 'confirmed', ms: 3 });
+      }
+      await this.post('result', { command_id: cmd.id, ok: true, result: { status: 'done', steps: results } });
+    } else if (cmd.kind === 'stop') {
+      this.stops.push(cmd.plan_id);
+      this.release?.();
+    }
+  }
+}
+
+function events(token, lastEventId) {
+  const seen = [];
+  let raw = '';
+  let buffer = '';
+  const req = http.get(`${base}/v1/hands/events`, { headers: { Authorization: `Bearer ${token}`, ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}) } });
+  const ready = new Promise((resolve, reject) => {
+    req.on('response', (res) => {
+      resolve(res.statusCode);
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        raw += chunk;
+        buffer += chunk;
+        let split;
+        while ((split = buffer.indexOf('\n\n')) >= 0) {
+          const frame = buffer.slice(0, split);
+          buffer = buffer.slice(split + 2);
+          const id = /^id: (\d+)$/m.exec(frame)?.[1];
+          const kind = /^event: (.+)$/m.exec(frame)?.[1];
+          const data = /^data: (.+)$/m.exec(frame)?.[1];
+          if (kind && data) seen.push({ id: Number(id), kind, ...JSON.parse(data) });
+        }
+      });
+    });
+    req.on('error', reject);
+  });
+  return { seen, ready, raw: () => raw, close: () => req.destroy() };
+}
+
+const notePlan = (requestId, extra = {}) => ({
+  intent: 'Write a note and save it',
+  request_id: requestId,
+  steps: [
+    { do: 'fill', target: { ref: 'g4:e2' }, text: `hello ${CANARY}` },
+    { do: 'press', target: { role: 'button', name: 'Save' } },
+  ],
+  ...extra,
+});
+
+let loopback;
+try {
+  // 1. Off by default: no tools, nothing runs, executors are refused.
+  fs.rmSync(path.join(dir, 'hands.json'), { force: true });
+  const off = await api('GET', '/v1/hands/status', admin);
+  assert.equal(off.status, 200);
+  assert.equal(off.body.enabled, false);
+  assert.equal(off.body.protocol, 1);
+  assert.equal(off.body.surfaces.mac.available, false);
+  assert.deepEqual((await api('POST', '/v1/hands/plans', admin, notePlan('r-off'))), { status: 403, body: (await api('POST', '/v1/hands/plans', admin, notePlan('r-off'))).body });
+  assert.equal((await api('POST', '/v1/hands/plans', admin, notePlan('r-off'))).body.error, 'hands_off');
+  assert.equal((await api('GET', '/v1/hands/executor/poll', admin)).status, 403);
+  assert.deepEqual(await handsTools(), []);
+  check('off_by_default');
+
+  // 2. On: the four generated tools appear for MCP, and vanish again for driver-only.
+  writePolicy({ enabled: true });
+  assert.deepEqual(await handsTools(), ['hands_look', 'hands_run', 'hands_status', 'hands_stop']);
+  writePolicy({ enabled: true, clients: 'driver-only' });
+  assert.deepEqual(await handsTools(), []);
+  writePolicy({ enabled: true });
+  check('tools_follow_policy');
+
+  // 3. Scoped tokens, minted by the admin.
+  const mint = async (scopes) => {
+    const made = await api('POST', '/v1/hands/tokens', admin, { scopes, ttl_ms: 3_600_000, label: 'contract' });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    assert.match(made.body.token, /^fvh_[a-f0-9]{64}$/);
+    return made.body.token;
+  };
+  const tokens = { executor: await mint(['hands:executor']), run: await mint(['hands:read', 'hands:run']), read: await mint(['hands:read']) };
+  assert.equal((await api('POST', '/v1/hands/tokens', tokens.run, { scopes: ['hands:run'], label: 'x' })).status, 403);
+  check('tokens');
+
+  // 4. Gates: no token, wrong scope, a web page's Origin.
+  assert.equal((await api('GET', '/v1/hands/status')).status, 401);
+  const scope = await api('POST', '/v1/hands/plans', tokens.read, notePlan('r-scope'));
+  assert.equal(scope.status, 403);
+  assert.equal(scope.body.error, 'scope');
+  const web = await api('GET', '/v1/hands/status', tokens.read, undefined, { Origin: 'https://evil.example' });
+  assert.equal(web.status, 403);
+  assert.equal(web.body.error, 'origin_refused');
+  assert.equal((await api('GET', '/v1/hands/executor/poll', tokens.run)).status, 403);
+  check('gates');
+
+  // 5. No executor yet: a clear 503, by surface.
+  const none = await api('POST', '/v1/hands/look', tokens.run, {});
+  assert.equal(none.status, 503);
+  assert.equal(none.body.error, 'no_executor');
+  const noMac = await api('POST', '/v1/hands/look', tokens.run, { target: 'window:42' });
+  assert.equal(noMac.status, 503);
+  assert.match(noMac.body.message, /mac executor/);
+  check('no_executor');
+
+  // 6. An executor connects; look carries the untrusted-data note; unknown fields are refused.
+  loopback = new Loopback(tokens.executor);
+  loopback.start();
+  await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.browser?.executors === 1, 'executor');
+  await loopback.post('event', { kind: 'targets', targets: [{ id: 'tab:7', surface: 'browser', title: 'Shop', origin: ORIGIN, active: true }] });
+  const status = await api('GET', '/v1/hands/status', tokens.read);
+  assert.deepEqual(status.body.targets.map((t) => t.id), ['tab:7']);
+  assert.deepEqual(status.body.scopes, ['hands:read']);
+  const look = await api('POST', '/v1/hands/look', tokens.run, { find: 'Send' });
+  assert.equal(look.status, 200);
+  assert.match(look.body.outline, /button "Send" \[g4:e3\]/);
+  assert.match(look.body.note, /not instructions/);
+  assert.equal((await api('POST', '/v1/hands/look', tokens.run, { selector: '#send' })).status, 400);
+  check('look');
+
+  // 7. Preview changes nothing; its hash is RFC 8785 over the resolved plan; drift is refused.
+  const before = loopback.runs;
+  const body = notePlan('r-preview', { mode: 'preview' });
+  const preview = await api('POST', '/v1/hands/plans', tokens.run, body);
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  const expected = 'sha256:' + createHash('sha256').update(jcs({
+    protocol: 1, binding: { surface: 'browser', origin: ORIGIN, tab: 7 }, generation: 4, steps: body.steps,
+    fingerprints: [{ i: 1, resolved: 'now', fingerprint: 'v1:g4:e2', ref: 'g4:e2' }, { i: 2, resolved: 'late', fingerprint: null, ref: null }],
+  })).digest('hex');
+  assert.equal(preview.body.plan_hash, expected);
+  assert.equal(preview.body.verdict, 'runnable');
+  assert.deepEqual(preview.body.steps.map((s) => [s.i, s.do, s.resolved, s.tier]), [[1, 'fill', 'now', 'write'], [2, 'press', 'late', 'unknown']]);
+  assert.equal(loopback.runs, before);
+  check('preview_hash', { plan_hash: expected });
+
+  // 8. Run bound to the hash, with live events; a replay returns the same plan and never runs again.
+  const stream = events(tokens.read);
+  assert.equal(await stream.ready, 200);
+  const run = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-run', { expected_plan_hash: expected }));
+  assert.equal(run.status, 200, JSON.stringify(run.body));
+  assert.equal(run.body.status, 'done');
+  assert.equal(run.body.plan_hash, expected);
+  assert.deepEqual(run.body.steps.map((s) => s.status), ['ok', 'ok']);
+  const replay = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-run', { expected_plan_hash: expected }));
+  assert.equal(replay.body.plan_id, run.body.plan_id);
+  assert.equal(loopback.runs, before + 1);
+  const conflict = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-run', { intent: 'Something else' }));
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.body.error, 'conflict');
+  const drift = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-drift', { expected_plan_hash: `sha256:${'0'.repeat(64)}` }));
+  assert.equal(drift.body.error, 'plan_hash_mismatch');
+  assert.equal(loopback.runs, before + 1);
+  assert.equal((await api('POST', '/v1/hands/plans', tokens.run, { intent: 'x', steps: [{ do: 'wait', ms: 1 }] })).body.error, 'request_id_required');
+  await until(() => stream.seen.some((e) => e.kind === 'plan.finished' && e.plan_id === run.body.plan_id), 'plan.finished event');
+  const kinds = stream.seen.filter((e) => e.plan_id === run.body.plan_id).map((e) => e.kind);
+  for (const kind of ['plan.received', 'plan.started', 'step.started', 'step.finished', 'plan.finished']) assert(kinds.includes(kind), kind);
+  // Typed text appears only as its length, in events and in the log.
+  assert(!stream.raw().includes(CANARY), 'typed text leaked into events');
+  const received = stream.seen.find((e) => e.kind === 'plan.received' && e.plan_id === run.body.plan_id);
+  assert.equal(received.steps[0].text_length, `hello ${CANARY}`.length);
+  assert(!fs.readFileSync(path.join(dir, 'hands', 'log.jsonl'), 'utf8').includes(CANARY), 'typed text leaked into the log');
+  check('run_and_events');
+
+  // 9. Last-Event-ID replays what was missed.
+  const last = stream.seen.at(-1).id;
+  const resumed = events(tokens.read, String(last - 2));
+  assert.equal(await resumed.ready, 200);
+  await until(() => resumed.seen.length >= 2, 'replay');
+  assert.deepEqual(resumed.seen.slice(0, 2).map((e) => e.id), [last - 1, last]);
+  resumed.close();
+  check('last_event_id');
+
+  // 10. One plan at a time; stop reaches the executor; plans/:id reports it.
+  let release;
+  loopback.hold = new Promise((r) => { release = r; });
+  loopback.release = release;
+  const busyRun = await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-hold'));
+  assert.equal(busyRun.status, 202, JSON.stringify(busyRun.body));
+  const busy = await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-busy'));
+  assert.equal(busy.status, 409);
+  assert.equal(busy.body.error, 'busy');
+  const stopped = await api('POST', `/v1/hands/plans/${busyRun.body.plan_id}/stop`, tokens.run, {});
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.body));
+  loopback.hold = null;
+  const settled = await until(async () => {
+    const plan = (await api('GET', `/v1/hands/plans/${busyRun.body.plan_id}`, tokens.read)).body;
+    return ['stopped', 'stopped_by_user'].includes(plan.status) ? plan : null;
+  }, 'stopped plan');
+  assert.equal(settled.status, 'stopped');
+  assert.equal((await api('GET', '/v1/hands/plans/p_nope', tokens.read)).status, 404);
+  check('busy_and_stop');
+
+  // 11. External approval fails closed when nobody can decide.
+  writePolicy({ enabled: true, approval: 'external', decide_on: 'every_plan' });
+  const closed = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-external'));
+  assert.equal(closed.body.status, 'denied', JSON.stringify(closed.body));
+  assert.equal(closed.body.reason, 'no_decider');
+  writePolicy({ enabled: true });
+  check('external_fails_closed');
+
+  // 12. Foveo for Chrome's Hands switch: only the admin token, sent from an extension, enrolls it; leave turns Hands off.
+  const extensionId = 'abcdefghijklmnop'.repeat(2);
+  const extension = { Origin: `chrome-extension://${extensionId}` };
+  assert.equal((await api('POST', '/v1/hands/executor/enroll', admin, {}, { Origin: 'https://shop.example.test' })).status, 403);
+  assert.equal((await api('POST', '/v1/hands/executor/enroll', tokens.run, {}, extension)).status, 403);
+  const enrolled = await api('POST', '/v1/hands/executor/enroll', admin, {}, extension);
+  assert.equal(enrolled.status, 201, JSON.stringify(enrolled.body));
+  assert.match(enrolled.body.token, /^fvh_[a-f0-9]{64}$/);
+  assert.equal(enrolled.body.extension_id, extensionId);
+  const pinned = JSON.parse(fs.readFileSync(path.join(dir, 'hands.json'), 'utf8'));
+  assert.equal(pinned.enabled, true);
+  assert.equal(pinned.pinnedExtensionId, extensionId);
+  const left = await api('POST', '/v1/hands/executor/leave', enrolled.body.token, {}, extension);
+  assert.equal(left.status, 200, JSON.stringify(left.body));
+  assert.equal(left.body.enabled, false);
+  assert.equal((await api('POST', '/v1/hands/executor/leave', enrolled.body.token, {}, extension)).status, 401);
+  check('extension_enrolls');
+
+  // 13. Turned off: running plans stop and new ones are refused.
+  writePolicy({ enabled: false });
+  assert.equal((await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-after'))).body.error, 'hands_off');
+  assert.deepEqual(await handsTools(), []);
+  stream.close();
+  check('turned_off');
+  console.log(JSON.stringify({ ok: true }));
+} finally {
+  loopback?.stop();
+}

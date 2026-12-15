@@ -1,0 +1,272 @@
+import AppKit
+import ApplicationServices
+
+/// Hands on this Mac, wired together. Off by default: until the person turns Hands on in Settings nothing
+/// here asks for a permission, starts a tap, registers a shortcut or offers a tool. It only reads
+/// `~/.foveo/hands.json` (a stat, cached) to notice that it was turned on.
+///
+/// When Foveo owns the hub port, `/v1/hands/*` is served in-process by `HandsHub` and the Mac executor
+/// attaches to it directly. When the Node daemon owns the port, the app is a Mac executor over the
+/// 25-second HTTP long-poll channel, like the Chrome extension is for tabs.
+@MainActor
+final class HandsService {
+    static let shared = HandsService()
+
+    let policy: HandsPolicyStore
+    let executor: HandsMacExecutor
+    let hud = HandsHUD()
+    private(set) var hub: HandsHub?
+    private var remote: HandsRemoteExecutor?
+    private var localSink: HandsLocalSink?
+    /// The Settings rehearsal borrows the executor while it runs.
+    private(set) lazy var rehearsal = HandsRehearsal(executor: executor)
+    private var timer: Timer?
+    private var started = false
+    private var lastEnabled = false
+
+    static let paceKey = "handsPace"
+    /// Calm (the default) or Fast. Calm is a floor: an agent's `pace: "fast"` never overrides it.
+    static var pace: String {
+        get { UserDefaults.standard.string(forKey: paceKey) == "fast" ? "fast" : "calm" }
+        set { UserDefaults.standard.set(newValue == "fast" ? "fast" : "calm", forKey: paceKey) }
+    }
+
+    init(directory: URL = LocalInboxStore.directory, liveInput: Bool? = nil) {
+        let liveInput = liveInput ?? (!Outside.isInert && !AppIdentity.current.isDev)
+        policy = HandsPolicyStore(directory: directory)
+        executor = HandsMacExecutor(liveInput: liveInput)
+        executor.personPace = { HandsService.pace }
+        executor.hud = hud
+        hud.actions = HandsPillActions(
+            pause: { [weak self] in self?.executor.pausePressed() },
+            takeOver: { [weak self] in self?.executor.pausePressed() },
+            resume: { [weak self] in self?.executor.resumePressed() },
+            stop: { [weak self] in self?.executor.stopPressed() },
+            answer: { [weak self] answer in self?.executor.answerPressed(answer) },
+            back: { name in
+                NSWorkspace.shared.runningApplications.first { $0.localizedName == name }?.activate()
+            }
+        )
+    }
+
+    var enabled: Bool { policy.enabled }
+    /// Asks nothing: `AXIsProcessTrusted` never shows a prompt.
+    var accessibilityGranted: Bool { AXIsProcessTrusted() }
+    /// The windows to leave out of Foveo's own captures.
+    var windowNumbers: [Int] { hud.windowNumbers }
+
+    /// Launch: watch the policy. Does nothing else while Hands is off.
+    func start() {
+        guard !started, Outside.allows("hands") else { return }
+        started = true
+        refresh()
+        let timer = Timer(timeInterval: 2, repeats: true) { _ in MainActor.assumeIsolated { HandsService.shared.refresh() } }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    /// Foveo owns the hub: serve `/v1/hands/*` and the `hands_*` tools from it.
+    func install(on localHub: LocalHub) {
+        let hub = HandsHub(directory: localHub.store.directory, store: localHub.store)
+        self.hub = hub
+        localHub.install(hub)
+        stopRemote()
+        refresh()
+    }
+
+    func hubStopped() {
+        hub?.attach(nil)
+        hub = nil
+    }
+
+    /// Brings the executor in line with the policy and the permission.
+    func refresh() {
+        let enabled = policy.enabled
+        if lastEnabled, !enabled { executor.gate.stop(byYou: false, .agent) }
+        lastEnabled = enabled
+        let ready = enabled && accessibilityGranted
+        if let hub {
+            if ready {
+                if localSink?.hub !== hub { localSink = HandsLocalSink(hub: hub) }
+                if !rehearsal.isRunning { executor.sink = localSink }
+                hub.attach(executor)
+            } else {
+                hub.attach(nil)
+            }
+        } else if ready, BridgeSettings.address == BridgeSettings.defaultURL, LocalInbox.shared.isNodeOwned {
+            if remote == nil {
+                let remote = HandsRemoteExecutor(executor: executor, base: URL(string: BridgeSettings.defaultURL)!, policy: policy)
+                self.remote = remote
+                executor.sink = remote
+                remote.start()
+            }
+        } else {
+            stopRemote()
+        }
+    }
+
+    private func stopRemote() {
+        remote?.stop()
+        remote = nil
+    }
+
+    /// Whether Foveo for Chrome is connected as a browser executor, from whichever hub owns the port.
+    func chromeConnected() async -> Bool? {
+        if let hub { return hub.connectedExecutors(surface: "browser") > 0 }
+        return await remote?.browserExecutors().map { $0 > 0 }
+    }
+
+    /// Turns Hands on or off for every client on this Mac (writes `~/.foveo/hands.json`).
+    func setEnabled(_ on: Bool) throws {
+        _ = try policy.write(["enabled": on], store: LocalInboxStore(directory: policy.directory))
+        refresh()
+        NotificationCenter.default.post(name: .foveoSettingsChanged, object: nil)
+    }
+
+    /// The Accessibility pane, where the person adds Foveo. Never the system prompt.
+    func openAccessibilitySettings() {
+        guard Outside.allows("system-settings"),
+              let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else { return }
+        NSWorkspace.shared.open(url)
+    }
+}
+
+/// Answers from the in-process executor straight into the in-process hub.
+final class HandsLocalSink: HandsExecutorSink, @unchecked Sendable {
+    private(set) weak var hub: HandsHub?
+    init(hub: HandsHub) { self.hub = hub }
+    func result(_ body: JSONObject) { hub?.localResult(body) }
+    @discardableResult func event(_ body: JSONObject) -> Bool {
+        hub?.localEvent(body)
+        return hub != nil
+    }
+}
+
+/// The Mac executor over HTTP, for when the Node daemon owns the hub port. It mints its own short-lived
+/// `hands:executor` token (replacing the one from its last launch), long-polls for commands, and posts
+/// results, events and its window list back.
+final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
+    static let label = "Foveo for Mac"
+    private let executor: HandsMacExecutor
+    private let base: URL
+    private let policy: HandsPolicyStore
+    private let session: URLSession
+    private let lock = NSLock()
+    private var token: String?
+    private var running = false
+    private var lastTargets = ""
+    private var task: Task<Void, Never>?
+
+    init(executor: HandsMacExecutor, base: URL, policy: HandsPolicyStore) {
+        self.executor = executor
+        self.base = base
+        self.policy = policy
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 35
+        config.waitsForConnectivity = false
+        session = URLSession(configuration: config)
+    }
+
+    func start() {
+        lock.withLock { running = true }
+        task = Task.detached(priority: .utility) { [weak self] in await self?.loop() }
+    }
+
+    func stop() {
+        lock.withLock { running = false }
+        task?.cancel()
+        session.invalidateAndCancel()
+    }
+
+    private var isRunning: Bool { lock.withLock { running } }
+
+    private func mint() throws -> String {
+        let made = try HandsTokens(policy: policy, store: LocalInboxStore(directory: policy.directory))
+            .create(scopes: ["hands:executor", "hands:read"], ttlMs: 7 * 24 * 3_600_000, label: Self.label, replacing: true)
+        let token = made.string("token")
+        lock.withLock { self.token = token }
+        return token
+    }
+
+    private func request(_ path: String, method: String = "GET", body: JSONObject? = nil) throws -> URLRequest {
+        let token = try lock.withLock({ self.token }) ?? mint()
+        var request = URLRequest(url: base.appendingPathComponent(path))
+        if path.contains("?") { request = URLRequest(url: URL(string: base.absoluteString + path)!) }
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        return request
+    }
+
+    private func loop() async {
+        var failures = 0
+        while isRunning, !Task.isCancelled {
+            await sendTargets()
+            do {
+                let label = Self.label.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "Foveo"
+                let (data, response) = try await session.data(for: try request("/v1/hands/executor/poll?surface=mac&label=\(label)"))
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if status == 401 { lock.withLock { token = nil } }
+                if status == 204 { failures = 0; continue }
+                guard status == 200, let command = try JSONSerialization.jsonObject(with: data) as? JSONObject else {
+                    failures += 1
+                    try? await Task.sleep(nanoseconds: UInt64(min(failures, 10)) * 500_000_000)
+                    continue
+                }
+                failures = 0
+                executor.receive(command)
+            } catch {
+                failures += 1
+                try? await Task.sleep(nanoseconds: UInt64(min(failures, 10)) * 500_000_000)
+            }
+        }
+    }
+
+    private func sendTargets() async {
+        let targets = executor.targets()
+        let key = (try? JSONSerialization.data(withJSONObject: targets, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        guard key != lock.withLock({ lastTargets }) else { return }
+        if await post("event", ["kind": "targets", "targets": targets]) { lock.withLock { lastTargets = key } }
+    }
+
+    @discardableResult
+    private func post(_ route: String, _ body: JSONObject) async -> Bool {
+        guard let request = try? request("/v1/hands/executor/\(route)", method: "POST", body: body),
+              let (_, response) = try? await session.data(for: request) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    /// Browser executors connected to the Node hub, for Settings.
+    func browserExecutors() async -> Int? {
+        guard let request = try? request("/v1/hands/status"), let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let body = try? JSONSerialization.jsonObject(with: data) as? JSONObject,
+              let browser = (body["surfaces"] as? JSONObject)?["browser"] as? JSONObject else { return nil }
+        return browser["executors"] as? Int
+    }
+
+    /// Results and events go out one at a time, in order: step.started never lands after step.finished.
+    private let outbox = DispatchQueue(label: "foveo.hands.remote.outbox")
+
+    private func enqueue(_ route: String, _ body: JSONObject) {
+        outbox.async { [weak self] in
+            guard let self else { return }
+            let done = DispatchSemaphore(value: 0)
+            Task.detached {
+                _ = await self.post(route, body)
+                done.signal()
+            }
+            _ = done.wait(timeout: .now() + 10)
+        }
+    }
+
+    func result(_ body: JSONObject) { enqueue("result", body) }
+
+    @discardableResult func event(_ body: JSONObject) -> Bool {
+        enqueue("event", body)
+        return true
+    }
+}

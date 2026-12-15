@@ -46,6 +46,15 @@ enum HubOutcome {
 /// token and scope are settled, and must not block: park, or hand the work to another queue.
 protocol HubRouteProvider: AnyObject, Sendable {
     func respond(to request: HubRequest, principal: HubPrincipal) throws -> HubOutcome
+    /// Extra MCP tools for tools/list on `/mcp`, given who is asking.
+    func mcpTools(for principal: HubPrincipal) -> [JSONObject]
+    /// Answers an MCP message itself (a Hands tool call), or nil to leave it to the Eyes inbox.
+    func mcp(_ message: JSONObject, principal: HubPrincipal) -> HubOutcome?
+}
+
+extension HubRouteProvider {
+    func mcpTools(for principal: HubPrincipal) -> [JSONObject] { [] }
+    func mcp(_ message: JSONObject, principal: HubPrincipal) -> HubOutcome? { nil }
 }
 
 /// A connection held open for a deferred answer.
@@ -97,6 +106,12 @@ final class HubEventStream: @unchecked Sendable {
             frame += "data: \(part.filter { $0 != "\r" })\n"
         }
         return send(raw: frame + "\n")
+    }
+
+    /// A comment line (": text"), which readers ignore. Used to say the stream is connected.
+    @discardableResult
+    func comment(_ text: String) -> Bool {
+        send(raw: ": \(text.filter { $0 != "\n" && $0 != "\r" })\n\n")
     }
 
     @discardableResult

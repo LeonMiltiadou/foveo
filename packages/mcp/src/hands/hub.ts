@@ -111,6 +111,12 @@ function targetWords(step: Step): string[] {
   return label.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 }
 
+function appMatches(app: string | undefined, entries: readonly string[]): boolean {
+  if (app === undefined) return false;
+  const lower = app.toLowerCase();
+  return entries.some((entry) => entry.toLowerCase() === lower);
+}
+
 function originMatches(origin: string | undefined, entries: readonly string[]): boolean {
   if (!origin || !entries.length) return false;
   let host = '';
@@ -426,8 +432,22 @@ export class HandsHub {
     this.emit('executor.disconnected', { executor: ex.id, surface: ex.surface, label: ex.label });
   }
 
+  /**
+   * Mac windows go to the Mac executor, tabs to the browser one. With no target, the browser executor if one
+   * is connected, else this Mac. Same rule on the Swift hub.
+   */
+  private surfaceFor(target?: string): Surface {
+    if (target?.startsWith('window:')) return 'mac';
+    if (target?.startsWith('tab:')) return 'browser';
+    const connected = [...this.executors.values()].filter((ex) => ex.connected);
+    if (connected.some((ex) => ex.surface === 'browser')) return 'browser';
+    if (connected.some((ex) => ex.surface === 'mac')) return 'mac';
+    return 'browser';
+  }
+
   /** An explicit target goes to the executor that advertised it; otherwise the most recently seen one. */
-  private pickExecutor(surface: Surface, target?: string): Executor {
+  private pickExecutor(target?: string): Executor {
+    const surface = this.surfaceFor(target);
     let best: Executor | undefined;
     for (const ex of this.executors.values()) {
       if (!ex.connected || ex.surface !== surface) continue;
@@ -437,7 +457,11 @@ export class HandsHub {
     if (!best && target && [...this.executors.values()].some((ex) => ex.connected && ex.surface === surface)) {
       throw new HandsError(404, 'unknown_target', `No connected executor offers ${target}. Check hands_status for targets.`);
     }
-    if (!best) throw new HandsError(503, 'no_executor', `No ${surface} executor is connected. Turn Hands on in Foveo for Chrome.`);
+    if (!best) {
+      throw new HandsError(503, 'no_executor', surface === 'mac'
+        ? 'No mac executor is connected. Turn on Hands in Foveo for Mac Settings and grant Accessibility.'
+        : 'No browser executor is connected. Turn Hands on in Foveo for Chrome.');
+    }
     return best;
   }
 
@@ -579,10 +603,13 @@ export class HandsHub {
 
   async look(body: unknown): Promise<Record<string, unknown>> {
     const input: LookInput = parseOrThrow(LookInputSchema, body);
-    const ex = this.pickExecutor('browser', input.target);
+    const ex = this.pickExecutor(input.target);
     const result = await this.send(ex, { id: newId('c'), kind: 'look', input }, COMMAND_TIMEOUT_MS) as z.output<typeof LookResultSchema>;
     if (originMatches(result.binding.origin, this.policy().deny_origins)) {
       throw new HandsError(403, 'denied_origin', 'This site is on the Hands deny list.');
+    }
+    if (appMatches(result.binding.app, this.policy().deny_apps)) {
+      throw new HandsError(403, 'denied_app', 'This app is on the Hands deny list.');
     }
     return { ...result, note: UNTRUSTED_NOTE };
   }
@@ -595,6 +622,7 @@ export class HandsHub {
       id: ex.id, label: ex.label, surface: ex.surface, connected: ex.connected, last_seen: new Date(ex.lastSeen).toISOString(),
     }));
     const browser = executors.filter((e) => e.surface === 'browser' && e.connected).length;
+    const mac = executors.filter((e) => e.surface === 'mac' && e.connected).length;
     const plan = this.active ?? [...this.plans.values()].filter((p) => p.status !== 'previewed').at(-1);
     return {
       ok: true,
@@ -604,7 +632,11 @@ export class HandsHub {
       ...(error ? { policy_error: error } : {}),
       surfaces: {
         browser: { available: policy.enabled && browser > 0, executors: browser },
-        mac: { available: false, reason: 'Mac Hands is not available on this hub yet.' },
+        mac: {
+          available: policy.enabled && mac > 0,
+          executors: mac,
+          ...(mac === 0 ? { reason: 'Turn on Hands in Foveo for Mac Settings and grant Accessibility.' } : {}),
+        },
       },
       executors,
       targets: [...this.executors.values()].filter((e) => e.connected).flatMap((e) => e.targets),
@@ -669,7 +701,7 @@ export class HandsHub {
 
   /** Ask the executor to resolve and classify without side effects, then hash the result. */
   private async resolvePlan(plan: Plan): Promise<void> {
-    const ex = this.pickExecutor('browser', plan.input.target);
+    const ex = this.pickExecutor(plan.input.target);
     plan.executor = ex.key;
     const result = await this.send(ex, { id: newId('c'), kind: 'preview', plan: plan.input }, COMMAND_TIMEOUT_MS) as z.output<typeof PreviewResultSchema>;
     const byIndex = new Map<number, PreviewStep>(result.steps.map((s) => [s.i, s]));
@@ -702,10 +734,9 @@ export class HandsHub {
   private classify(plan: Plan, policy: Policy): void {
     const binding = plan.binding;
     plan.preview = plan.preview?.map((step, index) => ({ ...step, tier: step.tier === 'blocked' ? 'blocked' : combineTier(ruleTier(plan.input.steps[index], policy), step.tier) }));
-    const denied = originMatches(binding?.origin, policy.deny_origins) ||
-      (binding?.app !== undefined && policy.deny_apps.some((a) => a.toLowerCase() === binding.app!.toLowerCase()));
+    const denied = originMatches(binding?.origin, policy.deny_origins) || appMatches(binding?.app, policy.deny_apps);
     plan.askAll = originMatches(binding?.origin, policy.ask_origins) ||
-      (binding?.app !== undefined && policy.ask_apps.some((a) => a.toLowerCase() === binding.app!.toLowerCase()));
+      appMatches(binding?.app, policy.ask_apps);
     const sensitive = plan.preview?.some((s) => s.tier === 'submit') ?? false;
     const everyPlan = policy.approval === 'external' && policy.decide_on === 'every_plan';
     plan.verdict = denied || plan.preview?.some((s) => s.tier === 'blocked') ? 'blocked'

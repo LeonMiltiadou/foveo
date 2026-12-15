@@ -1,0 +1,345 @@
+import AppKit
+import Carbon
+import Testing
+@testable import FoveoKit
+
+/// A hub with Hands installed, in a temporary folder.
+struct HandsTestHub {
+    let inbox: TestInbox
+    let hands: HandsHub
+
+    init() async throws {
+        inbox = try await TestInbox()
+        hands = HandsHub(directory: inbox.hub.store.directory, store: inbox.hub.store)
+        inbox.hub.install(hands)
+    }
+
+    func policy(_ patch: JSONObject) throws {
+        _ = try hands.policy.write(patch, store: inbox.hub.store)
+    }
+
+    func toolNames() async throws -> [String] {
+        let list = try await inbox.rpc("tools/list")
+        return (list["tools"] as? [JSONObject] ?? []).map { $0.string("name") }
+    }
+
+    func stop() {
+        hands.attach(nil)
+        inbox.hub.stop()
+    }
+}
+
+@MainActor
+struct HandsTests {
+    init() { Outside.makeInert() }
+
+    // MARK: Off by default
+
+    @Test(.timeLimit(.minutes(1))) func handsIsOffUntilTurnedOn() async throws {
+        let hub = try await HandsTestHub()
+        defer { hub.stop() }
+        // No hands.json: Hands is off, no tools, and nothing runs.
+        #expect(try await hub.toolNames() == ["get_pins", "resolve_pins", "clear_pins", "pair_device"])
+        let status = try await hub.inbox.call("v1/hands/status")
+        #expect(status["enabled"] as? Bool == false)
+        let mac = try #require((status["surfaces"] as? JSONObject)?["mac"] as? JSONObject)
+        #expect(mac["available"] as? Bool == false)
+        let refused = try await hub.inbox.call("v1/hands/plans", ["intent": "Try", "steps": [["do": "wait", "ms": 10]]], status: 403)
+        #expect(refused.string("error") == "hands_off")
+        #expect(!FileManager.default.fileExists(atPath: hub.hands.policy.directory.appendingPathComponent("hands.json").path))
+
+        try hub.policy(["enabled": true])
+        #expect(try await hub.toolNames() == ["get_pins", "resolve_pins", "clear_pins", "pair_device",
+                                              "hands_status", "hands_look", "hands_run", "hands_stop"])
+        // Driver-only: Hands works for the person's own driver, but no MCP agent sees the tools.
+        try hub.policy(["clients": "driver-only"])
+        #expect(try await hub.toolNames() == ["get_pins", "resolve_pins", "clear_pins", "pair_device"])
+    }
+
+    /// The same script runs against the Node daemon in tests/e2e: both hubs keep one contract.
+    @Test(.timeLimit(.minutes(2))) func swiftHubKeepsTheSharedHandsContract() async throws {
+        let hub = try await HandsTestHub()
+        defer { hub.stop() }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["node", DevApp.root.appendingPathComponent("../../scripts/hands-hub-contract.mjs").standardizedFileURL.path,
+                             hub.inbox.url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+                             hub.inbox.client.token, hub.inbox.hub.store.directory.path]
+        process.environment = ["PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self)
+        #expect(process.terminationStatus == 0, "\(text)")
+        #expect(text.contains("{\"ok\":true}"))
+    }
+
+    /// When another hub owns the port, the app joins it as a Mac executor over the HTTP long-poll channel,
+    /// with its own short-lived executor token. Checked here against the Swift hub's identical routes.
+    @Test(.timeLimit(.minutes(1))) func macJoinsAnotherHubOverLongPoll() async throws {
+        let hub = try await HandsTestHub()
+        defer { hub.stop() }
+        try hub.policy(["enabled": true])
+        let executor = HandsMacExecutor(liveInput: false)
+        let remote = HandsRemoteExecutor(executor: executor, base: hub.inbox.url, policy: hub.hands.policy)
+        executor.sink = remote
+        remote.start()
+        defer { remote.stop() }
+        // Generous: the whole suite runs in parallel, and the executor's loop runs at utility priority.
+        let deadline = Date().addingTimeInterval(30)
+        var mac: JSONObject = [:]
+        while Date() < deadline {
+            let status = try await hub.inbox.call("v1/hands/status")
+            mac = (status["surfaces"] as? JSONObject)?["mac"] as? JSONObject ?? [:]
+            if mac["executors"] as? Int == 1 { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(mac["available"] as? Bool == true, "\(mac)")
+        let status = try await hub.inbox.call("v1/hands/status")
+        let executors = status["executors"] as? [JSONObject] ?? []
+        #expect(executors.contains { $0.string("label") == "Foveo for Mac" && $0.string("surface") == "mac" })
+        // Its token is scoped to executing and reading, and a relaunch replaces it rather than piling up.
+        let stored = try JSONSerialization.jsonObject(with: Data(contentsOf: hub.hands.policy.tokensFile)) as? [JSONObject] ?? []
+        #expect(stored.filter { $0.string("label") == "Foveo for Mac" }.count == 1)
+        #expect(Set(stored.first?["scopes"] as? [String] ?? []) == ["hands:executor", "hands:read"])
+    }
+
+    @Test func freshLaunchTouchesNothing() throws {
+        // The launch step is inert in tests and off by default: no tap, no hot key, no executor, no prompt.
+        let service = HandsService(directory: try TempFolder().url, liveInput: false)
+        service.start()
+        #expect(!service.enabled)
+        #expect(!service.executor.takeover.isActive)
+        #expect(Outside.blocked.contains("hands"))
+        #expect(LaunchStep.touchesTheMac.contains(.hands))
+        #expect(!LaunchStep.plan(dev: true).contains(.hands))
+    }
+
+    // MARK: Plan hash
+
+    @Test func canonicalJSONMatchesJavaScript() {
+        #expect([0.1, 1e-7, 123456789012345680000.0, 1e20, -5e-324, 0.000001234, 1.5e300].map { HandsCanonical.number(NSNumber(value: $0)) }
+                == ["0.1", "1e-7", "123456789012345680000", "100000000000000000000", "-5e-324", "0.000001234", "1.5e+300"])
+        let value: JSONObject = ["protocol": "x", "b": [1, 2.5, -0.000001, 1e21, true, NSNull()] as [Any],
+                                 "é": "line\n\"q\" \u{2028} 😀", "a": ["z": 1, "B": 2]]
+        let text = HandsCanonical.encode(value)
+        #expect(text == "{\"a\":{\"B\":2,\"z\":1},\"b\":[1,2.5,-0.000001,1e+21,true,null],\"protocol\":\"x\",\"é\":\"line\\n\\\"q\\\" \u{2028} 😀\"}")
+        #expect(HandsCanonical.sha256(text) == "sha256:380d99f8a1fcaf6a8f7213258f6bbd9dddadd47a3fb0fcb83a223ff5ceeb2fe5")
+    }
+
+    @Test func validatorRejectsUnknownKeysAndFillsDefaults() throws {
+        let run = try HandsValidator.object("RunInput", ["intent": "Save", "steps": [["do": "press", "target": ["ref": "g1:e2"]]]])
+        #expect(run.string("mode") == "run")
+        #expect(run.string("pace") == "calm")
+        #expect(throws: HandsValidator.Failure.self) {
+            try HandsValidator.object("RunInput", ["intent": "Save", "steps": [["do": "click"]]])
+        }
+        #expect(throws: HandsValidator.Failure.self) {
+            try HandsValidator.object("RunInput", ["intent": "Save", "steps": [["do": "wait"]], "extra": 1])
+        }
+    }
+
+    // MARK: Takeover gate and tagged input
+
+    private func move(_ x: Double, _ y: Double) -> CGEvent {
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)!
+    }
+
+    private func key(_ code: Int) -> CGEvent {
+        CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true)!
+    }
+
+    @Test func physicalInputPausesAndOnlyAPersonResumes() {
+        let gate = HandsGate()
+        gate.begin()
+        gate.anchor(CGPoint(x: 100, y: 100))
+        #expect(gate.observe(type: .mouseMoved, event: move(103, 100)) == .ignored)
+        #expect(gate.isRunning)
+        #expect(gate.observe(type: .mouseMoved, event: move(105, 100)) == .paused(.pointer))
+        #expect(gate.current == .pausedByYou)
+        // Nothing but Resume brings it back: more input, or the agent, never does.
+        #expect(gate.observe(type: .mouseMoved, event: move(300, 300)) == .ignored)
+        #expect(!gate.pauseByAgent())
+        #expect(gate.current == .pausedByYou)
+        #expect(gate.resume())
+        #expect(gate.isRunning)
+
+        for (type, reason) in [(CGEventType.leftMouseDown, HandsGate.Reason.click), (.scrollWheel, .scroll), (.keyDown, .key)] {
+            let event = type == .keyDown ? key(kVK_ANSI_A)
+                : CGEvent(mouseEventSource: nil, mouseType: type == .scrollWheel ? .mouseMoved : type,
+                          mouseCursorPosition: CGEvent(source: nil)?.location ?? .zero, mouseButton: .left)!
+            #expect(gate.observe(type: type, event: event) == .paused(reason))
+            #expect(gate.resume())
+        }
+        // A click on the pill itself is a button press, not a takeover.
+        gate.setPill(CGRect(x: 500, y: 0, width: 200, height: 50))
+        let pill = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: 600, y: 20), mouseButton: .left)!
+        #expect(gate.observe(type: .leftMouseDown, event: pill) == .ignored)
+        gate.end()
+        #expect(gate.observe(type: .mouseMoved, event: move(0, 0)) == .ignored)
+    }
+
+    @Test func escapeOncePausesTwiceStops() {
+        let gate = HandsGate()
+        gate.begin()
+        let start = HandsClockNs.now()
+        #expect(gate.observe(type: .keyDown, event: key(kVK_Escape), now: start) == .paused(.escape))
+        #expect(gate.observe(type: .keyDown, event: key(kVK_Escape), now: start + 400_000_000) == .stopped)
+        #expect(gate.current == .stoppedByYou)
+        #expect(!gate.resume())
+
+        gate.begin()
+        #expect(gate.observe(type: .keyDown, event: key(kVK_Escape), now: start) == .paused(.escape))
+        #expect(gate.resume())
+        // Too slow for a double press: a second pause, not a stop.
+        #expect(gate.observe(type: .keyDown, event: key(kVK_Escape), now: start + 700_000_000) == .paused(.escape))
+    }
+
+    @Test func onlyFreshTaggedEventsCountAsFoveos() throws {
+        let synthetic = HandsSynthetic()
+        #expect(HandsSynthetic.tag != 0)
+        let ours = synthetic.stamp(try #require(synthetic.move(to: CGPoint(x: 10, y: 10))))
+        let now = HandsClockNs.now()
+        #expect(HandsSynthetic.isOurs(ours, now: now))
+        #expect(!HandsSynthetic.isOurs(ours, now: now + 60_000_000))
+        let physical = move(10, 10)
+        #expect(!HandsSynthetic.isOurs(physical, now: now))
+        let forged = move(10, 10)
+        forged.setIntegerValueField(.eventSourceUserData, value: HandsSynthetic.tag &+ 1)
+        #expect(!HandsSynthetic.isOurs(forged, now: now))
+
+        let gate = HandsGate()
+        gate.begin()
+        gate.anchor(.zero)
+        let tagged = synthetic.stamp(try #require(synthetic.move(to: CGPoint(x: 400, y: 400))))
+        #expect(gate.observe(type: .mouseMoved, event: tagged) == .ours)
+        #expect(gate.isRunning)
+    }
+
+    @Test func typingChunksNeverSplitACharacter() {
+        let text = "Hello 👋🏽 wörld " + String(repeating: "😀", count: 15) + " 🇬🇧 done"
+        let chunks = HandsSynthetic.chunks(text)
+        #expect(chunks.allSatisfy { $0.count <= 20 && !$0.isEmpty })
+        for chunk in chunks {
+            #expect(!UTF16.isTrailSurrogate(chunk.first!))
+            #expect(!UTF16.isLeadSurrogate(chunk.last!))
+        }
+        #expect(String(utf16CodeUnits: chunks.flatMap { $0 }, count: chunks.flatMap { $0 }.count) == text)
+        #expect(HandsSynthetic.parse("Meta+Shift+K")?.1 == [.maskCommand, .maskShift])
+        #expect(HandsSynthetic.parse("Enter")?.0 == CGKeyCode(kVK_Return))
+        #expect(HandsSynthetic.parse("Hyper+K") == nil)
+    }
+
+    // MARK: Real Accessibility on a real native window
+
+    /// Runs the sample-form scenarios in the `foveo-hands-lab` host: a launched app, which is what macOS
+    /// needs before it serves a process's own Accessibility tree. One line of JSON per scenario.
+    private func lab() throws -> [String: JSONObject] {
+        let process = Process()
+        process.executableURL = DevApp.root.appendingPathComponent(".build/debug/foveo-hands-lab")
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        var results = [String: JSONObject]()
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+            if let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSONObject { results[json.string("scenario")] = json }
+        }
+        return results
+    }
+
+    @Test(.timeLimit(.minutes(2))) func plansOnANativeWindowThroughRealAccessibility() throws {
+        let results = try lab()
+
+        // Eight steps, one call: fill, fill, choose, tick, press, wait, check, focus. No clipboard at all.
+        let eight = try #require(results["eight"])
+        #expect(eight.string("status") == "done", "\(eight)")
+        #expect(eight["steps"] as? [String] == Array(repeating: "ok", count: 8))
+        #expect(eight.string("name") == "Ada Lovelace")
+        #expect(eight.string("email") == "ada@example.com")
+        #expect(eight.string("plan") == "Pro")
+        #expect(eight["subscribed"] as? Bool == true)
+        #expect(eight["saves"] as? Int == 1)
+        #expect(eight["clipboard_unchanged"] as? Bool == true)
+        #expect(eight["finished_events"] as? Int == 8)
+
+        // Look gives generation refs; a ref works while its control is there and goes stale after.
+        let look = try #require(results["look"])
+        let outline = look.string("outline")
+        #expect(outline.contains("button \"Save\" [g1:e"), "\(outline)")
+        #expect(outline.contains("textbox \"Name\""))
+        #expect(outline.contains("secure field"))
+        #expect(look["window"] as? Int == look["lab_window"] as? Int)
+        #expect(look.string("pressed") == "done")
+        #expect(look["saves_after_press"] as? Int == 1)
+        #expect(look.string("stale_status") == "stopped")
+        #expect(look.string("stale_reason") == "stale_ref")
+        #expect(look["saves_after_stale"] as? Int == 1)
+
+        // Password fields, ambiguity, and Foveo's own windows.
+        let guards = try #require(results["guards"])
+        #expect(guards.string("secure_reason") == "secure_field")
+        #expect(guards["password_empty"] as? Bool == true)
+        #expect(guards.string("ambiguous_reason") == "ambiguous_target")
+        #expect(guards.string("ambiguous_context").contains("[g"))
+        #expect(guards["own_listed"] as? Bool == false)
+        #expect(guards.string("own_status") == "denied")
+        #expect(guards.string("own_reason") == "foveo_ui")
+        #expect(guards["saves"] as? Int == 0)
+
+        // A takeover pauses before the next step and only Resume carries on.
+        let takeover = try #require(results["takeover"])
+        #expect(takeover["paused"] as? Bool == true, "\(takeover)")
+        #expect(takeover["saves_while_paused"] as? Int == 0)
+        #expect(takeover["took_over_event"] as? Bool == true)
+        #expect(takeover.string("status") == "done")
+        #expect(takeover["saves"] as? Int == 1)
+        #expect(takeover["resumed_event"] as? Bool == true)
+
+        // Stop: nothing after it runs.
+        let stop = try #require(results["stop"])
+        #expect(stop.string("status") == "stopped_by_user")
+        #expect(stop["steps"] as? [String] == ["ok", "not_run", "not_run"])
+        #expect(stop["saves"] as? Int == 0)
+
+        // One MCP call to the Swift hub runs the whole plan; typed text is logged only as its length.
+        let mcp = try #require(results["mcp"])
+        #expect(mcp.string("status") == "done", "\(mcp)")
+        #expect(mcp["saves"] as? Int == 1)
+        #expect(mcp.string("name") == "Ada")
+        #expect(mcp["logged_finish"] as? Bool == true)
+        #expect(mcp["log_has_text"] as? Bool == false)
+    }
+
+    // MARK: HUD
+
+    @Test func pillAndBracketsStayOutOfCaptures() {
+        let hud = HandsHUD()
+        hud.show(HandsHUDState(mode: .running, intent: "Saving the draft", step: "Step 1/2 · Clicking \"Save\"",
+                               target: CGRect(x: 200, y: 200, width: 80, height: 30)))
+        defer { hud.hideNow() }
+        #expect(hud.windowNumbers.count == 2)
+        #expect(hud.pillFrame != nil)
+        let windows = NSApplication.shared.windows.filter { hud.windowNumbers.contains($0.windowNumber) }
+        #expect(windows.count == 2)
+        #expect(windows.allSatisfy { $0.sharingType == .none && !$0.canBecomeKey && $0.styleMask.contains(.nonactivatingPanel) })
+        #expect(windows.filter(\.ignoresMouseEvents).count == 1)
+        #expect(AppDelegate.excludedFromCaptures(stack: 7, hands: hud.windowNumbers) == [7] + hud.windowNumbers)
+    }
+
+    @Test func handsCodeNeverTouchesTheClipboard() throws {
+        let folder = DevApp.root.appendingPathComponent("Sources/FoveoKit/Hands")
+        for file in try FileManager.default.contentsOfDirectory(atPath: folder.path) where file.hasSuffix(".swift") {
+            let text = try String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8)
+            #expect(!text.contains("NSPasteboard"), "\(file)")
+            #expect(!text.contains("Clipboard."), "\(file)")
+            #expect(!text.contains("AXEnhancedUserInterface\" as"), "\(file)")
+        }
+    }
+}

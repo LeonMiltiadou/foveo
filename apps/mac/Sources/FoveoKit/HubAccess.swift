@@ -62,6 +62,7 @@ enum HubAccess {
         case ("GET", "/v1/hands/status"), ("POST", "/v1/hands/look"): return .anyOf([.handsRead])
         case ("POST", "/v1/hands/plans"): return .anyOf([.handsRun])
         case ("GET", "/v1/hands/events"): return .anyOf([.handsRead, .handsDecide])
+        case ("POST", HandsOrigin.enrollPath): return .admin
         default: break
         }
         if path.hasPrefix("/v1/hands/executor/") { return .anyOf([.handsExecutor]) }
@@ -90,7 +91,16 @@ enum HandsOrigin {
         return id
     }
 
+    /// Foveo for Chrome's Hands switch enrolls from its own origin before anything is pinned.
+    static let enrollPath = "/v1/hands/executor/enroll"
+
+    static func extensionID(origin: String?) -> String? {
+        guard let origin, let match = origin.wholeMatch(of: #/chrome-extension:\/\/([a-p]{32})/#) else { return nil }
+        return String(match.output.1)
+    }
+
     static func allows(origin: String, path: String, pinnedExtensionID: String?) -> Bool {
+        if path == enrollPath, extensionID(origin: origin) != nil { return true }
         guard isExecutorPath(path), let pinnedExtensionID else { return false }
         return origin == "chrome-extension://" + pinnedExtensionID
     }

@@ -7,11 +7,11 @@ import Carbon
 enum LaunchStep: CaseIterable {
     case mainMenu, stackPanel, statusItem, dockBadge, nativeThumbnail, adoptDesktopShots
     case restoreStack, watchScreenshots, tidying, libraryIndex, warmUpGrabber, observeSettings, excludeStackFromCaptures
-    case shortcuts, localInbox, updater, welcome
+    case shortcuts, localInbox, hands, updater, welcome
 
     static let touchesTheMac: Set<LaunchStep> = [
         .statusItem, .dockBadge, .nativeThumbnail, .adoptDesktopShots, .watchScreenshots,
-        .tidying, .libraryIndex, .warmUpGrabber, .observeSettings, .shortcuts, .localInbox, .updater, .welcome,
+        .tidying, .libraryIndex, .warmUpGrabber, .observeSettings, .shortcuts, .localInbox, .hands, .updater, .welcome,
     ]
 
     static func plan(dev: Bool) -> [LaunchStep] { dev ? [.stackPanel] : allCases }
@@ -82,19 +82,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .observeSettings: observeSettings()
         case .excludeStackFromCaptures:
             CaptureController.shared.excludedWindowNumbers = { [weak self] in
-                [self?.panel.windowNumberToExclude].compactMap { $0 }
+                Self.excludedFromCaptures(stack: self?.panel.windowNumberToExclude, hands: HandsService.shared.windowNumbers)
             }
         case .shortcuts: applyShortcuts()
         case .localInbox:
             if BridgeSettings.address == BridgeSettings.defaultURL {
                 Task { _ = try? await LocalInbox.shared.ready() }
             }
+        case .hands: HandsService.shared.start()
         case .updater: Updater.shared.start()
         case .welcome: showWelcomeOnce()
         }
     }
 
     private var pairing = false
+
+    /// Foveo's own floating windows, left out of every capture: the stack, and the Hands pill and brackets.
+    static func excludedFromCaptures(stack: Int?, hands: [Int]) -> [Int] { [stack].compactMap { $0 } + hands }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard !dev, !pairing, Outside.allows("remote-pair"), urls.count == 1,

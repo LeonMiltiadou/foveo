@@ -100,13 +100,14 @@ final class SettingsModel: ObservableObject {
 }
 
 enum SettingsSection: String, CaseIterable {
-    case general, shortcuts, connections, library, about
+    case general, shortcuts, connections, hands, library, about
 
     /// Reads the tab saved by any earlier version of Foveo.
     init(stored rawValue: String) {
         switch rawValue {
         case "bridge", "connections": self = .connections
         case "shortcuts": self = .shortcuts
+        case "hands": self = .hands
         case "library": self = .library
         case "about": self = .about
         default: self = .general
@@ -118,6 +119,7 @@ enum SettingsSection: String, CaseIterable {
         case .general: "General"
         case .shortcuts: "Shortcuts"
         case .connections: "Connections"
+        case .hands: "Hands"
         case .library: "Library"
         case .about: "About"
         }
@@ -128,6 +130,7 @@ enum SettingsSection: String, CaseIterable {
         case .general: "gearshape"
         case .shortcuts: "command"
         case .connections: "powerplug"
+        case .hands: "hand.point.up.left"
         case .library: "folder"
         case .about: "info.circle"
         }
@@ -264,6 +267,7 @@ struct SettingsContent: View {
     let section: SettingsSection
     @State var setup = BridgeSetup()
     @ObservedObject var updater: Updater = .shared
+    @StateObject private var hands = HandsSettingsModel.make()
 
     init(model: SettingsModel, section: SettingsSection, setup: BridgeSetup? = nil) {
         self.model = model
@@ -277,6 +281,7 @@ struct SettingsContent: View {
             case .general: page { general }
             case .shortcuts: page { shortcuts }
             case .connections: BridgeSettingsView(setup: setup)
+            case .hands: HandsSettingsView(model: hands)
             case .library: page { library }
             case .about: about
             }

@@ -5,6 +5,7 @@ final class HubRoutes {
     let store: LocalInboxStore
     private let token: String
     private let devices: HubDevices
+    private let handsTokens: HandsTokens
     private var pairing = HubPairing()
     /// Serves `/v1/hands/*` once Hands runs in Swift. Set by the hub, read only on the hub queue.
     var provider: HubRouteProvider?
@@ -24,11 +25,16 @@ final class HubRoutes {
         self.store = store
         self.token = token
         devices = HubDevices(store: store)
+        handsTokens = HandsTokens(policy: HandsPolicyStore(directory: store.directory), store: store)
     }
 
     /// Settles who is calling. The master token is admin, a device token is whatever that device was issued.
-    private func principal(for provided: String) -> HubPrincipal? {
+    private func principal(for provided: String) throws -> HubPrincipal? {
         if HubIdentity.matches(provided, token) { return .admin }
+        if provided.hasPrefix("fvh_") {
+            // Scoped Hands tokens from `foveo hands token create`: Hands scopes only, never Eyes.
+            return try handsTokens.authenticate(provided).map { HubPrincipal(kind: .device, id: $0.id, scopes: $0.scopes) }
+        }
         return devices.authenticate(provided)
     }
 
@@ -53,6 +59,10 @@ final class HubRoutes {
                 guard let provider else { return .response(.error(404)) }
                 return try provider.respond(to: request, principal: principal)
             }
+            if request.method == "POST", request.url.path == "/mcp", let provider,
+               let message = try? request.json(), let outcome = provider.mcp(message, principal: principal) {
+                return outcome
+            }
             return .response(try respondToEyes(request, principal: principal))
         }
     }
@@ -64,12 +74,17 @@ final class HubRoutes {
         let hosts = [base.host!, "localhost"].map { "\($0):\(base.port!)" }
         guard let host = request.headers["host"], hosts.contains(host.lowercased()) else { return .answered(.error(403)) }
         let origin = request.headers["origin"]
+        let hands = HandsOrigin.isHandsPath(path)
+        // Hands refusals carry the same codes the Node hub gives, so a driver cannot tell the hubs apart.
+        func refuse(_ status: Int, _ code: String, _ message: String? = nil, _ extra: JSONObject = [:]) -> Admission {
+            .answered(hands ? HandsHub.response(HandsError(status, code, message, extra: extra)) : .error(status))
+        }
         if let origin {
-            if HandsOrigin.isHandsPath(path) {
+            if hands {
                 // Browsers never reach the driver routes. The executor channel takes exactly the pinned extension.
                 let pinned = HandsOrigin.pinnedExtensionID(in: store.directory)
                 guard HandsOrigin.allows(origin: origin, path: path, pinnedExtensionID: pinned) else {
-                    return .answered(.error(403))
+                    return refuse(403, "origin_refused")
                 }
             } else {
                 let local = hosts.contains { "http://" + $0 == origin }
@@ -110,8 +125,23 @@ final class HubRoutes {
         let bearer = auth.lowercased().hasPrefix("bearer ") ? String(auth.dropFirst(7)) : ""
         let legacy = path == "/mcp" ? nil : request.headers["x-pin-token"]
         let provided = request.headers["x-foveo-token"] ?? legacy ?? bearer
-        guard let caller = principal(for: provided) else { return .answered(.error(401)) }
-        guard caller.permits(HubAccess.requirement(method: method, path: path)) else { return .answered(.error(403)) }
+        let found: HubPrincipal?
+        do { found = try principal(for: provided) } catch let error as HandsError { return .answered(HandsHub.response(error)) }
+        guard let caller = found else { return refuse(401, "unauthorized", "Send Authorization: Bearer <token>.") }
+        let requirement = HubAccess.requirement(method: method, path: path)
+        guard caller.permits(requirement) else {
+            let need: [String]
+            if case .anyOf(let scopes) = requirement { need = scopes.map(\.rawValue) } else { need = ["admin"] }
+            return refuse(403, "scope", "This token lacks \(need.joined(separator: " or ")).", ["need": need])
+        }
+        // A stream outlives this request: it re-checks the token on every keepalive.
+        // Safe from any queue: the master token and Hands tokens are checked without the device cache.
+        let master = token, tokens = handsTokens
+        request.revalidate = {
+            if caller.kind == .admin { return HubIdentity.matches(provided, master) }
+            if provided.hasPrefix("fvh_") { return (try? tokens.authenticate(provided))??.id == caller.id }
+            return true
+        }
         return .authorized(path == "/mcp" ? caller.forMCPSession : caller)
     }
 
@@ -182,10 +212,11 @@ final class HubRoutes {
             let message = try request.json()
             let id = request.headers["mcp-session-id"] ?? ""
             if sessions[id] != nil { sessions[id]?.seen = Date() }
-            let mcp = InboxMCP(store: store, reader: sessions[id]?.name ?? "AI") { [self] in
+            var mcp = InboxMCP(store: store, reader: sessions[id]?.name ?? "AI") { [self] in
                 let nonce = try pairing.createNonce()
                 return ("\(base)/pair#\(nonce)", HubPairing.nonceTTLMs)
             }
+            mcp.extraTools = provider?.mcpTools(for: principal) ?? []
             guard let reply = mcp.handle(message) else { return HubResponse(status: 202) }
             var response = try HubResponse.json(reply)
             if message.string("method") == "initialize", reply["result"] != nil,

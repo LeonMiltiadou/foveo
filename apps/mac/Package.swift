@@ -9,16 +9,20 @@ let package = Package(
     ],
     targets: [
         .target(name: "FoveoTransport"),
+        .target(name: "FoveoAtomics"),
         .target(
             name: "FoveoKit",
             dependencies: [
                 "FoveoTransport",
+                "FoveoAtomics",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             path: "Sources/FoveoKit"
         ),
         .executableTarget(name: "Foveo", dependencies: ["FoveoKit"], path: "Sources/Foveo"),
         .executableTarget(name: "foveo-mcp", dependencies: ["FoveoTransport"], path: "Sources/FoveoMCP"),
+        // Test host only: runs the Hands Accessibility scenarios in a running app process.
+        .executableTarget(name: "foveo-hands-lab", dependencies: ["FoveoKit"], path: "Sources/HandsLabHost"),
         .testTarget(name: "FoveoKitTests", dependencies: ["FoveoKit"], path: "Tests/FoveoKitTests"),
     ]
 )
