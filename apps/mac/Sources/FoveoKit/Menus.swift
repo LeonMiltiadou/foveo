@@ -1,13 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// The app's menu bar menus: Foveo, Edit and Window.
+/// The app's menu bar menus: Foveo, Edit, View, Tools and Window.
 @MainActor
 enum MainMenu {
     static func install() {
         let main = NSMenu()
         main.addSubmenu(appMenu())
         main.addSubmenu(editMenu())
+        main.addSubmenu(viewMenu())
         main.addSubmenu(toolsMenu())
         let windows = windowMenu()
         main.addSubmenu(windows)
@@ -41,6 +42,21 @@ enum MainMenu {
         menu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         menu.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        return menu
+    }
+
+    /// Zoom for the editors, found through the responder chain: the screenshot canvas, or the window that holds the
+    /// video editor. Greyed out anywhere else. ⌘= zooms in too, since that's the key ⌘+ lives on.
+    static func viewMenu() -> NSMenu {
+        let menu = NSMenu(title: "View")
+        menu.addItem(withTitle: "Zoom In", action: #selector(ZoomActions.zoomIn(_:)), keyEquivalent: "+")
+        let equals = menu.addItem(withTitle: "Zoom In", action: #selector(ZoomActions.zoomIn(_:)), keyEquivalent: "=")
+        equals.isHidden = true
+        // Hidden items skip their key equivalent otherwise.
+        equals.allowsKeyEquivalentWhenHidden = true
+        menu.addItem(withTitle: "Zoom Out", action: #selector(ZoomActions.zoomOut(_:)), keyEquivalent: "-")
+        menu.addItem(withTitle: "Actual Size", action: #selector(ZoomActions.zoomActualSize(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Zoom to Fit", action: #selector(ZoomActions.zoomToFit(_:)), keyEquivalent: "0")
         return menu
     }
 
@@ -101,6 +117,14 @@ enum MainMenu {
 @objc private protocol UndoActions {
     func undo(_ sender: Any?)
     func redo(_ sender: Any?)
+}
+
+/// The View menu's zoom actions, found through the responder chain.
+@objc protocol ZoomActions {
+    func zoomIn(_ sender: Any?)
+    func zoomOut(_ sender: Any?)
+    func zoomToFit(_ sender: Any?)
+    func zoomActualSize(_ sender: Any?)
 }
 
 /// The editor canvas's Tools menu actions, found through the responder chain.

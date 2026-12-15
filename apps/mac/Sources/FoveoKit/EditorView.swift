@@ -84,6 +84,7 @@ struct EditorView: View {
                 .font(MacChrome.mono).foregroundStyle(MacChrome.faint)
             Spacer(minLength: 12)
             if !model.showsPins, let sourceLine { SourceLabel(app: sourceLine.app, detail: sourceLine.detail) }
+            ZoomControl(model: model) { canvas.window?.makeFirstResponder(canvas) }
         }
         .lineLimit(1)
         .padding(.horizontal, 16).frame(height: 30)

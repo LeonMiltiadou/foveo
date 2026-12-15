@@ -66,6 +66,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         model.attach()
         window.video = { [weak model] in model }
+        window.zoomTarget = { [weak model] in model }
         window.closeVideo = { [weak window] in window?.performClose(nil) }
         let host = NSHostingView(rootView: VideoEditorView(
             model: model,

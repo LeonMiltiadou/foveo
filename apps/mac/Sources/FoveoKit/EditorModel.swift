@@ -44,7 +44,7 @@ enum StrokeSize: Int, CaseIterable, Identifiable {
 
 /// The screenshot being edited, the markup on it, the current tool settings and undo history.
 @MainActor
-final class EditorModel: ObservableObject {
+final class EditorModel: ObservableObject, ViewportZooming {
     /// Older steps are dropped beyond this, to keep memory in check on long sessions.
     static let maxUndoSteps = 200
 
@@ -68,6 +68,11 @@ final class EditorModel: ObservableObject {
     @Published var color: RGBA = RGBA.palette[0]
     @Published var strokeSize: StrokeSize = .medium
     @Published var selection: UUID?
+    /// How far the picture is zoomed and panned in the canvas. Only a view transform: it never touches
+    /// the image, the markup or what is exported.
+    @Published var viewport = Viewport()
+    /// The canvas's size in points, kept up to date by the canvas so zoom and pan know where the edges are.
+    var viewSize: CGSize = .zero
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
 
@@ -112,6 +117,20 @@ final class EditorModel: ObservableObject {
     }
 
     var strokeWidth: CGFloat { strokeSize.width * pixelScale }
+
+    // Zoom
+
+    /// Where the picture sits in a canvas of `size` at the current zoom and pan.
+    func geometry(viewSize size: CGSize) -> CanvasGeometry {
+        CanvasGeometry(
+            imageSize: imageSize, pad: MarkupRenderer.padding(for: imageSize, markup.beautify),
+            viewSize: size, pixelScale: pixelScale, zoom: viewport.zoom, pan: viewport.pan
+        )
+    }
+
+    var viewportLayout: ViewportLayout { geometry(viewSize: viewSize).layout }
+    var fitPercent: CGFloat { geometry(viewSize: viewSize).fitScale * pixelScale * 100 }
+    func viewportMetricsChanged() { objectWillChange.send() }
 
     // Undo
 

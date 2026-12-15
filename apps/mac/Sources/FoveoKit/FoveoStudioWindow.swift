@@ -19,6 +19,12 @@ final class StudioState {
     private(set) var inboxRefreshRequest = 0
     var capture: (HotKeys.Key) -> Void = { FoveoStudioWindow.capture($0) }
 
+    /// The editor open in this window, for the View menu's zoom.
+    var zoomTarget: (any ViewportZooming)? {
+        if let video { return video }
+        return editor?.model
+    }
+
     init(defaults: UserDefaults = .standard) {}
 
     func navigate(_ destination: StudioPage) {
@@ -182,6 +188,7 @@ final class FoveoStudioWindow: NSWindowController, NSWindowDelegate {
         window.delegate = self
         window.state = state
         window.video = { [weak state] in state?.video }
+        window.zoomTarget = { [weak state] in state?.zoomTarget }
         window.closeVideo = { [weak state] in state?.finish() }
         let host = NSHostingView(rootView: StudioView(index: index, state: state))
         host.sizingOptions = []

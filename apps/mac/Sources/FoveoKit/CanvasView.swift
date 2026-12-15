@@ -4,6 +4,8 @@ import Combine
 /// The editor's drawing surface: shows the screenshot with its markup and turns mouse and
 /// keyboard input into annotations.
 final class CanvasView: NSView, NSMenuItemValidation {
+    /// Zoom and pan the canvas last drew with, so the floating note field follows when they change.
+    private var shownViewport = Viewport()
     let model: EditorModel
     var onCopy: () -> Void = {}
     var onSend: () -> Void = {}
@@ -48,6 +50,10 @@ final class CanvasView: NSView, NSMenuItemValidation {
                     guard let self else { return }
                     self.needsDisplay = true
                     self.window?.invalidateCursorRects(for: self)
+                    if self.model.viewport != self.shownViewport {
+                        self.shownViewport = self.model.viewport
+                        self.repositionTextField()
+                    }
                 }
             }
             .store(in: &bag)
@@ -58,14 +64,7 @@ final class CanvasView: NSView, NSMenuItemValidation {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
-    var geometry: CanvasGeometry {
-        CanvasGeometry(
-            imageSize: model.imageSize,
-            pad: MarkupRenderer.padding(for: model.imageSize, model.markup.beautify),
-            viewSize: bounds.size,
-            pixelScale: model.pixelScale
-        )
-    }
+    var geometry: CanvasGeometry { model.geometry(viewSize: bounds.size) }
 
     private func point(_ event: NSEvent) -> CGPoint {
         geometry.toImage(convert(event.locationInWindow, from: nil))
@@ -74,6 +73,8 @@ final class CanvasView: NSView, NSMenuItemValidation {
     // Drawing
 
     override func draw(_ dirtyRect: NSRect) {
+        // A zoomed picture runs past the view; keep it off the toolbar and status line.
+        bounds.clip()
         MacChrome.canvasNS.setFill()
         bounds.fill()
         drawDots(in: dirtyRect)
@@ -174,7 +175,22 @@ final class CanvasView: NSView, NSMenuItemValidation {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        model.viewSize = newSize
+        // A smaller window can leave the zoomed picture out of reach; bring it back (after layout settles).
+        DispatchQueue.main.async { [weak self] in self?.model.reclampViewport() }
         repositionTextField()
+    }
+
+    // Zoom: pinch, two-finger scroll, two-finger double-tap, and ⌘-scroll for a mouse.
+
+    private func viewPoint(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
+
+    override func magnify(with event: NSEvent) { model.handleMagnify(event, at: viewPoint(event)) }
+
+    override func smartMagnify(with event: NSEvent) { model.toggleSmartZoom(around: viewPoint(event)) }
+
+    override func scrollWheel(with event: NSEvent) {
+        if !model.handleScroll(event, at: viewPoint(event)) { super.scrollWheel(with: event) }
     }
 
     // Mouse
@@ -362,6 +378,14 @@ final class CanvasView: NSView, NSMenuItemValidation {
         model.tool = tool
     }
     @objc func resetCrop(_ sender: Any?) { commitText(); model.resetCrop() }
+
+    // The View menu
+
+    @objc func zoomIn(_ sender: Any?) { model.zoomIn() }
+    @objc func zoomOut(_ sender: Any?) { model.zoomOut() }
+    @objc func zoomToFit(_ sender: Any?) { model.zoomToFit() }
+    @objc func zoomActualSize(_ sender: Any?) { model.zoomActualSize() }
+
     @objc func flattenEdits(_ sender: Any?) { onFlatten() }
     @objc func removeAllAnnotations(_ sender: Any?) { commitText(); model.clearAll() }
 
@@ -373,6 +397,10 @@ final class CanvasView: NSView, NSMenuItemValidation {
         case #selector(chooseTool(_:)):
             item.state = (item.representedObject as? String) == model.tool.rawValue ? .on : .off
             return true
+        case #selector(zoomIn(_:)): return model.canZoomIn
+        case #selector(zoomOut(_:)): return model.canZoomOut
+        case #selector(zoomToFit(_:)): return model.canZoomToFit
+        case #selector(zoomActualSize(_:)): return model.canZoomActualSize
         case #selector(resetCrop(_:)): return model.markup.crop != nil
         case #selector(flattenEdits(_:)): return model.markup.hasEditableMarks
         case #selector(removeAllAnnotations(_:)): return !model.markup.items.isEmpty
