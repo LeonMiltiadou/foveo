@@ -19,7 +19,7 @@ import {
 } from '../hands/generated';
 import type { ActOut } from '../hands/page/actions';
 import type { HandsPageApi, ResolveOut } from '../hands/page/index';
-import type { LookOut } from '../hands/page/refs';
+import type { LookOut, masks as pageMasks } from '../hands/page/refs';
 import type { GuardMessage } from '../hands/page/guard';
 
 export const HANDS_KEY = 'foveoHands';
@@ -29,6 +29,8 @@ interface HandsStored {
   enabled: boolean;
   token?: string;
   serverUrl?: string;
+  /** A token the hub has not yet confirmed revoking: kept only to retry the leave call. */
+  leave?: { serverUrl: string; token: string };
 }
 
 export interface HandsState {
@@ -76,20 +78,55 @@ export async function handsState(): Promise<HandsState> {
   };
 }
 
-/** The popup's Hands switch. On: pin this extension on the local hub and start listening. */
-export async function setHandsEnabled(enabled: boolean): Promise<HandsState> {
+let switching: Promise<unknown> = Promise.resolve();
+
+/** The popup's Hands switch. Changes apply one at a time, in order, so a slow On never undoes a later Off. */
+export function setHandsEnabled(enabled: boolean): Promise<HandsState> {
+  const next = switching.then(() => applySwitch(enabled), () => applySwitch(enabled));
+  switching = next.catch(() => undefined);
+  return next;
+}
+
+/** True once the hub has revoked the token (a 401 means it already had). */
+async function leaveHub(leave: { serverUrl: string; token: string }): Promise<boolean> {
+  try {
+    const response = await fetch(`${leave.serverUrl}/v1/hands/executor/leave`, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3000),
+      headers: { Authorization: `Bearer ${leave.token}`, 'Content-Type': 'application/json' }, body: '{}',
+    });
+    return response.ok || response.status === 401;
+  } catch {
+    return false;
+  }
+}
+
+/** Finish an Off the hub missed (it was not running): revoke the old token as soon as it answers. */
+async function retryLeave(): Promise<void> {
+  const saved = await stored();
+  if (!saved.leave || !(await leaveHub(saved.leave))) return;
+  const now = await stored();
+  if (now.leave?.token === saved.leave.token) {
+    const { leave: _done, ...rest } = now;
+    void _done;
+    await chrome.storage.local.set({ [HANDS_KEY]: rest });
+  }
+}
+
+async function applySwitch(enabled: boolean): Promise<HandsState> {
   state.error = undefined;
   if (!enabled) {
     const saved = await stored();
     stopLoop();
-    if (plan) plan.halt('stopped_by_user', 'hands_off');
-    await chrome.storage.local.set({ [HANDS_KEY]: { enabled: false } });
-    if (saved.token && saved.serverUrl) {
-      await fetch(`${saved.serverUrl}/v1/hands/executor/leave`, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3000),
-        headers: { Authorization: `Bearer ${saved.token}`, 'Content-Type': 'application/json' }, body: '{}',
-      }).catch(() => undefined);
+    // Stop the plan and let it report its last steps while its token still works.
+    const running = plan;
+    if (running) {
+      running.halt('stopped_by_user', 'hands_off');
+      await Promise.race([running.finished, sleep(3000)]);
     }
+    const leave = saved.token && saved.serverUrl ? { serverUrl: saved.serverUrl, token: saved.token } : saved.leave;
+    await chrome.storage.local.set({ [HANDS_KEY]: { enabled: false, ...(leave ? { leave } : {}) } });
+    if (leave && await leaveHub(leave)) await chrome.storage.local.set({ [HANDS_KEY]: { enabled: false } });
+    else if (leave) state.error = 'Off here. Foveo will also turn it off in the hub once it can reach it.';
     return handsState();
   }
   const settings = await loadSettings();
@@ -119,6 +156,7 @@ export async function setHandsEnabled(enabled: boolean): Promise<HandsState> {
         : 'The hub did not turn Hands on.';
     return handsState();
   }
+  // Enrolling replaced any older executor token on the hub, so a pending leave is no longer needed.
   await chrome.storage.local.set({ [HANDS_KEY]: { enabled: true, token: data.token, serverUrl: settings.serverUrl } });
   startLoop();
   return handsState();
@@ -210,7 +248,7 @@ function startLoop(): void {
       }
       if (response.status === 204) continue;
       const command = await response.json().catch(() => null) as ExecutorCommand | null;
-      if (command) void handle(command);
+      if (command) void handle(command, loop);
     }
   })();
 }
@@ -228,11 +266,11 @@ async function hubPost(route: 'result' | 'event', body: unknown): Promise<void> 
 const reply = (id: string, result: Record<string, unknown> | null, error?: string) =>
   hubPost('result', result ? { command_id: id, ok: true, result } : { command_id: id, ok: false, error: (error ?? 'executor_error').slice(0, 64) });
 
-async function handle(command: ExecutorCommand): Promise<void> {
+async function handle(command: ExecutorCommand, loop: number): Promise<void> {
   try {
     if (command.kind === 'look') await reply(command.id, await look(command));
     else if (command.kind === 'preview') await reply(command.id, await preview(command));
-    else if (command.kind === 'run') await run(command);
+    else if (command.kind === 'run') await run(command, loop);
     else if (command.kind === 'stop') {
       if (plan?.planId === command.plan_id) {
         if (command.action === 'stop') plan.halt('stopped', 'stopped');
@@ -453,12 +491,12 @@ function shortUrl(url: string): string {
   }
 }
 
-async function compose(tab: chrome.tabs.Tab, options: { scope?: string; find?: string; detail?: 'compact' | 'full'; maxChars: number; rects?: boolean }): Promise<Composed> {
+async function compose(tab: chrome.tabs.Tab, options: { scope?: string; find?: string; detail?: 'compact' | 'full'; maxChars: number }): Promise<Composed> {
   const tabId = tab.id!;
   await inject(tabId);
   const gen = (tabGen.get(tabId) ?? 0) + 1;
   const scope = options.scope ? splitRef(options.scope) : undefined;
-  const args = { gen, scope: scope?.local, find: options.find, detail: options.detail ?? 'compact', maxChars: options.maxChars, rects: options.rects };
+  const args = { gen, scope: scope?.local, find: options.find, detail: options.detail ?? 'compact', maxChars: options.maxChars };
   let frames: Array<{ frameId: number; result: LookOut }>;
   if (scope) {
     const one = await call(tabId, scope.frameId, 'look', args, 6000);
@@ -500,7 +538,7 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
   const input = command.input;
   const wantImage = input.image !== undefined && input.image !== 'none';
   const composed = await compose(tab, {
-    scope: input.scope, find: input.find, detail: input.detail, maxChars: (input.max_tokens ?? 1200) * 4, rects: wantImage,
+    scope: input.scope, find: input.find, detail: input.detail, maxChars: (input.max_tokens ?? 1200) * 4,
   });
   const result: Record<string, unknown> = {
     generation: composed.gen,
@@ -509,7 +547,7 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
     ...(composed.partial ? { partial: true } : {}),
   };
   if (wantImage) {
-    const image = await captureImage(tab, composed, typeof input.image === 'object' ? input.image.crop : undefined);
+    const image = await captureImage(tab, typeof input.image === 'object' ? input.image.crop : undefined);
     if (image) result.image = image;
     else result.outline = `${composed.outline}\n(No image: bring the tab to the front and look again.)`;
   }
@@ -518,47 +556,76 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
 
 type Rect = [number, number, number, number];
 
-/** Screenshot with Foveo's UI hidden and every secure field blacked out before encoding. */
-async function captureImage(tab: chrome.tabs.Tab, composed: Composed, crop?: string): Promise<string | undefined> {
+type Masks = ReturnType<typeof pageMasks>;
+
+/**
+ * Screenshot with Foveo's UI hidden and every secure field blacked out before encoding. The masks
+ * are measured by every frame at capture time and again right after it; if the tab, the page or
+ * the layout changed in between, no picture is returned.
+ */
+async function captureImage(tab: chrome.tabs.Tab, crop?: string): Promise<string | undefined> {
   const tabId = tab.id!;
-  const [front] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
-  if (front?.id !== tabId) return undefined;
-  await callAll(tabId, 'capture', { on: true }, 2000);
-  let dataUrl: string;
+  const front = async () => (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0];
+  const before = await front();
+  if (before?.id !== tabId) return undefined;
+  const page = stripHash(before.url);
+  let dataUrl: string | undefined;
+  let measured: Array<{ frameId: number; result: Masks }> = [];
+  let again: Array<{ frameId: number; result: Masks }> = [];
   try {
-    dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    const prepared = await callAll(tabId, 'capture', { on: true }, 2000);
+    measured = prepared.filter((r): r is { frameId: number; result: Masks } => typeof r.result === 'object');
+    // Chrome allows two captures a second; one retry after that window, as Pin Mode does.
+    dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' })
+      .catch(async () => {
+        await sleep(1050);
+        return chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+      });
+    again = await callAll(tabId, 'masks', undefined as never, 2000);
   } catch {
-    return undefined;
+    dataUrl = undefined;
   } finally {
     await callAll(tabId, 'capture', { on: false }, 2000);
   }
-  const top = composed.frames.find((f) => f.frameId === 0)?.out;
-  const iframes = top?.frames ?? [];
-  const masks: Rect[] = [...(top?.secure ?? [])];
-  let cropRect: Rect | undefined;
+  if (!dataUrl) return undefined;
+  const after = await front();
+  if (after?.id !== tabId || stripHash(after.url) !== page) return undefined;
+  const key = (list: Array<{ frameId: number; result: Masks }>) => JSON.stringify([...list].sort((a, b) => a.frameId - b.frameId));
+  if (key(measured) !== key(again)) return undefined;
+  const top = measured.find((f) => f.frameId === 0)?.result;
+  if (!top) return undefined;
+
+  const masks: Rect[] = [...top.secure];
+  const children = measured.filter((f) => f.frameId !== 0).map((f) => f.result);
   const offsetFor = (href: string): Rect | undefined => {
-    const exact = iframes.filter((f) => f.src === href);
+    const exact = top.frames.filter((f) => f.src === href);
     return exact.length === 1 ? exact[0].rect : undefined;
   };
-  for (const { frameId, out } of composed.frames) {
-    if (!frameId || !out.secure?.length) continue;
-    const offset = offsetFor(out.href);
-    if (offset) for (const r of out.secure) masks.push([r[0] + offset[0], r[1] + offset[1], r[2], r[3]]);
-    else for (const f of iframes) masks.push(f.rect); // Unsure which frame it is: black out every frame.
+  for (const frame of top.frames) {
+    const owners = children.filter((c) => c.href === frame.src);
+    // A frame Foveo cannot read, or cannot tell apart from another, is blacked out whole.
+    if (owners.length !== 1 || offsetFor(frame.src) === undefined) {
+      masks.push(frame.rect);
+      continue;
+    }
+    const [ox, oy] = frame.rect;
+    for (const r of owners[0].secure) masks.push([r[0] + ox, r[1] + oy, r[2], r[3]]);
+    for (const nested of owners[0].frames) masks.push([nested.rect[0] + ox, nested.rect[1] + oy, nested.rect[2], nested.rect[3]]);
   }
+  let cropRect: Rect | undefined;
   if (crop) {
     const split = splitRef(crop);
     if (split) {
       const rect = await call(tabId, split.frameId, 'rect', { ref: split.local });
       if (rect && rect !== 'timeout') {
-        const child = composed.frames.find((f) => f.frameId === split.frameId)?.out;
+        const child = split.frameId ? measured.find((f) => f.frameId === split.frameId)?.result : undefined;
         const offset = split.frameId ? (child ? offsetFor(child.href) : undefined) : [0, 0, 0, 0] as Rect;
         cropRect = offset ? [rect[0] + offset[0] - 24, rect[1] + offset[1] - 24, rect[2] + 48, rect[3] + 48] : undefined;
       }
     }
   }
   const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
-  const scale = bitmap.width / Math.max(1, top?.vw ?? bitmap.width);
+  const scale = bitmap.width / Math.max(1, top.vw);
   const source: Rect = cropRect
     ? [Math.max(0, cropRect[0] * scale), Math.max(0, cropRect[1] * scale), Math.min(bitmap.width, cropRect[2] * scale), Math.min(bitmap.height, cropRect[3] * scale)]
     : [0, 0, bitmap.width, bitmap.height];
@@ -649,8 +716,22 @@ class ActivePlan {
   private decisions = new Map<number, (d: Decision) => void>();
   private answer?: (a: 'allow' | 'skip' | 'stop') => void;
   pausedAt = 0;
+  /** Numbers each pill question; an answer counts only for the question on screen. */
+  askSeq = 0;
+  /** Why a question ended without a person's answer. */
+  askFailure?: 'page_unresponsive' | 'pause_timeout';
+  private lastEsc?: number;
+  /** Frames whose input guard acknowledged arming. */
+  armed = new Set<number>();
+  /** The hub has heard the person's Resume before the plan sends anything else. */
+  resumed: Promise<void> = Promise.resolve();
+  readonly finished: Promise<void>;
+  done!: () => void;
 
   constructor(readonly command: RunCommand, readonly tabId: number) {
+    this.finished = new Promise((resolve) => {
+      this.done = resolve;
+    });
     this.planId = command.plan_id;
     this.intent = command.plan.intent;
     this.steps = command.plan.steps;
@@ -699,6 +780,8 @@ class ActivePlan {
     this.pausedBy = by;
     this.pausedAt = Date.now();
     if (by === 'you') void hubPost('event', { kind: 'human.took_over', plan_id: this.planId, step: this.cursor + 1, reason: kind ?? 'pause' });
+    // Whatever the page is doing for this step ends at its next check (typing stops mid-way).
+    void callAll(this.tabId, 'interrupt', undefined as never, 1500);
     void pill(this, by === 'you'
       ? { mode: 'paused', intent: 'Paused', step: 'You have control. Resume when ready.' }
       : { mode: 'paused', intent: 'Paused by your agent', step: 'Resume to let it carry on.' });
@@ -710,6 +793,7 @@ class ActivePlan {
     if (this.gate !== 'paused') return;
     this.gate = 'running';
     this.pausedBy = undefined;
+    this.resumed = hubPost('event', { kind: 'plan.resumed', plan_id: this.planId, step: this.cursor + 1 });
     void call(this.tabId, 0, 'pointer', { on: true }, 1500);
     this.wake();
   }
@@ -733,23 +817,51 @@ class ActivePlan {
   }
 
   async askPill(text: string): Promise<'allow' | 'skip' | 'stop'> {
+    if (this.gate !== 'running') return this.gate === 'stopped' ? 'stop' : 'skip';
     this.gate = 'asking';
-    void call(this.tabId, 0, 'pointer', { on: false }, 1500);
-    await pill(this, { mode: 'asking', intent: this.intent, step: text });
-    const answer = await new Promise<'allow' | 'skip' | 'stop'>((resolve) => {
-      this.answer = resolve;
+    this.askFailure = undefined;
+    const seq = ++this.askSeq;
+    // The waiter exists before the pill shows, so a Stop or Pause in between always settles it.
+    const answered = new Promise<'allow' | 'skip' | 'stop'>((resolve) => {
+      const timer = setTimeout(() => {
+        this.askFailure = 'pause_timeout';
+        resolve('stop');
+      }, 9 * 60_000);
+      this.answer = (a) => {
+        clearTimeout(timer);
+        resolve(a);
+      };
     });
+    void call(this.tabId, 0, 'pointer', { on: false }, 1500);
+    const shown = await call(this.tabId, 0, 'pill', { mode: 'asking', intent: this.intent, step: text, seq }, 1500);
+    if (shown !== true && this.gate === 'asking') {
+      // Nobody can answer a question that is not on screen: stop rather than wait.
+      this.askFailure = 'page_unresponsive';
+      this.answer?.('stop');
+    }
+    const answer = await answered;
     this.answer = undefined;
     if (this.gate === 'asking') this.gate = 'running';
-    void call(this.tabId, 0, 'pointer', { on: true }, 1500);
+    if (this.gate === 'running') void call(this.tabId, 0, 'pointer', { on: true }, 1500);
     return answer;
   }
 
-  pillAction(action: string): void {
+  pillAction(action: string, seq?: number): void {
     if (action === 'stop') return this.halt('stopped_by_user', 'stopped_by_user');
     if (action === 'pause' || action === 'takeover') return this.pause('you', action);
     if (action === 'resume') return this.resume();
-    if ((action === 'allow' || action === 'skip') && this.gate === 'asking') this.answer?.(action);
+    if ((action === 'allow' || action === 'skip') && this.gate === 'asking' && seq === this.askSeq) this.answer?.(action);
+  }
+
+  /** Esc twice within 500 ms anywhere in the tab stops; the first one hands control back. */
+  esc(): void {
+    const now = Date.now();
+    if (this.lastEsc !== undefined && now - this.lastEsc < 500) {
+      this.lastEsc = undefined;
+      return this.halt('stopped_by_user', 'stopped_by_user');
+    }
+    this.lastEsc = now;
+    this.human('key');
   }
 
   human(kind: string): void {
@@ -759,6 +871,8 @@ class ActivePlan {
 
 async function pill(active: ActivePlan, state: Parameters<HandsPageApi['pill']>[0]): Promise<void> {
   await call(active.tabId, 0, 'pill', state, 1500);
+  // The pill lives in the top frame; a frame around a target in a child frame is cleared there too.
+  if (state.mode !== 'running' && state.mode !== 'asking') await callAll(active.tabId, 'mark', { ref: '' }, 1500);
 }
 
 function label(step: Step, name?: string): string {
@@ -795,10 +909,21 @@ async function settleTab(tabId: number): Promise<chrome.tabs.Tab | undefined> {
 
 const stripHash = (url: string | undefined) => (url ?? '').split('#')[0];
 
-async function arm(active: ActivePlan): Promise<void> {
+/** Arms the input guard in every frame; true only if the top frame acknowledged it. */
+async function arm(active: ActivePlan): Promise<boolean> {
   await inject(active.tabId).catch(() => undefined);
   await watchDialogs(active.tabId);
-  await callAll(active.tabId, 'arm', { on: true }, 2000);
+  const results = await callAll(active.tabId, 'arm', { on: true }, 2000);
+  active.armed = new Set(results.filter((r) => r.result === true).map((r) => r.frameId));
+  return active.armed.has(0);
+}
+
+/** The frame about to act must be listening for the person, or the step does not run. */
+async function armFrame(active: ActivePlan, frameId: number): Promise<boolean> {
+  if (active.armed.has(frameId)) return true;
+  const ok = await call(active.tabId, frameId, 'arm', { on: true }, 2000);
+  if (ok === true) active.armed.add(frameId);
+  return ok === true;
 }
 
 async function freshLook(active: ActivePlan, find?: string, maxChars = 3000): Promise<string> {
@@ -838,19 +963,59 @@ const REASON_TEXT: Record<string, string> = {
   pause_timeout: 'The plan stayed paused too long and was stopped.',
 };
 
-async function run(command: RunCommand): Promise<void> {
+/**
+ * Checks inside a step (expect, wait) may name refs too. They must live in the frame the step acts
+ * in; a step with no target of its own acts in the frame its checks name.
+ */
+function localizeStep(step: Step, frameId: number | undefined): { step: Step; frameId?: number } | undefined {
+  const copy = structuredClone(step) as Step & { expect?: { visible?: Target; gone?: Target }; until?: Target; gone?: Target };
+  let frame = frameId;
+  let crossed = false;
+  const fix = (t: Target | undefined): Target | undefined => {
+    if (!t) return t;
+    const local = localTarget(t);
+    if (local.frameId === undefined) return t;
+    frame ??= local.frameId;
+    if (local.frameId !== frame) crossed = true;
+    return local.target;
+  };
+  if (copy.expect) {
+    if (copy.expect.visible) copy.expect.visible = fix(copy.expect.visible);
+    if (copy.expect.gone) copy.expect.gone = fix(copy.expect.gone);
+  }
+  if (copy.do === 'wait') {
+    if (copy.until) copy.until = fix(copy.until);
+    if (copy.gone) copy.gone = fix(copy.gone);
+  }
+  return crossed ? undefined : { step: copy, frameId: frame };
+}
+
+let starting = false;
+
+async function run(command: RunCommand, loop: number): Promise<void> {
   const results: StepResult[] = command.plan.steps.map((_, i) => ({ i: i + 1, status: 'not_run' }));
   const finish = (status: FinalStatus, reason?: string, context?: string) => reply(command.id, {
     status, ...(reason ? { reason: reason.slice(0, 64) } : {}), steps: results,
     ...(context ? { context: context.slice(0, 15_900) } : {}),
   });
-  if (plan) return void finish('error', 'busy');
+  if (plan || starting) return void finish('error', 'busy');
+  starting = true;
   let tab: chrome.tabs.Tab;
   try {
-    tab = await pickTab(command.plan.target);
+    // Run where the hub previewed and approved, never on whatever tab is in front now.
+    const bound = command.binding;
+    tab = bound?.tab !== undefined ? await chrome.tabs.get(bound.tab) : await pickTab(command.plan.target);
+    if (bound?.origin && originOf(tab.url) !== bound.origin) {
+      starting = false;
+      return void finish('stopped', 'origin_changed', 'The tab is no longer on the site that was approved. Look again.');
+    }
   } catch {
+    starting = false;
     return void finish('error', 'no_tab');
   }
+  starting = false;
+  // Hands was switched off while the tab was being picked: nothing starts.
+  if (state.loop !== loop) return void finish('stopped', 'hands_off');
   if (blocked(tab.url)) return void finish('denied', 'browser_page', REASON_TEXT.browser_page);
   const active = new ActivePlan(command, tab.id!);
   plan = active;
@@ -860,11 +1025,14 @@ async function run(command: RunCommand): Promise<void> {
   let handback: { frameId: number; ref: string } | undefined;
   const before = command.plan.finish === 'diff' ? await freshLook(active, undefined, 6000) : '';
   try {
-    await arm(active);
-    await call(active.tabId, 0, 'pointer', { on: true }, 1500);
-    await pill(active, { mode: 'running', intent: active.intent, step: `Step 1/${active.steps.length}` });
+    if (!(await arm(active))) {
+      stop = { status: 'stopped', reason: 'page_unresponsive' };
+    } else {
+      await call(active.tabId, 0, 'pointer', { on: true }, 1500);
+      await pill(active, { mode: 'running', intent: active.intent, step: `Step 1/${active.steps.length}` });
+    }
 
-    while (active.cursor < active.steps.length) {
+    while (!stop && active.cursor < active.steps.length) {
       if (active.is('paused')) {
         // Paused: hold until the person resumes or stops. Only the person can resume.
         await active.changed(30_000);
@@ -872,6 +1040,7 @@ async function run(command: RunCommand): Promise<void> {
         continue;
       }
       if (active.is('stopped')) break;
+      await active.resumed;
       const index = active.cursor;
       const n = index + 1;
       const step = active.steps[index];
@@ -890,9 +1059,15 @@ async function run(command: RunCommand): Promise<void> {
       // Resolve the target now, at the moment the step runs.
       let frameId = 0;
       let localRef: string | undefined;
+      let fingerprint: string | undefined;
       let name: string | undefined;
       let lateSubmit = false;
       const target = 'target' in step ? step.target : undefined;
+      if (!target && (step.do === 'type' || step.do === 'key' || step.do === 'fill')) {
+        // No target: the keys go where the person's focus is, which may be inside a frame.
+        const focused = (await callAll(active.tabId, 'focused', undefined as never, 1500)).filter((r) => r.result === true);
+        if (focused.length === 1) frameId = focused[0].frameId;
+      }
       if (target) {
         const resolved = await resolveStep(active, target);
         if (!resolved.ok) {
@@ -902,6 +1077,7 @@ async function run(command: RunCommand): Promise<void> {
         }
         frameId = resolved.frameId;
         localRef = resolved.ref;
+        fingerprint = resolved.fingerprint;
         name = resolved.name;
         if (resolved.foveo) {
           stop = { status: 'stopped', reason: 'foveo_ui' };
@@ -937,7 +1113,10 @@ async function run(command: RunCommand): Promise<void> {
           if (localRef) void call(active.tabId, frameId, 'mark', { ref: localRef }, 1500).catch(() => undefined);
           const answer = await active.askPill(askText(step, name));
           if (answer === 'stop' || active.is('stopped')) {
-            if (!active.is('stopped')) active.halt('stopped_by_user', 'stopped_by_user');
+            if (!active.is('stopped')) {
+              const failure = active.askFailure;
+              active.halt(failure ? 'stopped' : 'stopped_by_user', failure ?? 'stopped_by_user');
+            }
             break;
           }
           if (active.is('paused')) continue;
@@ -949,9 +1128,22 @@ async function run(command: RunCommand): Promise<void> {
         }
       }
       if (!active.is('running')) continue;
+      const localized = localizeStep(step, target ? frameId : undefined);
+      if (!localized) {
+        stop = { status: 'stopped', reason: 'step_failed', detail: 'A check inside a step must look in the same frame as the step.' };
+        break;
+      }
+      if (!target && localized.frameId !== undefined) frameId = localized.frameId;
+      if (step.do !== 'open' && !(await armFrame(active, frameId))) {
+        stop = { status: 'stopped', reason: 'page_unresponsive' };
+        break;
+      }
 
       await hubPost('event', { kind: 'step.started', plan_id: active.planId, step: n, do: step.do });
+      // A Stop or Pause may have landed while that was in flight: nothing is dispatched after it.
+      if (!active.is('running')) continue;
       await pill(active, { mode: 'running', intent: active.intent, step: `Step ${n}/${active.steps.length} · ${label(step, name)}` });
+      if (!active.is('running')) continue;
       const started = Date.now();
       let out: ActOut | 'timeout' | undefined;
       if (step.do === 'open') {
@@ -961,7 +1153,7 @@ async function run(command: RunCommand): Promise<void> {
       } else {
         const deadline = step.do === 'wait' ? Math.min(step.ms ?? 10_000, 10_000) + 3000 : step.do === 'type' ? 8000 + step.text.length * 20 : 8000;
         const dialogSeen = active.changed(deadline + 500).then(() => 'signal' as const);
-        const acting = callAsync(active.tabId, frameId, 'act', { step, ref: localRef, pace: active.pace }, deadline);
+        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, ref: localRef, fingerprint, pace: active.pace }, deadline);
         let raced = await Promise.race([acting, dialogSeen]);
         if (raced === 'signal' && !active.dialog) raced = await withTimeout(acting, active.is('stopped') ? 1500 : deadline) as typeof raced;
         out = raced === 'signal' ? undefined : raced as ActOut | 'timeout' | undefined;
@@ -976,15 +1168,27 @@ async function run(command: RunCommand): Promise<void> {
         break;
       }
       const after = await settleTab(active.tabId);
-      const moved = stripHash(after?.url) !== url;
+      if (!after) {
+        results[index] = { i: n, status: 'unknown', ms };
+        stop = { status: 'error', reason: 'tab_closed' };
+        break;
+      }
+      const moved = stripHash(after.url) !== url;
       if (out === 'timeout') {
+        // The page operation may still be waiting to act: cancel it before reporting.
+        await callAll(active.tabId, 'interrupt', undefined as never, 1500);
         results[index] = { i: n, status: 'unknown', ms };
         stop = { status: 'stopped', reason: 'page_unresponsive' };
         break;
       }
       if (!out) {
-        // The page went away mid-step: a navigation the step itself started.
-        out = moved ? { status: 'ok', effect: 'confirmed', acted: true, navigates: true } : { status: 'unknown', acted: true };
+        // No answer from the page. Only a navigation explains that; anything else stops the plan.
+        if (!moved) {
+          results[index] = { i: n, status: 'unknown', ms };
+          stop = { status: 'stopped', reason: 'page_unresponsive' };
+          break;
+        }
+        out = { status: 'ok', effect: 'confirmed', acted: true, navigates: true };
       }
       if (out.interrupted) {
         if (out.acted) {
@@ -1022,8 +1226,24 @@ async function run(command: RunCommand): Promise<void> {
           stop = { status: 'stopped', reason: 'browser_page' };
           break;
         }
-        await arm(active);
+        if (!(await arm(active))) {
+          stop = { status: 'stopped', reason: 'page_unresponsive' };
+          break;
+        }
         await call(active.tabId, 0, 'pointer', { on: active.is('running') }, 1500);
+      }
+      if (step.do === 'open' && 'expect' in localized.step && localized.step.expect) {
+        // An inline check on open runs on the page it opened.
+        const failed = await call(active.tabId, 0, 'expect', { expect: (localized.step as Extract<Step, { do: 'open' }>).expect! }, 4000);
+        if (failed === 'timeout') {
+          stop = { status: 'stopped', reason: 'page_unresponsive' };
+          break;
+        }
+        if (failed) {
+          results[index] = { ...results[index], status: 'failed' };
+          stop = { status: 'stopped', reason: 'expect_failed', detail: failed };
+          break;
+        }
       }
       if (out.stop) {
         stop = { status: 'stopped', reason: out.stop, detail: out.detail, candidates: out.candidates };
@@ -1067,16 +1287,17 @@ async function run(command: RunCommand): Promise<void> {
     await finish('error', error instanceof Error ? error.message.slice(0, 64) : 'executor_error');
   } finally {
     if (plan === active) plan = null;
+    active.done();
   }
 }
 
 async function resolveStep(active: ActivePlan, target: Target): Promise<
-  | { ok: true; frameId: number; ref: string; name: string; secure: boolean; foveo: boolean }
+  | { ok: true; frameId: number; ref: string; name: string; secure: boolean; foveo: boolean; fingerprint: string }
   | { ok: false; error: string; candidates?: string[] }
 > {
   const local = localTarget(target);
   const ask = async (frameId: number) => call(active.tabId, frameId, 'resolve', { target: local.target });
-  const done = (frameId: number, found: Extract<ResolveOut, { ok: true }>) => ({ ok: true as const, frameId, ref: found.ref, name: found.name, secure: found.secure, foveo: found.foveo });
+  const done = (frameId: number, found: Extract<ResolveOut, { ok: true }>) => ({ ok: true as const, frameId, ref: found.ref, name: found.name, secure: found.secure, foveo: found.foveo, fingerprint: found.fingerprint });
   if (local.frameId !== undefined) {
     const found = await ask(local.frameId);
     if (!found || found === 'timeout') return { ok: false, error: found === 'timeout' ? 'page_unresponsive' : 'stale_ref' };
@@ -1089,13 +1310,15 @@ async function resolveStep(active: ActivePlan, target: Target): Promise<
   if (top && top.error === 'ambiguous_target') return top;
   const all = await callAll(active.tabId, 'resolve', { target: local.target }, 3000);
   const hits = all.filter((r) => r.frameId !== 0 && r.result.ok);
-  if (hits.length === 1 && hits[0].result.ok) return done(hits[0].frameId, hits[0].result);
-  if (hits.length > 1) {
-    return { ok: false, error: 'ambiguous_target', candidates: hits.map((h) => h.result.ok ? `${h.result.role} "${h.result.name}" [${frameRef(h.result.ref, h.frameId)}]` : '') };
-  }
-  const ambiguous = all.find((r) => !r.result.ok && r.result.error === 'ambiguous_target');
-  if (ambiguous && !ambiguous.result.ok) {
-    return { ok: false, error: 'ambiguous_target', candidates: (ambiguous.result.candidates ?? []).map((c) => c.replace(/\[g(\d+):e(\d+)\]/, `[g$1:f${ambiguous.frameId}:e$2]`)) };
+  const unsure = all.filter((r) => r.frameId !== 0 && !r.result.ok && r.result.error === 'ambiguous_target');
+  // One match is only unique if no other frame had several.
+  if (hits.length === 1 && !unsure.length && hits[0].result.ok) return done(hits[0].frameId, hits[0].result);
+  if (hits.length || unsure.length) {
+    const candidates = [
+      ...hits.map((h) => (h.result.ok ? `${h.result.role} "${h.result.name}" [${frameRef(h.result.ref, h.frameId)}]` : '')),
+      ...unsure.flatMap((u) => (u.result.ok ? [] : (u.result.candidates ?? []).map((c) => c.replace(/\[g(\d+):e(\d+)\]/, `[g$1:f${u.frameId}:e$2]`)))),
+    ].filter(Boolean);
+    return { ok: false, error: 'ambiguous_target', candidates: candidates.slice(0, 12) };
   }
   return { ok: false, error: 'not_found' };
 }
@@ -1112,8 +1335,8 @@ function onPort(port: chrome.runtime.Port): void {
     const active = plan;
     if (!active || port.sender?.tab?.id !== active.tabId) return;
     if (message.type === 'human') active.human(message.kind);
-    else if (message.type === 'esc_stop') active.halt('stopped_by_user', 'stopped_by_user');
-    else if (message.type === 'pill') active.pillAction(message.action);
+    else if (message.type === 'esc') active.esc();
+    else if (message.type === 'pill') active.pillAction(message.action, message.seq);
     else if (message.type === 'dialog') {
       // The step race wakes and reports the dialog; the person answers it.
       active.dialog = { kind: message.kind, message: message.message };
@@ -1129,5 +1352,6 @@ export function initHands(load: () => Promise<Settings>): void {
   chrome.runtime.onStartup.addListener(() => undefined);
   void stored().then((saved) => {
     if (saved.enabled) startLoop();
+    else if (saved.leave) void retryLeave();
   });
 }

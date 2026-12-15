@@ -556,11 +556,13 @@ export class HandsHub {
       void this.decideLateStep(plan, input.step, ex);
       return;
     }
-    // A step starting after a pause or a pill question means the person let the plan go on.
-    if (input.kind === 'step.started' && ['paused', 'paused_by_user', 'waiting'].includes(plan.status) && plan.stopping !== 'stop') {
+    // Only the person's Resume ends a pause. A step.started sent before the pause landed must not.
+    if (input.kind === 'plan.resumed' && ['paused', 'paused_by_user'].includes(plan.status) && plan.stopping !== 'stop') {
       plan.stopping = undefined;
       this.setStatus(plan, 'running');
     }
+    // After a question in the pill, the next step starting means the person answered it.
+    if (input.kind === 'step.started' && plan.status === 'waiting' && !plan.stopping) this.setStatus(plan, 'running');
     if (input.kind === 'step.started' && input.step) plan.steps[input.step - 1] = { i: input.step, status: 'unknown' };
     if (input.kind === 'step.finished' && input.step && input.status) {
       plan.steps[input.step - 1] = { i: input.step, status: input.status, ...(input.effect ? { effect: input.effect } : {}), ...(input.ms !== undefined ? { ms: input.ms } : {}) };
@@ -846,7 +848,7 @@ export class HandsHub {
       this.emit('plan.started', { plan_id: plan.plan_id, plan_hash: plan.plan_hash, origin: plan.binding?.origin });
       const result = await this.send(ex, {
         id: newId('c'), kind: 'run', plan_id: plan.plan_id, plan_hash: plan.plan_hash!, plan: plan.input,
-        approval: policy.approval, ask,
+        approval: policy.approval, ask, ...(plan.binding ? { binding: plan.binding } : {}),
       }, RUN_TIMEOUT_MS) as z.output<typeof RunResultSchema>;
       for (const step of result.steps) plan.steps[step.i - 1] = step;
       plan.context = result.context;

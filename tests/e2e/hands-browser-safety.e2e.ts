@@ -10,6 +10,7 @@ let rig: HandsRig;
 let events: ReturnType<typeof openEvents>;
 const replies: string[] = [];
 const TYPED = 'typed-secret-never-sent';
+let lastPlan = '';
 
 test.beforeAll(async () => {
   rig = await startHandsRig('safety');
@@ -26,6 +27,7 @@ test.afterAll(async () => {
 async function run(args: Record<string, unknown>) {
   const result = await tool(rig, 'hands_run', args);
   replies.push(JSON.stringify(result.raw));
+  if (result.json.plan_id) lastPlan = result.json.plan_id;
   return result;
 }
 
@@ -33,7 +35,8 @@ test('password, one-time code and card fields are a hard stop handed back to the
   const page = await openLab(rig, 'secure.html');
   const look = await tool(rig, 'hands_look', {});
   replies.push(JSON.stringify(look.raw));
-  for (const [i, field] of ['Password', 'One-time code', 'Card number', 'CVC'].entries()) {
+  // Includes a code labelled only through aria-labelledby and a plain text field labelled "Gift card".
+  for (const [i, field] of ['Password', 'One-time code', 'Card number', 'CVC', 'Backup verification code', 'Gift card'].entries()) {
     const result = await run({
       intent: 'Sign in and pay', request_id: `safety-secure-${i}`, pace: 'fast',
       steps: [
@@ -93,7 +96,12 @@ test('"Pay now" asks in the pill and runs only on Allow', async () => {
   expect(Math.abs((await page.locator('#foveo-root .fvh-frame.is-on').boundingBox())!.x - (button!.x - 4))).toBeLessThan(2);
   expect(frame).not.toBeNull();
   await page.screenshot({ path: test.info().outputPath('safety-ask.png') });
+  // Page script cannot answer the pill: a scripted click on Allow is ignored.
+  await page.evaluate(() => {
+    for (const host of document.querySelectorAll('#foveo-root')) (host.shadowRoot?.querySelector('button[data-act=allow]') as HTMLElement | null)?.click();
+  });
   await page.waitForTimeout(800);
+  await expect(pill(page)).toHaveAttribute('data-mode', 'asking');
   expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(0);
   await pill(page).getByRole('button', { name: 'Allow' }).click();
   const done = await waitPlan(rig, result.json.plan_id);
@@ -101,6 +109,28 @@ test('"Pay now" asks in the pill and runs only on Allow', async () => {
   expect(done.steps[0]).toMatchObject({ status: 'ok' });
   expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(1);
   await expect(page.locator('#status')).toHaveText('Paid');
+  await page.close();
+});
+
+test('an agent pause during a question asks again after the person resumes', async () => {
+  const page = await openLab(rig, 'secure.html');
+  const result = await run({
+    intent: 'Tidy up the account', request_id: 'safety-ask-pause', pace: 'fast',
+    steps: [{ do: 'press', target: { role: 'button', name: 'Delete account' } }],
+  });
+  expect(result.json.status).toBe('waiting');
+  await expect(pill(page)).toHaveAttribute('data-mode', 'asking');
+  expect((await tool(rig, 'hands_stop', { action: 'pause' })).json).toMatchObject({ ok: true, status: 'paused' });
+  await expect(pill(page)).toContainText('Paused by your agent');
+  await pill(page).getByRole('button', { name: 'Resume' }).click();
+  // Resume does not answer the question: it is asked again, and Skip still means nothing is sent.
+  await expect(pill(page)).toHaveAttribute('data-mode', 'asking');
+  await expect(pill(page)).toContainText('About to press “Delete account”');
+  await pill(page).getByRole('button', { name: 'Skip' }).click();
+  const final = await waitPlan(rig, result.json.plan_id);
+  expect(final.status).toBe('done');
+  expect(final.steps[0].status).toBe('not_run');
+  expect(rig.lab.records.filter((r) => r.route === '/api/delete')).toHaveLength(0);
   await page.close();
 });
 
@@ -137,14 +167,15 @@ test('"Delete account" can be skipped or stopped from the pill, and a late-bound
 });
 
 test('no canary or typed secret reaches replies, the event stream or the local log', async () => {
-  await new Promise((r) => setTimeout(r, 300));
+  // Wait until the stream and the log hold the last plan's finish, so every plan above is covered.
+  const finishedLast = new RegExp(`event: plan\\.finished\\ndata: [^\\n]*"plan_id":"${lastPlan}"`);
+  await expect.poll(() => finishedLast.test(events.raw()), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => handsLog(rig).split('\n').some((line) => line.includes('"kind":"plan.finished"') && line.includes(lastPlan)), { timeout: 10_000 }).toBe(true);
   const raw = events.raw();
-  expect(raw).toContain('event: plan.finished');
   const log = handsLog(rig);
-  expect(log).toContain('"kind":"plan.finished"');
   for (const [where, text] of [['replies', replies.join('\n')], ['events', raw], ['log', log]] as const) {
     expect(text.includes(rig.canary), `${where} leaked the canary`).toBe(false);
-    if (where !== 'replies') expect(text.includes(TYPED), `${where} leaked typed text`).toBe(false);
+    expect(text.includes(TYPED), `${where} leaked typed text`).toBe(false);
   }
   expect(rig.pageErrors).toEqual([]);
 });

@@ -85,7 +85,14 @@ export async function startHandsLab(canary: string): Promise<HandsLab> {
   const main = http.createServer(serve);
   const frame = http.createServer(serve);
   const port = await listen(main);
-  const framePort = await listen(frame);
+  let framePort: number;
+  try {
+    framePort = await listen(frame);
+  } catch (error) {
+    main.closeAllConnections();
+    await new Promise((r) => main.close(r));
+    throw error;
+  }
   // localhost vs 127.0.0.1: different origins, so the help frame is cross-origin.
   frameOrigin = `http://localhost:${framePort}`;
   const origin = `http://127.0.0.1:${port}`;

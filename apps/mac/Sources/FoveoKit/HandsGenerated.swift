@@ -183,6 +183,7 @@ enum HandsEventKind: String, Codable, CaseIterable, Sendable {
     case `stepStarted` = "step.started"
     case `stepFinished` = "step.finished"
     case `planPaused` = "plan.paused"
+    case `planResumed` = "plan.resumed"
     case `humanTookOver` = "human.took_over"
     case `planFinished` = "plan.finished"
     case `executorConnected` = "executor.connected"
@@ -706,6 +707,7 @@ struct HandsRunCommand: Codable, Equatable, Sendable {
     var `plan`: HandsRunInput
     var `approval`: String
     var `ask`: [Int]
+    var `binding`: HandsBinding?
 
     enum CodingKeys: String, CodingKey {
         case `id` = "id"
@@ -715,6 +717,7 @@ struct HandsRunCommand: Codable, Equatable, Sendable {
         case `plan` = "plan"
         case `approval` = "approval"
         case `ask` = "ask"
+        case `binding` = "binding"
     }
 }
 
@@ -758,6 +761,7 @@ struct HandsExecutorCommand: Codable, Equatable, Sendable {
     var `planHash`: String?
     var `approval`: String?
     var `ask`: [Int]?
+    var `binding`: HandsBinding?
     var `action`: HandsStopAction?
     var `step`: Int?
     var `decision`: HandsDecision?
@@ -771,6 +775,7 @@ struct HandsExecutorCommand: Codable, Equatable, Sendable {
         case `planHash` = "plan_hash"
         case `approval` = "approval"
         case `ask` = "ask"
+        case `binding` = "binding"
         case `action` = "action"
         case `step` = "step"
         case `decision` = "decision"
@@ -792,7 +797,7 @@ struct HandsExecutorResult: Codable, Equatable, Sendable {
     }
 }
 
-/// Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier.
+/// Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause.
 struct HandsExecutorEvent: Codable, Equatable, Sendable {
     var `kind`: String
     var `planId`: String?

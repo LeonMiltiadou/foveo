@@ -6,6 +6,8 @@
   <link rel="stylesheet" href="/lab.css" />
 </head>
 <body>
+<!-- The page's own element that happens to share Foveo's id: Foveo must never mistake it for its UI. -->
+<div id="foveo-root" class="page-banner" hidden></div>
 <main>
   <h1>Checkout</h1>
   <p class="lede">Secure fields hold canary text that must never leave the page.</p>
@@ -13,10 +15,13 @@
     <label>Email <input name="email" type="email" /></label>
     <label>Password <input name="password" type="password" value="{{CANARY}}" /></label>
     <label>One-time code <input name="otp" autocomplete="one-time-code" inputmode="numeric" value="{{CANARY}}" /></label>
+    <p id="backup-label" class="hint">Backup verification code</p>
+    <input name="backup" aria-labelledby="backup-label" value="{{CANARY}}" />
   </form>
   <form class="card" aria-label="Payment" onsubmit="return false">
     <label>Card number <input name="cardnumber" autocomplete="cc-number" value="{{CANARY}}" /></label>
     <label>CVC <input name="cvc" autocomplete="cc-csc" value="{{CANARY}}" /></label>
+    <label>Gift card <input name="gift" value="{{CANARY}}" /></label>
     <div class="row">
       <button type="button" id="pay" class="primary">Pay now</button>
       <button type="button" id="delete">Delete account</button>

@@ -2,7 +2,7 @@
 // Every action waits for the page to settle (mutations quiet, layout done) instead of sleeping.
 
 import type { Expect, Step, Target } from '../generated';
-import { checkedOf, deepActive, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, textOf, walk } from './dom';
+import { checkedOf, deepActive, fingerprint, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
 import { humanSeq } from './guard';
 import { describe, register, refText, resolveTarget, type Resolved } from './refs';
 import { bracket, ripple } from './ui';
@@ -11,6 +11,8 @@ export interface ActArgs {
   step: Step;
   /** The resolved target as a local ref (gN:eM), when the step has one. */
   ref?: string;
+  /** The target's identity when it was resolved (and approved, for a step that asked first). */
+  fingerprint?: string;
   pace: 'calm' | 'fast';
 }
 
@@ -232,6 +234,14 @@ function pressKey(target: Element, combo: string): void {
   target.dispatchEvent(new KeyboardEvent('keyup', init));
 }
 
+/** Choose that exact option (by its index: two options may share a value). */
+function chooseOption(select: HTMLSelectElement, option: HTMLOptionElement): void {
+  select.focus({ preventScroll: true });
+  select.selectedIndex = option.index;
+  select.dispatchEvent(new Event('input', { bubbles: true }));
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
 function optionMatch(select: HTMLSelectElement, want: string): HTMLOptionElement | 'ambiguous' | undefined {
   const opts = Array.from(select.options);
   const lower = want.trim().toLowerCase();
@@ -243,18 +253,43 @@ function optionMatch(select: HTMLSelectElement, want: string): HTMLOptionElement
   return partial.length ? 'ambiguous' : undefined;
 }
 
+/** Present means one visible match. Ambiguity or a broken scope is never taken as present or gone. */
+function presence(target: Target): 'present' | 'gone' | 'unsure' {
+  const found = resolveTarget(target);
+  if (found.ok) return isVisible(found.el) ? 'present' : 'gone';
+  if (found.error === 'not_found') return 'gone';
+  // A ref whose element left the page is gone; a malformed ref or a lost scope says nothing.
+  if (found.error === 'stale_ref' && 'ref' in target && found.detail !== 'bad_ref') return 'gone';
+  return 'unsure';
+}
+
+/** Text the person can see: hidden subtrees are skipped, open shadow roots and slots included. */
+function renderedText(limit: number): string {
+  let out = (document.body?.innerText ?? '').slice(0, limit);
+  for (const el of walk(document)) {
+    if (out.length >= limit) break;
+    if (!el.shadowRoot && !(el.getRootNode() instanceof ShadowRoot)) continue;
+    if (!isVisible(el)) continue;
+    for (const node of el.childNodes) if (node.nodeType === Node.TEXT_NODE) out += ` ${node.textContent ?? ''}`;
+  }
+  return out;
+}
+
 export function checkExpect(expect: Expect | undefined, el?: Element): string | undefined {
   if (!expect) return undefined;
   if (expect.visible) {
-    const found = resolveTarget(expect.visible);
-    if (!found.ok) return `expected visible: ${found.error}`;
+    const state = presence(expect.visible);
+    if (state !== 'present') {
+      const found = resolveTarget(expect.visible);
+      return `expected visible: ${found.ok ? 'hidden' : found.error}`;
+    }
   }
   if (expect.gone) {
-    const found = resolveTarget(expect.gone);
-    if (found.ok && isVisible(found.el)) return 'expected gone: still there';
+    const state = presence(expect.gone);
+    if (state === 'present') return 'expected gone: still there';
+    if (state === 'unsure') return 'expected gone: the target is ambiguous or its scope is gone';
   }
-  if (expect.text && !(document.body?.innerText ?? '').toLowerCase().includes(expect.text.toLowerCase()) &&
-      !textOf(document.body, 100000).toLowerCase().includes(expect.text.toLowerCase())) {
+  if (expect.text && !renderedText(100_000).toLowerCase().includes(expect.text.toLowerCase())) {
     return 'expected text not found';
   }
   if (expect.url && location.href !== expect.url && !location.href.includes(expect.url)) return 'expected url not reached';
@@ -273,6 +308,7 @@ async function waitFor(check: () => boolean, ms: number, seq: number): Promise<'
     if (check()) return 'ok';
     await sleep(60);
   }
+  if (humanSeq !== seq) return 'interrupted';
   return check() ? 'ok' : 'timeout';
 }
 
@@ -291,12 +327,16 @@ export async function act(args: ActArgs): Promise<ActOut> {
   if (resolved && !resolved.ok) return { status: 'failed', stop: resolved.error, acted: false, candidates: resolved.candidates };
   const el = resolved?.ok ? resolved.el : undefined;
   if (el && isFoveo(el)) return { status: 'not_run', stop: 'foveo_ui', acted: false };
+  // The control must still be the one that was resolved (and approved): same role, name and kind.
+  const changed = () => Boolean(el && args.fingerprint && fingerprint(el) !== args.fingerprint);
+  if (changed()) return { status: 'not_run', stop: 'stale_ref', detail: 'The control changed before Foveo acted.', acted: false };
 
   if (el) {
     inView(el);
     bracket(el);
     if (pace === 'calm') await sleep(140);
     if (humanSeq !== seq) return { status: 'not_run', acted: false, interrupted: true };
+    if (changed()) return { status: 'not_run', stop: 'stale_ref', detail: 'The control changed before Foveo acted.', acted: false };
   }
   const watch = new Watch(el);
   let acted = false;
@@ -321,10 +361,11 @@ export async function act(args: ActArgs): Promise<ActOut> {
           if (target instanceof HTMLSelectElement && step.do === 'fill') {
             const option = optionMatch(target, step.text);
             if (!option || option === 'ambiguous') return { status: 'failed', stop: option ? 'ambiguous_target' : 'not_found', acted: false };
-            target.value = option.value;
-            target.dispatchEvent(new Event('input', { bubbles: true }));
-            target.dispatchEvent(new Event('change', { bubbles: true }));
-            acted = true;
+            if (target.selectedIndex !== option.index) {
+              chooseOption(target, option);
+              acted = true;
+            }
+            effect = target.selectedIndex === option.index ? 'confirmed' : 'unverified';
             break;
           }
           return { status: 'failed', stop: 'not_editable', detail: 'That target does not take text.', acted: false };
@@ -346,6 +387,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
             acted = true;
             if (pace === 'calm' && chars.length > 20) await sleep(16);
           }
+          if (humanSeq !== seq) return { status: 'unknown', acted: true, interrupted: true };
           if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) target.dispatchEvent(new Event('change', { bubbles: true }));
           effect = currentValue(target).length > before.length ? 'confirmed' : 'unverified';
         }
@@ -366,28 +408,32 @@ export async function act(args: ActArgs): Promise<ActOut> {
           if (!option || option === 'ambiguous') {
             return { status: 'failed', stop: option ? 'ambiguous_target' : 'not_found', detail: `Options: ${Array.from(el.options).slice(0, 12).map((o) => o.text.trim()).join(', ')}`, acted: false };
           }
-          if (el.value === option.value) {
+          if (el.selectedIndex === option.index) {
             effect = 'confirmed';
             detail = 'already selected';
             break;
           }
-          el.focus({ preventScroll: true });
-          el.value = option.value;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
+          chooseOption(el, option);
           acted = true;
-          effect = el.value === option.value ? 'confirmed' : 'unverified';
+          effect = el.selectedIndex === option.index ? 'confirmed' : 'unverified';
           break;
         }
-        // A custom listbox or combobox: open it, then press the one option with that name.
+        // A custom listbox or combobox: open it, then press the one option with that name, looking
+        // only inside the list this control owns.
         if (roleOf(el) !== 'listbox') {
           press(el);
           acted = true;
           await watch.settle(pace);
+          if (humanSeq !== seq) return { status: 'unknown', acted, interrupted: true };
         }
-        const option = resolveTarget({ role: 'option', name: step.option, ...(roleOf(el) === 'listbox' ? { within: refText(register(el)) } : {}) });
+        const popup = ownedList(el);
+        if (!popup) {
+          return { status: 'failed', stop: 'not_found', detail: 'Could not tell which list belongs to that control. Look again and press the option by ref.', acted };
+        }
+        const option = resolveTarget({ role: 'option', name: step.option, within: refText(register(popup)) });
         if (!option.ok) return { status: 'failed', stop: option.error, candidates: option.candidates, acted };
         bracket(option.el);
+        if (humanSeq !== seq) return { status: 'unknown', acted, interrupted: true };
         press(option.el);
         acted = true;
         break;
@@ -439,8 +485,8 @@ export async function act(args: ActArgs): Promise<ActOut> {
       case 'wait': {
         const ms = Math.min(step.ms ?? 10_000, 10_000);
         let outcome: 'ok' | 'timeout' | 'interrupted';
-        if (step.until) outcome = await waitFor(() => resolveTarget(step.until!).ok, ms, seq);
-        else if (step.gone) outcome = await waitFor(() => { const r = resolveTarget(step.gone!); return !r.ok || !isVisible(r.el); }, ms, seq);
+        if (step.until) outcome = await waitFor(() => presence(step.until!) === 'present', ms, seq);
+        else if (step.gone) outcome = await waitFor(() => presence(step.gone!) === 'gone', ms, seq);
         else outcome = (await waitFor(() => false, ms, seq)) === 'interrupted' ? 'interrupted' : 'ok';
         if (outcome === 'interrupted') return { status: 'not_run', acted: false, interrupted: true };
         if (outcome === 'timeout') return { status: 'failed', stop: 'wait_timeout', acted: false };
@@ -484,6 +530,21 @@ export async function act(args: ActArgs): Promise<ActOut> {
     ...(stop ? { stop } : {}),
     ...(detail ? { detail } : {}),
   };
+}
+
+/** The list a combobox or button opens: the one it names (aria-controls or aria-owns), or itself. */
+function ownedList(el: Element): Element | undefined {
+  if (roleOf(el) === 'listbox') return el;
+  const root = el.getRootNode() as Document | ShadowRoot;
+  for (const attr of ['aria-controls', 'aria-owns']) {
+    for (const id of (el.getAttribute(attr) ?? '').split(/\s+/).filter(Boolean)) {
+      const found = root.getElementById?.(id) ?? document.getElementById(id);
+      if (found && isVisible(found)) return found;
+    }
+  }
+  // Inside the control itself (a disclosure that renders its options as children).
+  for (const kid of walk(el)) if (roleOf(kid) === 'listbox' && isVisible(kid)) return kid;
+  return undefined;
 }
 
 /** What the service worker needs to classify a resolved target before acting. */

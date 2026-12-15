@@ -2,7 +2,7 @@
 // Lives in #foveo-root's shadow root, so every capture hides it and Hands never acts on it.
 
 import studio from '../../shared/studio.css';
-import { foveoRoot, showLayer } from '../../shared/foveoRoot';
+import { existingFoveoRoot, foveoRoot, showLayer } from '../../shared/foveoRoot';
 
 const CSS = `
 ${studio}
@@ -16,7 +16,7 @@ ${studio}
   direction: ltr !important;
 }
 :host([hidden]), :host::before, :host::after { display: none !important }
-:host([data-capture]) { opacity: 0 !important }
+:host([data-capture]), :host([data-hands-capture]) { opacity: 0 !important }
 .fvh { position: fixed; inset: 0; pointer-events: none; color: var(--ink); font: 13px/18px var(--font-sans); -webkit-font-smoothing: antialiased }
 .fvh * { box-sizing: border-box }
 .fvh-frame {
@@ -83,15 +83,18 @@ export interface PillState {
   intent?: string;
   step?: string;
   text?: string;
+  /** Which question an Allow or Skip answers; a late click on an old question never counts. */
+  seq?: number;
 }
 
 let layer: HTMLDivElement | null = null;
 let frame: HTMLDivElement | null = null;
 let pill: HTMLDivElement | null = null;
 let hideTimer = 0;
-let onAction: (action: PillAction) => void = () => {};
+let shownSeq: number | undefined;
+let onAction: (action: PillAction, seq?: number) => void = () => {};
 
-export function setActionHandler(handler: (action: PillAction) => void): void {
+export function setActionHandler(handler: (action: PillAction, seq?: number) => void): void {
   onAction = handler;
 }
 
@@ -111,8 +114,10 @@ function ensure(): HTMLDivElement {
   pill.setAttribute('role', 'status');
   pill.setAttribute('aria-live', 'polite');
   pill.addEventListener('click', (event) => {
+    // Only a person's click or key press answers the pill; page script cannot click Allow or Resume.
+    if (!event.isTrusted) return;
     const button = (event.target as Element).closest('button[data-act]');
-    if (button) onAction(button.getAttribute('data-act') as PillAction);
+    if (button) onAction(button.getAttribute('data-act') as PillAction, shownSeq);
   });
   layer.append(style, frame, pill);
   shadow.appendChild(layer);
@@ -126,10 +131,11 @@ function sync(): void {
 
 /** Hide or show Foveo's own UI for a capture. */
 export function setCapture(on: boolean): void {
-  const host = document.getElementById('foveo-root');
+  // Its own marker: Pin Mode's capture and activation use data-capture and never release this one.
+  const host = existingFoveoRoot();
   if (!host) return;
-  if (on) host.setAttribute('data-capture', '');
-  else host.removeAttribute('data-capture');
+  if (on) host.setAttribute('data-hands-capture', '');
+  else host.removeAttribute('data-hands-capture');
 }
 
 export function bracket(el: Element | null, tone: 'act' | 'ok' = 'act'): void {
@@ -175,6 +181,7 @@ export function setPill(state: PillState): void {
   ensure();
   const p = pill!;
   p.dataset.mode = state.mode;
+  shownSeq = state.seq;
   const mark = state.mode === 'done' ? CHECK : state.mode === 'paused' ? PAUSE : BRACKETS;
   const intent = state.intent ? `<span class="fvh-intent">${esc(state.intent)}</span>` : '';
   const step = state.step || state.text ? `<span class="fvh-step">${esc(state.step ?? state.text ?? '')}</span>` : '';

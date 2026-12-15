@@ -1,13 +1,14 @@
 // The stop gate's eyes in the page: any real (trusted) pointer travel, click, wheel or key hands
-// control back to the person at once. Esc twice within 500 ms stops. Also relays page dialogs.
+// control back to the person at once. Every Esc is reported; the service worker counts two within
+// 500 ms across all frames of the running plan as Stop. Also relays page dialogs.
 
 import { insideFoveo } from '../../shared/foveoRoot';
 
 export type GuardMessage =
   | { type: 'human'; kind: 'pointer' | 'click' | 'wheel' | 'key' | 'touch' }
-  | { type: 'esc_stop' }
+  | { type: 'esc' }
   | { type: 'dialog'; kind: string; message: string }
-  | { type: 'pill'; action: string };
+  | { type: 'pill'; action: string; seq?: number };
 
 let port: chrome.runtime.Port | null = null;
 let armed = false;
@@ -17,7 +18,6 @@ let watchPointer = true;
 let travel = 0;
 let lastX = NaN;
 let lastY = NaN;
-let lastEsc = 0;
 
 function send(message: GuardMessage): void {
   try {
@@ -76,35 +76,38 @@ const onPress = (event: Event) => {
 
 const onKey = (event: KeyboardEvent) => {
   if (!event.isTrusted) return;
-  if (event.key === 'Escape' && !event.repeat) {
-    const now = performance.now();
-    if (now - lastEsc < 500) {
-      lastEsc = 0;
-      humanSeq += 1;
-      send({ type: 'esc_stop' });
-      return;
-    }
-    lastEsc = now;
-    human('key');
+  if (event.key === 'Escape') {
+    if (event.repeat) return;
+    humanSeq += 1;
+    send({ type: 'esc' });
     return;
   }
   if (insideFoveo(event.composedPath()[0] as Node)) return;
   human('key');
 };
 
+const DIALOG_KINDS = new Set(['alert', 'confirm', 'prompt']);
+
 const onDialog = (event: Event) => {
-  let detail: { kind?: string; message?: string } = {};
+  let detail: unknown;
   try {
-    detail = JSON.parse(String((event as CustomEvent).detail ?? '{}'));
+    detail = JSON.parse(String((event as CustomEvent).detail));
   } catch {
-    // Ignore malformed signals.
+    return; // Not from the dialog wrapper.
   }
-  send({ type: 'dialog', kind: String(detail.kind ?? 'dialog').slice(0, 20), message: String(detail.message ?? '').slice(0, 200) });
+  if (!detail || typeof detail !== 'object') return;
+  const { kind, message } = detail as { kind?: unknown; message?: unknown };
+  if (typeof kind !== 'string' || !DIALOG_KINDS.has(kind)) return;
+  send({ type: 'dialog', kind, message: typeof message === 'string' ? message.slice(0, 200) : '' });
 };
 
 /** While a plan runs: listen for the person, and hold a port so the service worker stays awake. */
-export function arm(on: boolean): void {
-  if (on === armed) return;
+export function arm(on: boolean): boolean {
+  if (on === armed) {
+    // A restarted service worker closed the port: open it again so input still reaches it.
+    if (on && !port) connect();
+    return armed;
+  }
   armed = on;
   const opts = { capture: true, passive: true } as const;
   if (on) {
@@ -132,6 +135,7 @@ export function arm(on: boolean): void {
     }
     port = null;
   }
+  return armed;
 }
 
 /** Pointer travel only counts while the plan is running; while asking or paused the person may move freely. */

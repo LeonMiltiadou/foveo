@@ -81,8 +81,10 @@ test('Esc twice stops the plan and no step starts after the gate closes', async 
 
 test('the agent can pause, but only the person resumes; the popup Stop ends a plan', async () => {
   const page = await openLab(rig, 'form.html');
-  const pending = tool(rig, 'hands_run', longPlan('takeover-agent-pause'));
-  await expect(pill(page)).toContainText('Step 2/4');
+  // A last long wait keeps the plan running until the popup's Stop, however fast the fills are.
+  const plan = longPlan('takeover-agent-pause');
+  const pending = tool(rig, 'hands_run', { ...plan, steps: [...plan.steps, { do: 'wait', ms: 10_000 }] });
+  await expect(pill(page)).toContainText('Step 2/5');
   const paused = await tool(rig, 'hands_stop', { action: 'pause' });
   expect(paused.json).toMatchObject({ ok: true, status: 'paused' });
   const run = await pending;
@@ -90,12 +92,17 @@ test('the agent can pause, but only the person resumes; the popup Stop ends a pl
   await expect(pill(page)).toContainText('Paused by your agent');
   await page.waitForTimeout(1500);
   await expect(page.locator('[name=email]')).toHaveValue('');
-  await pill(page).getByRole('button', { name: 'Resume' }).click();
-  await expect.poll(async () => (await planState(rig, run.json.plan_id)).status).toBe('running');
-
-  // Stop from the popup.
+  // The hub reads paused until the person resumes, whatever the executor already had in flight.
+  expect((await planState(rig, run.json.plan_id)).status).toBe('paused');
   const popup = await rig.browser.context.newPage();
   await popup.goto(`chrome-extension://${rig.browser.extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
+  await page.bringToFront();
+  await pill(page).getByRole('button', { name: 'Resume' }).click();
+  await expect.poll(async () => (await planState(rig, run.json.plan_id)).status).toBe('running');
+  await expect(page.locator('[name=notes]')).toHaveValue('Hello');
+
+  // Stop from the popup while the last step is still running.
+  await popup.bringToFront();
   await expect(popup.locator('#hands-live')).toBeVisible();
   await expect(popup.locator('#hands-stop')).toBeVisible();
   await popup.screenshot({ path: test.info().outputPath('popup-running.png') });

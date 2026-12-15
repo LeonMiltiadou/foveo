@@ -34,29 +34,33 @@ export interface HandsRig {
 export async function startHandsRig(name: string): Promise<HandsRig> {
   const canary = `canary${randomBytes(6).toString('hex')}`;
   const home = makeTempDir(`foveo-${name}-`);
-  const storeDir = path.join(home, 'store');
-  const daemon = await startBuiltDaemon({ homeDir: home, storeDir, port: await getFreePort() });
-  const lab = await startHandsLab(canary);
-  const browser = await launchChromiumWithExtension(path.join(home, 'chrome'));
-  // Pair this browser with the hub the way the pairing tab would.
-  await browser.serviceWorker.evaluate(async ({ serverUrl, token }) => {
-    await chrome.storage.local.set({ foveoSettings: { serverUrl, token } });
-  }, { serverUrl: daemon.baseUrl, token: daemon.token });
-  const mcp = new Client({ name: `hands-${name}`, version: '1' });
-  await mcp.connect(new StreamableHTTPClientTransport(new URL(`${daemon.baseUrl}/mcp`), {
-    requestInit: { headers: { Authorization: `Bearer ${daemon.token}` } },
-  }));
-  const pageErrors: string[] = [];
-  return {
-    home, daemon, browser, lab, canary, mcp, pageErrors,
-    close: async () => {
-      await mcp.close().catch(() => undefined);
-      await browser.close().catch(() => undefined);
-      await lab.close().catch(() => undefined);
-      await daemon.stop();
-      removeDirSafe(home);
-    },
+  // Undo whatever started if a later step fails, newest first, so a failed set-up leaks nothing.
+  const cleanup: Array<() => Promise<unknown> | void> = [() => removeDirSafe(home)];
+  const close = async () => {
+    for (const undo of cleanup.reverse()) await Promise.resolve(undo()).catch(() => undefined);
   };
+  try {
+    const storeDir = path.join(home, 'store');
+    const daemon = await startBuiltDaemon({ homeDir: home, storeDir, port: await getFreePort() });
+    cleanup.push(() => daemon.stop());
+    const lab = await startHandsLab(canary);
+    cleanup.push(() => lab.close());
+    const browser = await launchChromiumWithExtension(path.join(home, 'chrome'));
+    cleanup.push(() => browser.close());
+    // Pair this browser with the hub the way the pairing tab would.
+    await browser.serviceWorker.evaluate(async ({ serverUrl, token }) => {
+      await chrome.storage.local.set({ foveoSettings: { serverUrl, token } });
+    }, { serverUrl: daemon.baseUrl, token: daemon.token });
+    const mcp = new Client({ name: `hands-${name}`, version: '1' });
+    await mcp.connect(new StreamableHTTPClientTransport(new URL(`${daemon.baseUrl}/mcp`), {
+      requestInit: { headers: { Authorization: `Bearer ${daemon.token}` } },
+    }));
+    cleanup.push(() => mcp.close());
+    return { home, daemon, browser, lab, canary, mcp, pageErrors: [], close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 /** Opens the popup like a person, turns Hands on in Settings, and waits until the browser is listening. */

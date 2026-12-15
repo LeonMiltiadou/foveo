@@ -4,9 +4,9 @@
 
 import type { Target } from '../generated';
 import { act, checkExpect, inspect, type ActArgs } from './actions';
-import { fingerprint } from './dom';
+import { deepActive, fingerprint } from './dom';
 import { arm, interruptNow, post, watchPointerMoves } from './guard';
-import { byRef, currentGen, look, rectForRef, refText, resolveTarget, type LookArgs } from './refs';
+import { byRef, currentGen, look, masks, rectForRef, refText, resolveTarget, type LookArgs } from './refs';
 import { bracket, setActionHandler, setCapture, setPill, type PillState } from './ui';
 
 export interface HandsPageApi {
@@ -17,7 +17,11 @@ export interface HandsPageApi {
   arm: (args: { on: boolean }) => boolean;
   pointer: (args: { on: boolean }) => boolean;
   pill: (args: PillState) => boolean;
-  capture: (args: { on: boolean }) => Promise<boolean>;
+  /** Hides Foveo's UI for a screenshot; on, it returns what to black out, measured at that moment. */
+  capture: (args: { on: boolean }) => Promise<ReturnType<typeof masks> | true>;
+  masks: () => ReturnType<typeof masks>;
+  /** True in the one frame whose document has focus on something other than a child frame. */
+  focused: () => boolean;
   interrupt: () => boolean;
   rect: (args: { ref: string }) => [number, number, number, number] | undefined;
   /** Frames the element a question or a hand-back is about. */
@@ -40,9 +44,9 @@ const api: HandsPageApi = {
   act,
   expect: ({ expect }) => checkExpect(expect),
   arm: ({ on }) => {
-    arm(on);
+    const armed = arm(on);
     if (!on) bracket(null);
-    return true;
+    return armed === on;
   },
   pointer: ({ on }) => {
     watchPointerMoves(on);
@@ -57,8 +61,10 @@ const api: HandsPageApi = {
     setCapture(on);
     // Two frames so the hidden pill and brackets are really off screen before the capture.
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-    return true;
+    return on ? masks() : true;
   },
+  masks,
+  focused: () => document.hasFocus() && !(deepActive() instanceof HTMLIFrameElement || deepActive() instanceof HTMLFrameElement),
   interrupt: () => {
     interruptNow();
     return true;
@@ -76,8 +82,8 @@ type HandsWindow = Window & { __foveoHands?: HandsPageApi };
 const win = window as HandsWindow;
 if (!win.__foveoHands) {
   win.__foveoHands = api;
-  setActionHandler((action) => {
+  setActionHandler((action, seq) => {
     if (action === 'dismiss') setPill({ mode: 'hidden' });
-    post({ type: 'pill', action });
+    post({ type: 'pill', action, ...(seq !== undefined ? { seq } : {}) });
   });
 }

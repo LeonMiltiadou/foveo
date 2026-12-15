@@ -1,7 +1,7 @@
 // hands_look against real Chromium and the unpacked extension: a compact outline within its token
 // budget, stable gN:eM refs, closed shadow DOM and a cross-origin frame, and secure fields that
 // never leave the page, in text or in pixels.
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { openLab, refFor, startHandsRig, tool, turnHandsOn, type HandsRig } from './hands-helpers.js';
 
 test.describe.configure({ mode: 'serial' });
@@ -94,18 +94,9 @@ test('closed shadow DOM and a cross-origin frame get refs, and plans act inside 
   await page.close();
 });
 
-test('secure fields carry no value in the outline and are blacked out in the image', async () => {
-  const page = await openLab(rig, 'secure.html');
-  const look = await tool(rig, 'hands_look', { image: 'window' });
-  const all = JSON.stringify(look.raw);
-  expect(all).not.toContain(rig.canary);
-  expect(look.text.match(/secure field: value hidden/g)?.length).toBe(4);
-  const image = (look.raw.content as Array<{ type: string; data?: string; mimeType?: string }>).find((c) => c.type === 'image');
-  expect(image?.mimeType).toBe('image/jpeg');
-
-  // Decode the JPEG in the browser and check the card number field is solid ink, not digits.
-  const box = (await page.locator('[name=cardnumber]').boundingBox())!;
-  const pixels = await page.evaluate(async ({ data, box }) => {
+/** Decodes a look's JPEG in the page and returns, for each box (page CSS pixels), its brightest sampled pixel. */
+async function brightest(page: Page, data: string, boxes: Array<{ x: number; y: number; width: number; height: number }>) {
+  return page.evaluate(async ({ data, boxes }) => {
     const img = new Image();
     img.src = `data:image/jpeg;base64,${data}`;
     await img.decode();
@@ -113,24 +104,50 @@ test('secure fields carry no value in the outline and are blacked out in the ima
     const ctx = canvas.getContext('2d')!;
     ctx.drawImage(img, 0, 0);
     const scale = img.width / innerWidth;
-    const sample = (x: number, y: number) => Array.from(ctx.getImageData(Math.round(x * scale), Math.round(y * scale), 1, 1).data.slice(0, 3));
+    const at = (x: number, y: number) => Array.from(ctx.getImageData(Math.round(x * scale), Math.round(y * scale), 1, 1).data.slice(0, 3)).reduce((a, b) => a + b, 0);
     return {
-      field: [sample(box.x + 12, box.y + box.height / 2), sample(box.x + box.width / 2, box.y + box.height / 2)],
-      page: sample(8, 8),
+      boxes: boxes.map((b) => Math.max(...[0.1, 0.3, 0.5, 0.7, 0.9].map((fx) => at(b.x + b.width * fx, b.y + b.height / 2)))),
+      page: at(8, 8),
     };
-  }, { data: image!.data!, box });
-  for (const [r, g, b] of pixels.field) expect(r + g + b).toBeLessThan(120);
-  expect(pixels.page.reduce((a, b) => a + b, 0)).toBeGreaterThan(600);
+  }, { data, boxes });
+}
 
-  // Foveo's own UI is shown again after the capture.
-  expect(await page.evaluate(() => document.getElementById('foveo-root')?.hasAttribute('data-capture') ?? false)).toBe(false);
+const imageOf = (raw: Record<string, unknown>) =>
+  (raw.content as Array<{ type: string; data?: string; mimeType?: string }>).find((c) => c.type === 'image');
 
-  // The cross-origin frame's one-time code never leaks either.
+test('secure fields carry no value in the outline and are blacked out in the image', async () => {
+  const page = await openLab(rig, 'secure.html');
+  const look = await tool(rig, 'hands_look', { image: 'window' });
+  expect(JSON.stringify(look.raw)).not.toContain(rig.canary);
+  // Password, one-time code, a code labelled through aria-labelledby, card number, CVC and gift card.
+  expect(look.text.match(/secure field: value hidden/g)?.length).toBe(6);
+  const image = imageOf(look.raw);
+  expect(image?.mimeType).toBe('image/jpeg');
+
+  // Every secret field is solid ink in the picture, while the page around it stays light.
+  const fields = ['password', 'otp', 'backup', 'cardnumber', 'cvc', 'gift'];
+  const boxes = await Promise.all(fields.map(async (name) => (await page.locator(`[name=${name}]`).boundingBox())!));
+  const shot = await brightest(page, image!.data!, boxes);
+  shot.boxes.forEach((value, i) => expect(value, `${fields[i]} is not blacked out`).toBeLessThan(120));
+  expect(shot.page).toBeGreaterThan(600);
+
+  // Foveo's own UI is shown again after the capture, and the page's look-alike element is left alone.
+  expect(await page.evaluate(() => document.querySelectorAll('[data-hands-capture], [data-capture]').length)).toBe(0);
+  expect(await page.evaluate(() => document.querySelectorAll('#foveo-root').length)).toBe(1);
+
+  // The cross-origin frame's one-time code never leaks, in text or pixels, even when the look is
+  // scoped to another part of the page.
   const widgets = await openLab(rig, 'widgets.html');
-  await expect(widgets.frameLocator('iframe').locator('[name=code]')).toBeVisible();
+  const code = widgets.frameLocator('iframe').locator('[name=code]');
+  await expect(code).toBeVisible();
   const framed = await tool(rig, 'hands_look', { image: 'window' });
   expect(JSON.stringify(framed.raw)).not.toContain(rig.canary);
   expect(framed.text).toMatch(/textbox "Verification code" \[g\d+:f\d+:e\d+\] \(secure field/);
+  const codeBox = (await code.boundingBox())!;
+  expect((await brightest(widgets, imageOf(framed.raw)!.data!, [codeBox])).boxes[0]).toBeLessThan(120);
+  const scoped = await tool(rig, 'hands_look', { scope: refFor(framed.text, /heading\[2\] "Counter"/), image: 'window' });
+  expect(JSON.stringify(scoped.raw)).not.toContain(rig.canary);
+  expect((await brightest(widgets, imageOf(scoped.raw)!.data!, [codeBox])).boxes[0]).toBeLessThan(120);
   await widgets.close();
   await page.close();
   expect(rig.pageErrors).toEqual([]);

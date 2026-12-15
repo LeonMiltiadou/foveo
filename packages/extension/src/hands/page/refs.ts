@@ -4,9 +4,9 @@
 import type { Target } from '../generated';
 import {
   CONTEXT, INTERACTIVE, checkedOf, clean, composedChildren, composedParent, fingerprint, isSecure, isVisible,
-  nameOf, roleOf, textOf,
+  nameOf, roleOf, textOf, walk,
 } from './dom';
-import { FOVEO_ROOT_ID } from '../../shared/foveoRoot';
+import { isFoveoHost } from '../../shared/foveoRoot';
 
 const KEEP_GENERATIONS = 4;
 const numbers = new WeakMap<Element, number>();
@@ -20,6 +20,13 @@ export function noteGeneration(gen: number): void {
   currentGen = gen;
   fingerprints.set(gen, new Map());
   for (const old of [...fingerprints.keys()]) if (old <= gen - KEEP_GENERATIONS) fingerprints.delete(old);
+  // Forget numbers whose element is gone or that no retained generation still lists.
+  const kept = new Set<number>();
+  for (const map of fingerprints.values()) for (const n of map.keys()) kept.add(n);
+  for (const [n, ref] of byNumber) {
+    const el = ref.deref();
+    if (!el || (!el.isConnected && !kept.has(n))) byNumber.delete(n);
+  }
 }
 
 /** The element's stable number in this frame, recorded with its fingerprint in the current generation. */
@@ -66,7 +73,7 @@ function* visibleElements(root: Element | Document): Generator<Element> {
   const stack: Element[] = composedChildren(root).reverse();
   while (stack.length) {
     const el = stack.pop()!;
-    if (el.id === FOVEO_ROOT_ID) continue;
+    if (isFoveoHost(el)) continue;
     if (!isVisible(el) && !(el instanceof HTMLSlotElement) && getComputedStyle(el).display !== 'contents') {
       // Hidden subtree: still descend only if the box is display:contents-like (no rect but visible kids).
       continue;
@@ -109,8 +116,12 @@ export function resolveTarget(target: Target): Resolved {
   const want = clean(target.text, 200).toLowerCase();
   const matches = new Set<Element>();
   let scanned = 0;
+  let incomplete = false;
   for (const el of visibleElements(document)) {
-    if (++scanned > 6000) break;
+    if (++scanned > 6000) {
+      incomplete = true;
+      break;
+    }
     if (/^(HTML|BODY|HEAD)$/.test(el.tagName)) continue;
     if (textOf(el, 400).toLowerCase().includes(want)) matches.add(el);
   }
@@ -128,6 +139,10 @@ export function resolveTarget(target: Target): Resolved {
       }
     }
     if (!lifted.includes(pick)) lifted.push(pick);
+  }
+  // A search cut short cannot prove a match is the only one (or the nth).
+  if (incomplete && lifted.length) {
+    return { ok: false, error: 'ambiguous_target', candidates: candidatesOut(lifted), detail: 'The page is too large to be sure this is the only match. Use a ref or a role and name.' };
   }
   if (target.nth !== undefined) {
     const el = lifted[target.nth];
@@ -192,7 +207,6 @@ export interface LookArgs {
   find?: string;
   detail?: 'compact' | 'full';
   maxChars: number;
-  rects?: boolean;
 }
 
 export interface FrameRect { src: string; rect: [number, number, number, number] }
@@ -207,9 +221,6 @@ export interface LookOut {
   title: string;
   gen: number;
   vw: number;
-  secure?: Array<[number, number, number, number]>;
-  frames?: FrameRect[];
-  crop?: [number, number, number, number];
 }
 
 const rectOf = (el: Element): [number, number, number, number] => {
@@ -232,28 +243,30 @@ export function look(args: LookArgs): LookOut {
   let count = 0;
   let partial = false;
   let more = 0;
-  const secure: Array<[number, number, number, number]> = [];
-  const frames: FrameRect[] = [];
 
   const visit = (el: Element, depth: number) => {
-    if (el.id === FOVEO_ROOT_ID) return;
+    if (isFoveoHost(el)) return;
     if (!isVisible(el)) {
       if (getComputedStyle(el).display !== 'contents') return;
     }
-    if (args.rects && isSecure(el)) secure.push(rectOf(el));
-    if (args.rects && el instanceof HTMLIFrameElement) frames.push({ src: el.src || 'about:srcdoc', rect: rectOf(el) });
     const role = roleOf(el);
     const named = () => nameOf(el, 80) !== '';
     let include = INTERACTIVE.has(role) ||
       ['heading', 'dialog', 'alertdialog', 'alert', 'status'].includes(role) ||
       (CONTEXT.has(role) && named());
     let line = '';
+    // Lines carry refs, but a ref is minted only once the line fits the budget.
+    let withRef: (() => string) | undefined;
     if (include) {
       if (find) {
         const hay = nameOf(el, 200).toLowerCase();
         include = hay.includes(find);
       }
-      if (include) line = describe(el, role);
+      // Measure without a ref first, so lines past the budget never mint one.
+      if (include) {
+        line = describe(el, role, false);
+        withRef = () => describe(el, role);
+      }
     } else if (args.detail === 'full' && !find) {
       const own = Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(' ');
       const text = clean(own, 100);
@@ -265,15 +278,18 @@ export function look(args: LookArgs): LookOut {
       const own = Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(' ');
       if (own.toLowerCase().includes(find)) {
         include = true;
-        line = `text "${safe(clean(own, 100))}" [${refText(register(el))}]`;
+        line = `text "${safe(clean(own, 100))}"`;
+        withRef = () => `${line} [${refText(register(el))}]`;
       }
     }
     if (include) {
-      const text = `${'  '.repeat(Math.min(depth, 6))}${line}`;
-      if (chars + text.length + 1 > args.maxChars) {
+      const indent = '  '.repeat(Math.min(depth, 6));
+      if (chars + indent.length + line.length + (withRef ? 16 : 0) + 1 > args.maxChars) {
         partial = true;
         more += 1;
       } else {
+        if (withRef) line = withRef();
+        const text = `${indent}${line}`;
         lines.push(text);
         chars += text.length + 1;
         count += 1;
@@ -293,8 +309,24 @@ export function look(args: LookArgs): LookOut {
   if (more) lines.push(`… ${more} more not shown. Narrow with find or scope.`);
   return {
     ok: true, outline: lines.join('\n'), partial, count, ...base,
-    ...(args.rects ? { secure, frames } : {}),
   };
+}
+
+/**
+ * What a screenshot must black out, measured now: every visible secure field and every iframe in the
+ * whole document, whatever a look's scope or outline pruning left out.
+ */
+export function masks(): { href: string; secure: Array<[number, number, number, number]>; frames: FrameRect[]; vw: number; sx: number; sy: number } {
+  const secure: Array<[number, number, number, number]> = [];
+  const frames: FrameRect[] = [];
+  for (const el of walk(document)) {
+    if (el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement) {
+      if (isVisible(el)) frames.push({ src: (el as HTMLIFrameElement).src || 'about:srcdoc', rect: rectOf(el) });
+      continue;
+    }
+    if (isSecure(el) && isVisible(el)) secure.push(rectOf(el));
+  }
+  return { href: location.href, secure, frames, vw: innerWidth, sx: scrollX, sy: scrollY };
 }
 
 export function rectForRef(ref: string): [number, number, number, number] | undefined {

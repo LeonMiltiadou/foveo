@@ -154,3 +154,16 @@ test('a control that ignores scripted clicks is reported as a no-op, honestly', 
   await page.close();
   expect(rig.pageErrors).toEqual([]);
 });
+
+test('a custom combobox picks from its own list, never from another list with the same option', async () => {
+  const page = await openLab(rig, 'widgets.html');
+  const result = await tool(rig, 'hands_run', {
+    intent: 'Pick a size', request_id: 'stops-combobox', pace: 'fast',
+    steps: [{ do: 'select', target: { role: 'combobox', name: 'Size' }, option: 'Large' }],
+  });
+  expect(result.json).toMatchObject({ status: 'done' });
+  await expect(page.locator('#size')).toHaveText('Size: Large');
+  await expect(page.locator('#status')).not.toHaveText('Base: Large');
+  await page.close();
+  expect(rig.pageErrors).toEqual([]);
+});

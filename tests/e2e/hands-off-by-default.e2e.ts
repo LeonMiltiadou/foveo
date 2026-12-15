@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { openLab, startHandsRig, status, turnHandsOn, type HandsRig } from './hands-helpers.js';
+import { openLab, startHandsRig, status, tool, turnHandsOn, type HandsRig } from './hands-helpers.js';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -23,6 +23,13 @@ const handsRequests = () => rig.browser.serviceWorker.evaluate(() =>
 const handsStarts = () => rig.browser.serviceWorker.evaluate(() =>
   performance.getEntriesByType('resource').filter((e) => e.name.includes('/v1/hands')).map((e) => e.startTime));
 const handsTools = async () => (await rig.mcp.listTools()).tools.map((t) => t.name).filter((n) => n.startsWith('hands_'));
+
+/** Whether the Hands page script is loaded in the extension's own (isolated) world of a tab. */
+const handsLoaded = (url: string) => rig.browser.serviceWorker.evaluate(async (url) => {
+  const [tab] = await chrome.tabs.query({ url });
+  const [result] = await chrome.scripting.executeScript({ target: { tabId: tab.id! }, func: () => '__foveoHands' in window });
+  return result.result as boolean;
+}, url);
 
 async function openPopup() {
   const popup = await rig.browser.context.newPage();
@@ -60,7 +67,8 @@ test('Pin Mode is unchanged while Hands is off', async () => {
   await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'TOGGLE_ACTIVE_TAB' }));
   await expect(page.locator('#foveo-root .fvo-dock')).toBeVisible();
   expect(await page.locator('#foveo-root [data-foveo-hands]').count()).toBe(0);
-  expect(await page.evaluate(() => 'foveoHands' in window || '__foveoHands' in window)).toBe(false);
+  // Pin Mode is running in this tab, and the Hands code is not loaded alongside it.
+  expect(await handsLoaded(page.url())).toBe(false);
   await page.getByRole('button', { name: 'Save draft' }).click();
   await page.getByRole('textbox', { name: 'Pin note' }).fill('Make this button clearer');
   await page.getByRole('textbox', { name: 'Pin note' }).press('Enter');
@@ -75,6 +83,12 @@ test('turning Hands on and off again leaves no tools, executor or polling behind
   await turnHandsOn(rig);
   expect((await handsTools()).sort()).toEqual(['hands_look', 'hands_run', 'hands_status', 'hands_stop']);
   expect((await handsRequests()).some((u) => u.endsWith('/v1/hands/executor/enroll'))).toBe(true);
+  // The same check sees the Hands script once Hands has acted in a tab.
+  const page = await openLab(rig, 'form.html');
+  expect(await handsLoaded(page.url())).toBe(false);
+  await tool(rig, 'hands_look', {});
+  expect(await handsLoaded(page.url())).toBe(true);
+  await page.close();
 
   const popup = await openPopup();
   await expect(popup.locator('#hands-live')).toBeVisible();

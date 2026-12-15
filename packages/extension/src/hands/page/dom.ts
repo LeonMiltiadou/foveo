@@ -1,7 +1,7 @@
 // Reading the page for Hands: roles, accessible names, visibility and secure fields.
 // Nothing here writes to the page. Values of secure fields are never read.
 
-import { FOVEO_ROOT_ID } from '../../shared/foveoRoot';
+import { isFoveoHost } from '../../shared/foveoRoot';
 
 /** Open and closed shadow roots. chrome.dom reaches closed ones from an extension's isolated world. */
 export function shadowOf(el: Element): ShadowRoot | null {
@@ -39,7 +39,7 @@ export function composedParent(el: Element): Element | null {
 
 export function isFoveo(el: Element): boolean {
   for (let n: Element | null = el; n; n = composedParent(n)) {
-    if (n.id === FOVEO_ROOT_ID) return true;
+    if (isFoveoHost(n)) return true;
   }
   return false;
 }
@@ -112,15 +112,17 @@ export function isVisible(el: Element): boolean {
 }
 
 const SECURE_AUTOCOMPLETE = /\b(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year)\b/i;
-const SECURE_WORDS = /(pass(word|code|phrase)|\botp\b|one[-_ ]?time|2fa|totp|verification[-_ ]?code|security[-_ ]?code|\bcvc\b|\bcvv\b|\bcsc\b|card[-_ ]?(number|no\b)|cc[-_]?(num|number)|\bpin\b)/i;
+// A word list cannot know every site, so it errs on the side of handing a field back.
+const SECURE_WORDS = /(pass(word|code|phrase)|\botp\b|one[-_ ]?time|2fa|totp|verification[-_ ]?code|security[-_ ]?code|\bcvc\b|\bcvv\b|\bcsc\b|\bcard\b|card[-_ ]?(number|no\b)|cardnumber|cc[-_]?(num|number)|\bpin\b|\biban\b|\bssn\b)/i;
 
 /** Password, one-time code and payment card fields. Hands never reads or types them. */
 export function isSecure(el: Element): boolean {
   if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
   if (el instanceof HTMLInputElement && el.type.toLowerCase() === 'password') return true;
   if (SECURE_AUTOCOMPLETE.test(el.getAttribute('autocomplete') ?? '')) return true;
+  const labelledBy = el.getAttribute('aria-labelledby');
   const hints = [el.getAttribute('name'), el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder'),
-    labelText(el)].filter(Boolean).join(' ');
+    labelText(el), labelledBy ? idText(el, labelledBy) : ''].filter(Boolean).join(' ');
   return SECURE_WORDS.test(hints);
 }
 
@@ -150,7 +152,7 @@ export function textOf(el: Element, max = 120, skip?: Element): string {
     if (!(node instanceof Element) || node === skip) return;
     const tag = node.tagName;
     if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEMPLATE' || tag === 'NOSCRIPT' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (node.id === FOVEO_ROOT_ID) return;
+    if (isFoveoHost(node)) return;
     if (node instanceof HTMLElement && node.hidden) return;
     if (node.getAttribute('aria-hidden') === 'true') return;
     const root = shadowOf(node);
@@ -220,7 +222,7 @@ export function* walk(root: Element | Document | ShadowRoot): Generator<Element>
   const stack: Element[] = composedChildren(root).reverse();
   while (stack.length) {
     const el = stack.pop()!;
-    if (el.id === FOVEO_ROOT_ID) continue;
+    if (isFoveoHost(el)) continue;
     yield el;
     const kids = composedChildren(el);
     for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
