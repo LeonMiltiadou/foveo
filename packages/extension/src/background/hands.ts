@@ -74,11 +74,17 @@ const isLoopback = (url: string) => {
 
 // ---------- switch ----------
 
+let lastLeaveTry = 0;
+
 export async function handsState(): Promise<HandsState> {
   const saved = await stored();
   // Read from storage so the notice survives a service-worker restart until the hub confirms the Off.
   const error = state.error ?? (saved.leaves?.length ? LEAVE_PENDING : saved.unconfirmed?.length ? LEAVE_UNCONFIRMED : undefined);
-  if (saved.leaves?.length) void retryLeave();
+  // The open popup asks every second; a pending Off is retried at most every few seconds.
+  if (saved.leaves?.length && Date.now() - lastLeaveTry > 3000) {
+    lastLeaveTry = Date.now();
+    void retryLeave();
+  }
   return {
     enabled: saved.enabled,
     connected: saved.enabled && state.connected,
@@ -114,27 +120,37 @@ async function leaveHub(leave: Leave): Promise<'done' | 'refused' | 'failed'> {
   }
 }
 
-/** Store the record with its pending lists tidied: one leave per hub, no empty lists. */
-async function save(next: HandsStored): Promise<void> {
-  const { leaves, unconfirmed, ...rest } = next;
-  const byHub = new Map((leaves ?? []).map((leave) => [leave.serverUrl, leave]));
-  const hubs = [...new Set(unconfirmed ?? [])].filter((url) => !byHub.has(url));
-  await chrome.storage.local.set({ [HANDS_KEY]: {
-    ...rest, ...(byHub.size ? { leaves: [...byHub.values()] } : {}), ...(hubs.length ? { unconfirmed: hubs } : {}),
-  } });
+let writing: Promise<unknown> = Promise.resolve();
+
+/**
+ * The only way the Hands record is written. Updates run one at a time and each reads the record fresh,
+ * so a leave retry finishing during a switch can never save an older copy over it.
+ * Pending lists are tidied on the way: one leave per hub, no empty lists.
+ */
+function save(change: (now: HandsStored) => HandsStored | undefined): Promise<void> {
+  const next = writing.then(async () => {
+    const value = change(await stored());
+    if (!value) return;
+    const { leaves, unconfirmed, ...rest } = value;
+    const byHub = new Map((leaves ?? []).map((leave) => [leave.serverUrl, leave]));
+    const hubs = [...new Set(unconfirmed ?? [])].filter((url) => !byHub.has(url));
+    await chrome.storage.local.set({ [HANDS_KEY]: {
+      ...rest, ...(byHub.size ? { leaves: [...byHub.values()] } : {}), ...(hubs.length ? { unconfirmed: hubs } : {}),
+    } });
+  });
+  writing = next.catch(() => undefined);
+  return next;
 }
 
-/** Try one pending leave and record what the hub said. A newer record written meanwhile is kept. */
+/** Try one pending leave and record what the hub said, unless that leave is no longer pending. */
 async function tryLeave(leave: Leave): Promise<void> {
   const outcome = await leaveHub(leave);
   if (outcome === 'failed') return;
-  const now = await stored();
-  if (!now.leaves?.some((pending) => pending.token === leave.token)) return;
-  await save({
+  await save((now) => now.leaves?.some((pending) => pending.token === leave.token) ? {
     ...now,
     leaves: now.leaves.filter((pending) => pending.token !== leave.token),
     unconfirmed: outcome === 'refused' ? [...(now.unconfirmed ?? []), leave.serverUrl] : now.unconfirmed,
-  });
+  } : undefined);
 }
 
 let leaving: Promise<void> | null = null;
@@ -163,9 +179,8 @@ async function applySwitch(enabled: boolean): Promise<HandsState> {
       await Promise.race([running.finished, sleep(3000)]);
     }
     // The live token joins any older hub's pending leave; each stays until its hub answers.
-    const fresh = await stored();
     const current = saved.token && saved.serverUrl ? [{ serverUrl: saved.serverUrl, token: saved.token }] : [];
-    await save({ enabled: false, leaves: [...(fresh.leaves ?? []), ...current], unconfirmed: fresh.unconfirmed });
+    await save((now) => ({ enabled: false, leaves: [...(now.leaves ?? []), ...current], unconfirmed: now.unconfirmed }));
     // A pass already in flight may have read the list before this token joined it, so start a fresh one after it.
     if (leaving) await leaving;
     await retryLeave();
@@ -199,13 +214,12 @@ async function applySwitch(enabled: boolean): Promise<HandsState> {
     return handsState();
   }
   // Enrolling replaced any older executor token on this hub, so only another hub's pending leave or notice stays.
-  const before = await stored();
-  await save({
+  await save((now) => ({
     enabled: true, token: data.token, serverUrl: settings.serverUrl,
-    leaves: before.leaves?.filter((leave) => leave.serverUrl !== settings.serverUrl),
-    unconfirmed: before.unconfirmed?.filter((url) => url !== settings.serverUrl),
-  });
-  if (before.leaves?.some((leave) => leave.serverUrl !== settings.serverUrl)) void retryLeave();
+    leaves: now.leaves?.filter((leave) => leave.serverUrl !== settings.serverUrl),
+    unconfirmed: now.unconfirmed?.filter((url) => url !== settings.serverUrl),
+  }));
+  if ((await stored()).leaves?.length) void retryLeave();
   startLoop();
   return handsState();
 }
@@ -270,10 +284,11 @@ function startLoop(): void {
       if (state.loop !== loop) return;
       if (response.status === 401) {
         state.error = 'The hub no longer accepts this browser. Turn Hands on again here.';
-        const { token: _dead, serverUrl: _url, ...rest } = await stored();
-        void _dead;
-        void _url;
-        await save({ ...rest, enabled: false });
+        await save(({ token: _dead, serverUrl: _url, ...rest }) => {
+          void _dead;
+          void _url;
+          return { ...rest, enabled: false };
+        });
         stopLoop();
         return;
       }

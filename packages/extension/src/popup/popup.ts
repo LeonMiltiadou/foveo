@@ -216,7 +216,8 @@ function syncView(): void {
   configSection.hidden = !inConfig;
   foot.hidden = inConfig;
   current.hidden = !connected;
-  handsBox.hidden = !connected && !hands.enabled;
+  // A notice (such as an Off the hub has not heard yet) stays in view even while the hub is unreachable.
+  handsBox.hidden = !connected && !hands.enabled && !hands.error;
   handsNote.hidden = handsBox.hidden || !handsNote.textContent;
   setupCopy.textContent = connected ? 'Add another agent:' : 'Pins go straight to your agent. Copy keeps working either way.';
 }

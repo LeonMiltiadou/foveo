@@ -113,8 +113,16 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
     let principal: Principal | undefined;
     if (ctx.verifyAdmin(token)) principal = { kind: 'admin', id: 'admin', scopes: ALL_SCOPES, valid: () => ctx.verifyAdmin(token) };
     else {
-      const scoped = tokens.authenticate(token);
-      if (scoped) principal = { kind: 'token', id: scoped.id, scopes: scoped.scopes, valid: () => tokens.authenticate(token)?.id === scoped.id };
+      // An unreadable token store is the hub's fault, not the caller's: answer 503 so clients retry instead of dropping the token.
+      const check = () => {
+        try {
+          return tokens.authenticate(token);
+        } catch {
+          throw new HandsError(503, 'unavailable', 'The Hands token store cannot be read.');
+        }
+      };
+      const scoped = check();
+      if (scoped) principal = { kind: 'token', id: scoped.id, scopes: scoped.scopes, valid: () => check()?.id === scoped.id };
     }
     if (!principal) throw new HandsError(401, 'unauthorized', 'Send Authorization: Bearer <token>.');
 

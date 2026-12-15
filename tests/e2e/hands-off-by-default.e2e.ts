@@ -123,6 +123,7 @@ test('an Off the hub missed stays pending, says so, and reaches the hub once it 
   await expect(popup.locator('#hands-live')).toBeHidden();
   await popup.locator('#settings-btn').click();
   await expect(popup.locator('#hands-switch')).not.toBeChecked();
+  await expect(popup.locator('#hands-note')).toBeVisible();
   await expect(popup.locator('#hands-note')).toHaveText('Off here. Foveo will also turn it off in the hub once it can reach it.');
   await popup.close();
   // The leave is kept for that hub until it answers.
@@ -134,6 +135,28 @@ test('an Off the hub missed stays pending, says so, and reaches the hub once it 
   // The hub comes back with Hands still on, because the Off never reached it.
   restarted = await startBuiltDaemon({ homeDir: rig.home, storeDir, port });
   expect((await status(rig)).enabled).toBe(true);
+
+  // A hub that cannot read its token store answers 503, not 401, so the browser keeps the Off pending.
+  const tokensFile = path.join(storeDir, 'hands', 'tokens.json');
+  const tokensText = fs.readFileSync(tokensFile, 'utf8');
+  fs.writeFileSync(tokensFile, '{ not json');
+  const leaveTries = () => rig.browser.serviceWorker.evaluate(() =>
+    performance.getEntriesByType('resource').filter((e) => e.name.endsWith('/v1/hands/executor/leave')).length);
+  const before = await leaveTries();
+  const broken = await rig.browser.context.newPage();
+  await broken.goto(`chrome-extension://${rig.browser.extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
+  await expect.poll(leaveTries, { timeout: 15_000 }).toBeGreaterThan(before);
+  // What the browser was told: the pending token itself gets a 503 while the store is unreadable.
+  const pendingToken = pending.foveoHands.leaves[0].token as string;
+  const answer = await fetch(`${baseUrl}/v1/hands/executor/leave`, {
+    method: 'POST', headers: { Authorization: `Bearer ${pendingToken}`, 'Content-Type': 'application/json' }, body: '{}',
+  });
+  expect(answer.status).toBe(503);
+  await broken.close();
+  const kept = await rig.browser.serviceWorker.evaluate(() => chrome.storage.local.get('foveoHands'));
+  expect(kept.foveoHands.leaves).toHaveLength(1);
+  expect(kept.foveoHands.unconfirmed).toBeUndefined();
+  fs.writeFileSync(tokensFile, tokensText, { mode: 0o600 });
 
   // Opening the popup retries the leave: the hub turns Hands off and the notice clears.
   const again = await rig.browser.context.newPage();
