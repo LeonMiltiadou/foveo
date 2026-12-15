@@ -358,10 +358,9 @@ private func still(_ folder: TempFolder, _ name: String = "shot.png", size: CGSi
     @Test func theFloatingNoteFollowsTheZoom() throws {
         let (canvas, model, _) = try canvas()
         model.tool = .counter
-        canvas.beginEditing(try {
-            model.markup.items.append(Annotation(tool: .counter, points: [CGPoint(x: 500, y: 300)], color: .coral, width: 4, number: 1))
-            return model.markup.items[0].id
-        }(), isNew: true)
+        let note = Annotation(tool: .counter, points: [CGPoint(x: 500, y: 300)], color: .coral, width: 4, number: 1)
+        model.markup.items.append(note)
+        canvas.beginEditing(note.id, isNew: true)
         let edit = try #require(canvas.textEdit)
         let atFit = edit.field.frame
         model.setZoom(3, around: CGPoint(x: 500, y: 320))
@@ -532,10 +531,10 @@ private func still(_ folder: TempFolder, _ name: String = "shot.png", size: CGSi
         menu.autoenablesItems = false
         for item in menu.items { item.target = spy }
         func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags) throws -> Bool {
-            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+            let made = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                                                       windowNumber: 0, context: nil, characters: characters,
-                                                      charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
-            return menu.performKeyEquivalent(with: event)
+                                                      charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
+            return menu.performKeyEquivalent(with: try #require(made))
         }
         #expect(try press("=", 24, .command))
         #expect(try press("+", 24, [.command, .shift]))
