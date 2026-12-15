@@ -57,7 +57,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
                 existing.window?.makeFirstResponder(existing.canvas)
             }
             Log.editor.debug("open.existing file=\(shot.url.lastPathComponent, privacy: .public)")
-            NSApp.activate()
+            DockPolicyController.shared.willShowWindow(); NSApp.activate()
             existing.window?.makeKeyAndOrderFront(nil)
             return
         }
@@ -71,7 +71,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         openEditors[key(shot)] = controller
         let front = NSWorkspace.shared.frontmostApplication
         controller.returnTo = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
-        NSApp.activate()
+        DockPolicyController.shared.willShowWindow(); NSApp.activate()
         controller.window?.center()
         controller.showWindow(nil)
         controller.window?.makeFirstResponder(controller.canvas)

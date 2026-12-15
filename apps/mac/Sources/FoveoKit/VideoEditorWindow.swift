@@ -21,7 +21,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         if let existing = openEditors[key(shot)] {
-            NSApp.activate()
+            DockPolicyController.shared.willShowWindow(); NSApp.activate()
             existing.window?.makeKeyAndOrderFront(nil)
             return
         }
@@ -29,7 +29,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate {
         openEditors[key(shot)] = controller
         let front = NSWorkspace.shared.frontmostApplication
         controller.returnTo = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
-        NSApp.activate()
+        DockPolicyController.shared.willShowWindow(); NSApp.activate()
         controller.window?.center()
         controller.showWindow(nil)
         Log.editor.info("video.open file=\(shot.url.lastPathComponent, privacy: .public)")

@@ -26,7 +26,7 @@ public enum FoveoApp {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
-        app.setActivationPolicy(.regular)
+        app.setActivationPolicy(DockPolicy.launchPolicy(mode: AppSettings.dockVisibility))
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         Log.app.info("launch version=\(version, privacy: .public)")
         ActivityLog.recordLaunch(version: version)

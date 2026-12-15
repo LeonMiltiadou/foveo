@@ -11,6 +11,7 @@ final class WelcomeWindow: NSWindowController, NSWindowDelegate {
         guard Outside.allows("welcome") else { return }
         let controller = shared ?? WelcomeWindow()
         shared = controller
+        DockPolicyController.shared.willShowWindow()
         NSApp.activate()
         controller.window?.makeKeyAndOrderFront(nil)
     }

@@ -5,12 +5,12 @@ import Carbon
 /// What happens at launch, in order. Foveo Dev runs only the hidden stack: everything else touches
 /// the Mac you're using (menu bar, Dock, screenshot settings, files, global keys) or the real app's things.
 enum LaunchStep: CaseIterable {
-    case mainMenu, stackPanel, statusItem, dockBadge, nativeThumbnail, adoptDesktopShots
+    case mainMenu, stackPanel, statusItem, dockBadge, dockPolicy, nativeThumbnail, adoptDesktopShots
     case restoreStack, watchScreenshots, tidying, libraryIndex, warmUpGrabber, observeSettings, excludeStackFromCaptures
     case shortcuts, localInbox, hands, updater, welcome
 
     static let touchesTheMac: Set<LaunchStep> = [
-        .statusItem, .dockBadge, .nativeThumbnail, .adoptDesktopShots, .watchScreenshots,
+        .statusItem, .dockBadge, .dockPolicy, .nativeThumbnail, .adoptDesktopShots, .watchScreenshots,
         .tidying, .libraryIndex, .warmUpGrabber, .observeSettings, .shortcuts, .localInbox, .hands, .updater, .welcome,
     ]
 
@@ -67,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 : StackPanelController(store: store)
         case .statusItem: setUpStatusItem()
         case .dockBadge: observeDockBadge()
+        case .dockPolicy: DockPolicyController.shared.start()
         case .nativeThumbnail: break
         case .adoptDesktopShots: Library.ensureRoot()
         case .restoreStack: restoreAndPersistStack()
