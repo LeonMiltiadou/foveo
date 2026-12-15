@@ -112,7 +112,7 @@ struct BridgeControls: View {
                 }
             }
 
-            if !setup.usingLocal, HandsService.shared.enabled {
+            if !setup.usingLocal, HandsPolicyStore(directory: LocalInboxStore.directory).enabled {
                 // Hands never follows Eyes to another machine: it stays on this Mac's own loopback hub.
                 Label("Hands stays on this Mac. Connect agents to it in Settings → Hands.", systemImage: "hand.point.up.left")
                     .font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)

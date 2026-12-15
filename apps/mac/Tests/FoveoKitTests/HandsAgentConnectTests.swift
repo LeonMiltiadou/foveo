@@ -28,6 +28,8 @@ struct HandsAgentConnectTests {
         let directory = folder.url.appendingPathComponent(".foveo")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let service = HandsService(directory: directory, liveInput: false)
+        // Only the hub is under test: no Accessibility executor walking real windows on CI's main thread.
+        service.accessibilityCheck = { false }
         let inbox = LocalInbox(directory: directory, port: 0, isolated: true)
         inbox.hands = { service }
         service.inbox = inbox

@@ -56,8 +56,9 @@ final class HandsService {
     }
 
     var enabled: Bool { policy.enabled }
-    /// Asks nothing: `AXIsProcessTrusted` never shows a prompt.
-    var accessibilityGranted: Bool { AXIsProcessTrusted() }
+    /// Asks nothing: `AXIsProcessTrusted` never shows a prompt. Tests that only exercise the hub stub it.
+    var accessibilityCheck: @MainActor () -> Bool = { AXIsProcessTrusted() }
+    var accessibilityGranted: Bool { accessibilityCheck() }
     /// The windows to leave out of Foveo's own captures.
     var windowNumbers: [Int] { hud.windowNumbers }
 
