@@ -115,10 +115,13 @@ struct HandsAgentConnectTests {
         defer { hub.stop() }
         let url = hub.inbox.url, token = hub.inbox.client.token
         // No session, no stream: the optional stream is declined the way every client expects.
-        #expect(try await MCPWire.openStream(url, token: token, session: "unknown").status == 405)
+        let declined = try await MCPWire.openStream(url, token: token, session: "unknown")
+        declined.bytes.task.cancel()
+        #expect(declined.status == 405)
 
         let (_, session) = try await MCPWire.post(url, token: token, MCPWire.initialize("Cursor"))
         let stream = try await MCPWire.openStream(url, token: token, session: try #require(session))
+        defer { stream.bytes.task.cancel() }
         #expect(stream.status == 200)
         var lines = stream.bytes.lines.makeAsyncIterator()
         #expect(try await lines.next()?.hasPrefix(": connected") == true)
@@ -144,7 +147,7 @@ struct HandsAgentConnectTests {
         process.standardOutput = output
         try process.run()
         defer { if process.isRunning { process.terminate() } }
-        let reader = LineReader(output.fileHandleForReading)
+        let reader = LineReader(output.fileHandleForReading, process: process)
         func send(_ message: JSONObject) throws {
             try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data([10]))
         }
@@ -172,14 +175,113 @@ struct HandsAgentConnectTests {
         #expect(process.terminationStatus == 0)
     }
 
-    @Test nonisolated func relayWatchReadsOnlyWhatTheHubWouldShow() {
-        func visible(_ json: String?) -> Bool { HandsToolsWatch.toolsVisible(json.map { Data($0.utf8) }) }
-        #expect(visible(#"{"enabled":true}"#))
-        #expect(visible(#"{"enabled":true,"clients":"mcp"}"#))
-        #expect(!visible(#"{"enabled":true,"clients":"driver-only"}"#))
-        #expect(!visible(#"{"enabled":false}"#))
-        #expect(!visible("not json"))
-        #expect(!visible(nil))
+    @Test nonisolated func relayWatchFiresOnEveryContentChangeAndNothingElse() throws {
+        let folder = try TempFolder()
+        let file = folder.url.appendingPathComponent("hands.json")
+        final class Count: @unchecked Sendable { var value = 0 }
+        let count = Count()
+        let watch = HandsToolsWatch(policy: file) { count.value += 1 }
+        #expect(!watch.check())
+        try Data(#"{"enabled":true}"#.utf8).write(to: file)
+        #expect(watch.check())
+        // Touched, same contents: nothing to say.
+        try Data(#"{"enabled":true}"#.utf8).write(to: file)
+        #expect(!watch.check())
+        // A field the hub would reject still counts: the hub, not the relay, decides what shows.
+        try Data(#"{"enabled":true,"unknown":1}"#.utf8).write(to: file)
+        #expect(watch.check())
+        try FileManager.default.removeItem(at: file)
+        #expect(watch.check())
+        #expect(count.value == 3)
+    }
+
+    @Test(.timeLimit(.minutes(1))) nonisolated func stdioRelayAnswersAndStaysWhenTheHubGoesAway() async throws {
+        let hub = try await HandsTestHub()
+        let process = Process()
+        process.executableURL = DevApp.root.appendingPathComponent(".build/debug/foveo-mcp")
+        process.environment = ["FOVEO_HOME": hub.inbox.hub.store.directory.path,
+                               "FOVEO_PORT": String(try #require(hub.inbox.url.port))]
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        let reader = LineReader(output.fileHandleForReading, process: process)
+        func send(_ message: JSONObject) throws {
+            try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data([10]))
+        }
+        try send(MCPWire.initialize("claude-ai"))
+        #expect(try await reader.next()["id"] as? Int == 1)
+
+        // Hands off while Eyes is remote stops the loopback hub: the client gets an answer, not a dead server.
+        hub.stop()
+        try send(MCPWire.request(2, "tools/list"))
+        let reply = try await reader.next()
+        #expect(reply["id"] as? Int == 2)
+        #expect((reply["error"] as? JSONObject)?["code"] as? Int == -32000)
+        #expect(process.isRunning)
+
+        try input.fileHandleForWriting.close()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1))) nonisolated func aListServedBetweenTicksMovesTheBaseline() async throws {
+        let hub = try await HandsTestHub()
+        defer { hub.stop() }
+        final class Count: @unchecked Sendable {
+            let lock = NSLock()
+            var value = 0
+            func bump() { lock.withLock { value += 1 } }
+            var current: Int { lock.withLock { value } }
+        }
+        let count = Count()
+        hub.hands.observeTools { count.bump() }
+        // A client saw Hands mid-flip: everyone else hears about it, and the flip back is not missed.
+        hub.hands.servedTools(handsVisible: true)
+        hub.hands.servedTools(handsVisible: true)
+        hub.hands.checkTools()
+        let deadline = Date().addingTimeInterval(5)
+        while count.current < 2, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(count.current == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1))) nonisolated func aRevokedDeviceStopsHearingAndHandsCallsCountAsActivity() async throws {
+        let hub = try await HandsTestHub()
+        defer { hub.stop() }
+        let url = hub.inbox.url, token = hub.inbox.client.token
+        try hub.policy(["enabled": true])
+        hub.hands.checkTools()
+
+        // Two sessions on the master token; the older one calls a Hands tool and becomes the latest.
+        let (_, first) = try await MCPWire.post(url, token: token, MCPWire.initialize("claude-code"))
+        try await Task.sleep(for: .milliseconds(20))
+        let (_, second) = try await MCPWire.post(url, token: token, MCPWire.initialize("claude-code"))
+        try await Task.sleep(for: .milliseconds(20))
+        _ = try await MCPWire.post(url, token: token, MCPWire.request(5, "tools/call", ["name": "hands_status", "arguments": JSONObject()]),
+                                   session: first)
+        let sessions = hub.inbox.hub.mcpClients()
+        #expect(sessions.first?.id == first && sessions.last?.id == second)
+
+        // A paired device opens a stream, then is revoked: the next change closes it instead of reaching it.
+        let code = try await hub.inbox.call("pair/code", JSONObject()).string("code")
+        let device = try await hub.inbox.call("pair/redeem", ["code": code], auth: nil).string("token")
+        let (_, session) = try await MCPWire.post(url, token: device, MCPWire.initialize("Cursor"))
+        let stream = try await MCPWire.openStream(url, token: device, session: try #require(session))
+        defer { stream.bytes.task.cancel() }
+        #expect(stream.status == 200)
+        var lines = stream.bytes.lines.makeAsyncIterator()
+        #expect(try await lines.next()?.hasPrefix(": connected") == true)
+        let devices = try await hub.inbox.call("devices")["devices"] as? [JSONObject] ?? []
+        let id = try #require(devices.first?.string("id"))
+        var revoke = URLRequest(url: url.appendingPathComponent("devices/\(id)"), timeoutInterval: 5)
+        revoke.httpMethod = "DELETE"
+        revoke.setValue(token, forHTTPHeaderField: "X-Foveo-Token")
+        _ = try await MCPWire.session.data(for: revoke)
+        try hub.policy(["enabled": false])
+        hub.hands.checkTools()
+        #expect(try await MCPWire.nextData(&lines) == nil)
     }
 
     // MARK: Settings → Hands
@@ -231,8 +333,15 @@ struct HandsAgentConnectTests {
     }
 }
 
-/// Raw MCP over the hub's Streamable HTTP endpoint, with the session header the test needs to see.
+/// Raw MCP over the hub's Streamable HTTP endpoint, with the session header the test needs to see. It has a
+/// session of its own, so its long-lived event streams never take connections the rest of the suite shares.
 enum MCPWire {
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 32
+        return URLSession(configuration: config)
+    }()
+
     static func request(_ id: Int, _ method: String, _ params: JSONObject = [:]) -> JSONObject {
         ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
     }
@@ -259,7 +368,7 @@ enum MCPWire {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: message)
-        let (data, response) = try await BridgeClient.session.data(for: request)
+        let (data, response) = try await MCPWire.session.data(for: request)
         let http = try #require(response as? HTTPURLResponse)
         try #require(http.statusCode == 200)
         let reply = try #require(JSONSerialization.jsonObject(with: data) as? JSONObject)
@@ -269,7 +378,7 @@ enum MCPWire {
     static func delete(_ url: URL, token: String, session: String) async throws {
         var request = base(url, token: token, session: session)
         request.httpMethod = "DELETE"
-        let (_, response) = try await BridgeClient.session.data(for: request)
+        let (_, response) = try await MCPWire.session.data(for: request)
         try #require((response as? HTTPURLResponse)?.statusCode == 204)
     }
 
@@ -277,7 +386,7 @@ enum MCPWire {
         var request = base(url, token: token, session: session)
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 30
-        let (bytes, response) = try await BridgeClient.session.bytes(for: request)
+        let (bytes, response) = try await MCPWire.session.bytes(for: request)
         return ((response as? HTTPURLResponse)?.statusCode ?? 0, bytes)
     }
 
@@ -291,26 +400,33 @@ enum MCPWire {
     }
 }
 
-/// Newline-delimited JSON from a pipe, one message at a time. The blocking read runs off the main actor,
-/// so a slow child process never stalls the other tests that need it.
+/// Newline-delimited JSON from a pipe, one message at a time. The blocking read runs on a GCD thread, off
+/// the main actor and the cooperative pool. Past its deadline it ends the child, which releases the read,
+/// so a missing message fails the test instead of hanging the suite.
 final class LineReader: @unchecked Sendable {
     private let handle: FileHandle
+    private let process: Process?
     private var buffer = Data()
-    init(_ handle: FileHandle) { self.handle = handle }
+    init(_ handle: FileHandle, process: Process? = nil) {
+        self.handle = handle
+        self.process = process
+    }
 
-    func next() async throws -> JSONObject {
+    func next(within seconds: Double = 20) async throws -> JSONObject {
         while true {
             if let end = buffer.firstIndex(of: 10) {
                 let line = buffer[buffer.startIndex..<end]
                 buffer = Data(buffer[(end + 1)...])
                 return try #require(JSONSerialization.jsonObject(with: line) as? JSONObject)
             }
-            // A GCD thread, not one of the few cooperative threads the rest of the suite runs on.
-            let handle = handle
+            let handle = handle, process = process
+            let deadline = DispatchWorkItem { if process?.isRunning == true { process?.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: deadline)
             let chunk = await withCheckedContinuation { done in
                 DispatchQueue.global(qos: .utility).async { done.resume(returning: handle.availableData) }
             }
-            try #require(!chunk.isEmpty)
+            deadline.cancel()
+            try #require(!chunk.isEmpty, "no message within \(seconds) s")
             buffer.append(chunk)
         }
     }

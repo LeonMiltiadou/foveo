@@ -29,6 +29,7 @@ final class HandsService {
     var eyesAddress: @MainActor () -> String = { BridgeSettings.address }
     /// Starting the loopback hub for Hands, while Eyes is paired to another machine.
     private(set) var loopbackStart: Task<Void, Never>?
+    private var lastNodeCheck = Date.distantPast
 
     static let paceKey = "handsPace"
     /// Calm (the default) or Fast. Calm is a floor: an agent's `pace: "fast"` never overrides it.
@@ -106,8 +107,11 @@ final class HandsService {
         if lastEnabled, !enabled { executor.gate.stop(byYou: false, .agent) }
         lastEnabled = enabled
         hub?.checkTools()
-        switch Self.loopbackAction(eyesIsRemote: eyesIsRemote, enabled: enabled, running: inbox.isRunning) {
+        // Joined to the Node daemon: look again now and then, and take the port over if it has gone.
+        let recheckNode = inbox.isNodeOwned && Date().timeIntervalSince(lastNodeCheck) > 10
+        switch Self.loopbackAction(eyesIsRemote: eyesIsRemote, enabled: enabled, running: inbox.isRunning && !recheckNode) {
         case .start where loopbackStart == nil:
+            lastNodeCheck = Date()
             let inbox = inbox
             loopbackStart = Task { [weak self] in
                 _ = try? await inbox.ready()

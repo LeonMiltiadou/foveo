@@ -258,10 +258,31 @@ package struct BridgeClient: Sendable {
         }
         watch.start()
         defer { watch.stop() }
+        // The client's own `initialize`, replayed once Foveo's hub is back after it went away (Hands turned
+        // off while Eyes uses another machine stops it), so the hub knows the client again.
+        var hello: String?
+        var lost = false
         do {
             while let line = readLine() {
+                let message = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+                if message?["method"] as? String == "initialize" { hello = line; lost = false }
                 let previous = sessionID
-                let data = try await relay(line, sessionID: &sessionID)
+                if lost, let hello {
+                    var fresh: String?
+                    if (try? await relay(hello, sessionID: &fresh)) != nil, fresh != nil {
+                        sessionID = fresh
+                        lost = false
+                    }
+                }
+                let data: Data?
+                do {
+                    data = try await relay(line, sessionID: &sessionID)
+                } catch let error as URLError where Self.hubGone(error) {
+                    // Answer, and keep the client connected: the hub comes back when Hands or Foveo does.
+                    lost = true
+                    if let id = message?["id"] { try output.write(Self.unreachable(id)) }
+                    continue
+                }
                 if let id = sessionID, id != previous {
                     heartbeat?.cancel()
                     if let previous { await closeSession(previous) }
@@ -283,6 +304,16 @@ package struct BridgeClient: Sendable {
     }
 
     package static let toolsChanged = Data(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.utf8) + Data([10])
+
+    static func hubGone(_ error: URLError) -> Bool {
+        [.cannotConnectToHost, .networkConnectionLost, .timedOut, .notConnectedToInternet].contains(error.code)
+    }
+
+    static func unreachable(_ id: Any) throws -> Data {
+        let reply: [String: Any] = ["jsonrpc": "2.0", "id": id, "error": [
+            "code": -32000, "message": "Foveo isn't answering on this Mac. Open Foveo, or turn Hands back on in Settings → Hands."]]
+        return try JSONSerialization.data(withJSONObject: reply, options: .withoutEscapingSlashes) + Data([10])
+    }
 
     // Keep the idle stdio client visible without writing heartbeat replies to its stdout.
     package func keepAlive(_ id: String, interval: Duration = .seconds(300)) async {
@@ -327,8 +358,10 @@ private final class RelayOutput: @unchecked Sendable {
     }
 }
 
-/// Watches `~/.foveo/hands.json` for the Hands tools coming or going: one `stat` every couple of seconds,
-/// and a read only when the file changed. Calls `changed` on its own queue.
+/// Watches `~/.foveo/hands.json` for Hands being turned on or off: one `stat` every couple of seconds, and a
+/// read only when the file changed. Any change to its contents counts: the hub validates the policy before
+/// it shows the Hands tools, so a stricter check here could miss a change, and a spare notice only makes
+/// the client list its tools once more. Calls `changed` on its own queue.
 package final class HandsToolsWatch: @unchecked Sendable {
     private let policy: URL
     private let interval: DispatchTimeInterval
@@ -336,27 +369,20 @@ package final class HandsToolsWatch: @unchecked Sendable {
     private let queue = DispatchQueue(label: "foveo.mcp.hands-watch", qos: .utility)
     private var timer: DispatchSourceTimer?
     private var stamp: String?
-    private var visible: Bool
+    private var contents: Data?
 
     package init(policy: URL, interval: DispatchTimeInterval = .seconds(2), changed: @escaping @Sendable () -> Void) {
         self.policy = policy
         self.interval = interval
         self.changed = changed
-        visible = false
-        (stamp, visible) = Self.read(policy)
+        stamp = Self.stamp(policy)
+        contents = try? Data(contentsOf: policy)
     }
 
-    /// Whether the policy lets MCP clients see the Hands tools: on, and not kept for drivers only.
-    package static func toolsVisible(_ data: Data?) -> Bool {
-        guard let data, let policy = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-        return policy["enabled"] as? Bool == true && (policy["clients"] as? String ?? "mcp") == "mcp"
-    }
-
-    private static func read(_ file: URL) -> (String?, Bool) {
+    private static func stamp(_ file: URL) -> String? {
         var info = stat()
-        guard stat(file.path, &info) == 0 else { return (nil, false) }
-        let stamp = "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec):\(info.st_size):\(info.st_ino)"
-        return (stamp, toolsVisible(try? Data(contentsOf: file)))
+        guard stat(file.path, &info) == 0 else { return nil }
+        return "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec):\(info.st_size):\(info.st_ino)"
     }
 
     package func start() {
@@ -377,15 +403,16 @@ package final class HandsToolsWatch: @unchecked Sendable {
         }
     }
 
-    private func check() {
-        var info = stat()
-        let now: String? = stat(policy.path, &info) == 0
-            ? "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec):\(info.st_size):\(info.st_ino)" : nil
-        guard now != stamp else { return }
-        let (next, shown) = Self.read(policy)
-        stamp = next
-        guard shown != visible else { return }
-        visible = shown
+    /// One tick: true when the policy's contents changed since the last one.
+    @discardableResult
+    package func check() -> Bool {
+        let now = Self.stamp(policy)
+        guard now != stamp else { return false }
+        stamp = now
+        let next = try? Data(contentsOf: policy)
+        guard next != contents else { return false }
+        contents = next
         changed()
+        return true
     }
 }

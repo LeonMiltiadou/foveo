@@ -111,29 +111,39 @@ final class HandsSettingsModel: ObservableObject {
             let chrome = await service.chromeConnected()
             self?.snapshot.chrome = chrome
         }
-        readAgents(hub: service.inbox.hub, handsOn: next.enabled)
+        readAgents(hub: service.inbox.hub, nodeOwned: service.inbox.isNodeOwned)
     }
 
     /// Agent configs can be large (`~/.claude.json`), so they are read off the main thread, one read at a time.
-    private func readAgents(hub: LocalHub?, handsOn: Bool) {
+    /// The rows are built when the read lands, against Hands as it is then, never as it was when the read began.
+    private func readAgents(hub: LocalHub?, nodeOwned: Bool) {
         guard !reading else { return }
         reading = true
         Task { [weak self] in
-            let rows = await Task.detached(priority: .utility) {
-                let connector = AgentConnector()
-                let store = LocalInboxStore(directory: LocalInboxStore.directory)
-                let token = try? BridgeClient(url: URL(string: BridgeSettings.defaultURL)!, manualToken: "", config: store.config).token
-                let configured = token.map { Set(connector.configuredAgents(token: $0).map(\.rawValue)) } ?? []
-                return HandsAgentRow.rows(detected: connector.detected().map(\.rawValue), configured: configured,
-                                          sessions: hub?.mcpClients() ?? [], handsOn: handsOn)
-            }.value
+            let found = await Self.agentInputs(hub: hub, nodeOwned: nodeOwned)
             guard let self else { return }
             self.reading = false
-            self.snapshot.agents = rows
+            self.snapshot.agents = HandsAgentRow.rows(detected: found.detected, configured: found.configured,
+                                                      sessions: found.sessions, handsOn: self.snapshot.enabled)
         }
     }
 
-    /// Adds Foveo to the agent's MCP config, the same way Settings → Connections does.
+    private nonisolated static func agentInputs(hub: LocalHub?, nodeOwned: Bool) async
+        -> (detected: [String], configured: Set<String>, sessions: [MCPClientSession]) {
+        let connector = AgentConnector()
+        let store = LocalInboxStore(directory: LocalInboxStore.directory)
+        let client = try? BridgeClient(url: URL(string: BridgeSettings.defaultURL)!, manualToken: "", config: store.config)
+        let configured = client.map { Set(connector.configuredAgents(token: $0.token).map(\.rawValue)) } ?? []
+        var sessions = hub?.mcpClients() ?? []
+        if hub == nil, nodeOwned, let names = try? await client?.connectedClients() {
+            // The Node daemon owns the port: it names its connected clients, but not what their tool lists hold.
+            sessions = names.map { MCPClientSession(id: $0, name: $0) }
+        }
+        return (connector.detected().map(\.rawValue), configured, sessions)
+    }
+
+    /// Adds Foveo to the agent's MCP config, the same way Settings → Connections does. The inbox lock can
+    /// wait, so the work runs off the main thread.
     func connect(_ name: String) {
         guard live else {
             if let index = snapshot.agents.firstIndex(where: { $0.name == name }) {
@@ -142,17 +152,23 @@ final class HandsSettingsModel: ObservableObject {
             return
         }
         guard Outside.allows("configure-agent"), let agent = AgentConnector.Agent(rawValue: name) else { return }
-        do {
-            let token = try LocalInboxStore(directory: LocalInboxStore.directory).prepare()
-            try AgentConnector().set(agent, enabled: true, token: token)
-            error = nil
-            agentNote = "Added Foveo to \(name). Open \(name), or start a new chat, to connect."
-        } catch let failure as AgentConfigError {
-            error = failure.errorDescription
-        } catch {
-            self.error = "Couldn’t update \(name). Check its settings file, or connect it in Settings → Connections."
+        Task { [weak self] in
+            let failure: String? = await Task.detached(priority: .userInitiated) {
+                do {
+                    let token = try LocalInboxStore(directory: LocalInboxStore.directory).prepare()
+                    try AgentConnector().set(agent, enabled: true, token: token)
+                    return nil
+                } catch let failure as AgentConfigError {
+                    return failure.errorDescription
+                } catch {
+                    return "Couldn’t update \(name). Check its settings file, or connect it in Settings → Connections."
+                }
+            }.value
+            guard let self else { return }
+            self.error = failure
+            if failure == nil { self.agentNote = "Added Foveo to \(name). Open \(name), or start a new chat, to connect." }
+            self.refresh()
         }
-        refresh()
     }
 
     func copyTestPrompt() {

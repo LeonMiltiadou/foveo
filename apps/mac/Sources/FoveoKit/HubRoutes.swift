@@ -25,8 +25,9 @@ final class HubRoutes {
     var provider: HubRouteProvider?
     // Accessed only on the hub queue. Never infer a reader from the most recent handshake.
     private var sessions: [String: MCPClientSession] = [:]
-    /// Open `GET /mcp` event streams, by session: where `notifications/tools/list_changed` goes.
-    private var streams: [String: HubEventStream] = [:]
+    /// Open `GET /mcp` event streams, by session: where `notifications/tools/list_changed` goes. Each keeps
+    /// a check of the token it was opened with, so a revoked device stops hearing anything.
+    private var streams: [String: (stream: HubEventStream, valid: () -> Bool)] = [:]
     /// MCP streams are capped below the hub's long-lived budget, so agents never crowd out Hands polls.
     static let maxMCPStreams = 6
 
@@ -44,7 +45,10 @@ final class HubRoutes {
     /// Tells every client holding a `GET /mcp` stream that its tool list changed. Hub queue only.
     func notifyToolsChanged() {
         let note = #"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#
-        for (id, stream) in streams where !stream.send(event: "message", data: note) { streams[id] = nil }
+        for (id, entry) in streams {
+            guard entry.valid() else { entry.stream.close(); streams[id] = nil; continue }
+            if !entry.stream.send(event: "message", data: note) { streams[id] = nil }
+        }
     }
 
     init(port: UInt16, store: LocalInboxStore, token: String) {
@@ -86,9 +90,12 @@ final class HubRoutes {
                 guard let provider else { return .response(.error(404)) }
                 return try provider.respond(to: request, principal: principal)
             }
-            if request.method == "POST", request.url.path == "/mcp", let provider,
-               let message = try? request.json(), let outcome = provider.mcp(message, principal: principal) {
-                return outcome
+            if request.method == "POST", request.url.path == "/mcp" {
+                // Any call counts as activity, Hands calls included, before either side answers it.
+                if let id = request.headers["mcp-session-id"], sessions[id] != nil { sessions[id]?.lastSeen = Date() }
+                if let provider, let message = try? request.json(), let outcome = provider.mcp(message, principal: principal) {
+                    return outcome
+                }
             }
             if request.method == "GET", request.url.path == "/mcp" { return mcpStream(request) }
             return .response(try respondToEyes(request, principal: principal))
@@ -153,6 +160,7 @@ final class HubRoutes {
         let bearer = auth.lowercased().hasPrefix("bearer ") ? String(auth.dropFirst(7)) : ""
         let legacy = path == "/mcp" ? nil : request.headers["x-pin-token"]
         let provided = request.headers["x-foveo-token"] ?? legacy ?? bearer
+        request.credential = provided
         let found: HubPrincipal?
         do { found = try principal(for: provided) } catch let error as HandsError { return .answered(HandsHub.response(error)) }
         guard let caller = found else { return refuse(401, "unauthorized", "Send Authorization: Bearer <token>.") }
@@ -180,20 +188,22 @@ final class HubRoutes {
         guard sessions[id] != nil, request.headers["accept"]?.contains("text/event-stream") == true else {
             return .response(.error(405))
         }
-        return .stream { [weak self] stream in self?.attach(stream, session: id) }
+        let provided = request.credential ?? ""
+        let valid: () -> Bool = { [weak self] in ((try? self?.principal(for: provided)) ?? nil) != nil }
+        return .stream { [weak self] stream in self?.attach(stream, session: id, valid: valid) }
     }
 
-    private func attach(_ stream: HubEventStream, session id: String) {
+    private func attach(_ stream: HubEventStream, session id: String, valid: @escaping () -> Bool) {
         guard sessions[id] != nil else { return stream.close() }
-        streams.removeValue(forKey: id)?.close()
+        streams.removeValue(forKey: id)?.stream.close()
         if streams.count >= Self.maxMCPStreams,
            let oldest = streams.keys.min(by: { (sessions[$0]?.lastSeen ?? .distantPast) < (sessions[$1]?.lastSeen ?? .distantPast) }) {
-            streams.removeValue(forKey: oldest)?.close()
+            streams.removeValue(forKey: oldest)?.stream.close()
         }
-        streams[id] = stream
+        streams[id] = (stream, valid)
         stream.comment("connected")
         stream.onEnd = { [weak self, weak stream] _ in
-            guard let self, let stream, self.streams[id] === stream else { return }
+            guard let self, let stream, self.streams[id]?.stream === stream else { return }
             self.streams[id] = nil
         }
     }
@@ -269,7 +279,6 @@ final class HubRoutes {
         case ("POST", "/mcp"):
             let message = try request.json()
             let id = request.headers["mcp-session-id"] ?? ""
-            if sessions[id] != nil { sessions[id]?.lastSeen = Date() }
             var mcp = InboxMCP(store: store, reader: sessions[id]?.name ?? "AI") { [self] in
                 let nonce = try pairing.createNonce()
                 return ("\(base)/pair#\(nonce)", HubPairing.nonceTTLMs)
@@ -277,10 +286,15 @@ final class HubRoutes {
             mcp.extraTools = provider?.mcpTools(for: principal) ?? []
             guard let reply = mcp.handle(message) else { return HubResponse(status: 202) }
             var response = try HubResponse.json(reply)
-            if message.string("method") == "tools/list", sessions[id] != nil,
+            if message.string("method") == "tools/list",
                let result = reply["result"] as? JSONObject, let tools = result["tools"] as? [JSONObject] {
                 // What this client now believes it can call: Hands tools, or not.
-                sessions[id]?.handsVisible = tools.contains { $0.string("name").hasPrefix("hands_") }
+                let hands = tools.contains { $0.string("name").hasPrefix("hands_") }
+                if sessions[id] != nil { sessions[id]?.handsVisible = hands }
+                // Only a caller allowed Hands at all tells us whether Hands was showing.
+                if principal.scopes.contains(.handsRead) || principal.scopes.contains(.handsRun) {
+                    provider?.servedTools(handsVisible: hands)
+                }
             }
             if message.string("method") == "initialize", reply["result"] != nil,
                let params = message["params"] as? JSONObject, let info = params["clientInfo"] as? JSONObject {
@@ -288,7 +302,7 @@ final class HubRoutes {
                 if !name.isEmpty {
                     if sessions.count >= 128, let oldest = sessions.min(by: { $0.value.lastSeen < $1.value.lastSeen }) {
                         sessions[oldest.key] = nil
-                        streams.removeValue(forKey: oldest.key)?.close()
+                        streams.removeValue(forKey: oldest.key)?.stream.close()
                     }
                     let key = UUID().uuidString
                     sessions[key] = MCPClientSession(id: key, name: name, version: Self.clean(info.trimmed("version")))
@@ -299,7 +313,7 @@ final class HubRoutes {
         case ("DELETE", "/mcp"):
             if let id = request.headers["mcp-session-id"] {
                 sessions[id] = nil
-                streams.removeValue(forKey: id)?.close()
+                streams.removeValue(forKey: id)?.stream.close()
             }
             return HubResponse(status: 204)
         case (_, "/mcp"): return .error(405)

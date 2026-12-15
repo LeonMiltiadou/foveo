@@ -174,6 +174,8 @@ final class HubRequest {
     var allowedOrigin: String?
     /// For a stream that outlives the request: false once the caller's token has expired or been revoked.
     var revalidate: (() -> Bool)?
+    /// The token the caller sent, once admitted. Read only on the hub queue.
+    var credential: String?
 
     func append(_ chunk: Data) throws -> Bool {
         if !headersParsed {

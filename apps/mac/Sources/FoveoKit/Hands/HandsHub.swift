@@ -85,6 +85,16 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     /// Notices a Hands on/off flip now rather than on the next tick.
     func checkTools() { async { self.checkToolsOnQueue() } }
 
+    /// A client was just served a list taken between two ticks. Move the baseline to what it saw, telling
+    /// everyone else if that differs, so a later flip back is never missed.
+    func servedTools(handsVisible: Bool) {
+        async {
+            guard let last = self.lastToolsVisible, last != handsVisible else { return }
+            self.lastToolsVisible = handsVisible
+            for observer in self.toolsObservers { observer() }
+        }
+    }
+
     private func checkToolsOnQueue() {
         let visible = toolsVisible
         guard let last = lastToolsVisible, last != visible else { lastToolsVisible = visible; return }

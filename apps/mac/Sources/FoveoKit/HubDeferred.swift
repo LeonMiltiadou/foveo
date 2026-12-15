@@ -52,12 +52,15 @@ protocol HubRouteProvider: AnyObject, Sendable {
     func mcp(_ message: JSONObject, principal: HubPrincipal) -> HubOutcome?
     /// Calls `changed` (from any queue) whenever the extra tools come or go.
     func observeTools(_ changed: @escaping @Sendable () -> Void)
+    /// A client was just handed a tool list with (or without) the extra tools.
+    func servedTools(handsVisible: Bool)
 }
 
 extension HubRouteProvider {
     func mcpTools(for principal: HubPrincipal) -> [JSONObject] { [] }
     func mcp(_ message: JSONObject, principal: HubPrincipal) -> HubOutcome? { nil }
     func observeTools(_ changed: @escaping @Sendable () -> Void) {}
+    func servedTools(handsVisible: Bool) {}
 }
 
 /// A connection held open for a deferred answer.
