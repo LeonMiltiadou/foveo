@@ -237,7 +237,7 @@ struct HandsTests {
 
     /// Runs the sample-form scenarios in the `foveo-hands-lab` host: a launched app, which is what macOS
     /// needs before it serves a process's own Accessibility tree. One line of JSON per scenario.
-    private func lab(_ scenarios: [String] = []) throws -> [String: JSONObject] {
+    private func lab(_ scenarios: [String] = []) async throws -> [String: JSONObject] {
         let process = Process()
         process.executableURL = DevApp.root.appendingPathComponent(".build/debug/foveo-hands-lab")
         process.arguments = scenarios
@@ -245,8 +245,16 @@ struct HandsTests {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        // Waiting happens off the main actor: these tests are main-actor, and a blocking read here would
+        // hold every other test behind the host for as long as it runs.
+        let reader = output.fileHandleForReading
+        let data: Data = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                let data = reader.readDataToEndOfFile()
+                process.waitUntilExit()
+                continuation.resume(returning: data)
+            }
+        }
         #expect(process.terminationStatus == 0)
         var results = [String: JSONObject]()
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
@@ -255,8 +263,8 @@ struct HandsTests {
         return results
     }
 
-    @Test(.timeLimit(.minutes(2))) func plansOnANativeWindowThroughRealAccessibility() throws {
-        let results = try lab()
+    @Test(.timeLimit(.minutes(2))) func plansOnANativeWindowThroughRealAccessibility() async throws {
+        let results = try await lab()
 
         // Eight steps, one call: fill, fill, choose, tick, press, wait, check, focus. No clipboard at all.
         let eight = try #require(results["eight"])
@@ -319,8 +327,8 @@ struct HandsTests {
     }
 
     /// Settings > Hands > Try it on a sample, in its own host so it runs beside the other lab test.
-    @Test(.timeLimit(.minutes(2))) func tryItOnASampleFillsTheWholeForm() throws {
-        let results = try lab(HandsLabHarness.rehearsalScenarios)
+    @Test(.timeLimit(.minutes(2))) func tryItOnASampleFillsTheWholeForm() async throws {
+        let results = try await lab(HandsLabHarness.rehearsalScenarios)
         // Started the way the button starts it, with the window only just on screen: the whole form is
         // filled and saved (it used to end at once, "window closed").
         let rehearsal = try #require(results["rehearsal"])
