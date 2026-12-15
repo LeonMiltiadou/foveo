@@ -10,6 +10,9 @@ import { offersTailscalePair, verifyTailscale } from './tailscale.js';
 import { Devices } from './devices.js';
 import { createPinMcpServer, devicePairing } from './server.js';
 import { normalizeBatchId, type PinStore } from './store.js';
+import { HandsHub } from './hands/hub.js';
+import { handleHandsRequest, isLocalRequest } from './hands/routes.js';
+import { handsToolsVisible, registerHandsTools } from './hands/tools.js';
 import type {
   DispatchTarget,
   DispatchWebhookPayload,
@@ -177,6 +180,7 @@ export interface BridgeHandle {
   port: number;
   host: string;
   pairing?: PairingManager;
+  hands?: HandsHub;
   close: () => Promise<void>;
 }
 
@@ -335,6 +339,7 @@ class HttpError extends Error {
 export interface BridgeServerContext {
   server: http.Server;
   pairing: PairingManager;
+  hands: HandsHub;
   closeTransports: () => Promise<void>;
 }
 
@@ -356,6 +361,9 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
   const targetsUrl = options.targetsUrl?.trim() ? options.targetsUrl.trim().replace(/\/+$/, '') : undefined;
   const targetsToken = options.targetsToken?.trim() || undefined;
   const activeTransports = new Set<StreamableHTTPServerTransport>();
+  const hands = new HandsHub(store.paths.baseDir);
+  // Hands answers only this machine unless the user allows paired devices.
+  const publicMode = Boolean(options.publicUrl) || !['127.0.0.1', 'localhost', '::1'].includes(host);
 
   const server = http.createServer(async (req, res) => {
     const addr = server.address();
@@ -370,6 +378,13 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
     }
     const pathname = reqUrl.pathname;
     const bridgeUrl = `http://${host}:${actualPort}`;
+
+    if (pathname.startsWith('/v1/hands/')) {
+      await handleHandsRequest(req, res, reqUrl, {
+        hub: hands, store, publicMode, verifyAdmin: (provided) => verifyToken(token, provided),
+      });
+      return;
+    }
 
     // Cryptographic listener identity check so local CLI clients verify the bridge before sending X-Foveo-Token
     if (pathname === '/identify' && req.method === 'GET') {
@@ -554,6 +569,8 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         pairDevice: admin ? devicePairing(pairing, options.publicUrl ?? bridgeUrl) : undefined,
         reader: () => reader,
       });
+      const local = !publicMode && isLocalRequest(req);
+      registerHandsTools(mcpServer, (name, args) => hands.callTool(name, args), () => handsToolsVisible(hands.policy(), local));
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
       });
@@ -900,7 +917,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
     await Promise.all(closing);
   };
 
-  return { server, pairing, closeTransports };
+  return { server, pairing, hands, closeTransports };
 }
 
 export function createBridgeServer(options: StartBridgeOptions): http.Server {
@@ -1019,7 +1036,9 @@ export async function startBridge(options: StartBridgeOptions): Promise<BridgeHa
         port: boundPort,
         host,
         pairing: ctx.pairing,
+        hands: ctx.hands,
         close: async () => {
+          ctx.hands.close();
           await ctx.closeTransports();
           await new Promise<void>((done, fail) => {
             ctx.server.close((closeErr) => (closeErr ? fail(closeErr) : done()));

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { probeExistingBridge, requestPairCodeFromRunningBridge, requestPairNonceFromRunningBridge, startBridge, type BridgeHandle } from './bridge.js';
 import {
@@ -20,6 +22,10 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { Clients } from './clients.js';
 import { createPinMcpServer, devicePairing, type PairDevice } from './server.js';
 import { PinStore } from './store.js';
+import { getFlagValues } from './args.js';
+import { runHandsCli } from './hands/cli.js';
+import { handsPaths, readPolicy } from './hands/policy.js';
+import { handsToolsVisible, registerHandsTools } from './hands/tools.js';
 
 function printHelp(): void {
   const source = isSourceCheckout();
@@ -36,6 +42,7 @@ function printHelp(): void {
       '  foveo pair [flags]    Get a short pairing code, Mac link and local Chrome link',
       '  foveo devices         List paired devices on the running bridge',
       '  foveo revoke <id>     Remove one paired device immediately',
+      '  foveo hands <command> Drive pages through Foveo Hands (off by default; foveo hands --help)',
       '  foveo --daemon        Run persistent HTTP bridge + Streamable HTTP /mcp endpoint (no stdio)',
       '  foveo --setup         Print pairing token and manual MCP config snippets',
       '  foveo --print-token   Print only the local pairing token',
@@ -115,24 +122,6 @@ function printSetup(token: string, port: number, configPath: string): void {
       '',
     ].join('\n'),
   );
-}
-
-function getFlagValues(args: string[], flagName: string): string[] {
-  const values: string[] = [];
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (arg === flagName) {
-      const next = args[i + 1];
-      if (!next || next.startsWith('-')) {
-        throw new Error(`Missing value for ${flagName}`);
-      }
-      values.push(next);
-      i += 1;
-    } else if (arg.startsWith(`${flagName}=`)) {
-      values.push(arg.slice(flagName.length + 1));
-    }
-  }
-  return values;
 }
 
 function parsePortOverride(args: string[]): number | undefined {
@@ -321,13 +310,18 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const subcommand = args[0] && !args[0].startsWith('-') ? args[0] : null;
 
-  if (args.includes('--help') || args.includes('-h') || subcommand === 'help') {
+  if (subcommand !== 'hands' && (args.includes('--help') || args.includes('-h') || subcommand === 'help')) {
     printHelp();
     return;
   }
 
   const portOverride = parsePortOverride(args);
   const port = resolvePort(portOverride);
+
+  if (subcommand === 'hands') {
+    await runHandsCli(args, port);
+    return;
+  }
 
   if (subcommand === 'devices' || subcommand === 'revoke') {
     const id = subcommand === 'revoke' ? args[1] : undefined;
@@ -628,6 +622,17 @@ async function main(): Promise<void> {
     reader: () => clients.touch(session),
     pairDevice: handlePairDevice,
   });
+  const handsTools = registerHandsTools(mcpServer, async (name, handsArgs) => {
+    if (currentBridge.hands) return await currentBridge.hands.callTool(name, handsArgs);
+    // Plans live in the process that owns the bridge, so a second window forwards to it.
+    if (sharedFailed) connectSharedClient();
+    if (!shared) return { isError: true, content: [{ type: 'text', text: 'Start a Foveo bridge to use Hands.' }] };
+    const client = await shared;
+    return (await client.callTool({ name, arguments: handsArgs as Record<string, unknown> })) as CallToolResult;
+  }, () => handsToolsVisible(readPolicy(paths.baseDir).policy, !publicUrl));
+  const handsPolicyFile = handsPaths(paths.baseDir).policy;
+  fs.watchFile(handsPolicyFile, { interval: 1000, persistent: false }, () => handsTools.sync());
+
   mcpServer.server.oninitialized = () => {
     const info = mcpServer.server.getClientVersion();
     if (!info) return;
@@ -648,6 +653,7 @@ async function main(): Promise<void> {
       clearInterval(failoverTimer);
       failoverTimer = undefined;
     }
+    fs.unwatchFile(handsPolicyFile);
     if (shared) {
       await shared.then((c) => c.close()).catch(() => {});
     }

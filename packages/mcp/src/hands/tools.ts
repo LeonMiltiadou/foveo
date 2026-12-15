@@ -1,0 +1,32 @@
+import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { HANDS_TOOLS, type Policy } from './generated.js';
+
+export type HandsToolCall = (name: string, args: unknown) => Promise<CallToolResult>;
+
+/** Hands tools appear only while Hands is on and MCP clients may drive it. */
+export function handsToolsVisible(policy: Policy, local: boolean): boolean {
+  return policy.enabled && policy.clients === 'mcp' && (local || policy.allowRemote);
+}
+
+/**
+ * Registers the four generated Hands tools. Hidden tools are left out of tools/list entirely, so
+ * with Hands off (the default) or in driver-only mode an agent sees only the Eyes tools.
+ */
+export function registerHandsTools(server: McpServer, call: HandsToolCall, visible: () => boolean): { sync: () => void } {
+  const tools: RegisteredTool[] = HANDS_TOOLS.map((tool) =>
+    server.registerTool(
+      tool.name,
+      { title: tool.title, description: tool.description, inputSchema: tool.input },
+      async (args: unknown) => call(tool.name, args),
+    ));
+  const sync = () => {
+    const show = visible();
+    for (const tool of tools) {
+      if (show && !tool.enabled) tool.enable();
+      else if (!show && tool.enabled) tool.disable();
+    }
+  };
+  sync();
+  return { sync };
+}
