@@ -3,14 +3,32 @@ import Network
 
 /// One request per connection. The listener, connections, pairing state and store operations
 /// all run on the same queue. No capture decoding, file locking or I/O on the main actor.
+///
+/// A route may answer at once, park its connection until it has an answer (a long poll), or turn the
+/// connection into an event stream. Parked and streaming connections are counted apart from ordinary
+/// requests, so they can never crowd out a health check, a capture or a stop.
 final class LocalHub: @unchecked Sendable {
     let store: LocalInboxStore
+    let limits: HubLimits
     private let queue = DispatchQueue(label: "foveo.local-inbox")
     private var listener: NWListener?
-    private var connections = [ObjectIdentifier: NWConnection]()
+    private var links = [ObjectIdentifier: HubLink]()
     private var routes: HubRoutes?
+    private var provider: HubRouteProvider?
 
-    init(directory: URL) { store = LocalInboxStore(directory: directory) }
+    init(directory: URL, limits: HubLimits = .standard) {
+        store = LocalInboxStore(directory: directory)
+        self.limits = limits
+    }
+
+    /// Where `/v1/hands/*` is answered once Hands is served from Swift. Until a provider is installed
+    /// those routes check origin, token and scope, then answer 404.
+    func install(_ provider: HubRouteProvider?) {
+        queue.sync {
+            self.provider = provider
+            routes?.provider = provider
+        }
+    }
 
     // NWListener can deliver multiple terminal states. Consume the continuation once on queue.
     private final class Startup: @unchecked Sendable {
@@ -45,6 +63,7 @@ final class LocalHub: @unchecked Sendable {
                                 return
                             }
                             let routes = HubRoutes(port: port, store: self.store, token: token)
+                            routes.provider = self.provider
                             self.routes = routes
                             pending.resume(returning: routes.base)
                         case .failed, .cancelled, .waiting:
@@ -64,43 +83,61 @@ final class LocalHub: @unchecked Sendable {
         queue.sync {
             listener?.cancel()
             listener = nil
-            for connection in connections.values { connection.cancel() }
-            connections.removeAll()
+            for link in Array(links.values) { link.close(.shutdown) }
+            links.removeAll()
             routes = nil
         }
     }
 
+    private var shortCount: Int { links.values.filter { $0.phase == .reading || $0.phase == .responding }.count }
+    private var longCount: Int { links.values.filter { $0.phase == .parked || $0.phase == .streaming }.count }
+
     private func accept(_ connection: NWConnection) {
-        guard connections.count < 32, listener != nil else { connection.cancel(); return }
-        let id = ObjectIdentifier(connection)
-        connections[id] = connection
-        connection.stateUpdateHandler = { [weak self] state in
+        guard shortCount < limits.shortConnections, listener != nil else { connection.cancel(); return }
+        let link = HubLink(connection, queue: queue, limits: limits)
+        let id = ObjectIdentifier(link)
+        links[id] = link
+        link.onClosed = { [weak self] in self?.links.removeValue(forKey: id) }
+        connection.stateUpdateHandler = { [weak link] state in
             switch state {
-            case .failed, .cancelled: self?.connections.removeValue(forKey: id)
+            case .failed, .cancelled: link?.close(.disconnected)
             default: break
             }
         }
         connection.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + 30) { [weak connection] in connection?.cancel() }
-        receive(connection, HubRequest())
+        link.armDeadline()
+        receive(link, HubRequest())
     }
 
-    private func receive(_ connection: NWConnection, _ request: HubRequest) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] chunk, _, done, error in
-            guard let self, let routes = self.routes, error == nil, let chunk else { connection.cancel(); return }
-            let response: HubResponse
+    private func receive(_ link: HubLink, _ request: HubRequest) {
+        link.connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self, weak link] chunk, _, done, error in
+            guard let self, let link, link.phase == .reading else { return }
+            guard let routes = self.routes, error == nil, let chunk else { link.close(.disconnected); return }
+            let outcome: HubOutcome
             do {
                 if try request.append(chunk) {
-                    response = try routes.respond(to: request)
+                    outcome = try routes.respond(to: request)
                 } else if !done {
-                    return self.receive(connection, request)
-                } else { response = .error(400) }
-            } catch BridgeError.batchLimit { response = .error(413) }
-            catch InboxError.busy { response = .error(503) }
-            catch { response = .error(400) }
-            connection.send(content: response.bytes(origin: request.allowedOrigin), completion: .contentProcessed { _ in
-                connection.cancel()
-            })
+                    return self.receive(link, request)
+                } else { outcome = .response(.error(400)) }
+            } catch BridgeError.batchLimit { outcome = .response(.error(413)) }
+            catch InboxError.busy { outcome = .response(.error(503)) }
+            catch { outcome = .response(.error(400)) }
+            link.allowedOrigin = request.allowedOrigin
+            self.deliver(outcome, on: link)
+        }
+    }
+
+    private func deliver(_ outcome: HubOutcome, on link: HubLink) {
+        switch outcome {
+        case .response(let response):
+            link.respond(response)
+        case .parked(let timeout, let timeoutResponse, let attach):
+            guard longCount < limits.longLived else { return link.respond(.error(503)) }
+            link.park(timeout: timeout, timeoutResponse: timeoutResponse, attach: attach)
+        case .stream(let attach):
+            guard longCount < limits.longLived else { return link.respond(.error(503)) }
+            link.stream(attach: attach)
         }
     }
 }
@@ -241,12 +278,14 @@ struct HubResponse {
         return (try? json(["ok": false, "error": message], status)) ?? Self(status: status)
     }
 
-    func bytes(origin: String?) -> Data {
+    /// The status line and headers. A stream has no length: it ends when the connection closes.
+    func head(origin: String?, length: Int?) -> String {
         let mime = contentType ?? "\(html ? "text/html" : "application/json"); charset=utf-8"
-        var lines = ["HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))",
-                     "Content-Length: \(body.count)", "Connection: close", "Cache-Control: no-store",
-                     "Content-Type: \(mime)",
-                     "Referrer-Policy: no-referrer", "X-Frame-Options: DENY", "X-Content-Type-Options: nosniff"]
+        var lines = ["HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))"]
+        if let length { lines.append("Content-Length: \(length)") }
+        lines += ["Connection: close", "Cache-Control: no-store",
+                  "Content-Type: \(mime)",
+                  "Referrer-Policy: no-referrer", "X-Frame-Options: DENY", "X-Content-Type-Options: nosniff"]
         if let sessionID { lines.append("Mcp-Session-Id: \(sessionID)") }
         if html { lines.append("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'") }
         if let origin {
@@ -254,6 +293,8 @@ struct HubResponse {
                       "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS",
                       "Access-Control-Allow-Headers: Content-Type, X-Foveo-Token, X-Pin-Token, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID"]
         }
-        return Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8) + body
+        return lines.joined(separator: "\r\n") + "\r\n\r\n"
     }
+
+    func bytes(origin: String?) -> Data { Data(head(origin: origin, length: body.count).utf8) + body }
 }
