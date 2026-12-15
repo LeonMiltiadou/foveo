@@ -124,15 +124,13 @@ final class HandsSettingsModel: ObservableObject {
         let rehearsal = HandsService.shared.rehearsal
         rehearsing = true
         rehearsalNote = "Watch the pill at the top. Move the mouse to take over, press Resume, or press Esc twice to stop."
-        rehearsal.finished = { [weak self] status in
+        rehearsal.finished = { [weak self] outcome in
             self?.rehearsing = false
-            self?.rehearsalNote = switch status {
-            case "done": "Done. That is all a plan looks like."
-            case "stopped_by_user": "Stopped. Nothing after that step ran."
-            default: "The sample ended early (\(status))."
-            }
+            self?.rehearsalNote = outcome.message
         }
         rehearsal.start()
+        // Nothing started (no Accessibility): the note says why, and Settings is one click away.
+        if !rehearsal.isRunning { rehearsing = false }
     }
 }
 
