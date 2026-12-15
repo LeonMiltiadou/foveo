@@ -1,0 +1,422 @@
+import AppKit
+import ApplicationServices
+import Carbon
+import FoveoAtomics
+
+/// One lock-free 64-bit cell.
+final class HandsAtomic: @unchecked Sendable {
+    private let cell: OpaquePointer
+
+    init(_ initial: Int64 = 0) { cell = foveo_atomic_create(initial) }
+    deinit { foveo_atomic_destroy(cell) }
+
+    var value: Int64 {
+        get { foveo_atomic_load(cell) }
+        set { foveo_atomic_store(cell, newValue) }
+    }
+
+    @discardableResult func exchange(_ value: Int64) -> Int64 { foveo_atomic_exchange(cell, value) }
+    @discardableResult func compareExchange(_ expected: Int64, _ desired: Int64) -> Bool {
+        foveo_atomic_compare_exchange(cell, expected, desired)
+    }
+
+    var double: Double {
+        get { Double(bitPattern: UInt64(bitPattern: value)) }
+        set { value = Int64(bitPattern: newValue.bitPattern) }
+    }
+}
+
+enum HandsClockNs {
+    static func now() -> Int64 { Int64(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) }
+}
+
+/// The stop gate. The takeover tap writes it, the executor reads it before every step and between the
+/// down and up of every gesture. Nothing queues behind it: a closed gate means no new effect starts.
+final class HandsGate: @unchecked Sendable {
+    enum State: Int64 { case idle = 0, running, asking, pausedByYou, pausedByAgent, stoppedByYou, stoppedByAgent }
+
+    private let state = HandsAtomic(State.idle.rawValue)
+    /// 1 while a step is being carried out: only then does human input pause the plan.
+    /// 1 while a step is being dispatched, for the tests and the log; a takeover mid-step makes it `unknown`.
+    let acting = HandsAtomic(0)
+    let lastEsc = HandsAtomic(0)
+    /// Why it last paused or stopped, as a small code (see `Reason`).
+    let reason = HandsAtomic(0)
+    /// The pointer where the plan last left it, in global display points.
+    let anchorX = HandsAtomic(0), anchorY = HandsAtomic(0), anchored = HandsAtomic(0)
+    /// The pill's frame in global display points (top-left origin): clicks there are the pill's own.
+    let pillX = HandsAtomic(0), pillY = HandsAtomic(0), pillW = HandsAtomic(0), pillH = HandsAtomic(0)
+
+    enum Reason: Int64 {
+        case none = 0, pointer, click, scroll, key, escape, doubleEscape, pill, agent, accessibilityRevoked, hotkey
+
+        var text: String {
+            switch self {
+            case .none: "pause"
+            case .pointer: "pointer"
+            case .click: "click"
+            case .scroll: "scroll"
+            case .key: "key"
+            case .escape: "escape"
+            case .doubleEscape: "double_escape"
+            case .pill: "pill"
+            case .agent: "agent"
+            case .accessibilityRevoked: "accessibility_revoked"
+            case .hotkey: "hotkey"
+            }
+        }
+    }
+
+    var current: State { State(rawValue: state.value) ?? .idle }
+    var isRunning: Bool { current == .running }
+    var isPaused: Bool { current == .pausedByYou || current == .pausedByAgent }
+    var isStopped: Bool { current == .stoppedByYou || current == .stoppedByAgent }
+    var lastReason: Reason { Reason(rawValue: reason.value) ?? .none }
+
+    func begin() {
+        state.value = State.running.rawValue
+        acting.value = 0
+        lastEsc.value = 0
+        reason.value = 0
+        anchorAtPointer()
+    }
+
+    /// Starts movement tracking from where the pointer is now, so the first real move already counts.
+    func anchorAtPointer() {
+        if let here = CGEvent(source: nil)?.location { anchor(here) } else { anchored.value = 0 }
+    }
+
+    func end() {
+        state.value = State.idle.rawValue
+        acting.value = 0
+    }
+
+    /// The person took over. Only a running or asking plan pauses; a stop always wins.
+    @discardableResult
+    func pauseByYou(_ why: Reason) -> Bool {
+        for from in [State.running, .asking] where state.compareExchange(from.rawValue, State.pausedByYou.rawValue) {
+            reason.value = why.rawValue
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
+    func pauseByAgent() -> Bool {
+        for from in [State.running, .asking] where state.compareExchange(from.rawValue, State.pausedByAgent.rawValue) {
+            reason.value = Reason.agent.rawValue
+            return true
+        }
+        return false
+    }
+
+    func stop(byYou: Bool, _ why: Reason) {
+        let current = self.current
+        guard current != .idle, current != .stoppedByYou, current != .stoppedByAgent else { return }
+        state.value = (byYou ? State.stoppedByYou : .stoppedByAgent).rawValue
+        reason.value = why.rawValue
+    }
+
+    /// Only the person's Resume (a pill button) comes back from a pause.
+    @discardableResult
+    func resume() -> Bool {
+        for from in [State.pausedByYou, .pausedByAgent] where state.compareExchange(from.rawValue, State.running.rawValue) {
+            anchorAtPointer()
+            return true
+        }
+        return false
+    }
+
+    @discardableResult func ask() -> Bool { state.compareExchange(State.running.rawValue, State.asking.rawValue) }
+    @discardableResult func answered() -> Bool { state.compareExchange(State.asking.rawValue, State.running.rawValue) }
+
+    func anchor(_ point: CGPoint) {
+        anchorX.double = Double(point.x)
+        anchorY.double = Double(point.y)
+        anchored.value = 1
+    }
+
+    func setPill(_ frame: CGRect?) {
+        pillW.double = Double(frame?.width ?? 0)
+        pillH.double = Double(frame?.height ?? 0)
+        pillX.double = Double(frame?.minX ?? 0)
+        pillY.double = Double(frame?.minY ?? 0)
+    }
+
+    func pillContains(_ point: CGPoint) -> Bool {
+        let w = pillW.double, h = pillH.double
+        guard w > 0, h > 0 else { return false }
+        return CGRect(x: pillX.double, y: pillY.double, width: w, height: h).insetBy(dx: -4, dy: -4).contains(point)
+    }
+
+    /// Classifies one input event the tap saw, and moves the gate. Lock-free: loads and stores only.
+    /// Returns what it decided, for the tests.
+    enum Verdict: Equatable { case ours, ignored, paused(Reason), stopped }
+
+    @discardableResult
+    func observe(type: CGEventType, event: CGEvent, now: Int64 = HandsClockNs.now()) -> Verdict {
+        if HandsSynthetic.isOurs(event, now: now) { return .ours }
+        let current = self.current
+        guard current != .idle, current != .stoppedByYou, current != .stoppedByAgent else { return .ignored }
+        let location = event.location
+        switch type {
+        case .keyDown:
+            let code = event.getIntegerValueField(.keyboardEventKeycode)
+            let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            if code == Int64(kVK_Escape), !repeated {
+                let last = lastEsc.exchange(now)
+                if last > 0, now - last <= 500_000_000 {
+                    stop(byYou: true, .doubleEscape)
+                    return .stopped
+                }
+                return pauseByYou(.escape) ? .paused(.escape) : .ignored
+            }
+            guard current == .running else { return .ignored }
+            return pauseByYou(.key) ? .paused(.key) : .ignored
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            if pillContains(location) { return .ignored }
+            guard current == .running else { return .ignored }
+            return pauseByYou(.click) ? .paused(.click) : .ignored
+        case .scrollWheel:
+            if pillContains(location) { return .ignored }
+            guard current == .running else { return .ignored }
+            return pauseByYou(.scroll) ? .paused(.scroll) : .ignored
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            if anchored.value == 0 {
+                anchor(location)
+                return .ignored
+            }
+            let dx = Double(location.x) - anchorX.double, dy = Double(location.y) - anchorY.double
+            guard dx * dx + dy * dy > 16 else { return .ignored }
+            guard current == .running else {
+                // Asking or paused: the person is meant to move (to the pill, or to work). Follow the pointer.
+                anchor(location)
+                return .ignored
+            }
+            return pauseByYou(.pointer) ? .paused(.pointer) : .ignored
+        default:
+            return .ignored
+        }
+    }
+}
+
+/// Foveo's own synthetic input: a private event source whose every event carries a random per-launch
+/// tag. An event counts as Foveo's only if the tag matches and Foveo posted within the last 50 ms.
+final class HandsSynthetic: @unchecked Sendable {
+    /// Random each launch, never zero, never published: a constant in an open-source repo is no identity.
+    static let tag: Int64 = {
+        var value: Int64 = 0
+        while value == 0 { value = Int64.random(in: Int64.min...Int64.max) }
+        return value
+    }()
+    static let lastPost = HandsAtomic(0)
+    static let window: Int64 = 50_000_000
+
+    static func isOurs(_ event: CGEvent, now: Int64 = HandsClockNs.now()) -> Bool {
+        guard event.getIntegerValueField(.eventSourceUserData) == tag else { return false }
+        let posted = lastPost.value
+        return posted > 0 && now - posted <= window && now >= posted - window
+    }
+
+    private let source: CGEventSource?
+
+    init() {
+        source = CGEventSource(stateID: .privateState)
+        source?.localEventsSuppressionInterval = 0
+        source?.userData = Self.tag
+    }
+
+    /// Tags an event and notes the moment, just before it is posted.
+    @discardableResult
+    func stamp(_ event: CGEvent) -> CGEvent {
+        event.setIntegerValueField(.eventSourceUserData, value: Self.tag)
+        Self.lastPost.value = HandsClockNs.now()
+        return event
+    }
+
+    /// Posts one event, to a process when given (keys reach its key window without activating it).
+    func post(_ event: CGEvent, pid: pid_t? = nil) {
+        stamp(event)
+        if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
+    }
+
+    func move(to point: CGPoint) -> CGEvent? {
+        CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)
+    }
+
+    func mouse(_ type: CGEventType, at point: CGPoint) -> CGEvent? {
+        CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+    }
+
+    func key(_ code: CGKeyCode, down: Bool, flags: CGEventFlags = []) -> CGEvent? {
+        let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+        event?.flags = flags
+        return event
+    }
+
+    /// Unicode key events, each carrying at most `limit` UTF-16 units and never splitting a surrogate
+    /// pair (and, where it fits, never splitting a grapheme such as a flag or a family emoji).
+    static func chunks(_ text: String, limit: Int = 20) -> [[UniChar]] {
+        var out = [[UniChar]]()
+        var current = [UniChar]()
+        func flush() { if !current.isEmpty { out.append(current); current = [] } }
+        for character in text {
+            let units = Array(String(character).utf16)
+            if units.count > limit {
+                flush()
+                for scalar in character.unicodeScalars {
+                    let piece = Array(String(scalar).utf16)
+                    if current.count + piece.count > limit { flush() }
+                    current += piece
+                }
+                continue
+            }
+            if current.count + units.count > limit { flush() }
+            current += units
+        }
+        flush()
+        return out
+    }
+
+    func unicode(_ units: [UniChar], down: Bool) -> CGEvent? {
+        let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+        units.withUnsafeBufferPointer { event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
+        return event
+    }
+
+    /// A key such as "Control+Shift+a" or "Enter", as a key code and modifier flags.
+    static func parse(_ key: String) -> (CGKeyCode, CGEventFlags)? {
+        var flags = CGEventFlags()
+        let parts = key.split(separator: "+").map(String.init)
+        for modifier in parts.dropLast() {
+            switch modifier {
+            case "Control": flags.insert(.maskControl)
+            case "Alt": flags.insert(.maskAlternate)
+            case "Shift": flags.insert(.maskShift)
+            case "Meta": flags.insert(.maskCommand)
+            default: return nil
+            }
+        }
+        guard let base = parts.last, let code = keyCodes[base] ?? keyCodes[base.lowercased()] else { return nil }
+        if base.count == 1, base.uppercased() == base, base.lowercased() != base { flags.insert(.maskShift) }
+        return (code, flags)
+    }
+
+    private static let keyCodes: [String: CGKeyCode] = {
+        var map: [String: Int] = [
+            "a": kVK_ANSI_A, "b": kVK_ANSI_B, "c": kVK_ANSI_C, "d": kVK_ANSI_D, "e": kVK_ANSI_E, "f": kVK_ANSI_F,
+            "g": kVK_ANSI_G, "h": kVK_ANSI_H, "i": kVK_ANSI_I, "j": kVK_ANSI_J, "k": kVK_ANSI_K, "l": kVK_ANSI_L,
+            "m": kVK_ANSI_M, "n": kVK_ANSI_N, "o": kVK_ANSI_O, "p": kVK_ANSI_P, "q": kVK_ANSI_Q, "r": kVK_ANSI_R,
+            "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U, "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X,
+            "y": kVK_ANSI_Y, "z": kVK_ANSI_Z,
+            "0": kVK_ANSI_0, "1": kVK_ANSI_1, "2": kVK_ANSI_2, "3": kVK_ANSI_3, "4": kVK_ANSI_4, "5": kVK_ANSI_5,
+            "6": kVK_ANSI_6, "7": kVK_ANSI_7, "8": kVK_ANSI_8, "9": kVK_ANSI_9,
+            "Enter": kVK_Return, "Tab": kVK_Tab, "Escape": kVK_Escape, "Backspace": kVK_Delete, "Delete": kVK_ForwardDelete,
+            "Space": kVK_Space, "ArrowUp": kVK_UpArrow, "ArrowDown": kVK_DownArrow, "ArrowLeft": kVK_LeftArrow,
+            "ArrowRight": kVK_RightArrow, "Home": kVK_Home, "End": kVK_End, "PageUp": kVK_PageUp, "PageDown": kVK_PageDown,
+            "F1": kVK_F1, "F2": kVK_F2, "F3": kVK_F3, "F4": kVK_F4, "F5": kVK_F5, "F6": kVK_F6, "F7": kVK_F7,
+            "F8": kVK_F8, "F9": kVK_F9, "F10": kVK_F10, "F11": kVK_F11, "F12": kVK_F12,
+        ]
+        for (letter, code) in map where letter.count == 1 && letter.first!.isLetter { map[letter.uppercased()] = code }
+        return map.mapValues { CGKeyCode($0) }
+    }()
+}
+
+/// The takeover tap: `.cgSessionEventTap` at the head, alive only while a plan runs. It needs only the
+/// Accessibility permission: `.listenOnly` when listening is already allowed, otherwise `.defaultTap` as a
+/// pure pass-through. It never blocks or changes an event; it only moves the gate.
+final class HandsTakeover: @unchecked Sendable {
+    let gate: HandsGate
+    private var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+    private var thread: Thread?
+    private var runLoop: CFRunLoop?
+    private(set) var listenOnly = false
+    private let lock = NSLock()
+
+    init(gate: HandsGate) { self.gate = gate }
+
+    var isActive: Bool { lock.withLock { tap != nil } }
+
+    private static let mask: CGEventMask = {
+        let types: [CGEventType] = [.keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel,
+                                    .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        return types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+    }()
+
+    /// Starts the tap. False when Accessibility is not granted (the pill and the hotkey still stop).
+    @discardableResult
+    func start() -> Bool {
+        if isActive { return true }
+        guard AXIsProcessTrusted() else { return false }
+        let listen = CGPreflightListenEventAccess()
+        let callback: CGEventTapCallBack = { _, type, event, info in
+            guard let info else { return Unmanaged.passUnretained(event) }
+            let takeover = Unmanaged<HandsTakeover>.fromOpaque(info).takeUnretainedValue()
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                takeover.reenable()
+                return Unmanaged.passUnretained(event)
+            }
+            takeover.gate.observe(type: type, event: event)
+            return Unmanaged.passUnretained(event)
+        }
+        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+                                           options: listen ? .listenOnly : .defaultTap, eventsOfInterest: Self.mask,
+                                           callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
+            Log.app.error("hands.tap.failed")
+            return false
+        }
+        let loopSource = CFMachPortCreateRunLoopSource(nil, port, 0)
+        lock.withLock {
+            tap = port
+            source = loopSource
+            listenOnly = listen
+        }
+        let ready = DispatchSemaphore(value: 0)
+        let thread = Thread { [weak self] in
+            guard let self else { ready.signal(); return }
+            let loop = CFRunLoopGetCurrent()
+            self.lock.withLock { self.runLoop = loop }
+            CFRunLoopAddSource(loop, loopSource, .commonModes)
+            CGEvent.tapEnable(tap: port, enable: true)
+            // Accessibility revoked mid-plan: tear down at once and stop.
+            let watchdog = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                guard let self, !AXIsProcessTrusted() else { return }
+                self.gate.stop(byYou: true, .accessibilityRevoked)
+                self.stop()
+            }
+            RunLoop.current.add(watchdog, forMode: .common)
+            ready.signal()
+            CFRunLoopRun()
+            watchdog.invalidate()
+        }
+        thread.name = "foveo.hands.takeover"
+        thread.qualityOfService = .userInteractive
+        lock.withLock { self.thread = thread }
+        thread.start()
+        ready.wait()
+        Log.app.notice("hands.tap.started mode=\(listen ? "listen" : "pass-through", privacy: .public)")
+        return true
+    }
+
+    private func reenable() {
+        guard AXIsProcessTrusted(), let tap = lock.withLock({ tap }) else { return }
+        CGEvent.tapEnable(tap: tap, enable: true)
+    }
+
+    func stop() {
+        lock.lock()
+        let port = tap, loop = runLoop, loopSource = source
+        tap = nil
+        source = nil
+        runLoop = nil
+        thread = nil
+        lock.unlock()
+        guard let port else { return }
+        CGEvent.tapEnable(tap: port, enable: false)
+        if let loop, let loopSource { CFRunLoopRemoveSource(loop, loopSource, .commonModes) }
+        CFMachPortInvalidate(port)
+        if let loop { CFRunLoopStop(loop) }
+        Log.app.notice("hands.tap.stopped")
+    }
+}

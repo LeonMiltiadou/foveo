@@ -1,0 +1,253 @@
+import AppKit
+import SwiftUI
+
+/// One finished (or running) plan, as Settings lists it.
+struct HandsActivity: Identifiable, Equatable {
+    let id: String
+    let time: Date
+    let intent: String
+    let outcome: String
+    let tookOver: Bool
+}
+
+/// What the Hands tab shows. Read from disk and the system on appear and every few seconds while open;
+/// reading never prompts (`AXIsProcessTrusted` only reports).
+struct HandsSettingsSnapshot: Equatable {
+    var enabled = false
+    var accessibility = false
+    var chrome: Bool?
+    var clients = "mcp"
+    var approval = "builtin"
+    var policyError: String?
+    var recent: [HandsActivity] = []
+
+    /// A driver or an external controller decides, so Settings shows the policy read-only.
+    var managed: Bool { clients == "driver-only" || approval == "external" }
+
+    static func activity(from lines: [JSONObject], limit: Int = 6) -> [HandsActivity] {
+        var intents = [String: String](), tookOver = Set<String>()
+        for line in lines {
+            let plan = line.string("plan_id")
+            if line.string("kind") == "plan.received" { intents[plan] = line.string("intent") }
+            if line.string("kind") == "human.took_over" { tookOver.insert(plan) }
+        }
+        return lines.filter { $0.string("kind") == "plan.finished" }.prefix(limit).map { line in
+            let plan = line.string("plan_id")
+            let steps = line["steps"] as? [JSONObject] ?? []
+            let ran = steps.filter { $0.string("status") != "not_run" }.count
+            let outcome: String
+            switch line.string("status") {
+            case "done": outcome = "Done · \(ran) step\(ran == 1 ? "" : "s")"
+            case "stopped_by_user": outcome = "Stopped by you"
+            case "stopped": outcome = "Stopped"
+            case "denied": outcome = "Not allowed"
+            default: outcome = "Did not finish"
+            }
+            let intent = intents[plan].flatMap { $0.isEmpty ? nil : $0 } ?? "A plan"
+            return HandsActivity(id: plan + line.string("time"), time: HandsClock.parse(line.string("time")) ?? Date(),
+                                 intent: intent, outcome: outcome, tookOver: tookOver.contains(plan))
+        }
+    }
+}
+
+@MainActor
+final class HandsSettingsModel: ObservableObject {
+    @Published var snapshot: HandsSettingsSnapshot
+    @Published var pace: String
+    @Published var rehearsing = false
+    @Published var rehearsalNote: String?
+    @Published var error: String?
+    private let live: Bool
+    private var timer: Timer?
+
+    /// The tab's model. Replaced in the design proofs with a fixed snapshot.
+    static var make: @MainActor () -> HandsSettingsModel = { HandsSettingsModel() }
+
+    init(snapshot: HandsSettingsSnapshot? = nil, pace: String? = nil) {
+        live = snapshot == nil
+        self.snapshot = snapshot ?? HandsSettingsSnapshot()
+        self.pace = pace ?? HandsService.pace
+    }
+
+    func appear() {
+        guard live else { return }
+        refresh()
+        timer?.invalidate()
+        let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    func disappear() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    func refresh() {
+        guard live else { return }
+        let service = HandsService.shared
+        let read = service.policy.read()
+        var next = snapshot
+        next.enabled = read.policy["enabled"] as? Bool ?? false
+        next.clients = read.policy.string("clients").isEmpty ? "mcp" : read.policy.string("clients")
+        next.approval = read.policy.string("approval").isEmpty ? "builtin" : read.policy.string("approval")
+        next.policyError = read.error
+        next.accessibility = service.accessibilityGranted
+        next.recent = HandsSettingsSnapshot.activity(from: service.policy.recent(limit: 200))
+        snapshot = next
+        Task { [weak self] in
+            let chrome = await service.chromeConnected()
+            self?.snapshot.chrome = chrome
+        }
+    }
+
+    func setEnabled(_ on: Bool) {
+        guard live else { snapshot.enabled = on; return }
+        do {
+            try HandsService.shared.setEnabled(on)
+            error = nil
+        } catch {
+            self.error = "Could not save: \(error.localizedDescription)"
+        }
+        refresh()
+    }
+
+    func setPace(_ value: String) {
+        pace = value
+        if live { HandsService.pace = value }
+    }
+
+    func openAccessibility() { if live { HandsService.shared.openAccessibilitySettings() } }
+
+    func rehearse() {
+        guard live, !rehearsing else { return }
+        let rehearsal = HandsService.shared.rehearsal
+        rehearsing = true
+        rehearsalNote = "Watch the pill at the top. Move the mouse to take over, press Resume, or press Esc twice to stop."
+        rehearsal.finished = { [weak self] status in
+            self?.rehearsing = false
+            self?.rehearsalNote = switch status {
+            case "done": "Done. That is all a plan looks like."
+            case "stopped_by_user": "Stopped. Nothing after that step ran."
+            default: "The sample ended early (\(status))."
+            }
+        }
+        rehearsal.start()
+    }
+}
+
+/// Settings → Hands. Off by default; this is the only place it is turned on.
+struct HandsSettingsView: View {
+    @ObservedObject var model: HandsSettingsModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if model.snapshot.managed || model.snapshot.policyError != nil { banner }
+                SettingsGroup("Hands") {
+                    SettingsToggle("Let agents use this Mac",
+                                   detail: "Agents can look at and act in the windows you allow. You can take over at any moment.",
+                                   isOn: Binding(get: { model.snapshot.enabled }, set: { model.setEnabled($0) }))
+                }
+                if let error = model.error { note(error) }
+                SettingsGroup("Ready to go") {
+                    check("Hands is on", ok: model.snapshot.enabled, detail: model.snapshot.enabled ? nil : "Turn it on above")
+                    SettingsRow("Accessibility", detail: model.snapshot.accessibility
+                                ? "Foveo can see and press controls in other apps"
+                                : "Add Foveo in Privacy & Security, then come back", symbol: "hand.point.up.left") {
+                        if model.snapshot.accessibility { status("Allowed", ok: true) }
+                        else {
+                            Button("Open System Settings…") { model.openAccessibility() }
+                                .buttonStyle(StudioButton(small: true))
+                        }
+                    }
+                    SettingsRow("Foveo for Chrome", detail: chromeDetail, symbol: "globe") {
+                        status(model.snapshot.chrome == true ? "Connected" : "Not connected", ok: model.snapshot.chrome == true)
+                    }
+                }
+                SettingsGroup("Pace") {
+                    SettingsRow("How fast Foveo moves", detail: model.pace == "calm"
+                                ? "Calm pauses before each step so you can follow along. Agents cannot speed it up."
+                                : "Fast keeps short pauses. Agents can still choose Calm.") {
+                        Picker("Pace", selection: Binding(get: { model.pace }, set: { model.setPace($0) })) {
+                            Text("Calm").tag("calm")
+                            Text("Fast").tag("fast")
+                        }
+                        .labelsHidden().pickerStyle(.segmented).fixedSize()
+                    }
+                }
+                SettingsGroup("You stay in control") {
+                    SettingsRow("Move the mouse, click, scroll or type", detail: "Pauses before the next step. Only you can resume.",
+                                symbol: "cursorarrow.motionlines") { EmptyView() }
+                    SettingsRow("Press Esc twice", detail: "Stops the plan", symbol: "escape") { Keycap("Esc Esc") }
+                    SettingsRow("Stop shortcut", detail: "Works while a plan runs", symbol: "stop.circle") { Keycap(HandsStopHotKey.label) }
+                    SettingsRow("Try it on a sample", detail: model.rehearsalNote ?? "A practice form fills itself in. Take over whenever you like.",
+                                symbol: "play.circle") {
+                        Button(model.rehearsing ? "Running…" : "Try It") { model.rehearse() }
+                            .buttonStyle(StudioButton(small: true))
+                            .disabled(model.rehearsing)
+                    }
+                }
+                SettingsGroup("Recent activity") {
+                    if model.snapshot.recent.isEmpty {
+                        SettingsRow("Nothing yet", detail: "Plans agents run on this Mac show up here for a week") { EmptyView() }
+                    } else {
+                        ForEach(model.snapshot.recent) { item in
+                            SettingsRow(item.intent, detail: item.outcome + (item.tookOver ? " · you took over" : "")) {
+                                Text(item.time, style: .relative).font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary)
+                            }
+                        }
+                    }
+                }
+                note("Passwords, security prompts, the login window and Foveo itself are always off limits. Terminals, password managers and System Settings ask you first.")
+            }
+            .padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 24)
+        }
+        .onAppear { model.appear() }
+        .onDisappear { model.disappear() }
+    }
+
+    private var chromeDetail: String {
+        switch model.snapshot.chrome {
+        case true?: "Browser tabs go to the extension"
+        default: "Optional. For browser tabs, turn Hands on in the extension"
+        }
+    }
+
+    private var banner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "lock.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(FoveoTheme.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.snapshot.policyError != nil ? "Hands settings file has a problem" : "Managed by your agent setup")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(model.snapshot.policyError.map { "Hands stays off until ~/.foveo/hands.json is fixed: \($0)" }
+                     ?? (model.snapshot.approval == "external"
+                         ? "An external controller approves sensitive steps. Change it in ~/.foveo/hands.json."
+                         : "Only your own driver can run plans, not MCP agents. Change it in ~/.foveo/hands.json."))
+                    .font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(MacChrome.group, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(MacChrome.line2, lineWidth: 0.5))
+    }
+
+    private func check(_ title: String, ok: Bool, detail: String?) -> some View {
+        SettingsRow(title, detail: detail, symbol: "power") { status(ok ? "On" : "Off", ok: ok) }
+    }
+
+    private func status(_ text: String, ok: Bool) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: ok ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(ok ? FoveoTheme.ready : FoveoTheme.tertiary)
+            Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(ok ? FoveoTheme.ink : FoveoTheme.secondary)
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary)
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
+    }
+}

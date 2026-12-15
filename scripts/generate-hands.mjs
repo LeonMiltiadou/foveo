@@ -363,10 +363,26 @@ function swift() {
   ].join('\n');
 }
 
+// The Swift hub validates every envelope against the same $defs the Node hub's zod schemas come from,
+// so both hubs refuse and default exactly the same fields.
+function swiftDocument() {
+  const document = { protocol: schema['x-protocol'], rules: schema['x-rules'], events: schema['x-events'], defs };
+  return [
+    `// ${HEADER}`,
+    '// The schema itself, for the Swift hub\'s validator (HandsValidator) and rules.',
+    '',
+    `enum ${SWIFT_PREFIX}SchemaDocument {`,
+    `    static let json = #"""\n${JSON.stringify(document)}\n"""#`,
+    '}',
+    '',
+  ].join('\n');
+}
+
 const outputs = [
   ['packages/mcp/src/hands/generated.ts', mcpTs()],
   ['packages/extension/src/hands/generated.ts', extensionTs()],
   ['apps/mac/Sources/FoveoKit/HandsGenerated.swift', swift()],
+  ['apps/mac/Sources/FoveoKit/Hands/HandsSchemaDocument.swift', swiftDocument()],
 ];
 
 const stale = [];

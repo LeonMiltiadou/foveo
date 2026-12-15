@@ -157,6 +157,8 @@ final class HubRequest {
     private var isChunked = false
     private var length: Int?
     var allowedOrigin: String?
+    /// For a stream that outlives the request: false once the caller's token has expired or been revoked.
+    var revalidate: (() -> Bool)?
 
     func append(_ chunk: Data) throws -> Bool {
         if !headersParsed {

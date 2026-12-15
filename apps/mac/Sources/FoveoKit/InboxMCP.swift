@@ -48,6 +48,8 @@ struct InboxMCP {
     let store: LocalInboxStore
     var reader = "AI"
     var createPairURL: (() throws -> (url: String, expiresInMs: Int))? = nil
+    /// Tools another part of the hub serves (Hands), listed after the Eyes tools.
+    var extraTools: [JSONObject] = []
     private static let resolutionGuidance = "Use batchId only after addressing every request and question in the batch, including the batch note. For partial progress, pass only the completed pinIds."
     static let tools: [JSONObject] = {
         let string = ["type": "string"], boolean = ["type": "boolean"]
@@ -85,7 +87,7 @@ struct InboxMCP {
             result = ["protocolVersion": versions.contains(version) ? version : versions[0],
                       "capabilities": ["tools": JSONObject()], "serverInfo": ["name": "foveo", "version": "0.1.2"]]
         case "ping": result = [:]
-        case "tools/list": result = ["tools": Self.tools]
+        case "tools/list": result = ["tools": Self.tools + extraTools]
         case "tools/call":
             let name = params.string("name")
             guard let spec = Self.tools.first(where: { $0.string("name") == name }),

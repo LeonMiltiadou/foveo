@@ -200,11 +200,39 @@ struct MacDesignProofTests {
                          CGSize(width: 1220, height: 760), output)
         state.finish()
 
+        HandsSettingsModel.make = {
+            HandsSettingsModel(snapshot: HandsSettingsSnapshot(enabled: true, accessibility: true, chrome: false, recent: [
+                HandsActivity(id: "p3", time: now.addingTimeInterval(-240), intent: "Fill in the sign-up form",
+                              outcome: "done", tookOver: false),
+                HandsActivity(id: "p2", time: now.addingTimeInterval(-3_600), intent: "Rename the draft and save it",
+                              outcome: "paused", tookOver: true),
+                HandsActivity(id: "p1", time: now.addingTimeInterval(-86_400), intent: "Archive last week's receipts",
+                              outcome: "stopped", tookOver: false),
+            ]), pace: "calm")
+        }
+        defer { HandsSettingsModel.make = { HandsSettingsModel() } }
         for section in SettingsSection.allCases {
             let name = section == .general ? "settings" : "settings-\(section.rawValue)"
             try await render(SettingsRoot(model: SettingsModel(), setup: setup, initial: section), name,
                              SettingsWindowController.size, output)
         }
+        try await render(HandsSettingsView(model: HandsSettingsModel.make()).background(FoveoTheme.canvas), "hands-settings-full",
+                         CGSize(width: SettingsWindowController.size.width, height: 1100), output)
+        let pills: [(String, HandsHUDState)] = [
+            ("running", HandsHUDState(mode: .running, intent: "Fill in the sign-up form", step: "Step 3/5 · Clicking \u{201C}Save\u{201D}")),
+            ("paused", HandsHUDState(mode: .paused(byYou: true), intent: "Paused - you have control",
+                                     step: "Resume when you are ready.")),
+            ("asking", HandsHUDState(mode: .asking, intent: "Fill in the sign-up form",
+                                     step: "Allow pressing \u{201C}Submit\u{201D} in Mail?")),
+            ("handback", HandsHUDState(mode: .running, intent: "Rename the draft", step: "Step 2/4 · Typing a name",
+                                       backTo: "Notes", pointerNote: "Foveo is using the pointer")),
+            ("done", HandsHUDState(mode: .done, intent: "Fill in the sign-up form", step: "Done · 5 steps")),
+        ]
+        for (name, state) in pills {
+            try await render(HandsProof { HandsPillView(state: state) }, "hands-pill-\(name)", CGSize(width: 620, height: 120), output)
+        }
+        try await render(HandsProof { HandsBracketsView(ripple: 0).frame(width: 180, height: 44) }, "hands-brackets",
+                         CGSize(width: 320, height: 140), output)
         let shortcuts = KeyboardShortcutsView {}
         try await render(shortcuts, "shortcuts", NSHostingView(rootView: shortcuts).fittingSize, output)
         for step in WelcomeStep.allCases {
@@ -306,6 +334,14 @@ struct MacDesignProofTests {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try #require(rep.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent(name + ".png"))
         }
+    }
+}
+
+/// A Hands HUD piece floating over a window-like backdrop, the way it sits over another app.
+private struct HandsProof<Content: View>: View {
+    @ViewBuilder let content: Content
+    var body: some View {
+        ZStack { FoveoTheme.canvas; content }
     }
 }
 

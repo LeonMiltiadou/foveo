@@ -1,0 +1,1310 @@
+import Foundation
+
+/// The thin Hands hub, served from the Swift `LocalHub` through its route provider seam. It mirrors the
+/// Node hub's state machine line for line: it validates envelopes, applies policy, relays plans to an
+/// executor (the in-process Mac executor, or any long-poll executor such as the Chrome extension),
+/// holds decisions, streams events and keeps the audit log. It never interprets a step.
+///
+/// Everything here runs on one serial queue. Routes that answer at once take it synchronously from the
+/// hub queue; routes that wait (look, plans, polls) park their connection and complete it later.
+final class HandsHub: HubRouteProvider, @unchecked Sendable {
+    let policy: HandsPolicyStore
+    let tokens: HandsTokens
+    private let queue = DispatchQueue(label: "foveo.hands.hub")
+    private let key = DispatchSpecificKey<Bool>()
+
+    private var seq = 0
+    private var ring = [Event]()
+    private var subscribers = [ObjectIdentifier: Subscriber]()
+    private var executors = [String: Executor]()
+    private var executorOrder = [String]()
+    private var pending = [String: Pending]()
+    private var plans = [String: Plan]()
+    private var planOrder = [String]()
+    private var requests = [String: (bodyHash: String, planId: String, at: Date)]()
+    private var requestOrder = [String]()
+    private var decisions = [String: DecisionRecord]()
+    private var active: Plan?
+    private var lastPrune = Date.distantPast
+    private var sweeper: DispatchSourceTimer?
+
+    static let pollParkMs = HandsRules.limit("pollParkMs")
+    static let executorStaleMs = pollParkMs + 10_000
+    /// Foveo for Chrome's executor token, minted when the person turns Hands on in its popup.
+    static let chromeLabel = "Foveo for Chrome"
+    static let chromeTokenTtlMs = 30 * 86_400_000
+    var commandTimeoutMs = 10_000
+    var runTimeoutMs = 10 * 60_000
+    var stopConfirmMs = 5_000
+    private let maxPlans = 64
+    private let maxRequests = 4096
+    private let requestTTL: TimeInterval = 24 * 3600
+    private let maxSubscribers = 32
+    private let maxExecutors = 8
+
+    /// Called on the hub's queue whenever something the HUD or Settings shows has changed.
+    var onChange: (@Sendable () -> Void)?
+
+    init(directory: URL, store: LocalInboxStore) {
+        policy = HandsPolicyStore(directory: directory)
+        tokens = HandsTokens(policy: policy, store: store)
+        queue.setSpecific(key: key, value: true)
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.setEventHandler { [weak self] in self?.sweepExecutors() }
+        timer.resume()
+        sweeper = timer
+    }
+
+    deinit { sweeper?.cancel() }
+
+    /// Runs on the hub's queue and waits for it. Never call from inside it.
+    func sync<T>(_ work: () throws -> T) rethrows -> T {
+        if DispatchQueue.getSpecific(key: key) == true { return try work() }
+        return try queue.sync(execute: work)
+    }
+
+    func async(_ work: @escaping () -> Void) { queue.async(execute: work) }
+
+    func close() {
+        sync {
+            sweeper?.cancel()
+            for sub in subscribers.values { sub.stream.close() }
+            subscribers.removeAll()
+            for ex in executors.values { ex.takeParked()?(nil) }
+            for (_, item) in pending {
+                item.timer?.cancel()
+                item.done(.failure(HandsError(503, "hub_closed")))
+            }
+            pending.removeAll()
+            for decision in decisions.values { decision.timer?.cancel() }
+        }
+    }
+
+    // MARK: Types
+
+    struct Event {
+        let seq: Int
+        let kind: String
+        let time: String
+        let data: JSONObject
+    }
+
+    final class Subscriber {
+        let stream: HubEventStream
+        let decider: Bool
+        let valid: () -> Bool
+        init(stream: HubEventStream, decider: Bool, valid: @escaping () -> Bool) {
+            self.stream = stream
+            self.decider = decider
+            self.valid = valid
+        }
+    }
+
+    final class Executor {
+        let key: String
+        let id: String
+        var label: String
+        let surface: String
+        var connected = false
+        var lastSeen = Date()
+        var queue = [JSONObject]()
+        var parked: ((JSONObject?) -> Void)?
+        /// Which poll is parked, so an older poll ending never cancels a newer one.
+        var parkedToken: UUID?
+        var targets = [JSONObject]()
+        /// The in-process Mac executor: commands go straight to it, never over HTTP.
+        var local: HandsLocalExecutor?
+
+        init(key: String, id: String, label: String, surface: String) {
+            self.key = key
+            self.id = id
+            self.label = label
+            self.surface = surface
+        }
+
+        var liveTargets: [JSONObject] { local?.targets() ?? targets }
+
+        func takeParked() -> ((JSONObject?) -> Void)? {
+            let taken = parked
+            parked = nil
+            parkedToken = nil
+            return taken
+        }
+    }
+
+    struct Pending {
+        let command: JSONObject
+        let executor: String
+        let done: (Result<JSONObject, HandsError>) -> Void
+        var timer: DispatchWorkItem?
+    }
+
+    final class Plan {
+        let planId: String
+        var status: String
+        var reason: String?
+        let intent: String
+        let input: JSONObject
+        var requestId: String?
+        var planHash: String?
+        var expectedPlanHash: String?
+        var binding: JSONObject?
+        var generation: Int?
+        var preview: [JSONObject]?
+        var verdict: String?
+        var askAll = false
+        var steps: [JSONObject]
+        var context: String?
+        var decisionId: String?
+        var executor: String?
+        let createdAt: String
+        var updatedAt: String
+        var stopping: String?
+        var waiters = [UUID: () -> Void]()
+
+        init(input: JSONObject) {
+            planId = HandsHub.newId("p")
+            status = "running"
+            intent = input.string("intent")
+            self.input = input
+            let count = (input["steps"] as? [Any])?.count ?? 0
+            steps = (0..<count).map { ["i": $0 + 1, "status": "not_run"] }
+            createdAt = HandsClock.now()
+            updatedAt = createdAt
+        }
+
+        var inputSteps: [JSONObject] { input["steps"] as? [JSONObject] ?? [] }
+    }
+
+    final class DecisionRecord {
+        let id: String
+        let planId: String
+        let planHash: String
+        let step: Int?
+        var done = false
+        var timer: DispatchWorkItem?
+        var resolve: ((String, String) -> Void)?
+        init(id: String, planId: String, planHash: String, step: Int?) {
+            self.id = id
+            self.planId = planId
+            self.planHash = planHash
+            self.step = step
+        }
+    }
+
+    private static let terminal: Set<String> = ["done", "stopped", "stopped_by_user", "denied", "error", "previewed"]
+
+    static func newId(_ prefix: String) -> String { "\(prefix)_\((try? randomHex(6)) ?? UUID().uuidString.prefix(12).lowercased())" }
+
+    private func after(_ ms: Int, _ work: @escaping () -> Void) -> DispatchWorkItem {
+        let item = DispatchWorkItem(block: work)
+        queue.asyncAfter(deadline: .now() + .milliseconds(ms), execute: item)
+        return item
+    }
+
+    // MARK: Events and log
+
+    private func emit(_ kind: String, _ data: JSONObject) {
+        seq += 1
+        let event = Event(seq: seq, kind: kind, time: HandsClock.now(), data: HandsRules.redact(data) as? JSONObject ?? [:])
+        ring.append(event)
+        if ring.count > HandsRules.limit("eventBuffer") { ring.removeFirst() }
+        let payload = frame(event)
+        for (id, sub) in subscribers where !sub.stream.send(event: event.kind, data: payload, id: String(event.seq)) {
+            subscribers[id] = nil
+        }
+        var line = event.data
+        line["seq"] = event.seq
+        line["kind"] = event.kind
+        line["time"] = event.time
+        policy.log(line)
+        if Date().timeIntervalSince(lastPrune) > 6 * 3600 {
+            lastPrune = Date()
+            policy.pruneLog()
+        }
+        onChange?()
+    }
+
+    private func frame(_ event: Event) -> String {
+        var data = event.data
+        data["seq"] = event.seq
+        data["time"] = event.time
+        let bytes = (try? JSONSerialization.data(withJSONObject: data, options: .withoutEscapingSlashes)) ?? Data("{}".utf8)
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    func subscribe(_ stream: HubEventStream, principal: HubPrincipal, valid: @escaping () -> Bool, lastEventId: String?) throws {
+        guard subscribers.count < maxSubscribers else { throw HandsError(503, "too_many_subscribers") }
+        let sub = Subscriber(stream: stream, decider: principal.scopes.contains(.handsDecide), valid: valid)
+        let id = ObjectIdentifier(stream)
+        stream.comment("connected seq=\(seq)")
+        if let lastEventId, lastEventId.range(of: #"^\d{1,15}$"#, options: .regularExpression) != nil,
+           let last = Int(lastEventId), last < seq {
+            let oldest = ring.first?.seq ?? seq + 1
+            if last < oldest - 1 {
+                let gap = Event(seq: seq, kind: "expired", time: HandsClock.now(), data: ["oldest_seq": oldest, "last_event_id": last])
+                stream.send(event: gap.kind, data: frame(gap), id: String(gap.seq))
+            } else {
+                for event in ring where event.seq > last { stream.send(event: event.kind, data: frame(event), id: String(event.seq)) }
+            }
+        }
+        subscribers[id] = sub
+        stream.onEnd = { [weak self] _ in self?.async { self?.subscribers[id] = nil } }
+    }
+
+    /// Live deciders. A stream whose token has expired or been revoked is dropped here.
+    private func deciders() -> Int {
+        var count = 0
+        for (id, sub) in subscribers where sub.decider {
+            guard sub.stream.isOpen else { subscribers[id] = nil; continue }
+            if sub.valid() { count += 1 } else { sub.stream.close(); subscribers[id] = nil }
+        }
+        return count
+    }
+
+    /// Ends streams whose token has gone. The stream's own keepalive notices a vanished reader.
+    private func revalidate() {
+        for (id, sub) in subscribers where !sub.valid() {
+            sub.stream.close()
+            subscribers[id] = nil
+        }
+    }
+
+    // MARK: Executors
+
+    private func sweepExecutors() {
+        revalidate()
+        if let active, !policy.enabled { _ = try? stop(active.planId, ["action": "stop"]) }
+        let now = Date()
+        for ex in executors.values {
+            if ex.local != nil || ex.parked != nil || now.timeIntervalSince(ex.lastSeen) * 1000 < Double(Self.executorStaleMs) { continue }
+            if ex.connected { disconnect(ex) }
+            for (id, item) in pending where item.executor == ex.key {
+                item.timer?.cancel()
+                pending[id] = nil
+                item.done(.failure(HandsError(502, "executor_lost")))
+            }
+        }
+    }
+
+    private func disconnect(_ ex: Executor) {
+        ex.connected = false
+        ex.queue = ex.queue.filter { ["stop", "decide"].contains($0.string("kind")) }
+        emit("executor.disconnected", ["executor": ex.id, "surface": ex.surface, "label": ex.label])
+    }
+
+    /// Mac windows go to the Mac executor, tabs to the browser one. With no target, the browser executor
+    /// if one is connected (as on the Node hub), else this Mac.
+    func surface(for target: String?) -> String {
+        if let target {
+            if target.hasPrefix("window:") { return "mac" }
+            if target.hasPrefix("tab:") { return "browser" }
+        }
+        let connected = executors.values.filter(\.connected)
+        if connected.contains(where: { $0.surface == "browser" }) { return "browser" }
+        if connected.contains(where: { $0.surface == "mac" }) { return "mac" }
+        return "browser"
+    }
+
+    private func pickExecutor(_ target: String?) throws -> Executor {
+        let surface = surface(for: target)
+        var best: Executor?
+        for ex in executors.values where ex.connected && ex.surface == surface {
+            if let target, !ex.liveTargets.contains(where: { $0.string("id") == target }) { continue }
+            if best == nil || ex.lastSeen > best!.lastSeen { best = ex }
+        }
+        if best == nil, let target, executors.values.contains(where: { $0.connected && $0.surface == surface }) {
+            throw HandsError(404, "unknown_target", "No connected executor offers \(target). Check hands_status for targets.")
+        }
+        guard let best else {
+            throw HandsError(503, "no_executor", surface == "mac"
+                ? "No mac executor is connected. Turn on Hands in Foveo for Mac Settings and grant Accessibility."
+                : "No browser executor is connected. Turn Hands on in Foveo for Chrome.")
+        }
+        return best
+    }
+
+    /// Connected executors on one surface, for Settings.
+    func connectedExecutors(surface: String) -> Int {
+        sync { executors.values.filter { $0.connected && $0.surface == surface }.count }
+    }
+
+    /// The in-process Mac executor. Registered while Hands may drive this Mac, removed otherwise.
+    func attach(_ local: HandsLocalExecutor?) {
+        sync {
+            let key = "local:mac"
+            if let local {
+                let ex = executors[key] ?? Executor(key: key, id: Self.newId("x"), label: local.label, surface: "mac")
+                ex.local = local
+                ex.lastSeen = Date()
+                if executors[key] == nil { executors[key] = ex; executorOrder.append(key) }
+                if !ex.connected {
+                    ex.connected = true
+                    emit("executor.connected", ["executor": ex.id, "surface": "mac", "label": ex.label])
+                }
+            } else if let ex = executors[key] {
+                for (id, item) in pending where item.executor == key {
+                    item.timer?.cancel()
+                    pending[id] = nil
+                    item.done(.failure(HandsError(502, "executor_lost")))
+                }
+                if ex.connected { disconnect(ex) }
+                executors[key] = nil
+                executorOrder.removeAll { $0 == key }
+            }
+        }
+    }
+
+    /// While Hands is off an executor may only collect the stop or decision for the plan it was running.
+    func teardown(_ principal: HubPrincipal) -> JSONObject? {
+        for ex in executors.values where ex.key.hasPrefix("\(principal.id):") {
+            if let index = ex.queue.firstIndex(where: { ["stop", "decide"].contains($0.string("kind")) }) {
+                ex.lastSeen = Date()
+                return ex.queue.remove(at: index)
+            }
+        }
+        return nil
+    }
+
+    private func deliver(_ ex: Executor, _ command: JSONObject, front: Bool = false) {
+        if let local = ex.local {
+            local.receive(command)
+            return
+        }
+        if let parked = ex.takeParked() {
+            parked(command)
+            return
+        }
+        if front { ex.queue.insert(command, at: 0) } else { ex.queue.append(command) }
+    }
+
+    private func send(_ ex: Executor, _ command: JSONObject, timeoutMs: Int, _ done: @escaping (Result<JSONObject, HandsError>) -> Void) {
+        let id = command.string("id")
+        var item = Pending(command: command, executor: ex.key, done: done)
+        item.timer = after(timeoutMs) { [weak self] in
+            guard let self, let item = self.pending.removeValue(forKey: id) else { return }
+            ex.queue.removeAll { $0.string("id") == id }
+            item.done(.failure(HandsError(504, "executor_timeout")))
+        }
+        pending[id] = item
+        deliver(ex, command)
+    }
+
+    /// One long poll. `answer` gets a command, or nil when the park ended with nothing to do.
+    func poll(_ principal: HubPrincipal, surface: String, label: String, answer: @escaping (JSONObject?) -> Void) throws -> (Executor, UUID?) {
+        let key = "\(principal.id):\(surface)"
+        var ex = executors[key]
+        if ex == nil {
+            if executors.count >= maxExecutors {
+                for (k, e) in executors where !e.connected && e.local == nil { executors[k] = nil; executorOrder.removeAll { $0 == k } }
+                if executors.count >= maxExecutors { throw HandsError(503, "too_many_executors") }
+            }
+            let made = Executor(key: key, id: Self.newId("x"), label: label, surface: surface)
+            executors[key] = made
+            executorOrder.append(key)
+            ex = made
+        }
+        let executor = ex!
+        executor.lastSeen = Date()
+        executor.label = label
+        if !executor.connected {
+            executor.connected = true
+            emit("executor.connected", ["executor": executor.id, "surface": surface, "label": label])
+        }
+        // A newer poll replaces an older parked one.
+        executor.takeParked()?(nil)
+        if !executor.queue.isEmpty {
+            answer(executor.queue.removeFirst())
+            return (executor, nil)
+        }
+        var finished = false
+        let finish: (JSONObject?) -> Void = { command in
+            guard !finished else { return }
+            finished = true
+            executor.lastSeen = Date()
+            answer(command)
+        }
+        let token = UUID()
+        executor.parked = finish
+        executor.parkedToken = token
+        return (executor, token)
+    }
+
+    /// The parked poll's connection ended without an answer (timeout or a vanished client).
+    func pollEnded(_ executor: Executor, token: UUID, disconnected: Bool) {
+        guard executor.parkedToken == token, let parked = executor.takeParked() else { return }
+        executor.lastSeen = Date()
+        if disconnected, executor.connected { disconnect(executor) }
+        parked(nil)
+    }
+
+    func result(_ principal: HubPrincipal, _ body: Any) throws {
+        let input: JSONObject
+        do { input = try HandsValidator.object("ExecutorResult", body) } catch { throw HandsError.invalid(error) }
+        try result(executorPrefix: "\(principal.id):", input)
+    }
+
+    private func result(executorPrefix: String, _ input: JSONObject) throws {
+        let id = input.string("command_id")
+        guard let item = pending[id], item.executor.hasPrefix(executorPrefix) else { throw HandsError(404, "unknown_command") }
+        item.timer?.cancel()
+        pending[id] = nil
+        guard input["ok"] as? Bool == true else {
+            let error = input["error"] as? String ?? "executor_error"
+            item.done(.failure(HandsError(502, "executor_error", error, extra: ["executor_error": error])))
+            return
+        }
+        let kind = item.command.string("kind")
+        let def = kind == "look" ? "LookResult" : kind == "preview" ? "PreviewResult" : "RunResult"
+        do {
+            item.done(.success(try HandsValidator.object(def, input["result"] ?? JSONObject())))
+        } catch {
+            item.done(.failure(HandsError(502, "executor_bad_result")))
+            throw HandsError(400, "invalid_result", (error as? HandsValidator.Failure)?.issues.prefix(3).joined(separator: "; "))
+        }
+    }
+
+    func event(_ principal: HubPrincipal, _ body: Any) throws {
+        let input: JSONObject
+        do { input = try HandsValidator.object("ExecutorEvent", body) } catch { throw HandsError.invalid(error) }
+        guard let ex = executors.values.first(where: { $0.key.hasPrefix("\(principal.id):") && $0.connected }) else {
+            throw HandsError(409, "not_polling", "Poll before posting events.")
+        }
+        try event(from: ex, input)
+    }
+
+    private func event(from ex: Executor, _ input: JSONObject) throws {
+        let kind = input.string("kind")
+        if kind == "targets" {
+            ex.targets = input["targets"] as? [JSONObject] ?? []
+            return
+        }
+        let plan = (input["plan_id"] as? String).flatMap { plans[$0] }
+        guard let plan, plan === active, plan.executor == ex.key else {
+            throw HandsError(409, "not_running", "That plan is not running on this executor.")
+        }
+        if kind == "decision.request" {
+            guard let step = input["step"] as? Int else { throw HandsError(400, "invalid_request", "step is required") }
+            decideLateStep(plan, step: step, ex: ex)
+            return
+        }
+        // Only the person's Resume ends a pause. A step.started sent before the pause landed must not.
+        if kind == "plan.resumed", ["paused", "paused_by_user"].contains(plan.status), plan.stopping != "stop" {
+            plan.stopping = nil
+            setStatus(plan, "running")
+        }
+        if kind == "step.asking", plan.status == "running", plan.stopping == nil { setStatus(plan, "waiting", "asking_in_pill") }
+        if kind == "step.started", plan.status == "waiting", plan.stopping == nil { setStatus(plan, "running") }
+        if kind == "step.started", let step = input["step"] as? Int, step >= 1, step <= plan.steps.count {
+            plan.steps[step - 1] = ["i": step, "status": "unknown"]
+        }
+        if kind == "step.finished", let step = input["step"] as? Int, step >= 1, step <= plan.steps.count, let status = input["status"] {
+            var entry: JSONObject = ["i": step, "status": status]
+            if let effect = input["effect"] { entry["effect"] = effect }
+            if let ms = input["ms"] { entry["ms"] = ms }
+            plan.steps[step - 1] = entry
+        }
+        if kind == "plan.paused" || kind == "human.took_over" { setStatus(plan, "paused_by_user", input["reason"] as? String) }
+        var fields = input
+        fields["kind"] = nil
+        fields["targets"] = nil
+        fields["surface"] = ex.surface
+        if let origin = plan.binding?["origin"] { fields["origin"] = origin }
+        // Events this hub's schema does not list (an executor newer than the hub) still change state above.
+        if HandsValidator.events.contains(kind) { emit(kind, fields) }
+    }
+
+    // MARK: Look
+
+    func look(_ body: Any, _ done: @escaping (Result<JSONObject, HandsError>) -> Void) {
+        let input: JSONObject
+        do { input = try HandsValidator.object("LookInput", body) } catch { return done(.failure(HandsError.invalid(error))) }
+        let ex: Executor
+        do { ex = try pickExecutor(input["target"] as? String) } catch { return done(.failure(error as! HandsError)) }
+        send(ex, ["id": Self.newId("c"), "kind": "look", "input": input], timeoutMs: commandTimeoutMs) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error): done(.failure(error))
+            case .success(var look):
+                let binding = look["binding"] as? JSONObject ?? [:]
+                let policy = self.policy.policy
+                if HandsRules.originMatches(binding["origin"] as? String, policy["deny_origins"] as? [String] ?? []) {
+                    return done(.failure(HandsError(403, "denied_origin", "This site is on the Hands deny list.")))
+                }
+                if HandsRules.appMatches(binding["app"] as? String, policy["deny_apps"] as? [String] ?? []) {
+                    return done(.failure(HandsError(403, "denied_app", "This app is on the Hands deny list.")))
+                }
+                look["note"] = HandsRules.note
+                done(.success(look))
+            }
+        }
+    }
+
+    // MARK: Status
+
+    func status(_ principal: HubPrincipal) -> JSONObject {
+        let read = policy.read()
+        let current = read.policy
+        let list: [JSONObject] = executorOrder.compactMap { executors[$0] }.map {
+            ["id": $0.id, "label": $0.label, "surface": $0.surface, "connected": $0.connected, "last_seen": HandsClock.now($0.lastSeen)]
+        }
+        let enabled = current["enabled"] as? Bool ?? false
+        let browsers = list.filter { $0.string("surface") == "browser" && $0["connected"] as? Bool == true }.count
+        let macs = list.filter { $0.string("surface") == "mac" && $0["connected"] as? Bool == true }.count
+        var mac: JSONObject = ["available": enabled && macs > 0, "executors": macs]
+        if macs == 0 { mac["reason"] = "Turn on Hands in Foveo for Mac Settings and grant Accessibility." }
+        let plan = active ?? planOrder.reversed().compactMap { plans[$0] }.first { $0.status != "previewed" }
+        var out: JSONObject = [
+            "ok": true,
+            "protocol": HandsSchema.protocolVersion,
+            "capabilities": HandsSchema.capabilities,
+            "enabled": enabled,
+            "surfaces": ["browser": ["available": enabled && browsers > 0, "executors": browsers], "mac": mac] as JSONObject,
+            "executors": list,
+            "targets": executorOrder.compactMap { executors[$0] }.filter(\.connected).flatMap(\.liveTargets),
+            "plan": plan.map(view) ?? NSNull(),
+            "policy": [
+                "clients": current["clients"] ?? "mcp",
+                "approval": current["approval"] ?? "builtin",
+                "decide_on": current["decide_on"] ?? "sensitive",
+                "decision_timeout_ms": current["decision_timeout_ms"] ?? 120000,
+                "allow_remote": current["allowRemote"] ?? false,
+                "extension_pinned": (current["pinnedExtensionId"] as? String) != nil,
+                "deny_origins": (current["deny_origins"] as? [Any])?.count ?? 0,
+                "ask_origins": (current["ask_origins"] as? [Any])?.count ?? 0,
+                "deny_apps": (current["deny_apps"] as? [Any])?.count ?? 0,
+                "ask_apps": (current["ask_apps"] as? [Any])?.count ?? 0,
+            ] as JSONObject,
+            "deciders": deciders(),
+            "scopes": principal.scopes.filter { $0 != .eyes }.map(\.rawValue).sorted(),
+            "seq": seq,
+        ]
+        if let error = read.error { out["policy_error"] = error }
+        return out
+    }
+
+    /// What Settings and the HUD read: the active plan and whether each surface has an executor.
+    func snapshot() -> (active: JSONObject?, browserExecutors: Int, macExecutors: Int) {
+        sync {
+            let connected = executors.values.filter(\.connected)
+            return (active.map(view), connected.filter { $0.surface == "browser" }.count, connected.filter { $0.surface == "mac" }.count)
+        }
+    }
+
+    // MARK: Plans
+
+    private func view(_ plan: Plan) -> JSONObject {
+        var out: JSONObject = ["plan_id": plan.planId, "status": plan.status, "intent": plan.intent, "steps": plan.steps,
+                               "created_at": plan.createdAt, "updated_at": plan.updatedAt]
+        if let reason = plan.reason { out["reason"] = reason }
+        if let hash = plan.planHash { out["plan_hash"] = hash }
+        if let binding = plan.binding { out["binding"] = binding }
+        if let id = plan.decisionId, plan.status == "waiting" { out["decision_id"] = id }
+        if let context = plan.context {
+            out["context"] = context
+            out["note"] = HandsRules.note
+        }
+        return out
+    }
+
+    private func setStatus(_ plan: Plan, _ status: String, _ reason: String? = nil) {
+        plan.status = status
+        plan.reason = reason
+        plan.updatedAt = HandsClock.now()
+        for wake in Array(plan.waiters.values) { wake() }
+        onChange?()
+    }
+
+    private func remember(_ plan: Plan) {
+        plans[plan.planId] = plan
+        planOrder.append(plan.planId)
+        while plans.count > maxPlans, let oldest = planOrder.first(where: { plans[$0] !== active }) {
+            plans[oldest] = nil
+            planOrder.removeAll { $0 == oldest }
+        }
+    }
+
+    private func forget(_ plan: Plan) {
+        plans[plan.planId] = nil
+        planOrder.removeAll { $0 == plan.planId }
+    }
+
+    func getPlan(_ id: String) throws -> JSONObject {
+        guard let plan = plans[id] else { throw HandsError(404, "unknown_plan") }
+        return view(plan)
+    }
+
+    /// Ask the executor to resolve and classify without side effects, then hash what it said.
+    private func resolvePlan(_ plan: Plan, _ done: @escaping (HandsError?) -> Void) {
+        let ex: Executor
+        do { ex = try pickExecutor(plan.input["target"] as? String) } catch { return done(error as? HandsError) }
+        plan.executor = ex.key
+        send(ex, ["id": Self.newId("c"), "kind": "preview", "plan": plan.input], timeoutMs: commandTimeoutMs) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error): done(error)
+            case .success(let preview):
+                var byIndex = [Int: JSONObject]()
+                for step in preview["steps"] as? [JSONObject] ?? [] { byIndex[step["i"] as? Int ?? 0] = step }
+                plan.binding = preview["binding"] as? JSONObject
+                plan.generation = preview["generation"] as? Int
+                plan.preview = plan.inputSteps.enumerated().map { index, step in
+                    let resolved = byIndex[index + 1]
+                    var entry: JSONObject = ["i": index + 1, "do": step.string("do"),
+                                             "resolved": resolved?["resolved"] ?? "late", "tier": resolved?["tier"] ?? "unknown"]
+                    if let target = step["target"] { entry["target"] = target }
+                    return entry
+                }
+                let fingerprints: [JSONObject] = plan.inputSteps.indices.map { index in
+                    let resolved = byIndex[index + 1]
+                    return ["i": index + 1, "resolved": resolved?["resolved"] ?? "late",
+                            "fingerprint": resolved?["fingerprint"] ?? NSNull(), "ref": resolved?["ref"] ?? NSNull()]
+                }
+                plan.planHash = HandsCanonical.sha256(HandsCanonical.encode([
+                    "protocol": HandsSchema.protocolVersion,
+                    "binding": plan.binding ?? NSNull(),
+                    "generation": plan.generation ?? NSNull(),
+                    "steps": plan.inputSteps,
+                    "fingerprints": fingerprints,
+                ] as JSONObject))
+                self.classify(plan, self.policy.policy)
+                done(nil)
+            }
+        }
+    }
+
+    /// Tiers and verdict against the policy in force now. Run again right before dispatch.
+    private func classify(_ plan: Plan, _ policy: JSONObject) {
+        let steps = plan.inputSteps
+        plan.preview = plan.preview?.enumerated().map { index, entry in
+            var entry = entry
+            let tier = entry.string("tier")
+            entry["tier"] = tier == "blocked" ? "blocked" : HandsRules.combine(rule: HandsRules.ruleTier(steps[index], policy: policy), executor: tier)
+            return entry
+        }
+        let origin = plan.binding?["origin"] as? String
+        let app = plan.binding?["app"] as? String
+        let denied = HandsRules.originMatches(origin, policy["deny_origins"] as? [String] ?? []) ||
+            HandsRules.appMatches(app, policy["deny_apps"] as? [String] ?? [])
+        plan.askAll = HandsRules.originMatches(origin, policy["ask_origins"] as? [String] ?? []) ||
+            HandsRules.appMatches(app, policy["ask_apps"] as? [String] ?? [])
+        let sensitive = plan.preview?.contains { $0.string("tier") == "submit" } ?? false
+        let everyPlan = policy.string("approval") == "external" && policy.string("decide_on") == "every_plan"
+        plan.verdict = denied || (plan.preview?.contains { $0.string("tier") == "blocked" } ?? false) ? "blocked"
+            : everyPlan || plan.askAll || sensitive ? "needs_decision" : "runnable"
+        if denied { plan.reason = origin != nil && HandsRules.originMatches(origin, policy["deny_origins"] as? [String] ?? []) ? "denied_origin" : "denied_app" }
+    }
+
+    private func previewBody(_ plan: Plan) -> JSONObject {
+        ["plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull(), "expires_in_ms": HandsRules.limit("previewTtlMs"),
+         "binding": plan.binding ?? NSNull(), "steps": plan.preview ?? [], "verdict": plan.verdict ?? NSNull()]
+    }
+
+    private func respond(_ plan: Plan) -> (Int, JSONObject) {
+        if plan.status == "error", plan.reason == "plan_hash_mismatch" {
+            var body = view(plan)
+            body["ok"] = false
+            body["error"] = "plan_hash_mismatch"
+            body["expected_plan_hash"] = plan.expectedPlanHash ?? NSNull()
+            return (409, body)
+        }
+        var body = view(plan)
+        if ["running", "paused", "stopping"].contains(plan.status) {
+            body["ok"] = true
+            return (202, body)
+        }
+        body["ok"] = plan.status != "error"
+        return (200, body)
+    }
+
+    private func waitFor(_ plan: Plan, ms: Int, _ then: @escaping () -> Void) {
+        guard plan.status == "running" else { return then() }
+        let id = UUID()
+        var timer: DispatchWorkItem?
+        let finish = { [weak plan] in
+            guard let plan, plan.waiters[id] != nil else { return }
+            plan.waiters[id] = nil
+            timer?.cancel()
+            then()
+        }
+        plan.waiters[id] = { [weak plan] in
+            guard let plan, plan.status != "running" else { return }
+            finish()
+        }
+        timer = after(ms) { finish() }
+    }
+
+    func createPlan(_ body: Any, wait: Bool, _ done: @escaping (Result<(Int, JSONObject), HandsError>) -> Void) {
+        let input: JSONObject
+        do { input = try HandsValidator.object("RunInput", body) } catch { return done(.failure(HandsError.invalid(error))) }
+
+        if input.string("mode") == "preview" {
+            let plan = Plan(input: input)
+            resolvePlan(plan) { [weak self] error in
+                guard let self else { return }
+                if let error { return done(.failure(error)) }
+                self.setStatus(plan, "previewed")
+                self.remember(plan)
+                var event: JSONObject = ["plan_id": plan.planId, "intent": plan.intent, "plan_hash": plan.planHash ?? NSNull(),
+                                         "verdict": plan.verdict ?? NSNull(), "steps": plan.preview ?? []]
+                if let origin = plan.binding?["origin"] { event["origin"] = origin }
+                self.emit("plan.previewed", event)
+                var reply = self.previewBody(plan)
+                reply["ok"] = true
+                done(.success((200, reply)))
+            }
+            return
+        }
+
+        guard let requestId = input["request_id"] as? String else {
+            return done(.failure(HandsError(400, "request_id_required", "Pass request_id so a retry never repeats an action.")))
+        }
+        let bodyHash = HandsCanonical.sha256(HandsCanonical.encode(input))
+        while let first = requestOrder.first, let entry = requests[first], Date().timeIntervalSince(entry.at) >= requestTTL {
+            requests[first] = nil
+            requestOrder.removeFirst()
+        }
+        if let seen = requests[requestId] {
+            guard seen.bodyHash == bodyHash else {
+                return done(.failure(HandsError(409, "conflict", "This request_id was already used with a different plan.")))
+            }
+            guard let earlier = plans[seen.planId] else {
+                return done(.failure(HandsError(410, "expired", "The earlier result for this request_id is no longer kept. Use a new request_id only if you are sure it did not run.")))
+            }
+            if wait { waitFor(earlier, ms: HandsRules.limit("runWaitMs")) { [weak self] in if let self { done(.success(self.respond(earlier))) } } }
+            else { done(.success(respond(earlier))) }
+            return
+        }
+        if let active {
+            return done(.failure(HandsError(409, "busy", "Another plan is running or paused.",
+                                            extra: ["plan_id": active.planId, "plan_status": active.status])))
+        }
+
+        let plan = Plan(input: input)
+        plan.requestId = requestId
+        plan.expectedPlanHash = input["expected_plan_hash"] as? String
+        active = plan
+        remember(plan)
+        requests[requestId] = (bodyHash, plan.planId, Date())
+        requestOrder.append(requestId)
+        while requests.count > maxRequests, let first = requestOrder.first {
+            requests[first] = nil
+            requestOrder.removeFirst()
+        }
+        resolvePlan(plan) { [weak self] error in
+            guard let self else { return }
+            if let error {
+                // Nothing ran, so a retry with the same request_id may try again.
+                if self.active === plan { self.active = nil }
+                self.forget(plan)
+                self.requests[requestId] = nil
+                self.requestOrder.removeAll { $0 == requestId }
+                return done(.failure(error))
+            }
+            var event: JSONObject = ["plan_id": plan.planId, "request_id": requestId, "intent": plan.intent,
+                                     "plan_hash": plan.planHash ?? NSNull(), "verdict": plan.verdict ?? NSNull(), "steps": plan.inputSteps]
+            if let origin = plan.binding?["origin"] { event["origin"] = origin }
+            self.emit("plan.received", event)
+            if let expected = plan.expectedPlanHash, expected != plan.planHash {
+                self.finish(plan, "error", "plan_hash_mismatch")
+                return done(.success(self.respond(plan)))
+            }
+            self.drive(plan)
+            if wait { self.waitFor(plan, ms: HandsRules.limit("runWaitMs")) { done(.success(self.respond(plan))) } }
+            else { done(.success(self.respond(plan))) }
+        }
+    }
+
+    private func finish(_ plan: Plan, _ status: String, _ reason: String? = nil) {
+        // A finished plan's open decisions can no longer be answered.
+        for decision in decisions.values where decision.planId == plan.planId && !decision.done {
+            decision.resolve?("deny", "plan_finished")
+        }
+        setStatus(plan, status, reason)
+        if active === plan { active = nil }
+        var event: JSONObject = ["plan_id": plan.planId, "status": status, "steps": plan.steps]
+        if let reason { event["reason"] = reason }
+        if let origin = plan.binding?["origin"] { event["origin"] = origin }
+        emit("plan.finished", event)
+    }
+
+    private func drive(_ plan: Plan) {
+        drive(plan, round: 0, decided: nil)
+    }
+
+    private func drive(_ plan: Plan, round: Int, decided: String?) {
+        let stopped: () -> Void = { [weak self] in self?.finish(plan, "stopped", plan.stopping == "pause" ? "paused" : "stopped") }
+        if plan.stopping != nil { return stopped() }
+        // Classify again against the current policy before dispatch: a deny entry or a new approval rule
+        // added while the preview or a decision was pending still applies.
+        let policy = self.policy.policy
+        guard policy["enabled"] as? Bool == true else { return finish(plan, "stopped", "hands_off") }
+        classify(plan, policy)
+        if plan.verdict == "blocked" { return finish(plan, "denied", plan.reason ?? "blocked") }
+        if round < 2, decided == nil, policy.string("approval") == "external", plan.verdict == "needs_decision" {
+            decide(plan, step: nil) { [weak self] decision, reason in
+                guard let self else { return }
+                if plan.stopping != nil { return stopped() }
+                if decision == "deny" { return self.finish(plan, "denied", reason) }
+                self.drive(plan, round: round + 1, decided: decision)
+            }
+            return
+        }
+        let sensitive = (plan.preview ?? []).filter { $0.string("tier") == "submit" }.compactMap { $0["i"] as? Int }
+        let everyStep = Array(1...max(1, plan.inputSteps.count))
+        // The executor's own pill asks first: every step on an ask-first site or app, otherwise each sensitive step.
+        var ask = plan.askAll ? everyStep : sensitive
+        if policy.string("approval") == "external" { ask = decided == "ask_human" ? (sensitive.isEmpty ? everyStep : sensitive) : [] }
+        guard let ex = executors[plan.executor ?? ""], ex.connected else { return finish(plan, "error", "executor_lost") }
+        setStatus(plan, "running")
+        var started: JSONObject = ["plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull()]
+        if let origin = plan.binding?["origin"] { started["origin"] = origin }
+        emit("plan.started", started)
+        var command: JSONObject = ["id": Self.newId("c"), "kind": "run", "plan_id": plan.planId, "plan_hash": plan.planHash ?? "",
+                                   "plan": plan.input, "approval": policy.string("approval"), "ask": ask]
+        // The executor refuses to run anywhere but the target the hub previewed and approved.
+        if HandsValidator.defs["RunCommand"].flatMap({ ($0 as? JSONObject)?["properties"] as? JSONObject })?["binding"] != nil,
+           let binding = plan.binding { command["binding"] = binding }
+        send(ex, command, timeoutMs: runTimeoutMs) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let run):
+                for step in run["steps"] as? [JSONObject] ?? [] {
+                    if let i = step["i"] as? Int, i >= 1, i <= plan.steps.count { plan.steps[i - 1] = step }
+                }
+                plan.context = run["context"] as? String
+                let status = run.string("status")
+                let final = plan.stopping == "stop" && !["stopped_by_user", "error"].contains(status) ? "stopped" : status
+                self.finish(plan, final, run["reason"] as? String)
+            case .failure(let error):
+                // A restart or a lost executor kills the plan. A step already started stays unknown, never replayed.
+                self.finish(plan, plan.stopping == "stop" ? "stopped" : "error", error.code)
+            }
+        }
+    }
+
+    private func decide(_ plan: Plan, step: Int?, _ done: @escaping (String, String) -> Void) {
+        let policy = self.policy.policy
+        if deciders() == 0 {
+            var event: JSONObject = ["plan_id": plan.planId, "decision": "deny", "reason": "no_decider"]
+            if let step { event["step"] = step }
+            emit("decision.made", event)
+            return done("deny", "no_decider")
+        }
+        let id = Self.newId("d")
+        plan.decisionId = id
+        setStatus(plan, "waiting")
+        let record = DecisionRecord(id: id, planId: plan.planId, planHash: plan.planHash ?? "", step: step)
+        record.resolve = { [weak self, weak record] decision, reason in
+            guard let self, let record, !record.done else { return }
+            record.done = true
+            record.timer?.cancel()
+            var event: JSONObject = ["decision_id": id, "plan_id": plan.planId, "decision": decision, "reason": reason]
+            if let step { event["step"] = step }
+            self.emit("decision.made", event)
+            if plan.status == "waiting" { self.setStatus(plan, "running") }
+            _ = self.after(60_000) { [weak self] in self?.decisions[id] = nil }
+            done(decision, reason)
+        }
+        record.timer = after(policy["decision_timeout_ms"] as? Int ?? 120_000) { [weak record] in record?.resolve?("deny", "timeout") }
+        decisions[id] = record
+        var event: JSONObject = [
+            "decision_id": id, "plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull(), "intent": plan.intent,
+            "binding": plan.binding ?? NSNull(),
+            "steps": step.map { [plan.inputSteps[$0 - 1]] } ?? plan.inputSteps,
+            "tiers": (plan.preview ?? []).map { ["i": $0["i"] ?? 0, "tier": $0["tier"] ?? "unknown"] as JSONObject },
+            "timeout_ms": policy["decision_timeout_ms"] ?? 120_000,
+        ]
+        if let step { event["step"] = step }
+        emit("decision.needed", event)
+    }
+
+    private func decideLateStep(_ plan: Plan, step: Int, ex: Executor) {
+        let policy = self.policy.policy
+        let deliverDecision: (String) -> Void = { [weak self] decision in
+            guard let self, self.active === plan else { return }
+            self.deliver(ex, ["id": Self.newId("c"), "kind": "decide", "plan_id": plan.planId, "step": step,
+                              "decision": plan.stopping != nil ? "deny" : decision], front: true)
+        }
+        // Built-in approval asks in the executor's own pill; the hub only decides under external approval.
+        guard policy.string("approval") == "external" else {
+            // While the pill asks, the plan reads "waiting" so hands_run returns instead of holding the call.
+            if plan.stopping == nil { setStatus(plan, "waiting", "asking_in_pill") }
+            return deliverDecision("ask_human")
+        }
+        guard step >= 1, step <= plan.inputSteps.count else { return deliverDecision("deny") }
+        decide(plan, step: step) { decision, _ in deliverDecision(decision) }
+    }
+
+    func postDecision(_ id: String, _ body: Any) throws -> JSONObject {
+        let input: JSONObject
+        do { input = try HandsValidator.object("DecisionInput", body) } catch { throw HandsError.invalid(error) }
+        guard let record = decisions[id] else { throw HandsError(404, "unknown_decision") }
+        if record.done { throw HandsError(409, "already_decided") }
+        guard record.planHash == input.string("plan_hash") else {
+            throw HandsError(409, "plan_hash_mismatch", "The plan changed since this decision was asked.")
+        }
+        let decision = input.string("decision")
+        let reason = input.trimmed("reason")
+        record.resolve?(decision, reason.isEmpty ? "decider_\(decision)" : reason)
+        return ["ok": true, "decision_id": id, "plan_id": record.planId, "decision": decision]
+    }
+
+    /// Pause or stop. Idempotent, and never queued behind anything.
+    func stop(_ id: String?, _ body: Any?) throws -> JSONObject {
+        let input: JSONObject
+        do { input = try HandsValidator.object("StopInput", body ?? JSONObject()) } catch { throw HandsError.invalid(error) }
+        let action = input.string("action")
+        guard let plan = id.map({ plans[$0] }) ?? active else {
+            if id != nil { throw HandsError(404, "unknown_plan") }
+            return ["ok": true, "plan": NSNull(), "note": "Nothing is running."]
+        }
+        var reply = view(plan)
+        reply["ok"] = true
+        if Self.terminal.contains(plan.status) || plan.stopping == "stop" || plan.stopping == action { return reply }
+        plan.stopping = action
+        if let decisionId = plan.decisionId, let decision = decisions[decisionId], !decision.done {
+            decision.resolve?("deny", action == "stop" ? "stopped" : "paused")
+        }
+        if let ex = plan.executor.flatMap({ executors[$0] }) {
+            deliver(ex, ["id": Self.newId("c"), "kind": "stop", "plan_id": plan.planId, "action": action], front: true)
+        }
+        if action == "stop" {
+            // If the executor never confirms (a hung page), free the slot anyway; its late answer is ignored.
+            _ = after(stopConfirmMs) { [weak self] in
+                guard let self, self.active === plan else { return }
+                for (commandId, item) in self.pending where item.command.string("kind") == "run" && item.command.string("plan_id") == plan.planId {
+                    item.timer?.cancel()
+                    self.pending[commandId] = nil
+                    self.executors[item.executor]?.queue.removeAll { $0.string("id") == commandId }
+                    item.done(.failure(HandsError(504, "stop_unconfirmed")))
+                }
+            }
+            setStatus(plan, "stopping", "stopping")
+        } else {
+            setStatus(plan, "paused", "paused")
+            emit("plan.paused", ["plan_id": plan.planId, "by": "agent"])
+        }
+        reply = view(plan)
+        reply["ok"] = true
+        return reply
+    }
+
+    /// Turning Hands off stops whatever is running.
+    func stopAll() {
+        sync { if let active { _ = try? stop(active.planId, ["action": "stop"]) } }
+    }
+
+    // MARK: The in-process executor's channel (no HTTP, same validation)
+
+    func localResult(_ body: JSONObject) {
+        async { try? self.result(executorPrefix: "local:", HandsValidator.object("ExecutorResult", body)) }
+    }
+
+    func localEvent(_ body: JSONObject) {
+        async {
+            guard let ex = self.executors["local:mac"], let input = try? HandsValidator.object("ExecutorEvent", body) else { return }
+            try? self.event(from: ex, input)
+        }
+    }
+
+    // MARK: MCP tools
+
+    /// Hands tools appear only while Hands is on and MCP clients may drive it.
+    var toolsVisible: Bool {
+        let current = policy.policy
+        return current["enabled"] as? Bool == true && current.string("clients") == "mcp"
+    }
+
+    static let toolDescriptors: [JSONObject] = {
+        let parsed = (try? JSONSerialization.jsonObject(with: Data(HandsSchema.toolsJSON.utf8))) as? [JSONObject] ?? []
+        return parsed.map { tool in
+            ["name": tool["name"] ?? "", "title": tool["title"] ?? "", "description": tool["description"] ?? "",
+             "inputSchema": tool["inputSchema"] ?? JSONObject()]
+        }
+    }()
+
+    static let mcpPrincipal = HubPrincipal(kind: .device, id: "mcp", scopes: [.handsRead, .handsRun])
+
+    func mcpTools(for principal: HubPrincipal) -> [JSONObject] {
+        guard toolsVisible, principal.scopes.contains(.handsRead) || principal.scopes.contains(.handsRun) else { return [] }
+        return Self.toolDescriptors
+    }
+
+    func callTool(_ name: String, _ args: JSONObject, _ done: @escaping (JSONObject) -> Void) {
+        func text(_ value: Any, error: Bool = false) -> JSONObject {
+            let body: String
+            if let string = value as? String { body = string }
+            else { body = String(decoding: (try? JSONSerialization.data(withJSONObject: value, options: .withoutEscapingSlashes)) ?? Data(), as: UTF8.self) }
+            var out: JSONObject = ["content": [["type": "text", "text": body]]]
+            if error { out["isError"] = true }
+            return out
+        }
+        func failure(_ error: HandsError) -> JSONObject {
+            var body = error.body
+            body["message"] = error.message ?? error.code
+            return text(body, error: true)
+        }
+        async {
+            do {
+                if name == "hands_status" { return done(text(self.status(Self.mcpPrincipal))) }
+                if name == "hands_stop" { return done(text(try self.stop(nil, args))) }
+                guard self.policy.enabled else { return done(text(["ok": false, "error": "hands_off"], error: true)) }
+                switch name {
+                case "hands_look":
+                    self.look(args) { result in
+                        switch result {
+                        case .failure(let error): done(failure(error))
+                        case .success(let look):
+                            var meta = look
+                            let outline = meta.removeValue(forKey: "outline") as? String ?? ""
+                            let note = meta.removeValue(forKey: "note") as? String ?? ""
+                            let image = meta.removeValue(forKey: "image") as? String
+                            let header = String(decoding: (try? JSONSerialization.data(withJSONObject: meta, options: .withoutEscapingSlashes)) ?? Data(), as: UTF8.self)
+                            var reply = text("\(header)\n\n\(outline)\n\n\(note)")
+                            if let image, let range = image.range(of: "base64,") {
+                                var content = reply["content"] as? [JSONObject] ?? []
+                                content.append(["type": "image", "data": String(image[range.upperBound...]), "mimeType": "image/jpeg"])
+                                reply["content"] = content
+                            }
+                            done(reply)
+                        }
+                    }
+                case "hands_run":
+                    self.createPlan(args, wait: true) { result in
+                        switch result {
+                        case .failure(let error): done(failure(error))
+                        case .success(let (status, body)): done(text(body, error: status >= 400))
+                        }
+                    }
+                default: done(text(["ok": false, "error": "unknown_tool"], error: true))
+                }
+            } catch let error as HandsError {
+                done(failure(error))
+            } catch {
+                done(text(["ok": false, "error": "internal"], error: true))
+            }
+        }
+    }
+
+    // MARK: Routes (HubRouteProvider)
+
+    private static let forwardHeaders = ["x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip", "tailscale-user-login", "tailscale-user-name"]
+
+    static func response(_ status: Int, _ body: JSONObject) -> HubResponse {
+        (try? HubResponse.json(body, status)) ?? HubResponse(status: status)
+    }
+
+    static func response(_ error: HandsError) -> HubResponse { response(error.status, error.body) }
+
+    func respond(to request: HubRequest, principal: HubPrincipal) throws -> HubOutcome {
+        do { return try route(request, principal) }
+        catch let error as HandsError { return .response(Self.response(error)) }
+        catch BridgeError.batchLimit { return .response(Self.response(HandsError(413, "too_large"))) }
+        catch { return .response(Self.response(HandsError(400, "invalid_json"))) }
+    }
+
+    private func need(_ principal: HubPrincipal, _ scopes: HubScope...) throws {
+        guard principal.kind == .admin || scopes.contains(where: principal.scopes.contains) else {
+            throw HandsError(403, "scope", "This token lacks \(scopes.map(\.rawValue).joined(separator: " or ")).", extra: ["need": scopes.map(\.rawValue)])
+        }
+    }
+
+    private func parked(_ timeout: TimeInterval, _ work: @escaping (@escaping (HubResponse) -> Void) -> Void) -> HubOutcome {
+        .parked(timeout: timeout, timeoutResponse: Self.response(HandsError(504, "timeout"))) { [weak self] parked in
+            self?.async { work { parked.complete($0) } }
+        }
+    }
+
+    private func route(_ request: HubRequest, _ principal: HubPrincipal) throws -> HubOutcome {
+        let path = request.url.path
+        let method = request.method
+        let current = policy.read().policy
+        if Self.forwardHeaders.contains(where: { request.headers[$0] != nil }), current["allowRemote"] as? Bool != true {
+            throw HandsError(403, "remote_refused", "Hands only answers this machine. Turn on \"Allow Hands from paired devices\" to change that.")
+        }
+        let enabled = current["enabled"] as? Bool == true
+        let executorRoute = HandsOrigin.isExecutorPath(path)
+
+        if method == "GET", path == "/v1/hands/status" {
+            try need(principal, .handsRead)
+            return .response(Self.response(200, sync { status(principal) }))
+        }
+        if method == "POST", path == "/v1/hands/tokens" {
+            guard principal.kind == .admin else { throw HandsError(403, "scope", "This token lacks admin.", extra: ["need": ["admin"]]) }
+            let input: JSONObject
+            do { input = try HandsValidator.object("TokenCreateInput", try request.json()) } catch let error as HandsValidator.Failure { throw HandsError.invalid(error) }
+            let created = try tokens.create(scopes: input["scopes"] as? [String] ?? [], ttlMs: input["ttl_ms"] as? Int ?? 86_400_000,
+                                            label: input.string("label"))
+            var body = created
+            body["ok"] = true
+            return .response(Self.response(201, body))
+        }
+        let planMatch = path.wholeMatch(of: #/\/v1\/hands\/plans\/(p_[a-f0-9]{12})(\/stop)?/#)
+        // Stop and reading a plan always work, even after Hands was turned off.
+        if let planMatch, method == "POST", planMatch.output.2 != nil {
+            try need(principal, .handsRun)
+            let body = try request.json()
+            return .response(Self.response(200, try sync { try stop(String(planMatch.output.1), body) }))
+        }
+        if let planMatch, method == "GET", planMatch.output.2 == nil {
+            try need(principal, .handsRun, .handsRead)
+            var body = try sync { try getPlan(String(planMatch.output.1)) }
+            body["ok"] = true
+            return .response(Self.response(200, body))
+        }
+        if method == "POST", path == HandsOrigin.enrollPath {
+            // Foveo for Chrome's Hands switch: the person turned Hands on in the popup. Only the admin
+            // token (held by a browser paired on this machine) may do this, and only from an extension,
+            // so a web page can never turn Hands on or pin itself.
+            guard principal.kind == .admin else { throw HandsError(403, "scope", "This token lacks admin.", extra: ["need": ["admin"]]) }
+            guard let extensionId = HandsOrigin.extensionID(origin: request.headers["origin"]) else {
+                throw HandsError(403, "origin_refused", "Only Foveo for Chrome can turn Hands on this way.")
+            }
+            _ = try request.json()
+            try policy.write(["enabled": true, "pinnedExtensionId": extensionId], store: tokens.store)
+            let created = try tokens.create(scopes: [HubScope.handsExecutor.rawValue], ttlMs: Self.chromeTokenTtlMs,
+                                            label: Self.chromeLabel, replacing: true)
+            return .response(Self.response(201, ["ok": true, "token": created["token"] ?? "", "expires_at": created["expires_at"] ?? "",
+                                                 "extension_id": extensionId]))
+        }
+        if method == "POST", path == "/v1/hands/executor/leave" {
+            // The Hands switch turned off: Hands stops on this hub and the executor token is revoked.
+            try need(principal, .handsExecutor)
+            _ = try request.json()
+            // A leave from a token replaced while its body was in flight must not turn off the newer enrollment.
+            guard request.revalidate?() ?? true else { throw HandsError(401, "unauthorized", "This executor token was replaced.") }
+            if enabled { try policy.write(["enabled": false], store: tokens.store) }
+            stopAll()
+            if principal.kind != .admin { try tokens.revoke(id: principal.id) }
+            return .response(Self.response(200, ["ok": true, "enabled": false]))
+        }
+        // While Hands is off an executor may still finish tearing down the plan it was running.
+        if !enabled, executorRoute {
+            try need(principal, .handsExecutor)
+            if method == "GET", path == "/v1/hands/executor/poll" {
+                guard let command = sync({ teardown(principal) }) else { throw HandsError(403, "hands_off") }
+                return .response(Self.response(200, command))
+            }
+            if method == "POST", path == "/v1/hands/executor/result" {
+                let body = try request.json()
+                try sync { try result(principal, body) }
+                return .response(Self.response(200, ["ok": true]))
+            }
+        }
+        guard enabled else { throw HandsError(403, "hands_off", "Hands is off. Turn it on with foveo hands config --enable.") }
+
+        if method == "POST", path == "/v1/hands/look" {
+            try need(principal, .handsRead)
+            let body = try request.json()
+            return parked(Double(commandTimeoutMs) / 1000 + 5) { [weak self] reply in
+                guard let self else { return }
+                guard self.policy.enabled else { return reply(Self.response(HandsError(403, "hands_off"))) }
+                self.look(body) { result in
+                    switch result {
+                    case .success(var look): look["ok"] = true; reply(Self.response(200, look))
+                    case .failure(let error): reply(Self.response(error))
+                    }
+                }
+            }
+        }
+        if method == "POST", path == "/v1/hands/plans" {
+            try need(principal, .handsRun)
+            let wait = request.url.queryItems?.first { $0.name == "wait" }?.value == "1"
+            let body = try request.json()
+            return parked(Double(HandsRules.limit("runWaitMs") + commandTimeoutMs) / 1000 + 5) { [weak self] reply in
+                guard let self else { return }
+                guard self.policy.enabled else { return reply(Self.response(HandsError(403, "hands_off"))) }
+                self.createPlan(body, wait: wait) { result in
+                    switch result {
+                    case .success(let (status, body)): reply(Self.response(status, body))
+                    case .failure(let error): reply(Self.response(error))
+                    }
+                }
+            }
+        }
+        if method == "POST", let match = path.wholeMatch(of: #/\/v1\/hands\/decisions\/(d_[a-f0-9]{12})/#) {
+            try need(principal, .handsDecide)
+            let body = try request.json()
+            return .response(Self.response(200, try sync { try postDecision(String(match.output.1), body) }))
+        }
+        if method == "GET", path == "/v1/hands/events" {
+            try need(principal, .handsRead, .handsDecide)
+            let last = request.headers["last-event-id"]?.trimmingCharacters(in: .whitespaces)
+                ?? request.url.queryItems?.first { $0.name == "last_event_id" }?.value
+            try sync { if subscribers.count >= maxSubscribers { throw HandsError(503, "too_many_subscribers") } }
+            let valid = request.revalidate ?? { true }
+            return .stream { [weak self] stream in
+                self?.async { try? self?.subscribe(stream, principal: principal, valid: valid, lastEventId: last) }
+            }
+        }
+        if method == "GET", path == "/v1/hands/executor/poll" {
+            try need(principal, .handsExecutor)
+            let raw = request.url.queryItems?.first { $0.name == "surface" }?.value ?? "browser"
+            guard ["browser", "mac"].contains(raw) else { throw HandsError(400, "invalid_surface") }
+            let rawLabel = request.url.queryItems?.first { $0.name == "label" }?.value ?? "Executor"
+            let cleaned = String(rawLabel.filter { $0.isLetter || $0.isNumber || " _.:-".contains($0) }.prefix(60))
+            let label = cleaned.isEmpty ? "Executor" : cleaned
+            return .parked(timeout: Double(Self.pollParkMs) / 1000 + 2, timeoutResponse: HubResponse(status: 204)) { [weak self] parked in
+                guard let self else { return }
+                self.async {
+                    do {
+                        let (ex, token) = try self.poll(principal, surface: raw, label: label) { command in
+                            parked.complete(command.map { Self.response(200, $0) } ?? HubResponse(status: 204))
+                        }
+                        guard let token else { return }
+                        // The poll parks for the schema's 25 s, under the hub's own cap.
+                        let timer = self.after(Self.pollParkMs) { [weak self, weak ex] in
+                            if let ex { self?.pollEnded(ex, token: token, disconnected: false) }
+                        }
+                        parked.onEnd = { [weak self, weak ex] end in
+                            timer.cancel()
+                            self?.async { if let ex { self?.pollEnded(ex, token: token, disconnected: end == .disconnected) } }
+                        }
+                    } catch let error as HandsError {
+                        parked.complete(Self.response(error))
+                    } catch {
+                        parked.complete(Self.response(HandsError(500, "internal")))
+                    }
+                }
+            }
+        }
+        if method == "POST", path == "/v1/hands/executor/result" {
+            try need(principal, .handsExecutor)
+            let body = try request.json()
+            try sync { try result(principal, body) }
+            return .response(Self.response(200, ["ok": true]))
+        }
+        if method == "POST", path == "/v1/hands/executor/event" {
+            try need(principal, .handsExecutor)
+            let body = try request.json()
+            try sync { try event(principal, body) }
+            return .response(Self.response(200, ["ok": true]))
+        }
+        throw HandsError(404, "not_found")
+    }
+
+    /// The MCP side of the provider: Hands tools on `/mcp`, listed and called on this hub.
+    func mcp(_ message: JSONObject, principal: HubPrincipal) -> HubOutcome? {
+        guard message.string("method") == "tools/call", let params = message["params"] as? JSONObject,
+              case let name = params.string("name"), name.hasPrefix("hands_"), toolsVisible,
+              principal.scopes.contains(.handsRun) || principal.scopes.contains(.handsRead) else { return nil }
+        let id = message["id"] ?? NSNull()
+        let args = params["arguments"] as? JSONObject ?? [:]
+        return parked(Double(HandsRules.limit("runWaitMs") + commandTimeoutMs) / 1000 + 5) { [weak self] reply in
+            self?.callTool(name, args) { result in
+                reply(Self.response(200, ["jsonrpc": "2.0", "id": id, "result": result]))
+            }
+        }
+    }
+}
+
+/// What the hub needs from the in-process Mac executor.
+protocol HandsLocalExecutor: AnyObject {
+    var label: String { get }
+    /// Controllable Mac windows, as ControlTarget objects.
+    func targets() -> [JSONObject]
+    /// One executor command. Answers go back through `HandsHub.localResult` and `localEvent`.
+    func receive(_ command: JSONObject)
+}
