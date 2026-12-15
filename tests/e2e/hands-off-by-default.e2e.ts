@@ -1,9 +1,10 @@
 // A fresh install has Hands off: no switch on, no polling, no hands_* tools, and Pin Mode exactly as
 // before. Turning Hands on and off again from the popup leaves nothing running behind.
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { startBuiltDaemon, type DaemonHandle } from './helpers.js';
+import { getFreePort, startBuiltDaemon, type DaemonHandle } from './helpers.js';
 import { openLab, startHandsRig, status, tool, turnHandsOn, type HandsRig } from './hands-helpers.js';
 
 test.describe.configure({ mode: 'serial' });
@@ -168,4 +169,61 @@ test('an Off the hub missed stays pending, says so, and reaches the hub once it 
   await again.locator('#settings-btn').click();
   await expect(again.locator('#hands-note')).toHaveText('Passwords and card fields stay with you.');
   await again.close();
+});
+
+test('a leave retry that finishes during a switch keeps the switch and every other pending leave', async () => {
+  // Two older hubs still owe an Off. Hub "slow" holds its answer until Hands has been turned on here;
+  // hub "gone" never answers. Neither is the hub Hands turns on with.
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let seen = 0;
+  const slow = http.createServer((req, res) => {
+    if (req.url !== '/v1/hands/executor/leave') return void res.writeHead(404).end();
+    seen += 1;
+    void released.then(() => res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}'));
+  });
+  const slowPort = await getFreePort();
+  await new Promise<void>((resolve) => slow.listen(slowPort, '127.0.0.1', resolve));
+  const slowUrl = `http://127.0.0.1:${slowPort}`;
+  const goneUrl = `http://127.0.0.1:${await getFreePort()}`;
+  try {
+    await rig.browser.serviceWorker.evaluate(({ slowUrl, goneUrl }) => chrome.storage.local.set({ foveoHands: {
+      enabled: false,
+      leaves: [{ serverUrl: slowUrl, token: `fvh_${'a'.repeat(64)}` }, { serverUrl: goneUrl, token: `fvh_${'b'.repeat(64)}` }],
+    } }), { slowUrl, goneUrl });
+
+    // Opening the popup starts the retry; the slow hub now holds its leave open.
+    const popup = await rig.browser.context.newPage();
+    await popup.setViewportSize({ width: 340, height: 560 });
+    await popup.goto(`chrome-extension://${rig.browser.extensionId}/popup.html`, { waitUntil: 'domcontentloaded' });
+    await expect(popup.locator('#status-badge')).toHaveText('Hub ready');
+    await popup.locator('#settings-btn').click();
+    await expect.poll(() => seen, { timeout: 15_000, intervals: [20] }).toBe(1);
+
+    // Hands turns on while that leave is still in flight (the browser gives up on it after 3 seconds).
+    await popup.locator('#hands .switch').click();
+    await expect.poll(async () => (await rig.browser.serviceWorker.evaluate(() => chrome.storage.local.get('foveoHands'))).foveoHands.enabled,
+      { timeout: 2_000, intervals: [20] }).toBe(true);
+    const during = await rig.browser.serviceWorker.evaluate(() => chrome.storage.local.get('foveoHands'));
+    expect(during.foveoHands.enabled).toBe(true);
+    expect(during.foveoHands.leaves.map((l: { serverUrl: string }) => l.serverUrl).sort()).toEqual([goneUrl, slowUrl].sort());
+
+    // The slow hub confirms. Only its own leave goes: Hands stays on and the other hub's leave stays pending.
+    release();
+    await popup.close();
+    await expect.poll(async () => (await rig.browser.serviceWorker.evaluate(() => chrome.storage.local.get('foveoHands')))
+      .foveoHands.leaves?.map((l: { serverUrl: string }) => l.serverUrl)).toEqual([goneUrl]);
+    const after = (await rig.browser.serviceWorker.evaluate(() => chrome.storage.local.get('foveoHands'))).foveoHands;
+    expect(after.enabled).toBe(true);
+    expect(after.serverUrl).toBe(rig.daemon.baseUrl);
+    expect(typeof after.token).toBe('string');
+    expect(after.unconfirmed).toBeUndefined();
+    await expect.poll(async () => (await status(rig)).surfaces?.browser?.executors, { timeout: 15_000 }).toBe(1);
+    // The leave that finished is the one held across the switch, not a later retry.
+    expect(seen).toBe(1);
+  } finally {
+    release();
+    slow.closeAllConnections();
+    await new Promise((resolve) => slow.close(resolve));
+  }
 });
