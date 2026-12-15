@@ -28,6 +28,11 @@ final class SettingsModel: ObservableObject {
         set { AppSettings.takeOverArea = newValue; changed("takeOverArea", newValue) }
     }
 
+    var dockVisibility: DockVisibility {
+        get { AppSettings.dockVisibility }
+        set { AppSettings.dockVisibility = newValue; changed("dockVisibility", newValue.rawValue) }
+    }
+
     var hideNativeThumbnail: Bool {
         get { !ScreenshotPrefs.nativeThumbnailEnabled }
         set {
@@ -161,6 +166,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let controller = shared ?? SettingsWindowController()
         shared = controller
         if let section { controller.select(section) }
+        DockPolicyController.shared.willShowWindow()
         NSApp.activate()
         controller.window?.makeKeyAndOrderFront(nil)
     }
@@ -325,6 +331,10 @@ struct SettingsContent: View {
     private var general: some View {
         SettingsGroup("Startup") {
             SettingsToggle("Open at login", isOn: $model.openAtLogin)
+            SettingsRow("Show in Dock & ⌘Tab", detail: "Foveo always stays in the menu bar") {
+                menu(Binding(get: { model.dockVisibility }, set: { model.dockVisibility = $0 }),
+                     DockVisibility.allCases.map { ($0.title, $0) })
+            }
         }
         SettingsGroup("After capture") {
             SettingsToggle("Copy image to clipboard",

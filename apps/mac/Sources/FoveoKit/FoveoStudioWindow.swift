@@ -154,6 +154,7 @@ final class FoveoStudioWindow: NSWindowController, NSWindowDelegate {
         shared = controller
         LibraryIndex.shared.start()
         if let page { controller.state.navigate(page) }
+        DockPolicyController.shared.willShowWindow()
         NSApp.activate()
         controller.window?.makeKeyAndOrderFront(nil)
         ActivityLog.record(.libraryOpen, ["items": LibraryIndex.shared.items.count])

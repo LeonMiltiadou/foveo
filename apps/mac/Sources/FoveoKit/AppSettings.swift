@@ -18,6 +18,7 @@ enum DefaultsKey {
     static let stackShots = "stack.shots"
     static let stackRecent = "stack.recent"
     static let settingsTab = "settings.tab"
+    static let dockVisibility = "dockVisibility"
 
     /// Where we keep a system setting's value from before Foveo first changed it.
     static func original(_ name: String) -> String { "original.\(name)" }
@@ -34,6 +35,7 @@ enum AppSettings {
             DefaultsKey.tidyAfterDays: 14,
             DefaultsKey.cleanupUsedDays: 3,
             DefaultsKey.takeOverArea: false,
+            DefaultsKey.dockVisibility: DockVisibility.default.rawValue,
         ])
     }
 
@@ -69,6 +71,16 @@ enum AppSettings {
     static var takeOverArea: Bool {
         get { d.bool(forKey: DefaultsKey.takeOverArea) }
         set { d.set(newValue, forKey: DefaultsKey.takeOverArea) }
+    }
+
+    /// When Foveo shows in the Dock and ⌘Tab. An unknown saved value falls back to the default.
+    static var dockVisibility: DockVisibility {
+        get { dockVisibility(in: d) }
+        set { d.set(newValue.rawValue, forKey: DefaultsKey.dockVisibility) }
+    }
+
+    static func dockVisibility(in defaults: UserDefaults) -> DockVisibility {
+        defaults.string(forKey: DefaultsKey.dockVisibility).flatMap(DockVisibility.init(rawValue:)) ?? .default
     }
 
     static func isShortcutEnabled(_ key: HotKeys.Key, in defaults: UserDefaults = .standard) -> Bool {
