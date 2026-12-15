@@ -147,22 +147,22 @@ struct HandsAgentConnectTests {
         }
 
         try send(MCPWire.initialize("claude-ai"))
-        #expect(try reader.next()["id"] as? Int == 1)
+        #expect(try await reader.next()["id"] as? Int == 1)
         try send(MCPWire.request(2, "tools/list"))
-        #expect(!MCPWire.toolNames(try reader.next()).contains("hands_status"))
+        #expect(!MCPWire.toolNames(try await reader.next()).contains("hands_status"))
         #expect(hub.inbox.hub.mcpClients().first?.agent == "Claude Desktop")
         #expect(hub.inbox.hub.mcpClients().first?.handsVisible == false)
 
         // Hands on: the relay notices hands.json and tells the client, unprompted.
         try hub.policy(["enabled": true])
-        #expect(try reader.next()["method"] as? String == "notifications/tools/list_changed")
+        #expect(try await reader.next()["method"] as? String == "notifications/tools/list_changed")
         try send(MCPWire.request(3, "tools/list"))
-        #expect(MCPWire.toolNames(try reader.next()).contains("hands_status"))
+        #expect(MCPWire.toolNames(try await reader.next()).contains("hands_status"))
         #expect(hub.inbox.hub.mcpClients().first?.handsVisible == true)
 
         // Hands off again: one more notice.
         try hub.policy(["enabled": false])
-        #expect(try reader.next()["method"] as? String == "notifications/tools/list_changed")
+        #expect(try await reader.next()["method"] as? String == "notifications/tools/list_changed")
 
         try input.fileHandleForWriting.close()
         process.waitUntilExit()
@@ -288,20 +288,22 @@ enum MCPWire {
     }
 }
 
-/// Newline-delimited JSON from a pipe, one message at a time.
+/// Newline-delimited JSON from a pipe, one message at a time. The blocking read runs off the main actor,
+/// so a slow child process never stalls the other tests that need it.
 final class LineReader {
     private let handle: FileHandle
     private var buffer = Data()
     init(_ handle: FileHandle) { self.handle = handle }
 
-    func next() throws -> JSONObject {
+    func next() async throws -> JSONObject {
         while true {
             if let end = buffer.firstIndex(of: 10) {
                 let line = buffer[buffer.startIndex..<end]
                 buffer = Data(buffer[(end + 1)...])
                 return try #require(JSONSerialization.jsonObject(with: line) as? JSONObject)
             }
-            let chunk = handle.availableData
+            let handle = handle
+            let chunk = await Task.detached { handle.availableData }.value
             try #require(!chunk.isEmpty)
             buffer.append(chunk)
         }
