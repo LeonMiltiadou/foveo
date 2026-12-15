@@ -40,4 +40,6 @@ jobs:
         working-directory: .
       - run: swift build
       - run: swift build -c release
-      - run: swift test
+      # One test at a time: CI's few cores leave many tests queued for the main thread at once, and a time
+      # limit counts that wait too. Serially, each limit measures only its own test.
+      - run: swift test --no-parallel

@@ -28,6 +28,18 @@ final class LocalHub: @unchecked Sendable {
             self.provider = provider
             routes?.provider = provider
         }
+        provider?.observeTools { [weak self, weak provider] in
+            guard let self else { return }
+            self.queue.async {
+                guard let provider, self.provider === provider else { return }
+                self.routes?.notifyToolsChanged()
+            }
+        }
+    }
+
+    /// The MCP clients that have made a real handshake with this hub, most recent first.
+    func mcpClients() -> [MCPClientSession] {
+        queue.sync { routes?.mcpSessions ?? [] }
     }
 
     // NWListener can deliver multiple terminal states. Consume the continuation once on queue.
@@ -40,8 +52,11 @@ final class LocalHub: @unchecked Sendable {
         // Tests may only create an isolated, ephemeral loopback listener.
         let isolated = port == 0 && store.directory.resolvingSymlinksInPath().path.hasPrefix(
             FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/")
-        let allowed = await MainActor.run { Outside.allows("local-hub") }
-        guard isolated || allowed else { throw BridgeError.unreachable }
+        // An isolated test hub never waits on the main actor for a check that does not apply to it.
+        if !isolated {
+            let allowed = await MainActor.run { Outside.allows("local-hub") }
+            guard allowed else { throw BridgeError.unreachable }
+        }
         return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
@@ -159,6 +174,8 @@ final class HubRequest {
     var allowedOrigin: String?
     /// For a stream that outlives the request: false once the caller's token has expired or been revoked.
     var revalidate: (() -> Bool)?
+    /// The token the caller sent, once admitted. Read only on the hub queue.
+    var credential: String?
 
     func append(_ chunk: Data) throws -> Bool {
         if !headersParsed {
@@ -266,6 +283,8 @@ struct HubResponse {
     var html = false
     var contentType: String?
     var sessionID: String?
+    /// The request named an MCP session this hub does not know (it restarted): the relay re-introduces its client.
+    var forgottenSession = false
 
     static func json(_ value: JSONObject, _ status: Int = 200) throws -> Self {
         try Self(status: status, body: JSONSerialization.data(withJSONObject: value, options: .withoutEscapingSlashes))
@@ -289,6 +308,7 @@ struct HubResponse {
                   "Content-Type: \(mime)",
                   "Referrer-Policy: no-referrer", "X-Frame-Options: DENY", "X-Content-Type-Options: nosniff"]
         if let sessionID { lines.append("Mcp-Session-Id: \(sessionID)") }
+        if forgottenSession { lines.append("Foveo-Session: unknown") }
         if html { lines.append("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'") }
         if let origin {
             lines += ["Access-Control-Allow-Origin: \(origin)", "Vary: Origin",

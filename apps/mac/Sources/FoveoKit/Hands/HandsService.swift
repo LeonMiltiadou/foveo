@@ -23,6 +23,13 @@ final class HandsService {
     private var timer: Timer?
     private var started = false
     private var lastEnabled = false
+    /// The loopback hub agents on this Mac connect to. Not stored at init: `LocalInbox.shared` reads `HandsService.shared`.
+    lazy var inbox: LocalInbox = .shared
+    /// Where Eyes sends captures. Hands never changes it.
+    var eyesAddress: @MainActor () -> String = { BridgeSettings.address }
+    /// Starting the loopback hub for Hands, while Eyes is paired to another machine.
+    private(set) var loopbackStart: Task<Void, Never>?
+    private var lastNodeCheck = Date.distantPast
 
     static let paceKey = "handsPace"
     /// Calm (the default) or Fast. Calm is a floor: an agent's `pace: "fast"` never overrides it.
@@ -50,8 +57,9 @@ final class HandsService {
     }
 
     var enabled: Bool { policy.enabled }
-    /// Asks nothing: `AXIsProcessTrusted` never shows a prompt.
-    var accessibilityGranted: Bool { AXIsProcessTrusted() }
+    /// Asks nothing: `AXIsProcessTrusted` never shows a prompt. Tests that only exercise the hub stub it.
+    var accessibilityCheck: @MainActor () -> Bool = { AXIsProcessTrusted() }
+    var accessibilityGranted: Bool { accessibilityCheck() }
     /// The windows to leave out of Foveo's own captures.
     var windowNumbers: [Int] { hud.windowNumbers }
 
@@ -74,16 +82,47 @@ final class HandsService {
         refresh()
     }
 
+    /// Eyes is paired to another machine (a Remote Machine Hub), so the loopback hub is Hands' alone.
+    var eyesIsRemote: Bool { eyesAddress() != BridgeSettings.defaultURL }
+
+    enum LoopbackAction: Equatable { case none, start, stop }
+
+    /// What the loopback hub needs while Eyes is remote: running while Hands is on, stopped while it is off.
+    /// While Eyes uses this Mac, Eyes owns the hub and Hands never starts or stops it.
+    static func loopbackAction(eyesIsRemote: Bool, enabled: Bool, running: Bool) -> LoopbackAction {
+        guard eyesIsRemote else { return .none }
+        if enabled, !running { return .start }
+        if !enabled, running { return .stop }
+        return .none
+    }
+
     func hubStopped() {
         hub?.attach(nil)
         hub = nil
     }
 
-    /// Brings the executor in line with the policy and the permission.
+    /// Brings the loopback hub and the executor in line with the policy and the permission.
     func refresh() {
         let enabled = policy.enabled
         if lastEnabled, !enabled { executor.gate.stop(byYou: false, .agent) }
         lastEnabled = enabled
+        hub?.checkTools()
+        // Joined to the Node daemon: look again now and then, and take the port over if it has gone.
+        let recheckNode = inbox.isNodeOwned && Date().timeIntervalSince(lastNodeCheck) > 10
+        switch Self.loopbackAction(eyesIsRemote: eyesIsRemote, enabled: enabled, running: inbox.isRunning && !recheckNode) {
+        case .start where loopbackStart == nil:
+            lastNodeCheck = Date()
+            let inbox = inbox
+            loopbackStart = Task { [weak self] in
+                _ = try? await inbox.ready()
+                self?.loopbackStart = nil
+            }
+        case .stop:
+            loopbackStart?.cancel()
+            loopbackStart = nil
+            inbox.stop()
+        default: break
+        }
         let ready = enabled && accessibilityGranted
         if let hub {
             if ready {
@@ -93,7 +132,7 @@ final class HandsService {
             } else {
                 hub.attach(nil)
             }
-        } else if ready, BridgeSettings.address == BridgeSettings.defaultURL, LocalInbox.shared.isNodeOwned {
+        } else if ready, inbox.isNodeOwned {
             if remote == nil {
                 let remote = HandsRemoteExecutor(executor: executor, base: URL(string: BridgeSettings.defaultURL)!, policy: policy)
                 self.remote = remote

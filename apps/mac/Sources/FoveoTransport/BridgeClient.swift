@@ -161,6 +161,9 @@ package struct BridgeClient: Sendable {
         let (data, response) = try await Self.session.data(for: outbound)
         if let next = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Mcp-Session-Id") {
             sessionID = next
+        } else if (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Foveo-Session") == "unknown" {
+            // The hub restarted and forgot this session.
+            sessionID = nil
         }
         if (response as? HTTPURLResponse)?.statusCode == 202 { return nil }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BridgeError.rejected }
@@ -251,19 +254,68 @@ package struct BridgeClient: Sendable {
     private func runRelay() async throws {
         var sessionID: String?
         var heartbeat: Task<Void, Never>?
+        let output = RelayOutput()
+        // Hands flipped on or off: tell the client its tool list changed, so it lists again without a restart.
+        let watch = HandsToolsWatch(policy: Self.directory.appendingPathComponent("hands.json")) {
+            output.notifyIfReady(Self.toolsChanged)
+        }
+        watch.start()
+        defer { watch.stop() }
+        // The client's own `initialize`, replayed once Foveo's hub is back after it went away (Hands turned
+        // off while Eyes uses another machine stops it), so the hub knows the client again.
+        var hello: String?
+        var lost = false
         do {
             while let line = readLine() {
+                let message = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+                if message?["method"] as? String == "initialize" { hello = line; lost = false }
                 let previous = sessionID
-                let data = try await relay(line, sessionID: &sessionID)
+                let listing = message?["method"] as? String == "tools/list"
+                let policy = listing ? watch.current() : nil
+                if lost, let hello {
+                    var fresh: String?
+                    if (try? await relay(hello, sessionID: &fresh)) != nil, fresh != nil {
+                        sessionID = fresh
+                        lost = false
+                    }
+                }
+                var data: Data?
+                do {
+                    data = try await relay(line, sessionID: &sessionID)
+                } catch let error as URLError where Self.hubGone(error) {
+                    // Answer, and keep the client connected: the hub comes back when Hands or Foveo does.
+                    lost = true
+                    if let id = message?["id"] { try output.write(Self.unreachable(id)) }
+                    continue
+                }
+                if sessionID == nil, previous != nil, let hello {
+                    // The hub came back between requests and forgot the client: introduce it again.
+                    var fresh: String?
+                    if (try? await relay(hello, sessionID: &fresh)) != nil { sessionID = fresh }
+                    if sessionID == nil {
+                        lost = true
+                    } else if listing {
+                        // Listing is safe to repeat: list again under the new session, so the hub records what
+                        // this client can now see. If the hub goes again meanwhile, keep the first answer and
+                        // reintroduce the client on its next request.
+                        do {
+                            data = try await relay(line, sessionID: &sessionID)
+                        } catch let error as URLError where Self.hubGone(error) {
+                            lost = true
+                        }
+                    }
+                }
                 if let id = sessionID, id != previous {
                     heartbeat?.cancel()
                     if let previous { await closeSession(previous) }
                     heartbeat = Task { await keepAlive(id) }
+                    output.ready()
                 }
                 guard let data else { continue }
+                if listing { watch.listed(from: policy) }
                 let reply = try JSONSerialization.jsonObject(with: data)
                 let compact = try JSONSerialization.data(withJSONObject: reply, options: .withoutEscapingSlashes)
-                try FileHandle.standardOutput.write(contentsOf: compact + Data([10]))
+                try output.write(compact + Data([10]))
             }
         } catch {
             heartbeat?.cancel()
@@ -272,6 +324,18 @@ package struct BridgeClient: Sendable {
         }
         heartbeat?.cancel()
         if let sessionID { await closeSession(sessionID) }
+    }
+
+    package static let toolsChanged = Data(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.utf8) + Data([10])
+
+    static func hubGone(_ error: URLError) -> Bool {
+        [.cannotConnectToHost, .networkConnectionLost, .timedOut, .notConnectedToInternet].contains(error.code)
+    }
+
+    static func unreachable(_ id: Any) throws -> Data {
+        let reply: [String: Any] = ["jsonrpc": "2.0", "id": id, "error": [
+            "code": -32000, "message": "Foveo isn't answering on this Mac. Open Foveo, or turn Hands back on in Settings → Hands."]]
+        return try JSONSerialization.data(withJSONObject: reply, options: .withoutEscapingSlashes) + Data([10])
     }
 
     // Keep the idle stdio client visible without writing heartbeat replies to its stdout.
@@ -294,5 +358,98 @@ package struct BridgeClient: Sendable {
         end.setValue(id, forHTTPHeaderField: "Mcp-Session-Id")
         end.timeoutInterval = 2
         _ = try? await Self.session.data(for: end)
+    }
+}
+
+/// The relay's stdout. Replies and notifications never interleave, and nothing is pushed before the
+/// client has a session (its `initialize` went through).
+private final class RelayOutput: @unchecked Sendable {
+    private let lock = NSLock()
+    private var initialized = false
+
+    func ready() { lock.withLock { initialized = true } }
+
+    func write(_ data: Data) throws {
+        try lock.withLock { try FileHandle.standardOutput.write(contentsOf: data) }
+    }
+
+    func notifyIfReady(_ data: Data) {
+        lock.withLock {
+            guard initialized else { return }
+            try? FileHandle.standardOutput.write(contentsOf: data)
+        }
+    }
+}
+
+/// Watches `~/.foveo/hands.json` for Hands being turned on or off: one `stat` every couple of seconds, and a
+/// read only when the file changed. Any change to its contents counts: the hub validates the policy before
+/// it shows the Hands tools, so a stricter check here could miss a change, and a spare notice only makes
+/// the client list its tools once more. Calls `changed` on its own queue.
+package final class HandsToolsWatch: @unchecked Sendable {
+    private let policy: URL
+    private let interval: DispatchTimeInterval
+    private let changed: @Sendable () -> Void
+    private let queue = DispatchQueue(label: "foveo.mcp.hands-watch", qos: .utility)
+    private var timer: DispatchSourceTimer?
+    private var stamp: String?
+    private var contents: Data?
+
+    package init(policy: URL, interval: DispatchTimeInterval = .seconds(2), changed: @escaping @Sendable () -> Void) {
+        self.policy = policy
+        self.interval = interval
+        self.changed = changed
+        stamp = Self.stamp(policy)
+        contents = try? Data(contentsOf: policy)
+    }
+
+    private static func stamp(_ file: URL) -> String? {
+        var info = stat()
+        guard stat(file.path, &info) == 0 else { return nil }
+        return "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec):\(info.st_size):\(info.st_ino)"
+    }
+
+    package func start() {
+        queue.sync {
+            guard timer == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(500))
+            timer.setEventHandler { [weak self] in self?.check() }
+            timer.resume()
+            self.timer = timer
+        }
+    }
+
+    package func stop() {
+        queue.sync {
+            timer?.cancel()
+            timer = nil
+        }
+    }
+
+    /// The policy as it is now, read just before the relay forwards a `tools/list`.
+    package func current() -> Data? {
+        queue.sync { try? Data(contentsOf: policy) }
+    }
+
+    /// The client now holds a list built from `before`: later ticks compare against that, so a policy that
+    /// flipped and flipped back while the list was served still tells the client to list again.
+    package func listed(from before: Data?) {
+        queue.sync {
+            contents = before
+            stamp = nil
+        }
+    }
+
+    /// One tick: true when the policy's contents changed since the last one.
+    @discardableResult
+    package func check() -> Bool {
+        let now = Self.stamp(policy)
+        guard now != stamp else { return false }
+        stamp = now
+        let next = try? Data(contentsOf: policy)
+        guard next != contents else { return false }
+        contents = next
+        changed()
+        return true
     }
 }

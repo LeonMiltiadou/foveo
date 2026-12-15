@@ -206,7 +206,7 @@ struct BridgeTests {
         process.standardInput = input
         try process.run()
         defer { if process.isRunning { process.terminate() } }
-        let port = try #require(Int(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        let port = try #require(Int(String(decoding: await LineReader.chunk(output.fileHandleForReading), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)), "Run npm ci and npm run build:mcp at the repository root")
         let client = try BridgeClient(url: BridgeClient.endpoint("http://127.0.0.1:\(port)"), manualToken: "",
                                       config: folder.url.appendingPathComponent("config.json"))

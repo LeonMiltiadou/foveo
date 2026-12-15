@@ -112,6 +112,13 @@ struct BridgeControls: View {
                 }
             }
 
+            if !setup.usingLocal, HandsPolicyStore(directory: LocalInboxStore.directory).enabled {
+                // Hands never follows Eyes to another machine: it stays on this Mac's own loopback hub.
+                Label("Hands stays on this Mac. Connect agents to it in Settings → Hands.", systemImage: "hand.point.up.left")
+                    .font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4).padding(.top, 3)
+            }
             if let message = errorBanner {
                 Label(message, systemImage: "info.circle")
                     .font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
