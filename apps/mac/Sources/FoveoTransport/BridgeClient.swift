@@ -270,6 +270,8 @@ package struct BridgeClient: Sendable {
                 let message = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
                 if message?["method"] as? String == "initialize" { hello = line; lost = false }
                 let previous = sessionID
+                let listing = message?["method"] as? String == "tools/list"
+                let policy = listing ? watch.current() : nil
                 if lost, let hello {
                     var fresh: String?
                     if (try? await relay(hello, sessionID: &fresh)) != nil, fresh != nil {
@@ -292,7 +294,7 @@ package struct BridgeClient: Sendable {
                     if (try? await relay(hello, sessionID: &fresh)) != nil { sessionID = fresh }
                     if sessionID == nil {
                         lost = true
-                    } else if message?["method"] as? String == "tools/list" {
+                    } else if listing {
                         // Listing is safe to repeat: list again under the new session, so the hub records what
                         // this client can now see. If the hub goes again meanwhile, keep the first answer and
                         // reintroduce the client on its next request.
@@ -310,6 +312,7 @@ package struct BridgeClient: Sendable {
                     output.ready()
                 }
                 guard let data else { continue }
+                if listing { watch.listed(from: policy) }
                 let reply = try JSONSerialization.jsonObject(with: data)
                 let compact = try JSONSerialization.data(withJSONObject: reply, options: .withoutEscapingSlashes)
                 try output.write(compact + Data([10]))
@@ -420,6 +423,20 @@ package final class HandsToolsWatch: @unchecked Sendable {
         queue.sync {
             timer?.cancel()
             timer = nil
+        }
+    }
+
+    /// The policy as it is now, read just before the relay forwards a `tools/list`.
+    package func current() -> Data? {
+        queue.sync { try? Data(contentsOf: policy) }
+    }
+
+    /// The client now holds a list built from `before`: later ticks compare against that, so a policy that
+    /// flipped and flipped back while the list was served still tells the client to list again.
+    package func listed(from before: Data?) {
+        queue.sync {
+            contents = before
+            stamp = nil
         }
     }
 

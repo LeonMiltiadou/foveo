@@ -196,6 +196,14 @@ struct HandsAgentConnectTests {
         try FileManager.default.removeItem(at: file)
         #expect(watch.check())
         #expect(count.value == 3)
+
+        // The relay forwarded a list built while Hands was on, then off and on again before a tick: the client
+        // holds the "off" list, so the restored policy still counts as a change.
+        try Data(#"{"enabled":true}"#.utf8).write(to: file)
+        watch.check()
+        watch.listed(from: Data(#"{"enabled":false}"#.utf8))
+        #expect(watch.check())
+        #expect(!watch.check())
     }
 
     @Test(.timeLimit(.minutes(1))) nonisolated func stdioRelayReintroducesItsClientAndOutlastsTheHub() async throws {
@@ -517,18 +525,28 @@ final class LoopbackProxy: @unchecked Sendable {
         pipe(upstream, to: client)
     }
 
-    private func pipe(_ from: NWConnection, to: NWConnection, rewrite: (Data, Data)? = nil) {
+    /// Forwards `from` to `to`, rewriting every `rewrite.0` to `rewrite.1`, also one split across reads: bytes
+    /// that could begin the pattern wait for the next read. (A JSON body never ends in one.)
+    private func pipe(_ from: NWConnection, to: NWConnection, rewrite: (Data, Data)? = nil, held: Data = Data()) {
         from.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, done, error in
-            if var data, !data.isEmpty {
-                if let rewrite, let range = data.range(of: rewrite.0) { data.replaceSubrange(range, with: rewrite.1) }
-                to.send(content: data, completion: .contentProcessed { _ in })
+            var buffer = Data(held)
+            buffer.append(data ?? Data())
+            var hold = Data()
+            if let rewrite {
+                while let range = buffer.range(of: rewrite.0) { buffer.replaceSubrange(range, with: rewrite.1) }
+                if !(done || error != nil) {
+                    let longest = (1..<rewrite.0.count).reversed().first { buffer.count >= $0 && buffer.suffix($0) == rewrite.0.prefix($0) } ?? 0
+                    hold = Data(buffer.suffix(longest))
+                    buffer = Data(buffer.dropLast(longest))
+                }
             }
+            if !buffer.isEmpty { to.send(content: buffer, completion: .contentProcessed { _ in }) }
             if done || error != nil {
                 to.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in to.cancel() })
                 from.cancel()
                 return
             }
-            self?.pipe(from, to: to)
+            self?.pipe(from, to: to, rewrite: rewrite, held: hold)
         }
     }
 }

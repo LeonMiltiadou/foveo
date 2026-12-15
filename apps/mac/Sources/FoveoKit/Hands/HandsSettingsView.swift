@@ -68,6 +68,7 @@ final class HandsSettingsModel: ObservableObject {
     private let live: Bool
     private var timer: Timer?
     private var reading = false
+    @Published private(set) var connecting: Set<String> = []
 
     static let testPrompt = AgentTestPrompt.text
 
@@ -124,7 +125,8 @@ final class HandsSettingsModel: ObservableObject {
             guard let self else { return }
             self.reading = false
             self.snapshot.agents = HandsAgentRow.rows(detected: found.detected, configured: found.configured,
-                                                      sessions: found.sessions, handsOn: self.snapshot.enabled)
+                                                      sessions: found.sessions,
+                                                      handsOn: self.snapshot.enabled && self.snapshot.clients == "mcp")
         }
     }
 
@@ -151,7 +153,10 @@ final class HandsSettingsModel: ObservableObject {
             }
             return
         }
-        guard Outside.allows("configure-agent"), let agent = AgentConnector.Agent(rawValue: name) else { return }
+        guard Outside.allows("configure-agent"), let agent = AgentConnector.Agent(rawValue: name),
+              !connecting.contains(name) else { return }
+        // One write per agent at a time: a second click would race the first one's config file.
+        connecting.insert(name)
         Task { [weak self] in
             let failure: String? = await Task.detached(priority: .userInitiated) {
                 do {
@@ -165,6 +170,7 @@ final class HandsSettingsModel: ObservableObject {
                 }
             }.value
             guard let self else { return }
+            self.connecting.remove(name)
             self.error = failure
             if failure == nil { self.agentNote = "Added Foveo to \(name). Open \(name), or start a new chat, to connect." }
             self.refresh()
@@ -332,6 +338,7 @@ struct HandsSettingsView: View {
         case .notConnected:
             if row.connectable {
                 Button("Connect") { model.connect(row.name) }.buttonStyle(StudioButton(small: true))
+                    .disabled(model.connecting.contains(row.name))
             }
         }
     }

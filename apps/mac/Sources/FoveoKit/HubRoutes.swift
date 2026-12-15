@@ -94,12 +94,22 @@ final class HubRoutes {
                 // Any call counts as activity, Hands calls included, before either side answers it.
                 if let id = request.headers["mcp-session-id"], sessions[id] != nil { sessions[id]?.lastSeen = Date() }
                 if let provider, let message = try? request.json(), let outcome = provider.mcp(message, principal: principal) {
-                    return outcome
+                    // A Hands answer tells the relay it was forgotten too, so it introduces its client again. A
+                    // parked answer doesn't: the relay's next request carries the news.
+                    guard case .response(var response) = outcome else { return outcome }
+                    response.forgottenSession = forgotten(request, message)
+                    return .response(response)
                 }
             }
             if request.method == "GET", request.url.path == "/mcp" { return mcpStream(request) }
             return .response(try respondToEyes(request, principal: principal))
         }
+    }
+
+    /// The caller names a session this hub doesn't know: it began before the hub last started.
+    private func forgotten(_ request: HubRequest, _ message: JSONObject) -> Bool {
+        let id = request.headers["mcp-session-id"] ?? ""
+        return !id.isEmpty && sessions[id] == nil && message.string("method") != "initialize"
     }
 
     /// Host, origin, pairing, then token and scope. Nothing past this point runs for a caller who fails here.
@@ -286,7 +296,7 @@ final class HubRoutes {
             mcp.extraTools = provider?.mcpTools(for: principal) ?? []
             guard let reply = mcp.handle(message) else { return HubResponse(status: 202) }
             var response = try HubResponse.json(reply)
-            response.forgottenSession = !id.isEmpty && sessions[id] == nil && message.string("method") != "initialize"
+            response.forgottenSession = forgotten(request, message)
             if message.string("method") == "tools/list",
                let result = reply["result"] as? JSONObject, let tools = result["tools"] as? [JSONObject] {
                 // What this client now believes it can call: Hands tools, or not.
