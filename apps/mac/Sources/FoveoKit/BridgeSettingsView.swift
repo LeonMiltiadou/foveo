@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings → Connections: one Hub that your agents read from (this Mac, or another machine over
+/// Studio → Settings → Connections: one Hub that your agents read from (this Mac, or another machine over
 /// Tailscale), and the browser extension paired to that same Hub.
 struct BridgeSettingsView: View {
     @State var setup = BridgeSetup()
@@ -9,9 +9,7 @@ struct BridgeSettingsView: View {
         ScrollViewReader { scroll in
             ScrollView {
                 BridgeControls(setup: setup)
-                    .padding(.top, 20)
-                    .padding(.bottom, 24)
-                    .padding(.horizontal, 24)
+                    .studioReadable()
             }
             .task(id: setup.manualExpanded) {
                 guard setup.manualExpanded else { return }
@@ -114,10 +112,15 @@ struct BridgeControls: View {
 
             if !setup.usingLocal, HandsPolicyStore(directory: LocalInboxStore.directory).enabled {
                 // Hands never follows Eyes to another machine: it stays on this Mac's own loopback hub.
-                Label("Hands stays on this Mac. Connect agents to it in Settings → Hands.", systemImage: "hand.point.up.left")
-                    .font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4).padding(.top, 3)
+                HStack(spacing: 6) {
+                    Label("Hands stays on this Mac, whichever Hub you use.", systemImage: "hand.point.up.left")
+                        .foregroundStyle(FoveoTheme.secondary)
+                    Button("Open Hands →") { FoveoStudioWindow.showHands() }
+                        .buttonStyle(.plain).foregroundStyle(MacChrome.coralText).fontWeight(.medium)
+                        .accessibilityLabel("Open Hands")
+                }
+                .font(.system(size: 12)).lineLimit(1)
+                .padding(.horizontal, 4).padding(.top, 3)
             }
             if let message = errorBanner {
                 Label(message, systemImage: "info.circle")

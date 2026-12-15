@@ -61,13 +61,15 @@ struct HubStatus: Equatable {
 }
 
 /// The Foveo window's left rail: the mark and version, Capture & Pin with Record beside it, the Library and
-/// Agent sections, then Shortcuts and the Hub at the foot.
+/// Agent sections (AI Inbox, Hands), then Shortcuts, Settings and the Hub at the foot.
 struct StudioRail: View {
     static let width: CGFloat = 218
 
     @ObservedObject var index: LibraryIndex
     let state: StudioState
     let activity: InboxActivity
+    /// Hands is turned on: its row carries a small green On.
+    var handsOn = false
     var version: String?
     var notify: (String) -> Void = { _ in }
 
@@ -101,16 +103,30 @@ struct StudioRail: View {
                         count(0)
                     }
                 }
+                row("Hands", "hand.point.up.left", .hands, selected: state.page == .hands) {
+                    if handsOn { OnPill() }
+                }
             }
             Spacer(minLength: 0)
-            shortcuts
-            HubCard(status: HubStatus(activity), pairBrowser: pairBrowser)
+            VStack(alignment: .leading, spacing: 1) {
+                shortcuts
+                row("Settings", "gearshape", .settings(state.settingsSection), selected: isSettings) {
+                    Text("⌘,").font(MacChrome.mono).foregroundStyle(MacChrome.faint).fixedSize()
+                }
+                .help("Settings ⌘,")
+            }
+            HubCard(status: HubStatus(activity), pairBrowser: pairBrowser) { state.navigate(.settings(.connections)) }
         }
         .padding(.horizontal, 10).padding(.bottom, 10)
         .frame(width: Self.width)
         .frame(maxHeight: .infinity)
         .background(WindowDragArea())
         .background(MacChrome.sidebar)
+    }
+
+    private var isSettings: Bool {
+        if case .settings = state.page { return true }
+        return false
     }
 
     private func selected(_ filter: LibraryFilter) -> Bool {
@@ -211,11 +227,11 @@ struct StudioRail: View {
 
     /// Pairs the browser extension with the Hub this Mac uses, the same way Settings → Connections does.
     private func pairBrowser() {
-        guard activity.ready else { return SettingsWindowController.show(.connections) }
+        guard activity.ready else { return state.navigate(.settings(.connections)) }
         Task {
             let setup = BridgeSetup()
             await setup.refresh()
-            guard setup.connected else { return SettingsWindowController.show(.connections) }
+            guard setup.connected else { return state.navigate(.settings(.connections)) }
             await setup.pairBrowser()
             if let notice = setup.notice { notify(notice) }
         }
@@ -223,15 +239,17 @@ struct StudioRail: View {
 }
 
 /// The Hub at the foot of the rail: whether it's up, where it runs, the agents it serves, and quick Pair Browser
-/// and Settings buttons. The dot stays neutral ink; coral is for actions and emerald for resolved pins.
+/// and Connections buttons. The dot stays neutral ink; coral is for actions and emerald for resolved pins.
 struct HubCard: View {
     let status: HubStatus
     var pairBrowser: () -> Void = {}
+    /// Opens Settings → Connections in this window.
+    var configure: () -> Void = { FoveoStudioWindow.showSettings(.connections) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
-                Button { SettingsWindowController.show(.connections) } label: {
+                Button(action: configure) {
                     HStack(spacing: 7) {
                         dot.frame(width: 10)
                         Text(status.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
@@ -244,9 +262,7 @@ struct HubCard: View {
                 .accessibilityLabel("\(status.title), \(status.place)")
                 ChromeIconButton(symbol: "link", help: "Pair Browser", size: 23, action: pairBrowser)
                     .disabled(status.state != .active)
-                ChromeIconButton(symbol: "slider.horizontal.3", help: "Settings", size: 23) {
-                    SettingsWindowController.show()
-                }
+                ChromeIconButton(symbol: "slider.horizontal.3", help: "Settings → Connections", size: 23, action: configure)
             }
             Text(status.state == .setup ? "Connect one in Settings" : status.place)
                 .font(.system(size: 11)).foregroundStyle(FoveoTheme.secondary).lineLimit(1).truncationMode(.middle)
@@ -292,5 +308,20 @@ struct HubCard: View {
                 Text("+\(more)").font(.system(size: 10, weight: .medium)).foregroundStyle(FoveoTheme.secondary).fixedSize()
             }
         }
+    }
+}
+
+/// A small green "● On" beside Hands in the rail. Off shows nothing, so the rail stays quiet.
+struct OnPill: View {
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(FoveoTheme.ready).frame(width: 5, height: 5)
+            Text("On").font(.system(size: 10, weight: .semibold))
+        }
+        .foregroundStyle(FoveoTheme.ready)
+        .padding(.horizontal, 6).frame(height: 17)
+        .background(FoveoTheme.readySoft, in: Capsule())
+        .fixedSize()
+        .accessibilityLabel("Hands is on")
     }
 }

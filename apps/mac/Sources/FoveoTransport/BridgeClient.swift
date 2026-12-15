@@ -334,7 +334,7 @@ package struct BridgeClient: Sendable {
 
     static func unreachable(_ id: Any) throws -> Data {
         let reply: [String: Any] = ["jsonrpc": "2.0", "id": id, "error": [
-            "code": -32000, "message": "Foveo isn't answering on this Mac. Open Foveo, or turn Hands back on in Settings → Hands."]]
+            "code": -32000, "message": "Foveo isn't answering on this Mac. Open Foveo, or turn Hands back on in Foveo → Hands."]]
         return try JSONSerialization.data(withJSONObject: reply, options: .withoutEscapingSlashes) + Data([10])
     }
 

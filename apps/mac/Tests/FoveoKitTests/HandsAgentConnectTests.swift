@@ -4,7 +4,7 @@ import Testing
 @testable import FoveoKit
 
 /// Agents on this Mac reaching Hands: the loopback hub while Eyes is remote, live MCP handshakes,
-/// `notifications/tools/list_changed`, and what Settings → Hands makes of it all. Nothing here opens a
+/// `notifications/tools/list_changed`, and what Studio → Hands makes of it all. Nothing here opens a
 /// window, touches the real `~/.foveo`, an agent's config or the saved Hub address.
 // One at a time: each test runs a hub, and several spawn the relay, which is enough load on a small CI runner.
 @Suite(.serialized)
@@ -318,7 +318,7 @@ struct HandsAgentConnectTests {
         #expect(try await MCPWire.nextData(&lines) == nil)
     }
 
-    // MARK: Settings → Hands
+    // MARK: Studio → Hands
 
     @Test func settingsMapsEveryAgentToOneHonestState() {
         let now = Date()

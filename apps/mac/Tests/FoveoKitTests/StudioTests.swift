@@ -49,7 +49,9 @@ struct StudioTests {
         #expect(SettingsSection(stored: "shortcuts") == .shortcuts)
         #expect(SettingsSection(stored: "about") == .about)
         #expect(SettingsSection(stored: "advanced") == .general)
-        #expect(SettingsSection.allCases.map(\.title) == ["General", "Shortcuts", "Connections", "Hands", "Library", "About"])
+        // Hands left Settings for its own place in the sidebar: an old saved Hands tab opens General.
+        #expect(SettingsSection(stored: "hands") == .general)
+        #expect(SettingsSection.allCases.map(\.title) == ["General", "Shortcuts", "Connections", "Library", "About"])
     }
 
     @Test func menuUsesNewestDistinctScreenshotsAndLiveStatus() throws {
@@ -467,7 +469,7 @@ extension StudioTests {
         func settings(_ name: String, _ section: SettingsSection = .connections) async throws -> Data {
             // Tall enough to show the expanded manual form without scrolling.
             let view = SettingsContent(model: SettingsModel(), section: section, setup: setup)
-            return try await render(view, name, CGSize(width: SettingsWindowController.size.width, height: 900))
+            return try await render(view, name, CGSize(width: StudioPaneLayout.paneSize.width, height: 900))
         }
         let empty = try await studio("empty")
         state.navigate(.inbox)

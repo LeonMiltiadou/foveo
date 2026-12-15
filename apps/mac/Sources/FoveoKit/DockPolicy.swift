@@ -4,7 +4,7 @@ import AppKit
 enum DockVisibility: String, CaseIterable {
     /// Only while one of Foveo's own windows is open (the default).
     case whenWindowOpen
-    /// Never: Studio, the editors and Settings open without a Dock icon.
+    /// Never: Studio (with Hands and Settings inside it) and the editors open without a Dock icon.
     case menuBarOnly
     /// Always, like a regular app.
     case always
@@ -49,7 +49,7 @@ struct WindowTraits: Equatable {
 
 /// The rules: which windows count, and what policy follows.
 enum DockPolicy {
-    /// A window you work in: Studio, an editor, Settings, Welcome, About (a plain titled panel). Not the menu bar
+    /// A window you work in: Studio (Hands and Settings live inside it), an editor, Welcome. Not the menu bar
     /// popover, the stack, capture overlays, the Send popover or the Hands pill and brackets, which are borderless
     /// or non-activating, nor alerts, which sit above normal windows.
     static func isRealWindow(_ traits: WindowTraits) -> Bool {

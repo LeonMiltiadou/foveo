@@ -459,7 +459,7 @@ export class HandsHub {
     }
     if (!best) {
       throw new HandsError(503, 'no_executor', surface === 'mac'
-        ? 'No mac executor is connected. Turn on Hands in Foveo for Mac Settings and grant Accessibility.'
+        ? 'No mac executor is connected. Turn on Hands in Foveo for Mac (Hands in the sidebar) and grant Accessibility.'
         : 'No browser executor is connected. Turn Hands on in Foveo for Chrome.');
     }
     return best;
@@ -635,7 +635,7 @@ export class HandsHub {
         mac: {
           available: policy.enabled && mac > 0,
           executors: mac,
-          ...(mac === 0 ? { reason: 'Turn on Hands in Foveo for Mac Settings and grant Accessibility.' } : {}),
+          ...(mac === 0 ? { reason: 'Turn on Hands in Foveo for Mac (Hands in the sidebar) and grant Accessibility.' } : {}),
         },
       },
       executors,

@@ -232,20 +232,20 @@ struct SetupTests {
         #expect(Outside.blocked.last == "relaunch")
         try render(WelcomeView(permitted: false, login: false) {}, "welcome", width: WelcomeWindow.size.width, height: WelcomeWindow.size.height)
         try render(WelcomeView(permitted: true, login: false) {}, "welcome-remote", width: WelcomeWindow.size.width, height: WelcomeWindow.size.height)
-        try render(BridgeSettingsView(setup: local), "local", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
-        try render(BridgeSettingsView(setup: remote), "remote", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
+        try render(BridgeSettingsView(setup: local), "local", width: StudioPaneLayout.paneSize.width, height: StudioPaneLayout.paneSize.height)
+        try render(BridgeSettingsView(setup: remote), "remote", width: StudioPaneLayout.paneSize.width, height: StudioPaneLayout.paneSize.height)
         await local.check(.refresh, read: { _ in UUID().uuidString },
                           connect: { _, _ in throw BridgeError.unauthorized }, persist: { _, _ in Issue.record("Unexpected save") })
-        try render(BridgeSettingsView(setup: local), "recovery", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
+        try render(BridgeSettingsView(setup: local), "recovery", width: StudioPaneLayout.paneSize.width, height: StudioPaneLayout.paneSize.height)
         await local.check(.refresh, read: { _ in UUID().uuidString },
                           connect: { _, _ in throw BridgeError.unreachable }, persist: { _, _ in Issue.record("Unexpected save") })
-        try render(BridgeSettingsView(setup: local), "offline", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
+        try render(BridgeSettingsView(setup: local), "offline", width: StudioPaneLayout.paneSize.width, height: StudioPaneLayout.paneSize.height)
         local.connected = true
         local.status = "Ready on this Mac"
         local.enabled = ["Claude Code", "Cursor"]
         local.agents = ["Claude Code", "Codex", "Cursor", "Gemini"]
         try render(WelcomeView(permitted: true, login: false) {}, "welcome-ready", width: WelcomeWindow.size.width, height: WelcomeWindow.size.height)
-        try render(BridgeSettingsView(setup: local), "ready", width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
+        try render(BridgeSettingsView(setup: local), "ready", width: StudioPaneLayout.paneSize.width, height: StudioPaneLayout.paneSize.height)
         local.connected = false
         local.status = nil
         local.agents = []

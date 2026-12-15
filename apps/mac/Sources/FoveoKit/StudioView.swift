@@ -1,12 +1,16 @@
+import AppKit
 import SwiftUI
 
-/// The Foveo window: the branded rail (Library and Agent sections, the Hub), Captures or the AI Inbox beside
-/// it, and the editor inline.
+/// The Foveo window: the branded rail (Library and Agent sections, Settings, the Hub), and beside it Captures,
+/// the AI Inbox, Hands or Settings, with the editor inline. Foveo's only main window.
 struct StudioView: View {
     @ObservedObject var index: LibraryIndex
     @State private var state: StudioState
     @State private var activity: InboxActivity
     @State private var selection: Set<URL>
+    @State private var setup: BridgeSetup
+    @StateObject private var settings = SettingsModel()
+    @StateObject private var hands = HandsSettingsModel.make()
     /// Each notice restarts its own timer, even when the words repeat.
     private struct Notice: Equatable {
         let id = UUID()
@@ -22,6 +26,7 @@ struct StudioView: View {
         _selection = State(initialValue: selection)
         _state = State(initialValue: state ?? StudioState())
         _activity = State(initialValue: activity ?? InboxActivity())
+        _setup = State(initialValue: setup ?? BridgeSetup())
     }
 
     var body: some View {
@@ -29,12 +34,13 @@ struct StudioView: View {
             if let editor = state.editor {
                 inlineEditor(editor).id(ObjectIdentifier(editor))
             } else if let video = state.video {
-                VideoEditorView(model: video, backTitle: state.page == .inbox ? "Inbox" : "Captures",
+                VideoEditorView(model: video, backTitle: state.page.title,
                                 done: { state.finish() }, sent: { _ = state.completeSend() })
                     .id(ObjectIdentifier(video))
             } else {
                 HStack(spacing: 0) {
-                    StudioRail(index: index, state: state, activity: activity, version: version) { notice = Notice(text: $0) }
+                    StudioRail(index: index, state: state, activity: activity, handsOn: hands.snapshot.enabled,
+                               version: version) { notice = Notice(text: $0) }
                     Hairline(vertical: true)
                     Group {
                         switch state.page {
@@ -43,6 +49,12 @@ struct StudioView: View {
                         case .captures(let filter):
                             CapturesPane(index: index, selection: $selection, filter: filter,
                                          query: $state.query, activity: activity, state: state)
+                        case .hands:
+                            StudioHandsPane(model: hands)
+                        case .settings(let section):
+                            StudioSettingsPane(model: settings, setup: setup, section: section) {
+                                state.navigate(.settings($0))
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -68,18 +80,100 @@ struct StudioView: View {
         }
         .modifier(ObserveInbox(activity: activity, showBatches: true))
         .onChange(of: state.page) { selection.removeAll() }
+        // The rail's Hands pill follows hands.json, however it was changed.
+        .onAppear { hands.peek() }
+        .onReceive(NotificationCenter.default.publisher(for: .foveoSettingsChanged)) { _ in hands.peek() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in hands.peek() }
     }
 
     private func inlineEditor(_ canvas: CanvasView) -> some View {
         EditorView(model: canvas.model, canvas: canvas, copy: canvas.onCopy, done: canvas.onDone,
                    activity: activity, inline: true,
-                   backTitle: state.page == .inbox ? "Inbox" : "Captures",
+                   backTitle: state.page.title,
                    sent: { _ = state.completeSend() })
             .onAppear { DispatchQueue.main.async { canvas.window?.makeFirstResponder(canvas) } }
     }
 }
 
 typealias LibraryView = StudioView
+
+/// The Hands and Settings panes' measurements.
+enum StudioPaneLayout {
+    /// The cards' left edge, and the header's.
+    static let inset: CGFloat = 28
+    /// Settings cards read best at this width; a wider window leaves calm space on the right.
+    static let readableWidth: CGFloat = 720
+    /// The pane beside the rail, at the window's default size.
+    @MainActor static var paneSize: CGSize {
+        CGSize(width: FoveoStudioWindow.size.width - StudioRail.width, height: FoveoStudioWindow.size.height)
+    }
+}
+
+/// The top of the Hands and Settings panes: a calm title and one line under it, with room for one action on
+/// the right. Lines up with the cards below it.
+struct StudioPaneHeader<Trailing: View>: View {
+
+    let title: String
+    let subtitle: String
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 19, weight: .bold)).tracking(-0.3)
+                Text(subtitle).font(.system(size: 11.5)).foregroundStyle(MacChrome.faint)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .padding(.horizontal, StudioPaneLayout.inset).padding(.top, 14).padding(.bottom, 8)
+        .frame(minHeight: 58)
+        // The action lines up with the cards' right edge, not the window's.
+        .frame(maxWidth: StudioPaneLayout.readableWidth + 2 * StudioPaneLayout.inset, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(WindowDragArea())
+        .background(LinearGradient(colors: [MacChrome.headerWash, MacChrome.headerWash.opacity(0)],
+                                   startPoint: .top, endPoint: .bottom))
+    }
+}
+
+extension View {
+    /// A Settings or Hands page's column: lined up with the pane header and kept to a readable width.
+    func studioReadable() -> some View {
+        padding(.horizontal, StudioPaneLayout.inset).padding(.top, 20).padding(.bottom, 28)
+            .frame(maxWidth: StudioPaneLayout.readableWidth + 2 * StudioPaneLayout.inset,
+                   alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Studio → Hands: the header with Copy Test Prompt once an agent can try it, then the Hands groups.
+struct StudioHandsPane: View {
+    @ObservedObject var model: HandsSettingsModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            StudioPaneHeader(title: "Hands", subtitle: "Let AI agents on this Mac drive apps and tabs while you watch") {
+                if model.snapshot.canCopyTestPrompt {
+                    if model.promptCopied {
+                        Label("Copied", systemImage: "checkmark").font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(FoveoTheme.ready).frame(height: 26)
+                    } else {
+                        Button { model.copyTestPrompt() } label: {
+                            Label("Copy Test Prompt", systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(StudioButton(small: true))
+                        .help("Copies \u{201C}\(HandsSettingsModel.testPrompt)\u{201D} to paste into a new chat")
+                    }
+                }
+            }
+            Hairline()
+            HandsSettingsView(model: model)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
 
 /// The Hub line at the foot of the sidebar: "● Hub active · 2 agents" and ⌘, on one line, never
 /// truncated. An invitation when nothing is connected.
@@ -88,7 +182,7 @@ struct StudioConnection: View {
     var showShortcut = false
 
     var body: some View {
-        Button { SettingsWindowController.show(.connections) } label: {
+        Button { FoveoStudioWindow.showSettings(.connections) } label: {
             HStack(spacing: 8) {
                 if activity.ready {
                     LiveDot()

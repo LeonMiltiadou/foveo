@@ -336,7 +336,7 @@ struct ConnectionButton: View {
     var body: some View {
         Button {
             close()
-            SettingsWindowController.showBridge()
+            FoveoStudioWindow.showSettings(.connections)
         } label: {
             if compact {
                 Image(systemName: activity.ready ? "checkmark.circle.fill" : "link.circle")

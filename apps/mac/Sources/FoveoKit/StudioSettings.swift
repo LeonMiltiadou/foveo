@@ -104,15 +104,15 @@ final class SettingsModel: ObservableObject {
     }
 }
 
+/// The Settings tabs inside the Foveo window. Hands is not one of them: it has its own place in the sidebar.
 enum SettingsSection: String, CaseIterable {
-    case general, shortcuts, connections, hands, library, about
+    case general, shortcuts, connections, library, about
 
-    /// Reads the tab saved by any earlier version of Foveo.
+    /// Reads the tab saved by any earlier version of Foveo. The old Hands tab now opens General.
     init(stored rawValue: String) {
         switch rawValue {
         case "bridge", "connections": self = .connections
         case "shortcuts": self = .shortcuts
-        case "hands": self = .hands
         case "library": self = .library
         case "about": self = .about
         default: self = .general
@@ -124,146 +124,66 @@ enum SettingsSection: String, CaseIterable {
         case .general: "General"
         case .shortcuts: "Shortcuts"
         case .connections: "Connections"
-        case .hands: "Hands"
         case .library: "Library"
         case .about: "About"
         }
     }
 
-    var symbol: String {
+    /// The line under the pane's title.
+    var summary: String {
         switch self {
-        case .general: "gearshape"
-        case .shortcuts: "command"
-        case .connections: "powerplug"
-        case .hands: "hand.point.up.left"
-        case .library: "folder"
-        case .about: "info.circle"
+        case .general: "Startup, what happens after a capture, and updates"
+        case .shortcuts: "The keys that capture from anywhere"
+        case .connections: "Where your agents read pins, and the browser paired to it"
+        case .library: "Where captures are saved and how long they stay"
+        case .about: "Version, updates and the setup guide"
         }
     }
 }
 
-/// Which Settings tab is showing. The window controller remembers it between launches.
-@MainActor
-final class SettingsNavigation: ObservableObject {
-    @Published var section: SettingsSection
-    init(_ section: SettingsSection) { self.section = section }
-}
-
-/// The Settings window (⌘,): five icon tabs over calm grouped cards, apart from the main Foveo window.
-@MainActor
-final class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    private(set) static var shared: SettingsWindowController?
-    static let size = CGSize(width: 640, height: 700)
-
-    let navigation: SettingsNavigation
-    private let defaults: UserDefaults
-    private var watch: AnyCancellable?
-
-    static func showBridge() { show(.connections) }
-
-    static func show(_ section: SettingsSection? = nil) {
-        guard Outside.allows("settings-window") else { return }
-        let controller = shared ?? SettingsWindowController()
-        shared = controller
-        if let section { controller.select(section) }
-        DockPolicyController.shared.willShowWindow()
-        NSApp.activate()
-        controller.window?.makeKeyAndOrderFront(nil)
-    }
-
-    /// The tab Settings opens on: the last one you used.
-    static func savedSection(_ defaults: UserDefaults = .standard) -> SettingsSection {
-        defaults.string(forKey: DefaultsKey.settingsTab).map(SettingsSection.init(stored:)) ?? .general
-    }
-
-    init(model: SettingsModel? = nil, setup: BridgeSetup? = nil, defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        navigation = SettingsNavigation(Self.savedSection(defaults))
-        let host = NSHostingController(rootView: SettingsRoot(model: model ?? SettingsModel(), setup: setup ?? BridgeSetup(),
-                                                              navigation: navigation))
-        host.sizingOptions = []
-        let window = NSWindow(contentViewController: host)
-        window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.backgroundColor = MacChrome.windowNS
-        window.isReleasedWhenClosed = false
-        window.tabbingMode = .disallowed
-        window.setContentSize(Self.size)
-        super.init(window: window)
-        window.delegate = self
-        watch = navigation.$section.sink { [weak self] section in
-            self?.window?.title = section.title
-            self?.defaults.set(section.rawValue, forKey: DefaultsKey.settingsTab)
-        }
-        window.center()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    var section: SettingsSection { navigation.section }
-
-    func select(_ section: SettingsSection) { navigation.section = section }
-
-    func windowWillClose(_ notification: Notification) {
-        if Self.shared === self { Self.shared = nil }
-    }
-}
-
-/// The whole Settings window: the tab's name under the traffic lights, five icon-over-label tabs, then the tab.
-struct SettingsRoot: View {
+/// Studio → Settings: the title, the five tabs as one underlined row, then the tab. Lives in the Foveo window,
+/// never a window of its own.
+struct StudioSettingsPane: View {
     let model: SettingsModel
     let setup: BridgeSetup
-    @ObservedObject var navigation: SettingsNavigation
-
-    init(model: SettingsModel, setup: BridgeSetup, navigation: SettingsNavigation) {
-        self.model = model
-        self.setup = setup
-        self.navigation = navigation
-    }
-
-    init(model: SettingsModel, setup: BridgeSetup, initial: SettingsSection) {
-        self.init(model: model, setup: setup, navigation: SettingsNavigation(initial))
-    }
+    let section: SettingsSection
+    let select: (SettingsSection) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 6) {
-                Text(navigation.section.title).font(.system(size: 13, weight: .semibold))
-                    .frame(height: 28)
-                HStack(spacing: 4) {
-                    ForEach(SettingsSection.allCases, id: \.self) { section in tab(section) }
-                }
-                .padding(.bottom, 10)
-            }
-            .frame(maxWidth: .infinity)
-            .background(WindowDragArea())
+            StudioPaneHeader(title: "Settings", subtitle: section.summary) { EmptyView() }
+            tabs
             Hairline()
-            SettingsContent(model: model, section: navigation.section, setup: setup)
-                .id(navigation.section)
+            SettingsContent(model: model, section: section, setup: setup)
+                .id(section)
         }
-        .studioChrome(MacChrome.window)
-        .ignoresSafeArea(.container, edges: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    private func tab(_ section: SettingsSection) -> some View {
-        let selected = navigation.section == section
-        return Button { navigation.section = section } label: {
-            VStack(spacing: 4) {
-                Image(systemName: section.symbol).font(.system(size: 17, weight: .regular))
-                    .foregroundStyle(selected ? FoveoTheme.accent : FoveoTheme.secondary)
-                    .frame(height: 22)
-                Text(section.title).font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(selected ? FoveoTheme.ink : FoveoTheme.secondary)
-                    .fixedSize()
-            }
-            .padding(.horizontal, 10).frame(minWidth: 70).frame(height: 52)
-            .background(selected ? MacChrome.selection : .clear, in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
+    private var tabs: some View {
+        HStack(spacing: 2) {
+            ForEach(SettingsSection.allCases, id: \.self) { tab($0) }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, StudioPaneLayout.inset - 10)
+        .background(WindowDragArea())
+    }
+
+    private func tab(_ tab: SettingsSection) -> some View {
+        let selected = section == tab
+        return Button { select(tab) } label: {
+            Text(tab.title).font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? FoveoTheme.ink : FoveoTheme.secondary)
+                .fixedSize()
+                .padding(.horizontal, 10).padding(.top, 4).frame(height: 32)
+                .overlay(alignment: .bottom) {
+                    Capsule().fill(selected ? FoveoTheme.accent : .clear).frame(height: 2).padding(.horizontal, 8)
+                }
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .keyboardShortcut(KeyEquivalent(Character(String((SettingsSection.allCases.firstIndex(of: section) ?? 0) + 1))))
+        .accessibilityLabel("\(tab.title) settings")
     }
 }
 
@@ -273,7 +193,6 @@ struct SettingsContent: View {
     let section: SettingsSection
     @State var setup = BridgeSetup()
     @ObservedObject var updater: Updater = .shared
-    @StateObject private var hands = HandsSettingsModel.make()
 
     init(model: SettingsModel, section: SettingsSection, setup: BridgeSetup? = nil) {
         self.model = model
@@ -287,7 +206,6 @@ struct SettingsContent: View {
             case .general: page { general }
             case .shortcuts: page { shortcuts }
             case .connections: BridgeSettingsView(setup: setup)
-            case .hands: HandsSettingsView(model: hands)
             case .library: page { library }
             case .about: about
             }
@@ -303,7 +221,7 @@ struct SettingsContent: View {
     private func page<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) { content() }
-                .padding(.horizontal, 24).padding(.top, 20).padding(.bottom, 24)
+                .studioReadable()
         }
     }
 
@@ -445,7 +363,9 @@ struct SettingsContent: View {
                 }
             }
         }
-        .padding(24)
+        .padding(.horizontal, StudioPaneLayout.inset).padding(.vertical, 24)
+        .frame(maxWidth: StudioPaneLayout.readableWidth + 2 * StudioPaneLayout.inset)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var appVersion: String {
