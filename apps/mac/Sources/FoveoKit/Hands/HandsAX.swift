@@ -225,7 +225,7 @@ enum HandsAX {
 
     /// Context and pop-up menus the app has open now (never its menu bar). macOS puts an open context menu
     /// in a window layer of its own, outside every document window, so it is found from the app: an AXMenu
-    /// among the app's children, or the menu around whatever has focus.
+    /// among the app's children or alone in one of its windows, or the menu around whatever has focus.
     static func openMenus(pid: pid_t) -> [AXUIElement] {
         let app = AXUIElementCreateApplication(pid)
         setTimeout(app)
@@ -234,8 +234,22 @@ enum HandsAX {
             guard !out.contains(where: { CFEqual($0, menu) }) else { return }
             out.append(menu)
         }
-        for child in attribute(app, kAXChildrenAttribute) as? [AXUIElement] ?? [] where string(child, kAXRoleAttribute) == "AXMenu" {
-            add(child)
+        // A menu sits straight under the app, or (AppKit's context menus) alone in a window of its own.
+        var windows = [AXUIElement]()
+        for child in attribute(app, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+            switch string(child, kAXRoleAttribute) {
+            case "AXMenu": add(child)
+            case "AXWindow": windows.append(child)
+            default: break
+            }
+        }
+        for window in attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] where !windows.contains(where: { CFEqual($0, window) }) {
+            windows.append(window)
+        }
+        for window in windows.prefix(24) {
+            for child in attribute(window, kAXChildrenAttribute) as? [AXUIElement] ?? [] where string(child, kAXRoleAttribute) == "AXMenu" {
+                add(child)
+            }
         }
         if var current = focusedElement(pid: pid) {
             for _ in 0..<12 {

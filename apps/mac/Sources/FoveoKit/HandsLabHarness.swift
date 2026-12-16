@@ -553,11 +553,18 @@ package enum HandsLabHarness {
                     }
                     let app = AXUIElementCreateApplication(getpid())
                     let children = (HandsAX.attribute(app, kAXChildrenAttribute) as? [AXUIElement] ?? []).map { HandsAX.string($0, kAXRoleAttribute) ?? "-" }
-                    var lines = ["children \(children)", "focused \(chain(HandsAX.focusedElement(pid: getpid())))"]
+                    let windows = (HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).map { window in
+                        (HandsAX.string(window, kAXSubroleAttribute) ?? "-") + ":"
+                            + (HandsAX.attribute(window, kAXChildrenAttribute) as? [AXUIElement] ?? []).map { HandsAX.string($0, kAXRoleAttribute) ?? "-" }.joined(separator: ",")
+                    }
+                    var lines = ["children \(children)", "windows \(windows)", "focused \(chain(HandsAX.focusedElement(pid: getpid())))"]
                     if let frame = HandsWindows.list().first(where: { $0.id == windowID })?.bounds {
                         let corner = CGPoint(x: frame.minX + 60, y: frame.minY + 60)
                         lines.append("hit \(chain(HandsAX.hit(at: corner)))")
                         lines.append("hit-app \(chain(HandsAX.hit(at: corner, in: getpid())))")
+                        if let item = HandsAX.hit(at: corner), let menu = HandsAX.parent(item), let host = HandsAX.parent(menu) {
+                            lines.append("menu window \(HandsAX.string(host, kAXSubroleAttribute) ?? "-") id \(HandsAX.windowID(host).map(String.init) ?? "-")")
+                        }
                     }
                     return lines
                 }
