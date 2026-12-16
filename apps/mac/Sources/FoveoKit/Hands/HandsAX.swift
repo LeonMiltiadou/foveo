@@ -271,7 +271,9 @@ enum HandsWindows {
     static func list() -> [Info] {
         let onScreen = rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
         let all = rows(CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID))
-        return merge(onScreen: onScreen, all: all) { pid in
+        // Without Screen Recording, macOS withholds other apps' window titles: then a window elsewhere is
+        // listed untitled rather than silently left out.
+        return merge(onScreen: onScreen, all: all, titled: CGPreflightScreenCaptureAccess()) { pid in
             NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
         }
     }
@@ -279,7 +281,7 @@ enum HandsWindows {
     /// The window list as plain rows, so the merge below can be tested without a screen.
     static func rows(_ raw: CFArray?) -> [[String: Any]] { (raw as? [[String: Any]]) ?? [] }
 
-    static func merge(onScreen: [[String: Any]], all: [[String: Any]], regular: (pid_t) -> Bool) -> [Info] {
+    static func merge(onScreen: [[String: Any]], all: [[String: Any]], titled: Bool = true, regular: (pid_t) -> Bool) -> [Info] {
         var seen = Set<CGWindowID>()
         var out = [Info]()
         for row in onScreen {
@@ -288,8 +290,9 @@ enum HandsWindows {
         }
         for row in all {
             guard var info = info(row), !seen.contains(info.id) else { continue }
-            // Elsewhere: only titled windows of apps that show in the Dock, never their hidden helpers.
-            guard !info.title.isEmpty, !info.app.isEmpty, regular(info.pid) else { continue }
+            // Elsewhere: only titled windows of apps that show in the Dock, never their hidden helpers (when
+            // titles can be read at all).
+            guard !info.title.isEmpty || !titled, !info.app.isEmpty, regular(info.pid) else { continue }
             seen.insert(info.id)
             info.onScreen = false
             out.append(info)

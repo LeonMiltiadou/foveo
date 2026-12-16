@@ -39,9 +39,10 @@ test('one plan draws a smile, double-clicks, drags and right-clicks on a canvas'
 
   const seen = await sketch(page);
   const size = await page.evaluate(() => [innerWidth, innerHeight]);
-  // Two strokes (the smile and the drag), every press released.
+  // Two strokes (the smile and the drag); five presses, each released once.
   expect(seen.strokes).toHaveLength(2);
-  expect(seen.ups).toBeGreaterThanOrEqual(seen.downs - seen.contextmenus);
+  expect(seen.downs).toBe(5);
+  expect(seen.ups).toBe(seen.downs);
   expect(seen.held).toBe(false);
   const [drawn, dragged] = seen.strokes as number[][][];
   expect(drawn.length).toBeGreaterThan(smile.length);

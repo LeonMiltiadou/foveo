@@ -103,6 +103,13 @@ struct HandsDesktopTests {
         #expect(HandsPointer.path(through: corners, count: 1).count == 3)
         #expect(HandsPointer.samples(duration: 600, points: 5) == 50)
         #expect(HandsPointer.samples(duration: 100, points: 64) == 64)
+
+        // Every corner given is drawn as a corner, however few points the duration allows.
+        let hook = [CGPoint(x: 0, y: 0), CGPoint(x: 4, y: 0), CGPoint(x: 4, y: 96)]
+        let short = HandsPointer.path(through: hook, count: 8)
+        #expect(short.count == 8)
+        #expect(short[0] == hook[0] && short[1] == hook[1] && short.last == hook[2], "\(short)")
+        #expect(short.dropFirst(2).allSatisfy { $0.x == 4 })
     }
 
     // MARK: Tagged gestures and the guaranteed release
@@ -192,6 +199,43 @@ struct HandsDesktopTests {
         gate.end()
     }
 
+    @Test func aWindowThatComesOverTheStrokeStopsItAndReleasesTheButton() {
+        let gate = HandsGate()
+        gate.begin()
+        let recorder = Recorder()
+        let path = HandsPointer.path(through: [CGPoint(x: 200, y: 200), CGPoint(x: 400, y: 200)], count: 20)
+        // Clear up to x 300; something covers the rest.
+        let result = HandsPointer.press(along: path, interval: 0, running: { gate.isRunning }, clear: { $0.x < 300 },
+                                        event: { recorder.synthetic.mouse($0, at: $1) }, post: recorder.post, pause: { _ in })
+        #expect(result == .blocked)
+        let types = recorder.events.map(\.type)
+        #expect(types.filter { $0 == .leftMouseDown }.count == 1 && types.filter { $0 == .leftMouseUp }.count == 1)
+        #expect(types.last == .leftMouseUp)
+        #expect(recorder.events.allSatisfy { $0.at.x < 300 }, "\(recorder.events.map(\.at))")
+
+        // Covered from the start: nothing at all is sent.
+        let covered = Recorder()
+        #expect(HandsPointer.press(along: path, interval: 0, running: { gate.isRunning }, clear: { _ in false },
+                                   event: { covered.synthetic.mouse($0, at: $1) }, post: covered.post, pause: { _ in }) == .blocked)
+        #expect(covered.events.isEmpty)
+        gate.end()
+    }
+
+    @Test func noButtonGoesDownWithoutItsReleaseReady() {
+        let gate = HandsGate()
+        gate.begin()
+        let recorder = Recorder()
+        let noRelease: (CGEventType, CGPoint) -> CGEvent? = { type, at in
+            type == .leftMouseUp || type == .rightMouseUp ? nil : recorder.synthetic.mouse(type, at: at)
+        }
+        let path = [CGPoint(x: 10, y: 10), CGPoint(x: 20, y: 20)]
+        #expect(HandsPointer.press(along: path, interval: 0, running: { gate.isRunning }, event: noRelease, post: recorder.post, pause: { _ in }) == .notStarted)
+        #expect(HandsPointer.click(at: path[0], clicks: 1, right: true, interval: 0, running: { gate.isRunning },
+                                   event: { type, at, _ in noRelease(type, at) }, post: recorder.post, pause: { _ in }) == .notStarted)
+        #expect(!recorder.events.map(\.type).contains { [.leftMouseDown, .rightMouseDown].contains($0) })
+        gate.end()
+    }
+
     @Test func clicksAreSingleDoubleOrRightAndAlwaysReleased() {
         let gate = HandsGate()
         gate.begin()
@@ -242,6 +286,10 @@ struct HandsDesktopTests {
         #expect(list.map(\.id) == [1, 2, 3])
         #expect(list.map(\.onScreen) == [true, true, false])
         #expect(list[2].app == "Freeform" && list[2].title == "Board")
+        // Without Screen Recording no title can be read: a window elsewhere is listed untitled, not dropped.
+        let untitled = all.map { row -> [String: Any] in var copy = row; copy[kCGWindowName as String] = ""; return copy }
+        let blind = HandsWindows.merge(onScreen: Array(untitled.prefix(2)), all: untitled, titled: false) { $0 != 14 }
+        #expect(blind.map(\.id) == [1, 2, 3, 4])
     }
 
     @Test func aPointCoveredByAnotherWindowIsNotThisWindows() {
@@ -329,7 +377,9 @@ struct HandsDesktopTests {
             "Terminal": .init(url: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"), bundle: "com.apple.Terminal", name: "Terminal"),
             "Freeform": .init(url: URL(fileURLWithPath: "/System/Applications/Freeform.app"), bundle: "com.apple.freeform", name: "Freeform"),
         ]
-        executor.opener = HandsOpener(find: { apps[$0] }, app: { _ in opens.value += 1; return .failure(.init(code: "live_input_off")) },
+        let safari = HandsApps.Found(url: URL(fileURLWithPath: "/Applications/Safari.app"), bundle: "com.apple.Safari", name: "Safari")
+        executor.opener = HandsOpener(find: { apps[$0] }, handler: { $0.host == "nobrowser.test" ? nil : safari },
+                                      app: { _ in opens.value += 1; return .failure(.init(code: "live_input_off")) },
                                       url: { _ in opens.value += 1; return .failure(.init(code: "live_input_off")) })
         func result(_ steps: [JSONObject]) async throws -> JSONObject {
             executor.receive(onMac(UUID().uuidString, steps))
@@ -357,6 +407,14 @@ struct HandsDesktopTests {
         let deadline = Date().addingTimeInterval(10)
         while !sink.kinds.contains("step.asking"), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(sink.kinds.contains("step.asking"))
+        // A Pause while it asks decides nothing: after Resume it asks again.
+        executor.pausePressed()
+        let asked = sink.kinds.filter { $0 == "step.asking" }.count
+        try await Task.sleep(nanoseconds: 200_000_000)
+        executor.resumePressed()
+        let again = Date().addingTimeInterval(10)
+        while sink.kinds.filter({ $0 == "step.asking" }).count == asked, Date() < again { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(sink.kinds.filter { $0 == "step.asking" }.count == asked + 1)
         executor.answerPressed("deny")
         let declined = try await sink.next()
         #expect(declined.string("status") == "denied" && declined.string("reason") == "app_declined", "\(declined)")
@@ -367,16 +425,24 @@ struct HandsDesktopTests {
         #expect(freeform.string("reason") == "live_input_off", "\(freeform)")
         #expect((freeform["steps"] as? [JSONObject])?.map { $0.string("status") } == ["failed", "not_run"])
         #expect(opens.value == 1)
+        // So does a URL, once a browser answers for it; with none, nothing opens.
+        #expect(try await result([["do": "open", "url": "https://example.com/"]]).string("reason") == "live_input_off")
+        #expect(opens.value == 2)
+        #expect(try await result([["do": "open", "url": "https://nobrowser.test/"]]).string("reason") == "app_not_found")
+        #expect(opens.value == 2)
 
         // The deny list counts for the app the executor actually found, whatever the agent called it.
         let folder = try TempFolder().url
         let store = HandsPolicyStore(directory: folder)
-        try PrivateFile.write(Data(#"{"enabled": true, "deny_apps": ["com.apple.freeform"]}"#.utf8), to: store.file)
-        #expect(store.policy["deny_apps"] as? [String] == ["com.apple.freeform"])
+        try PrivateFile.write(Data(#"{"enabled": true, "deny_apps": ["com.apple.freeform", "Safari"]}"#.utf8), to: store.file)
+        #expect(store.policy["deny_apps"] as? [String] == ["com.apple.freeform", "Safari"])
         executor.setPolicy(store)
         let denied = try await result([["do": "open", "app": "Freeform"]])
         #expect(denied.string("status") == "denied" && denied.string("reason") == "denied_app", "\(denied)")
-        #expect(opens.value == 1)
+        // A URL whose browser is denied never opens either.
+        let browser = try await result([["do": "open", "url": "https://example.com/"]])
+        #expect(browser.string("status") == "denied" && browser.string("reason") == "denied_app", "\(browser)")
+        #expect(opens.value == 2)
         withExtendedLifetime(sink) {}
     }
 }

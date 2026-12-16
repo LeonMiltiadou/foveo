@@ -2,8 +2,8 @@
 // content.js gains nothing. The service worker owns the plan; this file runs one bounded operation
 // at a time and answers.
 
-import type { Target } from '../generated';
-import { act, checkExpect, inspect, type ActArgs } from './actions';
+import type { Step, Target } from '../generated';
+import { act, checkExpect, controlsAt, inspect, type ActArgs } from './actions';
 import { deepActive, fingerprint } from './dom';
 import { arm, interruptNow, post, watchPointerMoves } from './guard';
 import { byRef, currentGen, look, masks, rectForRef, refText, resolveTarget, type LookArgs } from './refs';
@@ -13,6 +13,8 @@ export interface HandsPageApi {
   look: (args: LookArgs) => ReturnType<typeof look>;
   resolve: (args: { target: Target }) => ResolveOut;
   act: (args: ActArgs) => ReturnType<typeof act>;
+  /** The controls a pointer gesture would press, to classify before it runs. */
+  controls: (args: { step: Step }) => ReturnType<typeof controlsAt>;
   expect: (args: { expect: Parameters<typeof checkExpect>[0] }) => { passed: true } | { passed: false; detail: string };
   arm: (args: { on: boolean }) => Promise<boolean>;
   pointer: (args: { on: boolean }) => boolean;
@@ -42,6 +44,7 @@ const api: HandsPageApi = {
     return { ok: true, ref: refText(found.n), role: info.role, name: info.name, fingerprint: fingerprint(found.el), secure: info.secure, foveo: info.foveo };
   },
   act,
+  controls: ({ step }) => controlsAt(step),
   expect: ({ expect }) => {
     const failed = checkExpect(expect);
     return failed ? { passed: false, detail: failed } : { passed: true };

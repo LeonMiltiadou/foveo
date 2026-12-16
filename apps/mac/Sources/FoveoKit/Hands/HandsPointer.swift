@@ -31,7 +31,8 @@ enum HandsPointer {
         return CGPoint(x: min(frame.minX + local.x, frame.maxX - 1), y: min(frame.minY + local.y, frame.maxY - 1))
     }
 
-    /// `count` positions spread evenly along the line through `points` (by length), first and last included.
+    /// `count` positions along the line through `points`: every point given is kept (so a corner is drawn as
+    /// a corner), and the rest are shared out between the segments by length, evenly spaced within each.
     static func path(through points: [CGPoint], count: Int) -> [CGPoint] {
         guard let first = points.first else { return [] }
         guard points.count > 1 else { return [first] }
@@ -39,20 +40,25 @@ enum HandsPointer {
         let total = segments.reduce(0, +)
         let count = max(count, points.count, 2)
         guard total > 0 else { return Array(repeating: first, count: count) }
+        let between = count - points.count
         var out = [CGPoint]()
         out.reserveCapacity(count)
-        var segment = 0, walked: CGFloat = 0
-        for index in 0..<count {
-            let distance = total * CGFloat(index) / CGFloat(count - 1)
-            while segment < segments.count - 1, walked + segments[segment] < distance {
-                walked += segments[segment]
-                segment += 1
+        var walked: CGFloat = 0, shared = 0
+        for (index, length) in segments.enumerated() {
+            walked += length
+            let upTo = Int((CGFloat(between) * walked / total).rounded())
+            let extra = max(0, upTo - shared)
+            shared += extra
+            let a = points[index], b = points[index + 1]
+            out.append(a)
+            if extra > 0 {
+                for step in 1...extra {
+                    let t = CGFloat(step) / CGFloat(extra + 1)
+                    out.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+                }
             }
-            let a = points[segment], b = points[segment + 1]
-            let t = segments[segment] > 0 ? min(1, max(0, (distance - walked) / segments[segment])) : 1
-            out.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
         }
-        out[out.count - 1] = points[points.count - 1]
+        out.append(points[points.count - 1])
         return out
     }
 
@@ -64,24 +70,37 @@ enum HandsPointer {
         case notStarted
         /// The person took over (or a stop landed) after the button went down. It was released at once.
         case interrupted
+        /// The next point no longer showed in the window (something came over it). Nothing more was sent, and
+        /// a pressed button was released.
+        case blocked
         case completed
     }
 
     /// One left-button gesture: move to the start, press, drag through the rest, release.
-    /// `running` is checked before every event. Whatever happens after the press, the release is posted at the
-    /// last point the pointer reached, so macOS is never left holding a button.
-    static func press(along path: [CGPoint], interval: TimeInterval, running: () -> Bool,
+    /// `running` and `clear` (the point still shows in the window) are checked before every event. The release
+    /// exists before the press is sent, and whatever happens after the press it is posted at the last point the
+    /// pointer reached, so macOS is never left holding a button.
+    static func press(along path: [CGPoint], interval: TimeInterval, running: () -> Bool, clear: (CGPoint) -> Bool = { _ in true },
                       event: (CGEventType, CGPoint) -> CGEvent?, post: (CGEvent) -> Void, pause: (TimeInterval) -> Void) -> Result {
-        guard let first = path.first, running(), let move = event(.mouseMoved, first) else { return .notStarted }
+        guard let first = path.first, running() else { return .notStarted }
+        guard clear(first) else { return .blocked }
+        guard let move = event(.mouseMoved, first) else { return .notStarted }
         post(move)
         pause(interval)
-        guard running(), let down = event(.leftMouseDown, first) else { return .notStarted }
+        guard running() else { return .notStarted }
+        guard clear(first) else { return .blocked }
+        guard let down = event(.leftMouseDown, first), let up = event(.leftMouseUp, first) else { return .notStarted }
         var last = first
         post(down)
-        defer { if let up = event(.leftMouseUp, last) { post(up) } }
+        defer {
+            up.location = last
+            post(up)
+        }
         for point in path.dropFirst() {
             pause(interval)
-            guard running(), let drag = event(.leftMouseDragged, point) else { return .interrupted }
+            guard running() else { return .interrupted }
+            guard clear(point) else { return .blocked }
+            guard let drag = event(.leftMouseDragged, point) else { return .interrupted }
             post(drag)
             last = point
         }
@@ -91,17 +110,23 @@ enum HandsPointer {
 
     /// One click (or a double click) at a point, left or right. A press already sent always gets its release.
     static func click(at point: CGPoint, clicks: Int, right: Bool, interval: TimeInterval, running: () -> Bool,
+                      clear: (CGPoint) -> Bool = { _ in true },
                       event: (CGEventType, CGPoint, _ clickState: Int) -> CGEvent?, post: (CGEvent) -> Void,
                       pause: (TimeInterval) -> Void) -> Result {
-        guard running(), let move = event(.mouseMoved, point, 0) else { return .notStarted }
+        guard running() else { return .notStarted }
+        guard clear(point) else { return .blocked }
+        guard let move = event(.mouseMoved, point, 0) else { return .notStarted }
         post(move)
         pause(interval)
         let (downType, upType): (CGEventType, CGEventType) = right ? (.rightMouseDown, .rightMouseUp) : (.leftMouseDown, .leftMouseUp)
         for click in 1...max(1, min(2, clicks)) {
-            guard running(), let down = event(downType, point, click) else { return click == 1 ? .notStarted : .interrupted }
+            guard running() else { return click == 1 ? .notStarted : .interrupted }
+            guard clear(point) else { return .blocked }
+            // The release exists before the press is sent.
+            guard let down = event(downType, point, click), let up = event(upType, point, click) else { return click == 1 ? .notStarted : .interrupted }
             post(down)
             do {
-                defer { if let up = event(upType, point, click) { post(up) } }
+                defer { post(up) }
                 pause(0.03)
             }
             if click < clicks { pause(0.06) }
@@ -159,6 +184,8 @@ enum HandsApps {
 /// Each open answers the processes whose windows count as what opened.
 struct HandsOpener: Sendable {
     var find: @Sendable (String) -> HandsApps.Found?
+    /// The app that would open a URL (the default browser), so its policy is checked before anything opens.
+    var handler: @Sendable (URL) -> HandsApps.Found? = { _ in nil }
     var app: @Sendable (HandsApps.Found) -> Result<Set<pid_t>, HandsMacExecutor.Failure>
     var url: @Sendable (URL) -> Result<Set<pid_t>, HandsMacExecutor.Failure>
 
@@ -166,6 +193,7 @@ struct HandsOpener: Sendable {
     static func workspace(live: Bool) -> HandsOpener {
         HandsOpener(
             find: { HandsApps.find($0) },
+            handler: { NSWorkspace.shared.urlForApplication(toOpen: $0).flatMap(HandsApps.found) },
             app: { app in
                 guard live else { return .failure(.init(code: "live_input_off")) }
                 let configuration = NSWorkspace.OpenConfiguration()
@@ -176,10 +204,11 @@ struct HandsOpener: Sendable {
                     launched.value = Int64(running?.processIdentifier ?? 0)
                     done.signal()
                 }
-                guard done.wait(timeout: .now() + 10) == .success else { return .failure(.init(code: "step_failed")) }
+                // Only an open macOS reports as done counts; an instance that happens to be running does not.
+                guard done.wait(timeout: .now() + 10) == .success, launched.value > 0 else { return .failure(.init(code: "step_failed")) }
                 var pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: app.bundle).map(\.processIdentifier))
-                if launched.value > 0 { pids.insert(pid_t(launched.value)) }
-                return pids.isEmpty ? .failure(.init(code: "step_failed")) : .success(pids)
+                pids.insert(pid_t(launched.value))
+                return .success(pids)
             },
             url: { url in
                 guard live else { return .failure(.init(code: "live_input_off")) }

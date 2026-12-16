@@ -1039,7 +1039,8 @@ function label(step: Step, name?: string): string {
 }
 
 function askText(step: Step, name?: string): string {
-  const what = step.do === 'key' ? `press ${step.key}` : step.do === 'press' ? `press “${name ?? 'this'}”` : `${step.do} “${name ?? 'this'}”`;
+  const pointer = step.do === 'click_at' || step.do === 'drag' || step.do === 'stroke';
+  const what = step.do === 'key' ? `press ${step.key}` : step.do === 'press' || pointer ? `press “${name || 'this'}”` : `${step.do} “${name ?? 'this'}”`;
   return `About to ${what}. Allow?`;
 }
 
@@ -1268,6 +1269,17 @@ async function run(command: RunCommand, loop: number): Promise<void> {
           break;
         }
         lateSubmit = tierFor(step, resolved) === 'submit' && !active.ask.has(n);
+      }
+      if ((step.do === 'click_at' || step.do === 'drag' || step.do === 'stroke') && !lateSubmit && !active.ask.has(n)) {
+        // A point can land on Send or Pay as surely as a ref can: the controls under it are classified too,
+        // and when the page cannot say what is there, the person is asked.
+        const seen = await call(active.tabId, frameId, 'controls', { step }, 1500).catch(() => undefined);
+        const press = { do: 'press', target: { ref: 'g0:e0' } } as Step;
+        const submit = Array.isArray(seen) ? seen.find((control) => tierFor(press, control) === 'submit') : { name: '' };
+        if (submit) {
+          lateSubmit = true;
+          name = submit.name || name;
+        }
       }
       if (step.do === 'open' && step.url === undefined) {
         // An app opens on the Mac, never from a tab.

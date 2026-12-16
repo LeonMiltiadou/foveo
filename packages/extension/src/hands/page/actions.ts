@@ -2,7 +2,7 @@
 // Every action waits for the page to settle (mutations quiet, layout done) instead of sleeping.
 
 import type { Expect, Point, PointTarget, Step, Target } from '../generated';
-import { checkedOf, deepActive, fingerprint, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
+import { checkedOf, composedParent, deepActive, fingerprint, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
 import { humanSeq, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, type Resolved } from './refs';
 import { bracket, ripple } from './ui';
@@ -147,7 +147,7 @@ function elementAt(x: number, y: number): Element | undefined {
  * A point in the step's space as viewport (CSS pixel) coordinates. normalized: 0 to 1 across the viewport;
  * window: CSS pixels from its top-left. A point outside the viewport is refused, never clamped elsewhere.
  */
-function toViewport(value: PointTarget, space: 'normalized' | 'window'): { x: number; y: number } | 'out_of_bounds' | 'not_found' {
+function toViewport(value: PointTarget, space: 'normalized' | 'window'): { x: number; y: number; el?: Element } | 'out_of_bounds' | 'not_found' {
   const w = innerWidth;
   const h = innerHeight;
   if (Array.isArray(value) || ('x' in value && 'y' in value)) {
@@ -160,7 +160,43 @@ function toViewport(value: PointTarget, space: 'normalized' | 'window'): { x: nu
   const found = resolveTarget(value as Target);
   if (!found.ok) return 'not_found';
   const { x, y } = center(found.el);
-  return x >= 0 && y >= 0 && x < w && y < h ? { x, y } : 'out_of_bounds';
+  return x >= 0 && y >= 0 && x < w && y < h ? { x, y, el: found.el } : 'out_of_bounds';
+}
+
+/** True when what shows at a point is that element (or inside it), not something laid over it. */
+function shows(at: { x: number; y: number; el?: Element }): boolean {
+  const hit = elementAt(at.x, at.y);
+  if (!hit) return false;
+  if (!at.el) return true;
+  for (let n: Element | null = hit; n; n = composedParent(n)) if (n === at.el) return true;
+  return false;
+}
+
+const CONTROL_ROLES = new Set(['button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'option', 'switch', 'checkbox', 'radio']);
+
+/**
+ * The controls a pointer gesture would press or release on (not a right click, which only opens a menu),
+ * so the service worker can classify them as it does a ref: send, delete and pay still ask first.
+ */
+export function controlsAt(step: Step): Array<ReturnType<typeof inspect>> {
+  if (step.do !== 'click_at' && step.do !== 'drag' && step.do !== 'stroke') return [];
+  if (step.do === 'click_at' && step.button === 'right') return [];
+  const space = step.space ?? 'normalized';
+  const ends: PointTarget[] = step.do === 'click_at' ? [[step.x, step.y]] : step.do === 'drag' ? [step.from, step.to] : [step.points[0], step.points[step.points.length - 1]];
+  const out: Array<ReturnType<typeof inspect>> = [];
+  for (const end of ends) {
+    const at = toViewport(end, space);
+    if (typeof at === 'string') continue;
+    let control = at.el ?? elementAt(at.x, at.y);
+    for (let n: Element | null = control ?? null; n; n = composedParent(n)) {
+      if (CONTROL_ROLES.has(roleOf(n)) || (n instanceof HTMLInputElement && SUBMIT_TYPES.has(n.type))) {
+        control = n;
+        break;
+      }
+    }
+    if (control) out.push(inspect(control));
+  }
+  return out;
 }
 
 function pointerAt(type: string, x: number, y: number, button: number, buttons: number, detail = 1): void {
@@ -425,6 +461,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
     if (changed()) return { status: 'not_run', stop: 'stale_ref', detail: 'The control changed before Foveo acted.', acted: false };
   }
   const watch = new Watch(el);
+  let hit: Element | undefined;
   let acted = false;
   let effect: ActOut['effect'] = 'unverified';
   let stop: string | undefined;
@@ -588,7 +625,9 @@ export async function act(args: ActArgs): Promise<ActOut> {
       case 'click_at': {
         const at = toViewport([step.x, step.y], step.space ?? 'normalized');
         if (typeof at === 'string') return { status: 'failed', stop: at, acted: false };
-        if (!elementAt(at.x, at.y)) return { status: 'failed', stop: 'occluded', acted: false };
+        // Kept, so a click that lands on a link is known to navigate.
+        hit = elementAt(at.x, at.y);
+        if (!hit) return { status: 'failed', stop: 'occluded', acted: false };
         const button = step.button === 'right' ? 2 : 0;
         ripple(at.x, at.y);
         pointerAt('pointermove', at.x, at.y, 0, 0);
@@ -615,11 +654,14 @@ export async function act(args: ActArgs): Promise<ActOut> {
         for (const anchor of anchors) {
           const at = toViewport(anchor, space);
           if (typeof at === 'string') return { status: 'failed', stop: at, acted: false };
-          if (!elementAt(at.x, at.y)) return { status: 'failed', stop: 'occluded', acted: false };
-          points.push(at);
+          // A target counts only where it shows: an overlay on it takes the press instead.
+          if (!shows(at)) return { status: 'failed', stop: 'occluded', acted: false };
+          points.push({ x: at.x, y: at.y });
         }
         const duration = step.duration_ms ?? (step.do === 'drag' ? 400 : 600);
         const path = along(points, Math.max(points.length, Math.min(400, Math.round(duration / 12))));
+        // Every point on the way, not only the ends: Foveo's pill between two of them stops it before the press.
+        if (path.some((p) => !elementAt(p.x, p.y))) return { status: 'failed', stop: 'occluded', acted: false };
         acted = true;
         if ((await pressAlong(path, duration, seq)) === 'interrupted') return { status: 'unknown', acted, interrupted: true };
         break;
@@ -651,7 +693,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
   if (el && effect === 'confirmed') bracket(el, 'ok');
   return {
     status: 'ok', effect, acted, interrupted,
-    navigates: willNavigate(el, step),
+    navigates: willNavigate(el ?? hit, step),
     ...(stop ? { stop } : {}),
     ...(detail ? { detail } : {}),
   };

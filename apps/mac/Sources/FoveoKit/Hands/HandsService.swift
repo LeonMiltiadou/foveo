@@ -264,6 +264,13 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
                     continue
                 }
                 failures = 0
+                // Who drives Chrome is read again as the command lands; unread, Chrome counts as driven by
+                // Foveo's extension, so its windows stay off limits here.
+                // A stop never waits on that read.
+                if command.string("kind") != "stop" {
+                    let count = await browserExecutors()
+                    lock.withLock { browsers = count ?? 1 }
+                }
                 executor.receive(command)
             } catch {
                 failures += 1
