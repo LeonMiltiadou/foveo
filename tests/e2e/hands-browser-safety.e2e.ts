@@ -128,6 +128,15 @@ test('a click_at that lands on "Pay now" asks in the pill like a press', async (
   await pill(page).getByRole('button', { name: 'Skip' }).click();
   const final = await waitPlan(rig, result.json.plan_id);
   expect(final.steps[0]).toMatchObject({ status: 'not_run' });
+  // A right click there asks too: a page can act on the press or the context menu.
+  const right = await run({
+    intent: 'Right-click the pay button', request_id: 'safety-pay-right', pace: 'fast',
+    steps: [{ do: 'click_at', x: box.x + box.width / 2, y: box.y + box.height / 2, space: 'window', button: 'right' }],
+  });
+  expect(right.json, right.text).toMatchObject({ status: 'waiting' });
+  await expect(pill(page)).toContainText('About to press “Pay now”');
+  await pill(page).getByRole('button', { name: 'Skip' }).click();
+  expect((await waitPlan(rig, right.json.plan_id)).steps[0]).toMatchObject({ status: 'not_run' });
   expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(paid);
   await page.close();
 });

@@ -58,6 +58,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     @MainActor weak var hud: HandsHUDPresenting?
     /// Ask-first apps the person allowed in the pill this session, by bundle id.
     private var allowedApps = Set<String>()
+    /// Apps a decider allowed for the plan running now (a decider answers for one plan, never the session).
+    private var decidedApps = Set<String>()
+    private var runApproval = ""
     private var electronWoken = Set<pid_t>()
     private var current: String?
     private var earlyStop = [String: String]()
@@ -118,7 +121,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return condition.withLock {
                 while answer == nil, Date() < deadline {
                     if gate.isStopped { asking = false; return "stop" }
-                    if gate.isPaused { asking = false; return "skip" }
+                    // Never "skip": a Pause decides nothing, however soon Resume follows.
+                    if gate.isPaused { asking = false; return "paused" }
                     condition.wait(until: min(deadline, Date().addingTimeInterval(0.05)))
                 }
                 asking = false
@@ -143,6 +147,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     func hotkeyStop() { gate.stop(byYou: true, .hotkey) }
 
     private var planId: String? { stateLock.withLock { current } }
+    /// A plan is running.
+    var isBusy: Bool { planId != nil }
     private var pausedNotified = false
 
     private func paused(byYou: Bool) {
@@ -665,7 +671,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // The gate first, with any Stop or Pause that arrived early, so nothing comes forward after a Stop.
         mailbox.reset()
         gate.begin()
-        stateLock.withLock { current = planId }
+        stateLock.withLock {
+            current = planId
+            decidedApps.removeAll()
+            runApproval = approval
+        }
         defer {
             gate.end()
             stateLock.withLock { current = nil }
@@ -870,7 +880,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         stop = answer == "timeout" ? ("stopped", "pause_timeout", nil, []) : ("stopped_by_user", "stopped_by_user", nil, [])
                         break
                     }
-                    if gate.isPaused { continue }
+                    if answer == "paused" || gate.isPaused { continue }
                     if answer == "skip" {
                         results[index] = ["i": n, "status": "not_run"]
                         cursor += 1
@@ -1034,13 +1044,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func needsAllow(_ app: String, bundle: String, opened: Bool) -> Bool {
         let askList = opened ? policy["ask_apps"] as? [String] ?? [] : []
         return (HandsGuard.askFirst(bundle: bundle) || HandsRules.appMatches(app, askList) || HandsRules.appMatches(bundle, askList))
-            && !stateLock.withLock({ allowedApps.contains(bundle) })
+            && !stateLock.withLock({ allowedApps.contains(bundle) || decidedApps.contains(bundle) })
     }
 
     /// `.paused`: a Pause landed while asking. Nothing was decided; the caller asks again after Resume.
     private func allowApp(_ app: String, bundle: String, planId: String, step: Int, verb: String, intent: String,
                           opened: Bool = true) -> AppAnswer {
         guard needsAllow(app, bundle: bundle, opened: opened) else { return .allowed }
+        // Under external approval an app on the policy's ask list is the decider's call, by the app Foveo
+        // resolved, whatever the plan called it (the built-in ask-first apps still ask the person).
+        if stateLock.withLock({ runApproval }) == "external", !HandsGuard.askFirst(bundle: bundle) {
+            sink?.event(["kind": "decision.request", "plan_id": planId, "step": step, "do": verb, "tier": "submit"])
+            let decision = mailbox.waitDecision(step, timeout: 9 * 60, gate: gate) ?? "deny"
+            if gate.isStopped { return .refused(status: "stopped", reason: "stopped") }
+            if decision == "deny" { return .refused(status: "denied", reason: "denied") }
+            if decision != "ask_human" {
+                stateLock.withLock { _ = decidedApps.insert(bundle) }
+                return .allowed
+            }
+        }
         // Listening for the answer before anyone hears the question, so none is ever lost.
         gate.ask()
         mailbox.beginAsk()
@@ -1048,7 +1070,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         show(.asking, intent: intent, step: "Let Foveo use \(app) for this plan?")
         let answer = mailbox.waitAnswer(timeout: 9 * 60, gate: gate)
         gate.answered()
-        if gate.isPaused, !gate.isStopped, answer != "allow" { return .paused }
+        if answer == "paused" { return .paused }
         switch answer {
         case "allow":
             stateLock.withLock { _ = allowedApps.insert(bundle) }
@@ -1139,10 +1161,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if let before {
                     // New since the open, or a window whose known title changed. A window that existed with
                     // no readable title stays unconfirmed.
+                    let now: String? = Self.onOwner(bound.pid) { HandsAX.string(bound.window, kAXTitleAttribute) }
+                    let front = frontmost.map(pids.contains) ?? false
                     switch before[info.id] {
-                    case .none: confirmed = true
+                    case .none: confirmed = front
                     case .some(.none): confirmed = false
-                    case .some(.some(let title)): confirmed = title != bound.title
+                    case .some(.some(let title)): confirmed = front && now != nil && now != title
                     }
                 } else {
                     confirmed = frontmost.map(pids.contains) ?? false
@@ -1427,7 +1451,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     let app = AXUIElementCreateApplication(bound.pid)
                     HandsAX.setTimeout(app)
                     var hit: AXUIElement?
-                    guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, var element = hit else { return nil }
+                    // Nothing readable there: ask, rather than press something unseen.
+                    guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, var element = hit,
+                          HandsAX.node(element) != nil else { return "" }
                     // The text inside a button answers first: its button is a parent or two up.
                     for _ in 0..<4 {
                         if let node = HandsAX.node(element), tier(press, node) == "submit" { return node.name }

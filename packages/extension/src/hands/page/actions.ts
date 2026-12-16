@@ -175,12 +175,12 @@ function shows(at: { x: number; y: number; el?: Element }): boolean {
 const CONTROL_ROLES = new Set(['button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'option', 'switch', 'checkbox', 'radio']);
 
 /**
- * The controls a pointer gesture would press or release on (not a right click, which only opens a menu),
- * so the service worker can classify them as it does a ref: send, delete and pay still ask first.
+ * The controls a pointer gesture would press or release on (a right click too: a page can act on its
+ * pointerdown or contextmenu), so the service worker can classify them as it does a ref: send, delete and
+ * pay still ask first.
  */
 export function controlsAt(step: Step): Array<ReturnType<typeof inspect>> {
   if (step.do !== 'click_at' && step.do !== 'drag' && step.do !== 'stroke') return [];
-  if (step.do === 'click_at' && step.button === 'right') return [];
   const space = step.space ?? 'normalized';
   const ends: PointTarget[] = step.do === 'click_at' ? [[step.x, step.y]] : step.do === 'drag' ? [step.from, step.to] : [step.points[0], step.points[step.points.length - 1]];
   const out: Array<ReturnType<typeof inspect>> = [];

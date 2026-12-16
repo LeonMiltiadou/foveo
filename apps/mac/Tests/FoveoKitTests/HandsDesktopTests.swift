@@ -221,6 +221,42 @@ struct HandsDesktopTests {
         gate.end()
     }
 
+    @Test func somethingOverTheLastPointIsReportedAndTheButtonStillReleased() {
+        let gate = HandsGate()
+        gate.begin()
+        let path = [CGPoint(x: 10, y: 10), CGPoint(x: 20, y: 20)]
+        // Clear for every event; covered by the time the release is due.
+        let stroke = Recorder()
+        var checks = 0
+        let result = HandsPointer.press(along: path, interval: 0, running: { gate.isRunning }, clear: { _ in checks += 1; return checks <= 3 },
+                                        event: { stroke.synthetic.mouse($0, at: $1) }, post: stroke.post, pause: { _ in })
+        #expect(result == .blocked)
+        #expect(stroke.events.map(\.type) == [.mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp])
+        let click = Recorder()
+        var clickChecks = 0
+        #expect(HandsPointer.click(at: path[0], clicks: 2, right: false, interval: 0, running: { gate.isRunning },
+                                   clear: { _ in clickChecks += 1; return clickChecks <= 2 },
+                                   event: { click.synthetic.mouse($0, at: $1, clickState: $2) }, post: click.post, pause: { _ in }) == .blocked)
+        #expect(click.events.map(\.type) == [.mouseMoved, .leftMouseDown, .leftMouseUp])
+        gate.end()
+    }
+
+    @Test func aPauseWhileAskingIsNeverAnAnswer() async {
+        let gate = HandsGate()
+        gate.begin()
+        let mailbox = HandsMacExecutor.Mailbox()
+        mailbox.beginAsk()
+        gate.ask()
+        async let answer = Task.detached { mailbox.waitAnswer(timeout: 5, gate: gate) }.value
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        gate.pauseByYou(.pill)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        // Resume at once: the wait still reports the pause, never a Skip.
+        _ = gate.resume()
+        #expect(await answer == "paused")
+        gate.end()
+    }
+
     @Test func noButtonGoesDownWithoutItsReleaseReady() {
         let gate = HandsGate()
         gate.begin()

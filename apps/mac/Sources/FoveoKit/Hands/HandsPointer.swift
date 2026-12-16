@@ -105,7 +105,9 @@ enum HandsPointer {
             last = point
         }
         pause(interval)
-        return running() ? .completed : .interrupted
+        guard running() else { return .interrupted }
+        // The release still goes out (deferred) if something came over the last point; it is reported.
+        return clear(last) ? .completed : .blocked
     }
 
     /// One click (or a double click) at a point, left or right. A press already sent always gets its release.
@@ -125,10 +127,13 @@ enum HandsPointer {
             // The release exists before the press is sent.
             guard let down = event(downType, point, click), let up = event(upType, point, click) else { return click == 1 ? .notStarted : .interrupted }
             post(down)
+            var covered = false
             do {
                 defer { post(up) }
                 pause(0.03)
+                covered = !clear(point)
             }
+            if covered { return .blocked }
             if click < clicks { pause(0.06) }
         }
         return .completed
