@@ -219,6 +219,9 @@ test('rebuilding the extension updates dist/ in place and removes only stale fil
   fs.writeFileSync(path.join(EXTENSION_DIST_PATH, 'stale-from-an-old-build.js'), '// old');
   fs.mkdirSync(path.join(EXTENSION_DIST_PATH, 'old-folder'), { recursive: true });
   fs.writeFileSync(path.join(EXTENSION_DIST_PATH, 'old-folder', 'gone.js'), '// old');
+  // A file left where the build now needs a folder.
+  fs.rmSync(path.join(EXTENSION_DIST_PATH, 'icons'), { recursive: true });
+  fs.writeFileSync(path.join(EXTENSION_DIST_PATH, 'icons'), 'not a folder');
   const run = spawnSync('npm', ['run', 'build', '--workspace', 'packages/extension'], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 120_000 });
   expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(0);
   expect(fs.statSync(EXTENSION_DIST_PATH).ino).toBe(before);

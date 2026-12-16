@@ -83,10 +83,12 @@ const isLoopback = (url: string) => {
 // ---------- switch ----------
 
 let lastLeaveTry = 0;
+/** Set while an Off is in progress: nothing may start the loop again until it has finished. */
+let disabling = false;
 
 export async function handsState(): Promise<HandsState> {
   const saved = await stored();
-  if (saved.enabled && !state.running) resume();
+  if (saved.enabled && !state.running && !disabling) resume();
   // Read from storage so the notice survives a service-worker restart until the hub confirms the Off.
   const error = state.error ?? (saved.leaves?.length ? LEAVE_PENDING : saved.unconfirmed?.length ? LEAVE_UNCONFIRMED : undefined);
   // The open popup asks every second; a pending Off is retried at most every few seconds.
@@ -179,22 +181,31 @@ function retryLeave(): Promise<void> {
 async function applySwitch(enabled: boolean): Promise<HandsState> {
   state.error = undefined;
   if (!enabled) {
-    const saved = await stored();
-    stopLoop();
-    // Stop the plan and let it report its last steps while its token still works.
-    const running = plan;
-    if (running) {
-      running.halt('stopped_by_user', 'hands_off');
-      await Promise.race([running.finished, sleep(3000)]);
+    disabling = true;
+    try {
+      return await turnOff();
+    } finally {
+      disabling = false;
     }
-    // The live token joins any older hub's pending leave; each stays until its hub answers.
-    const current = saved.token && saved.serverUrl ? [{ serverUrl: saved.serverUrl, token: saved.token }] : [];
-    await save((now) => ({ enabled: false, leaves: [...(now.leaves ?? []), ...current], unconfirmed: now.unconfirmed }));
-    // A pass already in flight may have read the list before this token joined it, so start a fresh one after it.
-    if (leaving) await leaving;
-    await retryLeave();
-    return handsState();
   }
+  return turnOn();
+}
+
+async function turnOff(): Promise<HandsState> {
+  const saved = await stored();
+  stopLoop();
+  // Stop the plan and let it report its last steps while its token still works.
+  await finishPlan('hands_off');
+  // The live token joins any older hub's pending leave; each stays until its hub answers.
+  const current = saved.token && saved.serverUrl ? [{ serverUrl: saved.serverUrl, token: saved.token }] : [];
+  await save((now) => ({ enabled: false, leaves: [...(now.leaves ?? []), ...current], unconfirmed: now.unconfirmed }));
+  // A pass already in flight may have read the list before this token joined it, so start a fresh one after it.
+  if (leaving) await leaving;
+  await retryLeave();
+  return handsState();
+}
+
+async function turnOn(): Promise<HandsState> {
   const settings = await loadSettings();
   // Only a browser paired with Foveo on this computer turns Hands on from here. Anything else is one click
   // in Foveo for Mac, which never asks Eyes to move.
@@ -230,8 +241,18 @@ async function applySwitch(enabled: boolean): Promise<HandsState> {
   return handsState();
 }
 
+/** Ends a running plan and lets it report its last steps while its token still works. */
+async function finishPlan(reason: string): Promise<void> {
+  const running = plan;
+  if (!running) return;
+  running.halt('stopped_by_user', reason);
+  await Promise.race([running.finished, sleep(3000)]);
+}
+
 /** Keeps a fresh executor token and starts listening. An older token for another hub is handed back to it. */
 async function adopt(serverUrl: string, token: string): Promise<void> {
+  // The old loop must not outlive its token: a late 401 from it would otherwise undo this connection.
+  stopLoop();
   // Enrolling replaced any older executor token on this hub, so only another hub's pending leave or notice stays.
   await save((now) => ({
     enabled: true, token, serverUrl,
@@ -249,18 +270,20 @@ async function adopt(serverUrl: string, token: string): Promise<void> {
  * Foveo for Mac's Connect link: a single-use code from the hub on this computer stands in for a pairing, so
  * Hands connects here while Eyes stays paired wherever it is. Runs in turn with the popup's switch.
  */
-export function connectHands(serverUrl: string, nonce: string): Promise<HandsState> {
+export function connectHands(serverUrl: string, nonce: string): Promise<{ ok: boolean; error?: string }> {
   const next = switching.then(() => applyLink(serverUrl, nonce), () => applyLink(serverUrl, nonce));
   switching = next.catch(() => undefined);
   return next;
 }
 
-async function applyLink(serverUrl: string, nonce: string): Promise<HandsState> {
+/** The link's own outcome. A notice about an older hub's pending Off is not a failure to connect. */
+async function applyLink(serverUrl: string, nonce: string): Promise<{ ok: boolean; error?: string }> {
+  const failed = (error: string) => {
+    state.error = error;
+    return { ok: false, error };
+  };
   state.error = undefined;
-  if (!isLoopback(serverUrl)) {
-    state.error = 'Connect links work only with Foveo on this computer.';
-    return handsState();
-  }
+  if (!isLoopback(serverUrl)) return failed('Connect links work only with Foveo on this computer.');
   let response: Response;
   try {
     response = await fetch(`${serverUrl}/v1/hands/executor/enroll`, {
@@ -268,18 +291,18 @@ async function applyLink(serverUrl: string, nonce: string): Promise<HandsState> 
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nonce }),
     });
   } catch {
-    state.error = 'Foveo is not running on this computer.';
-    return handsState();
+    return failed('Foveo is not running on this computer.');
   }
   const data = await response.json().catch(() => ({})) as { token?: string };
   if (!response.ok || typeof data.token !== 'string') {
-    state.error = response.status === 401 ? 'This Connect link expired or was already used. Click Connect in Foveo again.'
+    return failed(response.status === 401 ? 'This Connect link expired or was already used. Click Connect in Foveo again.'
       : response.status === 404 ? 'This Foveo hub has no Hands yet. Update Foveo.'
-        : 'Foveo did not turn Hands on.';
-    return handsState();
+        : 'Foveo did not turn Hands on.');
   }
+  // A plan still running reports to the hub that sent it before the browser moves to the new token.
+  await finishPlan('reconnected');
   await adopt(serverUrl, data.token);
-  return handsState();
+  return { ok: true };
 }
 
 export function stopActivePlan(): boolean {
@@ -349,13 +372,14 @@ function startLoop(): void {
       chrome.runtime.getPlatformInfo(() => void chrome.runtime.lastError);
       if (state.loop !== loop) return;
       if (response.status === 401) {
+        // Only the connection this poll was made with is dropped: a newer one saved meanwhile stays.
+        if (state.loop !== loop) return;
         state.error = 'The hub no longer accepts this browser. Turn Hands on again here.';
-        await save(({ token: _dead, serverUrl: _url, ...rest }) => {
-          void _dead;
+        await save(({ token: dead, serverUrl: _url, ...rest }) => {
           void _url;
-          return { ...rest, enabled: false };
+          return dead === saved.token ? { ...rest, enabled: false } : undefined;
         });
-        stopLoop();
+        if (state.loop === loop) stopLoop();
         return;
       }
       if (response.status === 403) {
@@ -392,9 +416,9 @@ function startLoop(): void {
  * woken by the person coming back to the browser after sleep. Does nothing while Hands is off.
  */
 function resume(): void {
-  if (state.running) return;
+  if (state.running || disabling) return;
   void stored().then((saved) => {
-    if (saved.enabled && saved.token && !state.running) startLoop();
+    if (saved.enabled && saved.token && !state.running && !disabling) startLoop();
   });
 }
 

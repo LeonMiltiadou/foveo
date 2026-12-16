@@ -465,7 +465,20 @@ try {
   // The token it gave is an executor token and nothing more: no Eyes, no driver routes.
   assert.equal((await api('GET', '/health', linked.body.token)).status === 200, false);
   assert.equal((await api('POST', '/v1/hands/plans', linked.body.token, notePlan('r-link'))).status, 403);
-  assert.equal((await api('POST', '/v1/hands/executor/leave', linked.body.token, {}, extension)).status, 200);
+  // A second Connect (another browser profile) replaces the first: its parked poll ends at once and it gets nothing new.
+  const pollStarted = Date.now();
+  const parkedPoll = api('GET', '/v1/hands/executor/poll?surface=browser&label=First', linked.body.token, undefined, extension);
+  const first = async () => ((await api('GET', '/v1/hands/status', admin)).body.executors ?? [])
+    .some((e) => e.label === 'First' && e.connected);
+  await until(first, 'first browser listening');
+  const relinked = await viaLink(await mintLink());
+  assert.equal(relinked.status, 201, JSON.stringify(relinked.body));
+  const ended = await parkedPoll;
+  assert.equal(ended.status, 204);
+  assert.ok(Date.now() - pollStarted < 10_000, 'the replaced poll ended before its park ran out');
+  assert.equal(await first(), false);
+  assert.equal((await api('GET', '/v1/hands/executor/poll?surface=browser&label=First', linked.body.token, undefined, extension)).status, 401);
+  assert.equal((await api('POST', '/v1/hands/executor/leave', relinked.body.token, {}, extension)).status, 200);
   check('hands_link');
 
   // 14. Turned off: running plans stop and new ones are refused.

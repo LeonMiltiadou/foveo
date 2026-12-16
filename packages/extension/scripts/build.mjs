@@ -112,6 +112,12 @@ function writeIfChanged(rel, data) {
   const existing = fs.statSync(target, { throwIfNoEntry: false });
   if (existing?.isFile() && existing.size === data.length && fs.readFileSync(target).equals(data)) return false;
   if (existing?.isDirectory()) fs.rmSync(target, { recursive: true, force: true });
+  // A file left where this build now needs a folder (an asset that became a directory) goes, below dist/ only.
+  let folder = distDir;
+  for (const part of path.relative(distDir, path.dirname(target)).split(path.sep).filter(Boolean)) {
+    folder = path.join(folder, part);
+    if (fs.statSync(folder, { throwIfNoEntry: false })?.isFile()) fs.rmSync(folder, { force: true });
+  }
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const temp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.tmp`);
   fs.writeFileSync(temp, data);

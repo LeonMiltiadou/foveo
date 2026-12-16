@@ -638,8 +638,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
           sendResponse({ ok: false, error: 'Open the Connect link from Foveo on this computer.' });
           return;
         }
-        const result = await connectHands(bridgeUrl, message.nonce);
-        sendResponse(result.enabled && !result.error ? { ok: true } : { ok: false, error: result.error ?? 'Foveo did not turn Hands on.' });
+        sendResponse(await connectHands(bridgeUrl, message.nonce));
         return;
       }
 

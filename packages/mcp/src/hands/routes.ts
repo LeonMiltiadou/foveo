@@ -80,7 +80,8 @@ function need(principal: Principal, ...scopes: Array<Scope | 'admin'>): void {
 /** The Host header names this machine's loopback listener, so a rebinding DNS name never reaches a Connect link. */
 function loopbackHost(req: http.IncomingMessage, url: URL): boolean {
   const host = req.headers.host?.toLowerCase();
-  return ['127.0.0.1', 'localhost', '[::1]'].some((name) => host === `${name}:${url.port}`);
+  const port = url.port || '80';
+  return ['127.0.0.1', 'localhost', '[::1]'].some((name) => host === `${name}:${port}` || (port === '80' && host === name));
 }
 
 /**
@@ -88,7 +89,10 @@ function loopbackHost(req: http.IncomingMessage, url: URL): boolean {
  * replacing any earlier one. Reached only by the admin token or a Connect link, and only from an extension.
  */
 function enroll(ctx: HandsRouteContext, tokens: HandsTokens, res: http.ServerResponse, origin: string, extensionId: string): void {
-  for (const old of tokens.list()) if (old.label === EXECUTOR_LABEL) tokens.revoke(old.id);
+  const replaced = tokens.list().filter((old) => old.label === EXECUTOR_LABEL).map((old) => old.id);
+  for (const id of replaced) tokens.revoke(id);
+  // The browser it replaces stops listening now, so nothing new can reach a revoked token.
+  ctx.hub.forget(replaced);
   writePolicy(ctx.store, { enabled: true, pinnedExtensionId: extensionId });
   const created = tokens.create({ scopes: ['hands:executor'], ttl_ms: EXECUTOR_TTL_MS, label: EXECUTOR_LABEL });
   res.setHeader('Access-Control-Allow-Origin', origin);

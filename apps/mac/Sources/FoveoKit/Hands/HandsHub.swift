@@ -374,6 +374,24 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         return best
     }
 
+    /// Drops the executors of tokens just replaced: a parked poll ends now, and pending commands fail.
+    func forget(executorsOf tokenIds: [String]) {
+        guard !tokenIds.isEmpty else { return }
+        sync {
+            for (key, ex) in executors where tokenIds.contains(where: { key.hasPrefix("\($0):") }) {
+                ex.takeParked()?(nil)
+                for (id, item) in pending where item.executor == key {
+                    item.timer?.cancel()
+                    pending[id] = nil
+                    item.done(.failure(HandsError(502, "executor_lost")))
+                }
+                if ex.connected { disconnect(ex) }
+                executors[key] = nil
+                executorOrder.removeAll { $0 == key }
+            }
+        }
+    }
+
     /// Connected executors on one surface, for Settings.
     func connectedExecutors(surface: String) -> Int {
         sync { executors.values.filter { $0.connected && $0.surface == surface }.count }
@@ -1219,8 +1237,11 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             }
             _ = try request.json()
             try policy.write(["enabled": true, "pinnedExtensionId": extensionId], store: tokens.store)
+            let replaced = try tokens.ids(label: Self.chromeLabel)
             let created = try tokens.create(scopes: [HubScope.handsExecutor.rawValue], ttlMs: Self.chromeTokenTtlMs,
                                             label: Self.chromeLabel, replacing: true)
+            // The browser it replaces stops listening now, so nothing new can reach a revoked token.
+            forget(executorsOf: replaced)
             return .response(Self.response(201, ["ok": true, "token": created["token"] ?? "", "expires_at": created["expires_at"] ?? "",
                                                  "extension_id": extensionId]))
         }
