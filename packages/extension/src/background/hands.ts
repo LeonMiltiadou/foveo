@@ -155,8 +155,6 @@ function save(change: (now: HandsStored) => HandsStored | undefined): Promise<vo
 
 /** Commands still running, and reports still on their way, for each executor token. */
 const inFlight = new Map<string, Set<Promise<unknown>>>();
-/** The longest a leave waits for its token's last reports before revoking it anyway. */
-const LEAVE_WAIT_MS = 30_000;
 
 function track<T>(token: string, work: Promise<T>): Promise<T> {
   const pending = inFlight.get(token) ?? new Set();
@@ -170,11 +168,14 @@ function track<T>(token: string, work: Promise<T>): Promise<T> {
   return work;
 }
 
-/** Resolves once every command and report bound to this token has finished, or after LEAVE_WAIT_MS. */
+/**
+ * Resolves once every command and report bound to this token has finished, however long that takes.
+ * It always ends: each report gives up after its own timeout, and a halted plan stops sending. If Chrome stops
+ * the service worker first, this work dies with it while the leave stays saved, and the next worker sends it.
+ */
 async function drained(token: string): Promise<void> {
-  const deadline = Date.now() + LEAVE_WAIT_MS;
-  for (let pending = inFlight.get(token); pending?.size && Date.now() < deadline; pending = inFlight.get(token)) {
-    await Promise.race([Promise.allSettled([...pending]), sleep(deadline - Date.now())]);
+  for (let pending = inFlight.get(token); pending?.size; pending = inFlight.get(token)) {
+    await Promise.allSettled([...pending]);
   }
 }
 
