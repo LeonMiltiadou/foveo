@@ -849,6 +849,17 @@ package enum HandsLabHarness {
         }
         defer { sink.onEvent = nil }
         let deletes = { HandsMacExecutor.onOwner(getpid()) { counter.deletes } }
+        // A menu sends its item's action a moment after it closes: the count once it has held still.
+        let settled = { () -> Int in
+            var last = deletes(), still = Date()
+            let end = Date().addingTimeInterval(3)
+            while Date() < end {
+                Thread.sleep(forTimeInterval: 0.05)
+                let now = deletes()
+                if now != last { (last, still) = (now, Date()) } else if Date().timeIntervalSince(still) >= 0.6 { break }
+            }
+            return last
+        }
         let opener: JSONObject = ["do": "press", "target": ["role": "button", "name": "Actions"]]
         do {
             // 1. Open the menu and choose Delete: one question, at the opener, then Delete without another.
@@ -859,7 +870,7 @@ package enum HandsLabHarness {
             out["choose_steps"] = statuses(chosen)
             out["choose_asked"] = lock.withLock { asked.count }
             out["choose_what"] = lock.withLock { asked.first?.string("what") ?? "" }
-            out["choose_deletes"] = deletes()
+            out["choose_deletes"] = settled()
             out["choose_results"] = (chosen["steps"] as? [JSONObject] ?? []).map { "\($0.string("status")) \($0.string("effect")) \(($0["hit"] as? JSONObject)?.string("name") ?? "")" }
             out["choose_events"] = sink.kinds
 
@@ -896,7 +907,7 @@ package enum HandsLabHarness {
             // 2. A click on the open menu's Delete: Foveo closes the menu to ask, and on Allow opens it again and
             // presses Delete by name.
             lock.withLock { asked.removeAll() }
-            let before = deletes()
+            let before = settled()
             executor.receive(command(window: board, plan: "p_reopen", [opener, click]))
             let reopened = try sink.nextBlocking()
             out["reopen_status"] = reopened.string("status")
@@ -904,18 +915,18 @@ package enum HandsLabHarness {
             out["reopen_steps"] = statuses(reopened)
             out["reopen_why"] = lock.withLock { asked.first?.string("why") ?? "" }
             out["reopen_hit"] = ((reopened["steps"] as? [JSONObject])?.last?["hit"] as? JSONObject)?.string("name") ?? ""
-            out["reopen_deletes"] = deletes() - before
+            out["reopen_deletes"] = settled() - before
 
             // 3. The same, but Delete is renamed while Foveo asks: nothing is pressed, and the step says why.
             lock.withLock { asked.removeAll(); rename = "Delete Everything" }
-            let beforeChanged = deletes()
+            let beforeChanged = settled()
             executor.receive(command(window: board, plan: "p_changed", [opener, click]))
             let changed = try sink.nextBlocking()
             out["changed_status"] = changed.string("status")
             out["changed_reason"] = changed.string("reason")
             out["changed_steps"] = statuses(changed)
             out["changed_step_reason"] = ((changed["steps"] as? [JSONObject])?.last ?? [:]).string("reason")
-            out["changed_deletes"] = deletes() - beforeChanged
+            out["changed_deletes"] = settled() - beforeChanged
             lock.withLock { rename = nil }
         } catch {
             out["error"] = String(describing: error)
