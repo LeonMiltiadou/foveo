@@ -32,7 +32,10 @@ export const HANDS_RULES = {
     "open": "navigate",
     "focus": "read",
     "wait": "read",
-    "assert": "read"
+    "assert": "read",
+    "click_at": "write",
+    "drag": "write",
+    "stroke": "write"
   },
   "submitWords": [
     "send",
@@ -194,7 +197,7 @@ export type Tier = "read" | "navigate" | "write" | "submit" | "blocked";
 /** A late-bound target is classified when it resolves, so preview may say unknown. */
 export type PreviewTier = "read" | "navigate" | "write" | "submit" | "blocked" | "unknown";
 
-export type Verb = "press" | "fill" | "type" | "key" | "select" | "toggle" | "scroll" | "hover" | "open" | "focus" | "wait" | "assert";
+export type Verb = "press" | "fill" | "type" | "key" | "select" | "toggle" | "scroll" | "hover" | "open" | "focus" | "wait" | "assert" | "click_at" | "drag" | "stroke";
 
 export type Surface = "browser" | "mac";
 
@@ -220,7 +223,7 @@ export type Ref = string;
 
 export type PlanHash = string;
 
-/** A controllable target from hands_status, such as tab:42. Omit for the active tab. */
+/** A controllable target from hands_status, such as tab:42 or window:7, or "mac" for this Mac before any window is open (for open). Omit for the active tab or front window. */
 export type TargetId = string;
 
 export type TargetRef = {
@@ -250,6 +253,18 @@ export type Expect = {
   url?: string;
   value?: string;
 };
+
+/** [x, y] or {x, y} in the step's space: normalized (0 to 1 across the window or tab) or window (points from its top-left). */
+export type Point = number[] | {
+  x: number;
+  y: number;
+};
+
+/** Where a drag starts or ends: a point, or a control by ref, {role, name} or {text}. */
+export type PointTarget = Point | TargetRef | TargetRole | TargetText;
+
+/** normalized: 0 to 1 across the window or tab. window: points from its top-left. */
+export type Space = "normalized" | "window";
 
 export type PressStep = {
   do: "press";
@@ -309,10 +324,11 @@ export type HoverStep = {
   expect?: Expect;
 };
 
-/** Open an http or https URL in the bound tab. */
+/** Open an http or https URL (in the bound tab, or the default browser on the Mac), or launch or switch to a Mac app by name or bundle id. Exactly one of url and app. */
 export type OpenStep = {
   do: "open";
-  url: string;
+  url?: string;
+  app?: string;
   expect?: Expect;
 };
 
@@ -335,7 +351,37 @@ export type AssertStep = {
   expect: Expect;
 };
 
-export type Step = PressStep | FillStep | TypeStep | KeyStep | SelectStep | ToggleStep | ScrollStep | HoverStep | OpenStep | FocusStep | WaitStep | AssertStep;
+/** Click one point inside the window or tab, for canvases and controls with no ref. */
+export type ClickAtStep = {
+  do: "click_at";
+  x: number;
+  y: number;
+  space?: Space;
+  clicks?: number;
+  button?: "left" | "right";
+  expect?: Expect;
+};
+
+/** Press at from, move smoothly to to, release. For sliders, canvas objects and handles. */
+export type DragStep = {
+  do: "drag";
+  from: PointTarget;
+  to: PointTarget;
+  space?: Space;
+  duration_ms?: number;
+  expect?: Expect;
+};
+
+/** Draw one line through 2 to 64 points with the button held, such as a circle, an arc or a smile. */
+export type StrokeStep = {
+  do: "stroke";
+  points: Point[];
+  space?: Space;
+  duration_ms?: number;
+  expect?: Expect;
+};
+
+export type Step = PressStep | FillStep | TypeStep | KeyStep | SelectStep | ToggleStep | ScrollStep | HoverStep | OpenStep | FocusStep | WaitStep | AssertStep | ClickAtStep | DragStep | StrokeStep;
 
 export type StatusInput = Record<string, never>;
 
@@ -363,6 +409,8 @@ export type RunInput = {
   request_id?: string;
   expected_plan_hash?: PlanHash;
   target?: TargetId;
+  /** With no target: mac or browser. A window: or mac target is always mac, a tab: target browser */
+  surface?: Surface;
   pace?: "calm" | "fast";
   finish?: "diff" | "look" | "none";
   proof?: "none" | "final" | "on_stop";
@@ -416,6 +464,8 @@ export type ControlTarget = {
   origin?: string;
   app?: string;
   active?: boolean;
+  /** false: on another Space or minimized. Foveo switches there before acting */
+  on_screen?: boolean;
 };
 
 export type PreviewStep = {
@@ -433,6 +483,8 @@ export type StepResult = {
   status: StepStatus;
   effect?: Effect;
   ms?: number;
+  /** The window an open step brought forward. Later steps in the plan act there */
+  target?: TargetId;
 };
 
 export type LookResult = {
@@ -518,5 +570,6 @@ export type ExecutorEvent = {
   tier?: PreviewTier;
   ms?: number;
   reason?: string;
+  target?: TargetId;
   targets?: ControlTarget[];
 };

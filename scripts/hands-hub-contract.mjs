@@ -67,9 +67,11 @@ async function until(fn, label, ms = 8000) {
   throw new Error(`timed out: ${label}`);
 }
 
-/** A loopback executor on the HTTP long-poll channel, standing in for Foveo for Chrome. */
+/** A loopback executor on the HTTP long-poll channel, standing in for Foveo for Chrome (or, on surface mac, Foveo for Mac). */
 class Loopback {
-  constructor(token) {
+  constructor(token, surface = 'browser') {
+    this.surface = surface;
+    this.previews = [];
     this.token = token;
     this.running = true;
     this.controller = new AbortController();
@@ -86,7 +88,7 @@ class Loopback {
     void (async () => {
       while (this.running) {
         try {
-          const res = await fetch(`${base}/v1/hands/executor/poll?surface=browser&label=Loopback`, {
+          const res = await fetch(`${base}/v1/hands/executor/poll?surface=${this.surface}&label=Loopback`, {
             headers: { Authorization: `Bearer ${this.token}` }, signal: this.controller.signal,
           });
           if (res.status === 204) continue;
@@ -101,10 +103,12 @@ class Loopback {
   }
   stop() { this.running = false; this.controller.abort(); }
   async handle(cmd) {
-    const binding = { surface: 'browser', origin: ORIGIN, tab: 7 };
+    // A Mac plan on "mac" has no window until its open brings one forward.
+    const binding = this.surface === 'mac' ? { surface: 'mac' } : { surface: 'browser', origin: ORIGIN, tab: 7 };
     if (cmd.kind === 'look') {
       await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, outline: 'textbox "Message" [g4:e2]\nbutton "Send" [g4:e3]' } });
     } else if (cmd.kind === 'preview') {
+      this.previews.push(cmd.plan);
       const steps = cmd.plan.steps.map((step, index) => step.target?.ref
         ? { i: index + 1, resolved: 'now', tier: 'write', ref: step.target.ref, fingerprint: `v1:${step.target.ref}` }
         : { i: index + 1, resolved: 'late', tier: 'unknown' });
@@ -120,8 +124,10 @@ class Loopback {
           await this.post('result', { command_id: cmd.id, ok: true, result: { status: 'stopped', reason: 'stopped', steps: results } });
           return;
         }
-        results[index] = { i: index + 1, status: 'ok', effect: 'confirmed', ms: 3 };
-        await this.post('event', { kind: 'step.finished', plan_id: cmd.plan_id, step: index + 1, do: step.do, status: 'ok', effect: 'confirmed', ms: 3 });
+        // An open on the Mac reports the window it brought forward; later steps act there.
+        const target = this.surface === 'mac' && step.do === 'open' ? { target: 'window:77' } : {};
+        results[index] = { i: index + 1, status: 'ok', effect: 'confirmed', ms: 3, ...target };
+        await this.post('event', { kind: 'step.finished', plan_id: cmd.plan_id, step: index + 1, do: step.do, status: 'ok', effect: 'confirmed', ms: 3, ...target });
       }
       await this.post('result', { command_id: cmd.id, ok: true, result: { status: 'done', steps: results } });
     } else if (cmd.kind === 'stop') {
@@ -170,6 +176,7 @@ const notePlan = (requestId, extra = {}) => ({
 });
 
 let loopback;
+let mac;
 try {
   // 1. Off by default: no tools, nothing runs, executors are refused.
   fs.rmSync(path.join(dir, 'hands.json'), { force: true });
@@ -318,6 +325,86 @@ try {
   writePolicy({ enabled: true });
   check('external_fails_closed');
 
+  // 11b. Full desktop: open (an app or an http/https URL), click_at, drag and stroke, with the same refusals,
+  // defaults and routing on every hub.
+  const desktop = (steps, extra = {}) => ({ intent: 'Draw a smile', mode: 'preview', target: 'mac', steps, ...extra });
+  const refusals = [
+    [{ do: 'open', url: 'file:///etc/passwd' }],
+    [{ do: 'open', url: 'javascript:alert(1)' }],
+    [{ do: 'open', url: 'data:text/html,hi' }],
+    [{ do: 'open', url: 'https://example.com', app: 'Safari' }],
+    [{ do: 'open' }],
+    [{ do: 'open', app: '/bin/sh' }],
+    [{ do: 'stroke', points: [[0.5, 0.5]] }],
+    [{ do: 'stroke', points: Array.from({ length: 65 }, () => [0.5, 0.5]) }],
+    [{ do: 'click_at', x: 0.5, y: 0.5, space: 'screen' }],
+    [{ do: 'click_at', x: -1, y: 0.5 }],
+    [{ do: 'drag', from: [0.1, 0.1] }],
+    [{ do: 'drag', from: [0.1, 0.1], to: { css: '#x' } }],
+  ];
+  for (const steps of refusals) {
+    const refused = await api('POST', '/v1/hands/plans', tokens.run, desktop(steps));
+    assert.equal(refused.status, 400, JSON.stringify(steps));
+    assert.equal(refused.body.error, 'invalid_request', JSON.stringify(steps));
+  }
+  assert.equal((await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'wait', ms: 1 }], { target: 'mac:1' }))).status, 400);
+  // "mac" (or surface mac) goes to the Mac executor, never the browser one.
+  const noMacYet = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }]));
+  assert.equal(noMacYet.status, 503, JSON.stringify(noMacYet.body));
+  assert.match(noMacYet.body.message, /mac executor/);
+  const bySurface = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }], { target: undefined, surface: 'mac' }));
+  assert.equal(bySurface.status, 503);
+  mac = new Loopback(await mint(['hands:executor']), 'mac');
+  mac.start();
+  await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.mac?.executors === 1, 'mac executor');
+  const smile = [
+    { do: 'open', app: 'Freeform' },
+    { do: 'wait', ms: 800 },
+    { do: 'click_at', x: 0.5, y: 0.5 },
+    { do: 'drag', from: [0.2, 0.2], to: { ref: 'g4:e2' } },
+    { do: 'stroke', points: [[0.3, 0.6], { x: 0.5, y: 0.72 }, [0.7, 0.6]] },
+    { do: 'open', url: 'https://www.youtube.com/results?search_query=funny' },
+  ];
+  const drawn = await api('POST', '/v1/hands/plans', tokens.run, desktop(smile));
+  assert.equal(drawn.status, 200, JSON.stringify(drawn.body));
+  // Both hubs fill the same defaults before hashing, so the hash is the same everywhere.
+  const filled = [
+    smile[0], smile[1],
+    { ...smile[2], space: 'normalized', clicks: 1, button: 'left' },
+    { ...smile[3], space: 'normalized', duration_ms: 400 },
+    { ...smile[4], space: 'normalized', duration_ms: 600 },
+    smile[5],
+  ];
+  assert.deepEqual(mac.previews.at(-1).steps, filled);
+  assert.equal(mac.previews.at(-1).target, 'mac');
+  const drawnHash = 'sha256:' + createHash('sha256').update(jcs({
+    protocol: 1, binding: { surface: 'mac' }, generation: 4, steps: filled,
+    fingerprints: filled.map((step, index) => step.target?.ref
+      ? { i: index + 1, resolved: 'now', fingerprint: `v1:${step.target.ref}`, ref: step.target.ref }
+      : { i: index + 1, resolved: 'late', fingerprint: null, ref: null }),
+  })).digest('hex');
+  assert.equal(drawn.body.plan_hash, drawnHash);
+  assert.equal(drawn.body.verdict, 'runnable');
+  // Unresolved steps read unknown until they run; nothing here asks first.
+  assert.deepEqual(drawn.body.steps.map((s) => s.tier), Array(6).fill('unknown'));
+  // Run it: the open's new window comes back on its step.
+  const ran = await api('POST', '/v1/hands/plans?wait=1', tokens.run, { ...desktop(smile), mode: 'run', request_id: 'r-desktop', expected_plan_hash: drawnHash });
+  assert.equal(ran.status, 200, JSON.stringify(ran.body));
+  assert.equal(ran.body.status, 'done');
+  assert.equal(ran.body.steps[0].target, 'window:77');
+  assert.equal(ran.body.steps[5].target, 'window:77');
+  // Policy: a denied app is blocked before anything runs; an ask-first app needs a decision.
+  writePolicy({ enabled: true, deny_apps: ['freeform'] });
+  const deniedApp = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }]));
+  assert.equal(deniedApp.body.verdict, 'blocked', JSON.stringify(deniedApp.body));
+  assert.equal(deniedApp.body.steps[0].tier, 'blocked');
+  writePolicy({ enabled: true, ask_apps: ['Terminal'] });
+  const askApp = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Terminal' }]));
+  assert.equal(askApp.body.verdict, 'needs_decision', JSON.stringify(askApp.body));
+  writePolicy({ enabled: true });
+  mac.stop();
+  check('full_desktop', { plan_hash: drawnHash });
+
   // 12. Foveo for Chrome's Hands switch: only the admin token, sent from an extension, enrolls it; leave turns Hands off.
   const extensionId = 'abcdefghijklmnop'.repeat(2);
   const extension = { Origin: `chrome-extension://${extensionId}` };
@@ -345,4 +432,5 @@ try {
   console.log(JSON.stringify({ ok: true }));
 } finally {
   loopback?.stop();
+  mac?.stop();
 }

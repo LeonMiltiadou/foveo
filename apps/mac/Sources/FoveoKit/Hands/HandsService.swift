@@ -43,6 +43,7 @@ final class HandsService {
         policy = HandsPolicyStore(directory: directory)
         executor = HandsMacExecutor(liveInput: liveInput)
         executor.personPace = { HandsService.pace }
+        executor.setPolicy(policy)
         executor.hud = hud
         hud.actions = HandsPillActions(
             pause: { [weak self] in self?.executor.pausePressed() },
@@ -125,6 +126,7 @@ final class HandsService {
         }
         let ready = enabled && accessibilityGranted
         if let hub {
+            executor.setChromeHands { [weak hub] in (hub?.connectedExecutors(surface: "browser") ?? 0) > 0 }
             if ready {
                 if localSink?.hub !== hub { localSink = HandsLocalSink(hub: hub) }
                 if !rehearsal.isRunning { executor.sink = localSink }
@@ -135,6 +137,7 @@ final class HandsService {
         } else if ready, inbox.isNodeOwned {
             if remote == nil {
                 let remote = HandsRemoteExecutor(executor: executor, base: URL(string: BridgeSettings.defaultURL)!, policy: policy)
+                executor.setChromeHands { [weak remote] in remote?.chromeConnected ?? false }
                 self.remote = remote
                 executor.sink = remote
                 remote.start()
@@ -195,6 +198,12 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
     private var running = false
     private var lastTargets = ""
     private var task: Task<Void, Never>?
+    private var watcher: Task<Void, Never>?
+    private var browsers = 0
+
+    /// Whether the Node hub had a browser executor at the last look (refreshed with each poll, and every second
+    /// while a plan runs, since a poll can stay parked for a long time).
+    var chromeConnected: Bool { lock.withLock { browsers > 0 } }
 
     init(executor: HandsMacExecutor, base: URL, policy: HandsPolicyStore) {
         self.executor = executor
@@ -209,11 +218,25 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
     func start() {
         lock.withLock { running = true }
         task = Task.detached(priority: .utility) { [weak self] in await self?.loop() }
+        watcher = Task.detached(priority: .utility) { [weak self] in await self?.watchBrowsers() }
+    }
+
+    /// While a plan runs, Chrome connecting to Foveo puts its windows off limits within a second. An unread
+    /// answer counts as connected.
+    private func watchBrowsers() async {
+        while isRunning, !Task.isCancelled {
+            if executor.isBusy {
+                let count = await browserExecutors()
+                lock.withLock { browsers = count ?? 1 }
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
     }
 
     func stop() {
         lock.withLock { running = false }
         task?.cancel()
+        watcher?.cancel()
         session.invalidateAndCancel()
     }
 
@@ -243,6 +266,7 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
     private func loop() async {
         var failures = 0
         while isRunning, !Task.isCancelled {
+            if let count = await browserExecutors() { lock.withLock { browsers = count } }
             await sendTargets()
             do {
                 let label = Self.label.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "Foveo"
@@ -256,6 +280,13 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
                     continue
                 }
                 failures = 0
+                // Who drives Chrome is read again as the command lands; unread, Chrome counts as driven by
+                // Foveo's extension, so its windows stay off limits here.
+                // A stop never waits on that read.
+                if command.string("kind") != "stop" {
+                    let count = await browserExecutors()
+                    lock.withLock { browsers = count ?? 1 }
+                }
                 executor.receive(command)
             } catch {
                 failures += 1

@@ -777,6 +777,11 @@ async function preview(command: PreviewCommand): Promise<Record<string, unknown>
   for (const [index, step] of command.plan.steps.entries()) {
     const i = index + 1;
     const target = 'target' in step ? step.target : undefined;
+    if (step.do === 'open' && step.app !== undefined) {
+      // Opening an app is for Mac targets: a tab plan that asks for it never starts.
+      steps.push({ i, resolved: 'now', tier: 'blocked' });
+      continue;
+    }
     if (!target) {
       steps.push({ i, resolved: 'now', tier: verbTier(step) });
       continue;
@@ -1023,15 +1028,19 @@ function label(step: Step, name?: string): string {
     case 'toggle': return `Turning ${step.on ? 'on' : 'off'} ${q(name)}`;
     case 'scroll': return name ? `Scrolling to ${q(name)}` : 'Scrolling';
     case 'hover': return `Pointing at ${q(name)}`;
-    case 'open': return `Opening ${originOf(step.url).replace(/^https?:\/\//, '') || 'a page'}`;
+    case 'open': return step.app ? `Opening ${q(step.app)}` : `Opening ${originOf(step.url).replace(/^https?:\/\//, '') || 'a page'}`;
     case 'focus': return `Focusing ${q(name)}`;
     case 'wait': return 'Waiting for the page';
     case 'assert': return 'Checking the page';
+    case 'click_at': return step.button === 'right' ? 'Right-clicking a point' : step.clicks === 2 ? 'Double-clicking a point' : 'Clicking a point';
+    case 'drag': return 'Dragging';
+    case 'stroke': return 'Drawing a stroke';
   }
 }
 
 function askText(step: Step, name?: string): string {
-  const what = step.do === 'key' ? `press ${step.key}` : step.do === 'press' ? `press “${name ?? 'this'}”` : `${step.do} “${name ?? 'this'}”`;
+  const pointer = step.do === 'click_at' || step.do === 'drag' || step.do === 'stroke';
+  const what = step.do === 'key' ? `press ${step.key}` : step.do === 'press' || pointer ? `press “${name || 'this'}”` : `${step.do} “${name ?? 'this'}”`;
   return `About to ${what}. Allow?`;
 }
 
@@ -1089,6 +1098,9 @@ const REASON_TEXT: Record<string, string> = {
   secure_field: 'That is a password, one-time code or card field. Foveo hands it to the person and never types there.',
   foveo_ui: 'That target is part of Foveo itself.',
   needs_trusted_input: 'The control did not respond to a scripted click. Ask the person to click it.',
+  not_supported: 'Opening an app works on Mac targets only. Use surface "mac" (target "mac" or a window: target).',
+  out_of_bounds: 'That point is outside the tab. Use 0 to 1 with space normalized, or CSS pixels inside the tab with space window.',
+  occluded: 'Foveo\'s own pill or a frame covers that point. Choose a point on the page itself.',
   expect_failed: 'A check after the step failed. Fresh refs:',
   assert_failed: 'The check did not hold. Fresh refs:',
   wait_timeout: 'The wait ran out. Fresh refs:',
@@ -1258,7 +1270,24 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         }
         lateSubmit = tierFor(step, resolved) === 'submit' && !active.ask.has(n);
       }
-      if (step.do === 'open' && (blocked(step.url) || !(HANDS_RULES.openSchemes as readonly string[]).includes(originOf(step.url) ? new URL(step.url).protocol : ''))) {
+      if ((step.do === 'click_at' || step.do === 'drag' || step.do === 'stroke') && !lateSubmit && !active.ask.has(n)) {
+        // A point can land on Send or Pay as surely as a ref can: the controls under it are classified too,
+        // and when the page cannot say what is there, the person is asked.
+        const seen = await call(active.tabId, frameId, 'controls', { step }, 1500).catch(() => undefined);
+        const press = { do: 'press', target: { ref: 'g0:e0' } } as Step;
+        const submit = Array.isArray(seen) ? seen.find((control) => tierFor(press, control) === 'submit') : { name: '' };
+        if (submit) {
+          lateSubmit = true;
+          name = submit.name || name;
+        }
+      }
+      if (step.do === 'open' && step.url === undefined) {
+        // An app opens on the Mac, never from a tab.
+        results[index] = { i: n, status: 'failed' };
+        stop = { status: 'stopped', reason: 'not_supported' };
+        break;
+      }
+      if (step.do === 'open' && (blocked(step.url) || !(HANDS_RULES.openSchemes as readonly string[]).includes(originOf(step.url) ? new URL(step.url!).protocol : ''))) {
         stop = { status: 'denied', reason: 'browser_page' };
         break;
       }
@@ -1352,7 +1381,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
             location.assign(to);
             return true;
           },
-          args: [step.url],
+          args: [step.url!],
         }).then((r) => r[0]?.result === true, () => false);
         if (!sent) {
           results[index] = { i: n, status: 'not_run' };

@@ -167,6 +167,10 @@ enum HandsValidator {
             if let min = node["minProperties"] as? Int, object.count < min {
                 issues.append("\(label(path)): Expected at least \(min) fields"); ok = false
             }
+            // x-exactlyOne: exactly one of these fields is present (open takes a url or an app, never both).
+            if let keys = node["x-exactlyOne"] as? [String], keys.filter({ object[$0] != nil }).count != 1 {
+                issues.append("\(label(path)): Expected exactly one of \(keys.joined(separator: ", "))"); ok = false
+            }
             return ok ? out : nil
         default:
             return value

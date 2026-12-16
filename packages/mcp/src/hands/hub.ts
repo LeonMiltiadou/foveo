@@ -142,7 +142,7 @@ export function ruleTier(step: Step, policy: Policy): Tier {
     const base = step.key.split('+').at(-1) ?? '';
     if (SUBMIT_KEYS.has(base)) tier = maxTier(tier, 'submit');
   }
-  if (step.do === 'open') {
+  if (step.do === 'open' && step.url !== undefined) {
     let url: URL | undefined;
     try {
       url = new URL(step.url);
@@ -156,6 +156,8 @@ export function ruleTier(step: Step, policy: Policy): Tier {
       tier = 'blocked';
     }
   }
+  // An app on the deny list is never opened. The executor checks the app it actually resolves too.
+  if (step.do === 'open' && step.app !== undefined && appMatches(step.app, policy.deny_apps)) tier = 'blocked';
   return tier;
 }
 
@@ -433,12 +435,14 @@ export class HandsHub {
   }
 
   /**
-   * Mac windows go to the Mac executor, tabs to the browser one. With no target, the browser executor if one
-   * is connected, else this Mac. Same rule on the Swift hub.
+   * Mac windows (and "mac", this Mac with no window yet) go to the Mac executor, tabs to the browser one. With
+   * no target, the surface asked for, else the browser executor if one is connected, else this Mac. Same rule
+   * on the Swift hub.
    */
-  private surfaceFor(target?: string): Surface {
-    if (target?.startsWith('window:')) return 'mac';
+  private surfaceFor(target?: string, surface?: Surface): Surface {
+    if (target === 'mac' || target?.startsWith('window:')) return 'mac';
     if (target?.startsWith('tab:')) return 'browser';
+    if (surface) return surface;
     const connected = [...this.executors.values()].filter((ex) => ex.connected);
     if (connected.some((ex) => ex.surface === 'browser')) return 'browser';
     if (connected.some((ex) => ex.surface === 'mac')) return 'mac';
@@ -446,12 +450,12 @@ export class HandsHub {
   }
 
   /** An explicit target goes to the executor that advertised it; otherwise the most recently seen one. */
-  private pickExecutor(target?: string): Executor {
-    const surface = this.surfaceFor(target);
+  private pickExecutor(target?: string, wanted?: Surface): Executor {
+    const surface = this.surfaceFor(target, wanted);
     let best: Executor | undefined;
     for (const ex of this.executors.values()) {
       if (!ex.connected || ex.surface !== surface) continue;
-      if (target && !ex.targets.some((t) => t.id === target)) continue;
+      if (target && target !== 'mac' && !ex.targets.some((t) => t.id === target)) continue;
       if (!best || ex.lastSeen > best.lastSeen) best = ex;
     }
     if (!best && target && [...this.executors.values()].some((ex) => ex.connected && ex.surface === surface)) {
@@ -591,7 +595,10 @@ export class HandsHub {
     if (input.kind === 'step.started' && plan.status === 'waiting' && !plan.stopping) this.setStatus(plan, 'running');
     if (input.kind === 'step.started' && input.step) plan.steps[input.step - 1] = { i: input.step, status: 'unknown' };
     if (input.kind === 'step.finished' && input.step && input.status) {
-      plan.steps[input.step - 1] = { i: input.step, status: input.status, ...(input.effect ? { effect: input.effect } : {}), ...(input.ms !== undefined ? { ms: input.ms } : {}) };
+      plan.steps[input.step - 1] = {
+        i: input.step, status: input.status, ...(input.effect ? { effect: input.effect } : {}), ...(input.ms !== undefined ? { ms: input.ms } : {}),
+        ...(input.target ? { target: input.target } : {}),
+      };
     }
     if (input.kind === 'plan.paused' || input.kind === 'human.took_over') this.setStatus(plan, 'paused_by_user', input.reason);
     const { kind, targets: _targets, ...fields } = input;
@@ -701,7 +708,7 @@ export class HandsHub {
 
   /** Ask the executor to resolve and classify without side effects, then hash the result. */
   private async resolvePlan(plan: Plan): Promise<void> {
-    const ex = this.pickExecutor(plan.input.target);
+    const ex = this.pickExecutor(plan.input.target, plan.input.surface);
     plan.executor = ex.key;
     const result = await this.send(ex, { id: newId('c'), kind: 'preview', plan: plan.input }, COMMAND_TIMEOUT_MS) as z.output<typeof PreviewResultSchema>;
     const byIndex = new Map<number, PreviewStep>(result.steps.map((s) => [s.i, s]));
@@ -735,8 +742,10 @@ export class HandsHub {
     const binding = plan.binding;
     plan.preview = plan.preview?.map((step, index) => ({ ...step, tier: step.tier === 'blocked' ? 'blocked' : combineTier(ruleTier(plan.input.steps[index], policy), step.tier) }));
     const denied = originMatches(binding?.origin, policy.deny_origins) || appMatches(binding?.app, policy.deny_apps);
+    // An app the plan opens counts as much as the one it starts in.
     plan.askAll = originMatches(binding?.origin, policy.ask_origins) ||
-      appMatches(binding?.app, policy.ask_apps);
+      appMatches(binding?.app, policy.ask_apps) ||
+      plan.input.steps.some((step) => step.do === 'open' && appMatches(step.app, policy.ask_apps));
     const sensitive = plan.preview?.some((s) => s.tier === 'submit') ?? false;
     const everyPlan = policy.approval === 'external' && policy.decide_on === 'every_plan';
     plan.verdict = denied || plan.preview?.some((s) => s.tier === 'blocked') ? 'blocked'

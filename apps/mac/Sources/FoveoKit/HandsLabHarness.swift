@@ -6,7 +6,7 @@ import AppKit
 /// what it reports. Nothing in Foveo for Mac calls this. It lives in FoveoKit because the executor is
 /// internal; the host sees only this one entry point.
 package enum HandsLabHarness {
-    package static let scenarios = ["eight", "look", "guards", "takeover", "stop", "mcp"]
+    package static let scenarios = ["eight", "look", "guards", "takeover", "stop", "mcp", "open"]
     package static let rehearsalScenarios = ["rehearsal", "rehearsal-untrusted"]
 
     @MainActor
@@ -223,6 +223,32 @@ package enum HandsLabHarness {
             hands.attach(nil)
             return ["status": result.string("status"), "saves": lab.saves, "name": lab.name.stringValue,
                     "logged_finish": log.contains { $0.string("kind") == "plan.finished" }, "log_has_text": logText.contains("\"Ada\"")]
+
+        case "open":
+            // A plan on "mac" starts with no window: a step that needs one stops before acting.
+            func onMac(_ id: String, _ steps: [JSONObject]) -> JSONObject {
+                ["id": id, "kind": "run", "plan_id": "p_\(id)", "approval": "builtin", "ask": [Int](),
+                 "plan": ["target": "mac", "intent": "Open the sample", "pace": "fast", "finish": "none", "steps": steps] as JSONObject]
+            }
+            executor.receive(onMac("none", [["do": "press", "target": target("button", "Save")]]))
+            let none = try await sink.next()
+            // Its open binds the window that came forward, and the rest of the plan acts there through real
+            // Accessibility. The stand-in opener "opens" this sample (nothing real ever launches here).
+            let opened = HandsAtomic(0)
+            executor.opener = HandsOpener(
+                find: { $0 == "Sample" ? HandsApps.Found(url: Bundle.main.bundleURL, bundle: "local.foveo.sample", name: "Sample") : nil },
+                app: { _ in opened.value += 1; return .success([getpid()]) },
+                url: { _ in .failure(.init(code: "live_input_off")) })
+            executor.receive(onMac("open", [
+                ["do": "open", "app": "Sample"],
+                ["do": "fill", "target": target("textbox", "Name"), "text": "Ada"],
+                ["do": "press", "target": target("button", "Save")],
+            ]))
+            let result = try await sink.next()
+            let first = (result["steps"] as? [JSONObject])?.first ?? [:]
+            return ["none_status": none.string("status"), "none_reason": none.string("reason"), "status": result.string("status"),
+                    "steps": statuses(result), "target": first.string("target"), "lab_window": Int(lab.windowID),
+                    "opened": Int(opened.value), "name": lab.name.stringValue, "saves": lab.saves]
 
         default:
             return ["error": "unknown scenario"]

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Hands Lab · Sketch</title>
+  <link rel="stylesheet" href="/lab.css" />
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; }
+    #sketch { position: fixed; inset: 0; width: 100vw; height: 100vh; touch-action: none; background: #fff; }
+    #status { position: fixed; left: 12px; bottom: 8px; margin: 0; font: 13px system-ui; }
+  </style>
+</head>
+<body>
+<!-- A drawing surface with no controls at all: only pointer gestures can use it. Everything it receives is
+     kept in window.sketch for the test to read. -->
+<canvas id="sketch" aria-label="Sketch"></canvas>
+<p id="status" role="status">Nothing drawn yet</p>
+<script>
+  const canvas = document.getElementById('sketch');
+  const status = document.getElementById('status');
+  const ctx = canvas.getContext('2d');
+  const fit = () => { canvas.width = innerWidth; canvas.height = innerHeight; };
+  fit();
+  const sketch = window.sketch = { strokes: [], downs: 0, ups: 0, clicks: 0, dblclicks: 0, contextmenus: 0, held: false };
+  let current = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    sketch.downs += 1;
+    if (e.button !== 0) return;
+    sketch.held = true;
+    current = [[e.clientX, e.clientY]];
+    ctx.beginPath();
+    ctx.moveTo(e.clientX, e.clientY);
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (!current || !(e.buttons & 1)) return;
+    current.push([e.clientX, e.clientY]);
+    ctx.lineTo(e.clientX, e.clientY);
+    ctx.stroke();
+  });
+  window.addEventListener('pointerup', () => {
+    sketch.ups += 1;
+    sketch.held = false;
+    // A press with no movement is a click, not a line.
+    if (!current || current.length < 2) { current = null; return; }
+    sketch.strokes.push(current);
+    current = null;
+    status.textContent = `Strokes: ${sketch.strokes.length}`;
+  });
+  canvas.addEventListener('click', () => { sketch.clicks += 1; });
+  canvas.addEventListener('dblclick', () => { sketch.dblclicks += 1; });
+  canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); sketch.contextmenus += 1; });
+</script>
+</body>
+</html>

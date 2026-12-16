@@ -112,6 +112,35 @@ test('"Pay now" asks in the pill and runs only on Allow', async () => {
   await page.close();
 });
 
+test('a click_at that lands on "Pay now" asks in the pill like a press', async () => {
+  const page = await openLab(rig, 'secure.html');
+  const paid = rig.lab.records.filter((r) => r.route === '/api/pay').length;
+  const button = page.getByRole('button', { name: 'Pay now' });
+  await button.scrollIntoViewIfNeeded();
+  const box = (await button.boundingBox())!;
+  const result = await run({
+    intent: 'Click the middle of the pay button', request_id: 'safety-pay-point', pace: 'fast',
+    steps: [{ do: 'click_at', x: box.x + box.width / 2, y: box.y + box.height / 2, space: 'window' }],
+  });
+  expect(result.json, result.text).toMatchObject({ status: 'waiting' });
+  await expect(pill(page)).toHaveAttribute('data-mode', 'asking');
+  await expect(pill(page)).toContainText('About to press “Pay now”');
+  await pill(page).getByRole('button', { name: 'Skip' }).click();
+  const final = await waitPlan(rig, result.json.plan_id);
+  expect(final.steps[0]).toMatchObject({ status: 'not_run' });
+  // A right click there asks too: a page can act on the press or the context menu.
+  const right = await run({
+    intent: 'Right-click the pay button', request_id: 'safety-pay-right', pace: 'fast',
+    steps: [{ do: 'click_at', x: box.x + box.width / 2, y: box.y + box.height / 2, space: 'window', button: 'right' }],
+  });
+  expect(right.json, right.text).toMatchObject({ status: 'waiting' });
+  await expect(pill(page)).toContainText('About to press “Pay now”');
+  await pill(page).getByRole('button', { name: 'Skip' }).click();
+  expect((await waitPlan(rig, right.json.plan_id)).steps[0]).toMatchObject({ status: 'not_run' });
+  expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(paid);
+  await page.close();
+});
+
 test('an agent pause during a question asks again after the person resumes', async () => {
   const page = await openLab(rig, 'secure.html');
   const result = await run({
