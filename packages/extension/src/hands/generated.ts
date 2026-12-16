@@ -415,6 +415,7 @@ export type RunInput = {
   target?: TargetId;
   /** With no target: mac or browser. A window: or mac target is always mac, a tab: target browser */
   surface?: Surface;
+  /** Leave it out to follow the person's setting (calm where there is none). calm pauses before each step so the person can follow; fast keeps pauses short. A person who chose Calm always gets calm */
   pace?: "calm" | "fast";
   finish?: "diff" | "look" | "none";
   proof?: "none" | "final" | "on_stop";

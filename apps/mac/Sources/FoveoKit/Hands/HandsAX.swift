@@ -136,6 +136,18 @@ enum HandsAX {
         return _AXUIElementGetWindow(element, &id) == .success && id != 0 ? id : nil
     }
 
+    /// True when `ancestor` is the element or one of its parents (a few dozen levels at most).
+    static func isInside(_ element: AXUIElement, _ ancestor: AXUIElement, limit: Int = 64) -> Bool {
+        var current: AXUIElement? = element
+        for _ in 0..<limit {
+            guard let here = current else { return false }
+            if CFEqual(here, ancestor) { return true }
+            guard let parent = attribute(here, kAXParentAttribute), CFGetTypeID(parent as CFTypeRef) == AXUIElementGetTypeID() else { return false }
+            current = (parent as! AXUIElement)
+        }
+        return false
+    }
+
     static func pid(_ element: AXUIElement) -> pid_t? {
         var pid = pid_t(0)
         return AXUIElementGetPid(element, &pid) == .success ? pid : nil
@@ -375,7 +387,8 @@ enum HandsWindows {
 
     /// What a window is to an agent. A palette is an app's floating toolbar or inspector (Freeform's pen
     /// tools); a phantom is a helper window the app does not show to Accessibility at all.
-    enum Kind: String { case document, palette, phantom }
+    /// A sheet is attached to a document window and shown in that window's look, never offered on its own.
+    enum Kind: String { case document, palette, phantom, sheet }
 
     static let documentSubroles: Set<String> = ["AXStandardWindow", "AXDialog", "AXSystemDialog"]
     static let paletteSubroles: Set<String> = ["AXFloatingWindow", "AXSystemFloatingWindow"]
@@ -394,7 +407,7 @@ enum HandsWindows {
     /// document window to offer instead, so no app is ever left with none.
     static func documents(_ windows: [Info], kinds: [CGWindowID: Kind]) -> [Info] {
         let apps = Set(windows.filter { (kinds[$0.id] ?? .document) == .document }.map(\.pid))
-        return windows.filter { (kinds[$0.id] ?? .document) == .document || !apps.contains($0.pid) }
+        return windows.filter { (kinds[$0.id] ?? .document) == .document || (kinds[$0.id] != .sheet && !apps.contains($0.pid)) }
     }
 
     private static let kindLock = NSLock()
@@ -411,8 +424,8 @@ enum HandsWindows {
         if let cached = kindLock.withLock({ kindCache }), cached.key == key, Date().timeIntervalSince(cached.at) < 2 { return cached.kinds }
         var out = [CGWindowID: Kind]()
         for (pid, infos) in asked {
-            let subroles = HandsMacExecutor.onOwner(pid) { self.subroles(pid) }
-            for info in infos { out[info.id] = kind(info, subrole: .some(subroles[info.id])) }
+            let (subroles, sheets) = HandsMacExecutor.onOwner(pid) { (self.subroles(pid), self.sheets(pid)) }
+            for info in infos { out[info.id] = sheets[info.id] != nil ? .sheet : kind(info, subrole: .some(subroles[info.id])) }
         }
         kindLock.withLock { kindCache = (key, Date(), out) }
         return out
@@ -425,6 +438,24 @@ enum HandsWindows {
         var out = [CGWindowID: String]()
         for window in HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
             if let id = HandsAX.windowID(window) { out[id] = HandsAX.string(window, kAXSubroleAttribute) ?? "" }
+        }
+        return out
+    }
+
+    /// The window numbers of the sheets attached to this window (macOS gives each sheet its own).
+    static func sheetIDs(of window: AXUIElement) -> Set<CGWindowID> {
+        let own = HandsAX.windowID(window)
+        return Set((HandsAX.attribute(window, "AXSheets") as? [AXUIElement] ?? []).compactMap(HandsAX.windowID).filter { $0 != own })
+    }
+
+    /// Each sheet of the app's windows, by its window number: the window it is attached to.
+    static func sheets(_ pid: pid_t) -> [CGWindowID: CGWindowID] {
+        let app = AXUIElementCreateApplication(pid)
+        HandsAX.setTimeout(app)
+        var out = [CGWindowID: CGWindowID]()
+        for window in HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
+            guard let id = HandsAX.windowID(window) else { continue }
+            for sheet in sheetIDs(of: window) { out[sheet] = id }
         }
         return out
     }

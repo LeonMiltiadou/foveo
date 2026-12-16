@@ -498,7 +498,7 @@
         "expected_plan_hash": { "$ref": "#/$defs/PlanHash" },
         "target": { "$ref": "#/$defs/TargetId" },
         "surface": { "$ref": "#/$defs/Surface", "description": "With no target: mac or browser. A window: or mac target is always mac, a tab: target browser" },
-        "pace": { "type": "string", "enum": ["calm", "fast"], "default": "calm" },
+        "pace": { "type": "string", "enum": ["calm", "fast"], "description": "Leave it out to follow the person's setting (calm where there is none). calm pauses before each step so the person can follow; fast keeps pauses short. A person who chose Calm always gets calm" },
         "finish": { "type": "string", "enum": ["diff", "look", "none"], "default": "diff" },
         "proof": { "type": "string", "enum": ["none", "final", "on_stop"], "default": "none" }
       },
