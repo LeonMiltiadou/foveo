@@ -178,6 +178,12 @@ package enum HandsLabHarness {
         // The sheet has a window number of its own. Status never offers it as a window (even where the guard
         // would let it through), and a target naming it binds the window it is attached to.
         let sheetID = CGWindowID(sheet.windowNumber)
+        // What the system says about the sheet, for a failure message.
+        if let window = HandsWindows.element(for: lab.windowID, pid: getpid()) {
+            let found = HandsWindows.sheetElements(of: window)
+            out["sheet_debug"] = "ax_sheets=\(found.count) frames=\(found.map { (HandsAX.point(HandsAX.attribute($0, kAXPositionAttribute)), HandsAX.size(HandsAX.attribute($0, kAXSizeAttribute)), HandsAX.windowID($0)) }) "
+                + "cg=\(sheet.frame) id=\(sheetID) map=\(HandsWindows.sheets(getpid()))"
+        }
         HandsGuard.allowOwn(sheetID, true)
         defer { HandsGuard.allowOwn(sheetID, false) }
         out["sheet_window_listed"] = executor.targets().contains { $0.string("id") == "window:\(sheetID)" }

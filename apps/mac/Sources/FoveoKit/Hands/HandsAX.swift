@@ -446,7 +446,7 @@ enum HandsWindows {
     /// but Accessibility often reports the parent's number for it: then the sheet's window is the one of the
     /// app's on-screen windows that Accessibility does not list and that lies where the sheet is.
     static func sheetIDs(of window: AXUIElement, pid: pid_t, rows: [[String: Any]]? = nil, listed: Set<CGWindowID>? = nil) -> Set<CGWindowID> {
-        let sheets = HandsAX.attribute(window, "AXSheets") as? [AXUIElement] ?? []
+        let sheets = sheetElements(of: window)
         guard !sheets.isEmpty else { return [] }
         let own = HandsAX.windowID(window)
         let rows = rows ?? self.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
@@ -462,6 +462,17 @@ enum HandsWindows {
                   let id = sheetWindow(at: CGRect(origin: origin, size: size), pid: pid, rows: rows, listed: listed.union(own.map { [$0] } ?? []))
             else { continue }
             out.insert(id)
+        }
+        return out
+    }
+
+    /// The sheets open on a window: its AXSheets, and any child whose role is AXSheet (apps and macOS
+    /// versions differ in which they offer).
+    static func sheetElements(of window: AXUIElement) -> [AXUIElement] {
+        var out = HandsAX.attribute(window, "AXSheets") as? [AXUIElement] ?? []
+        for child in HandsAX.attribute(window, kAXChildrenAttribute) as? [AXUIElement] ?? []
+        where HandsAX.string(child, kAXRoleAttribute) == "AXSheet" && !out.contains(where: { CFEqual($0, child) }) {
+            out.append(child)
         }
         return out
     }

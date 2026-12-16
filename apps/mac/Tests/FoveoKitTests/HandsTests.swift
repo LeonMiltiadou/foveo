@@ -470,7 +470,7 @@ struct HandsTests {
         #expect(sheetAt != nil && contentAt != nil && sheetAt! < contentAt!, "\(sheet)")
         #expect(sheet.contains("button \"Continue\""), "\(sheet)")
         // The sheet's own window number is never offered as a window, and naming it binds the window behind.
-        #expect(run["sheet_window_listed"] as? Bool == false, "\(run)")
+        #expect(run["sheet_window_listed"] as? Bool == false, "\(run.string("sheet_debug"))")
         #expect(run.string("sheet_target_error").isEmpty, "\(run)")
         #expect(run["sheet_target_window"] as? Int == run["lab_window"] as? Int, "\(run)")
         #expect(run.string("sheet_target_outline").contains("button \"Continue\""), "\(run)")
