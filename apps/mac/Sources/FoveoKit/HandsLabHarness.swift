@@ -734,6 +734,10 @@ package enum HandsLabHarness {
         /// Presses that reached the button, and menus it opened, for the lab's report.
         var presses = 0
         var opened = 0
+        /// What each opening did, for the lab's report.
+        var notes = [String]()
+        /// The view the menu opens in, as the audit lab's does: the window's content.
+        weak var host: NSView?
         private var pending = false
         override func accessibilityRole() -> NSAccessibility.Role? { .menuButton }
         override func accessibilityPerformPress() -> Bool {
@@ -761,7 +765,12 @@ package enum HandsLabHarness {
                 }
                 self.pending = false
                 self.opened += 1
-                menu.popUp(positioning: nil, at: CGPoint(x: 0, y: self.bounds.height + 2), in: self)
+                let host = self.host ?? self
+                let corner = host === self ? CGPoint(x: 0, y: self.bounds.height + 2) : CGPoint(x: self.frame.minX, y: self.frame.minY - 2)
+                let started = Date()
+                self.notes.append("open active=\(NSApp.isActive) key=\(self.window?.isKeyWindow ?? false)")
+                let chosen = menu.popUp(positioning: nil, at: corner, in: host)
+                self.notes.append(String(format: "closed chosen=%@ after %.2fs", chosen ? "yes" : "no", Date().timeIntervalSince(started)))
             }
         }
     }
@@ -782,6 +791,7 @@ package enum HandsLabHarness {
         button.popUpMenu = menu
         button.target = button
         button.action = #selector(LabMenuButton.clicked)
+        button.host = content
         button.setAccessibilityLabel("Actions")
         button.frame = CGRect(x: 20, y: 260, width: 120, height: 32)
         content.addSubview(button)
@@ -804,6 +814,7 @@ package enum HandsLabHarness {
             HandsMacExecutor.onOwner(getpid()) {
                 box.out["button_presses"] = button.presses
                 box.out["button_opened"] = button.opened
+                box.out["button_notes"] = button.notes
             }
             HandsMacExecutor.onOwner(getpid()) { menu.cancelTracking() }
             box.done.signal()
