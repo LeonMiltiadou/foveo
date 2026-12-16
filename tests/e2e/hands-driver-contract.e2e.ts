@@ -65,7 +65,7 @@ class LoopbackExecutor {
   private stopped = new Set<string>();
   private running = false;
 
-  constructor(private base: string, private token: string, private origin?: string, private label = 'Loopback executor') {}
+  constructor(private base: string, private token: string, private origin?: string, private label = 'Loopback executor', private tab = 7) {}
 
   private headers(): Record<string, string> {
     return {
@@ -78,7 +78,7 @@ class LoopbackExecutor {
     return fetch(`${this.base}/v1/hands/executor/${route}`, { method: 'POST', headers: this.headers(), body: JSON.stringify(body) });
   }
 
-  start(): void {
+  start(afterCommandLabel?: string): void {
     this.running = true;
     void (async () => {
       while (this.running) {
@@ -89,6 +89,7 @@ class LoopbackExecutor {
           if (res.status === 204) continue;
           if (!res.ok) throw new Error(`poll ${res.status}`);
           void this.handle(await res.json() as Json);
+          if (afterCommandLabel) this.label = afterCommandLabel;
         } catch {
           if (!this.running) return;
           await new Promise((r) => setTimeout(r, 100));
@@ -103,11 +104,11 @@ class LoopbackExecutor {
   }
 
   async targets(): Promise<void> {
-    await this.post('event', { kind: 'targets', targets: [{ id: 'tab:7', surface: 'browser', title: 'Shop', origin: page.origin, active: true }] });
+    await this.post('event', { kind: 'targets', targets: [{ id: `tab:${this.tab}`, surface: 'browser', title: 'Shop', origin: page.origin, active: true }] });
   }
 
   private async handle(cmd: Json): Promise<void> {
-    const binding = { surface: 'browser', origin: page.origin, tab: 7 };
+    const binding = { surface: 'browser', origin: page.origin, tab: this.tab };
     if (cmd.kind === 'look') {
       await this.post('result', {
         command_id: cmd.id, ok: true, result: {
@@ -575,15 +576,27 @@ test('Origin, loopback and scope gates', async () => {
   expect(preflight.headers['access-control-allow-origin']).toBe(`chrome-extension://${EXTENSION_ID}`);
 
   // The pinned extension id is accepted as an executor and does real work.
-  const pinned = new LoopbackExecutor(daemon.baseUrl, tokens.executor2, `chrome-extension://${EXTENSION_ID}`, 'Pinned extension');
-  pinned.start();
+  const pinned = new LoopbackExecutor(daemon.baseUrl, tokens.executor2, `chrome-extension://${EXTENSION_ID}`, 'Pinned extension', 8);
+  const connectedLabels = async () => {
+    const { body } = await api('GET', '/v1/hands/status', tokens.read);
+    return body.executors.filter((e: Json) => e.connected).map((e: Json) => e.label);
+  };
+  const listening = 'Pinned extension after look';
+  pinned.start(listening);
   try {
     await expect.poll(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces.browser.executors).toBe(2);
-    const look = await api('POST', '/v1/hands/look', tokens.read, {});
+    await pinned.targets();
+    const look = await api('POST', '/v1/hands/look', tokens.read, { target: 'tab:8' });
     expect(look.status).toBe(200);
+    expect(look.body.binding.tab).toBe(8);
+
+    // Only aborting a parked poll signals a disconnect. The look result can arrive before
+    // the next poll, so wait for the hub to see its new label before stopping this executor.
+    await expect.poll(connectedLabels).toContain(listening);
   } finally {
     pinned.stop();
   }
+  await expect.poll(connectedLabels).toEqual(['Loopback executor']);
 
   expect(await rawRequest(daemon.baseUrl, '/v1/hands/status', { headers: { Authorization: `Bearer ${tokens.read}`, 'X-Forwarded-For': '100.64.0.9' } }))
     .toMatchObject({ status: 403, body: { error: 'remote_refused' } });
@@ -617,6 +630,7 @@ test('events stream with monotonic seq, resume with Last-Event-ID, and typed tex
   const stream = openEvents(daemon.baseUrl, tokens.read);
   expect(await stream.ready).toBe(200);
   const run = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-events'));
+  expect(run.status, run.body.error).toBe(200);
   expect(run.body.status).toBe('done');
   const finished = await stream.waitFor((e) => e.kind === 'plan.finished' && e.plan_id === run.body.plan_id);
   stream.close();
