@@ -1333,7 +1333,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             anchors = [from, to]
         default:
-            let points = (step["points"] as? [Any] ?? []).map(mapped)
+            let raw: [Any] = step["points"] as? [Any] ?? []
+            let points: [CGPoint?] = raw.map { mapped($0) }
             guard points.count >= 2, points.allSatisfy({ $0 != nil }) else { return Outcome(status: "failed", stop: "out_of_bounds") }
             anchors = points.compactMap { $0 }
         }
