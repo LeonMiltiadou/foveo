@@ -204,6 +204,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         var steps: [JSONObject]
         var context: String?
         var decisionId: String?
+        /// While the pill asks: which step, what it would do and why it asks first.
+        var asking: JSONObject?
         var executor: String?
         let createdAt: String
         var updatedAt: String
@@ -553,6 +555,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
         if kind == "decision.request" {
             guard let step = input["step"] as? Int else { throw HandsError(400, "invalid_request", "step is required") }
+            plan.asking = Self.asking(input)
             decideLateStep(plan, step: step, ex: ex)
             return
         }
@@ -561,6 +564,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             plan.stopping = nil
             setStatus(plan, "running")
         }
+        if kind == "step.asking" { plan.asking = Self.asking(input) }
         if kind == "step.asking", plan.status == "running", plan.stopping == nil { setStatus(plan, "waiting", "asking_in_pill") }
         if kind == "step.started", plan.status == "waiting", plan.stopping == nil { setStatus(plan, "running") }
         if kind == "step.started", let step = input["step"] as? Int, step >= 1, step <= plan.steps.count {
@@ -581,6 +585,13 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if let origin = plan.binding?["origin"] { fields["origin"] = origin }
         // Events this hub's schema does not list (an executor newer than the hub) still change state above.
         if HandsValidator.events.contains(kind) { emit(kind, fields) }
+    }
+
+    /// The step a question in the pill is about, as hands_run and hands_status show it.
+    static func asking(_ event: JSONObject) -> JSONObject {
+        var out = JSONObject()
+        for key in ["step", "do", "what", "why"] where event[key] != nil { out[key] = event[key] }
+        return out
     }
 
     // MARK: Look
@@ -669,6 +680,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if let hash = plan.planHash { out["plan_hash"] = hash }
         if let binding = plan.binding { out["binding"] = binding }
         if let id = plan.decisionId, plan.status == "waiting" { out["decision_id"] = id }
+        if let asking = plan.asking, plan.status == "waiting" { out["asking"] = asking }
         if let context = plan.context {
             out["context"] = context
             out["note"] = HandsRules.note
@@ -677,6 +689,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     }
 
     private func setStatus(_ plan: Plan, _ status: String, _ reason: String? = nil) {
+        if status != "waiting" { plan.asking = nil }
         plan.status = status
         plan.reason = reason
         plan.updatedAt = HandsClock.now()
@@ -748,7 +761,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         plan.preview = plan.preview?.enumerated().map { index, entry in
             var entry = entry
             let tier = entry.string("tier")
-            entry["tier"] = tier == "blocked" ? "blocked" : HandsRules.combine(rule: HandsRules.ruleTier(steps[index], policy: policy), executor: tier)
+            entry["tier"] = tier == "blocked" ? "blocked" : HandsRules.combine(rule: HandsRules.ruleTier(steps[index], policy: policy, surface: plan.binding?["surface"] as? String), executor: tier)
             return entry
         }
         let origin = plan.binding?["origin"] as? String

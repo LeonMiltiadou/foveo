@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 /// Real-Accessibility scenarios on the sample form, for the `foveo-hands-lab` test host. They need a
 /// launched, running app (macOS only serves a process's Accessibility tree after it finishes launching),
@@ -8,6 +9,7 @@ import AppKit
 package enum HandsLabHarness {
     package static let scenarios = ["eight", "look", "guards", "takeover", "stop", "mcp", "open"]
     package static let rehearsalScenarios = ["rehearsal", "rehearsal-untrusted"]
+    package static let reliabilityScenarios = ["reliability"]
 
     @MainActor
     package static func run(_ scenario: String) async -> [String: Any] {
@@ -95,6 +97,149 @@ package enum HandsLabHarness {
                 "name": sample?.name.stringValue ?? "", "email": sample?.email.stringValue ?? "",
                 "plan": sample?.plan.titleOfSelectedItem ?? "", "subscribed": sample?.subscribe.state == .on,
                 "saves": sample?.saves ?? -1]
+    }
+
+    private static func refFor(_ outline: String, _ match: String) -> String {
+        let line = outline.split(separator: "\n").first { $0.contains(match) } ?? ""
+        return line.range(of: "[g").flatMap { open in line[open.lowerBound...].range(of: "]").map { String(line[line.index(after: open.lowerBound)..<$0.lowerBound]) } } ?? ""
+    }
+
+    /// Palettes, sheets, icon-only buttons, rebuilt controls, Return and pictures on a real window.
+    @MainActor
+    private static func reliability(_ lab: HandsLab, _ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        var out = [String: Any]()
+        // A floating palette of the same app, over the window, with a button only its tooltip names.
+        let palette = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 140, height: 60), styleMask: [.titled, .utilityWindow, .nonactivatingPanel],
+                              backing: .buffered, defer: false)
+        palette.isFloatingPanel = true
+        palette.title = "Tools"
+        palette.isReleasedWhenClosed = false
+        let pen = NSButton(title: "", target: nil, action: nil)
+        pen.bezelStyle = .regularSquare
+        pen.toolTip = "Pen"
+        pen.frame = CGRect(x: 20, y: 14, width: 32, height: 32)
+        let content = NSView(frame: CGRect(x: 0, y: 0, width: 140, height: 60))
+        content.addSubview(pen)
+        palette.contentView = content
+        palette.setFrameOrigin(CGPoint(x: lab.window.frame.minX + 20, y: lab.window.frame.minY + 20))
+        palette.orderFrontRegardless()
+        let paletteID = CGWindowID(palette.windowNumber)
+        HandsGuard.allowOwn(paletteID, true)
+        defer {
+            HandsGuard.allowOwn(paletteID, false)
+            palette.orderOut(nil)
+        }
+        let deadline = Date().addingTimeInterval(5)
+        let shown = { HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)).contains { ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) == paletteID } }
+        while Date() < deadline, !shown() { try await Task.sleep(nanoseconds: 50_000_000) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        // The window list offers the board, not its palette, with its size.
+        let targets = executor.targets()
+        let mine = targets.first { $0.string("id") == "window:\(lab.windowID)" }
+        out["lab_listed"] = mine != nil
+        out["lab_width"] = mine?["width"] as? Int ?? -1
+        out["palette_listed"] = targets.contains { $0.string("id") == "window:\(paletteID)" }
+
+        // A look: size in the header and the result, the palette as its own section, the tooltip as a name.
+        executor.receive(["id": "l1", "kind": "look", "input": ["target": "window:\(lab.windowID)"] as JSONObject])
+        let look = try await sink.next()
+        let outline = look.string("outline")
+        out["outline"] = outline
+        out["look_width"] = look["width"] as? Int ?? -1
+        out["look_height"] = look["height"] as? Int ?? -1
+        out["window_width"] = Int(lab.window.frame.width)
+
+        // A control the app rebuilds between the look and the step: its ref still works.
+        let ref = refFor(outline, "button \"Save\"")
+        out["save_ref"] = ref
+        let rebuilt = NSButton(title: "Save", target: lab.save.target, action: lab.save.action)
+        rebuilt.bezelStyle = .push
+        if let grid = lab.save.superview as? NSGridView, let cell = grid.cell(for: lab.save) { cell.contentView = rebuilt }
+        executor.receive(command(lab, [["do": "press", "target": ["ref": ref]]]))
+        let pressed = try await sink.next()
+        out["rebuilt_status"] = pressed.string("status")
+        out["rebuilt_reason"] = pressed.string("reason")
+        out["saves_after_rebuilt"] = lab.saves
+
+        // A sheet shows first, apart from the window behind it.
+        let sheet = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 260, height: 90), styleMask: [.titled], backing: .buffered, defer: false)
+        let carryOn = NSButton(title: "Continue", target: nil, action: nil)
+        carryOn.frame = CGRect(x: 80, y: 25, width: 100, height: 32)
+        sheet.contentView = NSView(frame: CGRect(x: 0, y: 0, width: 260, height: 90))
+        sheet.contentView?.addSubview(carryOn)
+        lab.window.beginSheet(sheet, completionHandler: nil)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        executor.receive(["id": "l2", "kind": "look", "input": ["target": "window:\(lab.windowID)"] as JSONObject])
+        out["sheet_outline"] = try await sink.next().string("outline")
+        lab.window.endSheet(sheet)
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        // Return in an ordinary field runs as a key (no question); with Send as the default button it asks,
+        // and says why.
+        var asked = [JSONObject]()
+        let lock = NSLock()
+        sink.onEvent = { event in
+            switch event.string("kind") {
+            case "decision.request":
+                lock.withLock { asked.append(event) }
+                executor.receive(["id": "d", "kind": "decide", "plan_id": "p_lab", "step": event["step"] as? Int ?? 0, "decision": "ask_human"])
+            case "step.asking":
+                lock.withLock { asked.append(event) }
+                executor.answerPressed("skip")
+            default: break
+            }
+        }
+        executor.receive(command(lab, [["do": "focus", "target": target("textbox", "Name")], ["do": "key", "key": "Enter"]]))
+        let plain = try await sink.next()
+        out["plain_asks"] = lock.withLock { asked.count }
+        out["plain_reason"] = plain.string("reason")
+        rebuilt.title = "Send"
+        rebuilt.keyEquivalent = "\r"
+        try await Task.sleep(nanoseconds: 200_000_000)
+        executor.receive(command(lab, [["do": "focus", "target": target("textbox", "Name")], ["do": "key", "key": "Enter"]]))
+        let sending = try await sink.next()
+        let asking = lock.withLock { asked.last { $0.string("kind") == "step.asking" } } ?? [:]
+        out["send_status"] = sending.string("status")
+        out["send_steps"] = statuses(sending)
+        out["send_step"] = asking["step"] as? Int ?? -1
+        out["send_why"] = asking.string("why")
+        out["send_what"] = asking.string("what")
+        out["saves_after_send"] = lab.saves
+        sink.onEvent = nil
+        rebuilt.title = "Save"
+        rebuilt.keyEquivalent = ""
+
+        // A picture of the window, password field blacked out, or a plain note saying what to do.
+        lab.password.stringValue = "hunter2"
+        executor.receive(["id": "l3", "kind": "look", "input": ["target": "window:\(lab.windowID)", "image": true] as JSONObject])
+        let pictured = try await sink.next()
+        out["picture_screen_recording"] = CGPreflightScreenCaptureAccess()
+        out["picture_note"] = pictured.string("outline").split(separator: "\n").last.map(String.init) ?? ""
+        if let image = pictured["image"] as? String, let data = Data(base64Encoded: String(image.dropFirst("data:image/jpeg;base64,".count))),
+           let decoded = CGImageSourceCreateWithData(data as CFData, nil).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }) {
+            out["picture"] = true
+            // The password field's middle, in the picture's pixels (the picture is the window, top-left origin).
+            let field = lab.password.convert(lab.password.bounds, to: nil)
+            let scale = Double(decoded.width) / Double(lab.window.frame.width)
+            let x = Int((field.midX) * scale)
+            let y = Int((lab.window.frame.height - field.midY) * scale)
+            out["password_brightness"] = brightness(decoded, x: x, y: y)
+        } else {
+            out["picture"] = false
+        }
+        lab.password.stringValue = ""
+        return out
+    }
+
+    private static func brightness(_ image: CGImage, x: Int, y: Int) -> Int {
+        guard x >= 0, y >= 0, x < image.width, y < image.height,
+              let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let _ = Optional(context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))),
+              let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return -1 }
+        let offset = (y * image.width + x) * 4
+        return (Int(pixels[offset]) + Int(pixels[offset + 1]) + Int(pixels[offset + 2])) / 3
     }
 
     @MainActor
@@ -249,6 +394,9 @@ package enum HandsLabHarness {
             return ["none_status": none.string("status"), "none_reason": none.string("reason"), "status": result.string("status"),
                     "steps": statuses(result), "target": first.string("target"), "lab_window": Int(lab.windowID),
                     "opened": Int(opened.value), "name": lab.name.stringValue, "saves": lab.saves]
+
+        case "reliability":
+            return try await reliability(lab, executor, sink)
 
         default:
             return ["error": "unknown scenario"]

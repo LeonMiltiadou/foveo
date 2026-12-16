@@ -1,0 +1,391 @@
+import AppKit
+import ImageIO
+import Testing
+@testable import FoveoKit
+
+/// Mac Hands in real third-party apps (Freeform, Notes, Messages, editors): Return that is only Return,
+/// honest step effects, window pictures, palettes that are not "something covering", window sizes, refs that
+/// survive a rebuilt list, named icon buttons, and a pill that stays calm between plans. Everything here is
+/// silent: no window, no pointer, no capture. The same paths on a real window run in the lab host
+/// (`HandsTests.macHandsReliabilityOnARealWindow`, on CI or with FOVEO_VISIBLE_TESTS=1).
+@MainActor
+struct HandsReliabilityTests {
+    init() { Outside.makeInert() }
+
+    // MARK: Return asks first only where it sends
+
+    @Test func returnOnACanvasOrInADocumentIsNotSending() {
+        // Freeform's board: focus on the canvas, no default button.
+        #expect(HandsReturnContext(focusRole: "group", focusName: "Board", bundle: "com.apple.freeform").why == nil)
+        // Nothing readable has focus, and no dialog: plain input.
+        #expect(HandsReturnContext(focusRole: nil, bundle: "com.apple.freeform").why == nil)
+        // A document body in a text editor, a note in Notes, a search field.
+        #expect(HandsReturnContext(focusRole: "textbox", focusName: "", bundle: "com.apple.TextEdit").why == nil)
+        #expect(HandsReturnContext(focusRole: "textbox", focusName: "Note Body", bundle: "com.apple.Notes").why == nil)
+        #expect(HandsReturnContext(focusRole: "searchbox", focusName: "Search", bundle: "com.apple.finder").why == nil)
+        // A default button that does not send (Save, OK) is not a submit either.
+        #expect(HandsReturnContext(focusRole: "textbox", defaultButton: "Save").why == nil)
+    }
+
+    @Test func returnThatSendsPaysOrDeletesAsksAndSaysWhy() throws {
+        // A message composer: by app, by the field's own words, or by a Send button beside it.
+        let messages = try #require(HandsReturnContext(focusRole: "textbox", focusName: "iMessage", bundle: "com.apple.MobileSMS").why)
+        #expect(messages.contains("sends"))
+        #expect(HandsReturnContext(focusRole: "textbox", focusName: "", focusPlaceholder: "Reply to thread", bundle: "com.example.app").why != nil)
+        let slack = try #require(HandsReturnContext(focusRole: "textbox", focusName: "", submitButton: "Send now", bundle: "com.example.web").why)
+        #expect(slack.contains("\"Send now\""))
+        // A dialog whose default button deletes, and a focused Pay button.
+        let dialog = try #require(HandsReturnContext(focusRole: "group", defaultButton: "Delete").why)
+        #expect(dialog.contains("\"Delete\"") && dialog.contains("default button"))
+        #expect(HandsReturnContext(focusRole: "button", focusName: "Pay now").why != nil)
+        // An ordinary button with focus is not a submit.
+        #expect(HandsReturnContext(focusRole: "button", focusName: "Pen").why == nil)
+    }
+
+    @Test func returnIsASubmitByRuleOnlyInATab() {
+        let policy: JSONObject = [:]
+        let enter: JSONObject = ["do": "key", "key": "Enter"]
+        #expect(HandsRules.ruleTier(enter, policy: policy, surface: "browser") == "submit")
+        #expect(HandsRules.ruleTier(enter, policy: policy) == "submit")
+        #expect(HandsRules.ruleTier(enter, policy: policy, surface: "mac") == "write")
+        #expect(HandsRules.ruleTier(["do": "key", "key": "Meta+Enter"], policy: policy, surface: "mac") == "write")
+        #expect(HandsRules.ruleTier(["do": "key", "key": "Meta+Enter"], policy: policy, surface: "browser") == "submit")
+        #expect(HandsRules.isSubmitKey("Shift+Enter") && !HandsRules.isSubmitKey("Escape"))
+        // Words still decide on every surface: a key aimed at Send is a submit before anything runs.
+        #expect(HandsRules.ruleTier(["do": "key", "key": "Space", "target": ["role": "button", "name": "Send"]], policy: policy, surface: "mac") == "submit")
+    }
+
+    /// The executor's own pill: which step, what and why, in the events the hubs turn into `asking`.
+    @Test(.timeLimit(.minutes(1))) func anAskSaysWhichStepWhatAndWhy() async throws {
+        let executor = HandsMacExecutor(liveInput: false)
+        executor.personPace = { "fast" }
+        let hud = RecordingHUD()
+        executor.hud = hud
+        let sink = HandsLabHarness.Sink()
+        executor.sink = sink
+        var asked: JSONObject = [:]
+        let lock = NSLock()
+        sink.onEvent = { event in
+            switch event.string("kind") {
+            case "decision.request": executor.receive(["id": "d1", "kind": "decide", "plan_id": "p_ask", "step": 2, "decision": "ask_human"])
+            case "step.asking":
+                lock.withLock { asked = event }
+                executor.answerPressed("allow")
+            default: break
+            }
+        }
+        executor.receive(Self.onMac("p_ask", [["do": "wait", "ms": 1], ["do": "wait", "ms": 1]], ask: [2]))
+        let result = try await sink.next()
+        #expect(result.string("status") == "done", "\(result)")
+        let event = lock.withLock { asked }
+        #expect(event["step"] as? Int == 2)
+        #expect(event.string("do") == "wait")
+        #expect(!event.string("what").isEmpty)
+        #expect(event.string("why") == "Hands settings ask before each step on this app or site.")
+        try await hud.settle()
+        let asking = try #require(hud.states.first { $0.mode == .asking })
+        #expect(asking.step.hasPrefix("Step 2/2 · About to "), "\(asking.step)")
+        #expect(asking.note == event.string("why"))
+        // The hub schema takes both fields.
+        #expect(throws: Never.self) { try HandsValidator.object("ExecutorEvent", event) }
+    }
+
+    // MARK: Honest effects
+
+    @Test func syntheticInputIsSentUnlessSomethingReadableChanged() throws {
+        let still = HandsObserved(focus: "AXGroup||canvas|Board", value: "", title: "Board", sheets: 0, windows: 2)
+        #expect(HandsObserved.effect(before: still, after: still) == "sent")
+        #expect(HandsObserved.effect(before: nil, after: still) == "sent")
+        var typed = still
+        typed.value = "5:hello:hello"
+        #expect(HandsObserved.effect(before: still, after: typed) == "confirmed")
+        var sheet = still
+        sheet.sheets = 1
+        #expect(HandsObserved.effect(before: still, after: sheet) == "confirmed")
+        // "sent" is part of the protocol on both hubs, and the tools say what it means.
+        _ = try HandsValidator.object("StepResult", ["i": 1, "status": "ok", "effect": "sent"] as JSONObject)
+        #expect(HandsSchema.toolsJSON.contains("\\\"sent\\\" means real pointer or key input went out"))
+        // The executor never reads an AXObserver notification as proof for synthetic input any more.
+        let source = try String(contentsOf: DevApp.root.appendingPathComponent("Sources/FoveoKit/Hands/HandsMacExecutor.swift"), encoding: .utf8)
+        #expect(!source.contains("settle.changed ? \"confirmed\" : \"unverified\", interrupted"))
+    }
+
+    // MARK: Window pictures
+
+    @Test func imageIsOptInAndTakesTrue() throws {
+        #expect(HandsShot.Request(nil) == nil)
+        #expect(HandsShot.Request(false) == nil)
+        #expect(HandsShot.Request("none") == nil)
+        #expect(HandsShot.Request(true) == .window)
+        #expect(HandsShot.Request("window") == .window)
+        #expect(HandsShot.Request(["crop": "g3:e4"] as JSONObject) == .crop("g3:e4"))
+        // Both hubs accept true and false, and default to none.
+        let look = try HandsValidator.object("LookInput", ["image": true] as JSONObject)
+        #expect(look["image"] as? Bool == true)
+        #expect(try HandsValidator.object("LookInput", JSONObject()).string("image") == "none")
+        #expect(throws: HandsValidator.Failure.self) { try HandsValidator.object("LookInput", ["image": "screen"] as JSONObject) }
+    }
+
+    @Test func picturesAreTheWindowSizedForAModel() {
+        let window = CGRect(x: 100, y: 50, width: 3000, height: 1000)
+        #expect(HandsShot.area(window: window, crop: nil) == window)
+        // A crop keeps a margin and never leaves the window.
+        #expect(HandsShot.area(window: window, crop: CGRect(x: 110, y: 60, width: 40, height: 20)) == CGRect(x: 100, y: 50, width: 74, height: 54))
+        #expect(HandsShot.area(window: window, crop: CGRect(x: 9000, y: 9000, width: 10, height: 10)) == nil)
+        #expect(HandsShot.scale(area: window.size, display: 2) * 3000 <= HandsShot.maxSide + 0.001)
+        #expect(HandsShot.scale(area: CGSize(width: 400, height: 300), display: 2) == 2)
+        // A mask lands where the field is, flipped into Core Graphics' bottom-left pixels.
+        let mask = HandsShot.pixels(CGRect(x: 150, y: 70, width: 100, height: 20), area: CGRect(x: 100, y: 50, width: 400, height: 300), scale: 2, height: 600)
+        #expect(mask == CGRect(x: 96, y: 600 - 84, width: 208, height: 48))
+    }
+
+    @Test func passwordFieldsAreBlackedOutBeforeEncoding() throws {
+        let width = 400, height = 200
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+        let mask = CGRect(x: 100, y: 80, width: 120, height: 40)
+        let url = try #require(HandsShot.encode(image, masks: [mask]))
+        #expect(url.hasPrefix("data:image/jpeg;base64,") && url.count <= HandsShot.maxLength)
+        #expect(throws: Never.self) { try HandsValidator.object("LookResult", ["generation": 1, "binding": ["surface": "mac"], "outline": "x", "image": url] as JSONObject) }
+        let data = try #require(Data(base64Encoded: String(url.dropFirst("data:image/jpeg;base64,".count))))
+        let decoded = try #require(CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        // Inside the mask is black, outside stays white (bottom-left origin in the mask, top-left in the bitmap).
+        #expect(try brightness(decoded, x: 160, y: height - 100) < 30)
+        #expect(try brightness(decoded, x: 20, y: 20) > 220)
+    }
+
+    @Test func missingScreenRecordingSaysWhatToDo() {
+        let note = HandsShot.Failure.screenRecording.note
+        #expect(note.contains("Screen Recording") && note.contains("System Settings") && note.contains("look again"))
+        for failure in [HandsShot.Failure.notOnScreen, .cropGone, .secureInput, .failed] {
+            #expect(failure.note.hasPrefix("(No image: ") && !failure.note.contains("unsupported"), "\(failure)")
+        }
+    }
+
+    private func brightness(_ image: CGImage, x: Int, y: Int) throws -> Int {
+        let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let offset = (y * image.width + x) * 4
+        return (Int(pixels[offset]) + Int(pixels[offset + 1]) + Int(pixels[offset + 2])) / 3
+    }
+
+    // MARK: Palettes, covering windows and the window list
+
+    private func row(_ id: Int, pid: Int, app: String = "Freeform", title: String = "Board", layer: Int = 0,
+                     bounds: CGRect = CGRect(x: 0, y: 0, width: 1200, height: 900)) -> [String: Any] {
+        [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid, kCGWindowOwnerName as String: app,
+         kCGWindowName as String: title, kCGWindowLayer as String: layer, kCGWindowAlpha as String: 1.0,
+         kCGWindowBounds as String: bounds.dictionaryRepresentation]
+    }
+
+    @Test func theAppsOwnPaletteIsNotSomethingCovering() {
+        let me = pid_t(1)
+        let rows = [
+            row(31, pid: 8, title: "Window", bounds: CGRect(x: 500, y: 820, width: 300, height: 60)),
+            row(32, pid: 8, title: "", layer: 3, bounds: CGRect(x: 0, y: 0, width: 200, height: 200)),
+            row(20, pid: 8),
+        ]
+        let subroles: [CGWindowID: String] = [31: "AXFloatingWindow", 20: "AXStandardWindow"]
+        let own = HandsWindows.companions(of: 20, pid: 8, rows: rows, subroles: subroles)
+        #expect(own == [31, 32])
+        let cover = { (point: CGPoint) in
+            HandsWindows.cover(at: point, in: rows, me: me, window: 20, pid: 8, companions: own, security: { _ in false })
+        }
+        // Freeform's pen toolbar and a floating panel above it pass, the board shows through.
+        #expect(cover(CGPoint(x: 600, y: 850)) == .clear)
+        #expect(cover(CGPoint(x: 100, y: 100)) == .clear)
+        // Another document window of the same app does cover it, and so does a dialog.
+        let second = [row(40, pid: 8, title: "Other board", bounds: CGRect(x: 600, y: 300, width: 300, height: 300))] + rows
+        let withDoc = HandsWindows.companions(of: 20, pid: 8, rows: second, subroles: subroles.merging([40: "AXStandardWindow"]) { a, _ in a })
+        #expect(!withDoc.contains(40))
+        guard case .covered(let blocker) = HandsWindows.cover(at: CGPoint(x: 700, y: 400), in: second, me: me, window: 20, pid: 8,
+                                                              companions: withDoc, security: { _ in false }) else {
+            Issue.record("a second board was not reported")
+            return
+        }
+        #expect(blocker.id == 40 && blocker.title == "Other board")
+    }
+
+    @Test func aRealCoverIsNamedWithItsBounds() {
+        let blocker = HandsWindows.Blocker(id: 7, pid: 9, app: "Notes", title: "Shopping", bounds: CGRect(x: 600, y: 300, width: 300, height: 300))
+        let text = blocker.describe(over: CGRect(x: 0, y: 0, width: 1200, height: 600))
+        #expect(text.contains("Notes \"Shopping\""))
+        #expect(text.contains("x 600, y 300, 300×300 points on screen"))
+        #expect(text.contains("x 0.50–0.75, y 0.50–1.00"), "\(text)")
+        #expect(HandsWindows.Blocker(id: 7, pid: 9, app: "Safari", title: "", bounds: .zero).describe(over: .zero).hasPrefix("Safari covers"))
+    }
+
+    @Test func statusListsDocumentsNotPalettesOrPhantoms() {
+        let board = HandsWindows.Info(id: 1, pid: 8, app: "Freeform", title: "Smiley", bounds: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let pens = HandsWindows.Info(id: 2, pid: 8, app: "Freeform", title: "Window", bounds: CGRect(x: 0, y: 0, width: 300, height: 60))
+        let helper = HandsWindows.Info(id: 3, pid: 8, app: "Freeform", title: "", bounds: CGRect(x: 0, y: 0, width: 200, height: 200))
+        let elsewhere = HandsWindows.Info(id: 4, pid: 8, app: "Freeform", title: "", bounds: .zero, onScreen: false)
+        let lonely = HandsWindows.Info(id: 5, pid: 9, app: "Colors", title: "Colors", bounds: CGRect(x: 0, y: 0, width: 200, height: 300))
+        #expect(HandsWindows.kind(board, subrole: .some("AXStandardWindow")) == .document)
+        #expect(HandsWindows.kind(pens, subrole: .some("AXFloatingWindow")) == .palette)
+        #expect(HandsWindows.kind(helper, subrole: .some(nil)) == .phantom)
+        #expect(HandsWindows.kind(helper, subrole: nil) == .document)
+        // A window on another Space cannot be asked: it stays, as before.
+        #expect(HandsWindows.kind(elsewhere, subrole: .some(nil)) == .document)
+        let kinds: [CGWindowID: HandsWindows.Kind] = [1: .document, 2: .palette, 3: .phantom, 5: .palette]
+        // The palette and the phantom go while Freeform has a board to offer; an app with only a palette keeps it.
+        #expect(HandsWindows.documents([board, pens, helper, elsewhere, lonely], kinds: kinds).map(\.id) == [1, 4, 5])
+    }
+
+    @Test func windowSizesAreInStatusAndLook() throws {
+        _ = try HandsValidator.object("ControlTarget", ["id": "window:1", "surface": "mac", "width": 1440, "height": 900] as JSONObject)
+        _ = try HandsValidator.object("LookResult", ["generation": 1, "binding": ["surface": "mac"], "outline": "x", "width": 1440, "height": 900] as JSONObject)
+        #expect(throws: HandsValidator.Failure.self) { try HandsValidator.object("ControlTarget", ["id": "window:1", "surface": "mac", "width": -1] as JSONObject) }
+    }
+
+    // MARK: Refs that survive a rebuilt element
+
+    private func node(_ pid: Int32, _ axRole: String, _ name: String, identifier: String = "") -> HandsNode {
+        HandsNode(element: AXUIElementCreateApplication(pid), axRole: axRole, subrole: "", role: HandsAX.role(axRole, ""), name: name,
+                  value: nil, enabled: true, focused: false, frame: CGRect(x: 0, y: 0, width: 10, height: 10), identifier: identifier,
+                  children: [], titleElement: nil)
+    }
+
+    @Test func aRebuiltButtonIsFoundAgainByItsIdentity() throws {
+        let refs = HandsRefs()
+        refs.nextGeneration()
+        let save = node(91_001, "AXButton", "Save")
+        let rowA = node(91_002, "AXRow", "")
+        let ref = refs.register(save)
+        _ = refs.register(rowA)
+        // The list renumbered and the app rebuilt every element: the old Save is gone, a new one has its identity.
+        let rebuilt = node(91_003, "AXButton", "Save")
+        var asked = 0
+        let gone: (AXUIElement) -> HandsNode? = { _ in nil }
+        let found = refs.resolve(ref, read: gone, relocate: { fingerprint in
+            asked += 1
+            return fingerprint == save.fingerprint ? [rebuilt] : []
+        })
+        #expect(try found.get().name == "Save")
+        #expect(CFEqual(try found.get().element, rebuilt.element))
+        // From then on the ref reads the new element directly.
+        let live: (AXUIElement) -> HandsNode? = { CFEqual($0, rebuilt.element) ? rebuilt : nil }
+        #expect((try? refs.resolve(ref, read: live).get()) != nil)
+        #expect(asked == 1)
+    }
+
+    @Test func aRefNeverLandsOnSomethingElse() {
+        let refs = HandsRefs()
+        refs.nextGeneration()
+        let delete = node(92_001, "AXButton", "Delete")
+        let ref = refs.register(delete)
+        // The same element now says something else (a reused row view): never returned as it is.
+        let reused = node(92_001, "AXButton", "Archive")
+        #expect((try? refs.resolve(ref, read: { _ in reused }).get()) == nil)
+        // Two controls with that identity: ambiguous, so stale rather than a guess.
+        #expect((try? refs.resolve(ref, read: { _ in nil }, relocate: { _ in [delete, delete] }).get()) == nil)
+        // A control with no identifier and no name cannot be found again.
+        let row = node(92_002, "AXRow", "")
+        let rowRef = refs.register(row)
+        var asked = false
+        #expect((try? refs.resolve(rowRef, read: { _ in nil }, relocate: { _ in asked = true; return [row] }).get()) == nil)
+        #expect(!asked)
+        #expect(HandsRefs.identifiable("AXButton|||Save") && HandsRefs.identifiable("AXButton||save-button|"))
+        #expect(!HandsRefs.identifiable("AXRow|||"))
+        // Refs older than the kept generations stay stale.
+        for _ in 0..<5 { refs.nextGeneration() }
+        #expect((try? refs.resolve(ref, read: { _ in delete }).get()) == nil)
+    }
+
+    // MARK: Names for icon-only buttons
+
+    @Test func iconButtonsAreNamedFromTheirTooltipOrSubrole() {
+        func label(title: String? = nil, description: String? = nil, help: String? = nil, axRole: String = "AXButton", subrole: String = "") -> String {
+            HandsAX.label(title: title, description: description, titleText: nil, value: nil, placeholder: nil, help: help, axRole: axRole, subrole: subrole)
+        }
+        #expect(label(title: "Save", help: "Save the board") == "Save")
+        #expect(label(description: "Share", help: "Share this board") == "Share")
+        #expect(label(title: "  ", help: "Insert a sticky note") == "Insert a sticky note")
+        #expect(label(subrole: "AXCloseButton") == "Close")
+        #expect(label(subrole: "AXMinimizeButton") == "Minimize")
+        #expect(label(subrole: "AXZoomButton") == "Zoom")
+        #expect(label(subrole: "AXFullScreenButton") == "Full Screen")
+        #expect(label() == "")
+        // Text keeps its own value, and a field its placeholder, before any tooltip.
+        #expect(HandsAX.label(title: nil, description: nil, titleText: nil, value: "Hello", placeholder: nil, help: "tip", axRole: "AXStaticText", subrole: "") == "Hello")
+        #expect(HandsAX.label(title: nil, description: nil, titleText: nil, value: "typed", placeholder: "Search", help: "tip", axRole: "AXTextField", subrole: "") == "Search")
+    }
+
+    // MARK: A calm pill between plans
+
+    @Test func thePillLingersAndCarriesOnInPlace() {
+        var pill = HandsHUDLifecycle()
+        let start = Date()
+        let at = { (seconds: TimeInterval) in start.addingTimeInterval(seconds) }
+        var steps = [Bool]()
+        steps.append(pill.show())                                   // the first plan: on screen
+        steps.append(pill.show())                                   // its next step: in place
+        // The first plan finishes: the pill stays for the linger, and the next plan arrives inside it.
+        pill.hide(after: HandsHUDLifecycle.linger, now: at(5))
+        steps.append(pill.due(now: at(8)))                          // still lingering
+        steps.append(pill.show())                                   // the second plan: in place
+        steps.append(pill.due(now: at(20)))                         // the old hide time passed: nothing hides
+        #expect(steps == [true, false, false, false, false])
+        #expect(pill.visible)
+        pill.hide(after: HandsHUDLifecycle.linger, now: at(30))
+        let early = pill.due(now: at(38))
+        let late = pill.due(now: at(39.5))
+        #expect(!early && late)
+        #expect(!pill.visible)
+        // One appearance for both plans: no hide and show in between.
+        #expect(pill.appearances == 1)
+        let again = pill.show()
+        #expect(again && pill.appearances == 2)
+        pill.hideNow()
+        #expect(!pill.visible && pill.hideAt == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func twoPlansInARowNeverFlashDone() async throws {
+        let executor = HandsMacExecutor(liveInput: false)
+        executor.personPace = { "fast" }
+        let hud = RecordingHUD()
+        executor.hud = hud
+        let sink = HandsLabHarness.Sink()
+        executor.sink = sink
+        for id in ["p_one", "p_two"] {
+            executor.receive(Self.onMac(id, [["do": "wait", "ms": 1]]))
+            let result = try await sink.next()
+            #expect(result.string("status") == "done")
+        }
+        try await hud.settle()
+        let modes = hud.states.map(\.mode)
+        #expect(modes.filter { $0 == .idle }.count == 2, "\(modes)")
+        #expect(!modes.contains(.stopped))
+        #expect(hud.states.last?.intent == "Ready for the next step")
+        #expect(hud.states.last?.step == "Finished: Draw")
+        // Each finish lingers, never a short hide that would pop back up.
+        #expect(hud.hides == [HandsHUDLifecycle.linger, HandsHUDLifecycle.linger])
+    }
+
+    // MARK: Helpers
+
+    static func onMac(_ id: String, _ steps: [JSONObject], ask: [Int] = []) -> JSONObject {
+        ["id": "c_\(id)", "kind": "run", "plan_id": id, "approval": "builtin", "ask": ask,
+         "plan": ["target": "mac", "intent": "Draw", "pace": "fast", "finish": "none", "steps": steps] as JSONObject]
+    }
+}
+
+/// Records what the pill was asked to show, without a window.
+@MainActor
+final class RecordingHUD: HandsHUDPresenting {
+    private(set) var states = [HandsHUDState]()
+    private(set) var hides = [TimeInterval]()
+    func show(_ state: HandsHUDState) { states.append(state) }
+    func hide(after seconds: TimeInterval) { hides.append(seconds) }
+    var pillFrame: CGRect? { nil }
+
+    /// Lets the executor's main-queue updates land.
+    func settle() async throws {
+        for _ in 0..<5 { try await Task.sleep(nanoseconds: 20_000_000) }
+    }
+}

@@ -21,6 +21,7 @@ import {
   type Decision,
   type EventKind,
   type ExecutorCommand,
+  type ExecutorEvent,
   type LookInput,
   type PlanStatus,
   type Policy,
@@ -103,6 +104,9 @@ const maxTier = (a: Tier, b: Tier): Tier => (TIER_ORDER.indexOf(a) >= TIER_ORDER
 const SUBMIT_WORDS = new Set<string>(HANDS_RULES.submitWords);
 const SUBMIT_WORD_VERBS = new Set<string>(HANDS_RULES.submitWordVerbs);
 const SUBMIT_KEYS = new Set<string>(HANDS_RULES.submitKeys);
+// Surfaces where a submit key is submit by rule alone. Elsewhere (the Mac) the executor classifies it when
+// the step runs, by what has focus: Return on a drawing canvas or in a document is not sending.
+const SUBMIT_KEY_SURFACES = new Set<string>(HANDS_RULES.submitKeySurfaces);
 
 function targetWords(step: Step): string[] {
   const target = 'target' in step ? step.target : undefined;
@@ -134,13 +138,16 @@ function originMatches(origin: string | undefined, entries: readonly string[]): 
   });
 }
 
-/** The tier the schema's rules give a step before any executor looks at the page. */
-export function ruleTier(step: Step, policy: Policy): Tier {
+/**
+ * The tier the schema's rules give a step before any executor looks at the page. `surface` is the plan's
+ * binding surface; unknown, a submit key counts as submit.
+ */
+export function ruleTier(step: Step, policy: Policy, surface?: string): Tier {
   let tier = HANDS_RULES.verbTiers[step.do] as Tier;
   if (SUBMIT_WORD_VERBS.has(step.do) && targetWords(step).some((w) => SUBMIT_WORDS.has(w))) tier = maxTier(tier, 'submit');
   if (step.do === 'key') {
     const base = step.key.split('+').at(-1) ?? '';
-    if (SUBMIT_KEYS.has(base)) tier = maxTier(tier, 'submit');
+    if (SUBMIT_KEYS.has(base) && (surface === undefined || SUBMIT_KEY_SURFACES.has(surface))) tier = maxTier(tier, 'submit');
   }
   if (step.do === 'open' && step.url !== undefined) {
     let url: URL | undefined;
@@ -159,6 +166,13 @@ export function ruleTier(step: Step, policy: Policy): Tier {
   // An app on the deny list is never opened. The executor checks the app it actually resolves too.
   if (step.do === 'open' && step.app !== undefined && appMatches(step.app, policy.deny_apps)) tier = 'blocked';
   return tier;
+}
+
+/** The step a question in the pill is about, as hands_run and hands_status show it. */
+function askingOf(event: ExecutorEvent): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of ['step', 'do', 'what', 'why'] as const) if (event[key] !== undefined) out[key] = event[key];
+  return out;
 }
 
 function combineTier(rule: Tier, executor: PreviewTier): PreviewTier {
@@ -219,6 +233,8 @@ interface Plan {
   steps: StepResult[];
   context?: string;
   decision_id?: string;
+  /** While the pill asks: which step, what it would do and why it asks first. */
+  asking?: Record<string, unknown>;
   executor?: string;
   created_at: string;
   updated_at: string;
@@ -599,6 +615,7 @@ export class HandsHub {
     if (!plan || plan !== this.active || plan.executor !== ex.key) throw new HandsError(409, 'not_running', 'That plan is not running on this executor.');
     if (input.kind === 'decision.request') {
       if (!input.step) throw new HandsError(400, 'invalid_request', 'step is required');
+      plan.asking = askingOf(input);
       void this.decideLateStep(plan, input.step, ex);
       return;
     }
@@ -608,6 +625,7 @@ export class HandsHub {
       this.setStatus(plan, 'running');
     }
     // The pill is asking the person (built-in approval, or an external decider said ask_human): the plan waits on them.
+    if (input.kind === 'step.asking') plan.asking = askingOf(input);
     if (input.kind === 'step.asking' && plan.status === 'running' && !plan.stopping) this.setStatus(plan, 'waiting', 'asking_in_pill');
     // After a question in the pill, the next step starting means the person answered it.
     if (input.kind === 'step.started' && plan.status === 'waiting' && !plan.stopping) this.setStatus(plan, 'running');
@@ -695,6 +713,7 @@ export class HandsHub {
       ...(plan.plan_hash ? { plan_hash: plan.plan_hash } : {}),
       ...(plan.binding ? { binding: plan.binding } : {}),
       ...(plan.decision_id && plan.status === 'waiting' ? { decision_id: plan.decision_id } : {}),
+      ...(plan.asking && plan.status === 'waiting' ? { asking: plan.asking } : {}),
       steps: plan.steps,
       ...(plan.context ? { context: plan.context, note: UNTRUSTED_NOTE } : {}),
       created_at: plan.created_at,
@@ -703,6 +722,7 @@ export class HandsHub {
   }
 
   private setStatus(plan: Plan, status: PlanStatus, reason?: string): void {
+    if (status !== 'waiting') plan.asking = undefined;
     plan.status = status;
     plan.reason = reason;
     plan.updated_at = new Date().toISOString();
@@ -758,7 +778,7 @@ export class HandsHub {
   /** Tiers and verdict against the policy in force now. Run again right before dispatch. */
   private classify(plan: Plan, policy: Policy): void {
     const binding = plan.binding;
-    plan.preview = plan.preview?.map((step, index) => ({ ...step, tier: step.tier === 'blocked' ? 'blocked' : combineTier(ruleTier(plan.input.steps[index], policy), step.tier) }));
+    plan.preview = plan.preview?.map((step, index) => ({ ...step, tier: step.tier === 'blocked' ? 'blocked' : combineTier(ruleTier(plan.input.steps[index], policy, plan.binding?.surface), step.tier) }));
     const denied = originMatches(binding?.origin, policy.deny_origins) || appMatches(binding?.app, policy.deny_apps);
     // An app the plan opens counts as much as the one it starts in.
     plan.askAll = originMatches(binding?.origin, policy.ask_origins) ||

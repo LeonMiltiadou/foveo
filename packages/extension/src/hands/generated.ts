@@ -62,6 +62,9 @@ export const HANDS_RULES = {
   "submitKeys": [
     "Enter"
   ],
+  "submitKeySurfaces": [
+    "browser"
+  ],
   "blockedUrlPrefixes": [
     "chrome://",
     "chrome-extension://",
@@ -208,7 +211,8 @@ export type FinalStatus = "done" | "stopped" | "stopped_by_user" | "denied" | "e
 
 export type StepStatus = "ok" | "failed" | "unknown" | "not_run";
 
-export type Effect = "confirmed" | "unverified" | "noop";
+/** confirmed: a change Foveo can read followed the step. unverified: an Accessibility action went through but nothing readable changed. sent: real pointer or key input was posted and nothing readable changed, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. */
+export type Effect = "confirmed" | "unverified" | "sent" | "noop";
 
 export type Verdict = "runnable" | "needs_decision" | "blocked";
 
@@ -396,8 +400,8 @@ export type LookInput = {
   find?: string;
   detail?: "compact" | "full";
   max_tokens?: number;
-  /** Screenshot: none (default), the whole window, or a crop around one ref */
-  image?: "none" | "window" | LookCrop;
+  /** Screenshot: none (default, or false), the whole window ("window" or true), or a crop around one ref */
+  image?: boolean | "none" | "window" | LookCrop;
 };
 
 export type RunInput = {
@@ -466,6 +470,10 @@ export type ControlTarget = {
   active?: boolean;
   /** false: on another Space or minimized. Foveo switches there before acting */
   on_screen?: boolean;
+  /** Mac window width in points. Scale normalized points by it so circles stay round */
+  width?: number;
+  /** Mac window height in points */
+  height?: number;
 };
 
 export type PreviewStep = {
@@ -492,6 +500,10 @@ export type LookResult = {
   binding: Binding;
   outline: string;
   partial?: boolean;
+  /** Mac window width in points. A normalized x of 1 is this many points */
+  width?: number;
+  /** Mac window height in points */
+  height?: number;
   /** JPEG data URL when image was asked for. Foveo's own pill and brackets are hidden and secure fields are blacked out before capture */
   image?: string;
 };
@@ -559,7 +571,7 @@ export type ExecutorResult = {
   error?: string;
 };
 
-/** Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step, so the plan reads waiting until the next step starts. */
+/** Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step (what, and why it asks), so the plan reads waiting, with that as its asking, until the next step starts. On the Mac a submit key such as Enter is classified when the step runs, by what has focus, so a decision.request can come for a key step too. */
 export type ExecutorEvent = {
   kind: "step.started" | "step.finished" | "plan.paused" | "plan.resumed" | "step.asking" | "human.took_over" | "decision.request" | "targets";
   plan_id?: string;
@@ -570,6 +582,10 @@ export type ExecutorEvent = {
   tier?: PreviewTier;
   ms?: number;
   reason?: string;
+  /** step.asking: the action and target the pill asks about, such as Press Return in Notes */
+  what?: string;
+  /** step.asking: why it asks first, in one plain sentence */
+  why?: string;
   target?: TargetId;
   targets?: ControlTarget[];
 };

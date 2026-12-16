@@ -12,7 +12,7 @@ struct HandsPillActions {
 }
 
 /// The calm top pill: what Hands is doing, and the person's controls. Warm neutrals with the coral accent
-/// while Foveo acts, plain ink once the person has control, emerald when done.
+/// while Foveo acts, plain ink once the person has control, a still soft dot while it waits for the next plan.
 struct HandsPillView: View {
     let state: HandsHUDState
     var actions = HandsPillActions()
@@ -29,7 +29,7 @@ struct HandsPillView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(FoveoTheme.secondary)
                     .lineLimit(1)
-                if let note = state.pointerNote {
+                if let note = state.note {
                     Text(note)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(FoveoTheme.accent)
@@ -64,10 +64,12 @@ struct HandsPillView: View {
         switch state.mode {
         case .running, .asking:
             HandsPulseDot()
-        case .done:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(FoveoTheme.ready)
+        case .idle:
+            ZStack {
+                Circle().fill(FoveoTheme.accentSoft).frame(width: 14, height: 14)
+                Circle().fill(FoveoTheme.accent.opacity(0.55)).frame(width: 7, height: 7)
+            }
+            .frame(width: 18, height: 18)
         case .paused, .stopped, .handback:
             Image(systemName: state.mode == .handback ? "hand.raised.fill" : (state.mode == .stopped ? "stop.circle.fill" : "pause.circle.fill"))
                 .font(.system(size: 15, weight: .semibold))
@@ -92,7 +94,7 @@ struct HandsPillView: View {
                 HandsPillButton(title: "Allow", kind: .primary) { actions.answer("allow") }
                 HandsPillButton(title: "Skip", kind: .quiet) { actions.answer("skip") }
                 HandsPillButton(title: "Stop", kind: .quiet) { actions.answer("stop") }
-            case .done, .stopped, .handback:
+            case .idle, .stopped, .handback:
                 EmptyView()
             }
         }
@@ -216,15 +218,57 @@ final class HandsPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+/// When the pill comes on screen, lingers and goes, without a window: the HUD follows it, and tests read it.
+/// A finished plan leaves the pill up, calm, for `linger` seconds; a plan that starts in that time carries on
+/// in the same pill (no "Done" flash, no hide and show).
+struct HandsHUDLifecycle: Equatable {
+    static let linger: TimeInterval = 9
+    static let fade: TimeInterval = 0.35
+
+    private(set) var visible = false
+    private(set) var hideAt: Date?
+    /// How many times the pill came on screen from hidden.
+    private(set) var appearances = 0
+
+    /// True when the pill must come on screen; false when it is already there and only changes in place.
+    mutating func show() -> Bool {
+        hideAt = nil
+        guard !visible else { return false }
+        visible = true
+        appearances += 1
+        return true
+    }
+
+    mutating func hide(after seconds: TimeInterval, now: Date = Date()) {
+        guard visible else { return }
+        hideAt = now.addingTimeInterval(seconds)
+    }
+
+    /// True when the pill should fade out now: its hide time passed and nothing showed since.
+    mutating func due(now: Date = Date()) -> Bool {
+        guard visible, let hideAt, now >= hideAt else { return false }
+        visible = false
+        self.hideAt = nil
+        return true
+    }
+
+    mutating func hideNow() {
+        visible = false
+        hideAt = nil
+    }
+}
+
 /// The two floating windows: the pill and the brackets. Non-activating, on every space, left out of
 /// screenshots and Foveo's own captures. The brackets never take a click.
 @MainActor
 final class HandsHUD: HandsHUDPresenting {
     var actions = HandsPillActions()
     private var pill: HandsPanel?
+    private var pillView: HandsHostingView<HandsPillView>?
     private var brackets: HandsPanel?
     private var rippleCount = 0
     private var hideWork: DispatchWorkItem?
+    private(set) var lifecycle = HandsHUDLifecycle()
     private(set) var state: HandsHUDState?
 
     /// For `CaptureController.excludedWindowNumbers`: always listed, since newer macOS versions no longer
@@ -254,19 +298,34 @@ final class HandsHUD: HandsHUDPresenting {
 
     func show(_ state: HandsHUDState) {
         hideWork?.cancel()
+        hideWork = nil
         let ripple = state.ripple && (self.state?.ripple != true || self.state?.target != state.target)
         self.state = state
+        let appearing = lifecycle.show()
         let pill = self.pill ?? Self.panel(clickThrough: false)
         self.pill = pill
-        let view = HandsHostingView(rootView: HandsPillView(state: state, actions: actions))
-        pill.contentView = view
+        // One hosting view for the pill's life: a new state updates it in place, so nothing redraws from
+        // scratch (the pulse keeps its rhythm) between steps or between plans.
+        let root = HandsPillView(state: state, actions: actions)
+        let view: HandsHostingView<HandsPillView>
+        if let existing = pillView {
+            existing.rootView = root
+            view = existing
+        } else {
+            view = HandsHostingView(rootView: root)
+            pillView = view
+            pill.contentView = view
+        }
         let size = view.fittingSize
         let screen = screen(for: state.target) ?? NSScreen.main ?? NSScreen.screens.first
         if let screen {
             let visible = screen.visibleFrame
-            pill.setFrame(CGRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height + 6, width: size.width, height: size.height), display: true)
+            let frame = CGRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height + 6, width: size.width, height: size.height)
+            if pill.frame != frame { pill.setFrame(frame, display: true) }
         }
-        pill.orderFrontRegardless()
+        // A fade that had begun stops where it is and comes back.
+        pill.animator().alphaValue = 1
+        if appearing || !pill.isVisible { pill.alphaValue = 1; pill.orderFrontRegardless() }
 
         if let target = state.target, state.mode == .running || state.mode == .asking {
             if ripple { rippleCount += 1 }
@@ -280,17 +339,41 @@ final class HandsHUD: HandsHUDPresenting {
         }
     }
 
+    /// Lingers, then fades out, unless another state shows first.
     func hide(after seconds: TimeInterval) {
         hideWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.hideNow() }
+        lifecycle.hide(after: seconds)
+        brackets?.orderOut(nil)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.lifecycle.due() else { return }
+            self.fadeOut()
+        }
         hideWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
-    /// Hides at once, before the HUD can be released with its panels still on screen.
+    private func fadeOut() {
+        guard let pill else { return }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = HandsHUDLifecycle.fade
+            pill.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                // Shown again while fading: it stays.
+                guard let self, !self.lifecycle.visible else { return }
+                self.pill?.orderOut(nil)
+                self.pill?.alphaValue = 1
+                self.state = nil
+            }
+        })
+    }
+
+    /// Hides at once (Stop, Hands turned off, the HUD going away), before the HUD can be released with its
+    /// panels still on screen.
     func hideNow() {
         hideWork?.cancel()
         hideWork = nil
+        lifecycle.hideNow()
         pill?.orderOut(nil)
         brackets?.orderOut(nil)
         state = nil

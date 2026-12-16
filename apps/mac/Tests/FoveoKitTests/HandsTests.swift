@@ -440,6 +440,52 @@ struct HandsTests {
         #expect(untrusted["opened_window"] as? Bool == false)
     }
 
+    /// Mac Hands in third-party apps, on a real window in the lab host: palettes, sheets, icon-only
+    /// buttons, a control the app rebuilds, Return, and the window picture.
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2))) func macHandsReliabilityOnARealWindow() async throws {
+        let results = try await lab(HandsLabHarness.reliabilityScenarios)
+        let run = try #require(results["reliability"])
+        #expect(run["error"] == nil, "\(run)")
+        // Status offers the board with its size, never its floating palette.
+        #expect(run["lab_listed"] as? Bool == true, "\(run)")
+        #expect(run["palette_listed"] as? Bool == false)
+        #expect(run["lab_width"] as? Int == run["window_width"] as? Int)
+        // The look gives the size, the palette as its own section, and the tooltip as the icon button's name.
+        let outline = run.string("outline")
+        #expect(run["look_width"] as? Int == run["window_width"] as? Int, "\(run)")
+        #expect((run["look_height"] as? Int ?? 0) > 0)
+        #expect(outline.split(separator: "\n").first?.hasSuffix(" pt") == true, "\(outline)")
+        #expect(outline.contains("palette \"Tools\""), "\(outline)")
+        #expect(outline.contains("button \"Pen\" [g"), "\(outline)")
+        #expect(outline.contains("\nwindow content\n"), "\(outline)")
+        // The window's close button has no title: its subrole names it.
+        #expect(outline.lowercased().contains("button \"close"), "\(outline)")
+        // A ref still works after the app rebuilt that button.
+        #expect(run.string("rebuilt_status") == "done", "\(run)")
+        #expect(run["saves_after_rebuilt"] as? Int == 1)
+        // A sheet shows first, apart from the window behind it.
+        let sheet = run.string("sheet_outline")
+        let sheetAt = sheet.range(of: "sheet")?.lowerBound, contentAt = sheet.range(of: "window content")?.lowerBound
+        #expect(sheetAt != nil && contentAt != nil && sheetAt! < contentAt!, "\(sheet)")
+        #expect(sheet.contains("button \"Continue\""), "\(sheet)")
+        // Return in an ordinary field never asks; with Send as the default button it asks and says why.
+        #expect(run["plain_asks"] as? Int == 0, "\(run)")
+        #expect(run.string("plain_reason") != "denied")
+        #expect(run["send_step"] as? Int == 2, "\(run)")
+        #expect(run.string("send_why").contains("\"Send\""), "\(run)")
+        #expect(run.string("send_what").contains("Enter"))
+        #expect(run["send_steps"] as? [String] == ["ok", "not_run"], "\(run)")
+        #expect(run["saves_after_send"] as? Int == 1)
+        // The picture: with Screen Recording, the password field is black; without it, a note says what to do.
+        if run["picture_screen_recording"] as? Bool == true {
+            #expect(run["picture"] as? Bool == true, "\(run)")
+            #expect((run["password_brightness"] as? Int ?? 255) < 40, "\(run)")
+        } else {
+            #expect(run["picture"] as? Bool == false)
+            #expect(run.string("picture_note").contains("Screen Recording"), "\(run)")
+        }
+    }
+
     @Test func rehearsalNeverEndsWithABareCode() {
         for (status, reason) in [("error", "window_closed"), ("error", "sample_window"), ("error", ""), ("error", "unknown_command"),
                                  ("stopped", "secure_input"), ("denied", "foveo_ui"), ("error", "needs_accessibility"),
