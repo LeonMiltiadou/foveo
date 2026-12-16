@@ -193,6 +193,9 @@ struct HandsOpener: Sendable {
     var handler: @Sendable (URL) -> HandsApps.Found? = { _ in nil }
     var app: @Sendable (HandsApps.Found) -> Result<Set<pid_t>, HandsMacExecutor.Failure>
     var url: @Sendable (URL) -> Result<Set<pid_t>, HandsMacExecutor.Failure>
+    /// Asks a running app that shows no window for one, as a click on its Dock icon does. Finder answers by
+    /// opening a window on the home folder.
+    var reopen: @Sendable (HandsApps.Found) -> Result<Set<pid_t>, HandsMacExecutor.Failure> = { _ in .failure(.init(code: "live_input_off")) }
 
     /// NSWorkspace. Without live input (tests, Foveo Dev) it opens nothing at all.
     static func workspace(live: Bool) -> HandsOpener {
@@ -226,6 +229,19 @@ struct HandsOpener: Sendable {
                     Thread.sleep(forTimeInterval: 0.1)
                 }
                 return .failure(.init(code: "step_failed"))
+            },
+            reopen: { app in
+                guard live else { return .failure(.init(code: "live_input_off")) }
+                if app.bundle == "com.apple.finder" {
+                    // Finder opens a folder in a new window: the home folder, as a new Finder window does.
+                    guard NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser) else { return .failure(.init(code: "step_failed")) }
+                } else {
+                    // A second open of a running app is a reopen: it brings up a window if it has none.
+                    let configuration = NSWorkspace.OpenConfiguration()
+                    configuration.activates = true
+                    NSWorkspace.shared.openApplication(at: app.url, configuration: configuration, completionHandler: nil)
+                }
+                return .success(Set(NSRunningApplication.runningApplications(withBundleIdentifier: app.bundle).map(\.processIdentifier)))
             })
     }
 }

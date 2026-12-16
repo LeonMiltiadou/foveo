@@ -115,6 +115,9 @@ struct HandsObserved: Equatable {
     var title: String? = ""
     var sheets: Int? = 0
     var windows: Int? = 0
+    /// The window's static text (a calculator's display, a status line), so a key that changes only what
+    /// is shown still reads as a change.
+    var texts: String? = ""
 
     /// One attribute: its value, nothing when the element has none, or nil when the read itself failed.
     private enum Read { case value(CFTypeRef), none, failed }
@@ -162,7 +165,19 @@ struct HandsObserved: Equatable {
         case .none: out.windows = 0
         case .failed: out.windows = nil
         }
+        out.texts = texts(in: window)
         return out
+    }
+
+    /// The window's static text values, in order, briefly: nil when the walk was cut short, since a partial
+    /// read is never taken for a change.
+    static func texts(in window: AXUIElement) -> String? {
+        var parts = [String]()
+        let cut = HandsAX.walk(window, budget: 0.12, maxNodes: 1500) { node, _, _ in
+            if node.axRole == "AXStaticText", let value = node.valueText, !value.isEmpty { parts.append(String(value.prefix(200))) }
+            return parts.count < 80
+        }
+        return cut && parts.count < 80 ? nil : parts.joined(separator: "\u{1F}")
     }
 
     /// The effect a synthetic step reports: confirmed when something was read both times and changed,
@@ -171,7 +186,7 @@ struct HandsObserved: Equatable {
         guard let before, let after else { return "sent" }
         func changed<T: Equatable>(_ a: T?, _ b: T?) -> Bool { a != nil && b != nil && a != b }
         let moved = changed(before.focus, after.focus) || changed(before.value, after.value) || changed(before.title, after.title)
-            || changed(before.sheets, after.sheets) || changed(before.windows, after.windows)
+            || changed(before.sheets, after.sheets) || changed(before.windows, after.windows) || changed(before.texts, after.texts)
         return moved ? "confirmed" : "sent"
     }
 }

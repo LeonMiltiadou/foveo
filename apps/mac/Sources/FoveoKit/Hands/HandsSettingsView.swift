@@ -319,7 +319,7 @@ struct HandsSettingsView: View {
                         }
                     }
                 }
-                note("Passwords, security prompts, the login window and Foveo itself are always off limits. Terminals, password managers and System Settings ask you first.")
+                note("Passwords, password managers, security prompts, the login window and Foveo itself are always off limits. Terminals, System Settings, and messaging and mail apps ask you first.")
             }
             .studioReadable()
         }

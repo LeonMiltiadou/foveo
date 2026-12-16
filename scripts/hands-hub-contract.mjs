@@ -113,7 +113,7 @@ class Loopback {
       this.previews.push(cmd.plan);
       const steps = cmd.plan.steps.map((step, index) => step.target?.ref
         ? { i: index + 1, resolved: 'now', tier: 'write', ref: step.target.ref, fingerprint: `v1:${step.target.ref}` }
-        : { i: index + 1, resolved: 'late', tier: 'unknown' });
+        : { i: index + 1, resolved: 'late', tier: 'unknown', ...(step.target?.name === 'Nowhere' ? { missing: true } : {}) });
       await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, steps } });
     } else if (cmd.kind === 'run') {
       this.runs += 1;
@@ -193,6 +193,11 @@ try {
   assert.equal(off.body.enabled, false);
   assert.equal(off.body.protocol, 1);
   assert.equal(off.body.surfaces.mac.available, false);
+  // The built-in guards are reported apart from the person's own lists, so empty lists never read as unguarded.
+  assert.equal(off.body.policy.ask_apps, 0);
+  assert.ok(off.body.policy.builtin_guards.hard_stop_apps.password_managers > 0, JSON.stringify(off.body.policy));
+  assert.ok(off.body.policy.builtin_guards.ask_first_apps.messaging_and_mail > 0);
+  assert.ok(off.body.policy.builtin_guards.ask_first_apps.terminals > 0);
   assert.deepEqual((await api('POST', '/v1/hands/plans', admin, notePlan('r-off'))), { status: 403, body: (await api('POST', '/v1/hands/plans', admin, notePlan('r-off'))).body });
   assert.equal((await api('POST', '/v1/hands/plans', admin, notePlan('r-off'))).body.error, 'hands_off');
   assert.equal((await api('GET', '/v1/hands/executor/poll', admin)).status, 403);
@@ -314,14 +319,20 @@ try {
   const busy = await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-busy'));
   assert.equal(busy.status, 409);
   assert.equal(busy.body.error, 'busy');
+  // Stop never waits behind the running plan: it answers, and the plan ends, within half a second.
+  const stopAt = Date.now();
   const stopped = await api('POST', `/v1/hands/plans/${busyRun.body.plan_id}/stop`, tokens.run, {});
+  const stopAnswered = Date.now() - stopAt;
   assert.equal(stopped.status, 200, JSON.stringify(stopped.body));
+  assert(stopAnswered < 500, `stop took ${stopAnswered}ms`);
   loopback.hold = null;
   const settled = await until(async () => {
     const plan = (await api('GET', `/v1/hands/plans/${busyRun.body.plan_id}`, tokens.read)).body;
     return ['stopped', 'stopped_by_user'].includes(plan.status) ? plan : null;
   }, 'stopped plan');
+  const stopEnded = Date.now() - stopAt;
   assert.equal(settled.status, 'stopped');
+  assert(stopEnded < 500, `the running plan took ${stopEnded}ms to end after stop`);
   assert.equal((await api('GET', '/v1/hands/plans/p_nope', tokens.read)).status, 404);
   check('busy_and_stop');
 
@@ -414,6 +425,9 @@ try {
 
   // 11c. Return is a submit by rule in a tab. On the Mac it is decided when the step runs, by what has focus
   // (a drawing canvas is not a composer), and a question in the pill says which step, what and why.
+  // A target nothing matches now is said to be missing, never left to read as a real control.
+  const missing = await api('POST', '/v1/hands/plans', tokens.run, { intent: 'Press it', mode: 'preview', target: 'tab:7', steps: [{ do: 'press', target: { role: 'button', name: 'Nowhere' } }] });
+  assert.equal(missing.body.steps[0].missing, true, JSON.stringify(missing.body));
   const enterTab = await api('POST', '/v1/hands/plans', tokens.run, { intent: 'Send it', mode: 'preview', target: 'tab:7', steps: [{ do: 'key', key: 'Enter' }] });
   assert.equal(enterTab.body.steps[0].tier, 'submit', JSON.stringify(enterTab.body));
   assert.equal(enterTab.body.verdict, 'needs_decision');

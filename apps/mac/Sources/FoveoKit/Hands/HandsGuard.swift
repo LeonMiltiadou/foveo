@@ -4,26 +4,24 @@ import Carbon
 /// What Hands never touches, and what it asks about first. No setting, decision or mode turns off a
 /// hard stop; ask-first apps need the person's Allow in the pill once per session.
 enum HandsGuard {
+    /// The built-in lists, from the schema's x-rules.guards so both hubs report the same ones in status.
+    private static let guards = HandsValidator.rules["guards"] as? JSONObject ?? [:]
+    private static func list(_ group: String, _ name: String) -> Set<String> {
+        Set(((guards[group] as? JSONObject)?[name] as? [String]) ?? [])
+    }
+
     /// Login window, SecurityAgent, authentication and permission prompts.
-    static let systemSecurity: Set<String> = [
-        "com.apple.loginwindow", "com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent",
-        "com.apple.coreautha", "com.apple.CoreAuthUI", "com.apple.UserNotificationCenter", "com.apple.tccd",
-        "com.apple.ScreenSaver.Engine", "com.apple.ScreenContinuity",
-    ]
+    static let systemSecurity = list("hardStopApps", "system_security")
+    /// Password managers and Keychain Access: never driven, like a password field.
+    static let passwordManagers = list("hardStopApps", "password_managers")
 
-    static let terminals: Set<String> = [
-        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable", "dev.warp.Warp",
-        "com.github.wez.wezterm", "org.alacritty", "io.alacritty",
-    ]
-
-    static let passwordManagers: Set<String> = [
-        "com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password", "com.agilebits.onepassword7",
-        "com.bitwarden.desktop", "com.lastpass.LastPass", "com.dashlane.dashlanephonefinal", "org.keepassxc.keepassxc",
-        "in.sinew.Enpass-Desktop", "com.apple.systempreferences", "com.apple.Settings",
-    ]
+    static let terminals = list("askFirstApps", "terminals")
+    static let systemSettings = list("askFirstApps", "system_settings")
+    /// Messages, WhatsApp, Mail, Slack and the like: one wrong step sends something in the person's name.
+    static let messaging = list("askFirstApps", "messaging_and_mail")
 
     /// Panes of System Settings that are hard stops even though the app itself is only ask-first.
-    static let privatePanes = ["privacy", "security", "password", "touch id", "login items", "users & groups", "lock screen"]
+    static let privatePanes = guards["privateSettingsPanes"] as? [String] ?? []
 
     enum Stop: String {
         case secureInput = "secure_input"
@@ -31,6 +29,7 @@ enum HandsGuard {
         case systemSecurity = "system_security"
         case foveo = "foveo_ui"
         case browser = "browser_window"
+        case passwordManager = "password_manager"
     }
 
     static var secureInputOn: Bool { IsSecureEventInputEnabled() }
@@ -59,25 +58,37 @@ enum HandsGuard {
             return isOwnAllowed(window) ? nil : .foveo
         }
         if systemSecurity.contains(bundle) { return .systemSecurity }
+        if passwordManagers.contains(bundle) { return .passwordManager }
         if chromeHands, HandsWindows.browsers.contains(bundle) { return .browser }
-        if ["com.apple.systempreferences", "com.apple.Settings"].contains(bundle) {
+        if systemSettings.contains(bundle) {
             let lower = title.lowercased()
             if privatePanes.contains(where: lower.contains) { return .systemSecurity }
         }
         return nil
     }
 
-    /// A hard stop for an app before Foveo opens it: Foveo itself, the login window, security prompts.
+    /// A hard stop for an app before Foveo opens it: Foveo itself, the login window, security prompts and
+    /// password managers.
     static func stop(app bundle: String) -> Stop? {
         if isFoveo(bundle) || bundle == Bundle.main.bundleIdentifier { return .foveo }
         if systemSecurity.contains(bundle) { return .systemSecurity }
+        if passwordManagers.contains(bundle) { return .passwordManager }
         return nil
     }
 
     static func askFirst(pid: pid_t) -> Bool { askFirst(bundle: HandsWindows.bundleID(pid)) }
 
-    /// Terminals, password managers, Keychain Access and System Settings: the person allows them in the pill first.
-    static func askFirst(bundle: String) -> Bool { terminals.contains(bundle) || passwordManagers.contains(bundle) }
+    /// Terminals, System Settings, and messaging and mail apps: the person allows them in the pill first.
+    static func askFirst(bundle: String) -> Bool {
+        terminals.contains(bundle) || systemSettings.contains(bundle) || messaging.contains(bundle)
+    }
+
+    /// The pill's reason for an ask-first app, by what kind of app it is.
+    static func askFirstWhy(app: String, bundle: String) -> String {
+        if messaging.contains(bundle) { return "\(app) can send messages or mail in your name, so it asks first." }
+        if systemSettings.contains(bundle) { return "\(app) changes how this Mac works, so it asks first." }
+        return "\(app) is a terminal: commands there can change anything, so it asks first."
+    }
 
     static let text: [Stop: String] = [
         .secureInput: "Secure typing is on (a password prompt is open). Foveo hands it to the person and never types there.",
@@ -85,5 +96,6 @@ enum HandsGuard {
         .systemSecurity: "Hands never acts on the login window, security prompts or privacy settings.",
         .foveo: "That window is part of Foveo itself.",
         .browser: "Chrome windows are driven by Foveo for Chrome. Use a tab: target from hands_status.",
+        .passwordManager: "Hands never drives a password manager or Keychain Access. The person uses it.",
     ]
 }

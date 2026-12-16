@@ -30,7 +30,7 @@
       "drag": "write",
       "stroke": "write"
     },
-    "submitWords": ["send", "submit", "pay", "buy", "purchase", "order", "checkout", "delete", "remove", "publish", "post", "transfer", "confirm", "approve"],
+    "submitWords": ["send", "submit", "pay", "buy", "purchase", "order", "checkout", "delete", "remove", "trash", "erase", "discard", "publish", "post", "transfer", "confirm", "approve"],
     "submitWordVerbs": ["press", "key", "toggle", "select"],
     "submitKeys": ["Enter"],
     "submitKeySurfaces": ["browser"],
@@ -38,6 +38,19 @@
     "openSchemes": ["http:", "https:"],
     "redactKeys": ["text", "value"],
     "dropKeys": ["image", "screenshot", "png", "data_url", "outline", "context"],
+    "guards": {
+      "hardStopApps": {
+        "system_security": ["com.apple.loginwindow", "com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent", "com.apple.coreautha", "com.apple.CoreAuthUI", "com.apple.UserNotificationCenter", "com.apple.tccd", "com.apple.ScreenSaver.Engine", "com.apple.ScreenContinuity"],
+        "password_managers": ["com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.lastpass.LastPass", "com.dashlane.dashlanephonefinal", "org.keepassxc.keepassxc", "in.sinew.Enpass-Desktop"]
+      },
+      "askFirstApps": {
+        "terminals": ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable", "dev.warp.Warp", "com.github.wez.wezterm", "org.alacritty", "io.alacritty"],
+        "system_settings": ["com.apple.systempreferences", "com.apple.Settings"],
+        "messaging_and_mail": ["com.apple.MobileSMS", "net.whatsapp.WhatsApp", "desktop.WhatsApp", "com.apple.mail", "com.tinyspeck.slackmacgap", "org.whispersystems.signal-desktop", "ru.keepcoder.Telegram", "com.hnc.Discord", "com.microsoft.Outlook", "com.readdle.smartemail-Mac", "com.superhuman.Electron"]
+      },
+      "privateSettingsPanes": ["privacy", "security", "password", "touch id", "login items", "users & groups", "lock screen"],
+      "note": "Built in and always on, whatever ask_apps and deny_apps say. Hard stops are never driven (password fields, secure input, Foveo's own windows and private System Settings panes too); ask-first apps need the person's Allow in the pill once per session."
+    },
     "limits": {
       "maxSteps": 15,
       "previewTtlMs": 30000,
@@ -67,7 +80,7 @@
     {
       "name": "hands_status",
       "title": "Foveo Hands status",
-      "description": "Show whether Foveo Hands is on, which surfaces and executors are connected, the controllable targets (Chrome tabs, and Mac windows on every Space: on_screen false means another Space or minimized, and Foveo switches there before acting), any running or paused plan, and the safety settings in force. Call this first, and again after hands_run returns status \"waiting\".",
+      "description": "Show whether Foveo Hands is on, which surfaces and executors are connected, the controllable targets (Chrome tabs, and Mac windows: on_screen false means another Space or minimized; macOS lets Accessibility reach only the Space you are on, so Foveo activates that window's app to switch there before acting, and if macOS keeps it on the other Space the plan stops with other_space and the person switches), any running or paused plan, and the safety settings in force: policy.builtin_guards lists the hard stops (password managers, security prompts) and ask-first apps (terminals, System Settings, messaging and mail) that are always on, apart from your own ask_apps and deny_apps. Call this first, and again after hands_run returns status \"waiting\".",
       "input": "StatusInput",
       "scope": "hands:read"
     },
@@ -572,7 +585,7 @@
         "origin": { "type": "string", "maxLength": 2048 },
         "app": { "type": "string", "maxLength": 200 },
         "active": { "type": "boolean" },
-        "on_screen": { "type": "boolean", "description": "false: on another Space or minimized. Foveo switches there before acting" },
+        "on_screen": { "type": "boolean", "description": "false: on another Space or minimized. macOS lets Accessibility reach only the active Space, so Foveo activates the app to switch there before acting, or stops with other_space if macOS keeps it there" },
         "width": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Mac window width in points. Scale normalized points by it so circles stay round" },
         "height": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Mac window height in points" }
       },
@@ -588,7 +601,8 @@
         "ref": { "$ref": "#/$defs/Ref" },
         "role": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "maxLength": 200 },
-        "fingerprint": { "type": "string", "maxLength": 200 }
+        "fingerprint": { "type": "string", "maxLength": 200 },
+        "missing": { "type": "boolean", "description": "true: nothing matches this target in the window now. An earlier step may bring it; if not, the step stops with not_found" }
       },
       "required": ["i", "resolved", "tier"],
       "additionalProperties": false
@@ -600,7 +614,7 @@
         "status": { "$ref": "#/$defs/StepStatus" },
         "effect": { "$ref": "#/$defs/Effect" },
         "ms": { "type": "integer", "minimum": 0 },
-        "target": { "$ref": "#/$defs/TargetId", "description": "The window an open step brought forward. Later steps in the plan act there" }
+        "target": { "$ref": "#/$defs/TargetId", "description": "The window the plan acts in from this step on: the window an open brought forward, or the new window of the same app that replaced a dialog the step closed (TextEdit's New Document). Later steps in the plan act there" }
       },
       "required": ["i", "status"],
       "additionalProperties": false
@@ -612,6 +626,7 @@
         "binding": { "$ref": "#/$defs/Binding" },
         "outline": { "type": "string", "maxLength": 64000 },
         "partial": { "type": "boolean" },
+        "truncated": { "type": "boolean", "description": "true: at least one text value in the outline was cut short (its line says truncated). Look again with detail full, or narrow with find or scope, for longer text" },
         "width": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Mac window width in points. A normalized x of 1 is this many points" },
         "height": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Mac window height in points" },
         "image": { "description": "JPEG data URL when image was asked for. Foveo's own pill and brackets are hidden and secure fields are blacked out before capture", "type": "string", "pattern": "^data:image/jpeg;base64,[A-Za-z0-9+/=]+$", "maxLength": 900000 }

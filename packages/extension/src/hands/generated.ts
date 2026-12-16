@@ -47,6 +47,9 @@ export const HANDS_RULES = {
     "checkout",
     "delete",
     "remove",
+    "trash",
+    "erase",
+    "discard",
     "publish",
     "post",
     "transfer",
@@ -92,6 +95,71 @@ export const HANDS_RULES = {
     "outline",
     "context"
   ],
+  "guards": {
+    "hardStopApps": {
+      "system_security": [
+        "com.apple.loginwindow",
+        "com.apple.SecurityAgent",
+        "com.apple.LocalAuthentication.UIAgent",
+        "com.apple.coreautha",
+        "com.apple.CoreAuthUI",
+        "com.apple.UserNotificationCenter",
+        "com.apple.tccd",
+        "com.apple.ScreenSaver.Engine",
+        "com.apple.ScreenContinuity"
+      ],
+      "password_managers": [
+        "com.apple.keychainaccess",
+        "com.apple.Passwords",
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "com.lastpass.LastPass",
+        "com.dashlane.dashlanephonefinal",
+        "org.keepassxc.keepassxc",
+        "in.sinew.Enpass-Desktop"
+      ]
+    },
+    "askFirstApps": {
+      "terminals": [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "com.mitchellh.ghostty",
+        "dev.warp.Warp-Stable",
+        "dev.warp.Warp",
+        "com.github.wez.wezterm",
+        "org.alacritty",
+        "io.alacritty"
+      ],
+      "system_settings": [
+        "com.apple.systempreferences",
+        "com.apple.Settings"
+      ],
+      "messaging_and_mail": [
+        "com.apple.MobileSMS",
+        "net.whatsapp.WhatsApp",
+        "desktop.WhatsApp",
+        "com.apple.mail",
+        "com.tinyspeck.slackmacgap",
+        "org.whispersystems.signal-desktop",
+        "ru.keepcoder.Telegram",
+        "com.hnc.Discord",
+        "com.microsoft.Outlook",
+        "com.readdle.smartemail-Mac",
+        "com.superhuman.Electron"
+      ]
+    },
+    "privateSettingsPanes": [
+      "privacy",
+      "security",
+      "password",
+      "touch id",
+      "login items",
+      "users & groups",
+      "lock screen"
+    ],
+    "note": "Built in and always on, whatever ask_apps and deny_apps say. Hard stops are never driven (password fields, secure input, Foveo's own windows and private System Settings panes too); ask-first apps need the person's Allow in the pill once per session."
+  },
   "limits": {
     "maxSteps": 15,
     "previewTtlMs": 30000,
@@ -469,7 +537,7 @@ export type ControlTarget = {
   origin?: string;
   app?: string;
   active?: boolean;
-  /** false: on another Space or minimized. Foveo switches there before acting */
+  /** false: on another Space or minimized. macOS lets Accessibility reach only the active Space, so Foveo activates the app to switch there before acting, or stops with other_space if macOS keeps it there */
   on_screen?: boolean;
   /** Mac window width in points. Scale normalized points by it so circles stay round */
   width?: number;
@@ -485,6 +553,8 @@ export type PreviewStep = {
   role?: string;
   name?: string;
   fingerprint?: string;
+  /** true: nothing matches this target in the window now. An earlier step may bring it; if not, the step stops with not_found */
+  missing?: boolean;
 };
 
 export type StepResult = {
@@ -492,7 +562,7 @@ export type StepResult = {
   status: StepStatus;
   effect?: Effect;
   ms?: number;
-  /** The window an open step brought forward. Later steps in the plan act there */
+  /** The window the plan acts in from this step on: the window an open brought forward, or the new window of the same app that replaced a dialog the step closed (TextEdit's New Document). Later steps in the plan act there */
   target?: TargetId;
 };
 
@@ -501,6 +571,8 @@ export type LookResult = {
   binding: Binding;
   outline: string;
   partial?: boolean;
+  /** true: at least one text value in the outline was cut short (its line says truncated). Look again with detail full, or narrow with find or scope, for longer text */
+  truncated?: boolean;
   /** Mac window width in points. A normalized x of 1 is this many points */
   width?: number;
   /** Mac window height in points */

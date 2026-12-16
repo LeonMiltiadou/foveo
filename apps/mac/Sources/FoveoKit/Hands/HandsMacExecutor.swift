@@ -384,19 +384,45 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var text: String
         var partial: Bool
         var size: CGSize?
+        /// A text value was cut short somewhere in it.
+        var truncated = false
     }
 
-    private func line(_ node: HandsNode, ref: String) -> String {
-        let name = node.name.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")").replacingOccurrences(of: "\"", with: "'")
-        var text = "\(node.role.isEmpty ? "element" : node.role)\(name.isEmpty ? "" : " \"\(HandsAX.clean(name, 80))\"") [\(ref)]"
+    /// How long a text value may run in a line: compact keeps outlines small, full shows far more.
+    static func valueLimit(full: Bool) -> Int { full ? 2000 : 200 }
+
+    /// Static text worth a line in a compact look (a calculator's display, a status readout), at most this many.
+    static let compactTexts = 30
+
+    /// One line of the outline. `focused`: this is the app's focused element (only that one, whatever the
+    /// others report). `truncated` turns true when a value was cut.
+    private func line(_ node: HandsNode, ref: String, focused: Bool = false, full: Bool = false, truncated: inout Bool) -> String {
+        let quote = { (text: String) in
+            text.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")").replacingOccurrences(of: "\"", with: "'")
+        }
+        let limit = Self.valueLimit(full: full)
+        let value = node.secure ? nil : node.valueText.flatMap { $0.isEmpty ? nil : $0 }
+        // Static text named by its own text shows that text once, at the value's length.
+        let textOnly = node.role == "text" && value.map { HandsAX.clean($0) == node.name } == true
+        let shownName: (text: String, cut: Bool) = textOnly ? HandsAX.cut(value ?? "", limit) : (HandsAX.cut(node.name, 80).text, false)
+        var text = "\(node.role.isEmpty ? "element" : node.role)\(shownName.text.isEmpty ? "" : " \"\(quote(shownName.text))\"") [\(ref)]"
+        if shownName.cut { text += " truncated"; truncated = true }
         if node.secure { return text + " (secure field: value hidden, Foveo will not type here)" }
         if let checked = node.checked { text += checked ? " checked" : " unchecked" }
-        else if ["textbox", "searchbox", "combobox", "slider", "spinbutton"].contains(node.role), let value = node.valueText, !value.isEmpty {
-            text += " value=\"\(HandsAX.clean(value, 40).replacingOccurrences(of: "\"", with: "'"))\""
+        else if !textOnly, ["textbox", "searchbox", "combobox", "slider", "spinbutton", "text"].contains(node.role), let value {
+            let shown = HandsAX.cut(value, limit)
+            text += " value=\"\(quote(shown.text))\""
+            if shown.cut { text += " truncated"; truncated = true }
         }
-        if !node.enabled { text += " disabled" }
-        if node.focused { text += " focused" }
+        if node.refuses { text += " disabled" }
+        if focused { text += " focused" }
         return text
+    }
+
+    /// A line for a candidate list, where nothing is cut that matters.
+    private func line(_ node: HandsNode, ref: String) -> String {
+        var cut = false
+        return line(node, ref: ref, truncated: &cut)
     }
 
     private func outline(_ bound: Bound, scope: AXUIElement? = nil, find: String? = nil, full: Bool = false, maxChars: Int = 4800) -> Outline {
@@ -410,27 +436,44 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// The window's size in points, as Accessibility reports it.
     private func sizeNow(_ bound: Bound) -> CGSize? { HandsAX.size(HandsAX.attribute(bound.window, kAXSizeAttribute)) }
 
+    /// What one outline is being built with: the app's focused element, and how much static text is in.
+    private final class OutlineState {
+        let focused: AXUIElement?
+        var texts = 0
+        var truncated = false
+        init(focused: AXUIElement?) { self.focused = focused }
+    }
+
     /// The outline's lines for one subtree, each indented under its nearest listed ancestor. `skip` leaves a
     /// node and everything under it out (it is shown elsewhere).
-    private func lines(_ root: AXUIElement, want: String?, full: Bool, budget: TimeInterval,
+    private func lines(_ root: AXUIElement, want: String?, full: Bool, budget: TimeInterval, state: OutlineState,
                        skip: (HandsNode, Int) -> Bool = { _, _ in false }) -> (lines: [String], partial: Bool) {
         var out = [String]()
         var depthOf = [HandsRefs.AXElementKey: Int]()
         let partial = HandsAX.walk(root, budget: budget) { node, depth, parents in
             if skip(node, depth) { return false }
             let interactive = HandsAX.interactive.contains(node.role)
+            let focused = state.focused.map { CFEqual($0, node.element) } ?? false
             var include: Bool
             if let want {
                 include = !want.isEmpty && (node.name.lowercased().contains(want) || (node.valueText?.lowercased().contains(want) ?? false))
             } else {
                 include = interactive || node.secure || (HandsAX.context.contains(node.role) && !node.name.isEmpty && node.role != "window")
                 if full, !include { include = !node.name.isEmpty && ["text", "img", "heading"].contains(node.role) }
+                // Live static text (a calculator's display, a status line) in a compact look too, unless it only
+                // labels the control it sits in, and only so much of it.
+                if !full, !include, node.role == "text", !(node.valueText ?? node.name).isEmpty,
+                   !parents.contains(where: { HandsAX.interactive.contains($0.role) }), state.texts < Self.compactTexts {
+                    include = true
+                    state.texts += 1
+                }
             }
-            if node.frame.map({ $0.width < 1 || $0.height < 1 }) == true, !node.focused { include = false }
+            if node.frame.map({ $0.width < 1 || $0.height < 1 }) == true, !focused { include = false }
             guard include else { return true }
             let level = want != nil ? 0 : (parents.reversed().lazy.compactMap { depthOf[HandsRefs.AXElementKey(element: $0.element)] }.first.map { $0 + 1 } ?? 0)
             depthOf[HandsRefs.AXElementKey(element: node.element)] = level
-            out.append(String(repeating: "  ", count: min(level, 8) + 1) + line(node, ref: refs.register(node)))
+            out.append(String(repeating: "  ", count: min(level, 8) + 1)
+                       + line(node, ref: refs.register(node), focused: focused, full: full, truncated: &state.truncated))
             return true
         }
         return (out, partial)
@@ -440,11 +483,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         refsLock.lock()
         defer { refsLock.unlock() }
         refs.nextGeneration()
-        var header = "window \"\(HandsAX.clean(bound.title, 80))\" (\(bound.app)) [window:\(bound.id)]"
+        // The title as it is now: a board that went back to its gallery is no longer called by the board's name.
+        let title = HandsAX.string(bound.window, kAXTitleAttribute) ?? bound.title
+        var header = "window \"\(HandsAX.clean(title, 80))\" (\(bound.app)) [window:\(bound.id)]"
         if let size = sizeNow(bound) { header += " \(Int(size.width.rounded()))×\(Int(size.height.rounded())) pt" }
         let want = find.map { HandsAX.clean($0).lowercased() }
+        let state = OutlineState(focused: HandsAX.focusedElement(pid: bound.pid))
         var overlays = [AXUIElement]()
-        let main = lines(scope ?? bound.window, want: want, full: full, budget: 0.25) { node, depth in
+        let main = lines(scope ?? bound.window, want: want, full: full, budget: 0.25, state: state) { node, depth in
             guard scope == nil, depth > 0, Self.overlayRoles.contains(node.axRole) else { return false }
             overlays.append(node.element)
             return true
@@ -452,19 +498,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var partial = main.partial
         var sections = [(title: String, lines: [String])]()
         if scope == nil {
+            // An open context or pop-up menu is on top of everything: first, as its own section.
+            for menu in HandsAX.openMenus(pid: bound.pid).prefix(2) {
+                let found = lines(menu, want: want, full: full, budget: 0.15, state: state)
+                partial = partial || found.partial
+                sections.append(("menu (open on top: press one of its items, or key Escape to close it)", found.lines))
+            }
             for sheet in HandsAX.attribute(bound.window, "AXSheets") as? [AXUIElement] ?? [] where !overlays.contains(where: { CFEqual($0, sheet) }) {
                 overlays.append(sheet)
             }
             for overlay in overlays.prefix(4) {
                 guard let node = HandsAX.node(overlay) else { continue }
                 let kind = node.axRole == "AXPopover" ? "popover" : "sheet"
-                let found = lines(overlay, want: want, full: full, budget: 0.15)
+                let found = lines(overlay, want: want, full: full, budget: 0.15, state: state)
                 partial = partial || found.partial
                 sections.append(("\(kind)\(node.name.isEmpty ? "" : " \"\(HandsAX.clean(node.name, 60))\"") (open on top: answer or close it before the window behind)", found.lines))
             }
             // The app's own floating palettes (Freeform's pen tools): their controls act on this window.
             for palette in palettesNow(bound).prefix(4) {
-                let found = lines(palette.element, want: want, full: full, budget: 0.15)
+                let found = lines(palette.element, want: want, full: full, budget: 0.15, state: state)
                 partial = partial || found.partial
                 guard !found.lines.isEmpty else { continue }
                 let title = palette.title.isEmpty ? "" : " \"\(HandsAX.clean(palette.title, 60))\""
@@ -489,7 +541,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if main.lines.isEmpty, sections.allSatisfy(\.lines.isEmpty) {
             out.append(want != nil ? "  (nothing matches)" : "  (no controls Foveo can see in this window)")
         }
-        return Outline(text: out.joined(separator: "\n"), partial: partial || more > 0, size: sizeNow(bound))
+        return Outline(text: out.joined(separator: "\n"), partial: partial || more > 0, size: sizeNow(bound), truncated: state.truncated)
     }
 
     /// The app's floating palettes on this Space, by Accessibility. Never Foveo's own pill: in Foveo's own
@@ -497,8 +549,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func palettesNow(_ bound: Bound) -> [(id: CGWindowID, element: AXUIElement, title: String)] {
         let app = AXUIElementCreateApplication(bound.pid)
         HandsAX.setTimeout(app)
+        // Only palettes on screen now: a board's tools the app keeps after going back to its gallery are
+        // not there to use.
+        let shown = Set(HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+            .compactMap { ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) })
         return (HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { window in
-            guard let id = HandsAX.windowID(window), id != bound.id, bound.pid != getpid() || HandsGuard.isOwnAllowed(id),
+            guard let id = HandsAX.windowID(window), id != bound.id, shown.contains(id), bound.pid != getpid() || HandsGuard.isOwnAllowed(id),
                   HandsWindows.paletteSubroles.contains(HandsAX.string(window, kAXSubroleAttribute) ?? "") else { return nil }
             return (id, window, HandsAX.string(window, kAXTitleAttribute) ?? "")
         }
@@ -520,6 +576,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func belongs(_ element: AXUIElement, to bound: Bound) -> Bool {
         guard let window = HandsAX.windowID(element), window != bound.id else { return true }
         guard HandsAX.pid(element) == bound.pid else { return false }
+        // An item of a menu the app has open (its own pop-up window layer).
+        if HandsAX.openMenus(pid: bound.pid).contains(where: { HandsAX.isInside(element, $0) }) { return true }
         if HandsAX.isInside(element, bound.window) || HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(window) { return true }
         return companions(bound).contains(window)
     }
@@ -529,7 +587,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func relocateNow(_ fingerprint: String, in bound: Bound) -> [HandsNode] {
         var found = [HandsNode]()
         var partial = false
-        for root in [bound.window] + palettesNow(bound).map(\.element) {
+        for root in [bound.window] + palettesNow(bound).map(\.element) + HandsAX.openMenus(pid: bound.pid) {
             partial = HandsAX.walk(root, budget: 0.3) { node, _, _ in
                 if node.fingerprint == fingerprint { found.append(node) }
                 return found.count < 2
@@ -557,6 +615,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let result = outline(bound, scope: scope, find: input["find"] as? String, full: input.string("detail") == "full", maxChars: maxChars)
         var out: JSONObject = ["generation": refsLock.withLock { refs.generation }, "binding": bound.binding, "outline": result.text]
         if result.partial { out["partial"] = true }
+        if result.truncated { out["truncated"] = true }
         if let size = result.size {
             out["width"] = Int(size.width.rounded())
             out["height"] = Int(size.height.rounded())
@@ -630,8 +689,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             case .failure(let failure): return .failed(failure.rawValue, candidates: [])
             }
         }
-        // The window and its floating palettes, or only inside `within`.
-        var roots = [bound.window] + palettesNow(bound).map(\.element)
+        // An open menu first (it is on top), then the window and its floating palettes, or only inside `within`.
+        var roots = HandsAX.openMenus(pid: bound.pid) + [bound.window] + palettesNow(bound).map(\.element)
         if let within = target["within"] as? String {
             switch resolveRefNow(within, in: bound) {
             case .success(let node): roots = [node.element]
@@ -693,7 +752,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private func tier(_ step: JSONObject, _ node: HandsNode?) -> String {
         if node?.secure == true, Self.typing.contains(step.string("do")) || step.string("do") == "focus" { return "blocked" }
-        let label = node?.name ?? HandsRules.targetLabel(step)
+        // The name, and everything else the control says it is (title, description, tooltip).
+        let label = node.map { $0.name + " " + $0.said } ?? HandsRules.targetLabel(step)
         if HandsRules.submitWordVerbs.contains(step.string("do")), HandsRules.words(label).contains(where: HandsRules.submitWords.contains) { return "submit" }
         return HandsRules.verbTiers[step.string("do")] ?? "write"
     }
@@ -715,22 +775,44 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
             }
         }
+        // Reading the window for every step stays well inside the hub's wait: past this, later steps say late.
+        let readUntil = Date().addingTimeInterval(4)
         let previews: [JSONObject] = steps.enumerated().map { index, step in
             let verb = step.string("do")
             if verb == "open" { return ["i": index + 1, "resolved": "now", "tier": openTier(step)] }
-            if Self.pointerVerbs.contains(verb), step["target"] == nil,
-               [step["from"], step["to"]].allSatisfy({ $0 == nil || HandsPointer.coordinates($0) != nil }) {
-                return ["i": index + 1, "resolved": "now", "tier": HandsRules.verbTiers[verb] ?? "write"]
+            guard Date() < readUntil else { return ["i": index + 1, "resolved": "late", "tier": "unknown"] }
+            if Self.pointerVerbs.contains(verb) {
+                // The same reading of what is under each point as the run makes before it presses: a point on
+                // Delete in an open context menu asks first here too, and so does one that cannot be read.
+                guard let bound else { return ["i": index + 1, "resolved": "late", "tier": "unknown"] }
+                var entry: JSONObject = ["i": index + 1, "resolved": "now", "tier": HandsRules.verbTiers[verb] ?? "write"]
+                if let control = submitUnder(step, bound: bound, bringForward: false) {
+                    entry["tier"] = "submit"
+                    if !control.isEmpty { entry["name"] = String(control.prefix(200)) }
+                }
+                return entry
             }
-            guard let bound, let target = step["target"] as? JSONObject, let ref = target["ref"] as? String else {
+            guard let bound, let target = step["target"] as? JSONObject else {
                 return ["i": index + 1, "resolved": "late", "tier": "unknown"]
             }
-            guard case .node(let node, _) = resolve(target, in: bound) else { return ["i": index + 1, "resolved": "late", "tier": "unknown"] }
-            var entry: JSONObject = ["i": index + 1, "resolved": "now", "tier": tier(step, node), "ref": ref,
-                                     "fingerprint": String(node.fingerprint.prefix(200))]
-            if !node.role.isEmpty { entry["role"] = node.role }
-            if !node.name.isEmpty { entry["name"] = String(node.name.prefix(200)) }
-            return entry
+            switch resolve(target, in: bound) {
+            case .node(let node, _):
+                var entry: JSONObject = ["i": index + 1, "resolved": "late", "tier": tier(step, node)]
+                // A ref is pinned now; a {role, name} or {text} target is still found again when its step runs.
+                if let ref = target["ref"] as? String {
+                    entry["resolved"] = "now"
+                    entry["ref"] = ref
+                    entry["fingerprint"] = String(node.fingerprint.prefix(200))
+                }
+                if !node.role.isEmpty { entry["role"] = node.role }
+                if !node.name.isEmpty { entry["name"] = String(node.name.prefix(200)) }
+                return entry
+            case .failed(let reason, _):
+                var entry: JSONObject = ["i": index + 1, "resolved": "late", "tier": "unknown"]
+                // Nothing there now: said, so a needs_decision is never mistaken for a control that exists.
+                if ["not_found", "stale_ref", "unknown_ref"].contains(reason) { entry["missing"] = true }
+                return entry
+            }
         }
         return ["generation": refsLock.withLock { refs.generation }, "binding": binding, "steps": previews]
     }
@@ -761,6 +843,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private static let reasonText: [String: String] = [
         "ambiguous_target": "Two or more controls match that target. Use one of these refs:",
         "stale_ref": "That ref is gone or changed since the look. Fresh refs:",
+        "unknown_ref": "No look gave that ref. Use a ref from the latest look. Fresh refs:",
         "not_found": "Nothing in the window matches that target. Fresh refs:",
         "window_closed": "The window closed.",
         "dialog": "A dialog or sheet opened. The person can answer it; look again afterwards.",
@@ -784,7 +867,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         "accessibility_revoked": "Accessibility permission was turned off, so Hands stopped.",
         "app_declined": "The person did not allow Foveo to use this app.",
         "no_window": "That step needs a window. Open an app first, or pass a window: target from hands_status.",
-        "other_space": "That window is on another Space and did not come forward. Look again, or ask the person to switch to it.",
+        "other_space": "That window is on another Space. macOS lets Accessibility reach only the Space you are on, and it did not switch there when Foveo activated the app (another of its windows may be on this Space, or switching is turned off). Ask the person to switch to that Space, then look again.",
+        "password_manager": "Hands never drives a password manager or Keychain Access. The person uses it.",
         "app_not_found": "Check the name in hands_status, or use the app's bundle id.",
         "denied_app": "This app is on the Hands deny list.",
         "blocked_url": "Hands opens http and https addresses only, and never a browser's own pages.",
@@ -894,7 +978,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if !Self.startsUnbound(plan) {
             do { bound = try bind(plan["target"] as? String, bringForward: true, allowed: { [gate] in gate.isRunning }) }
             catch let failure as Failure {
-                let status = ["foveo_ui", "system_security", "browser_window"].contains(failure.code) ? "denied" : "error"
+                let status = ["foveo_ui", "system_security", "browser_window", "password_manager"].contains(failure.code) ? "denied" : "error"
                 return finish(status, failure.code, context: Self.reasonText[failure.code])
             }
         }
@@ -967,7 +1051,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 stop = ("stopped", "no_window", nil, [])
                 break
             }
-            // Ask-first apps (terminals, password managers, Keychain Access, System Settings): before any step
+            // Ask-first apps (terminals, System Settings, messaging and mail): before any step
             // uses the window, also after a Pause or an open that moved the plan. Allowed once, asked never again.
             if let current = bound {
                 switch allowApp(current.app, bundle: current.bundle, planId: planId, step: n, verb: verb, intent: intent,
@@ -1056,7 +1140,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             // A point can land on Send or Pay as surely as a ref can: the control under it is classified too.
             var pointerSubmit = false
-            if Self.pointerVerbs.contains(verb), let bound, let control = submitUnder(step, bound: bound) {
+            if Self.pointerVerbs.contains(verb), let bound, let control = submitUnder(step, bound: bound, bringForward: true) {
                 pointerSubmit = true
                 name = control
             }
@@ -1126,6 +1210,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let started = Date()
             gate.acting.value = 1
             let sheetsBefore = bound.map(modalCount) ?? 0
+            // The app's windows before the step, so a window it brings up after closing a dialog is known as new.
+            let windowsBefore = bound.map { current in Set(HandsWindows.list().filter { $0.pid == current.pid }.map(\.id)) } ?? []
             if let bound, let settle { Self.onOwner(bound.pid) { settle.begin() } }
             var outcome: Outcome
             var rebound: Bound??
@@ -1149,6 +1235,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 outcome = pause(ms: step["ms"] as? Int ?? 0)
             }
             gate.acting.value = 0
+            // A step that closed its own dialog (TextEdit's Open panel, New Document) while the same app brought
+            // up a new document window: the plan carries on there instead of ending with "window closed".
+            if verb != "open", rebound == nil, outcome.stop == nil, gate.isRunning, let current = bound, closed(current),
+               let next = replacement(for: current, before: windowsBefore) {
+                rebound = .some(next)
+            }
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             if !gate.isRunning, outcome.status == "ok" || outcome.interrupted {
                 // The person took over while this step was under way: its effect is honestly unknown.
@@ -1301,7 +1393,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         gate.ask()
         mailbox.beginAsk()
         let why = HandsGuard.askFirst(bundle: bundle)
-            ? "\(app) is an ask-first app (terminals, password managers and System Settings)."
+            ? HandsGuard.askFirstWhy(app: app, bundle: bundle)
             : "\(app) is on the Hands ask-first list."
         sink?.event(["kind": "step.asking", "plan_id": planId, "step": step, "do": verb,
                      "what": HandsAX.cap("use \(app) for this plan"), "why": HandsAX.cap(why)])
@@ -1345,6 +1437,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func open(_ step: JSONObject, app: HandsApps.Found?, backTo: inout String?) -> (outcome: Outcome, window: Bound??) {
         guard gate.isRunning else { return (Outcome(status: "not_run", interrupted: true), nil) }
         let front = NSWorkspace.shared.frontmostApplication
+        // Running already: a window that does not come is asked for (Finder with none open). Never during a
+        // cold launch, where an app may still be putting up its first window.
+        let wasRunning = app.map { !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundle).isEmpty } ?? false
         let opened: Result<Set<pid_t>, Failure>
         // A URL lands in a browser that may already show a window: what it showed before is kept, so only a new
         // window, or one whose title changed, counts as what the open brought forward.
@@ -1365,7 +1460,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return (Outcome(status: "failed", stop: failure.code, detail: detail), nil)
         case .success(let found): pids = found
         }
-        let found = frontWindow(of: pids, before: before, timeout: 6)
+        var found = frontWindow(of: pids, before: before, timeout: wasRunning ? 1.5 : 6)
+        if found == nil, wasRunning, let app, gate.isRunning {
+            // Running with no window on this Space (Finder after its last window closed): ask it for one, the
+            // way clicking its Dock icon does, then wait for it.
+            if case .success(let more) = opener.reopen(app) {
+                found = frontWindow(of: pids.union(more), before: before, timeout: 4.5)
+            }
+        }
         if let window = found?.bound, front?.processIdentifier != window.pid { backTo = backTo ?? front?.localizedName }
         return (Outcome(effect: found?.confirmed == true ? "confirmed" : "unverified"), .some(found?.bound))
     }
@@ -1421,6 +1523,22 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return fallback.map { ($0, false) }
     }
 
+    /// A new document window of the same app that came up within about a second of `closed` going away, if
+    /// Foveo may use it. Never another app's window, and never one that was already there.
+    private func replacement(for closed: Bound, before: Set<CGWindowID>, timeout: TimeInterval = 1.0) -> Bound? {
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            let fresh = HandsWindows.list().filter { $0.pid == closed.pid && $0.onScreen && !before.contains($0.id) && $0.id != closed.id }
+            let kinds = HandsWindows.kinds(fresh)
+            for info in HandsWindows.documents(fresh, kinds: kinds) where (kinds[info.id] ?? .document) == .document {
+                if let bound = try? bind("window:\(info.id)", bringForward: false) { return bound }
+            }
+            guard gate.isRunning else { return nil }
+            Thread.sleep(forTimeInterval: 0.05)
+        } while Date() < end
+        return nil
+    }
+
     /// The window's frame in global display points (top-left origin, as CGEvent uses), while it is on screen.
     private func windowFrame(_ bound: Bound) -> CGRect? {
         HandsWindows.list().first { $0.id == bound.id && $0.onScreen }?.bounds
@@ -1433,6 +1551,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     private func gone(_ bound: Bound) -> Bool { Self.onOwner(bound.pid) { HandsAX.isGone(bound.window) } }
+
+    /// Gone, or no longer on screen: a panel an app keeps for reuse (an Open panel) is only hidden when it closes.
+    private func closed(_ bound: Bound) -> Bool {
+        gone(bound) || !HandsWindows.list().contains { $0.id == bound.id && $0.onScreen }
+    }
 
     private func modalCount(_ bound: Bound) -> Int { Self.onOwner(bound.pid) { modalCountNow(bound) } }
 
@@ -1494,16 +1617,23 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func perform(_ step: JSONObject, node: HandsNode?, bound: Bound, pace: String, settle: HandsSettle, backTo: inout String?) -> Outcome {
         let settleTime = Self.settleQuiet(pace: pace)
         let verb = step.string("do")
-        if let node, !node.enabled, ["press", "fill", "type", "select", "toggle", "key"].contains(verb) {
+        // A disabled control refuses; a gallery tile SwiftUI reports as disabled still selects and opens.
+        if let node, node.refuses, ["press", "fill", "type", "select", "toggle", "key"].contains(verb) {
             return Outcome(status: "failed", stop: "disabled")
         }
         switch verb {
         case "press":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
             if actions(node.element).contains(kAXPressAction as String) {
-                guard axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString)) else { return Outcome(status: "failed", stop: "step_failed") }
+                let titleBefore = HandsAX.string(bound.window, kAXTitleAttribute)
+                let pressed = axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString))
                 settle.wait(quiet: settleTime)
-                return Outcome(effect: settle.changed || HandsAX.isGone(node.element) ? "confirmed" : "unverified")
+                // A button that takes itself away (New Board, a sheet's Done) can report the press as failed
+                // because it was gone before the answer came: the view moving on is the proof it worked.
+                let moved = HandsAX.isGone(node.element) || HandsAX.isGone(bound.window)
+                    || HandsAX.string(bound.window, kAXTitleAttribute) != titleBefore
+                guard pressed || moved || settle.changed else { return Outcome(status: "failed", stop: "step_failed") }
+                return Outcome(effect: settle.changed || moved ? "confirmed" : "unverified")
             }
             return click(node, bound: bound, settle: settle, quiet: settleTime, backTo: &backTo)
         case "fill":
@@ -1671,12 +1801,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     /// The name of a send, delete or pay control a gesture would press or release on, if any: the points where
-    /// a button goes down or up (a right click too: an app may act on it).
-    private func submitUnder(_ step: JSONObject, bound: Bound) -> String? {
+    /// a button goes down or up (a right click too: an app may act on it). "" when a point cannot be read,
+    /// which asks first rather than pressing something unseen. The preview and the run both call this, so a
+    /// point the run would ask about never previews as runnable. `bringForward`: the run brings an off-screen
+    /// window forward to read it; a preview never moves anything.
+    private func submitUnder(_ step: JSONObject, bound: Bound, bringForward: Bool) -> String? {
         let verb = step.string("do")
         let space = step["space"] as? String ?? "normalized"
         var frame = windowFrame(bound)
-        if frame == nil, bringToFront(pid: bound.pid, window: bound.id, element: bound.window, allowed: { [gate] in gate.isRunning }) {
+        if frame == nil, bringForward, bringToFront(pid: bound.pid, window: bound.id, element: bound.window, allowed: { [gate] in gate.isRunning }) {
             frame = windowFrame(bound)
         }
         var ends: [Any?]
@@ -1693,30 +1826,52 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 // A window that is not on screen cannot be read: ask, rather than press something unseen.
                 guard let frame else { return "" }
                 guard let point = HandsPointer.map(x, y, space: space, in: frame) else { continue }
-                let name: String? = Self.onOwner(bound.pid) {
-                    let app = AXUIElementCreateApplication(bound.pid)
-                    HandsAX.setTimeout(app)
-                    var hit: AXUIElement?
-                    // Nothing readable there: ask, rather than press something unseen.
-                    guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, var element = hit,
-                          HandsAX.node(element) != nil else { return "" }
-                    // The text inside a button answers first: its button is a parent or two up.
-                    for _ in 0..<4 {
-                        // An ancestor that cannot be read might be the button: ask.
-                        guard let node = HandsAX.node(element) else { return "" }
-                        if tier(press, node) == "submit" { return node.name }
-                        guard let parent = HandsAX.attribute(element, kAXParentAttribute),
-                              CFGetTypeID(parent as CFTypeRef) == AXUIElementGetTypeID() else { break }
-                        element = parent as! AXUIElement
-                    }
-                    return nil
-                }
-                if let name { return name }
+                if let name = Self.onOwner(bound.pid, { pressedAt(point, pid: bound.pid) }) { return name }
             } else if let target = end as? JSONObject, case .node(let node, _) = resolve(target, in: bound), tier(press, node) == "submit" {
                 return node.name
             }
         }
         return nil
+    }
+
+    /// What a press at this point (global, top-left origin) would land on, asked of the whole system: an open
+    /// context menu sits in a pop-up layer above every window, so asking only the window would miss it.
+    /// nil: nothing there sends, pays or deletes. A name: that control does. "": it cannot be read (nothing
+    /// readable, another app's element, or a menu item with no name), so the step asks first. On the owner thread.
+    private func pressedAt(_ point: CGPoint, pid: pid_t) -> String? {
+        let press: JSONObject = ["do": "press"]
+        // Always the whole system (menus included). Only Foveo's own sample window, asked from its own main
+        // thread, may need its app to answer instead; for any other app no answer means ask.
+        guard var element = HandsAX.hit(at: point) ?? (pid == getpid() ? HandsAX.hit(at: point, in: pid) : nil),
+              HandsAX.node(element) != nil else { return "" }
+        // Something of another app there (a pop-up, a menu, a panel): it is not this window's to classify.
+        guard HandsAX.pid(element) == pid else { return "" }
+        var inMenu = false
+        var readableItem = false
+        // The text inside a button or menu item answers first: its control is a parent or two up.
+        for _ in 0..<8 {
+            // An ancestor that cannot be read might be the button: ask.
+            guard let node = HandsAX.node(element) else { return "" }
+            if tier(press, node) == "submit" {
+                let name = node.name.isEmpty ? HandsAX.clean(node.said) : node.name
+                return name
+            }
+            switch node.axRole {
+            case "AXMenuItem":
+                inMenu = true
+                // A menu item that says nothing could be anything, Delete included.
+                if HandsAX.clean(node.name + " " + node.said).isEmpty { return "" }
+                readableItem = true
+            case "AXMenu":
+                inMenu = true
+            default: break
+            }
+            if ["AXWindow", "AXApplication", "AXMenu", "AXMenuBar"].contains(node.axRole) { break }
+            guard let up = HandsAX.parent(element) else { break }
+            element = up
+        }
+        // In a menu but on no item Foveo can read (a gap, a custom view): ask.
+        return inMenu && !readableItem ? "" : nil
     }
 
     /// click_at, drag and stroke: real pointer input inside the bound window, brought to the front first.
@@ -1767,7 +1922,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // over it (Freeform's pen tools). Another app's window, or another document or dialog of the same
         // app, covers it: say which, and where.
         let own = self.companions(bound)
-        let security: (pid_t) -> Bool = { HandsGuard.systemSecurity.contains(HandsWindows.bundleID($0)) }
+        let security: (pid_t) -> Bool = { pid in
+            let bundle = HandsWindows.bundleID(pid)
+            return HandsGuard.systemSecurity.contains(bundle) || HandsGuard.passwordManagers.contains(bundle)
+        }
         let cover: (CGPoint, [[String: Any]]) -> HandsWindows.Cover = { point, rows in
             HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid, companions: own, security: security)
         }

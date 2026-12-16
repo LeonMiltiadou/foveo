@@ -10,6 +10,7 @@ package enum HandsLabHarness {
     package static let scenarios = ["eight", "look", "guards", "takeover", "stop", "mcp", "open"]
     package static let rehearsalScenarios = ["rehearsal", "rehearsal-untrusted"]
     package static let reliabilityScenarios = ["reliability"]
+    package static let auditScenarios = ["audit", "audit-menu"]
 
     @MainActor
     package static func run(_ scenario: String) async -> [String: Any] {
@@ -39,6 +40,19 @@ package enum HandsLabHarness {
         }
 
         var kinds: [String] { lock.withLock { events.map { $0.string("kind") } } }
+
+        /// The next result, waited for on a plain thread (never the main one): for work done while a menu of
+        /// this process is open and its tracking loop holds the main thread.
+        func nextBlocking(timeout: TimeInterval = 20) throws -> JSONObject {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if let first = lock.withLock({ results.isEmpty ? nil : results.removeFirst() }) {
+                    return first["result"] as? JSONObject ?? ["error": first.string("error")]
+                }
+                Thread.sleep(forTimeInterval: 0.02)
+            }
+            throw Timeout()
+        }
 
         func next(timeout: TimeInterval = 20) async throws -> JSONObject {
             let deadline = Date().addingTimeInterval(timeout)
@@ -271,6 +285,311 @@ package enum HandsLabHarness {
         return out
     }
 
+    /// A control that counts its presses and can say it is disabled: a gallery tile as SwiftUI reports one.
+    final class Tile: NSView {
+        var presses = 0
+        let title: String
+        let tileEnabled: Bool
+        init(_ title: String, enabled: Bool, frame: CGRect) {
+            self.title = title
+            tileEnabled = enabled
+            super.init(frame: frame)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func isAccessibilityElement() -> Bool { true }
+        override func accessibilityRole() -> NSAccessibility.Role? { .cell }
+        override func accessibilityLabel() -> String? { title }
+        override func isAccessibilityEnabled() -> Bool { tileEnabled }
+        override func accessibilityPerformPress() -> Bool { presses += 1; return true }
+    }
+
+    /// The audit on a real window: live static text and its changes, long values cut at 200 and marked, one
+    /// focused control, a tile SwiftUI calls disabled, a button that takes itself away, a dialog that hands
+    /// over to a new window, honest preview tiers, and unknown versus stale refs.
+    @MainActor
+    private static func audit(_ lab: HandsLab, _ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        var out = [String: Any]()
+        let content = try require_(lab.window.contentView)
+        let tile = Tile("Board 1", enabled: false, frame: CGRect(x: 8, y: 8, width: 60, height: 24))
+        let disabled = NSButton(title: "Archive", target: nil, action: nil)
+        disabled.frame = CGRect(x: 76, y: 8, width: 80, height: 24)
+        disabled.isEnabled = false
+        let vanish = Vanishing(title: "New Board", window: lab.window)
+        vanish.button.frame = CGRect(x: 164, y: 8, width: 100, height: 24)
+        for view in [tile, disabled, vanish.button] as [NSView] { content.addSubview(view) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        // Static text in a compact look: the status line, with its value.
+        func look(_ input: JSONObject = [:]) async throws -> JSONObject {
+            var body: JSONObject = ["target": "window:\(lab.windowID)"]
+            for (key, value) in input { body[key] = value }
+            executor.receive(["id": "l", "kind": "look", "input": body])
+            return try await sink.next()
+        }
+        let first = try await look()
+        let outline = first.string("outline")
+        out["outline"] = outline
+        out["status_line"] = outline.split(separator: "\n").first { $0.contains("Not saved yet") }.map(String.init) ?? ""
+
+        // A long value is cut at 200 and says so; detail full shows it whole.
+        let long = String(repeating: "Ada Lovelace ", count: 25).trimmingCharacters(in: .whitespaces)
+        lab.name.stringValue = long
+        let cut = try await look()
+        let nameLine = cut.string("outline").split(separator: "\n").first { $0.contains("textbox \"Name\"") }.map(String.init) ?? ""
+        out["name_line_truncated"] = nameLine.hasSuffix("truncated") || nameLine.contains(" truncated")
+        out["look_truncated"] = cut["truncated"] as? Bool ?? false
+        out["full_has_whole"] = try await look(["detail": "full"]).string("outline").contains(long)
+        lab.name.stringValue = ""
+
+        // Exactly one focused control: the one that has focus.
+        executor.receive(command(lab, [["do": "focus", "target": target("textbox", "Email")]]))
+        _ = try await sink.next()
+        let focused = try await look().string("outline").split(separator: "\n").filter { $0.hasSuffix(" focused") }
+        out["focused_lines"] = focused.map(String.init)
+
+        // Pressing Save changes only static text: the finish diff shows it.
+        executor.receive(["id": "c", "kind": "run", "plan_id": "p_diff", "approval": "builtin", "ask": [Int](),
+                          "plan": ["target": "window:\(lab.windowID)", "intent": "Save", "pace": "fast", "finish": "diff",
+                                   "steps": [["do": "press", "target": target("button", "Save")]]] as JSONObject])
+        out["diff_context"] = try await sink.next().string("context")
+
+        // A tile reported as disabled still presses; a disabled button does not.
+        executor.receive(command(lab, [["do": "press", "target": target("cell", "Board 1")]]))
+        let tilePress = try await sink.next()
+        out["tile_status"] = tilePress.string("status")
+        out["tile_presses"] = tile.presses
+        executor.receive(command(lab, [["do": "press", "target": target("button", "Archive")]]))
+        out["disabled_reason"] = try await sink.next().string("reason")
+
+        // A button that takes itself away and moves the view on is a verified press.
+        executor.receive(command(lab, [["do": "press", "target": target("button", "New Board")]]))
+        let vanished = try await sink.next()
+        out["vanish_status"] = vanished.string("status")
+        out["vanish_effect"] = (vanished["steps"] as? [JSONObject])?.first?.string("effect") ?? ""
+        out["vanish_pressed"] = vanish.pressed
+        lab.window.title = "Hands sample"
+
+        // Preview: a named control gets its real tier, a missing one says so, and a send asks.
+        let previewed: [JSONObject] = [
+            ["do": "press", "target": target("button", "Save")],
+            ["do": "press", "target": target("button", "Nowhere")],
+            ["do": "fill", "target": target("textbox", "Email"), "text": "x"],
+        ]
+        executor.receive(["id": "p", "kind": "preview", "plan": ["target": "window:\(lab.windowID)", "intent": "Check", "steps": previewed] as JSONObject])
+        let preview = try await sink.next()
+        let steps = preview["steps"] as? [JSONObject] ?? []
+        out["preview_tiers"] = steps.map { $0.string("tier") }
+        out["preview_missing"] = steps.map { $0["missing"] as? Bool ?? false }
+        out["preview_names"] = steps.map { $0.string("name") }
+
+        // A ref no look gave is unknown; one whose control went is stale.
+        executor.receive(command(lab, [["do": "press", "target": ["ref": "g999999:e1"]]]))
+        out["unknown_reason"] = try await sink.next().string("reason")
+        let tileRef = refFor(try await look().string("outline"), "cell \"Board 1\"")
+        tile.removeFromSuperview()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        executor.receive(command(lab, [["do": "press", "target": ["ref": tileRef]]]))
+        out["stale_reason"] = try await sink.next().string("reason")
+
+        // A dialog whose button closes it and brings up a new window of the same app: the plan carries on there.
+        let dialog = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
+        dialog.title = "Open"
+        dialog.isReleasedWhenClosed = false
+        let document = HandsLab()
+        document.window.title = "Untitled"
+        let handover = Handover(dialog: dialog, document: document)
+        handover.button.frame = CGRect(x: 90, y: 40, width: 140, height: 32)
+        dialog.contentView = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 120))
+        dialog.contentView?.addSubview(handover.button)
+        dialog.center()
+        dialog.orderFrontRegardless()
+        let dialogID = CGWindowID(dialog.windowNumber)
+        HandsGuard.allowOwn(dialogID, true)
+        defer {
+            HandsGuard.allowOwn(dialogID, false)
+            dialog.orderOut(nil)
+            document.close()
+        }
+        let shown = Date().addingTimeInterval(5)
+        while Date() < shown, HandsWindows.element(for: dialogID, pid: getpid()) == nil { try await Task.sleep(nanoseconds: 50_000_000) }
+        executor.receive(["id": "c", "kind": "run", "plan_id": "p_rebind", "approval": "builtin", "ask": [Int](),
+                          "plan": ["target": "window:\(dialogID)", "intent": "New document", "pace": "fast", "finish": "none",
+                                   "steps": [["do": "press", "target": target("button", "New Document")],
+                                             ["do": "fill", "target": target("textbox", "Name"), "text": "Ada"]]] as JSONObject])
+        let rebound = try await sink.next()
+        out["rebind_status"] = rebound.string("status")
+        out["rebind_reason"] = rebound.string("reason")
+        out["rebind_target"] = (rebound["steps"] as? [JSONObject])?.first?.string("target") ?? ""
+        out["document_window"] = "window:\(document.windowID)"
+        out["document_name"] = document.name.stringValue
+        return out
+    }
+
+    /// A button whose action removes it and retitles the window, as Freeform's New Board moves to a board.
+    @MainActor
+    final class Vanishing: NSObject {
+        let button: NSButton
+        weak var window: NSWindow?
+        var pressed = 0
+        init(title: String, window: NSWindow) {
+            button = NSButton(title: title, target: nil, action: nil)
+            self.window = window
+            super.init()
+            button.target = self
+            button.action = #selector(press)
+        }
+        @objc func press() {
+            pressed += 1
+            button.removeFromSuperview()
+            window?.title = "Untitled Board"
+        }
+    }
+
+    /// The Open dialog's New Document: closes the dialog and brings up a new document window.
+    @MainActor
+    final class Handover: NSObject {
+        let button = NSButton(title: "New Document", target: nil, action: nil)
+        let dialog: NSWindow
+        let document: HandsLab
+        init(dialog: NSWindow, document: HandsLab) {
+            self.dialog = dialog
+            self.document = document
+            super.init()
+            button.target = self
+            button.action = #selector(press)
+        }
+        @objc func press() {
+            dialog.orderOut(nil)
+            document.show()
+        }
+    }
+
+    /// A context menu open over the window: its items in the look, a point on Delete asks first in the preview
+    /// and the run alike, a point on an item that says nothing asks too, and an item is pressed by name. The
+    /// menu's tracking loop holds the main thread while it is open, so the plans run from a plain thread.
+    @MainActor
+    private static func auditMenu(_ lab: HandsLab, _ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        let counter = MenuCounter()
+        let menu = NSMenu(title: "Context")
+        let copy = NSMenuItem(title: "Copy", action: #selector(MenuCounter.copyItem), keyEquivalent: "")
+        let delete = NSMenuItem(title: "Delete", action: #selector(MenuCounter.deleteItem), keyEquivalent: "")
+        let blank = NSMenuItem(title: "", action: #selector(MenuCounter.blankItem), keyEquivalent: "")
+        blank.view = NSView(frame: CGRect(x: 0, y: 0, width: 140, height: 22))
+        for item in [copy, delete, blank] { item.target = counter; menu.addItem(item) }
+        let windowID = lab.windowID
+        let box = MenuBox()
+        let worker = Thread {
+            box.out = menuChecks(windowID: windowID, executor: executor, sink: sink, counter: counter)
+            // Whatever happened, the menu closes so the main thread carries on.
+            HandsMacExecutor.onOwner(getpid()) { menu.cancelTracking() }
+            box.done.signal()
+        }
+        worker.start()
+        let content = try require_(lab.window.contentView)
+        menu.popUp(positioning: nil, at: CGPoint(x: 24, y: content.bounds.height - 24), in: content)
+        // Back on the main thread once the menu has closed.
+        while box.done.wait(timeout: .now()) == .timedOut { try await Task.sleep(nanoseconds: 50_000_000) }
+        var out = box.out
+        out["copies"] = counter.copies
+        out["deletes"] = counter.deletes
+        out["blanks"] = counter.blanks
+        return out
+    }
+
+    final class MenuBox: @unchecked Sendable {
+        var out = [String: Any]()
+        let done = DispatchSemaphore(value: 0)
+    }
+
+    final class MenuCounter: NSObject, @unchecked Sendable {
+        var copies = 0, deletes = 0, blanks = 0
+        @objc func copyItem() { copies += 1 }
+        @objc func deleteItem() { deletes += 1 }
+        @objc func blankItem() { blanks += 1 }
+    }
+
+    /// Runs on a plain thread while the menu is open.
+    private nonisolated static func menuChecks(windowID: CGWindowID, executor: HandsMacExecutor, sink: Sink, counter: MenuCounter) -> [String: Any] {
+        var out = [String: Any]()
+        do {
+            // The menu is open: its items, and where they are.
+            var items = [(name: String, frame: CGRect)]()
+            let deadline = Date().addingTimeInterval(5)
+            while items.isEmpty, Date() < deadline {
+                items = HandsMacExecutor.onOwner(getpid()) {
+                    HandsAX.openMenus(pid: getpid()).flatMap { menu in
+                        (HandsAX.attribute(menu, kAXChildrenAttribute) as? [AXUIElement] ?? []).compactMap { item -> (String, CGRect)? in
+                            guard let node = HandsAX.node(item), node.axRole == "AXMenuItem", let frame = node.frame else { return nil }
+                            return (node.name, frame)
+                        }
+                    }
+                }
+                if items.isEmpty { Thread.sleep(forTimeInterval: 0.05) }
+            }
+            out["menu_items"] = items.map(\.name)
+            guard let window = HandsWindows.list().first(where: { $0.id == windowID })?.bounds, items.count >= 3 else {
+                out["error"] = "menu did not open"
+                return out
+            }
+            func point(_ index: Int) -> JSONObject {
+                let frame = items[index].frame
+                return ["do": "click_at", "x": Double(frame.midX - window.minX), "y": Double(frame.midY - window.minY), "space": "window"]
+            }
+            out["hit_role"] = HandsMacExecutor.onOwner(getpid()) {
+                let frame = items[1].frame
+                return (HandsAX.hit(at: CGPoint(x: frame.midX, y: frame.midY)) ?? HandsAX.hit(at: CGPoint(x: frame.midX, y: frame.midY), in: getpid()))
+                    .flatMap { HandsAX.node($0)?.axRole } ?? ""
+            }
+
+            // The look shows the open menu first, with its items.
+            executor.receive(["id": "l", "kind": "look", "input": ["target": "window:\(windowID)"] as JSONObject])
+            out["outline"] = try sink.nextBlocking().string("outline")
+
+            // Preview: Delete under the point asks; the item that says nothing asks; Copy does not.
+            executor.receive(["id": "p", "kind": "preview", "plan": ["target": "window:\(windowID)", "intent": "Click",
+                                                                     "steps": [point(1), point(2), point(0)]] as JSONObject])
+            let preview = try sink.nextBlocking()
+            let steps = preview["steps"] as? [JSONObject] ?? []
+            out["preview_tiers"] = steps.map { $0.string("tier") }
+            out["preview_names"] = steps.map { $0.string("name") }
+
+            // The run asks before clicking Delete; denied, nothing is deleted.
+            var asked = [JSONObject]()
+            let lock = NSLock()
+            sink.onEvent = { event in
+                guard event.string("kind") == "decision.request" else { return }
+                lock.withLock { asked.append(event) }
+                executor.receive(["id": "d", "kind": "decide", "plan_id": "p_menu", "step": event["step"] as? Int ?? 0, "decision": "deny"])
+            }
+            executor.receive(["id": "c", "kind": "run", "plan_id": "p_menu", "approval": "builtin", "ask": [Int](),
+                              "plan": ["target": "window:\(windowID)", "intent": "Click", "pace": "fast", "finish": "none",
+                                       "steps": [point(1)]] as JSONObject])
+            let run = try sink.nextBlocking()
+            sink.onEvent = nil
+            out["run_status"] = run.string("status")
+            out["run_reason"] = run.string("reason")
+            out["run_asked"] = lock.withLock { asked.count }
+
+            // An item pressed by name: the menu answers and closes.
+            executor.receive(["id": "c", "kind": "run", "plan_id": "p_copy", "approval": "builtin", "ask": [Int](),
+                              "plan": ["target": "window:\(windowID)", "intent": "Copy", "pace": "fast", "finish": "none",
+                                       "steps": [["do": "press", "target": ["role": "menuitem", "name": "Copy"]]]] as JSONObject])
+            let pressed = try sink.nextBlocking()
+            out["copy_status"] = pressed.string("status")
+            out["copy_reason"] = pressed.string("reason")
+        } catch {
+            out["error"] = String(describing: error)
+        }
+        return out
+    }
+
+    private struct Missing: Error {}
+
+    private static func require_<T>(_ value: T?) throws -> T {
+        guard let value else { throw Missing() }
+        return value
+    }
+
     private static func brightness(_ image: CGImage, x: Int, y: Int) -> Int {
         guard x >= 0, y >= 0, x < image.width, y < image.height,
               let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
@@ -436,6 +755,12 @@ package enum HandsLabHarness {
 
         case "reliability":
             return try await reliability(lab, executor, sink)
+
+        case "audit":
+            return try await audit(lab, executor, sink)
+
+        case "audit-menu":
+            return try await auditMenu(lab, executor, sink)
 
         default:
             return ["error": "unknown scenario"]

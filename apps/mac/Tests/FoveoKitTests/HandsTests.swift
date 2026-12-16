@@ -474,7 +474,8 @@ struct HandsTests {
         // Refs a run hands back work in the very next run, with no look in between, inside the sheet too.
         #expect(!run.string("finish_look_ref").isEmpty, "\(run)")
         #expect(run.string("finish_ref_status") == "done", "\(run)")
-        #expect(run.string("stale_reason") == "stale_ref", "\(run)")
+        // A ref no look ever gave is unknown, not stale.
+        #expect(run.string("stale_reason") == "unknown_ref", "\(run)")
         #expect(!run.string("fresh_ref").isEmpty, "\(run)")
         #expect(run.string("fresh_ref_status") == "done", "\(run)")
         // Return in an ordinary field never asks; with Send as the default button it asks and says why.
@@ -495,6 +496,65 @@ struct HandsTests {
             #expect(run["picture"] as? Bool == false)
             #expect(run.string("picture_note").contains("Screen Recording"), "\(run)")
         }
+    }
+
+    /// The audit on a real window in the lab host: live text, long values, one focus, tiles, a button that
+    /// takes itself away, honest previews, unknown and stale refs, a dialog that hands over to a new window,
+    /// and an open context menu read and guarded alike in the preview and the run.
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2))) func macHandsAuditOnARealWindow() async throws {
+        let results = try await lab(HandsLabHarness.auditScenarios)
+        let run = try #require(results["audit"])
+        #expect(run["error"] == nil, "\(run)")
+        // Static text is in a compact look, with its value, and a change to it shows in the finish diff.
+        #expect(run.string("status_line").hasPrefix("  text \"Status\"") || run.string("status_line").contains("text \"Status\""), "\(run.string("outline"))")
+        #expect(run.string("status_line").contains("value=\"Not saved yet\""), "\(run.string("status_line"))")
+        #expect(run.string("diff_context").contains("Saved"), "\(run.string("diff_context"))")
+        // Long values are cut at 200 and marked; detail full shows them whole.
+        #expect(run["name_line_truncated"] as? Bool == true, "\(run)")
+        #expect(run["look_truncated"] as? Bool == true)
+        #expect(run["full_has_whole"] as? Bool == true)
+        // Never more than one focused line, and only the control that has focus.
+        let focused = run["focused_lines"] as? [String] ?? []
+        #expect(focused.count <= 1 && focused.allSatisfy { $0.contains("\"Email\"") }, "\(focused)")
+        // A tile reported as disabled still presses; a disabled button does not.
+        #expect(run.string("tile_status") == "done" && run["tile_presses"] as? Int == 1, "\(run)")
+        #expect(run.string("disabled_reason") == "disabled")
+        // A button that takes itself away is a verified press.
+        #expect(run.string("vanish_status") == "done" && run.string("vanish_effect") == "confirmed", "\(run)")
+        #expect(run["vanish_pressed"] as? Int == 1)
+        // Preview: Save gets its real tier, Nowhere is missing.
+        #expect(run["preview_tiers"] as? [String] == ["write", "unknown", "write"], "\(run)")
+        #expect(run["preview_missing"] as? [Bool] == [false, true, false])
+        #expect((run["preview_names"] as? [String])?.first == "Save")
+        // Unknown and stale refs are told apart.
+        #expect(run.string("unknown_reason") == "unknown_ref", "\(run)")
+        #expect(run.string("stale_reason") == "stale_ref", "\(run)")
+        // The dialog hands over to the new window and the plan carries on there.
+        #expect(run.string("rebind_status") == "done", "\(run)")
+        #expect(run.string("rebind_target") == run.string("document_window"))
+        #expect(run.string("document_name") == "Ada")
+
+        let menu = try #require(results["audit-menu"])
+        #expect(menu["error"] == nil, "\(menu)")
+        #expect(menu["menu_items"] as? [String] == ["Copy", "Delete", ""], "\(menu)")
+        // The open menu comes first in the look, with its items.
+        let outline = menu.string("outline")
+        #expect(outline.contains("menu (open on top"), "\(outline)")
+        #expect(outline.contains("menuitem \"Delete\""), "\(outline)")
+        // A point on Delete, or on an item that says nothing, asks first in the preview and the run alike.
+        let tiers = menu["preview_tiers"] as? [String] ?? []
+        #expect(tiers.count == 3 && tiers[0] == "submit" && tiers[1] == "submit", "\(menu)")
+        if menu.string("hit_role") == "AXMenuItem" {
+            // Where the system can say what is under the point, it names Delete and lets Copy through.
+            #expect((menu["preview_names"] as? [String])?.first == "Delete", "\(menu)")
+            #expect(tiers[2] == "write", "\(menu)")
+        }
+        #expect(menu["run_asked"] as? Int == 1, "\(menu)")
+        #expect(menu.string("run_status") == "denied", "\(menu)")
+        #expect(menu["deletes"] as? Int == 0)
+        // An item pressed by name, as a menuitem.
+        #expect(menu.string("copy_status") == "done", "\(menu)")
+        #expect(menu["copies"] as? Int == 1)
     }
 
     @Test func rehearsalNeverEndsWithABareCode() {
