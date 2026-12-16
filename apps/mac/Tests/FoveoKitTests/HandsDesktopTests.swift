@@ -254,6 +254,17 @@ struct HandsDesktopTests {
         // Resume at once: the wait still reports the pause, never a Skip.
         _ = gate.resume()
         #expect(await answer == "paused")
+
+        // Pause and Resume both between two of its checks: the Resume itself reports the pause.
+        let quick = HandsMacExecutor.Mailbox()
+        quick.beginAsk()
+        gate.ask()
+        async let missed = Task.detached { quick.waitAnswer(timeout: 5, gate: gate) }.value
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        gate.pauseByYou(.pill)
+        _ = gate.resume()
+        quick.pauseEnded()
+        #expect(await missed == "paused")
         gate.end()
     }
 

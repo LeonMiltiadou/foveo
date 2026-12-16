@@ -107,6 +107,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
         func beginAsk() { condition.withLock { answer = nil; asking = true } }
 
+        /// Resume after a Pause that landed during a question: a wait that slept through both still hears
+        /// that the question was interrupted, and asks again.
+        func pauseEnded() {
+            condition.withLock {
+                guard asking, answer == nil else { return }
+                answer = "paused"
+                condition.broadcast()
+            }
+        }
+
         func answer(_ value: String) {
             condition.withLock {
                 guard asking else { return }
@@ -137,7 +147,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// The run loop notices the pause and reports it, whoever caused it.
     func pausePressed() { gate.pauseByYou(.pill) }
-    func resumePressed() { if gate.resume() { resumed() } }
+    func resumePressed() {
+        guard gate.resume() else { return }
+        mailbox.pauseEnded()
+        resumed()
+    }
     func stopPressed() {
         gate.stop(byYou: true, .pill)
         mailbox.answer("stop")
