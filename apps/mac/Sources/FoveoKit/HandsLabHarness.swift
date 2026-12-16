@@ -149,6 +149,7 @@ package enum HandsLabHarness {
         out["look_width"] = look["width"] as? Int ?? -1
         out["look_height"] = look["height"] as? Int ?? -1
         out["window_width"] = Int(lab.window.frame.width)
+        out["lab_window"] = Int(lab.windowID)
 
         // A control the app rebuilds between the look and the step: its ref still works.
         let ref = refFor(outline, "button \"Save\"")
@@ -164,6 +165,8 @@ package enum HandsLabHarness {
 
         // A sheet shows first, apart from the window behind it.
         let sheet = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 260, height: 90), styleMask: [.titled], backing: .buffered, defer: false)
+        // Titled like TextEdit's Save sheet, so only knowing it is a sheet keeps it out of the window list.
+        sheet.title = "Save"
         let carryOn = NSButton(title: "Continue", target: nil, action: nil)
         carryOn.frame = CGRect(x: 80, y: 25, width: 100, height: 32)
         sheet.contentView = NSView(frame: CGRect(x: 0, y: 0, width: 260, height: 90))
@@ -172,6 +175,42 @@ package enum HandsLabHarness {
         try await Task.sleep(nanoseconds: 500_000_000)
         executor.receive(["id": "l2", "kind": "look", "input": ["target": "window:\(lab.windowID)"] as JSONObject])
         out["sheet_outline"] = try await sink.next().string("outline")
+        // The sheet has a window number of its own. Status never offers it as a window (even where the guard
+        // would let it through): the look of the window behind shows it.
+        let sheetID = CGWindowID(sheet.windowNumber)
+        HandsGuard.allowOwn(sheetID, true)
+        defer { HandsGuard.allowOwn(sheetID, false) }
+        out["sheet_window_listed"] = executor.targets().contains { $0.string("id") == "window:\(sheetID)" }
+        // What the system says about the sheet, for a failure message.
+        if let window = HandsWindows.element(for: lab.windowID, pid: getpid()) {
+            let found = HandsWindows.sheetElements(of: window)
+            out["sheet_debug"] = "ax_sheets=\(found.count) frames=\(found.map { (HandsAX.point(HandsAX.attribute($0, kAXPositionAttribute)), HandsAX.size(HandsAX.attribute($0, kAXSizeAttribute)), HandsAX.windowID($0)) }) "
+                + "cg=\(sheet.frame) id=\(sheetID) map=\(HandsWindows.sheets(getpid()))"
+        }
+        // Refs a run hands back (its finish look, and the fresh refs after a stale one) work in the next run
+        // as they are, with no look in between, also inside the sheet.
+        func plan(_ id: String, _ steps: [JSONObject], finish: String) -> JSONObject {
+            ["id": id, "kind": "run", "plan_id": "p_\(id)", "approval": "builtin", "ask": [Int](),
+             "plan": ["target": "window:\(lab.windowID)", "intent": "Answer the sheet", "pace": "fast", "finish": finish,
+                      "steps": steps] as JSONObject]
+        }
+        executor.receive(plan("finish-look", [["do": "wait", "ms": 1]], finish: "look"))
+        let finished = try await sink.next()
+        let finishRef = refFor(finished.string("context"), "button \"Continue\"")
+        out["finish_look_ref"] = finishRef
+        executor.receive(plan("finish-ref", [["do": "press", "target": ["ref": finishRef]]], finish: "none"))
+        let usedFinish = try await sink.next()
+        out["finish_ref_status"] = usedFinish.string("status")
+        out["finish_ref_reason"] = usedFinish.string("reason")
+        executor.receive(plan("stale", [["do": "press", "target": ["ref": "g1:e999999"]]], finish: "none"))
+        let stale = try await sink.next()
+        out["stale_reason"] = stale.string("reason")
+        let freshRef = refFor(stale.string("context"), "button \"Continue\"")
+        out["fresh_ref"] = freshRef
+        executor.receive(plan("fresh-ref", [["do": "press", "target": ["ref": freshRef]]], finish: "none"))
+        let usedFresh = try await sink.next()
+        out["fresh_ref_status"] = usedFresh.string("status")
+        out["fresh_ref_reason"] = usedFresh.string("reason")
         lab.window.endSheet(sheet)
         try await Task.sleep(nanoseconds: 300_000_000)
 

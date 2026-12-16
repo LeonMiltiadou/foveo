@@ -32,7 +32,8 @@ final class HandsService {
     private var lastNodeCheck = Date.distantPast
 
     static let paceKey = "handsPace"
-    /// Calm (the default) or Fast. Calm is a floor: an agent's `pace: "fast"` never overrides it.
+    /// Calm (the default) or Fast. Calm is a floor: an agent's `pace: "fast"` never overrides it. Fast is what a
+    /// plan with no pace of its own gets; an agent can still ask for calm.
     static var pace: String {
         get { UserDefaults.standard.string(forKey: paceKey) == "fast" ? "fast" : "calm" }
         set { UserDefaults.standard.set(newValue == "fast" ? "fast" : "calm", forKey: paceKey) }

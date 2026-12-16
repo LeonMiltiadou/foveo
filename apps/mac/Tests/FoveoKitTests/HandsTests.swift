@@ -214,7 +214,8 @@ struct HandsTests {
     @Test func validatorRejectsUnknownKeysAndFillsDefaults() throws {
         let run = try HandsValidator.object("RunInput", ["intent": "Save", "steps": [["do": "press", "target": ["ref": "g1:e2"]]]])
         #expect(run.string("mode") == "run")
-        #expect(run.string("pace") == "calm")
+        // No pace means the person's own setting, so none is filled in.
+        #expect(run["pace"] == nil)
         #expect(throws: HandsValidator.Failure.self) {
             try HandsValidator.object("RunInput", ["intent": "Save", "steps": [["do": "click"]]])
         }
@@ -468,6 +469,14 @@ struct HandsTests {
         let sheetAt = sheet.range(of: "sheet")?.lowerBound, contentAt = sheet.range(of: "window content")?.lowerBound
         #expect(sheetAt != nil && contentAt != nil && sheetAt! < contentAt!, "\(sheet)")
         #expect(sheet.contains("button \"Continue\""), "\(sheet)")
+        // The sheet's own window number is never offered as a window.
+        #expect(run["sheet_window_listed"] as? Bool == false, "\(run.string("sheet_debug"))")
+        // Refs a run hands back work in the very next run, with no look in between, inside the sheet too.
+        #expect(!run.string("finish_look_ref").isEmpty, "\(run)")
+        #expect(run.string("finish_ref_status") == "done", "\(run)")
+        #expect(run.string("stale_reason") == "stale_ref", "\(run)")
+        #expect(!run.string("fresh_ref").isEmpty, "\(run)")
+        #expect(run.string("fresh_ref_status") == "done", "\(run)")
         // Return in an ordinary field never asks; with Send as the default button it asks and says why.
         #expect(run["plain_asks"] as? Int == 0, "\(run)")
         #expect(run.string("plain_reason") != "denied")

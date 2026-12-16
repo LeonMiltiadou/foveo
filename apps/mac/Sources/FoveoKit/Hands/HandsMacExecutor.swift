@@ -55,8 +55,19 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private let mailbox = Mailbox()
     /// False in tests and in Foveo Dev: no takeover tap and no synthetic events, Accessibility only.
     let liveInput: Bool
-    /// The pace the person chose in Settings. Calm there means every plan runs calm.
+    /// The pace the person chose in Settings. Calm there means every plan runs calm; Fast there is what a plan
+    /// that names no pace gets.
     var personPace: () -> String = { "calm" }
+
+    static func pace(person: String, plan: String?) -> String {
+        guard person == "fast" else { return "calm" }
+        return plan == "calm" ? "calm" : "fast"
+    }
+
+    /// Before each step: long enough on calm to see the brackets land; on fast, only a beat for the pill.
+    static func dwell(pace: String) -> TimeInterval { pace == "fast" ? 0.02 : 0.32 }
+    /// How long an app must stay quiet after a step before it counts as settled.
+    static func settleQuiet(pace: String) -> TimeInterval { pace == "fast" ? 0.05 : 0.12 }
     @MainActor weak var hud: HandsHUDPresenting?
     /// Ask-first apps the person allowed in the pill this session, by bundle id.
     private var allowedApps = Set<String>()
@@ -498,14 +509,19 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func companions(_ bound: Bound) -> Set<CGWindowID> {
         let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
         let subroles = Self.onOwner(bound.pid) { HandsWindows.subroles(bound.pid) }
+        let sheets = Self.onOwner(bound.pid) { HandsWindows.sheetIDs(of: bound.window, pid: bound.pid, rows: rows) }
         return HandsWindows.companions(of: bound.id, pid: bound.pid, rows: rows, subroles: subroles)
             .filter { bound.pid != getpid() || HandsGuard.isOwnAllowed($0) }
+            .union(sheets)
     }
 
-    /// A ref's element is in this window, or one of its companions.
+    /// A ref's element is in this window (a sheet attached to it included: macOS gives a sheet a window
+    /// number of its own), or one of its companions.
     private func belongs(_ element: AXUIElement, to bound: Bound) -> Bool {
         guard let window = HandsAX.windowID(element), window != bound.id else { return true }
-        return HandsAX.pid(element) == bound.pid && companions(bound).contains(window)
+        guard HandsAX.pid(element) == bound.pid else { return false }
+        if HandsAX.isInside(element, bound.window) || HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(window) { return true }
+        return companions(bound).contains(window)
     }
 
     /// Every control in the window (and its palettes) with this fingerprint, for a ref whose element the app
@@ -847,7 +863,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let ask = Set(command["ask"] as? [Int] ?? [])
         let approval = command.string("approval")
         let intent = plan.string("intent")
-        let pace = personPace() == "calm" ? "calm" : plan.string("pace")
+        let pace = Self.pace(person: personPace(), plan: plan["pace"] as? String)
         var results: [JSONObject] = steps.indices.map { ["i": $0 + 1, "status": "not_run"] }
         func finish(_ status: String, _ reason: String? = nil, context: String? = nil) -> JSONObject {
             var out: JSONObject = ["status": status, "steps": results]
@@ -906,6 +922,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var backTo: String?
         var pausedAt: Date?
         var handback = false
+        /// What the person (or the decider) already allowed, by step: a Pause before that step ran never asks
+        /// again about the same action, but a step that now resolves to something else asks afresh.
+        var allowed = [Int: String]()
 
         while stop == nil, cursor < steps.count {
             if gate.isPaused {
@@ -1051,9 +1070,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let lateSubmit = (node != nil && tier(step, node) == "submit" || pointerSubmit || returnWhy != nil) && !ask.contains(n)
 
             // Send, delete, pay: ask first, saying which step, what it would do and why.
-            if ask.contains(n) || lateSubmit {
-                let what = askWhat(step, name, app: bound?.app ?? opening?.name ?? "this Mac")
-                let why = askWhy(step, node, pointerSubmit: pointerSubmit, returnWhy: returnWhy, hubAsked: ask.contains(n))
+            let asks = ask.contains(n) || lateSubmit
+            let what = asks ? askWhat(step, name, app: bound?.app ?? opening?.name ?? "this Mac") : ""
+            let why = asks ? askWhy(step, node, pointerSubmit: pointerSubmit, returnWhy: returnWhy, hubAsked: ask.contains(n)) : ""
+            let action = Self.approvalKey(what: what, why: why, fingerprint: node?.fingerprint, window: bound?.id)
+            if asks, allowed[n] != action {
                 let about: JSONObject = ["what": HandsAX.cap(what), "why": HandsAX.cap(why)]
                 var decision = "ask_human"
                 if approval == "builtin" || lateSubmit {
@@ -1066,6 +1087,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     stop = ("denied", "denied", nil, [])
                     break
                 }
+                if decision != "ask_human" { allowed[n] = action }
                 if decision == "ask_human" {
                     // Listening for the answer before anyone hears the question, so none is ever lost.
                     gate.ask()
@@ -1079,6 +1101,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         stop = answer == "timeout" ? ("stopped", "pause_timeout", nil, []) : ("stopped_by_user", "stopped_by_user", nil, [])
                         break
                     }
+                    // Answered is answered, even if a Pause lands before the step runs.
+                    if answer != "paused", answer != "skip" { allowed[n] = action }
                     if answer == "paused" || gate.isPaused { continue }
                     if answer == "skip" {
                         results[index] = ["i": n, "status": "not_run"]
@@ -1097,7 +1121,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let frame = node?.frame.map(Self.cocoa) ?? (pointer ? bound.flatMap(windowFrame).map(Self.cocoa) : nil)
             show(.running, intent: intent, step: "Step \(n)/\(steps.count) · \(label(step, name ?? opening?.name))", target: frame, backTo: backTo,
                  note: pointer ? "Foveo is using the pointer" : nil)
-            guard dwell(pace == "fast" ? 0.04 : 0.32) else { continue }
+            guard dwell(Self.dwell(pace: pace)) else { continue }
 
             let started = Date()
             gate.acting.value = 1
@@ -1238,6 +1262,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return finish(final.status, final.reason, context: context)
     }
 
+    /// The action an approval covers: what was asked about, why, the control it resolved to and the window.
+    static func approvalKey(what: String, why: String, fingerprint: String?, window: CGWindowID?) -> String {
+        [what, why, fingerprint ?? "", window.map { "\($0)" } ?? ""].joined(separator: "\u{1F}")
+    }
+
     /// Ask-first apps need the person's Allow in the pill, once per session. Nil when the plan may go on.
     /// `opened`: an app the plan brought in, which the hub never classified, so the policy's ask list counts
     /// too (for the app a plan starts in, the hub already asks at every step).
@@ -1304,7 +1333,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let end = Date().addingTimeInterval(Double(min(ms, 10_000)) / 1000)
         while Date() < end {
             guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
-            Thread.sleep(forTimeInterval: 0.02)
+            Thread.sleep(forTimeInterval: max(0, min(0.02, end.timeIntervalSinceNow)))
         }
         return Outcome(effect: "confirmed")
     }
@@ -1463,7 +1492,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func axDone(_ error: AXError) -> Bool { error == .success || error == .cannotComplete }
 
     private func perform(_ step: JSONObject, node: HandsNode?, bound: Bound, pace: String, settle: HandsSettle, backTo: inout String?) -> Outcome {
-        let settleTime = pace == "fast" ? 0.06 : 0.12
+        let settleTime = Self.settleQuiet(pace: pace)
         let verb = step.string("do")
         if let node, !node.enabled, ["press", "fill", "type", "select", "toggle", "key"].contains(verb) {
             return Outcome(status: "failed", stop: "disabled")

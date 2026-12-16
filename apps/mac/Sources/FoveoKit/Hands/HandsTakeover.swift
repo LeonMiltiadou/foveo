@@ -46,6 +46,10 @@ final class HandsGate: @unchecked Sendable {
     let anchorX = HandsAtomic(0), anchorY = HandsAtomic(0), anchored = HandsAtomic(0)
     /// The pill's frame in global display points (top-left origin): clicks there are the pill's own.
     let pillX = HandsAtomic(0), pillY = HandsAtomic(0), pillW = HandsAtomic(0), pillH = HandsAtomic(0)
+    /// Until this moment (uptime ns) pointer movement only moves the anchor: the person just pressed a pill
+    /// button (Allow, Skip, Resume) and is moving the pointer away from it, which is not taking over.
+    let graceUntil = HandsAtomic(0)
+    static let pillGraceNs: Int64 = 1_500_000_000
 
     enum Reason: Int64 {
         case none = 0, pointer, click, scroll, key, escape, doubleEscape, pill, agent, accessibilityRevoked, hotkey
@@ -78,6 +82,13 @@ final class HandsGate: @unchecked Sendable {
         acting.value = 0
         lastEsc.value = 0
         reason.value = 0
+        graceUntil.value = 0
+        anchorAtPointer()
+    }
+
+    /// The person just used the pill: the pointer leaving it for a moment is not a takeover.
+    func pillGrace(now: Int64 = HandsClockNs.now()) {
+        graceUntil.value = now + Self.pillGraceNs
         anchorAtPointer()
     }
 
@@ -121,14 +132,19 @@ final class HandsGate: @unchecked Sendable {
     @discardableResult
     func resume() -> Bool {
         for from in [State.pausedByYou, .pausedByAgent] where state.compareExchange(from.rawValue, State.running.rawValue) {
-            anchorAtPointer()
+            // Resume is a pill button: moving off it is not a takeover.
+            pillGrace()
             return true
         }
         return false
     }
 
     @discardableResult func ask() -> Bool { state.compareExchange(State.running.rawValue, State.asking.rawValue) }
-    @discardableResult func answered() -> Bool { state.compareExchange(State.asking.rawValue, State.running.rawValue) }
+    /// The pill was answered (Allow or Skip): moving off it is not a takeover.
+    @discardableResult func answered() -> Bool {
+        pillGrace()
+        return state.compareExchange(State.asking.rawValue, State.running.rawValue)
+    }
 
     func anchor(_ point: CGPoint) {
         anchorX.double = Double(point.x)
@@ -183,6 +199,11 @@ final class HandsGate: @unchecked Sendable {
             return pauseByYou(.scroll) ? .paused(.scroll) : .ignored
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             if anchored.value == 0 {
+                anchor(location)
+                return .ignored
+            }
+            // On the pill, or just after the person pressed one of its buttons: follow the pointer.
+            if pillContains(location) || now < graceUntil.value {
                 anchor(location)
                 return .ignored
             }
