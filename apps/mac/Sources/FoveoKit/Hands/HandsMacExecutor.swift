@@ -490,7 +490,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let want = find.map { HandsAX.clean($0).lowercased() }
         let state = OutlineState(focused: HandsAX.focusedElement(pid: bound.pid))
         var overlays = [AXUIElement]()
+        let menus = scope == nil ? Array(menusNow(bound).prefix(2)) : []
         let main = lines(scope ?? bound.window, want: want, full: full, budget: 0.25, state: state) { node, depth in
+            // An open menu can also sit inside the window's own tree: it is shown once, in its own section.
+            if depth > 0, menus.contains(where: { CFEqual($0, node.element) }) { return true }
             guard scope == nil, depth > 0, Self.overlayRoles.contains(node.axRole) else { return false }
             overlays.append(node.element)
             return true
@@ -499,7 +502,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var sections = [(title: String, lines: [String])]()
         if scope == nil {
             // An open context or pop-up menu is on top of everything: first, as its own section.
-            for menu in menusNow(bound).prefix(2) {
+            for menu in menus {
                 let found = lines(menu, want: want, full: full, budget: 0.15, state: state)
                 partial = partial || found.partial
                 sections.append(("menu (open on top: press one of its items, or key Escape to close it)", found.lines))
@@ -623,8 +626,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func relocateNow(_ fingerprint: String, in bound: Bound) -> [HandsNode] {
         var found = [HandsNode]()
         var partial = false
+        var seen = Set<HandsRefs.AXElementKey>()
         for root in [bound.window] + palettesNow(bound).map(\.element) + menusNow(bound) {
             partial = HandsAX.walk(root, budget: 0.3) { node, _, _ in
+                guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
                 if node.fingerprint == fingerprint { found.append(node) }
                 return found.count < 2
             } || partial
@@ -734,11 +739,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
         }
         var exact = [HandsNode](), partial = [HandsNode]()
+        // An open menu can show up both on its own and inside the window it opened over: each element once.
+        var seen = Set<HandsRefs.AXElementKey>()
         if let role = target["role"] as? String {
             let roles = Self.aliases[role] ?? [role]
             let want = HandsAX.clean(target.string("name")).lowercased()
             for root in roots {
                 HandsAX.walk(root, budget: 0.4) { node, _, _ in
+                    guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
                     guard roles.contains(node.role) else { return true }
                     let name = node.name.lowercased()
                     if name == want { exact.append(node) } else if !want.isEmpty, name.contains(want) { partial.append(node) }
@@ -750,6 +758,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             var matches = [(HandsNode, [HandsNode])]()
             for root in roots {
                 HandsAX.walk(root, budget: 0.4) { node, _, parents in
+                    guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
                     if node.name.lowercased().contains(want) || (node.valueText?.lowercased().contains(want) ?? false) {
                         matches.append((node, parents))
                     }
