@@ -349,14 +349,20 @@ struct HandsDesktopTests {
             row(10, pid: 6, app: "SecurityAgent", title: "", layer: 1000, bounds: CGRect(x: 1500, y: 0, width: 400, height: 400)),
         ]
         let security: (pid_t) -> Bool = { $0 == 6 }
+        let cover = { (point: CGPoint, rows: [[String: Any]]) in
+            HandsWindows.cover(at: point, in: rows, me: me, window: 20, pid: 8, companions: [], security: security)
+        }
         // Foveo's own pill and brackets never count; a menu bar above is not a normal window.
-        #expect(HandsWindows.owner(at: CGPoint(x: 100, y: 100), in: rows, me: me, security: security)?.pid == 8)
-        #expect(HandsWindows.owner(at: CGPoint(x: 100, y: 10), in: rows, me: me, security: security)?.pid == 8)
-        // Another app's window in front covers that point.
-        #expect(HandsWindows.owner(at: CGPoint(x: 700, y: 400), in: rows, me: me, security: security)?.pid == 7)
+        #expect(cover(CGPoint(x: 100, y: 100), rows) == .clear)
+        #expect(cover(CGPoint(x: 100, y: 10), rows) == .clear)
+        // Another app's window in front covers that point, and says which and where.
+        guard case .covered(let blocker) = cover(CGPoint(x: 700, y: 400), rows) else { Issue.record("not covered"); return }
+        #expect(blocker.pid == 7 && blocker.app == "Notes" && blocker.title == "Draft")
         // Rows come front to back, and a security prompt counts at any level.
         let prompt = [row(10, pid: 6, app: "SecurityAgent", title: "", layer: 1000, bounds: CGRect(x: 0, y: 0, width: 400, height: 400))] + rows
-        #expect(HandsWindows.owner(at: CGPoint(x: 100, y: 100), in: prompt, me: me, security: security)?.pid == 6)
+        #expect(cover(CGPoint(x: 100, y: 100), prompt) == .security)
+        // Nowhere on screen (moved or another Space): never pressed.
+        #expect(cover(CGPoint(x: 1300, y: 950), rows) == .missing)
     }
 
     // MARK: Which apps Hands opens

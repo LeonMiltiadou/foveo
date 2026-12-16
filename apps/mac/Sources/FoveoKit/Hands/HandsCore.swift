@@ -112,6 +112,9 @@ enum HandsRules {
     static let submitWords = Set(HandsValidator.rules["submitWords"] as? [String] ?? [])
     static let submitWordVerbs = Set(HandsValidator.rules["submitWordVerbs"] as? [String] ?? [])
     static let submitKeys = Set(HandsValidator.rules["submitKeys"] as? [String] ?? [])
+    /// Surfaces where a submit key is submit by rule alone. Elsewhere (the Mac) the executor classifies it
+    /// when the step runs, by what has focus: Return on a drawing canvas or in a document is not sending.
+    static let submitKeySurfaces = Set(HandsValidator.rules["submitKeySurfaces"] as? [String] ?? [])
     static let blockedUrlPrefixes = HandsValidator.rules["blockedUrlPrefixes"] as? [String] ?? []
     static let openSchemes = HandsValidator.rules["openSchemes"] as? [String] ?? []
     static let redactKeys = Set(HandsValidator.rules["redactKeys"] as? [String] ?? [])
@@ -133,14 +136,15 @@ enum HandsRules {
         return target["name"] as? String ?? target["text"] as? String ?? ""
     }
 
-    /// The tier the rules give a step before any executor looks at the page or window.
-    static func ruleTier(_ step: JSONObject, policy: JSONObject) -> String {
+    /// The tier the rules give a step before any executor looks at the page or window. `surface` is the
+    /// plan's binding surface; unknown, a submit key counts as submit.
+    static func ruleTier(_ step: JSONObject, policy: JSONObject, surface: String? = nil) -> String {
         let verb = step.string("do")
         var tier = verbTiers[verb] ?? "write"
         if submitWordVerbs.contains(verb), words(targetLabel(step)).contains(where: submitWords.contains) {
             tier = maxTier(tier, "submit")
         }
-        if verb == "key", let base = step.string("key").split(separator: "+").last, submitKeys.contains(String(base)) {
+        if verb == "key", isSubmitKey(step.string("key")), surface.map(submitKeySurfaces.contains) ?? true {
             tier = maxTier(tier, "submit")
         }
         if verb == "open", step["url"] != nil {
@@ -156,6 +160,11 @@ enum HandsRules {
         // An app on the deny list is never opened. The executor checks the app it actually resolves too.
         if verb == "open", let app = step["app"] as? String, appMatches(app, policy["deny_apps"] as? [String] ?? []) { tier = "blocked" }
         return tier
+    }
+
+    /// Enter, with or without modifiers.
+    static func isSubmitKey(_ key: String) -> Bool {
+        key.split(separator: "+").last.map { submitKeys.contains(String($0)) } ?? false
     }
 
     static func combine(rule: String, executor: String) -> String {

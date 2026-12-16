@@ -34,7 +34,9 @@ struct HandsNode {
         return number.intValue != 0
     }
 
-    var fingerprint: String { [axRole, subrole, identifier, String(name.prefix(80))].joined(separator: "|") }
+    /// The whole identity (names are already capped at 200 characters): refs are found again by it, so two
+    /// controls that differ only late in their names are never taken for one another.
+    var fingerprint: String { [axRole, subrole, identifier, name].joined(separator: "|") }
 }
 
 /// Reads the accessibility tree with short messaging timeouts and a wall budget, so a slow or hung app
@@ -53,7 +55,28 @@ enum HandsAX {
         kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
         kAXPlaceholderValueAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXPositionAttribute,
         kAXSizeAttribute, kAXIdentifierAttribute, "AXVisibleChildren", kAXChildrenAttribute, kAXTitleUIElementAttribute,
+        kAXHelpAttribute,
     ] as [CFString]
+
+    /// Names for the window buttons and other controls that carry only a subrole.
+    static let subroleNames: [String: String] = [
+        "AXCloseButton": "Close", "AXMinimizeButton": "Minimize", "AXZoomButton": "Zoom",
+        "AXFullScreenButton": "Full Screen", "AXSortButton": "Sort", "AXIncrementArrow": "Increment",
+        "AXDecrementArrow": "Decrement", "AXSearchField": "Search", "AXToolbarButton": "Toolbar",
+    ]
+
+    /// The name a control shows or says: its title, its description, the label beside it, its text, its
+    /// placeholder, then its tooltip (AXHelp), and last what its subrole says it is. Icon-only buttons
+    /// usually carry only the tooltip or the subrole.
+    static func label(title: String?, description: String?, titleText: String?, value: Any?, placeholder: String?,
+                      help: String?, axRole: String, subrole: String) -> String {
+        let text: (String?) -> String? = { $0.map { clean($0) }.flatMap { $0.isEmpty ? nil : $0 } }
+        if let name = text(title) ?? text(description) ?? text(titleText) { return name }
+        if axRole == "AXStaticText", let name = text(value as? String) { return name }
+        if ["AXTextField", "AXTextArea", "AXComboBox"].contains(axRole), let name = text(placeholder) { return name }
+        if let name = text(help) { return name }
+        return subroleNames[subrole] ?? ""
+    }
 
     /// Maps an AX role to the short role names agents use on every surface.
     static func role(_ axRole: String, _ subrole: String) -> String {
@@ -145,12 +168,11 @@ enum HandsAX {
         let subrole = at(1) as? String ?? ""
         let visible = at(11) as? [AXUIElement]
         let children = (visible?.isEmpty == false ? visible : nil) ?? at(12) as? [AXUIElement] ?? []
-        var name = (at(2) as? String) ?? ""
-        if name.isEmpty { name = at(3) as? String ?? "" }
         let titleElement = at(13).flatMap { CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
-        if name.isEmpty, let titleElement { name = string(titleElement, kAXValueAttribute) ?? string(titleElement, kAXTitleAttribute) ?? "" }
-        if name.isEmpty, axRole == "AXStaticText" { name = at(4) as? String ?? "" }
-        if name.isEmpty, ["AXTextField", "AXTextArea", "AXComboBox"].contains(axRole) { name = at(5) as? String ?? "" }
+        let titled = [at(2) as? String, at(3) as? String].contains { !($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let titleText = titled ? nil : titleElement.flatMap { string($0, kAXValueAttribute) ?? string($0, kAXTitleAttribute) }
+        let name = label(title: at(2) as? String, description: at(3) as? String, titleText: titleText, value: at(4),
+                         placeholder: at(5) as? String, help: at(14) as? String, axRole: axRole, subrole: subrole)
         let frame: CGRect? = {
             guard let origin = point(at(8)), let size = size(at(9)) else { return nil }
             return CGRect(origin: origin, size: size)
@@ -158,9 +180,23 @@ enum HandsAX {
         let secure = subrole == "AXSecureTextField" || axRole == "AXSecureTextField"
         return HandsNode(
             element: element, axRole: axRole, subrole: subrole, role: role(axRole, subrole),
-            name: clean(name), value: secure ? nil : at(4), enabled: (at(6) as? Bool) ?? true,
+            name: name, value: secure ? nil : at(4), enabled: (at(6) as? Bool) ?? true,
             focused: (at(7) as? Bool) ?? false, frame: frame, identifier: at(10) as? String ?? "",
             children: children, titleElement: titleElement)
+    }
+
+    /// At most `limit` UTF-16 units (how the schema counts), never splitting a character.
+    static func cap(_ text: String, _ limit: Int = 200) -> String {
+        guard text.utf16.count > limit else { return text }
+        var out = ""
+        var used = 0
+        for character in text {
+            let width = character.utf16.count
+            guard used + width <= limit else { break }
+            out.append(character)
+            used += width
+        }
+        return out
     }
 
     static func clean(_ text: String, _ limit: Int = 200) -> String {
@@ -169,28 +205,35 @@ enum HandsAX {
     }
 
     /// Depth-first over the window, visible children first. `visit` returns false to skip a subtree.
-    /// Returns true when the walk ran out of time or nodes (the result is partial).
+    /// Returns true when the walk ran out of time or nodes (the result is partial). `strict`: an element that
+    /// cannot be read (its subtree is skipped) or a subtree cut off by depth also makes it partial, for walks
+    /// that must see everything (the password fields to black out).
     @discardableResult
-    static func walk(_ root: AXUIElement, budget: TimeInterval = 0.25, maxNodes: Int = 4000,
+    static func walk(_ root: AXUIElement, budget: TimeInterval = 0.25, maxNodes: Int = 4000, strict: Bool = false,
                      visit: (HandsNode, _ depth: Int, _ parents: [HandsNode]) -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(budget)
         var stack: [(AXUIElement, Int, [HandsNode])] = [(root, 0, [])]
         var count = 0
+        var missed = false
         while let (element, depth, parents) = stack.popLast() {
             if Date() > deadline || count >= maxNodes { return true }
             count += 1
-            guard let node = node(element) else { continue }
-            guard visit(node, depth, parents), depth < 60 else { continue }
+            guard let node = node(element) else { missed = missed || strict; continue }
+            guard visit(node, depth, parents) else { continue }
+            guard depth < 60 else { missed = missed || (strict && !node.children.isEmpty); continue }
             let chain = parents + [node]
             for child in node.children.reversed() { stack.append((child, depth + 1, chain)) }
         }
-        return false
+        return missed
     }
 }
 
 /// Generation-stamped refs (`g4:e12`) for the Mac executor. Each element keeps one number for as long
-/// as the app keeps it alive, with its fingerprint recorded per look generation. A ref from the current
-/// generation resolves directly; an older one gets one identity re-check, never a nearest-match guess.
+/// as the app keeps it alive, with its fingerprint recorded per look generation. A ref resolves while its
+/// element still has the identity it had in that look. When the app rebuilt the element (a list that
+/// renumbered its rows, a toolbar that redrew), the same control is found again by that identity (role,
+/// subrole, identifier and name) within the window, if exactly one control has it. Never a nearest-match
+/// guess, and never an element that now says something else.
 final class HandsRefs {
     private static let keep = 4
     private(set) var generation = 0
@@ -236,12 +279,27 @@ final class HandsRefs {
 
     enum Failure: String, Error { case staleRef = "stale_ref", notFound = "not_found", ambiguous = "ambiguous_target" }
 
-    func resolve(_ ref: String) -> Result<HandsNode, Failure> {
+    /// A fingerprint that names one control: it has an identifier or a name, not only a role.
+    static func identifiable(_ fingerprint: String) -> Bool {
+        let parts = fingerprint.split(separator: "|", omittingEmptySubsequences: false)
+        return parts.count >= 4 && (!parts[2].isEmpty || !parts[3...].joined(separator: "|").isEmpty)
+    }
+
+    /// `read` reads an element now (HandsAX.node). `relocate` lists the controls in the window with a
+    /// fingerprint; without it a rebuilt element is stale.
+    func resolve(_ ref: String, read: (AXUIElement) -> HandsNode? = HandsAX.node,
+                 relocate: ((String) -> [HandsNode])? = nil) -> Result<HandsNode, Failure> {
         guard let match = ref.wholeMatch(of: #/g(\d+):e(\d+)/#), let gen = Int(match.output.1), let number = Int(match.output.2),
-              let element = elements[number] else { return .failure(.staleRef) }
-        guard let node = HandsAX.node(element) else { return .failure(.staleRef) }
-        if gen == generation { return .success(node) }
-        guard let seen = fingerprints[gen]?[number], seen == node.fingerprint else { return .failure(.staleRef) }
+              let element = elements[number], let seen = fingerprints[gen]?[number] else { return .failure(.staleRef) }
+        if let node = read(element), node.fingerprint == seen { return .success(node) }
+        // Gone or changed: the same control again, by identity, if exactly one in the window has it.
+        guard Self.identifiable(seen), let relocate else { return .failure(.staleRef) }
+        let found = relocate(seen)
+        guard found.count == 1, let node = found.first else { return .failure(.staleRef) }
+        // Only the element moves: every look keeps the identity it recorded, so an old ref can never change
+        // what a newer one names.
+        elements[number] = node.element
+        numbers[AXElementKey(element: node.element)] = number
         return .success(node)
     }
 }
@@ -311,27 +369,143 @@ enum HandsWindows {
                     title: entry[kCGWindowName as String] as? String ?? "", bounds: bounds)
     }
 
-    /// The window under a point on screen, front to back: the first normal window there, or any window of the
-    /// login window or a security prompt. Foveo's own pill and brackets never count.
-    static func owner(at point: CGPoint) -> (id: CGWindowID, pid: pid_t, layer: Int)? {
-        let raw = rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
-        return owner(at: point, in: raw, me: getpid()) { HandsGuard.systemSecurity.contains(bundleID($0)) }
+    static func bundleID(_ pid: pid_t) -> String { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "" }
+
+    // MARK: Documents, palettes and helpers
+
+    /// What a window is to an agent. A palette is an app's floating toolbar or inspector (Freeform's pen
+    /// tools); a phantom is a helper window the app does not show to Accessibility at all.
+    enum Kind: String { case document, palette, phantom }
+
+    static let documentSubroles: Set<String> = ["AXStandardWindow", "AXDialog", "AXSystemDialog"]
+    static let paletteSubroles: Set<String> = ["AXFloatingWindow", "AXSystemFloatingWindow"]
+
+    /// `subrole`: nil when Accessibility was not asked (nothing to tell apart), .some(nil) when the app's
+    /// Accessibility windows do not include it.
+    static func kind(_ info: Info, subrole: String??) -> Kind {
+        guard info.onScreen, let asked = subrole else { return .document }
+        guard let found = asked else { return info.title.isEmpty ? .phantom : .document }
+        if documentSubroles.contains(found) { return .document }
+        if paletteSubroles.contains(found) { return .palette }
+        return info.title.isEmpty ? .phantom : .document
     }
 
-    static func owner(at point: CGPoint, in rows: [[String: Any]], me: pid_t, security: (pid_t) -> Bool) -> (id: CGWindowID, pid: pid_t, layer: Int)? {
+    /// The windows to offer: an app's palettes and phantom helpers are left out whenever the same app has a
+    /// document window to offer instead, so no app is ever left with none.
+    static func documents(_ windows: [Info], kinds: [CGWindowID: Kind]) -> [Info] {
+        let apps = Set(windows.filter { (kinds[$0.id] ?? .document) == .document }.map(\.pid))
+        return windows.filter { (kinds[$0.id] ?? .document) == .document || !apps.contains($0.pid) }
+    }
+
+    private static let kindLock = NSLock()
+    nonisolated(unsafe) private static var kindCache: (key: String, at: Date, kinds: [CGWindowID: Kind])?
+
+    /// Kinds for the windows on screen, asking Accessibility only about apps with two or more windows there,
+    /// or an untitled one (a single titled window is a document). Cached for a moment: status calls it often.
+    static func kinds(_ windows: [Info], trusted: Bool = AXIsProcessTrusted()) -> [CGWindowID: Kind] {
+        guard trusted else { return [:] }
+        let shown = windows.filter(\.onScreen)
+        let byApp = Dictionary(grouping: shown, by: \.pid)
+        let asked = byApp.filter { $0.value.count > 1 || $0.value.contains { $0.title.isEmpty } }
+        let key = asked.keys.sorted().map { pid in "\(pid):" + asked[pid]!.map { "\($0.id)" }.joined(separator: ",") }.joined(separator: ";")
+        if let cached = kindLock.withLock({ kindCache }), cached.key == key, Date().timeIntervalSince(cached.at) < 2 { return cached.kinds }
+        var out = [CGWindowID: Kind]()
+        for (pid, infos) in asked {
+            let subroles = HandsMacExecutor.onOwner(pid) { self.subroles(pid) }
+            for info in infos { out[info.id] = kind(info, subrole: .some(subroles[info.id])) }
+        }
+        kindLock.withLock { kindCache = (key, Date(), out) }
+        return out
+    }
+
+    /// Each of the app's Accessibility windows, by window number: its subrole.
+    static func subroles(_ pid: pid_t) -> [CGWindowID: String] {
+        let app = AXUIElementCreateApplication(pid)
+        HandsAX.setTimeout(app)
+        var out = [CGWindowID: String]()
+        for window in HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
+            if let id = HandsAX.windowID(window) { out[id] = HandsAX.string(window, kAXSubroleAttribute) ?? "" }
+        }
+        return out
+    }
+
+    /// The app's other on-screen windows that belong with this one rather than cover it, each identified
+    /// positively: a window Accessibility names as a palette or other non-document window, or a window
+    /// Accessibility does not list (a sheet, popover or tooltip) lying within this one. A window whose
+    /// subrole could not be read, or any window when the app's windows could not be read at all, is not one:
+    /// it may be another document, so it still counts as covering.
+    static func companions(of window: CGWindowID, pid: pid_t, rows: [[String: Any]], subroles: [CGWindowID: String]) -> Set<CGWindowID> {
+        guard !subroles.isEmpty else { return [] }
+        func bounds(_ entry: [String: Any]) -> CGRect? {
+            (entry[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
+        }
+        let frame = rows.first { (($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init)) == window }.flatMap(bounds)
+        var out = Set<CGWindowID>()
         for entry in rows {
-            guard let id = entry[kCGWindowNumber as String] as? Int, let pid = (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init),
+            guard let id = (entry[kCGWindowNumber as String] as? Int).map(CGWindowID.init), id != window,
+                  (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid else { continue }
+            if let subrole = subroles[id] {
+                if !subrole.isEmpty, !documentSubroles.contains(subrole) { out.insert(id) }
+            } else if let frame, let own = bounds(entry), frame.insetBy(dx: -8, dy: -8).contains(own) {
+                out.insert(id)
+            }
+        }
+        return out
+    }
+
+    /// What is in front of a point Foveo is about to press.
+    enum Cover: Equatable {
+        /// The bound window, or one of its own palettes, shows there.
+        case clear
+        /// Another window covers it.
+        case covered(Blocker)
+        /// The login window or a security prompt is there.
+        case security
+        /// The bound window is not there at all (moved, closed, or another Space).
+        case missing
+    }
+
+    struct Blocker: Equatable {
+        let id: CGWindowID
+        let pid: pid_t
+        let app: String
+        let title: String
+        let bounds: CGRect
+
+        /// Which window, and where, so the agent can tell the person what to move.
+        func describe(over frame: CGRect) -> String {
+            let name = title.isEmpty ? app : "\(app) \"\(HandsAX.clean(title, 60))\""
+            let screen = "at x \(Int(bounds.minX)), y \(Int(bounds.minY)), \(Int(bounds.width))×\(Int(bounds.height)) points on screen"
+            let overlap = bounds.intersection(frame)
+            guard !overlap.isNull, frame.width > 0, frame.height > 0 else { return "\(name) covers that point (\(screen))." }
+            let f = { (v: CGFloat) in String(format: "%.2f", Double(v)) }
+            let part = "x \(f((overlap.minX - frame.minX) / frame.width))–\(f((overlap.maxX - frame.minX) / frame.width)), " +
+                "y \(f((overlap.minY - frame.minY) / frame.height))–\(f((overlap.maxY - frame.minY) / frame.height))"
+            return "\(name) covers that point (\(screen); over \(part) of the window in normalized space)."
+        }
+    }
+
+    /// Front to back. Foveo's own pill and brackets never count; neither do the app's own palettes, nor
+    /// windows above the normal layer (menus, the Dock) of other apps, as before.
+    static func cover(at point: CGPoint, in rows: [[String: Any]], me: pid_t, window: CGWindowID, pid: pid_t,
+                      companions: Set<CGWindowID>, security: (pid_t) -> Bool) -> Cover {
+        for entry in rows {
+            guard let id = (entry[kCGWindowNumber as String] as? Int).map(CGWindowID.init),
+                  let owner = (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init),
                   (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let bounds = (entry[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
                   bounds.contains(point) else { continue }
+            if id == window { return .clear }
+            if owner == me, !HandsGuard.isOwnAllowed(id) { continue }
+            if security(owner) { return .security }
             let layer = entry[kCGWindowLayer as String] as? Int ?? 0
-            if pid == me, !HandsGuard.isOwnAllowed(CGWindowID(id)) { continue }
-            if layer == 0 || security(pid) { return (CGWindowID(id), pid, layer) }
+            if owner == pid, layer != 0 || companions.contains(id) { continue }
+            if layer != 0 { continue }
+            return .covered(Blocker(id: id, pid: owner, app: entry[kCGWindowOwnerName as String] as? String ?? "",
+                                    title: entry[kCGWindowName as String] as? String ?? "", bounds: bounds))
         }
-        return nil
+        return .missing
     }
-
-    static func bundleID(_ pid: pid_t) -> String { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "" }
 
     /// The AX window element for a window number, by asking its app.
     static func element(for id: CGWindowID, pid: pid_t) -> AXUIElement? {

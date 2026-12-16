@@ -77,6 +77,8 @@ class Loopback {
     this.controller = new AbortController();
     this.runs = 0;
     this.hold = null;
+    // While set, a key step first asks in the "pill", the way Foveo for Mac asks about a Return that sends.
+    this.asking = null;
     this.stops = [];
   }
   post(route, body) {
@@ -117,6 +119,12 @@ class Loopback {
       this.runs += 1;
       const results = cmd.plan.steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
       for (const [index, step] of cmd.plan.steps.entries()) {
+        if (this.asking && step.do === 'key') {
+          const about = { what: 'press Enter in Messages', why: 'Return sends what is typed here.' };
+          await this.post('event', { kind: 'decision.request', plan_id: cmd.plan_id, step: index + 1, do: step.do, tier: 'submit', ...about });
+          await this.post('event', { kind: 'step.asking', plan_id: cmd.plan_id, step: index + 1, do: step.do, ...about });
+          await this.asking;
+        }
         await this.post('event', { kind: 'step.started', plan_id: cmd.plan_id, step: index + 1, do: step.do });
         if (this.hold) await this.hold;
         if (this.stops.includes(cmd.plan_id)) {
@@ -402,8 +410,32 @@ try {
   const askApp = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Terminal' }]));
   assert.equal(askApp.body.verdict, 'needs_decision', JSON.stringify(askApp.body));
   writePolicy({ enabled: true });
-  mac.stop();
   check('full_desktop', { plan_hash: drawnHash });
+
+  // 11c. Return is a submit by rule in a tab. On the Mac it is decided when the step runs, by what has focus
+  // (a drawing canvas is not a composer), and a question in the pill says which step, what and why.
+  const enterTab = await api('POST', '/v1/hands/plans', tokens.run, { intent: 'Send it', mode: 'preview', target: 'tab:7', steps: [{ do: 'key', key: 'Enter' }] });
+  assert.equal(enterTab.body.steps[0].tier, 'submit', JSON.stringify(enterTab.body));
+  assert.equal(enterTab.body.verdict, 'needs_decision');
+  const enterMac = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'key', key: 'Enter' }, { do: 'key', key: 'Meta+Enter' }]));
+  assert.deepEqual(enterMac.body.steps.map((s) => s.tier), ['unknown', 'unknown'], JSON.stringify(enterMac.body));
+  assert.equal(enterMac.body.verdict, 'runnable');
+  let answer;
+  mac.asking = new Promise((r) => { answer = r; });
+  const asked = await api('POST', '/v1/hands/plans?wait=1', tokens.run, {
+    intent: 'Reply to Sam', target: 'mac', request_id: 'r-ask', steps: [{ do: 'wait', ms: 1 }, { do: 'key', key: 'Enter' }],
+  });
+  const asking = { step: 2, do: 'key', what: 'press Enter in Messages', why: 'Return sends what is typed here.' };
+  const waiting = asked.body.status === 'waiting' ? asked.body
+    : await until(async () => { const p = (await api('GET', `/v1/hands/plans/${asked.body.plan_id}`, tokens.read)).body; return p.status === 'waiting' ? p : null; }, 'waiting');
+  assert.deepEqual(waiting.asking, asking, JSON.stringify(waiting));
+  await until(async () => jcs((await api('GET', '/v1/hands/status', tokens.read)).body.plan?.asking ?? null) === jcs(asking), 'asking in status');
+  answer();
+  mac.asking = null;
+  const answered = await until(async () => { const p = (await api('GET', `/v1/hands/plans/${asked.body.plan_id}`, tokens.read)).body; return p.status === 'done' ? p : null; }, 'answered');
+  assert.equal(answered.asking, undefined);
+  mac.stop();
+  check('return_asks_by_focus');
 
   // 12. Foveo for Chrome's Hands switch: only the admin token, sent from an extension, enrolls it; leave turns Hands off.
   const extensionId = 'abcdefghijklmnop'.repeat(2);

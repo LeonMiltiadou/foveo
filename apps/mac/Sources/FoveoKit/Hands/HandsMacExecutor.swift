@@ -17,7 +17,8 @@ protocol HandsExecutorSink: AnyObject, Sendable {
 
 /// What the pill and brackets show. Built by the executor, drawn by `HandsHUD` on the main thread.
 struct HandsHUDState: Equatable {
-    enum Mode: Equatable { case running, paused(byYou: Bool), asking, done, stopped, handback }
+    /// `idle`: a plan finished and the pill lingers, calm, for the next one (no "Done" flash between plans).
+    enum Mode: Equatable { case running, paused(byYou: Bool), asking, idle, stopped, handback }
     var mode: Mode
     var intent: String
     var step: String
@@ -25,7 +26,8 @@ struct HandsHUDState: Equatable {
     var ripple = false
     /// "Back to <app>" when Foveo had to bring an app forward for real pointer or key input.
     var backTo: String?
-    var pointerNote: String?
+    /// A third line: that Foveo is using the pointer, or why the pill asks.
+    var note: String?
 }
 
 @MainActor
@@ -245,13 +247,21 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     // MARK: Targets and binding
 
+    /// The windows an agent may name: documents only, never an app's floating palettes or the phantom
+    /// helpers it does not show to Accessibility (while the app has a document to offer instead).
+    func windows() -> [HandsWindows.Info] {
+        let all = HandsWindows.list()
+        return HandsWindows.documents(all, kinds: HandsWindows.kinds(all))
+    }
+
     func targets() -> [JSONObject] {
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let chrome = chromeHands
         var seenFront = false
-        return HandsWindows.list().compactMap { info -> JSONObject? in
+        return windows().compactMap { info -> JSONObject? in
             guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chrome) == nil else { return nil }
-            var target: JSONObject = ["id": "window:\(info.id)", "surface": "mac", "app": String(info.app.prefix(200)), "on_screen": info.onScreen]
+            var target: JSONObject = ["id": "window:\(info.id)", "surface": "mac", "app": String(info.app.prefix(200)), "on_screen": info.onScreen,
+                                      "width": Int(info.bounds.width.rounded()), "height": Int(info.bounds.height.rounded())]
             if !info.title.isEmpty { target["title"] = String(info.title.prefix(300)) }
             if info.onScreen, info.pid == front, !seenFront { target["active"] = true; seenFront = true }
             return target
@@ -297,7 +307,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             info = found
         } else {
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-            let usable = windows.filter { $0.onScreen && HandsGuard.stop(pid: $0.pid, window: $0.id, title: $0.title, chromeHands: chrome) == nil }
+            // The front document window, never a palette floating over it.
+            let usable = HandsWindows.documents(windows, kinds: HandsWindows.kinds(windows))
+                .filter { $0.onScreen && HandsGuard.stop(pid: $0.pid, window: $0.id, title: $0.title, chromeHands: chrome) == nil }
             guard let found = usable.first(where: { $0.pid == front }) ?? usable.first else { throw Failure(code: "no_window") }
             info = found
         }
@@ -360,6 +372,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     struct Outline {
         var text: String
         var partial: Bool
+        var size: CGSize?
     }
 
     private func line(_ node: HandsNode, ref: String) -> String {
@@ -379,18 +392,21 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         Self.onOwner(bound.pid) { outlineNow(bound, scope: scope, find: find, full: full, maxChars: maxChars) }
     }
 
-    private func outlineNow(_ bound: Bound, scope: AXUIElement?, find: String?, full: Bool, maxChars: Int) -> Outline {
-        refsLock.lock()
-        defer { refsLock.unlock() }
-        refs.nextGeneration()
-        var lines = ["window \"\(HandsAX.clean(bound.title, 80))\" (\(bound.app)) [window:\(bound.id)]"]
-        var chars = lines[0].count
-        var more = 0
-        let want = find.map { HandsAX.clean($0).lowercased() }
-        var included = [ObjectIdentifier: Int]()
-        _ = included
+    /// Sheets and popovers open over the content: shown as their own sections, first, never tangled with
+    /// the document behind them.
+    static let overlayRoles: Set<String> = ["AXSheet", "AXPopover"]
+
+    /// The window's size in points, as Accessibility reports it.
+    private func sizeNow(_ bound: Bound) -> CGSize? { HandsAX.size(HandsAX.attribute(bound.window, kAXSizeAttribute)) }
+
+    /// The outline's lines for one subtree, each indented under its nearest listed ancestor. `skip` leaves a
+    /// node and everything under it out (it is shown elsewhere).
+    private func lines(_ root: AXUIElement, want: String?, full: Bool, budget: TimeInterval,
+                       skip: (HandsNode, Int) -> Bool = { _, _ in false }) -> (lines: [String], partial: Bool) {
+        var out = [String]()
         var depthOf = [HandsRefs.AXElementKey: Int]()
-        let partial = HandsAX.walk(scope ?? bound.window, budget: 0.25) { node, _, parents in
+        let partial = HandsAX.walk(root, budget: budget) { node, depth, parents in
+            if skip(node, depth) { return false }
             let interactive = HandsAX.interactive.contains(node.role)
             var include: Bool
             if let want {
@@ -401,24 +417,122 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             if node.frame.map({ $0.width < 1 || $0.height < 1 }) == true, !node.focused { include = false }
             guard include else { return true }
-            let depth = want != nil ? 0 : (parents.reversed().lazy.compactMap { depthOf[HandsRefs.AXElementKey(element: $0.element)] }.first.map { $0 + 1 } ?? 0)
-            depthOf[HandsRefs.AXElementKey(element: node.element)] = depth
-            let text = String(repeating: "  ", count: min(depth, 8) + 1) + line(node, ref: refs.register(node))
-            if chars + text.count + 1 > maxChars { more += 1; return true }
-            chars += text.count + 1
-            lines.append(text)
+            let level = want != nil ? 0 : (parents.reversed().lazy.compactMap { depthOf[HandsRefs.AXElementKey(element: $0.element)] }.first.map { $0 + 1 } ?? 0)
+            depthOf[HandsRefs.AXElementKey(element: node.element)] = level
+            out.append(String(repeating: "  ", count: min(level, 8) + 1) + line(node, ref: refs.register(node)))
             return true
         }
-        if more > 0 { lines.append("… \(more) more (narrow with find or scope)") }
-        if lines.count == 1 { lines.append(want != nil ? "  (nothing matches)" : "  (no controls Foveo can see in this window)") }
-        return Outline(text: lines.joined(separator: "\n"), partial: partial || more > 0)
+        return (out, partial)
+    }
+
+    private func outlineNow(_ bound: Bound, scope: AXUIElement?, find: String?, full: Bool, maxChars: Int) -> Outline {
+        refsLock.lock()
+        defer { refsLock.unlock() }
+        refs.nextGeneration()
+        var header = "window \"\(HandsAX.clean(bound.title, 80))\" (\(bound.app)) [window:\(bound.id)]"
+        if let size = sizeNow(bound) { header += " \(Int(size.width.rounded()))×\(Int(size.height.rounded())) pt" }
+        let want = find.map { HandsAX.clean($0).lowercased() }
+        var overlays = [AXUIElement]()
+        let main = lines(scope ?? bound.window, want: want, full: full, budget: 0.25) { node, depth in
+            guard scope == nil, depth > 0, Self.overlayRoles.contains(node.axRole) else { return false }
+            overlays.append(node.element)
+            return true
+        }
+        var partial = main.partial
+        var sections = [(title: String, lines: [String])]()
+        if scope == nil {
+            for sheet in HandsAX.attribute(bound.window, "AXSheets") as? [AXUIElement] ?? [] where !overlays.contains(where: { CFEqual($0, sheet) }) {
+                overlays.append(sheet)
+            }
+            for overlay in overlays.prefix(4) {
+                guard let node = HandsAX.node(overlay) else { continue }
+                let kind = node.axRole == "AXPopover" ? "popover" : "sheet"
+                let found = lines(overlay, want: want, full: full, budget: 0.15)
+                partial = partial || found.partial
+                sections.append(("\(kind)\(node.name.isEmpty ? "" : " \"\(HandsAX.clean(node.name, 60))\"") (open on top: answer or close it before the window behind)", found.lines))
+            }
+            // The app's own floating palettes (Freeform's pen tools): their controls act on this window.
+            for palette in palettesNow(bound).prefix(4) {
+                let found = lines(palette.element, want: want, full: full, budget: 0.15)
+                partial = partial || found.partial
+                guard !found.lines.isEmpty else { continue }
+                let title = palette.title.isEmpty ? "" : " \"\(HandsAX.clean(palette.title, 60))\""
+                sections.append(("palette\(title) [window:\(palette.id)] (a floating tool palette of \(bound.app))", found.lines))
+            }
+        }
+        var out = [header]
+        var chars = header.count
+        var more = 0
+        let add = { (text: String) in
+            if chars + text.count + 1 > maxChars { more += 1; return }
+            chars += text.count + 1
+            out.append(text)
+        }
+        for section in sections {
+            add(section.title)
+            section.lines.forEach(add)
+        }
+        if !sections.isEmpty { add("window content") }
+        main.lines.forEach(add)
+        if more > 0 { out.append("… \(more) more (narrow with find or scope)") }
+        if main.lines.isEmpty, sections.allSatisfy(\.lines.isEmpty) {
+            out.append(want != nil ? "  (nothing matches)" : "  (no controls Foveo can see in this window)")
+        }
+        return Outline(text: out.joined(separator: "\n"), partial: partial || more > 0, size: sizeNow(bound))
+    }
+
+    /// The app's floating palettes on this Space, by Accessibility. Never Foveo's own pill: in Foveo's own
+    /// sample window only the windows Hands may drive count.
+    private func palettesNow(_ bound: Bound) -> [(id: CGWindowID, element: AXUIElement, title: String)] {
+        let app = AXUIElementCreateApplication(bound.pid)
+        HandsAX.setTimeout(app)
+        return (HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { window in
+            guard let id = HandsAX.windowID(window), id != bound.id, bound.pid != getpid() || HandsGuard.isOwnAllowed(id),
+                  HandsWindows.paletteSubroles.contains(HandsAX.string(window, kAXSubroleAttribute) ?? "") else { return nil }
+            return (id, window, HandsAX.string(window, kAXTitleAttribute) ?? "")
+        }
+    }
+
+    /// Same-app windows whose elements a plan bound to this window may use: palettes, sheets and popovers,
+    /// never another document or dialog window of the app.
+    private func companions(_ bound: Bound) -> Set<CGWindowID> {
+        let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        let subroles = Self.onOwner(bound.pid) { HandsWindows.subroles(bound.pid) }
+        return HandsWindows.companions(of: bound.id, pid: bound.pid, rows: rows, subroles: subroles)
+            .filter { bound.pid != getpid() || HandsGuard.isOwnAllowed($0) }
+    }
+
+    /// A ref's element is in this window, or one of its companions.
+    private func belongs(_ element: AXUIElement, to bound: Bound) -> Bool {
+        guard let window = HandsAX.windowID(element), window != bound.id else { return true }
+        return HandsAX.pid(element) == bound.pid && companions(bound).contains(window)
+    }
+
+    /// Every control in the window (and its palettes) with this fingerprint, for a ref whose element the app
+    /// rebuilt. A search cut short cannot show a match is the only one, so it finds nothing (the ref is stale).
+    private func relocateNow(_ fingerprint: String, in bound: Bound) -> [HandsNode] {
+        var found = [HandsNode]()
+        var partial = false
+        for root in [bound.window] + palettesNow(bound).map(\.element) {
+            partial = HandsAX.walk(root, budget: 0.3) { node, _, _ in
+                if node.fingerprint == fingerprint { found.append(node) }
+                return found.count < 2
+            } || partial
+            if found.count > 1 { break }
+        }
+        return partial && found.count < 2 ? [] : found
+    }
+
+    /// A ref from an earlier look, found again by identity if the app rebuilt its element. On the owner thread.
+    private func resolveRefNow(_ ref: String, in bound: Bound) -> Result<HandsNode, HandsRefs.Failure> {
+        refsLock.withLock { refs.resolve(ref, relocate: { self.relocateNow($0, in: bound) }) }
     }
 
     private func look(_ input: JSONObject) throws -> JSONObject {
         let bound = try bind(input["target"] as? String, bringForward: true)
         var scope: AXUIElement?
         if let ref = input["scope"] as? String {
-            switch Self.onOwner(bound.pid, { refsLock.withLock { refs.resolve(ref) } }) {
+            switch Self.onOwner(bound.pid, { resolveRefNow(ref, in: bound) }) {
             case .success(let node): scope = node.element
             case .failure(let failure): throw Failure(code: failure.rawValue)
             }
@@ -427,7 +541,52 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let result = outline(bound, scope: scope, find: input["find"] as? String, full: input.string("detail") == "full", maxChars: maxChars)
         var out: JSONObject = ["generation": refsLock.withLock { refs.generation }, "binding": bound.binding, "outline": result.text]
         if result.partial { out["partial"] = true }
+        if let size = result.size {
+            out["width"] = Int(size.width.rounded())
+            out["height"] = Int(size.height.rounded())
+        }
+        if let request = HandsShot.Request(input["image"]) {
+            switch picture(bound, request) {
+            case .success(let image): out["image"] = image
+            case .failure(let failure): out["outline"] = result.text + "\n" + failure.note
+            }
+        }
         return out
+    }
+
+    /// The window (or a crop around one ref) as a JPEG data URL, password fields blacked out.
+    private func picture(_ bound: Bound, _ request: HandsShot.Request) -> Result<String, HandsShot.Failure> {
+        guard CGPreflightScreenCaptureAccess() else { return .failure(.screenRecording) }
+        guard let frame = windowFrame(bound) else { return .failure(.notOnScreen) }
+        var crop: CGRect?
+        if case .crop(let ref) = request {
+            guard case .success(let node) = Self.onOwner(bound.pid, { resolveRefNow(ref, in: bound) }), let box = node.frame else {
+                return .failure(.cropGone)
+            }
+            crop = box
+        }
+        guard let area = HandsShot.area(window: frame, crop: crop) else { return .failure(.cropGone) }
+        // Every password field in the window and its palettes, read just before the capture. Only those
+        // windows go in the picture, so nothing in it went unchecked.
+        let (masks, windows, complete): ([CGRect], Set<CGWindowID>, Bool) = Self.onOwner(bound.pid) {
+            var masks = [CGRect]()
+            var unframed = false
+            var partial = false
+            let palettes = palettesNow(bound)
+            for root in [bound.window] + palettes.map(\.element) {
+                let cut = HandsAX.walk(root, budget: 1.0, maxNodes: 20_000, strict: true) { node, _, _ in
+                    if node.secure {
+                        if let box = node.frame { masks.append(box) } else { unframed = true }
+                    }
+                    return true
+                }
+                partial = partial || cut
+            }
+            return (masks, Set([bound.id] + palettes.map(\.id)), !partial && !unframed)
+        }
+        // Any part of the window that could not be read might hold a password field: no picture.
+        guard complete else { return .failure(.unchecked) }
+        return HandsShot.capture(window: bound.id, pid: bound.pid, windows: windows, area: area, masks: masks)
     }
 
     // MARK: Resolving targets at the moment a step runs
@@ -448,18 +607,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private func resolveNow(_ target: JSONObject, in bound: Bound) -> Resolved {
         if let ref = target["ref"] as? String {
-            let result = refsLock.withLock { refs.resolve(ref) }
-            switch result {
+            switch resolveRefNow(ref, in: bound) {
             case .success(let node):
-                if let window = HandsAX.windowID(node.element), window != bound.id { return .failed("stale_ref", candidates: []) }
+                if !belongs(node.element, to: bound) { return .failed("stale_ref", candidates: []) }
                 return .node(node, ref: ref)
             case .failure(let failure): return .failed(failure.rawValue, candidates: [])
             }
         }
-        var root = bound.window
+        // The window and its floating palettes, or only inside `within`.
+        var roots = [bound.window] + palettesNow(bound).map(\.element)
         if let within = target["within"] as? String {
-            switch refsLock.withLock({ refs.resolve(within) }) {
-            case .success(let node): root = node.element
+            switch resolveRefNow(within, in: bound) {
+            case .success(let node): roots = [node.element]
             case .failure(let failure): return .failed(failure.rawValue, candidates: [])
             }
         }
@@ -467,20 +626,24 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if let role = target["role"] as? String {
             let roles = Self.aliases[role] ?? [role]
             let want = HandsAX.clean(target.string("name")).lowercased()
-            HandsAX.walk(root, budget: 0.4) { node, _, _ in
-                guard roles.contains(node.role) else { return true }
-                let name = node.name.lowercased()
-                if name == want { exact.append(node) } else if !want.isEmpty, name.contains(want) { partial.append(node) }
-                return true
+            for root in roots {
+                HandsAX.walk(root, budget: 0.4) { node, _, _ in
+                    guard roles.contains(node.role) else { return true }
+                    let name = node.name.lowercased()
+                    if name == want { exact.append(node) } else if !want.isEmpty, name.contains(want) { partial.append(node) }
+                    return true
+                }
             }
         } else {
             let want = HandsAX.clean(target.string("text")).lowercased()
             var matches = [(HandsNode, [HandsNode])]()
-            HandsAX.walk(root, budget: 0.4) { node, _, parents in
-                if node.name.lowercased().contains(want) || (node.valueText?.lowercased().contains(want) ?? false) {
-                    matches.append((node, parents))
+            for root in roots {
+                HandsAX.walk(root, budget: 0.4) { node, _, parents in
+                    if node.name.lowercased().contains(want) || (node.valueText?.lowercased().contains(want) ?? false) {
+                        matches.append((node, parents))
+                    }
+                    return true
                 }
-                return true
             }
             // Keep the deepest matches, lifted to the control that holds them.
             let keys = Set(matches.map { HandsRefs.AXElementKey(element: $0.0.element) })
@@ -616,8 +779,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     ]
 
     private func show(_ mode: HandsHUDState.Mode, intent: String, step: String, target: CGRect? = nil, ripple: Bool = false,
-                      backTo: String? = nil, pointer: String? = nil) {
-        let state = HandsHUDState(mode: mode, intent: intent, step: step, target: target, ripple: ripple, backTo: backTo, pointerNote: pointer)
+                      backTo: String? = nil, note: String? = nil) {
+        let state = HandsHUDState(mode: mode, intent: intent, step: step, target: target, ripple: ripple, backTo: backTo, note: note)
         DispatchQueue.main.async { [weak self] in
             guard let self, let hud = self.hud else { return }
             hud.show(state)
@@ -647,13 +810,24 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
     }
 
-    private func askText(_ step: JSONObject, _ name: String?, app: String) -> String {
+    /// What a question in the pill is about, as a short phrase: "press Enter in Notes".
+    private func askWhat(_ step: JSONObject, _ name: String?, app: String) -> String {
         if Self.pointerVerbs.contains(step.string("do")) {
             let what = (name ?? "").isEmpty ? "a control" : "\"\(HandsAX.clean(name ?? "", 40))\""
-            return "About to press \(what) in \(app)"
+            return "press \(what) in \(app)"
         }
         let what = label(step, name).replacingOccurrences(of: "Clicking", with: "press").replacingOccurrences(of: "Pressing", with: "press")
-        return "About to \(what.prefix(1).lowercased() + what.dropFirst()) in \(app)"
+        return "\(what.prefix(1).lowercased() + what.dropFirst()) in \(app)"
+    }
+
+    /// Why a step asks first, in one sentence. `returnWhy`: what a Return key would do here, if it sends.
+    private func askWhy(_ step: JSONObject, _ node: HandsNode?, pointerSubmit: Bool, returnWhy: String?, hubAsked: Bool) -> String {
+        if let returnWhy { return returnWhy }
+        if pointerSubmit || tier(step, node) == "submit" {
+            let name = node?.name ?? HandsRules.targetLabel(step)
+            return "It would press \(name.isEmpty ? "a control" : "\"\(HandsAX.clean(name, 40))\""), and sending, paying or deleting asks first."
+        }
+        return hubAsked ? "Hands settings ask before each step on this app or site." : "Sending, paying or deleting asks first."
     }
 
     /// Sleeps in short slices; false the moment the gate leaves running.
@@ -867,13 +1041,23 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 pointerSubmit = true
                 name = control
             }
-            let lateSubmit = (node != nil && tier(step, node) == "submit" || pointerSubmit) && !ask.contains(n)
+            // Return sends only where it lands on a composer or a Send default button: read that now.
+            var returnWhy: String?
+            if verb == "key", HandsRules.isSubmitKey(step.string("key")), let bound {
+                returnWhy = Self.onOwner(bound.pid) {
+                    HandsReturnContext.read(pid: bound.pid, window: bound.window, target: node?.element, bundle: bound.bundle).why
+                }
+            }
+            let lateSubmit = (node != nil && tier(step, node) == "submit" || pointerSubmit || returnWhy != nil) && !ask.contains(n)
 
-            // Send, delete, pay: ask first.
+            // Send, delete, pay: ask first, saying which step, what it would do and why.
             if ask.contains(n) || lateSubmit {
+                let what = askWhat(step, name, app: bound?.app ?? opening?.name ?? "this Mac")
+                let why = askWhy(step, node, pointerSubmit: pointerSubmit, returnWhy: returnWhy, hubAsked: ask.contains(n))
+                let about: JSONObject = ["what": HandsAX.cap(what), "why": HandsAX.cap(why)]
                 var decision = "ask_human"
                 if approval == "builtin" || lateSubmit {
-                    sink?.event(["kind": "decision.request", "plan_id": planId, "step": n, "do": verb, "tier": "submit"])
+                    sink?.event((["kind": "decision.request", "plan_id": planId, "step": n, "do": verb, "tier": "submit"] as JSONObject).merging(about) { a, _ in a })
                     let waited = mailbox.waitDecision(n, timeout: approval == "builtin" ? 15 : 9 * 60, gate: gate)
                     decision = waited ?? (approval == "builtin" ? "ask_human" : "deny")
                 }
@@ -883,10 +1067,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     break
                 }
                 if decision == "ask_human" {
-                    sink?.event(["kind": "step.asking", "plan_id": planId, "step": n, "do": verb])
+                    // Listening for the answer before anyone hears the question, so none is ever lost.
                     gate.ask()
                     mailbox.beginAsk()
-                    show(.asking, intent: intent, step: askText(step, name, app: bound?.app ?? opening?.name ?? "this Mac"), target: node?.frame.map(Self.cocoa))
+                    sink?.event((["kind": "step.asking", "plan_id": planId, "step": n, "do": verb] as JSONObject).merging(about) { a, _ in a })
+                    show(.asking, intent: intent, step: "Step \(n)/\(steps.count) · About to \(what)", target: node?.frame.map(Self.cocoa), note: why)
                     let answer = mailbox.waitAnswer(timeout: 9 * 60, gate: gate)
                     gate.answered()
                     if answer == "stop" || answer == "timeout" || gate.isStopped {
@@ -911,7 +1096,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let pointer = Self.pointerVerbs.contains(verb)
             let frame = node?.frame.map(Self.cocoa) ?? (pointer ? bound.flatMap(windowFrame).map(Self.cocoa) : nil)
             show(.running, intent: intent, step: "Step \(n)/\(steps.count) · \(label(step, name ?? opening?.name))", target: frame, backTo: backTo,
-                 pointer: pointer ? "Foveo is using the pointer" : nil)
+                 note: pointer ? "Foveo is using the pointer" : nil)
             guard dwell(pace == "fast" ? 0.04 : 0.32) else { continue }
 
             let started = Date()
@@ -1038,15 +1223,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             context = "No window Foveo can use came forward. Check hands_status for targets."
         }
         if let bound, let settle { Self.onOwner(bound.pid) { settle.end() } }
+        // A finished plan leaves a calm pill for a while, so the agent's next plan carries on in place
+        // instead of a "Done" that flashes, vanishes and pops back up.
         if final.status == "done" {
-            show(.done, intent: "Done", step: "\(steps.count) step\(steps.count == 1 ? "" : "s")", backTo: backTo)
+            show(.idle, intent: "Ready for the next step", step: "Finished: \(HandsAX.clean(intent, 60))", backTo: backTo)
         } else if handback {
             show(.handback, intent: "Your turn", step: "Foveo does not type passwords.", backTo: backTo)
         } else {
             let text = (Self.reasonText[final.reason] ?? "").replacingOccurrences(of: " Fresh refs:", with: "").replacingOccurrences(of: " Use one of these refs:", with: "")
             show(.stopped, intent: final.status == "stopped_by_user" ? "Stopped" : "Stopped · Your turn", step: text, backTo: backTo)
         }
-        DispatchQueue.main.async { [weak self] in self?.hud?.hide(after: backTo == nil ? 2.2 : 8) }
+        let linger = final.status == "done" ? HandsHUDLifecycle.linger : (backTo == nil ? 2.2 : 8)
+        DispatchQueue.main.async { [weak self] in self?.hud?.hide(after: linger) }
         return finish(final.status, final.reason, context: context)
     }
 
@@ -1083,8 +1271,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // Listening for the answer before anyone hears the question, so none is ever lost.
         gate.ask()
         mailbox.beginAsk()
-        sink?.event(["kind": "step.asking", "plan_id": planId, "step": step, "do": verb])
-        show(.asking, intent: intent, step: "Let Foveo use \(app) for this plan?")
+        let why = HandsGuard.askFirst(bundle: bundle)
+            ? "\(app) is an ask-first app (terminals, password managers and System Settings)."
+            : "\(app) is on the Hands ask-first list."
+        sink?.event(["kind": "step.asking", "plan_id": planId, "step": step, "do": verb,
+                     "what": HandsAX.cap("use \(app) for this plan"), "why": HandsAX.cap(why)])
+        show(.asking, intent: intent, step: "Let Foveo use \(app) for this plan?", note: why)
         let answer = mailbox.waitAnswer(timeout: 9 * 60, gate: gate)
         gate.answered()
         if answer == "paused" { return .paused }
@@ -1328,11 +1520,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return Outcome(status: "not_run", stop: "secure_field")
             }
             guard liveInput, AXIsProcessTrusted() else { return Outcome(status: "failed", stop: "needs_accessibility") }
+            let before = HandsObserved.read(pid: bound.pid, window: bound.window)
             if let down = synthetic.key(code, down: true, flags: flags) { synthetic.post(down, pid: bound.pid) }
             // A press already sent gets its release, whatever happens in between.
             if let up = synthetic.key(code, down: false, flags: flags) { synthetic.post(up, pid: bound.pid) }
             settle.wait(quiet: settleTime)
-            return Outcome(effect: settle.changed ? "confirmed" : "unverified", interrupted: !gate.isRunning)
+            // Confirmed only by a change Foveo can read; a key on a canvas is honestly just sent.
+            let after = HandsObserved.read(pid: bound.pid, window: bound.window)
+            return Outcome(effect: HandsObserved.effect(before: before, after: after), interrupted: !gate.isRunning)
         case "select":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
             return select(step.string("option"), in: node, bound: bound, settle: settle, quiet: settleTime)
@@ -1363,7 +1558,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             synthetic.post(move)
             gate.anchor(CGPoint(x: frame.midX, y: frame.midY))
             settle.wait(quiet: settleTime)
-            return Outcome(effect: "unverified")
+            return Outcome(effect: "sent")
         case "focus":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
             if node.secure { return Outcome(status: "not_run", stop: "secure_field") }
@@ -1414,7 +1609,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         settle.wait(quiet: quiet)
         let after = HandsAX.node(element)?.valueText ?? ""
-        return Outcome(effect: after.contains(text) ? "confirmed" : "unverified")
+        return Outcome(effect: after.contains(text) ? "confirmed" : "sent")
     }
 
     /// A control that ignores AXPress: a real click, announced, from the pointer the person can see.
@@ -1428,10 +1623,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             app.activate()
             AXUIElementPerformAction(bound.window, kAXRaiseAction as CFString)
             show(.running, intent: "Using the pointer", step: "Clicking \"\(HandsAX.clean(node.name, 40))\" in \(bound.app)",
-                 target: Self.cocoa(frame), backTo: backTo, pointer: "Foveo is using the pointer")
+                 target: Self.cocoa(frame), backTo: backTo, note: "Foveo is using the pointer")
             Thread.sleep(forTimeInterval: 0.25)
         }
         guard gate.isRunning, let move = synthetic.move(to: point) else { return Outcome(status: "not_run", interrupted: true) }
+        let before = HandsObserved.read(pid: bound.pid, window: bound.window)
         synthetic.post(move)
         gate.anchor(point)
         Thread.sleep(forTimeInterval: 0.03)
@@ -1440,7 +1636,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         Thread.sleep(forTimeInterval: 0.03)
         if let up = synthetic.mouse(.leftMouseUp, at: point) { synthetic.post(up) }
         settle.wait(quiet: quiet)
-        return Outcome(effect: settle.changed ? "confirmed" : "unverified", interrupted: !gate.isRunning)
+        let gone = HandsAX.isGone(node.element)
+        let after = HandsObserved.read(pid: bound.pid, window: bound.window)
+        return Outcome(effect: gone ? "confirmed" : HandsObserved.effect(before: before, after: after), interrupted: !gate.isRunning)
     }
 
     /// The name of a send, delete or pay control a gesture would press or release on, if any: the points where
@@ -1536,19 +1734,30 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         let duration = step["duration_ms"] as? Int ?? (verb == "drag" ? 400 : 600)
         let path = verb == "click_at" ? anchors : HandsPointer.path(through: anchors, count: HandsPointer.samples(duration: duration, points: anchors.count))
-        // Everything the pointer will touch must show in this window.
-        let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        // Everything the pointer will touch must show in this window, or in one of the app's own palettes
+        // over it (Freeform's pen tools). Another app's window, or another document or dialog of the same
+        // app, covers it: say which, and where.
+        let own = self.companions(bound)
+        let security: (pid_t) -> Bool = { HandsGuard.systemSecurity.contains(HandsWindows.bundleID($0)) }
+        let cover: (CGPoint, [[String: Any]]) -> HandsWindows.Cover = { point, rows in
+            HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid, companions: own, security: security)
+        }
+        let onScreen = { HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)) }
+        let rows = onScreen()
         for point in path {
             if gate.pillContains(point) { return Outcome(status: "failed", stop: "occluded", detail: "Foveo's pill covers part of that path.") }
-            let owner = HandsWindows.owner(at: point, in: rows, me: getpid()) { HandsGuard.systemSecurity.contains(HandsWindows.bundleID($0)) }
-            if let owner, HandsGuard.systemSecurity.contains(HandsWindows.bundleID(owner.pid)) { return Outcome(status: "not_run", stop: "system_security") }
-            // Another window of the same app over it counts as covered too.
-            guard owner?.pid == bound.pid, owner?.id == bound.id else { return Outcome(status: "failed", stop: "occluded") }
+            switch cover(point, rows) {
+            case .clear: continue
+            case .security: return Outcome(status: "not_run", stop: "system_security")
+            case .covered(let blocker): return Outcome(status: "failed", stop: "occluded", detail: blocker.describe(over: frame))
+            case .missing: return Outcome(status: "failed", stop: "window_hidden")
+            }
         }
         // And again before every event: a window that opens mid-stroke stops it, and the button is released.
         let clear: (CGPoint) -> Bool = { [gate] point in
-            !gate.pillContains(point) && HandsWindows.owner(at: point).map { $0.id == bound.id && $0.pid == bound.pid } == true
+            !gate.pillContains(point) && cover(point, onScreen()) == .clear
         }
+        let before = Self.onOwner(bound.pid) { HandsObserved.read(pid: bound.pid, window: bound.window) }
 
         let post: (CGEvent) -> Void = { [synthetic, gate] event in
             synthetic.post(event)
@@ -1571,7 +1780,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return Outcome(status: "failed", stop: "occluded", detail: "Something came over the window during the gesture. Foveo stopped and let go of the button.")
         case .completed:
             settle.wait(quiet: quiet)
-            return Outcome(effect: settle.changed ? "confirmed" : "unverified", interrupted: !gate.isRunning)
+            // A stroke on a canvas changes nothing Accessibility reads: it was sent, and a look with an image
+            // shows what it drew.
+            let after = Self.onOwner(bound.pid) { HandsObserved.read(pid: bound.pid, window: bound.window) }
+            return Outcome(effect: HandsObserved.effect(before: before, after: after), interrupted: !gate.isRunning)
         }
     }
 

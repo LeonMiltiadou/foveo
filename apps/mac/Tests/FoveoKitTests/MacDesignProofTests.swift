@@ -244,11 +244,11 @@ struct MacDesignProofTests {
             ("running", HandsHUDState(mode: .running, intent: "Fill in the sign-up form", step: "Step 3/5 · Clicking \u{201C}Save\u{201D}")),
             ("paused", HandsHUDState(mode: .paused(byYou: true), intent: "Paused - you have control",
                                      step: "Resume when you are ready.")),
-            ("asking", HandsHUDState(mode: .asking, intent: "Fill in the sign-up form",
-                                     step: "Allow pressing \u{201C}Submit\u{201D} in Mail?")),
+            ("asking", HandsHUDState(mode: .asking, intent: "Reply to Sam",
+                                     step: "Step 3/4 · About to press Enter in Messages", note: "Return sends what is typed here.")),
             ("handback", HandsHUDState(mode: .running, intent: "Rename the draft", step: "Step 2/4 · Typing a name",
-                                       backTo: "Notes", pointerNote: "Foveo is using the pointer")),
-            ("done", HandsHUDState(mode: .done, intent: "Fill in the sign-up form", step: "Done · 5 steps")),
+                                       backTo: "Notes", note: "Foveo is using the pointer")),
+            ("idle", HandsHUDState(mode: .idle, intent: "Ready for the next step", step: "Finished: Fill in the sign-up form")),
         ]
         for (name, state) in pills {
             try await render(HandsProof { HandsPillView(state: state) }, "hands-pill-\(name)", CGSize(width: 620, height: 120), output)

@@ -770,7 +770,8 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
   const tab = await pickTab(command.input.target);
   if (blocked(tab.url)) throw new Error('browser_page');
   const input = command.input;
-  const wantImage = input.image !== undefined && input.image !== 'none';
+  // true is the whole window, like "window"; false is none.
+  const wantImage = input.image !== undefined && input.image !== 'none' && input.image !== false;
   const composed = await compose(tab, {
     scope: input.scope, find: input.find, detail: input.detail, maxChars: (input.max_tokens ?? 1200) * 4,
   });
