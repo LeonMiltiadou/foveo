@@ -149,6 +149,23 @@ struct HandsFlowTests {
         #expect(HandsWindows.documents([save], kinds: [2: .sheet]).isEmpty)
     }
 
+    @Test func aSheetsWindowIsFoundWhereTheSheetIs() {
+        func row(_ id: Int, pid: Int = 8, _ bounds: CGRect, layer: Int = 0) -> [String: Any] {
+            [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid, kCGWindowLayer as String: layer,
+             kCGWindowBounds as String: bounds.dictionaryRepresentation as NSDictionary]
+        }
+        let document = CGRect(x: 100, y: 100, width: 600, height: 400)
+        let sheet = CGRect(x: 150, y: 128, width: 500, height: 300)
+        let rows = [row(1, document), row(2, sheet), row(3, pid: 9, sheet), row(4, sheet, layer: 3)]
+        // The unlisted window of the same app at the sheet's frame; never the document, another app or a menu.
+        #expect(HandsWindows.sheetWindow(at: sheet, pid: 8, rows: rows, listed: [1]) == 2)
+        // A sheet window whose bounds differ a little (a shadow, an animation) still holds the sheet's middle.
+        let shifted = [row(1, document), row(2, sheet.insetBy(dx: -12, dy: -6))]
+        #expect(HandsWindows.sheetWindow(at: sheet, pid: 8, rows: shifted, listed: [1]) == 2)
+        // Nothing unlisted there: no sheet window, rather than the document behind.
+        #expect(HandsWindows.sheetWindow(at: sheet, pid: 8, rows: [row(1, document)], listed: [1]) == nil)
+    }
+
     // MARK: Fast in Settings is fast
 
     @Test func aPlanWithNoPaceFollowsThePerson() {

@@ -442,20 +442,58 @@ enum HandsWindows {
         return out
     }
 
-    /// The window numbers of the sheets attached to this window (macOS gives each sheet its own).
-    static func sheetIDs(of window: AXUIElement) -> Set<CGWindowID> {
+    /// The window numbers of the sheets attached to this window. macOS gives each sheet a window of its own,
+    /// but Accessibility often reports the parent's number for it: then the sheet's window is the one of the
+    /// app's on-screen windows that Accessibility does not list and that lies where the sheet is.
+    static func sheetIDs(of window: AXUIElement, pid: pid_t, rows: [[String: Any]]? = nil, listed: Set<CGWindowID>? = nil) -> Set<CGWindowID> {
+        let sheets = HandsAX.attribute(window, "AXSheets") as? [AXUIElement] ?? []
+        guard !sheets.isEmpty else { return [] }
         let own = HandsAX.windowID(window)
-        return Set((HandsAX.attribute(window, "AXSheets") as? [AXUIElement] ?? []).compactMap(HandsAX.windowID).filter { $0 != own })
+        let rows = rows ?? self.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        let listed = listed ?? Set(subroles(pid).keys)
+        var out = Set<CGWindowID>()
+        for sheet in sheets {
+            if let id = HandsAX.windowID(sheet), id != own {
+                out.insert(id)
+                continue
+            }
+            guard let origin = HandsAX.point(HandsAX.attribute(sheet, kAXPositionAttribute)),
+                  let size = HandsAX.size(HandsAX.attribute(sheet, kAXSizeAttribute)),
+                  let id = sheetWindow(at: CGRect(origin: origin, size: size), pid: pid, rows: rows, listed: listed.union(own.map { [$0] } ?? []))
+            else { continue }
+            out.insert(id)
+        }
+        return out
+    }
+
+    /// The app's on-screen window that shows a sheet with this frame (global points, top-left origin): the
+    /// one Accessibility does not list whose bounds match the frame, or failing that hold its middle.
+    static func sheetWindow(at frame: CGRect, pid: pid_t, rows: [[String: Any]], listed: Set<CGWindowID>) -> CGWindowID? {
+        let candidates: [(CGWindowID, CGRect)] = rows.compactMap { entry in
+            guard let id = (entry[kCGWindowNumber as String] as? Int).map(CGWindowID.init), !listed.contains(id),
+                  (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid, entry[kCGWindowLayer as String] as? Int ?? 0 == 0,
+                  let bounds = (entry[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) })
+            else { return nil }
+            return (id, bounds)
+        }
+        let close = { (a: CGFloat, b: CGFloat) in abs(a - b) <= 4 }
+        if let exact = candidates.first(where: { close($0.1.minX, frame.minX) && close($0.1.minY, frame.minY)
+            && close($0.1.width, frame.width) && close($0.1.height, frame.height) }) { return exact.0 }
+        return candidates.filter { $0.1.contains(CGPoint(x: frame.midX, y: frame.midY)) }
+            .min { $0.1.width * $0.1.height < $1.1.width * $1.1.height }?.0
     }
 
     /// Each sheet of the app's windows, by its window number: the window it is attached to.
     static func sheets(_ pid: pid_t) -> [CGWindowID: CGWindowID] {
         let app = AXUIElementCreateApplication(pid)
         HandsAX.setTimeout(app)
+        let windows = HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        let listed = Set(windows.compactMap(HandsAX.windowID))
+        let rows = self.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
         var out = [CGWindowID: CGWindowID]()
-        for window in HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
+        for window in windows {
             guard let id = HandsAX.windowID(window) else { continue }
-            for sheet in sheetIDs(of: window) { out[sheet] = id }
+            for sheet in sheetIDs(of: window, pid: pid, rows: rows, listed: listed) { out[sheet] = id }
         }
         return out
     }

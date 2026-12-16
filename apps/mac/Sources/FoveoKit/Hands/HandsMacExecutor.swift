@@ -511,7 +511,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func companions(_ bound: Bound) -> Set<CGWindowID> {
         let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
         let subroles = Self.onOwner(bound.pid) { HandsWindows.subroles(bound.pid) }
-        let sheets = Self.onOwner(bound.pid) { HandsWindows.sheetIDs(of: bound.window) }
+        let sheets = Self.onOwner(bound.pid) { HandsWindows.sheetIDs(of: bound.window, pid: bound.pid, rows: rows) }
         return HandsWindows.companions(of: bound.id, pid: bound.pid, rows: rows, subroles: subroles)
             .filter { bound.pid != getpid() || HandsGuard.isOwnAllowed($0) }
             .union(sheets)
@@ -522,7 +522,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func belongs(_ element: AXUIElement, to bound: Bound) -> Bool {
         guard let window = HandsAX.windowID(element), window != bound.id else { return true }
         guard HandsAX.pid(element) == bound.pid else { return false }
-        if HandsWindows.sheetIDs(of: bound.window).contains(window) || HandsAX.isInside(element, bound.window) { return true }
+        if HandsAX.isInside(element, bound.window) || HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(window) { return true }
         return companions(bound).contains(window)
     }
 

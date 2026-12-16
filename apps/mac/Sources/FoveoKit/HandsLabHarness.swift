@@ -165,6 +165,8 @@ package enum HandsLabHarness {
 
         // A sheet shows first, apart from the window behind it.
         let sheet = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 260, height: 90), styleMask: [.titled], backing: .buffered, defer: false)
+        // Titled like TextEdit's Save sheet, so only knowing it is a sheet keeps it out of the window list.
+        sheet.title = "Save"
         let carryOn = NSButton(title: "Continue", target: nil, action: nil)
         carryOn.frame = CGRect(x: 80, y: 25, width: 100, height: 32)
         sheet.contentView = NSView(frame: CGRect(x: 0, y: 0, width: 260, height: 90))
