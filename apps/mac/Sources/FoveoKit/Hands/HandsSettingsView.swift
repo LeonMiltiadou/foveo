@@ -69,6 +69,9 @@ final class HandsSettingsModel: ObservableObject {
     private var timer: Timer?
     private var reading = false
     @Published private(set) var connecting: Set<String> = []
+    /// A Connect link for Foveo for Chrome is being made.
+    @Published private(set) var chromeConnecting = false
+    @Published var chromeNote: String?
 
     static let testPrompt = AgentTestPrompt.text
 
@@ -184,6 +187,33 @@ final class HandsSettingsModel: ObservableObject {
         }
     }
 
+    /// Foveo for Chrome's Connect button: a one-time link from the hub on this Mac, opened in the default browser.
+    func connectChrome() {
+        guard live, Outside.allows("pair-browser") else { return }
+        Task { [weak self] in
+            await self?.connectChrome(mint: {
+                let store = LocalInboxStore(directory: LocalInboxStore.directory)
+                return try await BridgeClient(url: URL(string: BridgeSettings.defaultURL)!, manualToken: "", config: store.config)
+                    .handsConnectURL()
+            }, open: { NSWorkspace.shared.open($0) })
+        }
+    }
+
+    /// Mints the link and opens it. Whatever browser is the default (Chrome, Dia, Arc…) gets it, and the
+    /// row turns to Connected on its own once the extension starts listening.
+    func connectChrome(mint: () async throws -> URL, open: (URL) -> Bool) async {
+        guard !chromeConnecting else { return }
+        chromeConnecting = true
+        defer { chromeConnecting = false }
+        do {
+            let link = try await mint()
+            guard open(link) else { throw BridgeError.unreachable }
+            chromeNote = "Finish in the browser tab that just opened. The link works for five minutes."
+        } catch {
+            chromeNote = "Couldn’t make a Connect link. Check that Hands is on above, then try again."
+        }
+    }
+
     func copyTestPrompt() {
         if live { AgentTestPrompt.copy() }
         promptCopied = true
@@ -252,10 +282,9 @@ struct HandsSettingsView: View {
                                 .buttonStyle(StudioButton(small: true))
                         }
                     }
-                    SettingsRow("Foveo for Chrome", detail: chromeDetail, symbol: "globe") {
-                        status(model.snapshot.chrome == true ? "Connected" : "Not connected", ok: model.snapshot.chrome == true)
-                    }
+                    SettingsRow("Foveo for Chrome", detail: chromeDetail, symbol: "globe") { chromeAccessory }
                 }
+                if let chromeNote = model.chromeNote, model.snapshot.chrome != true { note(chromeNote) }
                 SettingsGroup("Pace") {
                     SettingsRow("How fast Foveo moves", detail: model.pace == "calm"
                                 ? "Calm pauses before each step so you can follow along. Agents cannot speed it up."
@@ -349,11 +378,24 @@ struct HandsSettingsView: View {
         .background(tint.opacity(0.14), in: Capsule())
     }
 
-    private var chromeDetail: String {
-        switch model.snapshot.chrome {
-        case true?: "Browser tabs go to the extension"
-        default: "Optional. For browser tabs, turn Hands on in the extension"
+    @ViewBuilder private var chromeAccessory: some View {
+        if model.snapshot.chrome == true {
+            status("Connected", ok: true)
+        } else {
+            HStack(spacing: 10) {
+                status("Not connected", ok: false)
+                if model.snapshot.enabled {
+                    Button("Connect") { model.connectChrome() }.buttonStyle(StudioButton(small: true))
+                        .disabled(model.chromeConnecting)
+                }
+            }
         }
+    }
+
+    private var chromeDetail: String {
+        if model.snapshot.chrome == true { return "Browser tabs go to the extension" }
+        return model.snapshot.enabled ? "Optional. Connect lets agents use your browser tabs too"
+            : "Optional. Turn Hands on above, then connect your browser"
     }
 
     private var banner: some View {

@@ -174,6 +174,7 @@ export type RuntimeMessage =
   | { type: 'DISCONNECT' }
   | { type: 'HANDS_STATE' }
   | { type: 'HANDS_SET'; enabled: boolean }
+  | { type: 'HANDS_CONNECT'; bridgeUrl: string; nonce: string }
   | { type: 'HANDS_STOP' };
 
 /** What the post-send pill needs from the hub about one batch. */

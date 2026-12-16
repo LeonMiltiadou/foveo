@@ -11,9 +11,11 @@ import {
 } from '../shared/types';
 import { normalizeServerUrl, parseServerUrl } from '../shared/url';
 import { compositeAnnotatedScreenshot, stackScreenshots } from './compositor';
-import { handsState, initHands, setHandsEnabled, stopActivePlan } from './hands';
+import { connectHands, handsState, initHands, setHandsEnabled, stopActivePlan } from './hands';
 
 const STORAGE_KEY = 'foveoSettings';
+// Generous enough for a Tailscale link still waking up with the Mac, short enough that the popup never hangs.
+const HEALTH_TIMEOUT_MS = 4000;
 const ORIGIN_TARGET_KEY_PREFIX = 'foveoOriginTarget:';
 
 async function loadSettings(): Promise<ExtensionSettings> {
@@ -52,7 +54,7 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
   try {
     const res = await fetch(`${settings.serverUrl}/health`, {
       redirect: 'error',
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
       method: 'GET',
       headers: {
         'X-Foveo-Token': settings.token,
@@ -626,6 +628,20 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
       case 'HANDS_STOP':
         sendResponse({ ok: stopActivePlan() });
         return;
+
+      case 'HANDS_CONNECT': {
+        // Only the Connect page served by Foveo on this computer may connect Hands this way. Eyes is untouched.
+        const bridgeUrl = parseServerUrl(message.bridgeUrl);
+        const page = sender.url ? new URL(sender.url) : undefined;
+        if (!bridgeUrl || !page || sender.tab?.id === undefined || page.origin !== new URL(bridgeUrl).origin ||
+            !page.pathname.endsWith('/pair')) {
+          sendResponse({ ok: false, error: 'Open the Connect link from Foveo on this computer.' });
+          return;
+        }
+        const result = await connectHands(bridgeUrl, message.nonce);
+        sendResponse(result.enabled && !result.error ? { ok: true } : { ok: false, error: result.error ?? 'Foveo did not turn Hands on.' });
+        return;
+      }
 
       case 'CLEAR_BRIDGE_PINS': {
         const settings = await loadSettings();

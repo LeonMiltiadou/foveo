@@ -10,6 +10,7 @@ const EXTENSION_ORIGIN = /^chrome-extension:\/\/([a-p]{32})$/;
 const EXECUTOR_LABEL = 'Foveo for Chrome';
 const EXECUTOR_TTL_MS = 30 * 86_400_000;
 const FORWARD_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'forwarded', 'x-real-ip', 'tailscale-user-login', 'tailscale-user-name'];
+const ENROLL_PATH = '/v1/hands/executor/enroll';
 
 export interface HandsRouteContext {
   hub: HandsHub;
@@ -17,6 +18,8 @@ export interface HandsRouteContext {
   verifyAdmin: (token: string | undefined) => boolean;
   /** The bridge is published beyond this machine (a public URL or a non-loopback listener). */
   publicMode: boolean;
+  /** Spends a single-use Connect link minted by `POST /pair/create {"mode":"hands"}`. */
+  redeemHandsLink: (nonce: unknown) => { ok: true } | { ok: false; reason: 'invalid' | 'expired' };
 }
 
 /** True when a request came straight from this machine, not through a proxy or a tunnel. */
@@ -74,6 +77,25 @@ function need(principal: Principal, ...scopes: Array<Scope | 'admin'>): void {
   if (!ok) throw new HandsError(403, 'scope', `This token lacks ${scopes.join(' or ')}.`, { need: scopes });
 }
 
+/** The Host header names this machine's loopback listener, so a rebinding DNS name never reaches a Connect link. */
+function loopbackHost(req: http.IncomingMessage, url: URL): boolean {
+  const host = req.headers.host?.toLowerCase();
+  return ['127.0.0.1', 'localhost', '[::1]'].some((name) => host === `${name}:${url.port}`);
+}
+
+/**
+ * Turns Hands on for Foveo for Chrome: pins the extension that asked and issues its executor token,
+ * replacing any earlier one. Reached only by the admin token or a Connect link, and only from an extension.
+ */
+function enroll(ctx: HandsRouteContext, tokens: HandsTokens, res: http.ServerResponse, origin: string, extensionId: string): void {
+  for (const old of tokens.list()) if (old.label === EXECUTOR_LABEL) tokens.revoke(old.id);
+  writePolicy(ctx.store, { enabled: true, pinnedExtensionId: extensionId });
+  const created = tokens.create({ scopes: ['hands:executor'], ttl_ms: EXECUTOR_TTL_MS, label: EXECUTOR_LABEL });
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Vary', 'Origin');
+  send(res, 201, { ok: true, token: created.token, expires_at: created.expires_at, extension_id: extensionId });
+}
+
 /** New work is admitted only if Hands is still on once the whole body has arrived. */
 function admitted(hub: HandsHub): void {
   if (!hub.policy().enabled) throw new HandsError(403, 'hands_off');
@@ -95,7 +117,7 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
     if (origin !== undefined) {
       // Browsers never reach the driver routes. The executor channel takes exactly the pinned extension.
       const pinned = policy.pinnedExtensionId ? `chrome-extension://${policy.pinnedExtensionId}` : undefined;
-      const enrolling = path === '/v1/hands/executor/enroll' && EXTENSION_ORIGIN.test(origin);
+      const enrolling = path === ENROLL_PATH && EXTENSION_ORIGIN.test(origin);
       if (!enrolling && (!executorRoute || origin !== pinned)) throw new HandsError(403, 'origin_refused');
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
@@ -110,6 +132,23 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
 
     const token = bearer(req);
     const tokens = new HandsTokens(ctx.store);
+    if (method === 'POST' && path === ENROLL_PATH && token === undefined) {
+      // Foveo for Mac's Connect button: a single-use link minted on this machine stands in for the admin
+      // token, so Chrome gets only its executor token and Eyes stays paired wherever it is.
+      if (ctx.publicMode || !isLocalRequest(req) || !loopbackHost(req, url)) {
+        throw new HandsError(403, 'remote_refused', 'Connect links work only on this computer.');
+      }
+      const extensionId = EXTENSION_ORIGIN.exec(origin ?? '')?.[1];
+      if (!extensionId) throw new HandsError(403, 'origin_refused', 'Only Foveo for Chrome can turn Hands on this way.');
+      const input = await readBody(req) as { nonce?: unknown } | null;
+      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 1) {
+        throw new HandsError(400, 'invalid_request', 'Send {"nonce": "<link code>"}.');
+      }
+      if (!ctx.redeemHandsLink(input.nonce).ok) {
+        throw new HandsError(401, 'link_expired', 'This Connect link expired or was already used. Click Connect in Foveo again.');
+      }
+      return enroll(ctx, tokens, res, origin!, extensionId);
+    }
     let principal: Principal | undefined;
     if (ctx.verifyAdmin(token)) principal = { kind: 'admin', id: 'admin', scopes: ALL_SCOPES, valid: () => ctx.verifyAdmin(token) };
     else {
@@ -164,7 +203,7 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
       }
     }
 
-    if (method === 'POST' && path === '/v1/hands/executor/enroll') {
+    if (method === 'POST' && path === ENROLL_PATH) {
       // Foveo for Chrome's Hands switch: the person turned Hands on in the popup. Only the admin
       // token (held by a browser paired on this machine) may do this, and only from an extension,
       // so a web page can never turn Hands on or pin itself.
@@ -172,12 +211,7 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
       const extensionId = EXTENSION_ORIGIN.exec(origin ?? '')?.[1];
       if (!extensionId) throw new HandsError(403, 'origin_refused', 'Only Foveo for Chrome can turn Hands on this way.');
       await readBody(req);
-      for (const old of tokens.list()) if (old.label === EXECUTOR_LABEL) tokens.revoke(old.id);
-      writePolicy(ctx.store, { enabled: true, pinnedExtensionId: extensionId });
-      const created = tokens.create({ scopes: ['hands:executor'], ttl_ms: EXECUTOR_TTL_MS, label: EXECUTOR_LABEL });
-      res.setHeader('Access-Control-Allow-Origin', origin!);
-      res.setHeader('Vary', 'Origin');
-      return send(res, 201, { ok: true, token: created.token, expires_at: created.expires_at, extension_id: extensionId });
+      return enroll(ctx, tokens, res, origin!, extensionId);
     }
 
     if (method === 'POST' && path === '/v1/hands/executor/leave') {

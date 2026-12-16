@@ -1142,7 +1142,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     // MARK: Routes (HubRouteProvider)
 
-    private static let forwardHeaders = ["x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip", "tailscale-user-login", "tailscale-user-name"]
+    static let forwardHeaders = ["x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip", "tailscale-user-login", "tailscale-user-name"]
 
     static func response(_ status: Int, _ body: JSONObject) -> HubResponse {
         (try? HubResponse.json(body, status)) ?? HubResponse(status: status)
@@ -1210,7 +1210,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             // Foveo for Chrome's Hands switch: the person turned Hands on in the popup. Only the admin
             // token (held by a browser paired on this machine) may do this, and only from an extension,
             // so a web page can never turn Hands on or pin itself.
-            guard principal.kind == .admin else { throw HandsError(403, "scope", "This token lacks admin.", extra: ["need": ["admin"]]) }
+            // A Connect link from Foveo for Mac (already spent at the door) stands in for the admin token.
+            guard principal.kind == .admin || principal.kind == .connectLink else {
+                throw HandsError(403, "scope", "This token lacks admin.", extra: ["need": ["admin"]])
+            }
             guard let extensionId = HandsOrigin.extensionID(origin: request.headers["origin"]) else {
                 throw HandsError(403, "origin_refused", "Only Foveo for Chrome can turn Hands on this way.")
             }

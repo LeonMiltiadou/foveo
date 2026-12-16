@@ -382,6 +382,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
     if (pathname.startsWith('/v1/hands/')) {
       await handleHandsRequest(req, res, reqUrl, {
         hub: hands, store, publicMode, verifyAdmin: (provided) => verifyToken(token, provided),
+        redeemHandsLink: (nonce) => pairing.redeemHandsNonce(nonce),
       });
       return;
     }
@@ -789,6 +790,29 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       }
 
       if (req.method === 'POST' && pathname === '/pair/create') {
+        const input = await readJsonBody(req).catch(() => ({})) as { mode?: unknown } | null;
+        const mode = input && typeof input === 'object' ? input.mode : undefined;
+        if (mode !== undefined && mode !== 'hands') {
+          sendJson(res, 400, { ok: false, error: 'Expected mode "hands" or no mode' }, origin);
+          return;
+        }
+        if (mode === 'hands') {
+          // A Connect link for Foveo for Chrome's Hands. Only the person's own admin token, asking from this
+          // machine, may make one, and the link always names this machine's loopback address.
+          if (!isAdmin || publicMode || !isLocalRequest(req)) {
+            sendJson(res, 403, { ok: false, error: 'Hands links are made only on this computer.' }, origin);
+            return;
+          }
+          const created = pairing.createHandsNonce();
+          sendJson(res, 201, {
+            ok: true,
+            mode: 'hands',
+            nonce: created.nonce,
+            pairUrl: `http://127.0.0.1:${actualPort}/pair?mode=hands#${created.nonce}`,
+            expiresInMs: created.expiresInMs,
+          }, origin);
+          return;
+        }
         const targetUrl = options.publicUrl ?? bridgeUrl;
         const created = !isAdmin || options.publicUrl
           ? pairing.createBrowserInvite('Browser', targetUrl)
