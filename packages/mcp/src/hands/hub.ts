@@ -100,6 +100,19 @@ export function redact(value: unknown): unknown {
 // ---------- risk tiers from the schema's rules ----------
 
 const TIER_ORDER: readonly string[] = HANDS_RULES.tierOrder;
+
+const countLists = (group: Record<string, readonly string[]>) =>
+  Object.fromEntries(Object.entries(group).map(([name, list]) => [name, list.length]));
+
+/**
+ * The built-in guards as hands_status reports them, next to the person's own ask_apps and deny_apps, so
+ * empty lists there are never read as "nothing is guarded".
+ */
+export const BUILTIN_GUARDS = {
+  hard_stop_apps: countLists(HANDS_RULES.guards.hardStopApps),
+  ask_first_apps: countLists(HANDS_RULES.guards.askFirstApps),
+  note: HANDS_RULES.guards.note,
+};
 const maxTier = (a: Tier, b: Tier): Tier => (TIER_ORDER.indexOf(a) >= TIER_ORDER.indexOf(b) ? a : b);
 const SUBMIT_WORDS = new Set<string>(HANDS_RULES.submitWords);
 const SUBMIT_WORD_VERBS = new Set<string>(HANDS_RULES.submitWordVerbs);
@@ -227,7 +240,7 @@ interface Plan {
   expected_plan_hash?: string;
   binding?: Binding;
   generation?: number;
-  preview?: Array<{ i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier }>;
+  preview?: Array<{ i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean }>;
   verdict?: Verdict;
   askAll?: boolean;
   steps: StepResult[];
@@ -695,6 +708,7 @@ export class HandsHub {
         ask_origins: policy.ask_origins.length,
         deny_apps: policy.deny_apps.length,
         ask_apps: policy.ask_apps.length,
+        builtin_guards: BUILTIN_GUARDS,
       },
       deciders: this.deciders(),
       scopes: [...principal.scopes],
@@ -760,6 +774,7 @@ export class HandsHub {
         ...('target' in step && step.target ? { target: step.target } : {}),
         resolved: resolved?.resolved ?? 'late',
         tier: resolved?.tier ?? 'unknown',
+        ...(resolved?.missing ? { missing: true } : {}),
       };
     });
     plan.plan_hash = sha256(canonicalJson({

@@ -376,7 +376,10 @@ struct HandsDesktopTests {
         #expect(HandsGuard.askFirst(bundle: "com.apple.Terminal"))
         #expect(HandsGuard.askFirst(bundle: "com.github.wez.wezterm"))
         #expect(HandsGuard.askFirst(bundle: "com.apple.systempreferences"))
-        #expect(HandsGuard.askFirst(bundle: "com.1password.1password"))
+        // Password managers are hard stops now, never merely ask-first.
+        #expect(!HandsGuard.askFirst(bundle: "com.1password.1password"))
+        #expect(HandsGuard.stop(app: "com.1password.1password") == .passwordManager)
+        #expect(HandsGuard.askFirst(bundle: "com.apple.MobileSMS"))
         #expect(!HandsGuard.askFirst(bundle: "com.apple.freeform"))
         // Chrome windows belong to Foveo for Chrome only while it is connected; otherwise the agent may use them.
         #expect(HandsGuard.stop(bundle: "com.google.Chrome", own: false, window: 1, title: "YouTube", chromeHands: true) == .browser)

@@ -654,6 +654,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 "ask_origins": (current["ask_origins"] as? [Any])?.count ?? 0,
                 "deny_apps": (current["deny_apps"] as? [Any])?.count ?? 0,
                 "ask_apps": (current["ask_apps"] as? [Any])?.count ?? 0,
+                "builtin_guards": HandsRules.builtinGuards,
             ] as JSONObject,
             "deciders": deciders(),
             "scopes": principal.scopes.filter { $0 != .eyes }.map(\.rawValue).sorted(),
@@ -735,6 +736,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     var entry: JSONObject = ["i": index + 1, "do": step.string("do"),
                                              "resolved": resolved?["resolved"] ?? "late", "tier": resolved?["tier"] ?? "unknown"]
                     if let target = step["target"] { entry["target"] = target }
+                    if resolved?["missing"] as? Bool == true { entry["missing"] = true }
                     return entry
                 }
                 let fingerprints: [JSONObject] = plan.inputSteps.indices.map { index in

@@ -18,6 +18,9 @@ struct HandsNode {
     let identifier: String
     let children: [AXUIElement]
     let titleElement: AXUIElement?
+    /// Its title, description and tooltip together: a menu item or icon button may say "Delete" in any of
+    /// them, so the risk tier reads all three, not only the name shown.
+    var said: String = ""
 
     var secure: Bool { subrole == "AXSecureTextField" || axRole == "AXSecureTextField" }
 
@@ -37,6 +40,14 @@ struct HandsNode {
     /// The whole identity (names are already capped at 200 characters): refs are found again by it, so two
     /// controls that differ only late in their names are never taken for one another.
     var fingerprint: String { [axRole, subrole, identifier, name].joined(separator: "|") }
+
+    /// A tile in a collection or gallery (Freeform's boards, a photo grid). SwiftUI often reports these as
+    /// AXEnabled false although they select and open, so a disabled tile is still pressed. A disabled button
+    /// is not one.
+    var selectableTile: Bool { ["AXCell", "AXGroup", "AXLayoutItem"].contains(axRole) }
+
+    /// Disabled in a way that should stop a step: every control except a selectable tile.
+    var refuses: Bool { !enabled && !selectableTile }
 }
 
 /// Reads the accessibility tree with short messaging timeouts and a wall budget, so a slow or hung app
@@ -94,7 +105,7 @@ enum HandsAX {
         case "AXMenuItem", "AXMenuBarItem": return "menuitem"
         case "AXMenu": return "menu"
         case "AXRow": return "row"
-        case "AXCell": return "cell"
+        case "AXCell", "AXLayoutItem": return "cell"
         case "AXDisclosureTriangle": return "disclosure"
         case "AXColorWell": return "colorwell"
         case "AXSheet": return "dialog"
@@ -190,11 +201,81 @@ enum HandsAX {
             return CGRect(origin: origin, size: size)
         }()
         let secure = subrole == "AXSecureTextField" || axRole == "AXSecureTextField"
+        let said = [at(2), at(3), at(14)].compactMap { $0 as? String }.joined(separator: " ")
         return HandsNode(
             element: element, axRole: axRole, subrole: subrole, role: role(axRole, subrole),
             name: name, value: secure ? nil : at(4), enabled: (at(6) as? Bool) ?? true,
             focused: (at(7) as? Bool) ?? false, frame: frame, identifier: at(10) as? String ?? "",
-            children: children, titleElement: titleElement)
+            children: children, titleElement: titleElement, said: said)
+    }
+
+    /// The parent element, if any.
+    static func parent(_ element: AXUIElement) -> AXUIElement? {
+        guard let parent = attribute(element, kAXParentAttribute), CFGetTypeID(parent as CFTypeRef) == AXUIElementGetTypeID() else { return nil }
+        return (parent as! AXUIElement)
+    }
+
+    /// The app's focused element: the one control that has focus, whatever the others report.
+    static func focusedElement(pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        setTimeout(app)
+        guard let focused = attribute(app, kAXFocusedUIElementAttribute), CFGetTypeID(focused as CFTypeRef) == AXUIElementGetTypeID() else { return nil }
+        return (focused as! AXUIElement)
+    }
+
+    /// Context and pop-up menus the app has open now (never its menu bar). macOS puts an open context menu
+    /// in a window layer of its own, outside every document window, so it is found from the app: an AXMenu
+    /// among the app's children or alone in one of its windows, or the menu around whatever has focus.
+    static func openMenus(pid: pid_t) -> [AXUIElement] {
+        let app = AXUIElementCreateApplication(pid)
+        setTimeout(app)
+        var out = [AXUIElement]()
+        func add(_ menu: AXUIElement) {
+            guard !out.contains(where: { CFEqual($0, menu) }) else { return }
+            out.append(menu)
+        }
+        // A menu sits straight under the app, or (AppKit's context menus) alone in a window of its own.
+        var windows = [AXUIElement]()
+        for child in attribute(app, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+            switch string(child, kAXRoleAttribute) {
+            case "AXMenu": add(child)
+            case "AXWindow": windows.append(child)
+            default: break
+            }
+        }
+        for window in attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] where !windows.contains(where: { CFEqual($0, window) }) {
+            windows.append(window)
+        }
+        for window in windows.prefix(24) {
+            for child in attribute(window, kAXChildrenAttribute) as? [AXUIElement] ?? [] where string(child, kAXRoleAttribute) == "AXMenu" {
+                add(child)
+            }
+        }
+        if var current = focusedElement(pid: pid) {
+            for _ in 0..<12 {
+                let role = string(current, kAXRoleAttribute)
+                if role == "AXMenuBar" { break }
+                if role == "AXMenu" { add(current); break }
+                guard let up = parent(current) else { break }
+                current = up
+            }
+        }
+        // Only a menu that is actually showing: a closed menu keeps no frame on screen.
+        return out.filter { menu in
+            guard let size = size(attribute(menu, kAXSizeAttribute)) else { return false }
+            return size.width >= 1 && size.height >= 1
+        }
+    }
+
+    /// What is on screen at a point (global display points, top-left origin, as CGEvent uses), asked of the
+    /// whole system, never one window: a context menu lives in its own pop-up layer above every window.
+    /// `pid`: ask that app instead (its windows and pop-ups only).
+    static func hit(at point: CGPoint, in pid: pid_t? = nil) -> AXUIElement? {
+        let root = pid.map(AXUIElementCreateApplication) ?? AXUIElementCreateSystemWide()
+        setTimeout(root)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        return hit
     }
 
     /// At most `limit` UTF-16 units (how the schema counts), never splitting a character.
@@ -209,6 +290,13 @@ enum HandsAX {
             used += width
         }
         return out
+    }
+
+    /// The text collapsed to single spaces and cut to `limit` characters (with an ellipsis), and whether it
+    /// was cut, so an outline can say so.
+    static func cut(_ text: String, _ limit: Int) -> (text: String, cut: Bool) {
+        let collapsed = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
+        return collapsed.count > limit ? (String(collapsed.prefix(limit - 1)) + "…", true) : (collapsed, false)
     }
 
     static func clean(_ text: String, _ limit: Int = 200) -> String {
@@ -289,7 +377,19 @@ final class HandsRefs {
         return "g\(generation):e\(number)"
     }
 
-    enum Failure: String, Error { case staleRef = "stale_ref", notFound = "not_found", ambiguous = "ambiguous_target" }
+    /// unknown_ref: no look ever gave that ref (a typo or a made-up number). stale_ref: a look gave it, and its
+    /// control is gone or changed since.
+    enum Failure: String, Error {
+        case unknownRef = "unknown_ref", staleRef = "stale_ref", notFound = "not_found", ambiguous = "ambiguous_target"
+    }
+
+    /// Whether a look of this executor ever issued that ref. A look still kept knows exactly what it gave;
+    /// one already let go can only be checked against the numbers handed out so far.
+    private func issued(_ gen: Int, _ number: Int) -> Bool {
+        guard gen >= 1, gen <= generation, number >= 1, number < next else { return false }
+        if let kept = fingerprints[gen] { return kept[number] != nil }
+        return true
+    }
 
     /// A fingerprint that names one control: it has an identifier or a name, not only a role.
     static func identifiable(_ fingerprint: String) -> Bool {
@@ -302,7 +402,9 @@ final class HandsRefs {
     func resolve(_ ref: String, read: (AXUIElement) -> HandsNode? = HandsAX.node,
                  relocate: ((String) -> [HandsNode])? = nil) -> Result<HandsNode, Failure> {
         guard let match = ref.wholeMatch(of: #/g(\d+):e(\d+)/#), let gen = Int(match.output.1), let number = Int(match.output.2),
-              let element = elements[number], let seen = fingerprints[gen]?[number] else { return .failure(.staleRef) }
+              issued(gen, number) else { return .failure(.unknownRef) }
+        // Issued, but its look was let go, or its element was forgotten once the app destroyed it: stale.
+        guard let element = elements[number], let seen = fingerprints[gen]?[number] else { return .failure(.staleRef) }
         if let node = read(element), node.fingerprint == seen { return .success(node) }
         // Gone or changed: the same control again, by identity, if exactly one in the window has it.
         guard Self.identifiable(seen), let relocate else { return .failure(.staleRef) }
@@ -343,9 +445,18 @@ enum HandsWindows {
         let all = rows(CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID))
         // Without Screen Recording, macOS withholds other apps' window titles: then a window elsewhere is
         // listed untitled rather than silently left out.
+        // A hidden app's windows are not on another Space: they are hidden, and never offered.
         return merge(onScreen: onScreen, all: all, titled: CGPreflightScreenCaptureAccess()) { pid in
-            NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
+            guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+            return app.activationPolicy == .regular && !app.isHidden
         }
+    }
+
+    /// AppKit's own helper windows for open and save panels ("Save Panel Accessory View"): never a window
+    /// anyone works in, on screen or off.
+    static func isHelper(title: String) -> Bool {
+        let lower = title.lowercased()
+        return lower.hasSuffix("panel accessory view") || lower == "open and save panel service"
     }
 
     /// The window list as plain rows, so the merge below can be tested without a screen.
@@ -355,14 +466,14 @@ enum HandsWindows {
         var seen = Set<CGWindowID>()
         var out = [Info]()
         for row in onScreen {
-            guard let info = info(row), seen.insert(info.id).inserted else { continue }
+            guard let info = info(row), !isHelper(title: info.title), seen.insert(info.id).inserted else { continue }
             out.append(info)
         }
         for row in all {
             guard var info = info(row), !seen.contains(info.id) else { continue }
             // Elsewhere: only titled windows of apps that show in the Dock, never their hidden helpers (when
             // titles can be read at all).
-            guard !info.title.isEmpty || !titled, !info.app.isEmpty, regular(info.pid) else { continue }
+            guard !info.title.isEmpty || !titled, !info.app.isEmpty, !isHelper(title: info.title), regular(info.pid) else { continue }
             seen.insert(info.id)
             info.onScreen = false
             out.append(info)
