@@ -153,8 +153,37 @@ function save(change: (now: HandsStored) => HandsStored | undefined): Promise<vo
   return next;
 }
 
-/** Try one pending leave and record what the hub said, unless that leave is no longer pending. */
+/** Commands still running, and reports still on their way, for each executor token. */
+const inFlight = new Map<string, Set<Promise<unknown>>>();
+/** The longest a leave waits for its token's last reports before revoking it anyway. */
+const LEAVE_WAIT_MS = 30_000;
+
+function track<T>(token: string, work: Promise<T>): Promise<T> {
+  const pending = inFlight.get(token) ?? new Set();
+  inFlight.set(token, pending);
+  const done = work.finally(() => {
+    pending.delete(done);
+    if (!pending.size && inFlight.get(token) === pending) inFlight.delete(token);
+  });
+  pending.add(done);
+  done.catch(() => undefined);
+  return work;
+}
+
+/** Resolves once every command and report bound to this token has finished, or after LEAVE_WAIT_MS. */
+async function drained(token: string): Promise<void> {
+  const deadline = Date.now() + LEAVE_WAIT_MS;
+  for (let pending = inFlight.get(token); pending?.size && Date.now() < deadline; pending = inFlight.get(token)) {
+    await Promise.race([Promise.allSettled([...pending]), sleep(deadline - Date.now())]);
+  }
+}
+
+/**
+ * Try one pending leave and record what the hub said, unless that leave is no longer pending.
+ * The token is revoked only after its plan's last events and result have reached the hub.
+ */
 async function tryLeave(leave: Leave): Promise<void> {
+  await drained(leave.token);
   const outcome = await leaveHub(leave);
   if (outcome === 'failed') return;
   await save((now) => now.leaves?.some((pending) => pending.token === leave.token) ? {
@@ -406,7 +435,7 @@ function startLoop(): void {
       const command = await response.json().catch(() => null) as ExecutorCommand | null;
       if (command) {
         issuers.set(command, { serverUrl: saved.serverUrl, token: saved.token });
-        void handle(command, loop);
+        void track(saved.token, handle(command, loop));
       }
     }
   })().finally(() => {
@@ -425,7 +454,6 @@ function resume(): void {
   });
 }
 
-/** True when the hub accepted the post. */
 type Transport = { serverUrl: string; token: string };
 /**
  * The hub each command came from. Its result and its plan's events go back there with the token it was sent
@@ -433,7 +461,13 @@ type Transport = { serverUrl: string; token: string };
  */
 const issuers = new WeakMap<object, Transport>();
 
-async function hubPost(route: 'result' | 'event', body: unknown, via?: Transport): Promise<boolean> {
+/** True when the hub accepted the post. A post bound to a token holds that token's leave until it lands. */
+function hubPost(route: 'result' | 'event', body: unknown, via?: Transport): Promise<boolean> {
+  const sent = send(route, body, via);
+  return via ? track(via.token, sent) : sent;
+}
+
+async function send(route: 'result' | 'event', body: unknown, via?: Transport): Promise<boolean> {
   const target = via ?? await stored();
   if (!target.token || !target.serverUrl) return false;
   const response = await fetch(`${target.serverUrl}/v1/hands/executor/${route}`, {

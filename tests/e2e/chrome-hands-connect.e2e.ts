@@ -219,14 +219,18 @@ test('a plan still reporting when Connect moves Hands keeps reporting to the hub
   // Hub "slow" sits behind a proxy that can hold each plan report for longer than a Connect waits for it.
   const slowHub = await startBuiltDaemon({ homeDir: home, storeDir: path.join(home, 'slow'), port: await getFreePort() });
   let hold = false;
-  const reports: Array<{ route: string; at: number }> = [];
+  // Every report and leave the slow hub receives, with when it arrived and what the hub answered.
+  const reports: Array<{ route: string; at: number; status?: number; answeredAt?: number }> = [];
   const proxy = http.createServer((req, res) => {
     const report = req.method === 'POST' && /\/v1\/hands\/executor\/(event|result)$/.test(req.url ?? '');
-    if (report) reports.push({ route: req.url!, at: Date.now() });
+    const record = req.method === 'POST' && /\/v1\/hands\/executor\/(event|result|leave)$/.test(req.url ?? '')
+      ? { route: req.url!, at: Date.now() } as (typeof reports)[number] : undefined;
+    if (record) reports.push(record);
     const forward = () => {
       const upstream = http.request(slowHub.baseUrl + req.url, {
         method: req.method, headers: { ...req.headers, host: `127.0.0.1:${slowHub.port}` },
       }, (reply) => {
+        if (record) Object.assign(record, { status: reply.statusCode, answeredAt: Date.now() });
         res.writeHead(reply.statusCode!, reply.headers);
         reply.pipe(res);
       });
@@ -272,8 +276,16 @@ test('a plan still reporting when Connect moves Hands keeps reporting to the hub
     const switchedAt = Date.now();
     await connectTo(handsHub, handsHub.baseUrl);
     expect((await storage('foveoHands')).serverUrl).toBe(handsHub.baseUrl);
-    // The stopped plan's final result still went to the hub that sent the plan, after the switch.
-    await expect.poll(() => reports.some((r) => r.route.endsWith('/result') && r.at > switchedAt), { timeout: 60_000 }).toBe(true);
+    // The stopped plan's final result still went to the hub that sent the plan, after the switch, and that hub
+    // accepted it: the old token is handed back only once the result has landed.
+    await expect.poll(() => reports.find((r) => r.route.endsWith('/result') && r.at > switchedAt)?.status, { timeout: 60_000 }).toBe(200);
+    await expect.poll(() => reports.find((r) => r.route.endsWith('/leave'))?.status, { timeout: 60_000 }).toBe(200);
+    const result = reports.find((r) => r.route.endsWith('/result') && r.at > switchedAt)!;
+    const leave = reports.find((r) => r.route.endsWith('/leave'))!;
+    expect(leave.at).toBeGreaterThanOrEqual(result.answeredAt!);
+    expect(reports.filter((r) => r.route.endsWith('/event') || r.route.endsWith('/result')).every((r) => r.status === 200)).toBe(true);
+    const finished = await (await fetch(`${slowHub.baseUrl}/v1/hands/plans/${started.plan_id}`, { headers: admin })).json() as { status: string };
+    expect(finished.status).not.toBe('running');
     await expect.poll(() => browserExecutors(handsHub), { timeout: 15_000 }).toBe(1);
     expect(await look()).toContain('textbox "Full name"');
   } finally {
