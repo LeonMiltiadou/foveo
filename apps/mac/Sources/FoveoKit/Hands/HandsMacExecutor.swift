@@ -1085,7 +1085,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let opened: Result<Set<pid_t>, Failure>
         // A URL lands in a browser that may already show a window: what it showed before is kept, so only a new
         // window, or one whose title changed, counts as what the open brought forward.
-        var before: [CGWindowID: String]?
+        var before: [CGWindowID: String?]?
         if let app {
             opened = opener.app(app)
         } else {
@@ -1107,13 +1107,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return (Outcome(effect: found?.confirmed == true ? "confirmed" : "unverified"), .some(found?.bound))
     }
 
-    /// The titles of those processes' on-screen windows, read through Accessibility (Quartz may withhold them).
-    private func titles(of pids: Set<pid_t>) -> [CGWindowID: String] {
-        var out = [CGWindowID: String]()
-        for info in HandsWindows.list() where info.onScreen && pids.contains(info.pid) {
-            out[info.id] = Self.onOwner(info.pid) {
-                HandsWindows.element(for: info.id, pid: info.pid).flatMap { HandsAX.string($0, kAXTitleAttribute) } ?? ""
-            }
+    /// Every window those processes have, wherever it is (another Space, minimized, hidden), so one that merely
+    /// comes on screen is never taken for a new one. The title where Accessibility can read it (Quartz may
+    /// withhold it), nil where it cannot: a change there can never be confirmed.
+    private func titles(of pids: Set<pid_t>) -> [CGWindowID: String?] {
+        var out = [CGWindowID: String?]()
+        for row in HandsWindows.rows(CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID)) {
+            guard let id = row[kCGWindowNumber as String] as? Int, let pid = (row[kCGWindowOwnerPID as String] as? Int).map(pid_t.init),
+                  pids.contains(pid) else { continue }
+            let window = CGWindowID(id)
+            out[window] = .some(Self.onOwner(pid) {
+                HandsWindows.element(for: window, pid: pid).flatMap { HandsAX.string($0, kAXTitleAttribute) }
+            })
         }
         return out
     }
@@ -1121,7 +1126,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// The front on-screen window of those processes that Foveo may bind, once it shows. Confirmed when it is
     /// plainly what the open brought: for an app, its app is frontmost; for a URL, the window is new or its
     /// title changed. Unconfirmed at the deadline, the front bindable window is returned as such.
-    private func frontWindow(of pids: Set<pid_t>, before: [CGWindowID: String]?, timeout: TimeInterval) -> (bound: Bound, confirmed: Bool)? {
+    private func frontWindow(of pids: Set<pid_t>, before: [CGWindowID: String?]?, timeout: TimeInterval) -> (bound: Bound, confirmed: Bool)? {
         let end = Date().addingTimeInterval(timeout)
         var fallback: Bound?
         while !gate.isStopped {
@@ -1132,7 +1137,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 fallback = fallback ?? bound
                 let confirmed: Bool
                 if let before {
-                    confirmed = before[info.id].map { $0 != bound.title } ?? true
+                    // New since the open, or a window whose known title changed. A window that existed with
+                    // no readable title stays unconfirmed.
+                    switch before[info.id] {
+                    case .none: confirmed = true
+                    case .some(.none): confirmed = false
+                    case .some(.some(let title)): confirmed = title != bound.title
+                    }
                 } else {
                     confirmed = frontmost.map(pids.contains) ?? false
                 }
