@@ -731,21 +731,36 @@ package enum HandsLabHarness {
     /// press never waits on the menu's tracking loop.
     final class LabMenuButton: NSButton {
         var popUpMenu: NSMenu?
+        /// Presses that reached the button, and menus it opened, for the lab's report.
+        var presses = 0
+        var opened = 0
+        private var pending = false
         override func accessibilityRole() -> NSAccessibility.Role? { .menuButton }
         override func accessibilityPerformPress() -> Bool {
             openWhenFree()
             return true
         }
+        /// A press that arrives as a click (Accessibility's press on a button can) opens the menu too.
+        @objc func clicked() { openWhenFree() }
 
         /// A menu of this process tracks on the main thread; opened inside Foveo's own work there (a step's
         /// settle pumps the run loop) it would hold that step until it closed. Opens once that work returned.
         private func openWhenFree() {
+            presses += 1
+            guard !pending else { return }
+            pending = true
+            scheduleOpen()
+        }
+
+        private func scheduleOpen() {
             DispatchQueue.main.async { [weak self] in
                 guard let self, let menu = self.popUpMenu else { return }
                 if HandsMacExecutor.ownerDepth.value > 0 {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in self?.openWhenFree() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in self?.scheduleOpen() }
                     return
                 }
+                self.pending = false
+                self.opened += 1
                 menu.popUp(positioning: nil, at: CGPoint(x: 0, y: self.bounds.height + 2), in: self)
             }
         }
@@ -765,6 +780,8 @@ package enum HandsLabHarness {
         let content = NSView(frame: CGRect(x: 0, y: 0, width: 460, height: 320))
         let button = LabMenuButton(title: "Actions", target: nil, action: nil)
         button.popUpMenu = menu
+        button.target = button
+        button.action = #selector(LabMenuButton.clicked)
         button.setAccessibilityLabel("Actions")
         button.frame = CGRect(x: 20, y: 260, width: 120, height: 32)
         content.addSubview(button)
@@ -784,6 +801,10 @@ package enum HandsLabHarness {
         let box = MenuBox()
         let worker = Thread {
             box.out = safetyMenuChecks(board: boardID, executor: executor, sink: sink, menu: menu, delete: delete, counter: counter)
+            HandsMacExecutor.onOwner(getpid()) {
+                box.out["button_presses"] = button.presses
+                box.out["button_opened"] = button.opened
+            }
             HandsMacExecutor.onOwner(getpid()) { menu.cancelTracking() }
             box.done.signal()
         }
@@ -828,6 +849,8 @@ package enum HandsLabHarness {
             out["choose_asked"] = lock.withLock { asked.count }
             out["choose_what"] = lock.withLock { asked.first?.string("what") ?? "" }
             out["choose_deletes"] = deletes()
+            out["choose_results"] = (chosen["steps"] as? [JSONObject] ?? []).map { "\($0.string("status")) \($0.string("effect")) \(($0["hit"] as? JSONObject)?.string("name") ?? "")" }
+            out["choose_events"] = sink.kinds
 
             // Where the open menu's items are, from a plan that only opens it.
             executor.receive(command(window: board, plan: "p_open", [opener]))
