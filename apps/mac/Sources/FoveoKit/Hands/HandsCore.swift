@@ -115,6 +115,8 @@ enum HandsRules {
     /// Surfaces where a submit key is submit by rule alone. Elsewhere (the Mac) the executor classifies it
     /// when the step runs, by what has focus: Return on a drawing canvas or in a document is not sending.
     static let submitKeySurfaces = Set(HandsValidator.rules["submitKeySurfaces"] as? [String] ?? [])
+    /// Delete, send and quit chords (Cmd+Backspace, Cmd+Enter, Cmd+Q): submit on every surface, in any app.
+    static let submitChords = Set(((HandsValidator.rules["chordTiers"] as? JSONObject)?["submit"] as? [String] ?? []).map(chord))
     static let blockedUrlPrefixes = HandsValidator.rules["blockedUrlPrefixes"] as? [String] ?? []
     static let openSchemes = HandsValidator.rules["openSchemes"] as? [String] ?? []
     static let redactKeys = Set(HandsValidator.rules["redactKeys"] as? [String] ?? [])
@@ -158,6 +160,7 @@ enum HandsRules {
         if verb == "key", isSubmitKey(step.string("key")), surface.map(submitKeySurfaces.contains) ?? true {
             tier = maxTier(tier, "submit")
         }
+        if verb == "key", isSubmitChord(step.string("key")) { tier = maxTier(tier, "submit") }
         if verb == "open", step["url"] != nil {
             let raw = step.string("url")
             let url = URL(string: raw)
@@ -172,6 +175,24 @@ enum HandsRules {
         if verb == "open", let app = step["app"] as? String, appMatches(app, policy["deny_apps"] as? [String] ?? []) { tier = "blocked" }
         return tier
     }
+
+    private static let modifierOrder = ["Control", "Alt", "Shift", "Meta"]
+
+    /// A key chord in one canonical form, whatever order its modifiers come in: Shift+Meta+d and Meta+Shift+D
+    /// are the same chord. An upper-case letter implies Shift, as it does when the key is pressed. Same rule
+    /// on the Node hub (canonicalChord).
+    static func chord(_ key: String) -> String {
+        var parts = key.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+        var base = parts.popLast() ?? ""
+        var mods = Set(parts)
+        if base.count == 1, let letter = base.unicodeScalars.first, letter.isASCII, CharacterSet.letters.contains(letter) {
+            if base != base.lowercased() { mods.insert("Shift") }
+            base = base.lowercased()
+        }
+        return (modifierOrder.filter(mods.contains) + [base]).joined(separator: "+")
+    }
+
+    static func isSubmitChord(_ key: String) -> Bool { submitChords.contains(chord(key)) }
 
     /// Enter, with or without modifiers.
     static func isSubmitKey(_ key: String) -> Bool {

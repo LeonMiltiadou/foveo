@@ -575,6 +575,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if let effect = input["effect"] { entry["effect"] = effect }
             if let ms = input["ms"] { entry["ms"] = ms }
             if let target = input["target"] { entry["target"] = target }
+            if let evidence = input["evidence"] { entry["evidence"] = evidence }
+            if let hit = input["hit"] { entry["hit"] = hit }
+            if input.string("status") == "failed", let reason = input["reason"] { entry["reason"] = reason }
             plan.steps[step - 1] = entry
         }
         if kind == "plan.paused" || kind == "human.took_over" { setStatus(plan, "paused_by_user", input["reason"] as? String) }
@@ -590,7 +593,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     /// The step a question in the pill is about, as hands_run and hands_status show it.
     static func asking(_ event: JSONObject) -> JSONObject {
         var out = JSONObject()
-        for key in ["step", "do", "what", "why"] where event[key] != nil { out[key] = event[key] }
+        for key in ["step", "do", "what", "why", "unverified_before"] where event[key] != nil { out[key] = event[key] }
         return out
     }
 

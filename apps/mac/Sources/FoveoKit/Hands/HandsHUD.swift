@@ -35,6 +35,13 @@ struct HandsPillView: View {
                         .foregroundStyle(FoveoTheme.accent)
                         .lineLimit(1)
                 }
+                if let headsUp = state.headsUp, state.mode == .asking {
+                    Label(headsUp, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(FoveoTheme.ink)
+                        .lineLimit(1)
+                        .accessibilityLabel(headsUp)
+                }
             }
             .frame(minWidth: 180, maxWidth: 360, alignment: .leading)
             Spacer(minLength: 0)

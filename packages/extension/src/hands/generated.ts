@@ -68,6 +68,22 @@ export const HANDS_RULES = {
   "submitKeySurfaces": [
     "browser"
   ],
+  "chordTiers": {
+    "submit": [
+      "Meta+Backspace",
+      "Meta+Delete",
+      "Meta+Alt+Backspace",
+      "Meta+Shift+Backspace",
+      "Meta+Shift+Delete",
+      "Meta+Enter",
+      "Control+Enter",
+      "Meta+Shift+Enter",
+      "Meta+Shift+D",
+      "Meta+q",
+      "Meta+Shift+q"
+    ],
+    "note": "Shortcut chords that delete, send, quit or log out, on every surface and in every app. Matched in any modifier order and letter case (Shift+Meta+d is Meta+Shift+D; an upper-case letter implies Shift). Bare Enter is classified by what has focus instead."
+  },
   "blockedUrlPrefixes": [
     "chrome://",
     "chrome-extension://",
@@ -279,8 +295,18 @@ export type FinalStatus = "done" | "stopped" | "stopped_by_user" | "denied" | "e
 
 export type StepStatus = "ok" | "failed" | "unknown" | "not_run";
 
-/** confirmed: a change Foveo can read followed the step. unverified: an Accessibility action went through but nothing readable changed. sent: real pointer or key input was posted and nothing readable changed, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. */
-export type Effect = "confirmed" | "unverified" | "sent" | "noop";
+/** confirmed: a change Foveo can read followed the step, and evidence says which. unverified: an Accessibility action went through but nothing readable changed. sent: real pointer or key input was posted and nothing readable changed, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. removed_text: the step shrank text or removed an element it did not target, so the plan stopped. */
+export type Effect = "confirmed" | "unverified" | "sent" | "noop" | "removed_text";
+
+/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. */
+export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "sheet_opened" | "element_created_in_path" | "element_gone" | "checked_changed";
+
+/** What a pointer step landed on, read just before it pressed. */
+export type Hit = {
+  role?: string;
+  name?: string;
+  ref?: Ref;
+};
 
 export type Verdict = "runnable" | "needs_decision" | "blocked";
 
@@ -324,6 +350,8 @@ export type Expect = {
   text?: string;
   url?: string;
   value?: string;
+  /** The control whose value is checked. Defaults to the step's own target; required for value on a step with none */
+  target?: Target;
 };
 
 /** [x, y] or {x, y} in the step's space: normalized (0 to 1 across the window or tab) or window (points from its top-left). */
@@ -564,6 +592,10 @@ export type StepResult = {
   ms?: number;
   /** The window the plan acts in from this step on: the window an open brought forward, or the new window of the same app that replaced a dialog the step closed (TextEdit's New Document). Later steps in the plan act there */
   target?: TargetId;
+  evidence?: Evidence;
+  hit?: Hit;
+  /** Why this step failed, when it did (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text) */
+  reason?: string;
 };
 
 export type LookResult = {
@@ -659,6 +691,10 @@ export type ExecutorEvent = {
   what?: string;
   /** step.asking: why it asks first, in one plain sentence */
   why?: string;
+  /** step.asking: earlier steps of this plan whose effect Foveo could not confirm (unverified or sent), shown on the approval card */
+  unverified_before?: number[];
+  evidence?: Evidence;
+  hit?: Hit;
   target?: TargetId;
   targets?: ControlTarget[];
 };

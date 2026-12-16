@@ -50,6 +50,27 @@ final class HandsGate: @unchecked Sendable {
     /// button (Allow, Skip, Resume) and is moving the pointer away from it, which is not taking over.
     let graceUntil = HandsAtomic(0)
     static let pillGraceNs: Int64 = 1_500_000_000
+    /// 1 while a pointer gesture (click_at, drag, stroke) is under way: then a scroll anywhere is a takeover.
+    let pointerInFlight = HandsAtomic(0)
+    /// The start (uptime ns) of the current burst of real pointer movement, and how far it has travelled.
+    let moveStart = HandsAtomic(0)
+    let moveTravel = HandsAtomic(0)
+    /// Real pointer travel past this within `travelWindowNs` of the first real move is a takeover. A resting
+    /// hand on a trackpad jitters a point or two; a deliberate grab clears it in one frame.
+    static let travelPoints: Double = 8
+    static let travelWindowNs: Int64 = 120_000_000
+
+    /// Where a scroll means the person is taking over (global points, top-left origin): the bound window, its
+    /// palettes and sheets, and Foveo's own windows. A scroll in another app (a terminal beside the plan) is not.
+    private let zoneLock = NSLock()
+    private var scrollZones = [CGRect]()
+    /// Where pause_debug lines go (the local audit log). Set once, before any plan runs.
+    private var debugSink: (@Sendable (JSONObject) -> Void)?
+
+    func setScrollZones(_ zones: [CGRect]) { zoneLock.withLock { scrollZones = zones } }
+    func setDebugLog(_ sink: (@Sendable (JSONObject) -> Void)?) { zoneLock.withLock { debugSink = sink } }
+
+    func inScrollZone(_ point: CGPoint) -> Bool { zoneLock.withLock { scrollZones.contains { $0.contains(point) } } }
 
     enum Reason: Int64 {
         case none = 0, pointer, click, scroll, key, escape, doubleEscape, pill, agent, accessibilityRevoked, hotkey
@@ -80,6 +101,9 @@ final class HandsGate: @unchecked Sendable {
     func begin() {
         state.value = State.running.rawValue
         acting.value = 0
+        pointerInFlight.value = 0
+        moveStart.value = 0
+        moveTravel.double = 0
         lastEsc.value = 0
         reason.value = 0
         graceUntil.value = 0
@@ -100,6 +124,8 @@ final class HandsGate: @unchecked Sendable {
     func end() {
         state.value = State.idle.rawValue
         acting.value = 0
+        pointerInFlight.value = 0
+        setScrollZones([])
     }
 
     /// The person took over. Only a running or asking plan pauses; a stop always wins.
@@ -174,6 +200,31 @@ final class HandsGate: @unchecked Sendable {
         if HandsSynthetic.isOurs(event, now: now) { return .ours }
         let current = self.current
         guard current != .idle, current != .stoppedByYou, current != .stoppedByAgent else { return .ignored }
+        let verdict = classify(type: type, event: event, now: now, current: current)
+        if case .paused = verdict { debug(type: type, event: event, now: now) }
+        if verdict == .stopped { debug(type: type, event: event, now: now) }
+        return verdict
+    }
+
+    /// One pause_debug line in the audit log, off the tap's thread: what paused the plan, so a pause nobody
+    /// meant can be told from a real takeover afterwards.
+    private func debug(type: CGEventType, event: CGEvent, now: Int64) {
+        guard let sink = zoneLock.withLock({ debugSink }) else { return }
+        let posted = HandsSynthetic.lastPost.value, activated = HandsSynthetic.lastActivation.value
+        let dx = event.getDoubleValueField(.mouseEventDeltaX), dy = event.getDoubleValueField(.mouseEventDeltaY)
+        let line: JSONObject = [
+            "kind": "pause_debug", "time": HandsClock.now(), "type": Int(type.rawValue), "reason": lastReason.text,
+            "src_pid": Int(event.getIntegerValueField(.eventSourceUnixProcessID)),
+            "state_id": Int(event.getIntegerValueField(.eventSourceStateID)),
+            "user_data_match": event.getIntegerValueField(.eventSourceUserData) == HandsSynthetic.tag,
+            "deltas": [dx, dy], "dist": (moveTravel.double * 10).rounded() / 10,
+            "ms_since_post": posted > 0 ? Int((now - posted) / 1_000_000) : -1,
+            "ms_since_foveo_activation": activated > 0 ? Int((now - activated) / 1_000_000) : -1,
+        ]
+        DispatchQueue.global(qos: .utility).async { sink(line) }
+    }
+
+    private func classify(type: CGEventType, event: CGEvent, now: Int64, current: State) -> Verdict {
         let location = event.location
         switch type {
         case .keyDown:
@@ -194,10 +245,15 @@ final class HandsGate: @unchecked Sendable {
             guard current == .running else { return .ignored }
             return pauseByYou(.click) ? .paused(.click) : .ignored
         case .scrollWheel:
-            if pillContains(location) { return .ignored }
             guard current == .running else { return .ignored }
+            // Over what the plan acts in, over Foveo, or anywhere while Foveo's own pointer is busy. Scrolling in
+            // another app while Hands works through Accessibility in the background is not taking over.
+            guard pointerInFlight.value == 1 || pillContains(location) || inScrollZone(location) else { return .ignored }
             return pauseByYou(.scroll) ? .paused(.scroll) : .ignored
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            // Synthetic or system moves (a window coming forward, the cursor warped) carry no hardware motion.
+            let dx = event.getDoubleValueField(.mouseEventDeltaX), dy = event.getDoubleValueField(.mouseEventDeltaY)
+            guard abs(dx) + abs(dy) > 0 else { return .ignored }
             if anchored.value == 0 {
                 anchor(location)
                 return .ignored
@@ -205,15 +261,23 @@ final class HandsGate: @unchecked Sendable {
             // On the pill, or just after the person pressed one of its buttons: follow the pointer.
             if pillContains(location) || now < graceUntil.value {
                 anchor(location)
+                moveStart.value = 0
                 return .ignored
             }
-            let dx = Double(location.x) - anchorX.double, dy = Double(location.y) - anchorY.double
-            guard dx * dx + dy * dy > 16 else { return .ignored }
             guard current == .running else {
                 // Asking or paused: the person is meant to move (to the pill, or to work). Follow the pointer.
                 anchor(location)
+                moveStart.value = 0
                 return .ignored
             }
+            // Travel within a short window of the first real move: a hand resting on a trackpad never gets there.
+            let start = moveStart.value
+            if start == 0 || now - start > Self.travelWindowNs {
+                moveStart.value = now
+                moveTravel.double = 0
+            }
+            moveTravel.double += (dx * dx + dy * dy).squareRoot()
+            guard moveTravel.double > Self.travelPoints else { return .ignored }
             return pauseByYou(.pointer) ? .paused(.pointer) : .ignored
         default:
             return .ignored
@@ -222,7 +286,8 @@ final class HandsGate: @unchecked Sendable {
 }
 
 /// Foveo's own synthetic input: a private event source whose every event carries a random per-launch
-/// tag. An event counts as Foveo's only if the tag matches and Foveo posted within the last 50 ms.
+/// tag. An event counts as Foveo's only if the tag matches, it came from this process, and Foveo posted within
+/// the last 750 ms (an app slow to deliver a window's first event still gets it late).
 final class HandsSynthetic: @unchecked Sendable {
     /// Random each launch, never zero, never published: a constant in an open-source repo is no identity.
     static let tag: Int64 = {
@@ -231,10 +296,13 @@ final class HandsSynthetic: @unchecked Sendable {
         return value
     }()
     static let lastPost = HandsAtomic(0)
-    static let window: Int64 = 50_000_000
+    /// When Foveo last brought an app forward (uptime ns), for the pause_debug log.
+    static let lastActivation = HandsAtomic(0)
+    static let window: Int64 = 750_000_000
 
     static func isOurs(_ event: CGEvent, now: Int64 = HandsClockNs.now()) -> Bool {
-        guard event.getIntegerValueField(.eventSourceUserData) == tag else { return false }
+        guard event.getIntegerValueField(.eventSourceUserData) == tag,
+              event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid()) else { return false }
         let posted = lastPost.value
         return posted > 0 && now - posted <= window && now >= posted - window
     }
@@ -251,6 +319,7 @@ final class HandsSynthetic: @unchecked Sendable {
     @discardableResult
     func stamp(_ event: CGEvent) -> CGEvent {
         event.setIntegerValueField(.eventSourceUserData, value: Self.tag)
+        event.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()))
         Self.lastPost.value = HandsClockNs.now()
         return event
     }

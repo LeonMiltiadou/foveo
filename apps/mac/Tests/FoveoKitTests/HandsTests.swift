@@ -226,42 +226,79 @@ struct HandsTests {
 
     // MARK: Takeover gate and tagged input
 
-    private func move(_ x: Double, _ y: Double) -> CGEvent {
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)!
+    /// A pointer move as the tap sees it: a real hand's carries hardware deltas, a warped or system move none.
+    private func move(_ x: Double, _ y: Double, by delta: (Double, Double) = (0, 0)) -> CGEvent {
+        let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)!
+        event.setDoubleValueField(.mouseEventDeltaX, value: delta.0)
+        event.setDoubleValueField(.mouseEventDeltaY, value: delta.1)
+        return event
     }
 
     private func key(_ code: Int) -> CGEvent {
         CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true)!
     }
 
+    private func scroll(at point: CGPoint) -> CGEvent {
+        let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -12, wheel2: 0, wheel3: 0)!
+        event.location = point
+        return event
+    }
+
     @Test func physicalInputPausesAndOnlyAPersonResumes() {
         let gate = HandsGate()
         gate.begin()
         gate.anchor(CGPoint(x: 100, y: 100))
-        #expect(gate.observe(type: .mouseMoved, event: move(103, 100)) == .ignored)
+        let start = HandsClockNs.now()
+        // The cursor warped far away by the system (a window coming forward) carries no hardware motion.
+        #expect(gate.observe(type: .mouseMoved, event: move(900, 700), now: start) == .ignored)
+        // A hand resting on a trackpad drifts a few points: not a takeover.
+        #expect(gate.observe(type: .mouseMoved, event: move(103, 100, by: (3, 0)), now: start) == .ignored)
+        #expect(gate.observe(type: .mouseMoved, event: move(107, 100, by: (4, 0)), now: start + 30_000_000) == .ignored)
         #expect(gate.isRunning)
-        #expect(gate.observe(type: .mouseMoved, event: move(105, 100)) == .paused(.pointer))
+        // Slow drift never adds up: the window starts again after 120 ms.
+        #expect(gate.observe(type: .mouseMoved, event: move(112, 100, by: (5, 0)), now: start + 300_000_000) == .ignored)
+        #expect(gate.observe(type: .mouseMoved, event: move(117, 100, by: (5, 0)), now: start + 600_000_000) == .ignored)
+        #expect(gate.isRunning)
+        // 9 points of real travel inside 120 ms is a hand on the mouse.
+        #expect(gate.observe(type: .mouseMoved, event: move(122, 100, by: (5, 0)), now: start + 1_000_000_000) == .ignored)
+        #expect(gate.observe(type: .mouseMoved, event: move(126, 100, by: (4, 0)), now: start + 1_060_000_000) == .paused(.pointer))
         #expect(gate.current == .pausedByYou)
         // Nothing but Resume brings it back: more input, or the agent, never does.
-        #expect(gate.observe(type: .mouseMoved, event: move(300, 300)) == .ignored)
+        #expect(gate.observe(type: .mouseMoved, event: move(300, 300, by: (40, 40))) == .ignored)
         #expect(!gate.pauseByAgent())
         #expect(gate.current == .pausedByYou)
         #expect(gate.resume())
         #expect(gate.isRunning)
 
-        for (type, reason) in [(CGEventType.leftMouseDown, HandsGate.Reason.click), (.scrollWheel, .scroll), (.keyDown, .key)] {
-            let event = type == .keyDown ? key(kVK_ANSI_A)
-                : CGEvent(mouseEventSource: nil, mouseType: type == .scrollWheel ? .mouseMoved : type,
-                          mouseCursorPosition: CGEvent(source: nil)?.location ?? .zero, mouseButton: .left)!
-            #expect(gate.observe(type: type, event: event) == .paused(reason))
-            #expect(gate.resume())
-        }
+        // A mouse-down anywhere, and any key, stop the plan at once.
+        let far = CGPoint(x: 3000, y: 2000)
+        #expect(gate.observe(type: .leftMouseDown, event: CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: far, mouseButton: .left)!) == .paused(.click))
+        #expect(gate.resume())
+        #expect(gate.observe(type: .rightMouseDown, event: CGEvent(mouseEventSource: nil, mouseType: .rightMouseDown, mouseCursorPosition: far, mouseButton: .right)!) == .paused(.click))
+        #expect(gate.resume())
+        #expect(gate.observe(type: .keyDown, event: key(kVK_ANSI_A)) == .paused(.key))
+        #expect(gate.resume())
+
+        // Scrolling another app while Hands works in the background is not taking over; scrolling over the
+        // plan's window, over the pill, or anywhere while Foveo's pointer is busy is.
+        let window = CGRect(x: 0, y: 0, width: 800, height: 600)
+        gate.setScrollZones([window])
+        #expect(gate.observe(type: .scrollWheel, event: scroll(at: CGPoint(x: 1500, y: 300))) == .ignored)
+        #expect(gate.isRunning)
+        #expect(gate.observe(type: .scrollWheel, event: scroll(at: CGPoint(x: 400, y: 300))) == .paused(.scroll))
+        #expect(gate.resume())
+        gate.pointerInFlight.value = 1
+        #expect(gate.observe(type: .scrollWheel, event: scroll(at: CGPoint(x: 1500, y: 300))) == .paused(.scroll))
+        #expect(gate.resume())
+        gate.pointerInFlight.value = 0
+
         // A click on the pill itself is a button press, not a takeover.
         gate.setPill(CGRect(x: 500, y: 0, width: 200, height: 50))
         let pill = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: CGPoint(x: 600, y: 20), mouseButton: .left)!
         #expect(gate.observe(type: .leftMouseDown, event: pill) == .ignored)
+        #expect(gate.observe(type: .scrollWheel, event: scroll(at: CGPoint(x: 600, y: 20))) == .paused(.scroll))
         gate.end()
-        #expect(gate.observe(type: .mouseMoved, event: move(0, 0)) == .ignored)
+        #expect(gate.observe(type: .mouseMoved, event: move(0, 0, by: (50, 50))) == .ignored)
     }
 
     @Test func escapeOncePausesTwiceStops() {
@@ -280,25 +317,52 @@ struct HandsTests {
         #expect(gate.observe(type: .keyDown, event: key(kVK_Escape), now: start + 700_000_000) == .paused(.escape))
     }
 
-    @Test func onlyFreshTaggedEventsCountAsFoveos() throws {
+    @Test func onlyFreshTaggedEventsFromFoveoCountAsFoveos() throws {
         let synthetic = HandsSynthetic()
         #expect(HandsSynthetic.tag != 0)
         let ours = synthetic.stamp(try #require(synthetic.move(to: CGPoint(x: 10, y: 10))))
         let now = HandsClockNs.now()
         #expect(HandsSynthetic.isOurs(ours, now: now))
-        #expect(!HandsSynthetic.isOurs(ours, now: now + 60_000_000))
+        // An app slow to deliver (a window's first event, late) still hands back Foveo's own event.
+        #expect(HandsSynthetic.isOurs(ours, now: now + 700_000_000))
+        #expect(!HandsSynthetic.isOurs(ours, now: now + 760_000_000))
         let physical = move(10, 10)
         #expect(!HandsSynthetic.isOurs(physical, now: now))
         let forged = move(10, 10)
         forged.setIntegerValueField(.eventSourceUserData, value: HandsSynthetic.tag &+ 1)
         #expect(!HandsSynthetic.isOurs(forged, now: now))
+        // The right tag from another process is not Foveo's.
+        let elsewhere = synthetic.stamp(try #require(synthetic.move(to: CGPoint(x: 10, y: 10))))
+        elsewhere.setIntegerValueField(.eventSourceUnixProcessID, value: Int64(getpid()) + 1)
+        #expect(!HandsSynthetic.isOurs(elsewhere, now: HandsClockNs.now()))
 
         let gate = HandsGate()
         gate.begin()
         gate.anchor(.zero)
         let tagged = synthetic.stamp(try #require(synthetic.move(to: CGPoint(x: 400, y: 400))))
+        tagged.setDoubleValueField(.mouseEventDeltaX, value: 400)
         #expect(gate.observe(type: .mouseMoved, event: tagged) == .ours)
+        // Delivered 600 ms late, it is still Foveo's: no pause.
+        #expect(gate.observe(type: .mouseMoved, event: tagged, now: HandsClockNs.now() + 600_000_000) == .ours)
         #expect(gate.isRunning)
+    }
+
+    @Test func pauseDebugSaysWhatPausedThePlan() throws {
+        let gate = HandsGate()
+        let lines = DebugLines()
+        gate.setDebugLog { line in lines.append(line) }
+        gate.begin()
+        gate.anchor(.zero)
+        let start = HandsClockNs.now()
+        #expect(gate.observe(type: .mouseMoved, event: move(9, 0, by: (9, 0)), now: start) == .paused(.pointer))
+        let until = Date().addingTimeInterval(5)
+        while lines.all.isEmpty, Date() < until { Thread.sleep(forTimeInterval: 0.01) }
+        let line = try #require(lines.all.first)
+        #expect(line.string("kind") == "pause_debug")
+        #expect(line["src_pid"] != nil && line["state_id"] != nil && line["ms_since_post"] != nil && line["ms_since_foveo_activation"] != nil)
+        #expect(line["user_data_match"] as? Bool == false)
+        #expect((line["deltas"] as? [Double]) == [9, 0])
+        #expect(line["dist"] as? Double == 9)
     }
 
     @Test func typingChunksNeverSplitACharacter() {
@@ -561,6 +625,62 @@ struct HandsTests {
         #expect(menu["copies"] as? Int == 1)
     }
 
+    /// Safety on real windows in the lab host: a fill a page's script undoes is never ok, a menu over a
+    /// transparent layer asks once before it opens or closes itself to ask and opens again on Allow, and keys,
+    /// strokes and clicks report only what they can show.
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2))) func macHandsSafetyOnARealWindow() async throws {
+        let results = try await lab(HandsLabHarness.safetyScenarios)
+
+        let fill = try #require(results["safety-fill"])
+        #expect(fill["error"] == nil, "\(fill)")
+        // A native field reads back what was asked, and says what changed.
+        #expect(fill.string("native_status") == "done" && fill.string("native_effect") == "confirmed", "\(fill)")
+        #expect(fill.string("native_evidence") == "value_changed", "\(fill)")
+        #expect(fill.string("native_name") == "Grace Hopper")
+        // A page that throws the text away is never ok, and the plan stops there.
+        #expect(fill.string("web_status") != "done", "\(fill)")
+        if fill["web_found"] as? Bool == true {
+            #expect(fill.string("web_step_reason") == "fill_unverified", "\(fill)")
+            #expect(fill["web_steps"] as? [String] == ["failed", "not_run"], "\(fill)")
+        }
+
+        let menu = try #require(results["safety-menu"])
+        #expect(menu["error"] == nil, "\(menu)")
+        #expect(menu["helper_alpha_zero"] as? Bool == true, "\(menu)")
+        // Open the menu and choose Delete: asked once, before the menu opened, and Delete chosen in it.
+        #expect(menu.string("choose_status") == "done", "\(menu)")
+        #expect(menu["choose_steps"] as? [String] == ["ok", "ok"], "\(menu)")
+        #expect(menu["choose_asked"] as? Int == 1, "\(menu)")
+        #expect(menu.string("choose_what").contains("open the menu and choose \"Delete\""), "\(menu)")
+        #expect(menu["choose_deletes"] as? Int == 1, "\(menu)")
+        #expect(menu["menu_items"] as? [String] == ["Copy", "Delete"], "\(menu)")
+        if menu.string("hit_role") == "AXMenuItem" {
+            // A click on the open menu's Delete: Foveo closed the menu to ask, and on Allow chose Delete by name.
+            #expect(menu.string("reopen_status") == "done", "\(menu)")
+            #expect(menu.string("reopen_why").contains("Foveo closed the menu to ask you"), "\(menu)")
+            #expect(menu.string("reopen_hit") == "Delete", "\(menu)")
+            #expect(menu["reopen_deletes"] as? Int == 1, "\(menu)")
+            // Delete changed while Foveo asked: nothing pressed.
+            #expect(menu.string("changed_status") == "stopped", "\(menu)")
+            #expect(menu.string("changed_reason") == "target_changed", "\(menu)")
+            #expect(menu.string("changed_step_reason") == "target_changed", "\(menu)")
+            #expect(menu["changed_deletes"] as? Int == 0, "\(menu)")
+        }
+
+        let keys = try #require(results["safety-keys"])
+        #expect(keys["error"] == nil, "\(keys)")
+        // Enter over a heading someone else selected: not pressed, and the text is untouched.
+        #expect(keys.string("key_status") == "stopped" && keys.string("key_reason") == "would_replace_selection", "\(keys)")
+        #expect(keys.string("key_step_reason") == "would_replace_selection", "\(keys)")
+        #expect(keys["text_kept"] as? Bool == true)
+        // A stroke on a canvas that changed nothing readable is sent, never confirmed.
+        #expect(keys.string("stroke_status") == "done" && keys.string("stroke_effect") == "sent", "\(keys)")
+        #expect(keys["stroke_evidence"] as? Bool == false)
+        // A click_at says what was under the point.
+        #expect(keys.string("click_status") == "done" && keys.string("click_effect") == "sent", "\(keys)")
+        #expect(keys.string("click_hit_role") == "button" && keys.string("click_hit_name") == "Save", "\(keys)")
+    }
+
     @Test func rehearsalNeverEndsWithABareCode() {
         for (status, reason) in [("error", "window_closed"), ("error", "sample_window"), ("error", ""), ("error", "unknown_command"),
                                  ("stopped", "secure_input"), ("denied", "foveo_ui"), ("error", "needs_accessibility"),
@@ -596,4 +716,12 @@ struct HandsTests {
             #expect(!text.contains("AXEnhancedUserInterface\" as"), "\(file)")
         }
     }
+}
+
+/// Lines the gate's pause_debug log wrote, from any thread.
+private final class DebugLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines = [JSONObject]()
+    func append(_ line: JSONObject) { lock.withLock { lines.append(line) } }
+    var all: [JSONObject] { lock.withLock { lines } }
 }

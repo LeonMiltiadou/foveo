@@ -414,6 +414,11 @@ export function checkExpect(expect: Expect | undefined, el?: Element): string | 
   }
   if (expect.url && location.href !== expect.url && !location.href.includes(expect.url)) return 'expected url not reached';
   if (expect.value !== undefined) {
+    if (expect.target) {
+      const found = resolveTarget(expect.target);
+      if (!found.ok) return `expected value: ${found.error}`;
+      el = found.el;
+    }
     if (!el) return 'expected value: no target';
     if (isSecure(el)) return 'expected value: secure field';
     if (currentValue(el).trim() !== expect.value.trim()) return 'expected value differs';

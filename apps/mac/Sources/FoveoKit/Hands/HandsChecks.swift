@@ -118,6 +118,10 @@ struct HandsObserved: Equatable {
     /// The window's static text (a calculator's display, a status line), so a key that changes only what
     /// is shown still reads as a change.
     var texts: String? = ""
+    /// How long the focused element's text is, in characters: nil when it could not be read.
+    var valueCount: Int? = 0
+    /// The focused element's role, so text lost from a text field can be told from a list that changed.
+    var focusRole: String? = ""
 
     /// One attribute: its value, nothing when the element has none, or nil when the read itself failed.
     private enum Read { case value(CFTypeRef), none, failed }
@@ -143,11 +147,15 @@ struct HandsObserved: Equatable {
                 // Long documents are compared by length and both ends, never kept whole.
                 let value = node.valueText ?? ""
                 out.value = "\(value.count):\(value.prefix(200)):\(value.suffix(200))"
+                out.valueCount = node.valueText.map(\.count)
+                out.focusRole = node.role
             } else {
                 out.focus = nil
                 out.value = nil
+                out.valueCount = nil
+                out.focusRole = nil
             }
-        case .failed: (out.focus, out.value) = (nil, nil)
+        case .failed: (out.focus, out.value, out.valueCount, out.focusRole) = (nil, nil, nil, nil)
         default: break
         }
         switch read(window, kAXTitleAttribute) {
@@ -183,10 +191,116 @@ struct HandsObserved: Equatable {
     /// The effect a synthetic step reports: confirmed when something was read both times and changed,
     /// otherwise sent (the input went out; check it with a look, with an image for canvases).
     static func effect(before: HandsObserved?, after: HandsObserved?) -> String {
-        guard let before, let after else { return "sent" }
+        evidence(before: before, after: after) == nil ? "sent" : "confirmed"
+    }
+
+    /// What changed between two reads, as the evidence a confirmed step carries, or nil when nothing read
+    /// both times changed. A failed read is never a change.
+    static func evidence(before: HandsObserved?, after: HandsObserved?) -> String? {
+        guard let before, let after else { return nil }
         func changed<T: Equatable>(_ a: T?, _ b: T?) -> Bool { a != nil && b != nil && a != b }
-        let moved = changed(before.focus, after.focus) || changed(before.value, after.value) || changed(before.title, after.title)
-            || changed(before.sheets, after.sheets) || changed(before.windows, after.windows) || changed(before.texts, after.texts)
-        return moved ? "confirmed" : "sent"
+        if let a = before.windows, let b = after.windows, a != b { return b > a ? "window_opened" : "element_gone" }
+        if let a = before.sheets, let b = after.sheets, a != b { return b > a ? "sheet_opened" : "element_gone" }
+        if changed(before.title, after.title) { return "title_changed" }
+        if changed(before.value, after.value) || changed(before.texts, after.texts) { return "value_changed" }
+        if changed(before.focus, after.focus) { return "focus_changed" }
+        return nil
+    }
+
+    /// The evidence a pointer gesture (click_at, drag, stroke) may claim: only a change tied to what it hit or
+    /// the path it drew. A window or sheet that opened, the hit control's own value or checked state, or a new
+    /// element inside the path. A menu closing, or focus moving because Foveo brought the app forward, is
+    /// never proof, so those leave the step `sent`.
+    static func pointerEvidence(before: HandsObserved?, after: HandsObserved?, hitBefore: HitState?, hitAfter: HitState?,
+                                createdInPath: Bool) -> String? {
+        if let before, let after {
+            if let a = before.windows, let b = after.windows, b > a { return "window_opened" }
+            if let a = before.sheets, let b = after.sheets, b > a { return "sheet_opened" }
+        }
+        if let a = hitBefore, let b = hitAfter, a.readable, b.readable {
+            if a.checked != nil, b.checked != nil, a.checked != b.checked { return "checked_changed" }
+            if a.value != nil, b.value != nil, a.value != b.value { return "value_changed" }
+        }
+        return createdInPath ? "element_created_in_path" : nil
+    }
+
+    /// The hit control's value and checked state, read before and after a gesture.
+    struct HitState: Equatable {
+        var readable = false
+        var value: String?
+        var checked: Bool?
+
+        static func read(_ element: AXUIElement?) -> HitState {
+            guard let element, let node = HandsAX.node(element) else { return HitState() }
+            return HitState(readable: true, value: node.valueText, checked: node.checked)
+        }
+    }
+
+    /// Every element of the window the walk could reach, and which of them lie in `box` (global points, top-left
+    /// origin). nil when the walk was cut short: then nothing can be said to be new.
+    static func elements(in window: AXUIElement, box: CGRect) -> (all: Set<HandsRefs.AXElementKey>, inBox: Set<HandsRefs.AXElementKey>)? {
+        var all = Set<HandsRefs.AXElementKey>(), inBox = Set<HandsRefs.AXElementKey>()
+        // Strict: an element that could not be read before would read as new after.
+        let cut = HandsAX.walk(window, budget: 0.15, maxNodes: 3000, strict: true) { node, _, _ in
+            let key = HandsRefs.AXElementKey(element: node.element)
+            all.insert(key)
+            if let frame = node.frame, frame.width >= 1, frame.height >= 1, frame.intersects(box) { inBox.insert(key) }
+            return true
+        }
+        return cut ? nil : (all, inBox)
+    }
+
+    /// An element in the path after the gesture that was nowhere in the window before it.
+    static func createdInPath(before: (all: Set<HandsRefs.AXElementKey>, inBox: Set<HandsRefs.AXElementKey>)?,
+                              after: (all: Set<HandsRefs.AXElementKey>, inBox: Set<HandsRefs.AXElementKey>)?) -> Bool {
+        guard let before, let after else { return false }
+        return !after.inBox.subtracting(before.all).isEmpty
+    }
+
+    /// Text a key took away: the same text field kept focus, its text got shorter and is not empty, and the key
+    /// was not one that deletes, cuts or undoes. Enter replacing a selected heading is this; Backspace is not.
+    static func removedText(before: HandsObserved?, after: HandsObserved?, key: String) -> Bool {
+        guard let before, let after, let a = before.valueCount, let b = after.valueCount, let focus = before.focus,
+              focus == after.focus, b < a, b > 0 else { return false }
+        return !HandsKeys.removes(key)
+    }
+}
+
+/// What a key step does to text, read from its name ("Meta+Shift+Backspace", "Enter", "a").
+enum HandsKeys {
+    /// The base key and its modifiers.
+    static func split(_ key: String) -> (mods: Set<String>, base: String) {
+        var parts = key.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+        let base = parts.popLast() ?? ""
+        return (Set(parts), base)
+    }
+
+    /// Keys meant to take text away: Backspace and Delete in any chord, cut, and undo or redo.
+    static func removes(_ key: String) -> Bool {
+        let (mods, base) = split(key)
+        if ["Backspace", "Delete"].contains(base) { return true }
+        return (mods.contains("Meta") || mods.contains("Control")) && ["x", "z"].contains(base.lowercased())
+    }
+
+    /// A key that types over a selection: a printable character or Space without Meta or Control, Return,
+    /// Backspace or Delete.
+    static func replacesSelection(_ key: String) -> Bool {
+        let (mods, base) = split(key)
+        if ["Enter", "Backspace", "Delete"].contains(base) { return !mods.contains("Meta") && !mods.contains("Control") }
+        guard !mods.contains("Meta"), !mods.contains("Control") else { return false }
+        return base.count == 1 || base == "Space"
+    }
+
+    /// A key that only extends or makes a selection the plan then owns: Shift with a movement key, or select all.
+    static func selects(_ key: String) -> Bool {
+        let (mods, base) = split(key)
+        if (mods.contains("Meta") || mods.contains("Control")) && base.lowercased() == "a" { return true }
+        return mods.contains("Shift") && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].contains(base)
+    }
+
+    /// A printable key (a character or Space) with no Meta or Control: it types.
+    static func types(_ key: String) -> Bool {
+        let (mods, base) = split(key)
+        return !mods.contains("Meta") && !mods.contains("Control") && (base.count == 1 || base == "Space")
     }
 }
