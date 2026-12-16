@@ -214,6 +214,75 @@ test('a fresh service worker picks Hands up again on its own', async () => {
   await other.close();
 });
 
+test('a plan still reporting when Connect moves Hands keeps reporting to the hub that sent it', async () => {
+  test.setTimeout(120_000);
+  // Hub "slow" sits behind a proxy that can hold each plan report for longer than a Connect waits for it.
+  const slowHub = await startBuiltDaemon({ homeDir: home, storeDir: path.join(home, 'slow'), port: await getFreePort() });
+  let hold = false;
+  const reports: Array<{ route: string; at: number }> = [];
+  const proxy = http.createServer((req, res) => {
+    const report = req.method === 'POST' && /\/v1\/hands\/executor\/(event|result)$/.test(req.url ?? '');
+    if (report) reports.push({ route: req.url!, at: Date.now() });
+    const forward = () => {
+      const upstream = http.request(slowHub.baseUrl + req.url, {
+        method: req.method, headers: { ...req.headers, host: `127.0.0.1:${slowHub.port}` },
+      }, (reply) => {
+        res.writeHead(reply.statusCode!, reply.headers);
+        reply.pipe(res);
+      });
+      upstream.on('error', () => res.destroy());
+      req.pipe(upstream);
+    };
+    if (report && hold) setTimeout(forward, 4_500);
+    else forward();
+  });
+  const proxyPort = await getFreePort();
+  proxy.listen(proxyPort, '127.0.0.1');
+  await once(proxy, 'listening');
+  const slowUrl = `http://127.0.0.1:${proxyPort}`;
+  const connectTo = async (hub: DaemonHandle, origin: string) => {
+    const { nonce } = await (await fetch(`${hub.baseUrl}/pair/create`, {
+      method: 'POST', headers: { 'X-Foveo-Token': hub.token, 'Content-Type': 'application/json' }, body: '{"mode":"hands"}',
+    })).json() as { nonce: string };
+    const page = await browser.context.newPage();
+    await page.goto(`${origin}/pair?mode=hands#${nonce}`);
+    await expect(page.locator('#fvo-pair-title')).toHaveText('Chrome Hands connected.', { timeout: 20_000 });
+    await page.close();
+  };
+  try {
+    await connectTo(slowHub, slowUrl);
+    expect((await storage('foveoHands')).serverUrl).toBe(slowUrl);
+    await expect.poll(() => browserExecutors(slowHub), { timeout: 15_000 }).toBe(1);
+
+    // A long plan starts on the slow hub, in a lab tab.
+    const tab = browser.context.pages().find((p) => p.url().startsWith(lab.url(''))) ?? await browser.context.newPage();
+    if (!tab.url().startsWith(lab.url(''))) await tab.goto(lab.url('form.html'), { waitUntil: 'load' });
+    await tab.bringToFront();
+    const admin = { Authorization: `Bearer ${slowHub.token}`, 'Content-Type': 'application/json' };
+    const started = await (await fetch(`${slowHub.baseUrl}/v1/hands/plans`, {
+      method: 'POST', headers: admin,
+      body: JSON.stringify({ intent: 'Wait a while', request_id: 'slow-report', pace: 'fast', steps: [{ do: 'wait', ms: 10_000 }] }),
+    })).json() as { plan_id: string; status: string };
+    expect(started.plan_id).toBeTruthy();
+    await expect.poll(async () => (await (await fetch(`${slowHub.baseUrl}/v1/hands/plans/${started.plan_id}`, { headers: admin })).json()).status,
+      { timeout: 15_000 }).toBe('running');
+
+    // Its reports now take longer than Connect waits, and Hands moves back to the local hub meanwhile.
+    hold = true;
+    const switchedAt = Date.now();
+    await connectTo(handsHub, handsHub.baseUrl);
+    expect((await storage('foveoHands')).serverUrl).toBe(handsHub.baseUrl);
+    // The stopped plan's final result still went to the hub that sent the plan, after the switch.
+    await expect.poll(() => reports.some((r) => r.route.endsWith('/result') && r.at > switchedAt), { timeout: 60_000 }).toBe(true);
+    await expect.poll(() => browserExecutors(handsHub), { timeout: 15_000 }).toBe(1);
+    expect(await look()).toContain('textbox "Full name"');
+  } finally {
+    proxy.closeAllConnections();
+    await new Promise((resolve) => proxy.close(resolve));
+    await slowHub.stop();
+  }
+});
+
 test('rebuilding the extension updates dist/ in place and removes only stale files', async () => {
   const before = fs.statSync(EXTENSION_DIST_PATH).ino;
   fs.writeFileSync(path.join(EXTENSION_DIST_PATH, 'stale-from-an-old-build.js'), '// old');

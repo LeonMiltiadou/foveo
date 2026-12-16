@@ -404,7 +404,10 @@ function startLoop(): void {
       }
       if (response.status === 204) continue;
       const command = await response.json().catch(() => null) as ExecutorCommand | null;
-      if (command) void handle(command, loop);
+      if (command) {
+        issuers.set(command, { serverUrl: saved.serverUrl, token: saved.token });
+        void handle(command, loop);
+      }
     }
   })().finally(() => {
     if (state.loop === loop) state.running = false;
@@ -423,24 +426,32 @@ function resume(): void {
 }
 
 /** True when the hub accepted the post. */
-async function hubPost(route: 'result' | 'event', body: unknown): Promise<boolean> {
-  const saved = await stored();
-  if (!saved.token || !saved.serverUrl) return false;
-  const response = await fetch(`${saved.serverUrl}/v1/hands/executor/${route}`, {
+type Transport = { serverUrl: string; token: string };
+/**
+ * The hub each command came from. Its result and its plan's events go back there with the token it was sent
+ * to, even after a Connect has moved Hands to another hub or replaced the token. Never to the newer hub.
+ */
+const issuers = new WeakMap<object, Transport>();
+
+async function hubPost(route: 'result' | 'event', body: unknown, via?: Transport): Promise<boolean> {
+  const target = via ?? await stored();
+  if (!target.token || !target.serverUrl) return false;
+  const response = await fetch(`${target.serverUrl}/v1/hands/executor/${route}`, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-    headers: { Authorization: `Bearer ${saved.token}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${target.token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }).catch(() => undefined);
   return Boolean(response?.ok);
 }
 
-const reply = (id: string, result: Record<string, unknown> | null, error?: string) =>
-  hubPost('result', result ? { command_id: id, ok: true, result } : { command_id: id, ok: false, error: (error ?? 'executor_error').slice(0, 64) });
+const reply = (command: ExecutorCommand, result: Record<string, unknown> | null, error?: string) =>
+  hubPost('result', result ? { command_id: command.id, ok: true, result }
+    : { command_id: command.id, ok: false, error: (error ?? 'executor_error').slice(0, 64) }, issuers.get(command));
 
 async function handle(command: ExecutorCommand, loop: number): Promise<void> {
   try {
-    if (command.kind === 'look') await reply(command.id, await look(command));
-    else if (command.kind === 'preview') await reply(command.id, await preview(command));
+    if (command.kind === 'look') await reply(command, await look(command));
+    else if (command.kind === 'preview') await reply(command, await preview(command));
     else if (command.kind === 'run') await run(command, loop);
     else if (command.kind === 'stop') {
       if (plan?.planId === command.plan_id) {
@@ -454,7 +465,7 @@ async function handle(command: ExecutorCommand, loop: number): Promise<void> {
       if (plan?.planId === command.plan_id) plan.decided(command.step, command.decision);
     }
   } catch (error) {
-    if (command.kind === 'look' || command.kind === 'preview') await reply(command.id, null, error instanceof Error ? error.message : 'executor_error');
+    if (command.kind === 'look' || command.kind === 'preview') await reply(command, null, error instanceof Error ? error.message : 'executor_error');
   }
 }
 
@@ -935,7 +946,7 @@ class ActivePlan {
   post(body: Record<string, unknown>, attempts = 1): Promise<boolean> {
     const sent = this.events.then(async () => {
       for (let attempt = 0; attempt < attempts; attempt += 1) {
-        if (await hubPost('event', { ...body, plan_id: this.planId })) return true;
+        if (await hubPost('event', { ...body, plan_id: this.planId }, issuers.get(this.command))) return true;
         if (attempt + 1 < attempts) await sleep(500);
       }
       return false;
@@ -1247,7 +1258,7 @@ let starting: Starting | null = null;
 
 async function run(command: RunCommand, loop: number): Promise<void> {
   const results: StepResult[] = command.plan.steps.map((_, i) => ({ i: i + 1, status: 'not_run' }));
-  const finish = (status: FinalStatus, reason?: string, context?: string) => reply(command.id, {
+  const finish = (status: FinalStatus, reason?: string, context?: string) => reply(command, {
     status, ...(reason ? { reason: reason.slice(0, 64) } : {}), steps: results,
     ...(context ? { context: context.slice(0, 15_900) } : {}),
   });
