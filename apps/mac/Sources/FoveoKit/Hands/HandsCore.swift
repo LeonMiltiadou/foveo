@@ -341,6 +341,11 @@ final class HandsTokens: @unchecked Sendable {
         try PrivateFile.write(data + Data("\n".utf8), to: policy.tokensFile)
     }
 
+    /// The ids of the tokens with this label, as `create(…, replacing: true)` would revoke them.
+    func ids(label: String) throws -> [String] {
+        try store.locked { try read().filter { $0.string("label") == label }.map { $0.string("id") } }
+    }
+
     /// Mints a token. `replacing` revokes earlier tokens with the same label first (the Mac app's own
     /// executor token is minted fresh each launch and never piles up).
     func create(scopes: [String], ttlMs: Int, label: String, replacing: Bool = false) throws -> JSONObject {

@@ -51,6 +51,8 @@ export class PairingManager {
   private readonly onRedeemed?: (credential: string) => void;
   private readonly nonces = new Map<string, PairingNonceRecord>();
   private readonly codes = new Map<string, { expiresAt: number; invite?: DeviceInvite }>();
+  /** Connect links for Foveo for Chrome's Hands: a pool of their own, so they never pair Eyes and Eyes links never enroll Hands. */
+  private readonly handsNonces = new Map<string, number>();
   private failures: number[] = [];
 
   constructor(options: PairingManagerOptions = {}) {
@@ -68,6 +70,34 @@ export class PairingManager {
         this.nonces.delete(key);
       }
     }
+    for (const [key, expiresAt] of this.handsNonces) {
+      if (currentTime >= expiresAt) this.handsNonces.delete(key);
+    }
+  }
+
+  /** A single-use Connect link nonce for Foveo for Chrome's Hands on this machine. */
+  public createHandsNonce(): { nonce: string; expiresAt: number; expiresInMs: number } {
+    const currentTime = this.now();
+    this.pruneExpired(currentTime);
+    while (this.handsNonces.size >= MAX_PENDING_PER_KIND) {
+      const oldest = this.handsNonces.keys().next().value;
+      if (!oldest) break;
+      this.handsNonces.delete(oldest);
+    }
+    const nonce = crypto.randomBytes(16).toString('hex');
+    const expiresAt = currentTime + this.ttlMs;
+    this.handsNonces.set(nonce, expiresAt);
+    return { nonce, expiresAt, expiresInMs: this.ttlMs };
+  }
+
+  /** Spends a Connect link nonce: the first attempt uses it up, whatever the outcome. */
+  public redeemHandsNonce(nonce: unknown): { ok: true } | { ok: false; reason: 'invalid' | 'expired' } {
+    if (typeof nonce !== 'string' || !NONCE_PATTERN.test(nonce.trim())) return { ok: false, reason: 'invalid' };
+    const key = nonce.trim();
+    const expiresAt = this.handsNonces.get(key);
+    if (expiresAt === undefined) return { ok: false, reason: 'invalid' };
+    this.handsNonces.delete(key);
+    return this.now() < expiresAt ? { ok: true } : { ok: false, reason: 'expired' };
   }
 
   public inviteDevice(label: string, url: string) {
@@ -192,7 +222,7 @@ export class PairingManager {
 
   public get pendingCount(): number {
     this.pruneExpired(this.now());
-    return this.nonces.size + this.codes.size;
+    return this.nonces.size + this.codes.size + this.handsNonces.size;
   }
 }
 

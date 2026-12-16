@@ -140,6 +140,24 @@ final class HubRoutes {
             request.allowedOrigin = origin
         }
         if method == "OPTIONS" { return .answered(HubResponse(status: 204)) }
+        if method == "POST", path == HandsOrigin.enrollPath,
+           ["authorization", "x-foveo-token", "x-pin-token"].allSatisfy({ request.headers[$0] == nil }) {
+            // Foveo for Mac's Connect button: a single-use link minted here stands in for the admin token, so
+            // Chrome gets only its executor token and Eyes stays paired wherever it is. This machine only.
+            guard !HandsHub.forwardHeaders.contains(where: { request.headers[$0] != nil }) else {
+                return refuse(403, "remote_refused", "Connect links work only on this computer.")
+            }
+            guard HandsOrigin.extensionID(origin: origin) != nil else {
+                return refuse(403, "origin_refused", "Only Foveo for Chrome can turn Hands on this way.")
+            }
+            guard let body = try? request.json(), body.count == 1, let nonce = body["nonce"] as? String else {
+                return refuse(400, "invalid_request", #"Send {"nonce": "<link code>"}."#)
+            }
+            guard pairing.consumeHandsNonce(nonce) else {
+                return refuse(401, "link_expired", "This Connect link expired or was already used. Click Connect in Foveo again.")
+            }
+            return .authorized(.connectLink)
+        }
         var query = JSONObject()
         for item in request.url.queryItems ?? [] { query[item.name] = item.value ?? "" }
         switch (method, path) {
@@ -268,6 +286,18 @@ final class HubRoutes {
             guard try devices.revoke(String(path.dropFirst("/devices/".count))) else { return .error(404) }
             return try .json(["ok": true])
         case ("POST", "/pair/create"):
+            let body = (try? request.json()) ?? [:]
+            if let mode = body["mode"] {
+                guard mode as? String == "hands" else { return try .json(["ok": false, "error": "Expected mode \"hands\" or no mode"], 400) }
+                // A Connect link for Foveo for Chrome's Hands. Only the person's own admin token, asking from this
+                // machine, may make one, and the link always names this machine's loopback address.
+                guard principal.kind == .admin, !HandsHub.forwardHeaders.contains(where: { request.headers[$0] != nil }) else {
+                    return try .json(["ok": false, "error": "Hands links are made only on this computer."], 403)
+                }
+                let nonce = try pairing.createHandsNonce()
+                return try .json(["ok": true, "mode": "hands", "nonce": nonce, "pairUrl": "\(base)/pair?mode=hands#\(nonce)",
+                                  "expiresInMs": HubPairing.nonceTTLMs], 201)
+            }
             let nonce = try pairing.createNonce()
             return try .json(["ok": true, "nonce": nonce, "pairUrl": "\(base)/pair#\(nonce)",
                               "expiresInMs": HubPairing.nonceTTLMs], 201)
@@ -338,6 +368,8 @@ struct HubPairing {
     static let nonceTTLMs = 300_000
 
     private var nonces = [String: Date]()
+    /// Connect links for Foveo for Chrome's Hands: a pool of their own, so they never pair Eyes and Eyes links never enroll Hands.
+    private var handsNonces = [String: Date]()
     private var codes = [String: Date]()
     private var failures = [Date]()
 
@@ -355,6 +387,19 @@ struct HubPairing {
 
     mutating func consumeNonce(_ nonce: String, now: Date = Date()) -> Bool {
         guard let expiry = nonces.removeValue(forKey: nonce) else { return false }
+        return now < expiry
+    }
+
+    mutating func createHandsNonce(now: Date = Date()) throws -> String {
+        Self.prune(&handsNonces, now: now)
+        let nonce = try randomHex(16)
+        handsNonces[nonce] = now.addingTimeInterval(Self.nonceTTLSeconds)
+        return nonce
+    }
+
+    /// Single use: the first attempt spends the link, whatever the outcome.
+    mutating func consumeHandsNonce(_ nonce: String, now: Date = Date()) -> Bool {
+        guard let expiry = handsNonces.removeValue(forKey: nonce) else { return false }
         return now < expiry
     }
 

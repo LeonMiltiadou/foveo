@@ -427,6 +427,24 @@ export class HandsHub {
     }
   }
 
+  /** Drops the executors of tokens just replaced: a parked poll ends now, and pending commands fail. */
+  forget(tokenIds: string[]): void {
+    for (const [key, ex] of this.executors) {
+      if (!tokenIds.some((id) => key.startsWith(`${id}:`))) continue;
+      const parked = ex.parked;
+      ex.parked = undefined;
+      parked?.(null);
+      for (const [id, pending] of this.pending) {
+        if (pending.executor !== key) continue;
+        clearTimeout(pending.timer);
+        this.pending.delete(id);
+        pending.reject(new HandsError(502, 'executor_lost'));
+      }
+      if (ex.connected) this.disconnect(ex);
+      this.executors.delete(key);
+    }
+  }
+
   /** A dropped poll means the executor is not listening; it is connected again on its next poll. */
   private disconnect(ex: Executor): void {
     ex.connected = false;

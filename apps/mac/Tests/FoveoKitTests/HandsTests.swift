@@ -107,6 +107,87 @@ struct HandsTests {
         #expect(Set(stored.first?["scopes"] as? [String] ?? []) == ["hands:executor", "hands:read"])
     }
 
+    // MARK: Foveo for Chrome's Connect button
+
+    /// One raw request to the test hub, with exactly the headers given.
+    private func send(_ hub: HandsTestHub, _ path: String, method: String = "POST", body: JSONObject? = nil,
+                      headers: [String: String] = [:]) async throws -> (Int, JSONObject) {
+        var request = URLRequest(url: try #require(URL(string: path, relativeTo: hub.inbox.url)), timeoutInterval: 30)
+        request.httpMethod = method
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await BridgeClient.session.data(for: request)
+        let json = (try? JSONSerialization.jsonObject(with: data) as? JSONObject) ?? [:]
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, json)
+    }
+
+    /// Studio → Hands' Connect mints a one-time loopback link on this Mac's hub and opens it in the default browser.
+    /// The extension spends it for an executor token only, so its Eyes pairing (here, a paired device) is untouched,
+    /// and the row turns Connected once the browser is listening.
+    @Test(.timeLimit(.minutes(1))) func chromeConnectLinksHandsWithoutTouchingEyes() async throws {
+        let hub = try await HandsTestHub()
+        defer { hub.stop() }
+        try hub.policy(["enabled": true])
+        let extensionId = String(repeating: "kochcebefccjhhmn", count: 2)
+        let extensionOrigin = "chrome-extension://\(extensionId)"
+
+        // The browser's Eyes pairing: a device token with Eyes only, the way pairing always hands out.
+        let created = try await hub.inbox.call("pair/create", [:], status: 201)
+        let (paired, eyes) = try await send(hub, "pair/redeem", body: ["nonce": created.string("nonce")],
+                                            headers: ["Origin": extensionOrigin])
+        #expect(paired == 200)
+        let eyesToken = eyes.string("token")
+        #expect(try await hub.inbox.acceptsDeviceToken(eyesToken))
+        // A paired device can mint Eyes links but never a Hands link: only the person's admin token can.
+        let (refused, _) = try await send(hub, "pair/create", body: ["mode": "hands"], headers: ["X-Foveo-Token": eyesToken])
+        #expect(refused == 403)
+
+        // The button, with the real hub minting and the browser captured instead of opened.
+        let model = HandsSettingsModel(snapshot: HandsSettingsSnapshot(enabled: true, accessibility: true, chrome: false))
+        var opened: [URL] = []
+        await model.connectChrome(mint: { try await hub.inbox.client.handsConnectURL() }, open: { opened.append($0); return true })
+        let link = try #require(opened.first)
+        #expect(opened.count == 1)
+        #expect(link.scheme == "http" && link.host == "127.0.0.1" && link.port == hub.inbox.url.port)
+        #expect(link.path == "/pair" && link.query == "mode=hands")
+        #expect(model.chromeNote == "Finish in the browser tab that just opened. The link works for five minutes.")
+        #expect(!model.chromeConnecting)
+
+        // What the extension does with it: spend the code once, from its own origin, for an executor token.
+        let nonce = try #require(link.fragment)
+        let (enrolled, body) = try await send(hub, "v1/hands/executor/enroll", body: ["nonce": nonce], headers: ["Origin": extensionOrigin])
+        #expect(enrolled == 201)
+        let executorToken = body.string("token")
+        #expect(executorToken.hasPrefix("fvh_"))
+        #expect(HandsOrigin.pinnedExtensionID(in: hub.inbox.hub.store.directory) == extensionId)
+        let (reused, reuse) = try await send(hub, "v1/hands/executor/enroll", body: ["nonce": nonce], headers: ["Origin": extensionOrigin])
+        #expect(reused == 401 && reuse.string("error") == "link_expired")
+        // The Eyes pairing still works, and the executor token cannot do Eyes.
+        #expect(try await hub.inbox.acceptsDeviceToken(eyesToken))
+        let (eyesWithExecutor, _) = try await send(hub, "health", method: "GET", headers: ["X-Foveo-Token": executorToken])
+        #expect(eyesWithExecutor != 200)
+
+        // The browser starts listening and the hub counts it, which is what turns the row to Connected.
+        #expect(hub.hands.connectedExecutors(surface: "browser") == 0)
+        let poll = Task {
+            try await send(hub, "v1/hands/executor/poll?surface=browser&label=Foveo%20for%20Chrome", method: "GET",
+                           headers: ["Authorization": "Bearer \(executorToken)", "Origin": extensionOrigin])
+        }
+        defer { poll.cancel() }
+        let deadline = Date().addingTimeInterval(15)
+        while hub.hands.connectedExecutors(surface: "browser") == 0, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(hub.hands.connectedExecutors(surface: "browser") == 1)
+
+        // A hub that cannot make a link says so plainly, and nothing opens.
+        let failing = HandsSettingsModel(snapshot: HandsSettingsSnapshot(enabled: true, chrome: false))
+        await failing.connectChrome(mint: { throw BridgeError.unreachable }, open: { opened.append($0); return true })
+        #expect(opened.count == 1)
+        #expect(failing.chromeNote == "Couldn’t make a Connect link. Check that Hands is on above, then try again.")
+    }
+
     @Test func freshLaunchTouchesNothing() throws {
         // The launch step is inert in tests and off by default: no tap, no hot key, no executor, no prompt.
         let service = HandsService(directory: try TempFolder().url, liveInput: false)

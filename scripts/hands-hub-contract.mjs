@@ -423,7 +423,65 @@ try {
   assert.equal((await api('POST', '/v1/hands/executor/leave', enrolled.body.token, {}, extension)).status, 401);
   check('extension_enrolls');
 
-  // 13. Turned off: running plans stop and new ones are refused.
+  // 13. Foveo for Mac's Connect link: a single-use code minted by the admin on this machine enrolls Foveo for
+  // Chrome with no other token, from the extension only, on loopback only, and never pairs Eyes.
+  const port = new URL(base).port;
+  const mintLink = async () => {
+    const made = await api('POST', '/pair/create', admin, { mode: 'hands' });
+    assert.equal(made.status, 201, JSON.stringify(made.body));
+    assert.match(made.body.pairUrl, new RegExp(`^http://127\\.0\\.0\\.1:${port}/pair\\?mode=hands#[a-f0-9]{32}$`));
+    assert.equal(made.body.pairUrl.split('#')[1], made.body.nonce);
+    return made.body.nonce;
+  };
+  assert.equal((await api('POST', '/pair/create', admin, { mode: 'everything' })).status, 400);
+  const link = await mintLink();
+  const viaLink = (nonce, headers = extension) => api('POST', '/v1/hands/executor/enroll', undefined, { nonce }, headers);
+  // Refused before the code is spent: no Origin, a web page, a proxy, a foreign Host.
+  assert.equal((await viaLink(link, {})).body.error, 'origin_refused');
+  assert.equal((await viaLink(link, { Origin: ORIGIN })).body.error, 'origin_refused');
+  assert.equal((await viaLink(link, { ...extension, 'X-Forwarded-For': '203.0.113.9' })).body.error, 'remote_refused');
+  const foreignHost = await new Promise((resolve, reject) => {
+    const req = http.request(`${base}/v1/hands/executor/enroll`, {
+      method: 'POST', headers: { Host: `rebound.example.test:${port}`, 'Content-Type': 'application/json', ...extension },
+    }, (res) => { res.resume(); resolve(res.statusCode); });
+    req.on('error', reject);
+    req.end(JSON.stringify({ nonce: link }));
+  });
+  assert.equal(foreignHost, 403);
+  // An Eyes pairing never accepts a Hands code, and a made-up code is refused.
+  assert.equal((await api('POST', '/pair/redeem', undefined, { nonce: link }, extension)).status, 401);
+  assert.equal((await viaLink('ab'.repeat(16))).body.error, 'link_expired');
+  const linked = await viaLink(link);
+  assert.equal(linked.status, 201, JSON.stringify(linked.body));
+  assert.match(linked.body.token, /^fvh_[a-f0-9]{64}$/);
+  assert.equal(linked.body.extension_id, extensionId);
+  const linkedPolicy = JSON.parse(fs.readFileSync(path.join(dir, 'hands.json'), 'utf8'));
+  assert.equal(linkedPolicy.enabled, true);
+  assert.equal(linkedPolicy.pinnedExtensionId, extensionId);
+  // Single use.
+  const again = await viaLink(link);
+  assert.equal(again.status, 401);
+  assert.equal(again.body.error, 'link_expired');
+  // The token it gave is an executor token and nothing more: no Eyes, no driver routes.
+  assert.equal((await api('GET', '/health', linked.body.token)).status === 200, false);
+  assert.equal((await api('POST', '/v1/hands/plans', linked.body.token, notePlan('r-link'))).status, 403);
+  // A second Connect (another browser profile) replaces the first: its parked poll ends at once and it gets nothing new.
+  const pollStarted = Date.now();
+  const parkedPoll = api('GET', '/v1/hands/executor/poll?surface=browser&label=First', linked.body.token, undefined, extension);
+  const first = async () => ((await api('GET', '/v1/hands/status', admin)).body.executors ?? [])
+    .some((e) => e.label === 'First' && e.connected);
+  await until(first, 'first browser listening');
+  const relinked = await viaLink(await mintLink());
+  assert.equal(relinked.status, 201, JSON.stringify(relinked.body));
+  const ended = await parkedPoll;
+  assert.equal(ended.status, 204);
+  assert.ok(Date.now() - pollStarted < 10_000, 'the replaced poll ended before its park ran out');
+  assert.equal(await first(), false);
+  assert.equal((await api('GET', '/v1/hands/executor/poll?surface=browser&label=First', linked.body.token, undefined, extension)).status, 401);
+  assert.equal((await api('POST', '/v1/hands/executor/leave', relinked.body.token, {}, extension)).status, 200);
+  check('hands_link');
+
+  // 14. Turned off: running plans stop and new ones are refused.
   writePolicy({ enabled: false });
   assert.equal((await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-after'))).body.error, 'hands_off');
   assert.deepEqual(await handsTools(), []);

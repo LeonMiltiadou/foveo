@@ -374,6 +374,24 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         return best
     }
 
+    /// Drops the executors of tokens just replaced: a parked poll ends now, and pending commands fail.
+    func forget(executorsOf tokenIds: [String]) {
+        guard !tokenIds.isEmpty else { return }
+        sync {
+            for (key, ex) in executors where tokenIds.contains(where: { key.hasPrefix("\($0):") }) {
+                ex.takeParked()?(nil)
+                for (id, item) in pending where item.executor == key {
+                    item.timer?.cancel()
+                    pending[id] = nil
+                    item.done(.failure(HandsError(502, "executor_lost")))
+                }
+                if ex.connected { disconnect(ex) }
+                executors[key] = nil
+                executorOrder.removeAll { $0 == key }
+            }
+        }
+    }
+
     /// Connected executors on one surface, for Settings.
     func connectedExecutors(surface: String) -> Int {
         sync { executors.values.filter { $0.connected && $0.surface == surface }.count }
@@ -1142,7 +1160,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     // MARK: Routes (HubRouteProvider)
 
-    private static let forwardHeaders = ["x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip", "tailscale-user-login", "tailscale-user-name"]
+    static let forwardHeaders = ["x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip", "tailscale-user-login", "tailscale-user-name"]
 
     static func response(_ status: Int, _ body: JSONObject) -> HubResponse {
         (try? HubResponse.json(body, status)) ?? HubResponse(status: status)
@@ -1210,14 +1228,20 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             // Foveo for Chrome's Hands switch: the person turned Hands on in the popup. Only the admin
             // token (held by a browser paired on this machine) may do this, and only from an extension,
             // so a web page can never turn Hands on or pin itself.
-            guard principal.kind == .admin else { throw HandsError(403, "scope", "This token lacks admin.", extra: ["need": ["admin"]]) }
+            // A Connect link from Foveo for Mac (already spent at the door) stands in for the admin token.
+            guard principal.kind == .admin || principal.kind == .connectLink else {
+                throw HandsError(403, "scope", "This token lacks admin.", extra: ["need": ["admin"]])
+            }
             guard let extensionId = HandsOrigin.extensionID(origin: request.headers["origin"]) else {
                 throw HandsError(403, "origin_refused", "Only Foveo for Chrome can turn Hands on this way.")
             }
             _ = try request.json()
             try policy.write(["enabled": true, "pinnedExtensionId": extensionId], store: tokens.store)
+            let replaced = try tokens.ids(label: Self.chromeLabel)
             let created = try tokens.create(scopes: [HubScope.handsExecutor.rawValue], ttlMs: Self.chromeTokenTtlMs,
                                             label: Self.chromeLabel, replacing: true)
+            // The browser it replaces stops listening now, so nothing new can reach a revoked token.
+            forget(executorsOf: replaced)
             return .response(Self.response(201, ["ok": true, "token": created["token"] ?? "", "expires_at": created["expires_at"] ?? "",
                                                  "extension_id": extensionId]))
         }

@@ -13,7 +13,7 @@ interface PairResponse {
 
 const CLOSE_AFTER_SECONDS = 3;
 
-function updatePageUi(state: 'paired' | 'error', titleText: string, messageText: string, metaText?: string): void {
+function updatePageUi(state: 'paired' | 'error', titleText: string, messageText: string, metaText?: string, chipText?: string): void {
   const root = document.getElementById('fvo-pair-root');
   const chip = document.getElementById('fvo-pair-chip');
   const title = document.getElementById('fvo-pair-title');
@@ -21,7 +21,7 @@ function updatePageUi(state: 'paired' | 'error', titleText: string, messageText:
   const meta = document.getElementById('fvo-pair-meta');
 
   root?.setAttribute('data-state', state);
-  if (chip) chip.textContent = state === 'paired' ? 'Paired' : 'Failed';
+  if (chip) chip.textContent = chipText ?? (state === 'paired' ? 'Paired' : 'Failed');
   if (title) title.textContent = titleText;
   if (message) message.textContent = messageText;
   if (meta && metaText) meta.textContent = metaText;
@@ -75,6 +75,8 @@ async function runAutoPair(): Promise<void> {
 
   document.getElementById('fvo-pair-root')?.setAttribute('data-state', 'connecting');
   const rawHash = window.location.hash.replace(/^#/, '').trim();
+  // Foveo for Mac's Connect link (?mode=hands) turns on Hands in this browser and leaves Eyes paired as it is.
+  const handsMode = new URLSearchParams(window.location.search).get('mode') === 'hands';
   // Immediately strip the single-use nonce from the address bar and session history
   try {
     window.history.replaceState(null, '', window.location.pathname);
@@ -88,6 +90,11 @@ async function runAutoPair(): Promise<void> {
       'Missing pairing code',
       'Ask your agent for a new Foveo pairing link.',
     );
+    return;
+  }
+
+  if (handsMode) {
+    await connectHands(bridgeUrl, rawHash);
     return;
   }
 
@@ -124,6 +131,28 @@ async function runAutoPair(): Promise<void> {
       'Pairing failed',
       err instanceof Error ? err.message : 'Unable to communicate with the Foveo extension.',
     );
+  }
+}
+
+/** Hands only: the hub on this computer swaps the link for an executor token. The Eyes pairing is not read or changed. */
+async function connectHands(bridgeUrl: string, nonce: string): Promise<void> {
+  if (location.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) {
+    updatePageUi('error', 'Connect failed', 'Connect links work only with Foveo on this computer.');
+    return;
+  }
+  const title = document.getElementById('fvo-pair-title');
+  if (title) title.textContent = 'Connecting Chrome Hands…';
+  try {
+    const response = (await chrome.runtime.sendMessage({ type: 'HANDS_CONNECT', bridgeUrl, nonce })) as PairResponse | undefined;
+    if (response?.ok) {
+      updatePageUi('paired', 'Chrome Hands connected.', 'Your agent can now use this browser. Screenshots still go where they did.',
+        undefined, 'Connected');
+      startAutoClose();
+      return;
+    }
+    updatePageUi('error', 'Connect failed', response?.error || 'Could not reach Foveo on this computer.');
+  } catch (err: unknown) {
+    updatePageUi('error', 'Connect failed', err instanceof Error ? err.message : 'Unable to communicate with the Foveo extension.');
   }
 }
 

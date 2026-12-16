@@ -19,14 +19,16 @@ enum HubRequirement: Equatable {
 }
 
 /// Who is calling. The master token is admin. A paired device carries only the scopes it was issued.
+/// `connectLink` is Foveo for Chrome holding a single-use Connect link: it may only enroll Hands, once.
 struct HubPrincipal: Equatable, Sendable {
-    enum Kind: Equatable, Sendable { case admin, device }
+    enum Kind: Equatable, Sendable { case admin, device, connectLink }
 
     let kind: Kind
     let id: String
     let scopes: Set<HubScope>
 
     static let admin = HubPrincipal(kind: .admin, id: "admin", scopes: Set(HubScope.allCases))
+    static let connectLink = HubPrincipal(kind: .connectLink, id: "connect-link", scopes: [])
 
     /// What an MCP session may hold: read and run, plus the Eyes tools. Never admin, never a decision,
     /// never the executor channel, whatever token the client connected with.

@@ -599,11 +599,16 @@ export interface ExtensionBrowserHandle {
   close: () => Promise<void>;
 }
 
-export async function launchChromiumWithExtension(userDataDir: string, deviceScaleFactor = 1, testCertificate?: string, darkMode = false): Promise<ExtensionBrowserHandle> {
+/** FOVEO_E2E_HEADLESS=1 keeps every browser off screen (full Chromium's new headless mode still loads extensions). */
+const HEADLESS = process.env.FOVEO_E2E_HEADLESS === '1';
+
+export async function launchChromiumWithExtension(userDataDir: string, deviceScaleFactor = 1, testCertificate?: string, darkMode = false,
+  extraArgs: string[] = []): Promise<ExtensionBrowserHandle> {
   assertBuiltArtifacts();
 
   const context = await chromium.launchPersistentContext(userDataDir, {
-    headless: false,
+    headless: HEADLESS,
+    ...(HEADLESS ? { channel: 'chromium' } : {}),
     deviceScaleFactor,
     viewport: { width: 1280, height: 820 },
     args: [
@@ -614,6 +619,7 @@ export async function launchChromiumWithExtension(userDataDir: string, deviceSca
       '--disable-dev-shm-usage',
       ...(darkMode ? ['--force-dark-mode'] : []),
       ...(testCertificate ? ['--ignore-certificate-errors-spki-list=' + testCertificate] : []),
+      ...extraArgs,
     ],
   });
 

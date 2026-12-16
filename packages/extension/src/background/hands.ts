@@ -40,6 +40,13 @@ type Leave = { serverUrl: string; token: string };
 // Nothing runs in the background while Hands is off, so the retry needs this menu (or a browser restart).
 const LEAVE_PENDING = 'Off here. The hub turns off too the next time this menu opens with Foveo running.';
 const LEAVE_UNCONFIRMED = 'Off here. If the hub still has Hands on, run foveo hands config --disable.';
+// Hands always runs on this computer. When Eyes is paired elsewhere (or not yet), Foveo for Mac's Connect link
+// enrolls this browser with the local hub instead, and leaves the Eyes pairing exactly as it is.
+const CONNECT_FROM_MAC = 'Click Connect next to Foveo for Chrome in Foveo for Mac → Hands.';
+const CONNECT_ELSEWHERE = 'Screenshots go to another machine, and Hands runs on this one. ' + CONNECT_FROM_MAC;
+const CONNECT_UNPAIRED = 'Pair Foveo with your agent first, or ' + CONNECT_FROM_MAC.charAt(0).toLowerCase() + CONNECT_FROM_MAC.slice(1);
+// The hub parks a poll for up to 25 s. Chrome stops a worker whose fetch hangs past 30 s, so give up just before.
+const POLL_TIMEOUT_MS = 28_000;
 
 export interface HandsState {
   enabled: boolean;
@@ -52,8 +59,8 @@ export interface HandsState {
 type Settings = { serverUrl: string; token: string };
 let loadSettings: () => Promise<Settings> = async () => ({ serverUrl: '', token: '' });
 
-const state: { connected: boolean; hubOff: boolean; error?: string; loop: number; controller?: AbortController } = {
-  connected: false, hubOff: false, loop: 0,
+const state: { connected: boolean; hubOff: boolean; error?: string; loop: number; running: boolean; controller?: AbortController } = {
+  connected: false, hubOff: false, loop: 0, running: false,
 };
 const tabGen = new Map<number, number>();
 let plan: ActivePlan | null = null;
@@ -76,9 +83,12 @@ const isLoopback = (url: string) => {
 // ---------- switch ----------
 
 let lastLeaveTry = 0;
+/** Set while an Off is in progress: nothing may start the loop again until it has finished. */
+let disabling = false;
 
 export async function handsState(): Promise<HandsState> {
   const saved = await stored();
+  if (saved.enabled && !state.running && !disabling) resume();
   // Read from storage so the notice survives a service-worker restart until the hub confirms the Off.
   const error = state.error ?? (saved.leaves?.length ? LEAVE_PENDING : saved.unconfirmed?.length ? LEAVE_UNCONFIRMED : undefined);
   // The open popup asks every second; a pending Off is retried at most every few seconds.
@@ -143,8 +153,38 @@ function save(change: (now: HandsStored) => HandsStored | undefined): Promise<vo
   return next;
 }
 
-/** Try one pending leave and record what the hub said, unless that leave is no longer pending. */
+/** Commands still running, and reports still on their way, for each executor token. */
+const inFlight = new Map<string, Set<Promise<unknown>>>();
+
+function track<T>(token: string, work: Promise<T>): Promise<T> {
+  const pending = inFlight.get(token) ?? new Set();
+  inFlight.set(token, pending);
+  const done = work.finally(() => {
+    pending.delete(done);
+    if (!pending.size && inFlight.get(token) === pending) inFlight.delete(token);
+  });
+  pending.add(done);
+  done.catch(() => undefined);
+  return work;
+}
+
+/**
+ * Resolves once every command and report bound to this token has finished, however long that takes.
+ * It always ends: each report gives up after its own timeout, and a halted plan stops sending. If Chrome stops
+ * the service worker first, this work dies with it while the leave stays saved, and the next worker sends it.
+ */
+async function drained(token: string): Promise<void> {
+  for (let pending = inFlight.get(token); pending?.size; pending = inFlight.get(token)) {
+    await Promise.allSettled([...pending]);
+  }
+}
+
+/**
+ * Try one pending leave and record what the hub said, unless that leave is no longer pending.
+ * The token is revoked only after its plan's last events and result have reached the hub.
+ */
 async function tryLeave(leave: Leave): Promise<void> {
+  await drained(leave.token);
   const outcome = await leaveHub(leave);
   if (outcome === 'failed') return;
   await save((now) => now.leaves?.some((pending) => pending.token === leave.token) ? {
@@ -171,29 +211,40 @@ function retryLeave(): Promise<void> {
 async function applySwitch(enabled: boolean): Promise<HandsState> {
   state.error = undefined;
   if (!enabled) {
-    const saved = await stored();
-    stopLoop();
-    // Stop the plan and let it report its last steps while its token still works.
-    const running = plan;
-    if (running) {
-      running.halt('stopped_by_user', 'hands_off');
-      await Promise.race([running.finished, sleep(3000)]);
+    disabling = true;
+    try {
+      return await turnOff();
+    } finally {
+      disabling = false;
     }
-    // The live token joins any older hub's pending leave; each stays until its hub answers.
-    const current = saved.token && saved.serverUrl ? [{ serverUrl: saved.serverUrl, token: saved.token }] : [];
-    await save((now) => ({ enabled: false, leaves: [...(now.leaves ?? []), ...current], unconfirmed: now.unconfirmed }));
-    // A pass already in flight may have read the list before this token joined it, so start a fresh one after it.
-    if (leaving) await leaving;
-    await retryLeave();
-    return handsState();
   }
+  return turnOn();
+}
+
+async function turnOff(): Promise<HandsState> {
+  const saved = await stored();
+  stopLoop();
+  // Stop the plan and let it report its last steps while its token still works.
+  await finishPlan('hands_off');
+  // The live token joins any older hub's pending leave; each stays until its hub answers.
+  const current = saved.token && saved.serverUrl ? [{ serverUrl: saved.serverUrl, token: saved.token }] : [];
+  await save((now) => ({ enabled: false, leaves: [...(now.leaves ?? []), ...current], unconfirmed: now.unconfirmed }));
+  // A pass already in flight may have read the list before this token joined it, so start a fresh one after it.
+  if (leaving) await leaving;
+  await retryLeave();
+  return handsState();
+}
+
+async function turnOn(): Promise<HandsState> {
   const settings = await loadSettings();
+  // Only a browser paired with Foveo on this computer turns Hands on from here. Anything else is one click
+  // in Foveo for Mac, which never asks Eyes to move.
   if (!settings.token) {
-    state.error = 'Pair Foveo with your agent first.';
+    state.error = CONNECT_UNPAIRED;
     return handsState();
   }
   if (!isLoopback(settings.serverUrl)) {
-    state.error = 'Hands only works with Foveo running on this computer.';
+    state.error = CONNECT_ELSEWHERE;
     return handsState();
   }
   let response: Response;
@@ -211,18 +262,77 @@ async function applySwitch(enabled: boolean): Promise<HandsState> {
     state.error = response.status === 404
       ? 'This Foveo hub has no Hands yet. Update with npx foveo@latest.'
       : response.status === 401 ? 'Pair Foveo again, then turn Hands on.'
-        : 'The hub did not turn Hands on.';
+        // This browser's pairing may hold only Eyes (Foveo for Mac pairs that way): the Connect link adds Hands.
+        : response.status === 403 ? CONNECT_FROM_MAC
+          : 'The hub did not turn Hands on.';
     return handsState();
   }
+  await adopt(settings.serverUrl, data.token);
+  return handsState();
+}
+
+/** Ends a running plan and lets it report its last steps while its token still works. */
+async function finishPlan(reason: string): Promise<void> {
+  const running = plan;
+  if (!running) return;
+  running.halt('stopped_by_user', reason);
+  await Promise.race([running.finished, sleep(3000)]);
+}
+
+/** Keeps a fresh executor token and starts listening. An older token for another hub is handed back to it. */
+async function adopt(serverUrl: string, token: string): Promise<void> {
+  // The old loop must not outlive its token: a late 401 from it would otherwise undo this connection.
+  stopLoop();
   // Enrolling replaced any older executor token on this hub, so only another hub's pending leave or notice stays.
   await save((now) => ({
-    enabled: true, token: data.token, serverUrl: settings.serverUrl,
-    leaves: now.leaves?.filter((leave) => leave.serverUrl !== settings.serverUrl),
-    unconfirmed: now.unconfirmed?.filter((url) => url !== settings.serverUrl),
+    enabled: true, token, serverUrl,
+    leaves: [
+      ...(now.leaves ?? []),
+      ...(now.token && now.serverUrl && now.serverUrl !== serverUrl ? [{ serverUrl: now.serverUrl, token: now.token }] : []),
+    ].filter((leave) => leave.serverUrl !== serverUrl),
+    unconfirmed: now.unconfirmed?.filter((url) => url !== serverUrl),
   }));
   if ((await stored()).leaves?.length) void retryLeave();
   startLoop();
-  return handsState();
+}
+
+/**
+ * Foveo for Mac's Connect link: a single-use code from the hub on this computer stands in for a pairing, so
+ * Hands connects here while Eyes stays paired wherever it is. Runs in turn with the popup's switch.
+ */
+export function connectHands(serverUrl: string, nonce: string): Promise<{ ok: boolean; error?: string }> {
+  const next = switching.then(() => applyLink(serverUrl, nonce), () => applyLink(serverUrl, nonce));
+  switching = next.catch(() => undefined);
+  return next;
+}
+
+/** The link's own outcome. A notice about an older hub's pending Off is not a failure to connect. */
+async function applyLink(serverUrl: string, nonce: string): Promise<{ ok: boolean; error?: string }> {
+  const failed = (error: string) => {
+    state.error = error;
+    return { ok: false, error };
+  };
+  state.error = undefined;
+  if (!isLoopback(serverUrl)) return failed('Connect links work only with Foveo on this computer.');
+  let response: Response;
+  try {
+    response = await fetch(`${serverUrl}/v1/hands/executor/enroll`, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nonce }),
+    });
+  } catch {
+    return failed('Foveo is not running on this computer.');
+  }
+  const data = await response.json().catch(() => ({})) as { token?: string };
+  if (!response.ok || typeof data.token !== 'string') {
+    return failed(response.status === 401 ? 'This Connect link expired or was already used. Click Connect in Foveo again.'
+      : response.status === 404 ? 'This Foveo hub has no Hands yet. Update Foveo.'
+        : 'Foveo did not turn Hands on.');
+  }
+  // A plan still running reports to the hub that sent it before the browser moves to the new token.
+  await finishPlan('reconnected');
+  await adopt(serverUrl, data.token);
+  return { ok: true };
 }
 
 export function stopActivePlan(): boolean {
@@ -239,6 +349,7 @@ export function stopActivePlan(): boolean {
 
 function stopLoop(): void {
   state.loop += 1;
+  state.running = false;
   state.controller?.abort();
   state.controller = undefined;
   state.connected = false;
@@ -251,6 +362,7 @@ function startLoop(): void {
   const loop = state.loop;
   const controller = new AbortController();
   state.controller = controller;
+  state.running = true;
   void (async () => {
     let backoff = 0;
     while (state.loop === loop) {
@@ -271,12 +383,14 @@ function startLoop(): void {
       }, 300);
       try {
         response = await fetch(`${saved.serverUrl}/v1/hands/executor/poll?surface=browser&label=${encodeURIComponent(LABEL)}`, {
-          headers: { Authorization: `Bearer ${saved.token}` }, redirect: 'error', signal: controller.signal, cache: 'no-store',
+          headers: { Authorization: `Bearer ${saved.token}` }, redirect: 'error', cache: 'no-store',
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(POLL_TIMEOUT_MS)]),
         });
       } catch {
         pending = false;
         clearTimeout(listening);
         if (state.loop !== loop) return;
+        // Foveo restarting, the Mac waking up, a network blip: keep Hands on and try again, a little slower each time.
         state.connected = false;
         backoff = Math.min(backoff ? backoff * 2 : 500, 10_000);
         await sleep(backoff);
@@ -288,13 +402,14 @@ function startLoop(): void {
       chrome.runtime.getPlatformInfo(() => void chrome.runtime.lastError);
       if (state.loop !== loop) return;
       if (response.status === 401) {
+        // Only the connection this poll was made with is dropped: a newer one saved meanwhile stays.
+        if (state.loop !== loop) return;
         state.error = 'The hub no longer accepts this browser. Turn Hands on again here.';
-        await save(({ token: _dead, serverUrl: _url, ...rest }) => {
-          void _dead;
+        await save(({ token: dead, serverUrl: _url, ...rest }) => {
           void _url;
-          return { ...rest, enabled: false };
+          return dead === saved.token ? { ...rest, enabled: false } : undefined;
         });
-        stopLoop();
+        if (state.loop === loop) stopLoop();
         return;
       }
       if (response.status === 403) {
@@ -319,30 +434,59 @@ function startLoop(): void {
       }
       if (response.status === 204) continue;
       const command = await response.json().catch(() => null) as ExecutorCommand | null;
-      if (command) void handle(command, loop);
+      if (command) {
+        issuers.set(command, { serverUrl: saved.serverUrl, token: saved.token });
+        void track(saved.token, handle(command, loop));
+      }
     }
-  })();
+  })().finally(() => {
+    if (state.loop === loop) state.running = false;
+  });
 }
 
-/** True when the hub accepted the post. */
-async function hubPost(route: 'result' | 'event', body: unknown): Promise<boolean> {
-  const saved = await stored();
-  if (!saved.token || !saved.serverUrl) return false;
-  const response = await fetch(`${saved.serverUrl}/v1/hands/executor/${route}`, {
+/**
+ * Picks the loop up again wherever Chrome stopped it: a new service worker, a browser restart, or a worker
+ * woken by the person coming back to the browser after sleep. Does nothing while Hands is off.
+ */
+function resume(): void {
+  if (state.running || disabling) return;
+  void stored().then((saved) => {
+    if (saved.enabled && saved.token && !state.running && !disabling) startLoop();
+  });
+}
+
+type Transport = { serverUrl: string; token: string };
+/**
+ * The hub each command came from. Its result and its plan's events go back there with the token it was sent
+ * to, even after a Connect has moved Hands to another hub or replaced the token. Never to the newer hub.
+ */
+const issuers = new WeakMap<object, Transport>();
+
+/** True when the hub accepted the post. A post bound to a token holds that token's leave until it lands. */
+function hubPost(route: 'result' | 'event', body: unknown, via?: Transport): Promise<boolean> {
+  const sent = send(route, body, via);
+  return via ? track(via.token, sent) : sent;
+}
+
+async function send(route: 'result' | 'event', body: unknown, via?: Transport): Promise<boolean> {
+  const target = via ?? await stored();
+  if (!target.token || !target.serverUrl) return false;
+  const response = await fetch(`${target.serverUrl}/v1/hands/executor/${route}`, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-    headers: { Authorization: `Bearer ${saved.token}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${target.token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }).catch(() => undefined);
   return Boolean(response?.ok);
 }
 
-const reply = (id: string, result: Record<string, unknown> | null, error?: string) =>
-  hubPost('result', result ? { command_id: id, ok: true, result } : { command_id: id, ok: false, error: (error ?? 'executor_error').slice(0, 64) });
+const reply = (command: ExecutorCommand, result: Record<string, unknown> | null, error?: string) =>
+  hubPost('result', result ? { command_id: command.id, ok: true, result }
+    : { command_id: command.id, ok: false, error: (error ?? 'executor_error').slice(0, 64) }, issuers.get(command));
 
 async function handle(command: ExecutorCommand, loop: number): Promise<void> {
   try {
-    if (command.kind === 'look') await reply(command.id, await look(command));
-    else if (command.kind === 'preview') await reply(command.id, await preview(command));
+    if (command.kind === 'look') await reply(command, await look(command));
+    else if (command.kind === 'preview') await reply(command, await preview(command));
     else if (command.kind === 'run') await run(command, loop);
     else if (command.kind === 'stop') {
       if (plan?.planId === command.plan_id) {
@@ -356,7 +500,7 @@ async function handle(command: ExecutorCommand, loop: number): Promise<void> {
       if (plan?.planId === command.plan_id) plan.decided(command.step, command.decision);
     }
   } catch (error) {
-    if (command.kind === 'look' || command.kind === 'preview') await reply(command.id, null, error instanceof Error ? error.message : 'executor_error');
+    if (command.kind === 'look' || command.kind === 'preview') await reply(command, null, error instanceof Error ? error.message : 'executor_error');
   }
 }
 
@@ -837,7 +981,7 @@ class ActivePlan {
   post(body: Record<string, unknown>, attempts = 1): Promise<boolean> {
     const sent = this.events.then(async () => {
       for (let attempt = 0; attempt < attempts; attempt += 1) {
-        if (await hubPost('event', { ...body, plan_id: this.planId })) return true;
+        if (await hubPost('event', { ...body, plan_id: this.planId }, issuers.get(this.command))) return true;
         if (attempt + 1 < attempts) await sleep(500);
       }
       return false;
@@ -1149,7 +1293,7 @@ let starting: Starting | null = null;
 
 async function run(command: RunCommand, loop: number): Promise<void> {
   const results: StepResult[] = command.plan.steps.map((_, i) => ({ i: i + 1, status: 'not_run' }));
-  const finish = (status: FinalStatus, reason?: string, context?: string) => reply(command.id, {
+  const finish = (status: FinalStatus, reason?: string, context?: string) => reply(command, {
     status, ...(reason ? { reason: reason.slice(0, 64) } : {}), steps: results,
     ...(context ? { context: context.slice(0, 15_900) } : {}),
   });
@@ -1609,9 +1753,13 @@ function onPort(port: chrome.runtime.Port): void {
 export function initHands(load: () => Promise<Settings>): void {
   loadSettings = load;
   chrome.runtime.onConnect.addListener(onPort);
-  chrome.runtime.onStartup.addListener(() => undefined);
+  // Registered at the top level so each of these wakes a stopped worker; with Hands off each reads one key.
+  chrome.runtime.onStartup.addListener(resume);
+  chrome.runtime.onInstalled.addListener(resume);
+  chrome.tabs.onActivated.addListener(resume);
+  chrome.windows.onFocusChanged.addListener(resume);
+  resume();
   void stored().then((saved) => {
-    if (saved.enabled) startLoop();
     if (saved.leaves?.length) void retryLeave();
   });
 }

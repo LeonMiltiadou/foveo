@@ -276,4 +276,21 @@ extension BridgeClient {
         guard let url = parts.url else { throw BridgeError.address }
         return url
     }
+
+    /// A single-use Connect link for Foveo for Chrome's Hands, minted by the hub on this Mac. Opening it turns
+    /// Hands on in the browser and leaves the browser's Eyes pairing, local or remote, exactly as it is.
+    func handsConnectURL() async throws -> URL {
+        guard Self.local(base) else { throw BridgeError.address }
+        try await verifyLocalBridge()
+        struct Link: Decodable { let pairUrl: String }
+        let link: Link = try await fetch("pair/create", body: Data(#"{"mode":"hands"}"#.utf8))
+        // Only ever a loopback page on this hub's own port, carrying a well-formed one-time code.
+        guard let url = URL(string: link.pairUrl),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "http", Self.local(url), parts.port == base.port, parts.path == "/pair",
+              parts.query == "mode=hands", parts.user == nil, parts.password == nil,
+              parts.fragment?.range(of: "^[a-f0-9]{16,128}$", options: .regularExpression) != nil
+        else { throw BridgeError.rejected }
+        return url
+    }
 }

@@ -235,6 +235,11 @@ struct MacDesignProofTests {
         HandsSettingsModel.make = proofHands
         try await render(HandsSettingsView(model: HandsSettingsModel.make()).background(FoveoTheme.canvas), "hands-settings-full",
                          CGSize(width: StudioPaneLayout.paneSize.width, height: 1300), output)
+        // Foveo for Chrome connected (the proof above shows its Connect button).
+        let chromeConnected = HandsSettingsModel.make()
+        chromeConnected.snapshot.chrome = true
+        try await render(HandsSettingsView(model: chromeConnected).background(FoveoTheme.canvas), "hands-settings-chrome-connected",
+                         CGSize(width: StudioPaneLayout.paneSize.width, height: 1300), output)
         let pills: [(String, HandsHUDState)] = [
             ("running", HandsHUDState(mode: .running, intent: "Fill in the sign-up form", step: "Step 3/5 · Clicking \u{201C}Save\u{201D}")),
             ("paused", HandsHUDState(mode: .paused(byYou: true), intent: "Paused - you have control",
