@@ -138,6 +138,15 @@ struct HandsFlowTests {
         #expect(requests.value == 1)
     }
 
+    @Test func anApprovalCoversOneActionOnly() {
+        let save = HandsMacExecutor.approvalKey(what: "press \"Delete\" in TextEdit", why: "Deleting asks first.", fingerprint: "AXButton|||Delete", window: 7)
+        #expect(save == HandsMacExecutor.approvalKey(what: "press \"Delete\" in TextEdit", why: "Deleting asks first.", fingerprint: "AXButton|||Delete", window: 7))
+        // The same step resolving to another control, or in another window, is a new question.
+        #expect(save != HandsMacExecutor.approvalKey(what: "press \"Delete\" in TextEdit", why: "Deleting asks first.", fingerprint: "AXButton||trash|Delete", window: 7))
+        #expect(save != HandsMacExecutor.approvalKey(what: "press \"Delete\" in TextEdit", why: "Deleting asks first.", fingerprint: "AXButton|||Delete", window: 8))
+        #expect(save != HandsMacExecutor.approvalKey(what: "press \"Delete All\" in TextEdit", why: "Deleting asks first.", fingerprint: "AXButton|||Delete", window: 7))
+    }
+
     // MARK: Sheets are part of their window
 
     @Test func sheetsAreNeverOfferedAsWindows() {

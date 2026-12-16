@@ -469,11 +469,8 @@ struct HandsTests {
         let sheetAt = sheet.range(of: "sheet")?.lowerBound, contentAt = sheet.range(of: "window content")?.lowerBound
         #expect(sheetAt != nil && contentAt != nil && sheetAt! < contentAt!, "\(sheet)")
         #expect(sheet.contains("button \"Continue\""), "\(sheet)")
-        // The sheet's own window number is never offered as a window, and naming it binds the window behind.
+        // The sheet's own window number is never offered as a window.
         #expect(run["sheet_window_listed"] as? Bool == false, "\(run.string("sheet_debug"))")
-        #expect(run.string("sheet_target_error").isEmpty, "\(run)")
-        #expect(run["sheet_target_window"] as? Int == run["lab_window"] as? Int, "\(run)")
-        #expect(run.string("sheet_target_outline").contains("button \"Continue\""), "\(run)")
         // Refs a run hands back work in the very next run, with no look in between, inside the sheet too.
         #expect(!run.string("finish_look_ref").isEmpty, "\(run)")
         #expect(run.string("finish_ref_status") == "done", "\(run)")

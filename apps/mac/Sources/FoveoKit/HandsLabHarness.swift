@@ -176,22 +176,17 @@ package enum HandsLabHarness {
         executor.receive(["id": "l2", "kind": "look", "input": ["target": "window:\(lab.windowID)"] as JSONObject])
         out["sheet_outline"] = try await sink.next().string("outline")
         // The sheet has a window number of its own. Status never offers it as a window (even where the guard
-        // would let it through), and a target naming it binds the window it is attached to.
+        // would let it through): the look of the window behind shows it.
         let sheetID = CGWindowID(sheet.windowNumber)
+        HandsGuard.allowOwn(sheetID, true)
+        defer { HandsGuard.allowOwn(sheetID, false) }
+        out["sheet_window_listed"] = executor.targets().contains { $0.string("id") == "window:\(sheetID)" }
         // What the system says about the sheet, for a failure message.
         if let window = HandsWindows.element(for: lab.windowID, pid: getpid()) {
             let found = HandsWindows.sheetElements(of: window)
             out["sheet_debug"] = "ax_sheets=\(found.count) frames=\(found.map { (HandsAX.point(HandsAX.attribute($0, kAXPositionAttribute)), HandsAX.size(HandsAX.attribute($0, kAXSizeAttribute)), HandsAX.windowID($0)) }) "
                 + "cg=\(sheet.frame) id=\(sheetID) map=\(HandsWindows.sheets(getpid()))"
         }
-        HandsGuard.allowOwn(sheetID, true)
-        defer { HandsGuard.allowOwn(sheetID, false) }
-        out["sheet_window_listed"] = executor.targets().contains { $0.string("id") == "window:\(sheetID)" }
-        executor.receive(["id": "l2s", "kind": "look", "input": ["target": "window:\(sheetID)"] as JSONObject])
-        let bySheet = try await sink.next()
-        out["sheet_target_error"] = bySheet.string("error")
-        out["sheet_target_window"] = (bySheet["binding"] as? JSONObject)?["window"] as? Int ?? -1
-        out["sheet_target_outline"] = bySheet.string("outline")
         // Refs a run hands back (its finish look, and the fresh refs after a stale one) work in the next run
         // as they are, with no look in between, also inside the sheet.
         func plan(_ id: String, _ steps: [JSONObject], finish: String) -> JSONObject {

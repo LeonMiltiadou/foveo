@@ -315,9 +315,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if let target, target != "mac" {
             guard target.hasPrefix("window:"), let number = UInt32(target.dropFirst(7)),
                   let found = windows.first(where: { $0.id == number }) else { throw Failure(code: "window_closed") }
-            // A sheet is part of the window it is attached to (its look shows the sheet first): bind that.
-            let parent = Self.onOwner(found.pid) { HandsWindows.sheets(found.pid)[found.id] }
-            info = parent.flatMap { id in windows.first { $0.id == id } } ?? found
+            info = found
         } else {
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
             // The front document window, never a palette floating over it.
@@ -924,8 +922,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var backTo: String?
         var pausedAt: Date?
         var handback = false
-        /// Steps the person (or the decider) already allowed: a Pause before the step ran never asks again.
-        var allowed = Set<Int>()
+        /// What the person (or the decider) already allowed, by step: a Pause before that step ran never asks
+        /// again about the same action, but a step that now resolves to something else asks afresh.
+        var allowed = [Int: String]()
 
         while stop == nil, cursor < steps.count {
             if gate.isPaused {
@@ -1071,9 +1070,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let lateSubmit = (node != nil && tier(step, node) == "submit" || pointerSubmit || returnWhy != nil) && !ask.contains(n)
 
             // Send, delete, pay: ask first, saying which step, what it would do and why.
-            if ask.contains(n) || lateSubmit, !allowed.contains(n) {
-                let what = askWhat(step, name, app: bound?.app ?? opening?.name ?? "this Mac")
-                let why = askWhy(step, node, pointerSubmit: pointerSubmit, returnWhy: returnWhy, hubAsked: ask.contains(n))
+            let asks = ask.contains(n) || lateSubmit
+            let what = asks ? askWhat(step, name, app: bound?.app ?? opening?.name ?? "this Mac") : ""
+            let why = asks ? askWhy(step, node, pointerSubmit: pointerSubmit, returnWhy: returnWhy, hubAsked: ask.contains(n)) : ""
+            let action = Self.approvalKey(what: what, why: why, fingerprint: node?.fingerprint, window: bound?.id)
+            if asks, allowed[n] != action {
                 let about: JSONObject = ["what": HandsAX.cap(what), "why": HandsAX.cap(why)]
                 var decision = "ask_human"
                 if approval == "builtin" || lateSubmit {
@@ -1086,7 +1087,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     stop = ("denied", "denied", nil, [])
                     break
                 }
-                if decision != "ask_human" { allowed.insert(n) }
+                if decision != "ask_human" { allowed[n] = action }
                 if decision == "ask_human" {
                     // Listening for the answer before anyone hears the question, so none is ever lost.
                     gate.ask()
@@ -1101,7 +1102,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         break
                     }
                     // Answered is answered, even if a Pause lands before the step runs.
-                    if answer != "paused", answer != "skip" { allowed.insert(n) }
+                    if answer != "paused", answer != "skip" { allowed[n] = action }
                     if answer == "paused" || gate.isPaused { continue }
                     if answer == "skip" {
                         results[index] = ["i": n, "status": "not_run"]
@@ -1259,6 +1260,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let linger = final.status == "done" ? HandsHUDLifecycle.linger : (backTo == nil ? 2.2 : 8)
         DispatchQueue.main.async { [weak self] in self?.hud?.hide(after: linger) }
         return finish(final.status, final.reason, context: context)
+    }
+
+    /// The action an approval covers: what was asked about, why, the control it resolved to and the window.
+    static func approvalKey(what: String, why: String, fingerprint: String?, window: CGWindowID?) -> String {
+        [what, why, fingerprint ?? "", window.map { "\($0)" } ?? ""].joined(separator: "\u{1F}")
     }
 
     /// Ask-first apps need the person's Allow in the pill, once per session. Nil when the plan may go on.
