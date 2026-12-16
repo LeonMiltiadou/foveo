@@ -92,10 +92,13 @@ struct HandsSafetyTests {
         // Counting the helper as a window would have said the menu was over someone else's window.
         let unfiltered: [(id: CGWindowID, bounds: CGRect)] = [(30, CGRect(x: 0, y: 0, width: 1800, height: 1100)), (31, board)]
         #expect(!HandsMacExecutor.menuBelongs(menu, to: [31], windows: unfiltered))
-        // A capture of the window takes in the app's open menu over it, and only that app's.
-        #expect(HandsShot.menuWindows(rows, pid: 500, area: board) == [33])
-        #expect(HandsShot.menuWindows(rows, pid: 501, area: board).isEmpty)
-        #expect(HandsShot.menuWindows(rows, pid: 500, area: CGRect(x: 1500, y: 900, width: 50, height: 50)).isEmpty)
+        // A capture of the window takes in the menu that opened over it, and only that app's.
+        #expect(HandsShot.menuWindows(rows, pid: 500, area: board, menus: [menu]) == [33])
+        #expect(HandsShot.menuWindows(rows, pid: 501, area: board, menus: [menu]).isEmpty)
+        #expect(HandsShot.menuWindows(rows, pid: 500, area: CGRect(x: 1500, y: 900, width: 50, height: 50), menus: [menu]).isEmpty)
+        // A popup of the same app that is not one of the window's menus (another document's) stays out.
+        #expect(HandsShot.menuWindows(rows, pid: 500, area: board, menus: []).isEmpty)
+        #expect(HandsShot.menuWindows(rows, pid: 500, area: board, menus: [CGRect(x: 600, y: 500, width: 100, height: 80)]).isEmpty)
     }
 
     // MARK: Evidence (#10, #24)
@@ -186,6 +189,15 @@ struct HandsSafetyTests {
     }
 
     // MARK: Normalized text
+
+    @Test func aFillReadsBackEveryCharacter() {
+        #expect(HandsText.exact("first\n", "first\n"))
+        #expect(HandsText.exact("a\u{200E}b\r\nc", "ab\nc"))
+        // A field that dropped a trailing line break or a space did not take what was asked.
+        #expect(!HandsText.exact("first", "first\n"))
+        #expect(!HandsText.exact("two  spaces", "two spaces"))
+        #expect(!HandsText.exact(nil, ""))
+    }
 
     @Test func textIsComparedTheWayAPersonReadsIt() {
         #expect(HandsText.same("  Hello\u{200E}   world ", "Hello world"))

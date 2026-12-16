@@ -26,6 +26,17 @@ enum HandsText {
     /// For matching names and text: normalized and case-folded.
     static func key(_ text: String) -> String { normalized(text).lowercased() }
 
+    /// For a fill's read-back: direction marks dropped and line endings read alike, every other character kept,
+    /// so a field that dropped a space or a line break did not take what was asked.
+    static func exact(_ a: String?, _ b: String) -> Bool {
+        guard let a else { return false }
+        func clean(_ text: String) -> String {
+            String(String.UnicodeScalarView(text.unicodeScalars.filter { !marks.contains($0.value) }))
+                .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        }
+        return clean(a) == clean(b)
+    }
+
     /// The same text once normalized: what a field shows is what was typed.
     static func same(_ a: String?, _ b: String) -> Bool {
         guard let a else { return false }

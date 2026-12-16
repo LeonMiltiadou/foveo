@@ -21,6 +21,8 @@ struct HandsNode {
     /// Its title, description and tooltip together: a menu item or icon button may say "Delete" in any of
     /// them, so the risk tier reads all three, not only the name shown.
     var said: String = ""
+    /// Its children could not be read (an error, not an empty list): a walk that must be complete is not.
+    var childrenFailed = false
 
     var secure: Bool { subrole == "AXSecureTextField" || axRole == "AXSecureTextField" }
 
@@ -202,11 +204,19 @@ enum HandsAX {
         }()
         let secure = subrole == "AXSecureTextField" || axRole == "AXSecureTextField"
         let said = [at(2), at(3), at(14)].compactMap { $0 as? String }.joined(separator: " ")
-        return HandsNode(
+        // A child list that failed to read, as opposed to one the element does not have or that is empty.
+        let childrenFailed = children.isEmpty && [array[11], array[12]].allSatisfy { value in
+            var code = AXError.success
+            guard isError(value), AXValueGetValue(value as! AXValue, .axError, &code) else { return false }
+            return code != .noValue && code != .attributeUnsupported
+        }
+        var node = HandsNode(
             element: element, axRole: axRole, subrole: subrole, role: role(axRole, subrole),
             name: name, value: secure ? nil : at(4), enabled: (at(6) as? Bool) ?? true,
             focused: (at(7) as? Bool) ?? false, frame: frame, identifier: at(10) as? String ?? "",
             children: children, titleElement: titleElement, said: said)
+        node.childrenFailed = childrenFailed
+        return node
     }
 
     /// The parent element, if any.
@@ -319,6 +329,7 @@ enum HandsAX {
             if Date() > deadline || count >= maxNodes { return true }
             count += 1
             guard let node = node(element) else { missed = missed || strict; continue }
+            if strict, node.childrenFailed { missed = true }
             guard visit(node, depth, parents) else { continue }
             guard depth < 60 else { missed = missed || (strict && !node.children.isEmpty); continue }
             let chain = parents + [node]

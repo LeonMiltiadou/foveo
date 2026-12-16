@@ -44,15 +44,17 @@ enum HandsShot {
     }
 
     /// The app's pop-up menu windows (context menus, pop-up button menus) on screen over the area: shown in the
-    /// picture as they show on screen. Only that app's, and only at the pop-up menu level.
-    static func menuWindows(_ rows: [[String: Any]], pid: pid_t, area: CGRect) -> Set<CGWindowID> {
+    /// picture as they show on screen. Only that app's, only at the pop-up menu level, and only the windows of
+    /// `menus`, the menus that opened over the bound window (global frames): another document's menu never.
+    static func menuWindows(_ rows: [[String: Any]], pid: pid_t, area: CGRect, menus: [CGRect]) -> Set<CGWindowID> {
         let level = Int(CGWindowLevelForKey(.popUpMenuWindow))
         return Set(rows.compactMap { row -> CGWindowID? in
             guard (row[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid, row[kCGWindowLayer as String] as? Int == level,
                   (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let id = row[kCGWindowNumber as String] as? Int,
                   let bounds = (row[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
-                  bounds.intersects(area) else { return nil }
+                  bounds.intersects(area),
+                  menus.contains(where: { bounds.insetBy(dx: -12, dy: -12).contains($0) }) else { return nil }
             return CGWindowID(id)
         })
     }

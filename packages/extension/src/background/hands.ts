@@ -1263,7 +1263,8 @@ const REASON_TEXT: Record<string, string> = {
 
 /**
  * Checks inside a step (expect, wait) may name refs too. They must live in the frame the step acts
- * in; a step with no target of its own acts in the frame its checks name.
+ * in; a check-only step (assert, wait) with no target acts in the frame its checks name. Typing and keys
+ * act where focus is: a check in another frame is refused, never a reason to act elsewhere.
  */
 function localizeStep(step: Step, frameId: number | undefined): { step: Step; frameId?: number } | undefined {
   const copy = structuredClone(step) as Step & { expect?: { visible?: Target; gone?: Target; target?: Target }; until?: Target; gone?: Target };
@@ -1472,7 +1473,9 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         }
       }
       if (!active.is('running')) continue;
-      const localized = localizeStep(step, target ? frameId : undefined);
+      // Typing and keys act where focus is, so their checks never move them to another frame.
+      const actsOnFocus = step.do === 'type' || step.do === 'key';
+      const localized = localizeStep(step, target || actsOnFocus ? frameId : undefined);
       if (!localized) {
         stop = { status: 'stopped', reason: 'step_failed', detail: 'A check inside a step must look in the same frame as the step.' };
         break;

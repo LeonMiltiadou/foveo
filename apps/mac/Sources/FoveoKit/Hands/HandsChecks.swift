@@ -240,7 +240,8 @@ struct HandsObserved: Equatable {
     /// origin). nil when the walk was cut short: then nothing can be said to be new.
     static func elements(in window: AXUIElement, box: CGRect) -> (all: Set<HandsRefs.AXElementKey>, inBox: Set<HandsRefs.AXElementKey>)? {
         var all = Set<HandsRefs.AXElementKey>(), inBox = Set<HandsRefs.AXElementKey>()
-        let cut = HandsAX.walk(window, budget: 0.15, maxNodes: 3000) { node, _, _ in
+        // Strict: an element that could not be read before would read as new after.
+        let cut = HandsAX.walk(window, budget: 0.15, maxNodes: 3000, strict: true) { node, _, _ in
             let key = HandsRefs.AXElementKey(element: node.element)
             all.insert(key)
             if let frame = node.frame, frame.width >= 1, frame.height >= 1, frame.intersects(box) { inBox.insert(key) }

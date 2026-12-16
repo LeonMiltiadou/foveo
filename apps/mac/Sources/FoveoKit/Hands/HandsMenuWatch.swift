@@ -123,13 +123,13 @@ final class HandsMenuWatch: @unchecked Sendable {
         return nil
     }
 
-    /// Waits up to `timeout` for a menu of this app to open after `since`. On the calling thread (never the main
-    /// one): the watch's own thread records it.
-    func waitForMenu(pid: pid_t, since: Date, timeout: TimeInterval, fallback: () -> [AXUIElement]) -> AXUIElement? {
+    /// Waits up to `timeout` for a menu that was not open before (`before`) to show among `menus`, the menus
+    /// that opened over the bound window (the watch's among them). A menu already open, or one whose window
+    /// cannot be told, is never taken for the one a step opened. On the calling thread, never the main one.
+    func waitForMenu(before: [AXUIElement], timeout: TimeInterval, menus: () -> [AXUIElement]) -> AXUIElement? {
         let end = Date().addingTimeInterval(timeout)
         repeat {
-            if let entry = menus(pid: pid).first(where: { $0.at >= since }) { return entry.menu }
-            if let found = fallback().first { return found }
+            if let found = menus().first(where: { menu in !before.contains { CFEqual($0, menu) } }) { return found }
             Thread.sleep(forTimeInterval: 0.03)
         } while Date() < end
         return nil
