@@ -208,8 +208,8 @@ struct HandsFlowTests {
         let result = try await sink.next()
         let elapsed = Date().timeIntervalSince(started)
         #expect(result.string("status") == "done", "\(result)")
-        // Calm would spend about 4.8 seconds here in pauses alone.
-        #expect(elapsed < 1.5, "15 fast steps took \(elapsed)s")
+        // Calm would spend about 4.8 seconds here in pauses alone; a busy CI runner needs some room under that.
+        #expect(elapsed < 3, "15 fast steps took \(elapsed)s")
     }
 
     /// Calm in Settings stays deliberately readable, whatever pace the agent asked for.

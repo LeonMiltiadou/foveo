@@ -478,15 +478,20 @@ package enum HandsLabHarness {
         for item in [copy, delete, blank] { item.target = counter; menu.addItem(item) }
         let windowID = lab.windowID
         let box = MenuBox()
+        menu.delegate = box
         let worker = Thread {
-            box.out = menuChecks(windowID: windowID, executor: executor, sink: sink, counter: counter)
+            var out = menuChecks(windowID: windowID, executor: executor, sink: sink, counter: counter)
+            out["diag_events"] = box.events()
+            box.out = out
             // Whatever happened, the menu closes so the main thread carries on.
             HandsMacExecutor.onOwner(getpid()) { menu.cancelTracking() }
             box.done.signal()
         }
         worker.start()
         let content = try require_(lab.window.contentView)
-        menu.popUp(positioning: nil, at: CGPoint(x: 24, y: content.bounds.height - 24), in: content)
+        box.note("active \(NSApp.isActive) key \(lab.window.isKeyWindow)")
+        let shown = menu.popUp(positioning: nil, at: CGPoint(x: 24, y: content.bounds.height - 24), in: content)
+        box.note("popUp returned \(shown)")
         // Back on the main thread once the menu has closed.
         while box.done.wait(timeout: .now()) == .timedOut { try await Task.sleep(nanoseconds: 50_000_000) }
         var out = box.out
@@ -496,9 +501,19 @@ package enum HandsLabHarness {
         return out
     }
 
-    final class MenuBox: @unchecked Sendable {
+    final class MenuBox: NSObject, NSMenuDelegate, @unchecked Sendable {
         var out = [String: Any]()
         let done = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var log = [String]()
+        private let started = Date()
+        func note(_ text: String) {
+            let at = String(format: "%.2f", Date().timeIntervalSince(started))
+            lock.withLock { log.append("\(at) \(text)") }
+        }
+        func events() -> [String] { lock.withLock { log } }
+        func menuWillOpen(_ menu: NSMenu) { note("menuWillOpen") }
+        func menuDidClose(_ menu: NSMenu) { note("menuDidClose") }
     }
 
     final class MenuCounter: NSObject, @unchecked Sendable {
@@ -527,6 +542,26 @@ package enum HandsLabHarness {
                 if items.isEmpty { Thread.sleep(forTimeInterval: 0.05) }
             }
             out["menu_items"] = items.map(\.name)
+            if items.isEmpty {
+                // Why not: what the app shows Accessibility, what has focus, and what is under the menu's corner.
+                out["diag"] = HandsMacExecutor.onOwner(getpid()) { () -> [String] in
+                    func chain(_ start: AXUIElement?) -> String {
+                        var roles = [String](), current = start
+                        for _ in 0..<8 { guard let element = current else { break }
+                            roles.append(HandsAX.string(element, kAXRoleAttribute) ?? "-"); current = HandsAX.parent(element) }
+                        return roles.joined(separator: ">")
+                    }
+                    let app = AXUIElementCreateApplication(getpid())
+                    let children = (HandsAX.attribute(app, kAXChildrenAttribute) as? [AXUIElement] ?? []).map { HandsAX.string($0, kAXRoleAttribute) ?? "-" }
+                    var lines = ["children \(children)", "focused \(chain(HandsAX.focusedElement(pid: getpid())))"]
+                    if let frame = HandsWindows.list().first(where: { $0.id == windowID })?.bounds {
+                        let corner = CGPoint(x: frame.minX + 60, y: frame.minY + 60)
+                        lines.append("hit \(chain(HandsAX.hit(at: corner)))")
+                        lines.append("hit-app \(chain(HandsAX.hit(at: corner, in: getpid())))")
+                    }
+                    return lines
+                }
+            }
             guard let window = HandsWindows.list().first(where: { $0.id == windowID })?.bounds, items.count >= 3 else {
                 out["error"] = "menu did not open"
                 return out
