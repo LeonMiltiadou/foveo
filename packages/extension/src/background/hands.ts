@@ -1266,7 +1266,7 @@ const REASON_TEXT: Record<string, string> = {
  * in; a step with no target of its own acts in the frame its checks name.
  */
 function localizeStep(step: Step, frameId: number | undefined): { step: Step; frameId?: number } | undefined {
-  const copy = structuredClone(step) as Step & { expect?: { visible?: Target; gone?: Target }; until?: Target; gone?: Target };
+  const copy = structuredClone(step) as Step & { expect?: { visible?: Target; gone?: Target; target?: Target }; until?: Target; gone?: Target };
   let frame = frameId;
   let crossed = false;
   const fix = (t: Target | undefined): Target | undefined => {
@@ -1280,6 +1280,7 @@ function localizeStep(step: Step, frameId: number | undefined): { step: Step; fr
   if (copy.expect) {
     if (copy.expect.visible) copy.expect.visible = fix(copy.expect.visible);
     if (copy.expect.gone) copy.expect.gone = fix(copy.expect.gone);
+    if (copy.expect.target) copy.expect.target = fix(copy.expect.target);
   }
   if (copy.do === 'wait') {
     if (copy.until) copy.until = fix(copy.until);

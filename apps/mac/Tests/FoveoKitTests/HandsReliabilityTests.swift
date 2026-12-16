@@ -51,7 +51,9 @@ struct HandsReliabilityTests {
         #expect(HandsRules.ruleTier(enter, policy: policy, surface: "browser") == "submit")
         #expect(HandsRules.ruleTier(enter, policy: policy) == "submit")
         #expect(HandsRules.ruleTier(enter, policy: policy, surface: "mac") == "write")
-        #expect(HandsRules.ruleTier(["do": "key", "key": "Meta+Enter"], policy: policy, surface: "mac") == "write")
+        // A chord that sends is a submit by rule everywhere, so preview and run agree.
+        #expect(HandsRules.ruleTier(["do": "key", "key": "Meta+Enter"], policy: policy, surface: "mac") == "submit")
+        #expect(HandsRules.ruleTier(["do": "key", "key": "Shift+Enter"], policy: policy, surface: "mac") == "write")
         #expect(HandsRules.ruleTier(["do": "key", "key": "Meta+Enter"], policy: policy, surface: "browser") == "submit")
         #expect(HandsRules.isSubmitKey("Shift+Enter") && !HandsRules.isSubmitKey("Escape"))
         // Words still decide on every surface: a key aimed at Send is a submit before anything runs.

@@ -34,6 +34,10 @@
     "submitWordVerbs": ["press", "key", "toggle", "select"],
     "submitKeys": ["Enter"],
     "submitKeySurfaces": ["browser"],
+    "chordTiers": {
+      "submit": ["Meta+Backspace", "Meta+Delete", "Meta+Alt+Backspace", "Meta+Shift+Backspace", "Meta+Shift+Delete", "Meta+Enter", "Control+Enter", "Meta+Shift+Enter", "Meta+Shift+D", "Meta+q", "Meta+Shift+q"],
+      "note": "Shortcut chords that delete, send, quit or log out, on every surface and in every app. Matched in any modifier order and letter case (Shift+Meta+d is Meta+Shift+D; an upper-case letter implies Shift). Bare Enter is classified by what has focus instead."
+    },
     "blockedUrlPrefixes": ["chrome://", "chrome-extension://", "edge://", "brave://", "about:", "devtools://", "view-source:", "https://chrome.google.com/webstore", "https://chromewebstore.google.com"],
     "openSchemes": ["http:", "https:"],
     "redactKeys": ["text", "value"],
@@ -94,7 +98,7 @@
     {
       "name": "hands_run",
       "title": "Run a short plan",
-      "description": "Run 1 to 15 steps on one target in a single call, stopping at the first surprise (new dialog, URL change, ambiguous or stale target, secure field, human input). Verbs: press, fill, type, key, select, toggle, scroll, hover, open, focus, wait, assert, click_at, drag, stroke. Targets are refs from hands_look, {role, name, within?} or {text, nth?}; never CSS, XPath, regular expressions or script. open takes url (http or https only) or, on the Mac, app (a name such as \"Freeform\" or a bundle id); with surface \"mac\" and target \"mac\" it needs no window yet, and later steps in the same plan act in the window it brought forward. click_at, drag and stroke are pointer gestures for canvases, sliders and drawing: points are [x, y] in space \"normalized\" (0 to 1 across the window or tab, the default) or \"window\" (points from its top-left), and nothing outside it is touched. Prefer refs for ordinary controls. intent is shown to the human. Pass request_id so a retry never repeats an action. mode \"preview\" resolves and classifies without side effects and returns plan_hash; pass it back as expected_plan_hash to run exactly that plan. Returns within about 20 seconds; status \"waiting\" means a decision is pending, and asking says which step waits and why, so check hands_status. Sending, deleting or paying asks first. A step effect of \"sent\" means real pointer or key input went out but nothing Foveo can read changed: check it with hands_look (image true for canvases).",
+      "description": "Run 1 to 15 steps on one target in a single call, stopping at the first surprise (new dialog, URL change, ambiguous or stale target, secure field, human input, a fill that does not read back, a key that would land somewhere other than where the plan typed or over a selection it did not make). Verbs: press, fill, type, key, select, toggle, scroll, hover, open, focus, wait, assert, click_at, drag, stroke. Targets are refs from hands_look, {role, name, within?} or {text, nth?}; never CSS, XPath, regular expressions or script. open takes url (http or https only) or, on the Mac, app (a name such as \"Freeform\" or a bundle id); with surface \"mac\" and target \"mac\" it needs no window yet, and later steps in the same plan act in the window it brought forward. click_at, drag and stroke are pointer gestures for canvases, sliders and drawing: points are [x, y] in space \"normalized\" (0 to 1 across the window or tab, the default) or \"window\" (points from its top-left), and nothing outside it is touched. Prefer refs for ordinary controls. intent is shown to the human. Pass request_id so a retry never repeats an action. mode \"preview\" resolves and classifies without side effects and returns plan_hash; pass it back as expected_plan_hash to run exactly that plan. Returns within about 20 seconds; status \"waiting\" means a decision is pending, and asking says which step waits and why, so check hands_status. Sending, deleting or paying asks first. A step effect of \"sent\" means real pointer or key input went out but nothing Foveo can read changed: check it with hands_look (image true for canvases). A confirmed step says what changed in evidence; a pointer step names what was under the point in hit.",
       "input": "RunInput",
       "scope": "hands:run"
     },
@@ -156,9 +160,24 @@
       "enum": ["ok", "failed", "unknown", "not_run"]
     },
     "Effect": {
-      "description": "confirmed: a change Foveo can read followed the step. unverified: an Accessibility action went through but nothing readable changed. sent: real pointer or key input was posted and nothing readable changed, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change.",
+      "description": "confirmed: a change Foveo can read followed the step, and evidence says which. unverified: an Accessibility action went through but nothing readable changed. sent: real pointer or key input was posted and nothing readable changed, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. removed_text: the step shrank text or removed an element it did not target, so the plan stopped.",
       "type": "string",
-      "enum": ["confirmed", "unverified", "sent", "noop"]
+      "enum": ["confirmed", "unverified", "sent", "noop", "removed_text"]
+    },
+    "Evidence": {
+      "description": "What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts.",
+      "type": "string",
+      "enum": ["value_changed", "focus_changed", "title_changed", "window_opened", "sheet_opened", "element_created_in_path", "element_gone", "checked_changed"]
+    },
+    "Hit": {
+      "description": "What a pointer step landed on, read just before it pressed.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 200 },
+        "ref": { "$ref": "#/$defs/Ref" }
+      },
+      "additionalProperties": false
     },
     "Verdict": {
       "type": "string",
@@ -234,7 +253,8 @@
         "gone": { "$ref": "#/$defs/Target" },
         "text": { "type": "string", "minLength": 1, "maxLength": 200 },
         "url": { "type": "string", "minLength": 1, "maxLength": 2048 },
-        "value": { "type": "string", "maxLength": 10000 }
+        "value": { "type": "string", "maxLength": 10000 },
+        "target": { "$ref": "#/$defs/Target", "description": "The control whose value is checked. Defaults to the step's own target; required for value on a step with none" }
       },
       "minProperties": 1,
       "additionalProperties": false
@@ -466,7 +486,8 @@
         { "$ref": "#/$defs/DragStep" },
         { "$ref": "#/$defs/StrokeStep" }
       ],
-      "discriminator": { "propertyName": "do" }
+      "discriminator": { "propertyName": "do" },
+      "x-expectValueNeedsTarget": "expect.value needs a target"
     },
     "StatusInput": {
       "type": "object",
@@ -614,7 +635,10 @@
         "status": { "$ref": "#/$defs/StepStatus" },
         "effect": { "$ref": "#/$defs/Effect" },
         "ms": { "type": "integer", "minimum": 0 },
-        "target": { "$ref": "#/$defs/TargetId", "description": "The window the plan acts in from this step on: the window an open brought forward, or the new window of the same app that replaced a dialog the step closed (TextEdit's New Document). Later steps in the plan act there" }
+        "target": { "$ref": "#/$defs/TargetId", "description": "The window the plan acts in from this step on: the window an open brought forward, or the new window of the same app that replaced a dialog the step closed (TextEdit's New Document). Later steps in the plan act there" },
+        "evidence": { "$ref": "#/$defs/Evidence" },
+        "hit": { "$ref": "#/$defs/Hit" },
+        "reason": { "type": "string", "maxLength": 64, "description": "Why this step failed, when it did (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text)" }
       },
       "required": ["i", "status"],
       "additionalProperties": false
@@ -750,6 +774,9 @@
         "reason": { "type": "string", "maxLength": 64 },
         "what": { "type": "string", "maxLength": 200, "description": "step.asking: the action and target the pill asks about, such as Press Return in Notes" },
         "why": { "type": "string", "maxLength": 200, "description": "step.asking: why it asks first, in one plain sentence" },
+        "unverified_before": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 15 }, "maxItems": 15, "description": "step.asking: earlier steps of this plan whose effect Foveo could not confirm (unverified or sent), shown on the approval card" },
+        "evidence": { "$ref": "#/$defs/Evidence" },
+        "hit": { "$ref": "#/$defs/Hit" },
         "target": { "$ref": "#/$defs/TargetId" },
         "targets": { "type": "array", "items": { "$ref": "#/$defs/ControlTarget" }, "maxItems": 200 }
       },

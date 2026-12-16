@@ -121,6 +121,26 @@ const SUBMIT_KEYS = new Set<string>(HANDS_RULES.submitKeys);
 // the step runs, by what has focus: Return on a drawing canvas or in a document is not sending.
 const SUBMIT_KEY_SURFACES = new Set<string>(HANDS_RULES.submitKeySurfaces);
 
+const MODIFIER_ORDER = ['Control', 'Alt', 'Shift', 'Meta'];
+
+/**
+ * A key chord in one canonical form, whatever order its modifiers come in: Shift+Meta+d and Meta+Shift+D are
+ * the same chord. An upper-case letter implies Shift, as it does when the key is pressed. Same rule on the
+ * Swift hub (HandsRules.chord).
+ */
+export function canonicalChord(key: string): string {
+  const parts = key.split('+');
+  let base = parts.pop() ?? '';
+  const mods = new Set(parts);
+  if (/^[A-Za-z]$/.test(base)) {
+    if (base !== base.toLowerCase()) mods.add('Shift');
+    base = base.toLowerCase();
+  }
+  return [...MODIFIER_ORDER.filter((m) => mods.has(m)), base].join('+');
+}
+
+const SUBMIT_CHORDS = new Set<string>(HANDS_RULES.chordTiers.submit.map(canonicalChord));
+
 function targetWords(step: Step): string[] {
   const target = 'target' in step ? step.target : undefined;
   if (!target) return [];
@@ -161,6 +181,8 @@ export function ruleTier(step: Step, policy: Policy, surface?: string): Tier {
   if (step.do === 'key') {
     const base = step.key.split('+').at(-1) ?? '';
     if (SUBMIT_KEYS.has(base) && (surface === undefined || SUBMIT_KEY_SURFACES.has(surface))) tier = maxTier(tier, 'submit');
+    // Delete, send and quit chords ask first on every surface (Cmd+Backspace, Cmd+Enter, Cmd+Q).
+    if (SUBMIT_CHORDS.has(canonicalChord(step.key))) tier = maxTier(tier, 'submit');
   }
   if (step.do === 'open' && step.url !== undefined) {
     let url: URL | undefined;
@@ -184,7 +206,7 @@ export function ruleTier(step: Step, policy: Policy, surface?: string): Tier {
 /** The step a question in the pill is about, as hands_run and hands_status show it. */
 function askingOf(event: ExecutorEvent): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const key of ['step', 'do', 'what', 'why'] as const) if (event[key] !== undefined) out[key] = event[key];
+  for (const key of ['step', 'do', 'what', 'why', 'unverified_before'] as const) if (event[key] !== undefined) out[key] = event[key];
   return out;
 }
 
@@ -647,6 +669,9 @@ export class HandsHub {
       plan.steps[input.step - 1] = {
         i: input.step, status: input.status, ...(input.effect ? { effect: input.effect } : {}), ...(input.ms !== undefined ? { ms: input.ms } : {}),
         ...(input.target ? { target: input.target } : {}),
+        ...(input.evidence ? { evidence: input.evidence } : {}),
+        ...(input.hit ? { hit: input.hit } : {}),
+        ...(input.status === 'failed' && input.reason ? { reason: input.reason } : {}),
       };
     }
     if (input.kind === 'plan.paused' || input.kind === 'human.took_over') this.setStatus(plan, 'paused_by_user', input.reason);

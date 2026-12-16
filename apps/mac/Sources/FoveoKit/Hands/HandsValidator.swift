@@ -88,7 +88,15 @@ enum HandsValidator {
                     let target = resolve(branch)
                     let props = target["properties"] as? JSONObject ?? [:]
                     if let field = props[discriminator] as? JSONObject, field["const"] as? String == tag {
-                        return check(branch, value, path: path, issues: &issues)
+                        guard let out = check(branch, value, path: path, issues: &issues) else { return nil }
+                        // x-expectValueNeedsTarget: a step's expect.value reads one control, so a step with no
+                        // target names it in expect.target (otherwise it would read whatever has focus).
+                        if let message = node["x-expectValueNeedsTarget"] as? String, let step = out as? JSONObject,
+                           let expect = step["expect"] as? JSONObject, expect["value"] != nil, step["target"] == nil, expect["target"] == nil {
+                            issues.append("\(path.isEmpty ? "" : path + ".")expect.value: \(message)")
+                            return nil
+                        }
+                        return out
                     }
                 }
                 issues.append("\(label(path)).\(discriminator): Invalid discriminator value")

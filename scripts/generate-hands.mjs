@@ -17,7 +17,7 @@ const defs = schema.$defs;
 const KNOWN_KEYS = new Set([
   'type', 'enum', 'const', 'properties', 'required', 'additionalProperties', 'items', 'minItems', 'maxItems',
   'minLength', 'maxLength', 'pattern', 'minimum', 'maximum', 'default', 'description', 'oneOf', 'anyOf',
-  'discriminator', '$ref', 'minProperties', 'x-exactlyOne',
+  'discriminator', '$ref', 'minProperties', 'x-exactlyOne', 'x-expectValueNeedsTarget',
 ]);
 
 function refName(ref) {
@@ -72,6 +72,11 @@ function zodOf(node) {
     out = node.discriminator
       ? `z.discriminatedUnion(${q(node.discriminator.propertyName)}, [\n${indent(branches.join(',\n'), '  ')},\n])`
       : `z.union([${branches.join(', ')}])`;
+    // x-expectValueNeedsTarget: a step's expect.value reads one control, so a step with no target names it in
+    // expect.target (otherwise it would read whatever has focus).
+    if (node['x-expectValueNeedsTarget']) {
+      out += `.superRefine((value, ctx) => {\n  const step = value as { target?: unknown; expect?: { value?: unknown; target?: unknown } };\n  if (step.expect?.value !== undefined && step.target === undefined && step.expect.target === undefined) {\n    ctx.addIssue({ code: 'custom', path: ['expect', 'value'], message: ${q(node['x-expectValueNeedsTarget'])} });\n  }\n})`;
+    }
   } else if (Array.isArray(node.type)) {
     const [base, nil] = node.type;
     if (nil !== 'null' || node.type.length !== 2) throw new Error(`Unsupported type ${q(node.type)}`);

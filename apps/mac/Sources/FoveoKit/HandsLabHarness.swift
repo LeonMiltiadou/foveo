@@ -11,6 +11,7 @@ package enum HandsLabHarness {
     package static let rehearsalScenarios = ["rehearsal", "rehearsal-untrusted"]
     package static let reliabilityScenarios = ["reliability"]
     package static let auditScenarios = ["audit", "audit-menu"]
+    package static let safetyScenarios = ["safety-fill", "safety-menu", "safety-keys"]
 
     @MainActor
     package static func run(_ scenario: String) async -> [String: Any] {
@@ -636,6 +637,299 @@ package enum HandsLabHarness {
         return out
     }
 
+    // MARK: Safety and data integrity
+
+    /// A web view for the safety-fill page, made by the lab host (which links WebKit; FoveoKit does not).
+    @MainActor package static var makeWebView: ((String) -> NSView)?
+
+    private nonisolated static func command(window: CGWindowID, plan id: String, _ steps: [JSONObject]) -> JSONObject {
+        ["id": "c_\(id)", "kind": "run", "plan_id": id, "approval": "builtin", "ask": [Int](),
+         "plan": ["target": "window:\(window)", "intent": "Safety check", "pace": "fast", "finish": "none", "steps": steps] as JSONObject]
+    }
+
+    /// A plain window of this process that Hands may drive, shown and drivable.
+    @MainActor
+    private static func window(_ title: String, _ content: NSView, size: CGSize) async throws -> NSWindow {
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.title = title
+        window.isReleasedWhenClosed = false
+        window.contentView = content
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        let id = CGWindowID(window.windowNumber)
+        HandsGuard.allowOwn(id, true)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if HandsWindows.list().contains(where: { $0.id == id }), HandsWindows.element(for: id, pid: getpid()) != nil { return window }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        throw Timeout()
+    }
+
+    @MainActor
+    private static func dismiss(_ window: NSWindow) {
+        HandsGuard.allowOwn(CGWindowID(window.windowNumber), false)
+        window.orderOut(nil)
+    }
+
+    private static func firstStep(_ result: JSONObject) -> JSONObject { (result["steps"] as? [JSONObject])?.first ?? [:] }
+
+    /// A fill is ok only when the field reads back what was asked. A page whose script throws the text away is
+    /// fill_unverified, and the plan stops there.
+    @MainActor
+    private static func safetyFill(_ lab: HandsLab, _ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        var out = [String: Any]()
+        // A native field: set, read back, and the evidence says what changed.
+        executor.receive(command(lab, [["do": "fill", "target": target("textbox", "Name"), "text": "Grace Hopper"]]))
+        let native = try await sink.next()
+        out["native_status"] = native.string("status")
+        out["native_effect"] = firstStep(native).string("effect")
+        out["native_evidence"] = firstStep(native).string("evidence")
+        out["native_name"] = lab.name.stringValue
+        guard let make = makeWebView else {
+            out["web_error"] = "no web view"
+            return out
+        }
+        let page = """
+        <!doctype html><html><body><label>Title <input id="t" aria-label="Title"></label>
+        <script>
+        const t = document.getElementById('t');
+        // The page throws away whatever reaches the field, the way some sites' scripts reset one.
+        t.addEventListener('input', () => { t.value = ''; });
+        setInterval(() => { if (t.value) t.value = ''; }, 10);
+        </script></body></html>
+        """
+        let web = try await window("Web form", make(page), size: CGSize(width: 420, height: 200))
+        defer { dismiss(web) }
+        let id = CGWindowID(web.windowNumber)
+        // Keys Foveo types reach this process's own key window, and nothing else.
+        executor.inputOverride = { event, _ in
+            if event.type == .keyDown || event.type == .keyUp { event.postToPid(getpid()) }
+        }
+        defer { executor.inputOverride = nil }
+        var found = false
+        let deadline = Date().addingTimeInterval(10)
+        while !found, Date() < deadline {
+            executor.receive(["id": "l", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
+            found = try await sink.next().string("outline").contains("textbox \"Title\"")
+            if !found { try await Task.sleep(nanoseconds: 200_000_000) }
+        }
+        out["web_found"] = found
+        executor.receive(command(window: id, plan: "p_web", [
+            ["do": "fill", "target": target("textbox", "Title"), "text": "Quarterly report"],
+            ["do": "wait", "ms": 1],
+        ]))
+        let run = try await sink.next()
+        out["web_status"] = run.string("status")
+        out["web_reason"] = run.string("reason")
+        out["web_steps"] = statuses(run)
+        out["web_step_reason"] = firstStep(run).string("reason")
+        return out
+    }
+
+    /// A menu button that opens its menu after the press returns, as a real one does, so an Accessibility
+    /// press never waits on the menu's tracking loop.
+    final class LabMenuButton: NSButton {
+        var popUpMenu: NSMenu?
+        override func accessibilityRole() -> NSAccessibility.Role? { .menuButton }
+        override func accessibilityPerformPress() -> Bool {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let menu = self.popUpMenu else { return }
+                menu.popUp(positioning: nil, at: CGPoint(x: 0, y: self.bounds.height + 2), in: self)
+            }
+            return true
+        }
+    }
+
+    /// A menu over a window with a fully transparent sibling window in front (the helper layer Freeform keeps):
+    /// opening a menu and choosing Delete asks once, before the menu opens; a click on an open menu's Delete
+    /// closes the menu to ask and, on Allow, opens it again and presses Delete by name; a Delete that changed
+    /// while Foveo asked stops the step with target_changed.
+    @MainActor
+    private static func safetyMenu(_ lab: HandsLab, _ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        let counter = MenuCounter()
+        let menu = NSMenu(title: "Actions")
+        let copy = NSMenuItem(title: "Copy", action: #selector(MenuCounter.copyItem), keyEquivalent: "")
+        let delete = NSMenuItem(title: "Delete", action: #selector(MenuCounter.deleteItem), keyEquivalent: "")
+        for item in [copy, delete] { item.target = counter; menu.addItem(item) }
+        let content = NSView(frame: CGRect(x: 0, y: 0, width: 460, height: 320))
+        let button = LabMenuButton(title: "Actions", target: nil, action: nil)
+        button.popUpMenu = menu
+        button.setAccessibilityLabel("Actions")
+        button.frame = CGRect(x: 20, y: 260, width: 120, height: 32)
+        content.addSubview(button)
+        let board = try await window("Board", content, size: content.frame.size)
+        defer { dismiss(board) }
+        // The transparent helper layer, in front of the board and wider than it, at the normal window layer.
+        let helper = NSWindow(contentRect: board.frame.insetBy(dx: -120, dy: -120), styleMask: .borderless, backing: .buffered, defer: false)
+        helper.isReleasedWhenClosed = false
+        helper.alphaValue = 0
+        helper.ignoresMouseEvents = true
+        helper.order(.above, relativeTo: board.windowNumber)
+        defer { helper.orderOut(nil) }
+        // No pointer input leaves the lab.
+        executor.inputOverride = { _, _ in }
+        defer { executor.inputOverride = nil }
+        let boardID = CGWindowID(board.windowNumber)
+        let box = MenuBox()
+        let worker = Thread {
+            box.out = safetyMenuChecks(board: boardID, executor: executor, sink: sink, menu: menu, delete: delete, counter: counter)
+            HandsMacExecutor.onOwner(getpid()) { menu.cancelTracking() }
+            box.done.signal()
+        }
+        worker.start()
+        while box.done.wait(timeout: .now()) == .timedOut { try await Task.sleep(nanoseconds: 50_000_000) }
+        var out = box.out
+        out["helper_alpha_zero"] = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID))
+            .contains { ($0[kCGWindowNumber as String] as? Int) == helper.windowNumber && ($0[kCGWindowAlpha as String] as? Double) == 0 }
+        return out
+    }
+
+    /// Runs on a plain thread: the menu's tracking loop holds the main thread while it is open.
+    private nonisolated static func safetyMenuChecks(board: CGWindowID, executor: HandsMacExecutor, sink: Sink, menu: NSMenu,
+                                                     delete: NSMenuItem, counter: MenuCounter) -> [String: Any] {
+        var out = [String: Any]()
+        let lock = NSLock()
+        var asked = [JSONObject]()
+        var rename: String?
+        // Every question goes to the pill, and the pill says Allow, as a person would.
+        sink.onEvent = { event in
+            switch event.string("kind") {
+            case "decision.request":
+                executor.receive(["id": "d", "kind": "decide", "plan_id": event.string("plan_id"), "step": event["step"] as? Int ?? 0,
+                                  "decision": "ask_human"])
+            case "step.asking":
+                lock.withLock { asked.append(event) }
+                if let title = lock.withLock({ rename }) { HandsMacExecutor.onOwner(getpid()) { delete.title = title } }
+                executor.answerPressed("allow")
+            default: break
+            }
+        }
+        defer { sink.onEvent = nil }
+        let deletes = { HandsMacExecutor.onOwner(getpid()) { counter.deletes } }
+        let opener: JSONObject = ["do": "press", "target": ["role": "button", "name": "Actions"]]
+        do {
+            // 1. Open the menu and choose Delete: one question, at the opener, then Delete without another.
+            executor.receive(command(window: board, plan: "p_choose", [opener, ["do": "press", "target": ["role": "menuitem", "name": "Delete"]]]))
+            let chosen = try sink.nextBlocking()
+            out["choose_status"] = chosen.string("status")
+            out["choose_reason"] = chosen.string("reason")
+            out["choose_steps"] = statuses(chosen)
+            out["choose_asked"] = lock.withLock { asked.count }
+            out["choose_what"] = lock.withLock { asked.first?.string("what") ?? "" }
+            out["choose_deletes"] = deletes()
+
+            // Where the open menu's items are, from a plan that only opens it.
+            executor.receive(command(window: board, plan: "p_open", [opener]))
+            out["open_status"] = try sink.nextBlocking().string("status")
+            var items = [(name: String, frame: CGRect)]()
+            let deadline = Date().addingTimeInterval(3)
+            while items.isEmpty, Date() < deadline {
+                items = HandsMacExecutor.onOwner(getpid()) {
+                    HandsAX.openMenus(pid: getpid()).flatMap { open in
+                        (HandsAX.attribute(open, kAXChildrenAttribute) as? [AXUIElement] ?? []).compactMap { item -> (String, CGRect)? in
+                            guard let node = HandsAX.node(item), node.axRole == "AXMenuItem", let frame = node.frame else { return nil }
+                            return (node.name, frame)
+                        }
+                    }
+                }
+                if items.isEmpty { Thread.sleep(forTimeInterval: 0.05) }
+            }
+            out["menu_items"] = items.map(\.name)
+            guard let window = HandsWindows.list().first(where: { $0.id == board })?.bounds,
+                  let item = items.first(where: { $0.name == "Delete" })?.frame else {
+                out["error"] = "menu did not open"
+                return out
+            }
+            out["hit_role"] = HandsMacExecutor.onOwner(getpid()) {
+                (HandsAX.hit(at: CGPoint(x: item.midX, y: item.midY)) ?? HandsAX.hit(at: CGPoint(x: item.midX, y: item.midY), in: getpid()))
+                    .flatMap { HandsAX.node($0)?.axRole } ?? ""
+            }
+            HandsMacExecutor.onOwner(getpid()) { menu.cancelTracking() }
+            Thread.sleep(forTimeInterval: 0.3)
+            let click: JSONObject = ["do": "click_at", "x": Double(item.midX - window.minX), "y": Double(item.midY - window.minY), "space": "window"]
+
+            // 2. A click on the open menu's Delete: Foveo closes the menu to ask, and on Allow opens it again and
+            // presses Delete by name.
+            lock.withLock { asked.removeAll() }
+            let before = deletes()
+            executor.receive(command(window: board, plan: "p_reopen", [opener, click]))
+            let reopened = try sink.nextBlocking()
+            out["reopen_status"] = reopened.string("status")
+            out["reopen_reason"] = reopened.string("reason")
+            out["reopen_steps"] = statuses(reopened)
+            out["reopen_why"] = lock.withLock { asked.first?.string("why") ?? "" }
+            out["reopen_hit"] = ((reopened["steps"] as? [JSONObject])?.last?["hit"] as? JSONObject)?.string("name") ?? ""
+            out["reopen_deletes"] = deletes() - before
+
+            // 3. The same, but Delete is renamed while Foveo asks: nothing is pressed, and the step says why.
+            lock.withLock { asked.removeAll(); rename = "Delete Everything" }
+            let beforeChanged = deletes()
+            executor.receive(command(window: board, plan: "p_changed", [opener, click]))
+            let changed = try sink.nextBlocking()
+            out["changed_status"] = changed.string("status")
+            out["changed_reason"] = changed.string("reason")
+            out["changed_steps"] = statuses(changed)
+            out["changed_step_reason"] = ((changed["steps"] as? [JSONObject])?.last ?? [:]).string("reason")
+            out["changed_deletes"] = deletes() - beforeChanged
+            lock.withLock { rename = nil }
+        } catch {
+            out["error"] = String(describing: error)
+        }
+        return out
+    }
+
+    /// Keys never type over a selection the plan did not make; a stroke on a canvas that changes nothing
+    /// readable is sent, never confirmed; a click_at says what it hit.
+    @MainActor
+    private static func safetyKeys(_ lab: HandsLab, _ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        var out = [String: Any]()
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = CGRect(x: 0, y: 120, width: 460, height: 200)
+        let text = try require_(scroll.documentView as? NSTextView)
+        text.string = "Heading\nBody text that stays."
+        text.setAccessibilityLabel("Notes")
+        let canvas = NSView(frame: CGRect(x: 0, y: 0, width: 460, height: 120))
+        let content = NSView(frame: CGRect(x: 0, y: 0, width: 460, height: 320))
+        content.addSubview(scroll)
+        content.addSubview(canvas)
+        let notes = try await window("Notes", content, size: content.frame.size)
+        defer { dismiss(notes) }
+        notes.makeFirstResponder(text)
+        text.setSelectedRange(NSRange(location: 0, length: 7))
+        executor.inputOverride = { _, _ in }
+        defer { executor.inputOverride = nil }
+        let id = CGWindowID(notes.windowNumber)
+
+        // Enter with "Heading" selected by someone else: not pressed.
+        executor.receive(command(window: id, plan: "p_keys", [["do": "key", "key": "Enter", "target": target("textbox", "Notes")]]))
+        let keyed = try await sink.next()
+        out["key_status"] = keyed.string("status")
+        out["key_reason"] = keyed.string("reason")
+        out["key_step_reason"] = firstStep(keyed).string("reason")
+        out["text_kept"] = text.string == "Heading\nBody text that stays."
+
+        // A stroke across the canvas: input went out (here, to nowhere) and nothing readable changed.
+        executor.receive(command(window: id, plan: "p_stroke", [["do": "stroke", "points": [[0.2, 0.75], [0.5, 0.9], [0.8, 0.75]]]]))
+        let stroke = try await sink.next()
+        out["stroke_status"] = stroke.string("status")
+        out["stroke_effect"] = firstStep(stroke).string("effect")
+        out["stroke_evidence"] = firstStep(stroke)["evidence"] != nil
+
+        // A click_at on Save in the sample: the result names what was under the point.
+        let frame = lab.window.frame
+        let save = lab.window.convertToScreen(lab.save.convert(lab.save.bounds, to: nil))
+        executor.receive(command(lab, [["do": "click_at", "x": Double(save.midX - frame.minX), "y": Double(frame.maxY - save.midY), "space": "window"]]))
+        let clicked = try await sink.next()
+        out["click_status"] = clicked.string("status")
+        out["click_effect"] = firstStep(clicked).string("effect")
+        let hit = firstStep(clicked)["hit"] as? JSONObject ?? [:]
+        out["click_hit_role"] = hit.string("role")
+        out["click_hit_name"] = hit.string("name")
+        out["click_hit_ref"] = hit.string("ref")
+        return out
+    }
+
     private struct Missing: Error {}
 
     private static func require_<T>(_ value: T?) throws -> T {
@@ -814,6 +1108,15 @@ package enum HandsLabHarness {
 
         case "audit-menu":
             return try await auditMenu(lab, executor, sink)
+
+        case "safety-fill":
+            return try await safetyFill(lab, executor, sink)
+
+        case "safety-menu":
+            return try await safetyMenu(lab, executor, sink)
+
+        case "safety-keys":
+            return try await safetyKeys(lab, executor, sink)
 
         default:
             return ["error": "unknown scenario"]

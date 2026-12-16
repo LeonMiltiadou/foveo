@@ -13,10 +13,13 @@ struct HandsFlowTests {
 
     // MARK: Answering the pill is not taking over
 
-    /// A pointer move this far from where the gate anchored it: well past the takeover threshold.
+    /// A real hand's pointer move this far from where the gate anchored it: well past the takeover threshold.
     private func move(from gate: HandsGate, by offset: CGFloat = 200) -> CGEvent {
         let here = CGPoint(x: gate.anchorX.double + offset, y: gate.anchorY.double + offset)
-        return CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: here, mouseButton: .left)!
+        let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: here, mouseButton: .left)!
+        event.setDoubleValueField(.mouseEventDeltaX, value: Double(offset))
+        event.setDoubleValueField(.mouseEventDeltaY, value: Double(offset))
+        return event
     }
 
     @Test func movingOffThePillAfterAnAnswerIsNotATakeover() {

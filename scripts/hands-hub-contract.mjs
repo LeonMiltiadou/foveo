@@ -120,7 +120,7 @@ class Loopback {
       const results = cmd.plan.steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
       for (const [index, step] of cmd.plan.steps.entries()) {
         if (this.asking && step.do === 'key') {
-          const about = { what: 'press Enter in Messages', why: 'Return sends what is typed here.' };
+          const about = { what: 'press Enter in Messages', why: 'Return sends what is typed here.', unverified_before: [1] };
           await this.post('event', { kind: 'decision.request', plan_id: cmd.plan_id, step: index + 1, do: step.do, tier: 'submit', ...about });
           await this.post('event', { kind: 'step.asking', plan_id: cmd.plan_id, step: index + 1, do: step.do, ...about });
           await this.asking;
@@ -431,15 +431,31 @@ try {
   const enterTab = await api('POST', '/v1/hands/plans', tokens.run, { intent: 'Send it', mode: 'preview', target: 'tab:7', steps: [{ do: 'key', key: 'Enter' }] });
   assert.equal(enterTab.body.steps[0].tier, 'submit', JSON.stringify(enterTab.body));
   assert.equal(enterTab.body.verdict, 'needs_decision');
-  const enterMac = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'key', key: 'Enter' }, { do: 'key', key: 'Meta+Enter' }]));
-  assert.deepEqual(enterMac.body.steps.map((s) => s.tier), ['unknown', 'unknown'], JSON.stringify(enterMac.body));
+  const enterMac = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'key', key: 'Enter' }]));
+  assert.deepEqual(enterMac.body.steps.map((s) => s.tier), ['unknown'], JSON.stringify(enterMac.body));
   assert.equal(enterMac.body.verdict, 'runnable');
+  // Shortcut chords that send, delete or quit are submits by rule on every surface, whatever order the
+  // modifiers are written in, so preview and run agree.
+  const chords = ['Meta+Enter', 'Shift+Meta+Delete', 'Alt+Meta+Backspace', 'Control+Enter', 'Shift+Meta+d', 'Meta+D', 'Meta+q', 'Meta+Q'];
+  const chordMac = await api('POST', '/v1/hands/plans', tokens.run, desktop(chords.map((key) => ({ do: 'key', key }))));
+  assert.deepEqual(chordMac.body.steps.map((s) => s.tier), chords.map(() => 'submit'), JSON.stringify(chordMac.body));
+  assert.equal(chordMac.body.verdict, 'needs_decision');
+  const plainKeys = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'key', key: 'Meta+c' }, { do: 'key', key: 'Shift+Tab' }]));
+  assert.deepEqual(plainKeys.body.steps.map((s) => s.tier), ['unknown', 'unknown'], JSON.stringify(plainKeys.body));
+  // expect.value reads a field, so it needs one: the step's own target or expect.target.
+  const noField = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'key', key: 'Tab', expect: { value: 'hello' } }]));
+  assert.equal(noField.status, 400, JSON.stringify(noField.body));
+  assert.equal(noField.body.error, 'invalid_request');
+  assert.match(JSON.stringify(noField.body), /expect\.value needs a target/);
+  const withField = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'key', key: 'Tab', expect: { value: 'hello', target: { role: 'textbox', name: 'Title' } } }]));
+  assert.equal(withField.status, 200, JSON.stringify(withField.body));
   let answer;
   mac.asking = new Promise((r) => { answer = r; });
   const asked = await api('POST', '/v1/hands/plans?wait=1', tokens.run, {
     intent: 'Reply to Sam', target: 'mac', request_id: 'r-ask', steps: [{ do: 'wait', ms: 1 }, { do: 'key', key: 'Enter' }],
   });
-  const asking = { step: 2, do: 'key', what: 'press Enter in Messages', why: 'Return sends what is typed here.' };
+  // The waiting view says which earlier steps could not be confirmed, so the person knows before they allow.
+  const asking = { step: 2, do: 'key', what: 'press Enter in Messages', why: 'Return sends what is typed here.', unverified_before: [1] };
   const waiting = asked.body.status === 'waiting' ? asked.body
     : await until(async () => { const p = (await api('GET', `/v1/hands/plans/${asked.body.plan_id}`, tokens.read)).body; return p.status === 'waiting' ? p : null; }, 'waiting');
   assert.deepEqual(waiting.asking, asking, JSON.stringify(waiting));
