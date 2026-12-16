@@ -490,6 +490,36 @@ struct HandsDesktopTests {
         let browser = try await result([["do": "open", "url": "https://example.com/"]])
         #expect(browser.string("status") == "denied" && browser.string("reason") == "denied_app", "\(browser)")
         #expect(opens.value == 2)
+
+        // Under external approval an ask_apps app is the decider's call, by the app found, every plan: an
+        // Allow the person gave for one plan never carries to the next.
+        try PrivateFile.write(Data(#"{"enabled": true, "ask_apps": ["com.apple.freeform"]}"#.utf8), to: store.file)
+        executor.setPolicy(store)
+        func waitFor(_ kind: String, count: Int) async throws {
+            let until = Date().addingTimeInterval(10)
+            while sink.kinds.filter({ $0 == kind }).count < count, Date() < until { try await Task.sleep(nanoseconds: 20_000_000) }
+            #expect(sink.kinds.filter { $0 == kind }.count == count, "\(kind)")
+        }
+        func external(_ id: String) -> JSONObject {
+            var command = onMac(id, [["do": "open", "app": "Freeform"]])
+            command["approval"] = "external"
+            return command
+        }
+        let requests = sink.kinds.filter { $0 == "decision.request" }.count
+        let asks = sink.kinds.filter { $0 == "step.asking" }.count
+        executor.receive(external("ext-1"))
+        try await waitFor("decision.request", count: requests + 1)
+        executor.receive(["kind": "decide", "step": 1, "decision": "ask_human"])
+        try await waitFor("step.asking", count: asks + 1)
+        executor.answerPressed("allow")
+        #expect(try await sink.next().string("reason") == "live_input_off")
+        #expect(opens.value == 3)
+        executor.receive(external("ext-2"))
+        try await waitFor("decision.request", count: requests + 2)
+        executor.receive(["kind": "decide", "step": 1, "decision": "deny"])
+        let refused = try await sink.next()
+        #expect(refused.string("status") == "denied" && refused.string("reason") == "denied", "\(refused)")
+        #expect(opens.value == 3)
         withExtendedLifetime(sink) {}
     }
 }

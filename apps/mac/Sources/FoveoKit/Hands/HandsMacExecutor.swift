@@ -1057,8 +1057,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private func needsAllow(_ app: String, bundle: String, opened: Bool) -> Bool {
         let askList = opened ? policy["ask_apps"] as? [String] ?? [] : []
-        return (HandsGuard.askFirst(bundle: bundle) || HandsRules.appMatches(app, askList) || HandsRules.appMatches(bundle, askList))
-            && !stateLock.withLock({ allowedApps.contains(bundle) || decidedApps.contains(bundle) })
+        let (allowed, decided, external) = stateLock.withLock { (allowedApps.contains(bundle), decidedApps.contains(bundle), runApproval == "external") }
+        if HandsGuard.askFirst(bundle: bundle) { return !allowed }
+        guard HandsRules.appMatches(app, askList) || HandsRules.appMatches(bundle, askList) else { return false }
+        // Under external approval only this plan's decision counts, never an Allow cached from another plan.
+        return external ? !decided : !(allowed || decided)
     }
 
     /// `.paused`: a Pause landed while asking. Nothing was decided; the caller asks again after Resume.
@@ -1087,7 +1090,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if answer == "paused" { return .paused }
         switch answer {
         case "allow":
-            stateLock.withLock { _ = allowedApps.insert(bundle) }
+            stateLock.withLock {
+                // The person's Allow for a decider's ask_human lasts for this plan only, like the decider's own.
+                if runApproval == "external", !HandsGuard.askFirst(bundle: bundle) { _ = decidedApps.insert(bundle) } else { _ = allowedApps.insert(bundle) }
+            }
             return .allowed
         case "stop", "timeout": return .refused(status: "stopped_by_user", reason: "stopped_by_user")
         default: return .refused(status: "denied", reason: "app_declined")
@@ -1438,10 +1444,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     /// The name of a send, delete or pay control a gesture would press or release on, if any: the points where
-    /// a button goes down or up (not a right click, which only opens a menu).
+    /// a button goes down or up (a right click too: an app may act on it).
     private func submitUnder(_ step: JSONObject, bound: Bound) -> String? {
         let verb = step.string("do")
-        if verb == "click_at", step["button"] as? String == "right" { return nil }
         let space = step["space"] as? String ?? "normalized"
         var frame = windowFrame(bound)
         if frame == nil, bringToFront(pid: bound.pid, window: bound.id, element: bound.window, allowed: { [gate] in gate.isRunning }) {
@@ -1470,7 +1475,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                           HandsAX.node(element) != nil else { return "" }
                     // The text inside a button answers first: its button is a parent or two up.
                     for _ in 0..<4 {
-                        if let node = HandsAX.node(element), tier(press, node) == "submit" { return node.name }
+                        // An ancestor that cannot be read might be the button: ask.
+                        guard let node = HandsAX.node(element) else { return "" }
+                        if tier(press, node) == "submit" { return node.name }
                         guard let parent = HandsAX.attribute(element, kAXParentAttribute),
                               CFGetTypeID(parent as CFTypeRef) == AXUIElementGetTypeID() else { break }
                         element = parent as! AXUIElement
