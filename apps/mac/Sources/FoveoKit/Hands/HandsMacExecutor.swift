@@ -612,13 +612,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// A ref's element is in this window (a sheet attached to it included: macOS gives a sheet a window
     /// number of its own), or one of its companions.
+    /// A window number that cannot be read proves nothing: then only the element's place in the tree counts.
     private func belongs(_ element: AXUIElement, to bound: Bound) -> Bool {
-        guard let window = HandsAX.windowID(element), window != bound.id else { return true }
+        let window = HandsAX.windowID(element)
+        if window == bound.id { return true }
         guard HandsAX.pid(element) == bound.pid else { return false }
-        // An item of a menu the app has open (its own pop-up window layer).
+        if HandsAX.isInside(element, bound.window) { return true }
+        // An item of a menu that opened over this window (never another window's menu).
         if menusNow(bound).contains(where: { HandsAX.isInside(element, $0) }) { return true }
-        if HandsAX.isInside(element, bound.window) || HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(window) { return true }
-        return companions(bound).contains(window)
+        guard let window else { return palettesNow(bound).contains { HandsAX.isInside(element, $0.element) } }
+        return HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(window) || companions(bound).contains(window)
     }
 
     /// Every control in the window (and its palettes) with this fingerprint, for a ref whose element the app
@@ -639,8 +642,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     /// A ref from an earlier look, found again by identity if the app rebuilt its element. On the owner thread.
+    /// A ref, as a target, `within` or a look's `scope`: only ever a control of this window, its sheets,
+    /// palettes or the menu open over it. One from another window is stale here.
     private func resolveRefNow(_ ref: String, in bound: Bound) -> Result<HandsNode, HandsRefs.Failure> {
-        refsLock.withLock { refs.resolve(ref, relocate: { self.relocateNow($0, in: bound) }) }
+        let found = refsLock.withLock { refs.resolve(ref, relocate: { self.relocateNow($0, in: bound) }) }
+        if case .success(let node) = found, !belongs(node.element, to: bound) { return .failure(.staleRef) }
+        return found
     }
 
     private func look(_ input: JSONObject) throws -> JSONObject {
@@ -724,9 +731,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func resolveNow(_ target: JSONObject, in bound: Bound) -> Resolved {
         if let ref = target["ref"] as? String {
             switch resolveRefNow(ref, in: bound) {
-            case .success(let node):
-                if !belongs(node.element, to: bound) { return .failed("stale_ref", candidates: []) }
-                return .node(node, ref: ref)
+            case .success(let node): return .node(node, ref: ref)
             case .failure(let failure): return .failed(failure.rawValue, candidates: [])
             }
         }

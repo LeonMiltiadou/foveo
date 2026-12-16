@@ -422,6 +422,17 @@ package enum HandsLabHarness {
         out["rebind_target"] = (rebound["steps"] as? [JSONObject])?.first?.string("target") ?? ""
         out["document_window"] = "window:\(document.windowID)"
         out["document_name"] = document.name.stringValue
+
+        // A ref from one window never reaches into another: not as `within`, not as a look's scope.
+        let saveRef = refFor(try await look().string("outline"), "button \"Save\"")
+        let savesBefore = lab.saves
+        executor.receive(["id": "c", "kind": "run", "plan_id": "p_cross", "approval": "builtin", "ask": [Int](),
+                          "plan": ["target": "window:\(document.windowID)", "intent": "Save", "pace": "fast", "finish": "none",
+                                   "steps": [["do": "press", "target": ["role": "button", "name": "Save", "within": saveRef]]]] as JSONObject])
+        out["cross_within"] = try await sink.next().string("reason")
+        executor.receive(["id": "l", "kind": "look", "input": ["target": "window:\(document.windowID)", "scope": saveRef] as JSONObject])
+        out["cross_scope"] = try await sink.next().string("error")
+        out["cross_saved"] = lab.saves != savesBefore
         return out
     }
 

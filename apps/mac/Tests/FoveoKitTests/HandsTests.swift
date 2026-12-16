@@ -533,6 +533,10 @@ struct HandsTests {
         #expect(run.string("rebind_status") == "done", "\(run)")
         #expect(run.string("rebind_target") == run.string("document_window"))
         #expect(run.string("document_name") == "Ada")
+        // A ref from the first window is stale in the second, as `within` and as a look's scope.
+        #expect(run.string("cross_within") == "stale_ref", "\(run)")
+        #expect(run.string("cross_scope") == "stale_ref", "\(run)")
+        #expect(run["cross_saved"] as? Bool == false)
 
         let menu = try #require(results["audit-menu"])
         #expect(menu["error"] == nil, "\(menu)")
