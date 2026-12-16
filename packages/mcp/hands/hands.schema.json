@@ -602,7 +602,7 @@
         "role": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "maxLength": 200 },
         "fingerprint": { "type": "string", "maxLength": 200 },
-        "missing": { "type": "boolean", "description": "true: nothing matches this target in the window now. An earlier step may bring it; if not, the step stops with not_found" }
+        "missing": { "type": "boolean", "description": "true: the target cannot be found in the window now. For a name or text target an earlier step may bring it, or the step stops with not_found; a ref that a look never gave stops with unknown_ref, and one whose control has gone stops with stale_ref" }
       },
       "required": ["i", "resolved", "tier"],
       "additionalProperties": false
@@ -626,7 +626,7 @@
         "binding": { "$ref": "#/$defs/Binding" },
         "outline": { "type": "string", "maxLength": 64000 },
         "partial": { "type": "boolean" },
-        "truncated": { "type": "boolean", "description": "true: at least one text value in the outline was cut short (its line says truncated). Look again with detail full, or narrow with find or scope, for longer text" },
+        "truncated": { "type": "boolean", "description": "true: at least one text value in the outline was cut short (its line says truncated). Look again with detail full for longer values (find and scope only narrow which lines show)" },
         "width": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Mac window width in points. A normalized x of 1 is this many points" },
         "height": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Mac window height in points" },
         "image": { "description": "JPEG data URL when image was asked for. Foveo's own pill and brackets are hidden and secure fields are blacked out before capture", "type": "string", "pattern": "^data:image/jpeg;base64,[A-Za-z0-9+/=]+$", "maxLength": 900000 }

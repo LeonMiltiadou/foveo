@@ -132,6 +132,39 @@ struct HandsAuditTests {
         #expect(HandsRefs.Failure.unknownRef.rawValue == "unknown_ref")
     }
 
+    @Test func aRefMixingTwoLooksIsUnknown() {
+        let refs = HandsRefs()
+        refs.nextGeneration()
+        let save = node(94_002, "AXButton", "Save")
+        #expect(refs.register(save) == "g1:e1")
+        refs.nextGeneration()
+        let open = node(94_003, "AXButton", "Open")
+        #expect(refs.register(open) == "g2:e2")
+        // Each look gave one number: the other pairing was never given out.
+        #expect(failure(refs.resolve("g1:e2", read: { _ in open })) == .unknownRef)
+        #expect(failure(refs.resolve("g2:e1", read: { _ in save })) == .unknownRef)
+        #expect((try? refs.resolve("g2:e2", read: { _ in open }).get()) != nil)
+    }
+
+    @Test func aMenuBelongsToTheWindowItOpenedOver() {
+        let a = CGWindowID(11), b = CGWindowID(12)
+        // B in front on the right, A behind on the left.
+        let windows: [(id: CGWindowID, bounds: CGRect)] = [(b, CGRect(x: 500, y: 0, width: 500, height: 600)),
+                                                          (a, CGRect(x: 0, y: 0, width: 600, height: 600))]
+        let overA = CGRect(x: 50, y: 50, width: 150, height: 100)
+        let overB = CGRect(x: 700, y: 50, width: 150, height: 100)
+        #expect(HandsMacExecutor.menuBelongs(overA, to: [a], windows: windows))
+        #expect(!HandsMacExecutor.menuBelongs(overB, to: [a], windows: windows))
+        #expect(HandsMacExecutor.menuBelongs(overB, to: [b], windows: windows))
+        // Spanning both: its owner cannot be told, so it is no one's.
+        let spanning = CGRect(x: 450, y: 50, width: 150, height: 100)
+        #expect(!HandsMacExecutor.menuBelongs(spanning, to: [a], windows: windows))
+        // Hanging off the window's edge onto the desktop still belongs to it; over nothing at all, it does not.
+        #expect(HandsMacExecutor.menuBelongs(CGRect(x: -60, y: 550, width: 150, height: 100), to: [a], windows: windows))
+        #expect(!HandsMacExecutor.menuBelongs(CGRect(x: 2000, y: 50, width: 150, height: 100), to: [a], windows: windows))
+        #expect(!HandsMacExecutor.menuBelongs(.zero, to: [a], windows: windows))
+    }
+
     private func row(_ id: Int, pid: Int, app: String, title: String, bounds: CGRect = CGRect(x: 0, y: 0, width: 600, height: 400)) -> [String: Any] {
         [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid, kCGWindowOwnerName as String: app,
          kCGWindowName as String: title, kCGWindowLayer as String: 0, kCGWindowAlpha as String: 1.0,
@@ -207,11 +240,29 @@ struct HandsAuditTests {
                                       reopen: { app in
                                           if app.bundle == "com.apple.finder" { reopened.value += 1 }
                                           return .failure(.init(code: "live_input_off"))
-                                      })
+                                      },
+                                      running: { _ in true })
         executor.receive(onMac("finder", [["do": "open", "app": "Finder"]]))
         let result = try await sink.next()
         #expect(reopened.value == 1, "\(result)")
         #expect(result.string("status") == "done")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aColdLaunchIsNeverAskedToReopen() async throws {
+        let executor = HandsMacExecutor(liveInput: false)
+        executor.personPace = { "fast" }
+        let sink = HandsLabHarness.Sink()
+        executor.sink = sink
+        let reopened = HandsAtomic(0)
+        let finder = HandsApps.Found(url: URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"), bundle: "com.apple.finder", name: "Finder")
+        executor.opener = HandsOpener(find: { $0 == "Finder" ? finder : nil },
+                                      app: { _ in .success([pid_t(999_992)]) },
+                                      url: { _ in .failure(.init(code: "live_input_off")) },
+                                      reopen: { _ in reopened.value += 1; return .failure(.init(code: "live_input_off")) },
+                                      running: { _ in false })
+        executor.receive(onMac("finder-cold", [["do": "open", "app": "Finder"]]))
+        _ = try await sink.next()
+        #expect(reopened.value == 0)
     }
 
     // MARK: Stop never waits behind a running plan

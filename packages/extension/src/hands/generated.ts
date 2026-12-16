@@ -553,7 +553,7 @@ export type PreviewStep = {
   role?: string;
   name?: string;
   fingerprint?: string;
-  /** true: nothing matches this target in the window now. An earlier step may bring it; if not, the step stops with not_found */
+  /** true: the target cannot be found in the window now. For a name or text target an earlier step may bring it, or the step stops with not_found; a ref that a look never gave stops with unknown_ref, and one whose control has gone stops with stale_ref */
   missing?: boolean;
 };
 
@@ -571,7 +571,7 @@ export type LookResult = {
   binding: Binding;
   outline: string;
   partial?: boolean;
-  /** true: at least one text value in the outline was cut short (its line says truncated). Look again with detail full, or narrow with find or scope, for longer text */
+  /** true: at least one text value in the outline was cut short (its line says truncated). Look again with detail full for longer values (find and scope only narrow which lines show) */
   truncated?: boolean;
   /** Mac window width in points. A normalized x of 1 is this many points */
   width?: number;

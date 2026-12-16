@@ -609,7 +609,7 @@ export const PreviewStepSchema = z.strictObject({
   role: z.string().max(64).optional(),
   name: z.string().max(200).optional(),
   fingerprint: z.string().max(200).optional(),
-  missing: z.boolean().optional().describe("true: nothing matches this target in the window now. An earlier step may bring it; if not, the step stops with not_found"),
+  missing: z.boolean().optional().describe("true: the target cannot be found in the window now. For a name or text target an earlier step may bring it, or the step stops with not_found; a ref that a look never gave stops with unknown_ref, and one whose control has gone stops with stale_ref"),
 });
 export type PreviewStep = z.output<typeof PreviewStepSchema>;
 
@@ -627,7 +627,7 @@ export const LookResultSchema = z.strictObject({
   binding: BindingSchema,
   outline: z.string().max(64000),
   partial: z.boolean().optional(),
-  truncated: z.boolean().optional().describe("true: at least one text value in the outline was cut short (its line says truncated). Look again with detail full, or narrow with find or scope, for longer text"),
+  truncated: z.boolean().optional().describe("true: at least one text value in the outline was cut short (its line says truncated). Look again with detail full for longer values (find and scope only narrow which lines show)"),
   width: z.number().int().min(0).max(100000).optional().describe("Mac window width in points. A normalized x of 1 is this many points"),
   height: z.number().int().min(0).max(100000).optional().describe("Mac window height in points"),
   image: z.string().max(900000).regex(new RegExp("^data:image/jpeg;base64,[A-Za-z0-9+/=]+$")).optional().describe("JPEG data URL when image was asked for. Foveo's own pill and brackets are hidden and secure fields are blacked out before capture"),

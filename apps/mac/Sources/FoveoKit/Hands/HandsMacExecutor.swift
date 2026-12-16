@@ -499,7 +499,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var sections = [(title: String, lines: [String])]()
         if scope == nil {
             // An open context or pop-up menu is on top of everything: first, as its own section.
-            for menu in HandsAX.openMenus(pid: bound.pid).prefix(2) {
+            for menu in menusNow(bound).prefix(2) {
                 let found = lines(menu, want: want, full: full, budget: 0.15, state: state)
                 partial = partial || found.partial
                 sections.append(("menu (open on top: press one of its items, or key Escape to close it)", found.lines))
@@ -560,6 +560,42 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
     }
 
+    /// The app's open menus that opened over this window (or one of its sheets and palettes). Another
+    /// window's menu is never this plan's to read or press, so a menu whose owner cannot be told is left out.
+    private func menusNow(_ bound: Bound) -> [AXUIElement] {
+        let menus = HandsAX.openMenus(pid: bound.pid)
+        guard !menus.isEmpty else { return [] }
+        let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        let windows: [(id: CGWindowID, bounds: CGRect)] = rows.compactMap { row in
+            guard row[kCGWindowOwnerPID as String] as? pid_t == bound.pid, row[kCGWindowLayer as String] as? Int ?? 0 == 0,
+                  let number = row[kCGWindowNumber as String] as? Int,
+                  let raw = row[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: raw) else { return nil }
+            return (CGWindowID(number), frame)
+        }
+        let own = companions(bound).union([bound.id])
+        return menus.filter { menu in
+            guard let origin = HandsAX.point(HandsAX.attribute(menu, kAXPositionAttribute)),
+                  let size = HandsAX.size(HandsAX.attribute(menu, kAXSizeAttribute)) else { return false }
+            return Self.menuBelongs(CGRect(origin: origin, size: size), to: own, windows: windows)
+        }
+    }
+
+    /// A menu opens at the point it was asked for, over that window: each corner of the menu that lies over
+    /// one of the app's windows (front to back) must lie over one of `own`, and at least one does.
+    static func menuBelongs(_ menu: CGRect, to own: Set<CGWindowID>, windows: [(id: CGWindowID, bounds: CGRect)]) -> Bool {
+        let inner = menu.insetBy(dx: 1, dy: 1)
+        guard !inner.isNull, !inner.isEmpty else { return false }
+        var over = false
+        for corner in [CGPoint(x: inner.minX, y: inner.minY), CGPoint(x: inner.maxX, y: inner.minY),
+                       CGPoint(x: inner.minX, y: inner.maxY), CGPoint(x: inner.maxX, y: inner.maxY)] {
+            guard let front = windows.first(where: { $0.bounds.contains(corner) }) else { continue }
+            guard own.contains(front.id) else { return false }
+            over = true
+        }
+        return over
+    }
+
     /// Same-app windows whose elements a plan bound to this window may use: palettes, sheets and popovers,
     /// never another document or dialog window of the app.
     private func companions(_ bound: Bound) -> Set<CGWindowID> {
@@ -577,7 +613,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         guard let window = HandsAX.windowID(element), window != bound.id else { return true }
         guard HandsAX.pid(element) == bound.pid else { return false }
         // An item of a menu the app has open (its own pop-up window layer).
-        if HandsAX.openMenus(pid: bound.pid).contains(where: { HandsAX.isInside(element, $0) }) { return true }
+        if menusNow(bound).contains(where: { HandsAX.isInside(element, $0) }) { return true }
         if HandsAX.isInside(element, bound.window) || HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(window) { return true }
         return companions(bound).contains(window)
     }
@@ -587,7 +623,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func relocateNow(_ fingerprint: String, in bound: Bound) -> [HandsNode] {
         var found = [HandsNode]()
         var partial = false
-        for root in [bound.window] + palettesNow(bound).map(\.element) + HandsAX.openMenus(pid: bound.pid) {
+        for root in [bound.window] + palettesNow(bound).map(\.element) + menusNow(bound) {
             partial = HandsAX.walk(root, budget: 0.3) { node, _, _ in
                 if node.fingerprint == fingerprint { found.append(node) }
                 return found.count < 2
@@ -690,7 +726,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
         }
         // An open menu first (it is on top), then the window and its floating palettes, or only inside `within`.
-        var roots = HandsAX.openMenus(pid: bound.pid) + [bound.window] + palettesNow(bound).map(\.element)
+        var roots = menusNow(bound) + [bound.window] + palettesNow(bound).map(\.element)
         if let within = target["within"] as? String {
             switch resolveRefNow(within, in: bound) {
             case .success(let node): roots = [node.element]
@@ -1439,7 +1475,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let front = NSWorkspace.shared.frontmostApplication
         // Running already: a window that does not come is asked for (Finder with none open). Never during a
         // cold launch, where an app may still be putting up its first window.
-        let wasRunning = app.map { !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundle).isEmpty } ?? false
+        let wasRunning = app.map(opener.running) ?? false
         let opened: Result<Set<pid_t>, Failure>
         // A URL lands in a browser that may already show a window: what it showed before is kept, so only a new
         // window, or one whose title changed, counts as what the open brought forward.
@@ -1529,8 +1565,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let end = Date().addingTimeInterval(timeout)
         repeat {
             let fresh = HandsWindows.list().filter { $0.pid == closed.pid && $0.onScreen && !before.contains($0.id) && $0.id != closed.id }
-            let kinds = HandsWindows.kinds(fresh)
-            for info in HandsWindows.documents(fresh, kinds: kinds) where (kinds[info.id] ?? .document) == .document {
+            // Asked of Accessibility for each new window: a lone titled palette would otherwise pass for a document.
+            let subroles = fresh.isEmpty ? [:] : Self.onOwner(closed.pid) { HandsWindows.subroles(closed.pid) }
+            for info in fresh where HandsWindows.documentSubroles.contains(subroles[info.id] ?? "") {
                 if let bound = try? bind("window:\(info.id)", bringForward: false) { return bound }
             }
             guard gate.isRunning else { return nil }
@@ -1630,8 +1667,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 settle.wait(quiet: settleTime)
                 // A button that takes itself away (New Board, a sheet's Done) can report the press as failed
                 // because it was gone before the answer came: the view moving on is the proof it worked.
-                let moved = HandsAX.isGone(node.element) || HandsAX.isGone(bound.window)
-                    || HandsAX.string(bound.window, kAXTitleAttribute) != titleBefore
+                // A title only counts when it was read both times: a failed read is not a change.
+                let titleAfter = HandsAX.string(bound.window, kAXTitleAttribute)
+                let retitled = titleBefore != nil && titleAfter != nil && titleAfter != titleBefore
+                let moved = HandsAX.isGone(node.element) || HandsAX.isGone(bound.window) || retitled
                 guard pressed || moved || settle.changed else { return Outcome(status: "failed", stop: "step_failed") }
                 return Outcome(effect: settle.changed || moved ? "confirmed" : "unverified")
             }

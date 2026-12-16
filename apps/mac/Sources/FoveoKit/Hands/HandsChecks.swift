@@ -169,15 +169,15 @@ struct HandsObserved: Equatable {
         return out
     }
 
-    /// The window's static text values, in order, briefly: nil when the walk was cut short, since a partial
-    /// read is never taken for a change.
+    /// The window's static text values, in order, briefly: nil when the walk was cut short or a node could not
+    /// be read, since a partial read is never taken for a change.
     static func texts(in window: AXUIElement) -> String? {
         var parts = [String]()
-        let cut = HandsAX.walk(window, budget: 0.12, maxNodes: 1500) { node, _, _ in
+        let cut = HandsAX.walk(window, budget: 0.12, maxNodes: 1500, strict: true) { node, _, _ in
             if node.axRole == "AXStaticText", let value = node.valueText, !value.isEmpty { parts.append(String(value.prefix(200))) }
-            return parts.count < 80
+            return true
         }
-        return cut && parts.count < 80 ? nil : parts.joined(separator: "\u{1F}")
+        return cut ? nil : parts.joined(separator: "\u{1F}")
     }
 
     /// The effect a synthetic step reports: confirmed when something was read both times and changed,

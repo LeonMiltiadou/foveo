@@ -196,6 +196,8 @@ struct HandsOpener: Sendable {
     /// Asks a running app that shows no window for one, as a click on its Dock icon does. Finder answers by
     /// opening a window on the home folder.
     var reopen: @Sendable (HandsApps.Found) -> Result<Set<pid_t>, HandsMacExecutor.Failure> = { _ in .failure(.init(code: "live_input_off")) }
+    /// Whether the app is already running before it is opened (then a missing window is asked for by reopen).
+    var running: @Sendable (HandsApps.Found) -> Bool = { !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundle).isEmpty }
 
     /// NSWorkspace. Without live input (tests, Foveo Dev) it opens nothing at all.
     static func workspace(live: Bool) -> HandsOpener {

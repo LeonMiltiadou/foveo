@@ -369,9 +369,12 @@ final class HandsRefs {
         case unknownRef = "unknown_ref", staleRef = "stale_ref", notFound = "not_found", ambiguous = "ambiguous_target"
     }
 
-    /// Whether a look of this executor ever issued that ref.
+    /// Whether a look of this executor ever issued that ref. A look still kept knows exactly what it gave;
+    /// one already let go can only be checked against the numbers handed out so far.
     private func issued(_ gen: Int, _ number: Int) -> Bool {
-        gen >= 1 && gen <= generation && number >= 1 && number < next
+        guard gen >= 1, gen <= generation, number >= 1, number < next else { return false }
+        if let kept = fingerprints[gen] { return kept[number] != nil }
+        return true
     }
 
     /// A fingerprint that names one control: it has an identifier or a name, not only a role.
