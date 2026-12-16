@@ -733,11 +733,21 @@ package enum HandsLabHarness {
         var popUpMenu: NSMenu?
         override func accessibilityRole() -> NSAccessibility.Role? { .menuButton }
         override func accessibilityPerformPress() -> Bool {
+            openWhenFree()
+            return true
+        }
+
+        /// A menu of this process tracks on the main thread; opened inside Foveo's own work there (a step's
+        /// settle pumps the run loop) it would hold that step until it closed. Opens once that work returned.
+        private func openWhenFree() {
             DispatchQueue.main.async { [weak self] in
                 guard let self, let menu = self.popUpMenu else { return }
+                if HandsMacExecutor.ownerDepth.value > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in self?.openWhenFree() }
+                    return
+                }
                 menu.popUp(positioning: nil, at: CGPoint(x: 0, y: self.bounds.height + 2), in: self)
             }
-            return true
         }
     }
 
@@ -875,6 +885,8 @@ package enum HandsLabHarness {
             lock.withLock { rename = nil }
         } catch {
             out["error"] = String(describing: error)
+            // Where it stalled: the events the plan got to.
+            out["events"] = sink.kinds
         }
         return out
     }
@@ -884,6 +896,18 @@ package enum HandsLabHarness {
     @MainActor
     private static func safetyKeys(_ lab: HandsLab, _ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
         var out = [String: Any]()
+        // A click_at on Save in the sample, before anything covers it: the result names what was under the point.
+        let frame = lab.window.frame
+        let save = lab.window.convertToScreen(lab.save.convert(lab.save.bounds, to: nil))
+        executor.inputOverride = { _, _ in }
+        executor.receive(command(lab, [["do": "click_at", "x": Double(save.midX - frame.minX), "y": Double(frame.maxY - save.midY), "space": "window"]]))
+        let clicked = try await sink.next()
+        out["click_status"] = clicked.string("status")
+        out["click_effect"] = firstStep(clicked).string("effect")
+        let hit = firstStep(clicked)["hit"] as? JSONObject ?? [:]
+        out["click_hit_role"] = hit.string("role")
+        out["click_hit_name"] = hit.string("name")
+        out["click_hit_ref"] = hit.string("ref")
         let scroll = NSTextView.scrollableTextView()
         scroll.frame = CGRect(x: 0, y: 120, width: 460, height: 200)
         let text = try require_(scroll.documentView as? NSTextView)
@@ -916,17 +940,6 @@ package enum HandsLabHarness {
         out["stroke_effect"] = firstStep(stroke).string("effect")
         out["stroke_evidence"] = firstStep(stroke)["evidence"] != nil
 
-        // A click_at on Save in the sample: the result names what was under the point.
-        let frame = lab.window.frame
-        let save = lab.window.convertToScreen(lab.save.convert(lab.save.bounds, to: nil))
-        executor.receive(command(lab, [["do": "click_at", "x": Double(save.midX - frame.minX), "y": Double(frame.maxY - save.midY), "space": "window"]]))
-        let clicked = try await sink.next()
-        out["click_status"] = clicked.string("status")
-        out["click_effect"] = firstStep(clicked).string("effect")
-        let hit = firstStep(clicked)["hit"] as? JSONObject ?? [:]
-        out["click_hit_role"] = hit.string("role")
-        out["click_hit_name"] = hit.string("name")
-        out["click_hit_ref"] = hit.string("ref")
         return out
     }
 

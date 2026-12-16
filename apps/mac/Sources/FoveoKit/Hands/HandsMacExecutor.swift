@@ -253,6 +253,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// processes and are asked from the executor's own threads.
     /// The hop is a block on the main run loop in every common mode, not the main queue, so it also runs
     /// while a menu, sheet or modal loop of Foveo's own is open.
+    /// How deep Hands is in its own work on the main thread (a step's settle pumps the run loop there), so the lab
+    /// host's menu button opens its menu only once that work has returned, as a menu in another app would.
+    /// Touched on the main thread only.
+    static let ownerDepth = HandsAtomic(0)
+
     static func onOwner<T>(_ pid: pid_t, _ work: () -> T) -> T {
         guard pid == getpid(), !Thread.isMainThread else { return work() }
         return withoutActuallyEscaping(work) { work in
@@ -265,7 +270,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 do {
                     let work = hop.work
                     hop.work = nil
+                    ownerDepth.value += 1
                     hop.result = work?()
+                    ownerDepth.value -= 1
                 }
                 done.signal()
             }
