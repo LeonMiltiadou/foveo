@@ -28,7 +28,7 @@ struct HandsReturnContext: Equatable {
     /// Words that name a field whose Return sends it.
     static let composerWords: Set<String> = ["message", "messages", "imessage", "reply", "comment", "chat", "compose", "write", "tweet", "dm"]
 
-    static let textRoles: Set<String> = ["textbox", "searchbox", "combobox"]
+    static let composerRoles: Set<String> = ["textbox", "combobox"]
     static let pressRoles: Set<String> = ["button", "link", "menuitem"]
 
     private static func submits(_ name: String?) -> Bool {
@@ -43,7 +43,8 @@ struct HandsReturnContext: Equatable {
         if let button = defaultButton, Self.submits(button) {
             return "Return presses \"\(HandsAX.clean(button, 40))\", the default button here."
         }
-        guard let role = focusRole, Self.textRoles.contains(role) else { return nil }
+        // A search field runs a search: never a composer, whatever app it is in.
+        guard let role = focusRole, Self.composerRoles.contains(role) else { return nil }
         if Self.chatApps.contains(bundle) { return "Return sends what is typed here." }
         let words = HandsRules.words(focusName + " " + focusPlaceholder)
         if words.contains(where: Self.composerWords.contains) {
@@ -56,14 +57,22 @@ struct HandsReturnContext: Equatable {
     }
 
     /// Reads the context from the app, on the thread that may ask it (see `HandsMacExecutor.onOwner`).
-    /// `target`: the element a key step names, if any; otherwise whatever has focus.
+    /// `target`: the element a key step names, if any. Return goes there only if focus moves to it, so the
+    /// element that has focus now is read too, and either one that sends makes the step ask.
     static func read(pid: pid_t, window: AXUIElement, target: AXUIElement?, bundle: String) -> HandsReturnContext {
-        var context = HandsReturnContext(bundle: bundle)
         let app = AXUIElementCreateApplication(pid)
         HandsAX.setTimeout(app)
-        let focused = target ?? HandsAX.attribute(app, kAXFocusedUIElementAttribute).flatMap {
+        let current = HandsAX.attribute(app, kAXFocusedUIElementAttribute).flatMap {
             CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil
         }
+        let named = read(focused: target ?? current, window: window, bundle: bundle)
+        guard named.why == nil, let target, let current, !CFEqual(target, current) else { return named }
+        let now = read(focused: current, window: window, bundle: bundle)
+        return now.why == nil ? named : now
+    }
+
+    private static func read(focused: AXUIElement?, window: AXUIElement, bundle: String) -> HandsReturnContext {
+        var context = HandsReturnContext(bundle: bundle)
         var scope = window
         if let focused, let node = HandsAX.node(focused) {
             context.focusRole = node.role
@@ -86,7 +95,7 @@ struct HandsReturnContext: Equatable {
             context.defaultButton = node.name
             if submits(node.name) { break }
         }
-        if let role = context.focusRole, textRoles.contains(role) {
+        if let role = context.focusRole, composerRoles.contains(role) {
             HandsAX.walk(scope, budget: 0.2, maxNodes: 2500) { node, _, _ in
                 if node.role == "button", node.enabled, submits(node.name) { context.submitButton = node.name }
                 return context.submitButton == nil
@@ -100,34 +109,69 @@ struct HandsReturnContext: Equatable {
 /// and the app's windows. A synthetic key or gesture is "confirmed" only when one of these changed; an
 /// AXObserver notification alone is not proof (canvases and editors post them all the time).
 struct HandsObserved: Equatable {
-    var focus = ""
-    var value = ""
-    var title = ""
-    var sheets = 0
-    var windows = 0
+    /// nil: that read failed (the app did not answer), which is never taken for a change.
+    var focus: String? = ""
+    var value: String? = ""
+    var title: String? = ""
+    var sheets: Int? = 0
+    var windows: Int? = 0
+
+    /// One attribute: its value, nothing when the element has none, or nil when the read itself failed.
+    private enum Read { case value(CFTypeRef), none, failed }
+
+    private static func read(_ element: AXUIElement, _ attribute: String) -> Read {
+        var value: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(element, attribute as CFString, &value) {
+        case .success: return value.map { .value($0) } ?? .none
+        case .noValue, .attributeUnsupported: return .none
+        default: return .failed
+        }
+    }
 
     /// Read on the owner thread.
     static func read(pid: pid_t, window: AXUIElement) -> HandsObserved {
         var out = HandsObserved()
         let app = AXUIElementCreateApplication(pid)
         HandsAX.setTimeout(app)
-        if let focused = HandsAX.attribute(app, kAXFocusedUIElementAttribute), CFGetTypeID(focused as CFTypeRef) == AXUIElementGetTypeID(),
-           let node = HandsAX.node(focused as! AXUIElement) {
-            out.focus = node.fingerprint + "#\(CFHash(node.element))"
-            // Long documents are compared by length and both ends, never kept whole.
-            let value = node.valueText ?? ""
-            out.value = "\(value.count):\(value.prefix(200)):\(value.suffix(200))"
+        switch read(app, kAXFocusedUIElementAttribute) {
+        case .value(let focused) where CFGetTypeID(focused) == AXUIElementGetTypeID():
+            if let node = HandsAX.node(focused as! AXUIElement) {
+                out.focus = node.fingerprint + "#\(CFHash(node.element))"
+                // Long documents are compared by length and both ends, never kept whole.
+                let value = node.valueText ?? ""
+                out.value = "\(value.count):\(value.prefix(200)):\(value.suffix(200))"
+            } else {
+                out.focus = nil
+                out.value = nil
+            }
+        case .failed: (out.focus, out.value) = (nil, nil)
+        default: break
         }
-        out.title = HandsAX.string(window, kAXTitleAttribute) ?? ""
-        out.sheets = (HandsAX.attribute(window, "AXSheets") as? [AXUIElement])?.count ?? 0
-        out.windows = (HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.count ?? 0
+        switch read(window, kAXTitleAttribute) {
+        case .value(let title): out.title = title as? String ?? ""
+        case .none: out.title = ""
+        case .failed: out.title = nil
+        }
+        switch read(window, "AXSheets") {
+        case .value(let sheets): out.sheets = (sheets as? [AXUIElement])?.count ?? 0
+        case .none: out.sheets = 0
+        case .failed: out.sheets = nil
+        }
+        switch read(app, kAXWindowsAttribute) {
+        case .value(let windows): out.windows = (windows as? [AXUIElement])?.count ?? 0
+        case .none: out.windows = 0
+        case .failed: out.windows = nil
+        }
         return out
     }
 
-    /// The effect a synthetic step reports: confirmed when something readable changed, otherwise sent (the
-    /// input went out; check it with a look, with an image for canvases).
+    /// The effect a synthetic step reports: confirmed when something was read both times and changed,
+    /// otherwise sent (the input went out; check it with a look, with an image for canvases).
     static func effect(before: HandsObserved?, after: HandsObserved?) -> String {
-        guard let before, let after, before != after else { return "sent" }
-        return "confirmed"
+        guard let before, let after else { return "sent" }
+        func changed<T: Equatable>(_ a: T?, _ b: T?) -> Bool { a != nil && b != nil && a != b }
+        let moved = changed(before.focus, after.focus) || changed(before.value, after.value) || changed(before.title, after.title)
+            || changed(before.sheets, after.sheets) || changed(before.windows, after.windows)
+        return moved ? "confirmed" : "sent"
     }
 }

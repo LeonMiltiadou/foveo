@@ -479,7 +479,9 @@ struct HandsTests {
         // The picture: with Screen Recording, the password field is black; without it, a note says what to do.
         if run["picture_screen_recording"] as? Bool == true {
             #expect(run["picture"] as? Bool == true, "\(run)")
-            #expect((run["password_brightness"] as? Int ?? 255) < 40, "\(run)")
+            // -1 means the sample missed the picture: never taken for a black mask.
+            let brightness = run["password_brightness"] as? Int ?? -1
+            #expect(brightness >= 0 && brightness < 40, "\(run)")
         } else {
             #expect(run["picture"] as? Bool == false)
             #expect(run.string("picture_note").contains("Screen Recording"), "\(run)")

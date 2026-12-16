@@ -225,8 +225,12 @@ struct HandsHUDLifecycle: Equatable {
     static let linger: TimeInterval = 9
     static let fade: TimeInterval = 0.35
 
+    /// Seconds on the clock the hide timer runs on (Dispatch's monotonic one), so a wall clock change can
+    /// never strand the pill on screen.
+    static var clock: TimeInterval { TimeInterval(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000 }
+
     private(set) var visible = false
-    private(set) var hideAt: Date?
+    private(set) var hideAt: TimeInterval?
     /// How many times the pill came on screen from hidden.
     private(set) var appearances = 0
 
@@ -239,13 +243,13 @@ struct HandsHUDLifecycle: Equatable {
         return true
     }
 
-    mutating func hide(after seconds: TimeInterval, now: Date = Date()) {
+    mutating func hide(after seconds: TimeInterval, now: TimeInterval = Self.clock) {
         guard visible else { return }
-        hideAt = now.addingTimeInterval(seconds)
+        hideAt = now + seconds
     }
 
     /// True when the pill should fade out now: its hide time passed and nothing showed since.
-    mutating func due(now: Date = Date()) -> Bool {
+    mutating func due(now: TimeInterval = Self.clock) -> Bool {
         guard visible, let hideAt, now >= hideAt else { return false }
         visible = false
         self.hideAt = nil

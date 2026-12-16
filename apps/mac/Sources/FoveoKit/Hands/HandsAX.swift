@@ -34,7 +34,9 @@ struct HandsNode {
         return number.intValue != 0
     }
 
-    var fingerprint: String { [axRole, subrole, identifier, String(name.prefix(80))].joined(separator: "|") }
+    /// The whole identity (names are already capped at 200 characters): refs are found again by it, so two
+    /// controls that differ only late in their names are never taken for one another.
+    var fingerprint: String { [axRole, subrole, identifier, name].joined(separator: "|") }
 }
 
 /// Reads the accessibility tree with short messaging timeouts and a wall budget, so a slow or hung app
@@ -183,28 +185,46 @@ enum HandsAX {
             children: children, titleElement: titleElement)
     }
 
+    /// At most `limit` UTF-16 units (how the schema counts), never splitting a character.
+    static func cap(_ text: String, _ limit: Int = 200) -> String {
+        guard text.utf16.count > limit else { return text }
+        var out = ""
+        var used = 0
+        for character in text {
+            let width = character.utf16.count
+            guard used + width <= limit else { break }
+            out.append(character)
+            used += width
+        }
+        return out
+    }
+
     static func clean(_ text: String, _ limit: Int = 200) -> String {
         let collapsed = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
         return collapsed.count > limit ? String(collapsed.prefix(limit - 1)) + "…" : collapsed
     }
 
     /// Depth-first over the window, visible children first. `visit` returns false to skip a subtree.
-    /// Returns true when the walk ran out of time or nodes (the result is partial).
+    /// Returns true when the walk ran out of time or nodes (the result is partial). `strict`: an element that
+    /// cannot be read (its subtree is skipped) or a subtree cut off by depth also makes it partial, for walks
+    /// that must see everything (the password fields to black out).
     @discardableResult
-    static func walk(_ root: AXUIElement, budget: TimeInterval = 0.25, maxNodes: Int = 4000,
+    static func walk(_ root: AXUIElement, budget: TimeInterval = 0.25, maxNodes: Int = 4000, strict: Bool = false,
                      visit: (HandsNode, _ depth: Int, _ parents: [HandsNode]) -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(budget)
         var stack: [(AXUIElement, Int, [HandsNode])] = [(root, 0, [])]
         var count = 0
+        var missed = false
         while let (element, depth, parents) = stack.popLast() {
             if Date() > deadline || count >= maxNodes { return true }
             count += 1
-            guard let node = node(element) else { continue }
-            guard visit(node, depth, parents), depth < 60 else { continue }
+            guard let node = node(element) else { missed = missed || strict; continue }
+            guard visit(node, depth, parents) else { continue }
+            guard depth < 60 else { missed = missed || (strict && !node.children.isEmpty); continue }
             let chain = parents + [node]
             for child in node.children.reversed() { stack.append((child, depth + 1, chain)) }
         }
-        return false
+        return missed
     }
 }
 
@@ -276,9 +296,10 @@ final class HandsRefs {
         guard Self.identifiable(seen), let relocate else { return .failure(.staleRef) }
         let found = relocate(seen)
         guard found.count == 1, let node = found.first else { return .failure(.staleRef) }
+        // Only the element moves: every look keeps the identity it recorded, so an old ref can never change
+        // what a newer one names.
         elements[number] = node.element
         numbers[AXElementKey(element: node.element)] = number
-        fingerprints[generation, default: [:]][number] = node.fingerprint
         return .success(node)
     }
 }
@@ -408,15 +429,26 @@ enum HandsWindows {
         return out
     }
 
-    /// The app's other on-screen windows that belong with this one rather than cover it: floating palettes,
-    /// sheets, popovers and helpers. Another document window or a dialog of the same app is not one of them.
+    /// The app's other on-screen windows that belong with this one rather than cover it, each identified
+    /// positively: a window Accessibility names as a palette or other non-document window, or a window
+    /// Accessibility does not list (a sheet, popover or tooltip) lying within this one. A window whose
+    /// subrole could not be read, or any window when the app's windows could not be read at all, is not one:
+    /// it may be another document, so it still counts as covering.
     static func companions(of window: CGWindowID, pid: pid_t, rows: [[String: Any]], subroles: [CGWindowID: String]) -> Set<CGWindowID> {
+        guard !subroles.isEmpty else { return [] }
+        func bounds(_ entry: [String: Any]) -> CGRect? {
+            (entry[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
+        }
+        let frame = rows.first { (($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init)) == window }.flatMap(bounds)
         var out = Set<CGWindowID>()
         for entry in rows {
             guard let id = (entry[kCGWindowNumber as String] as? Int).map(CGWindowID.init), id != window,
                   (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid else { continue }
-            if let subrole = subroles[id], documentSubroles.contains(subrole) { continue }
-            out.insert(id)
+            if let subrole = subroles[id] {
+                if !subrole.isEmpty, !documentSubroles.contains(subrole) { out.insert(id) }
+            } else if let frame, let own = bounds(entry), frame.insetBy(dx: -8, dy: -8).contains(own) {
+                out.insert(id)
+            }
         }
         return out
     }

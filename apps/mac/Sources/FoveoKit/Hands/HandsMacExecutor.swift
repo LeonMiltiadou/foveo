@@ -509,17 +509,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     /// Every control in the window (and its palettes) with this fingerprint, for a ref whose element the app
-    /// rebuilt.
+    /// rebuilt. A search cut short cannot show a match is the only one, so it finds nothing (the ref is stale).
     private func relocateNow(_ fingerprint: String, in bound: Bound) -> [HandsNode] {
         var found = [HandsNode]()
+        var partial = false
         for root in [bound.window] + palettesNow(bound).map(\.element) {
-            HandsAX.walk(root, budget: 0.3) { node, _, _ in
+            partial = HandsAX.walk(root, budget: 0.3) { node, _, _ in
                 if node.fingerprint == fingerprint { found.append(node) }
                 return found.count < 2
-            }
+            } || partial
             if found.count > 1 { break }
         }
-        return found
+        return partial && found.count < 2 ? [] : found
     }
 
     /// A ref from an earlier look, found again by identity if the app rebuilt its element. On the owner thread.
@@ -565,21 +566,27 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             crop = box
         }
         guard let area = HandsShot.area(window: frame, crop: crop) else { return .failure(.cropGone) }
-        // Every password field in the window and its palettes, read just before the capture.
-        let (masks, partial): ([CGRect], Bool) = Self.onOwner(bound.pid) {
+        // Every password field in the window and its palettes, read just before the capture. Only those
+        // windows go in the picture, so nothing in it went unchecked.
+        let (masks, windows, complete): ([CGRect], Set<CGWindowID>, Bool) = Self.onOwner(bound.pid) {
             var masks = [CGRect]()
+            var unframed = false
             var partial = false
-            for root in [bound.window] + palettesNow(bound).map(\.element) {
-                partial = HandsAX.walk(root, budget: 1.0, maxNodes: 20_000) { node, _, _ in
-                    if node.secure, let box = node.frame { masks.append(box) }
+            let palettes = palettesNow(bound)
+            for root in [bound.window] + palettes.map(\.element) {
+                let cut = HandsAX.walk(root, budget: 1.0, maxNodes: 20_000, strict: true) { node, _, _ in
+                    if node.secure {
+                        if let box = node.frame { masks.append(box) } else { unframed = true }
+                    }
                     return true
-                } || partial
+                }
+                partial = partial || cut
             }
-            return (masks, partial)
+            return (masks, Set([bound.id] + palettes.map(\.id)), !partial && !unframed)
         }
-        // A tree too big to read in time: refuse only while a password prompt is open somewhere.
-        if partial, HandsGuard.secureInputOn { return .failure(.secureInput) }
-        return HandsShot.capture(window: bound.id, pid: bound.pid, area: area, masks: masks)
+        // Any part of the window that could not be read might hold a password field: no picture.
+        guard complete else { return .failure(.unchecked) }
+        return HandsShot.capture(window: bound.id, pid: bound.pid, windows: windows, area: area, masks: masks)
     }
 
     // MARK: Resolving targets at the moment a step runs
@@ -1047,7 +1054,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if ask.contains(n) || lateSubmit {
                 let what = askWhat(step, name, app: bound?.app ?? opening?.name ?? "this Mac")
                 let why = askWhy(step, node, pointerSubmit: pointerSubmit, returnWhy: returnWhy, hubAsked: ask.contains(n))
-                let about: JSONObject = ["what": String(what.prefix(200)), "why": String(why.prefix(200))]
+                let about: JSONObject = ["what": HandsAX.cap(what), "why": HandsAX.cap(why)]
                 var decision = "ask_human"
                 if approval == "builtin" || lateSubmit {
                     sink?.event((["kind": "decision.request", "plan_id": planId, "step": n, "do": verb, "tier": "submit"] as JSONObject).merging(about) { a, _ in a })
@@ -1268,7 +1275,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             ? "\(app) is an ask-first app (terminals, password managers and System Settings)."
             : "\(app) is on the Hands ask-first list."
         sink?.event(["kind": "step.asking", "plan_id": planId, "step": step, "do": verb,
-                     "what": String("use \(app) for this plan".prefix(200)), "why": String(why.prefix(200))])
+                     "what": HandsAX.cap("use \(app) for this plan"), "why": HandsAX.cap(why)])
         show(.asking, intent: intent, step: "Let Foveo use \(app) for this plan?", note: why)
         let answer = mailbox.waitAnswer(timeout: 9 * 60, gate: gate)
         gate.answered()

@@ -13,7 +13,7 @@ enum HandsShot {
     static let maxLength = 900_000
 
     enum Failure: Error, Equatable {
-        case screenRecording, notOnScreen, cropGone, secureInput, failed
+        case screenRecording, notOnScreen, cropGone, unchecked, spansDisplays, failed
 
         /// The line the look's outline ends with instead of a picture: what happened, and what to do.
         var note: String {
@@ -22,7 +22,8 @@ enum HandsShot {
                 "(No image: Screen Recording is off for Foveo. Ask the person to turn on Foveo in System Settings > Privacy & Security > Screen & System Audio Recording, then look again. The outline above still works without it.)"
             case .notOnScreen: "(No image: the window is not on screen. Bring it forward, or look again.)"
             case .cropGone: "(No image: that ref is no longer in the window. Look again for a fresh ref.)"
-            case .secureInput: "(No image: a password prompt is open and Foveo could not check every field in time. Look again once it is closed.)"
+            case .unchecked: "(No image: Foveo could not read every part of the window in time to black out password fields, so it took no picture. Look again, or use the outline.)"
+            case .spansDisplays: "(No image: the window is not wholly on one display (it spans two, or runs off the edge). Ask the person to move it fully onto one screen, then look again, or crop to a ref.)"
             case .failed: "(No image: the capture failed. Look again.)"
             }
         }
@@ -97,14 +98,15 @@ enum HandsShot {
         return context.makeImage()
     }
 
-    /// Captures `area` (global points) of the display the window is on, with only that app's windows in the
-    /// picture, then masks and encodes it. Blocks the calling thread (never the main thread) until done.
-    static func capture(window: CGWindowID, pid: pid_t, area: CGRect, masks: [CGRect]) -> Result<String, Failure> {
+    /// Captures `area` (global points) of the display the window is on, with only `windows` (the window and the
+    /// palettes whose password fields were read) in the picture, then masks and encodes it. Blocks the calling
+    /// thread (never the main thread) until done.
+    static func capture(window: CGWindowID, pid: pid_t, windows: Set<CGWindowID>, area: CGRect, masks: [CGRect]) -> Result<String, Failure> {
         guard CGPreflightScreenCaptureAccess() else { return .failure(.screenRecording) }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
         Task.detached {
-            box.result = await grab(window: window, pid: pid, area: area)
+            box.result = await grab(window: window, pid: pid, windows: windows, area: area)
             done.signal()
         }
         guard done.wait(timeout: .now() + 5) == .success, let result = box.result else { return .failure(.failed) }
@@ -118,17 +120,21 @@ enum HandsShot {
 
     private final class Box: @unchecked Sendable { var result: Result<(CGImage, CGFloat, CGRect), Failure>? }
 
-    /// The picture, its pixels per point, and the part of `area` it shows (one display's worth).
-    private static func grab(window: CGWindowID, pid: pid_t, area: CGRect) async -> Result<(CGImage, CGFloat, CGRect), Failure> {
+    /// The picture, its pixels per point, and the part of `area` it shows (all of it, on one display).
+    private static func grab(window: CGWindowID, pid: pid_t, windows wanted: Set<CGWindowID>, area: CGRect) async -> Result<(CGImage, CGFloat, CGRect), Failure> {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let target = content.windows.first(where: { $0.windowID == window }) else { return .failure(.notOnScreen) }
             let center = CGPoint(x: target.frame.midX, y: target.frame.midY)
             guard let display = content.displays.first(where: { $0.frame.contains(center) })
                 ?? content.displays.first(where: { $0.frame.intersects(target.frame) }) else { return .failure(.notOnScreen) }
-            // The window and the app's palettes over it; never another app, and never Foveo's own pill.
-            let windows = content.windows.filter { $0.owningApplication?.processID == pid && $0.isOnScreen && $0.frame.intersects(area) }
+            // The window and its checked palettes; never another window, another app, or Foveo's own pill.
+            let windows = content.windows.filter {
+                wanted.contains($0.windowID) && $0.owningApplication?.processID == pid && $0.isOnScreen && $0.frame.intersects(area)
+            }
             let filter = SCContentFilter(display: display, including: windows.isEmpty ? [target] : windows)
+            // The whole area on one display, or no picture: a window across two, or off the edge, would come back cut.
+            guard display.frame.insetBy(dx: -1, dy: -1).contains(area) else { return .failure(.spansDisplays) }
             let shown = area.intersection(display.frame)
             let local = shown.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
             guard !local.isNull, local.width >= 1, local.height >= 1 else { return .failure(.notOnScreen) }

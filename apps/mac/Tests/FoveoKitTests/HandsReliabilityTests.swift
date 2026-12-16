@@ -23,6 +23,9 @@ struct HandsReliabilityTests {
         #expect(HandsReturnContext(focusRole: "textbox", focusName: "", bundle: "com.apple.TextEdit").why == nil)
         #expect(HandsReturnContext(focusRole: "textbox", focusName: "Note Body", bundle: "com.apple.Notes").why == nil)
         #expect(HandsReturnContext(focusRole: "searchbox", focusName: "Search", bundle: "com.apple.finder").why == nil)
+        // A search field runs a search, even in a chat app or beside a Send button.
+        #expect(HandsReturnContext(focusRole: "searchbox", focusName: "Search", bundle: "com.tinyspeck.slackmacgap").why == nil)
+        #expect(HandsReturnContext(focusRole: "searchbox", focusName: "Search messages", submitButton: "Send").why == nil)
         // A default button that does not send (Save, OK) is not a submit either.
         #expect(HandsReturnContext(focusRole: "textbox", defaultButton: "Save").why == nil)
     }
@@ -102,6 +105,15 @@ struct HandsReliabilityTests {
         var sheet = still
         sheet.sheets = 1
         #expect(HandsObserved.effect(before: still, after: sheet) == "confirmed")
+        // A read that failed (the app did not answer) is never a change: neither the window count nor focus.
+        var unanswered = still
+        unanswered.windows = nil
+        unanswered.focus = nil
+        unanswered.value = nil
+        unanswered.title = nil
+        unanswered.sheets = nil
+        #expect(HandsObserved.effect(before: still, after: unanswered) == "sent")
+        #expect(HandsObserved.effect(before: unanswered, after: still) == "sent")
         // "sent" is part of the protocol on both hubs, and the tools say what it means.
         _ = try HandsValidator.object("StepResult", ["i": 1, "status": "ok", "effect": "sent"] as JSONObject)
         #expect(HandsSchema.toolsJSON.contains("\\\"sent\\\" means real pointer or key input went out"))
@@ -160,7 +172,7 @@ struct HandsReliabilityTests {
     @Test func missingScreenRecordingSaysWhatToDo() {
         let note = HandsShot.Failure.screenRecording.note
         #expect(note.contains("Screen Recording") && note.contains("System Settings") && note.contains("look again"))
-        for failure in [HandsShot.Failure.notOnScreen, .cropGone, .secureInput, .failed] {
+        for failure in [HandsShot.Failure.notOnScreen, .cropGone, .unchecked, .spansDisplays, .failed] {
             #expect(failure.note.hasPrefix("(No image: ") && !failure.note.contains("unsupported"), "\(failure)")
         }
     }
@@ -209,6 +221,19 @@ struct HandsReliabilityTests {
             return
         }
         #expect(blocker.id == 40 && blocker.title == "Other board")
+        // Only a window known to be a companion is one. A window whose subrole could not be read, a window
+        // Accessibility does not list that lies outside this one, and every window when the app's windows could
+        // not be read at all, still cover it.
+        let unknown = [row(41, pid: 8, title: "", bounds: CGRect(x: 600, y: 300, width: 300, height: 300)),
+                       row(42, pid: 8, title: "", bounds: CGRect(x: 1100, y: 300, width: 300, height: 300))] + rows
+        let strict = HandsWindows.companions(of: 20, pid: 8, rows: unknown, subroles: subroles.merging([41: ""]) { a, _ in a })
+        #expect(!strict.contains(41) && !strict.contains(42) && strict.contains(31) && strict.contains(32))
+        #expect(HandsWindows.companions(of: 20, pid: 8, rows: unknown, subroles: [:]).isEmpty)
+        guard case .covered = HandsWindows.cover(at: CGPoint(x: 700, y: 400), in: unknown, me: me, window: 20, pid: 8,
+                                                 companions: strict, security: { _ in false }) else {
+            Issue.record("an unreadable window was taken for a palette")
+            return
+        }
     }
 
     @Test func aRealCoverIsNamedWithItsBounds() {
@@ -292,9 +317,37 @@ struct HandsReliabilityTests {
         #expect(!asked)
         #expect(HandsRefs.identifiable("AXButton|||Save") && HandsRefs.identifiable("AXButton||save-button|"))
         #expect(!HandsRefs.identifiable("AXRow|||"))
+        // Names that differ only late are two controls, not one.
+        let long = String(repeating: "Quarterly revenue by region ", count: 4)
+        #expect(node(92_003, "AXButton", long + "North").fingerprint != node(92_004, "AXButton", long + "South").fingerprint)
         // Refs older than the kept generations stay stale.
         for _ in 0..<5 { refs.nextGeneration() }
         #expect((try? refs.resolve(ref, read: { _ in delete }).get()) == nil)
+    }
+
+    @Test func resolvingAnOldRefNeverChangesWhatANewerOneNames() {
+        let refs = HandsRefs()
+        refs.nextGeneration()
+        let element = node(93_001, "AXButton", "Save")
+        let old = refs.register(element)
+        // The next look sees the same element under another name.
+        refs.nextGeneration()
+        let archive = node(93_001, "AXButton", "Archive")
+        let newer = refs.register(archive)
+        // The old ref finds a rebuilt Save; the newer ref must still mean Archive, never that Save.
+        let rebuilt = node(93_002, "AXButton", "Save")
+        #expect((try? refs.resolve(old, read: { _ in archive }, relocate: { _ in [rebuilt] }).get()) != nil)
+        let read: (AXUIElement) -> HandsNode? = { CFEqual($0, rebuilt.element) ? rebuilt : archive }
+        #expect((try? refs.resolve(newer, read: read, relocate: { _ in [] }).get()) == nil)
+    }
+
+    @Test func askingDetailsFitTheSchemaInUTF16() throws {
+        let family = "👨‍👩‍👧‍👦"
+        let text = "Send " + String(repeating: family, count: 30)
+        let capped = HandsAX.cap(text)
+        #expect(capped.utf16.count <= 200 && text.hasPrefix(capped) && capped.count > 5)
+        #expect(HandsAX.cap("Send now") == "Send now")
+        _ = try HandsValidator.object("ExecutorEvent", ["kind": "step.asking", "plan_id": "p", "step": 1, "what": capped, "why": capped] as JSONObject)
     }
 
     // MARK: Names for icon-only buttons
@@ -320,8 +373,8 @@ struct HandsReliabilityTests {
 
     @Test func thePillLingersAndCarriesOnInPlace() {
         var pill = HandsHUDLifecycle()
-        let start = Date()
-        let at = { (seconds: TimeInterval) in start.addingTimeInterval(seconds) }
+        let start: TimeInterval = 1_000
+        let at = { (seconds: TimeInterval) in start + seconds }
         var steps = [Bool]()
         steps.append(pill.show())                                   // the first plan: on screen
         steps.append(pill.show())                                   // its next step: in place
