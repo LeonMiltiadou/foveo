@@ -244,8 +244,14 @@ final class HandsSynthetic: @unchecked Sendable {
         CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)
     }
 
-    func mouse(_ type: CGEventType, at point: CGPoint) -> CGEvent? {
-        CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+    /// A mouse event from Foveo's own source: right-button types get the right button, and `clickState`
+    /// marks the second press of a double click.
+    func mouse(_ type: CGEventType, at point: CGPoint, clickState: Int = 0) -> CGEvent? {
+        let right: Set<CGEventType> = [.rightMouseDown, .rightMouseUp, .rightMouseDragged]
+        let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point,
+                            mouseButton: right.contains(type) ? .right : .left)
+        if clickState > 0 { event?.setIntegerValueField(.mouseEventClickState, value: Int64(clickState)) }
+        return event
     }
 
     func key(_ code: CGKeyCode, down: Bool, flags: CGEventFlags = []) -> CGEvent? {

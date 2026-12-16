@@ -1,0 +1,90 @@
+// The pointer verbs (click_at, drag, stroke) on a real canvas through the unpacked extension in real
+// Chromium: points map into the tab, a held button is always released, nothing lands outside the tab,
+// and opening an app is refused in a tab before anything runs.
+import { expect, test } from '@playwright/test';
+import { openLab, startHandsRig, tool, turnHandsOn, type HandsRig, type Json } from './hands-helpers.js';
+
+test.describe.configure({ mode: 'serial' });
+
+let rig: HandsRig;
+
+test.beforeAll(async () => {
+  rig = await startHandsRig('canvas');
+  await turnHandsOn(rig);
+});
+
+test.afterAll(async () => {
+  await rig?.close();
+});
+
+const sketch = (page: import('@playwright/test').Page) => page.evaluate(() => (window as unknown as { sketch: Json }).sketch);
+
+test('one plan draws a smile, double-clicks, drags and right-clicks on a canvas', async () => {
+  const page = await openLab(rig, 'canvas.html');
+  const smile = [[0.3, 0.55], [0.35, 0.63], [0.42, 0.68], [0.5, 0.7], [0.58, 0.68], [0.65, 0.63], [0.7, 0.55]];
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Draw a smile on the sketch',
+    request_id: 'canvas-1',
+    pace: 'fast',
+    steps: [
+      { do: 'stroke', points: smile, duration_ms: 300 },
+      { do: 'click_at', x: 0.5, y: 0.3, clicks: 2 },
+      { do: 'drag', from: { x: 0.2, y: 0.85 }, to: [0.8, 0.85], duration_ms: 200 },
+      { do: 'click_at', x: 100, y: 100, space: 'window', button: 'right' },
+    ],
+  });
+  expect(run.raw.isError, run.text).toBeFalsy();
+  expect(run.json).toMatchObject({ ok: true, status: 'done' });
+  expect(run.json.steps.map((s: Json) => s.status)).toEqual(['ok', 'ok', 'ok', 'ok']);
+
+  const seen = await sketch(page);
+  const size = await page.evaluate(() => [innerWidth, innerHeight]);
+  // Two strokes (the smile and the drag), every press released.
+  expect(seen.strokes).toHaveLength(2);
+  expect(seen.ups).toBeGreaterThanOrEqual(seen.downs - seen.contextmenus);
+  expect(seen.held).toBe(false);
+  const [drawn, dragged] = seen.strokes as number[][][];
+  expect(drawn.length).toBeGreaterThan(smile.length);
+  expect(drawn[0][0]).toBeCloseTo(0.3 * size[0], 0);
+  expect(drawn[0][1]).toBeCloseTo(0.55 * size[1], 0);
+  expect(drawn.at(-1)![0]).toBeCloseTo(0.7 * size[0], 0);
+  // The lowest point of the smile is in its middle.
+  const lowest = drawn.reduce((a, b) => (b[1] > a[1] ? b : a));
+  expect(lowest[0]).toBeGreaterThan(0.4 * size[0]);
+  expect(lowest[0]).toBeLessThan(0.6 * size[0]);
+  expect(dragged[0][0]).toBeCloseTo(0.2 * size[0], 0);
+  expect(dragged.at(-1)![0]).toBeCloseTo(0.8 * size[0], 0);
+  expect(seen.dblclicks).toBe(1);
+  expect(seen.clicks).toBe(2);
+  expect(seen.contextmenus).toBe(1);
+  await expect(page.locator('#status')).toHaveText('Strokes: 2');
+  await page.screenshot({ path: test.info().outputPath('canvas-smile.png') });
+  await page.close();
+});
+
+test('a point outside the tab is refused and nothing reaches the page', async () => {
+  const page = await openLab(rig, 'canvas.html');
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Click past the edge', request_id: 'canvas-2', pace: 'fast',
+    steps: [{ do: 'click_at', x: 1.5, y: 0.5 }, { do: 'stroke', points: [[0.1, 0.1], [0.9, 0.9]] }],
+  });
+  expect(run.json).toMatchObject({ status: 'stopped', reason: 'out_of_bounds' });
+  expect(run.json.steps.map((s: Json) => s.status)).toEqual(['failed', 'not_run']);
+  const seen = await sketch(page);
+  expect(seen.downs + seen.clicks + seen.strokes.length).toBe(0);
+  await page.close();
+});
+
+test('opening an app is for the Mac, so a tab plan that asks for one never starts', async () => {
+  const page = await openLab(rig, 'canvas.html');
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Open Freeform', request_id: 'canvas-3', steps: [{ do: 'open', app: 'Freeform' }, { do: 'click_at', x: 0.5, y: 0.5 }],
+  });
+  expect(run.json).toMatchObject({ status: 'denied' });
+  expect((await sketch(page)).clicks).toBe(0);
+  // And a URL with any other scheme never reaches a hub.
+  const bad = await tool(rig, 'hands_run', { intent: 'Open a file', request_id: 'canvas-4', steps: [{ do: 'open', url: 'file:///etc/hosts' }] });
+  expect(bad.raw.isError, bad.text).toBeTruthy();
+  expect(bad.text).toMatch(/url|invalid/i);
+  await page.close();
+});

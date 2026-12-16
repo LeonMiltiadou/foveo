@@ -1,0 +1,197 @@
+import AppKit
+
+/// Pointer gestures for canvases, sliders and drawing (click_at, drag, stroke). Points arrive in the step's
+/// space and are mapped into the bound window; a point outside it is refused, never clamped onto something
+/// else. Every gesture checks the gate before each move and always releases a button it pressed.
+enum HandsPointer {
+    /// [x, y] or {x, y}, as the schema allows.
+    static func coordinates(_ value: Any?) -> (Double, Double)? {
+        if let pair = value as? [Any], pair.count == 2, let x = HandsValidator.number(pair[0]), let y = HandsValidator.number(pair[1]) {
+            return (x, y)
+        }
+        if let object = value as? JSONObject, let x = HandsValidator.number(object["x"]), let y = HandsValidator.number(object["y"]) {
+            return (x, y)
+        }
+        return nil
+    }
+
+    /// A point in the step's space as global display points (top-left origin, the space CGEvent uses), or nil
+    /// when it falls outside the window. normalized: 0 to 1 across the window. window: points from its top-left.
+    static func map(_ x: Double, _ y: Double, space: String, in frame: CGRect) -> CGPoint? {
+        guard frame.width >= 2, frame.height >= 2, x.isFinite, y.isFinite, x >= 0, y >= 0 else { return nil }
+        let local: CGPoint
+        if space == "window" {
+            guard x <= Double(frame.width), y <= Double(frame.height) else { return nil }
+            local = CGPoint(x: x, y: y)
+        } else {
+            guard x <= 1, y <= 1 else { return nil }
+            local = CGPoint(x: x * Double(frame.width), y: y * Double(frame.height))
+        }
+        // The far edge belongs to whatever is next to the window: stay one point inside it.
+        return CGPoint(x: min(frame.minX + local.x, frame.maxX - 1), y: min(frame.minY + local.y, frame.maxY - 1))
+    }
+
+    /// `count` positions spread evenly along the line through `points` (by length), first and last included.
+    static func path(through points: [CGPoint], count: Int) -> [CGPoint] {
+        guard let first = points.first else { return [] }
+        guard points.count > 1 else { return [first] }
+        let segments = zip(points, points.dropFirst()).map { hypot($1.x - $0.x, $1.y - $0.y) }
+        let total = segments.reduce(0, +)
+        let count = max(count, points.count, 2)
+        guard total > 0 else { return Array(repeating: first, count: count) }
+        var out = [CGPoint]()
+        out.reserveCapacity(count)
+        var segment = 0, walked: CGFloat = 0
+        for index in 0..<count {
+            let distance = total * CGFloat(index) / CGFloat(count - 1)
+            while segment < segments.count - 1, walked + segments[segment] < distance {
+                walked += segments[segment]
+                segment += 1
+            }
+            let a = points[segment], b = points[segment + 1]
+            let t = segments[segment] > 0 ? min(1, max(0, (distance - walked) / segments[segment])) : 1
+            out.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+        }
+        out[out.count - 1] = points[points.count - 1]
+        return out
+    }
+
+    /// Moves of about 12 ms each across the duration, never fewer than the points given.
+    static func samples(duration ms: Int, points: Int) -> Int { max(points, min(400, max(2, ms / 12))) }
+
+    enum Result: Equatable {
+        /// Stopped before the button went down: nothing reached the app.
+        case notStarted
+        /// The person took over (or a stop landed) after the button went down. It was released at once.
+        case interrupted
+        case completed
+    }
+
+    /// One left-button gesture: move to the start, press, drag through the rest, release.
+    /// `running` is checked before every event. Whatever happens after the press, the release is posted at the
+    /// last point the pointer reached, so macOS is never left holding a button.
+    static func press(along path: [CGPoint], interval: TimeInterval, running: () -> Bool,
+                      event: (CGEventType, CGPoint) -> CGEvent?, post: (CGEvent) -> Void, pause: (TimeInterval) -> Void) -> Result {
+        guard let first = path.first, running(), let move = event(.mouseMoved, first) else { return .notStarted }
+        post(move)
+        pause(interval)
+        guard running(), let down = event(.leftMouseDown, first) else { return .notStarted }
+        var last = first
+        post(down)
+        defer { if let up = event(.leftMouseUp, last) { post(up) } }
+        for point in path.dropFirst() {
+            pause(interval)
+            guard running(), let drag = event(.leftMouseDragged, point) else { return .interrupted }
+            post(drag)
+            last = point
+        }
+        pause(interval)
+        return running() ? .completed : .interrupted
+    }
+
+    /// One click (or a double click) at a point, left or right. A press already sent always gets its release.
+    static func click(at point: CGPoint, clicks: Int, right: Bool, interval: TimeInterval, running: () -> Bool,
+                      event: (CGEventType, CGPoint, _ clickState: Int) -> CGEvent?, post: (CGEvent) -> Void,
+                      pause: (TimeInterval) -> Void) -> Result {
+        guard running(), let move = event(.mouseMoved, point, 0) else { return .notStarted }
+        post(move)
+        pause(interval)
+        let (downType, upType): (CGEventType, CGEventType) = right ? (.rightMouseDown, .rightMouseUp) : (.leftMouseDown, .leftMouseUp)
+        for click in 1...max(1, min(2, clicks)) {
+            guard running(), let down = event(downType, point, click) else { return click == 1 ? .notStarted : .interrupted }
+            post(down)
+            do {
+                defer { if let up = event(upType, point, click) { post(up) } }
+                pause(0.03)
+            }
+            if click < clicks { pause(0.06) }
+        }
+        return .completed
+    }
+}
+
+/// Finds a Mac app to open by bundle id or by name: running apps first, then the usual Applications folders.
+enum HandsApps {
+    static var folders: [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities"]
+            .map { URL(fileURLWithPath: $0) } + [home.appendingPathComponent("Applications")]
+    }
+
+    struct Found: Equatable {
+        let url: URL
+        let bundle: String
+        let name: String
+    }
+
+    /// The app a step names, or nil. A name never reaches a path outside the folders searched.
+    static func find(_ query: String, folders: [URL] = folders, running: [NSRunningApplication] = NSWorkspace.shared.runningApplications,
+                     byBundle: (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }) -> Found? {
+        let wanted = query.trimmingCharacters(in: .whitespaces)
+        guard !wanted.isEmpty, !wanted.contains("/"), !wanted.contains(":") else { return nil }
+        let name = wanted.hasSuffix(".app") ? String(wanted.dropLast(4)) : wanted
+        if let app = running.first(where: { $0.bundleIdentifier?.caseInsensitiveCompare(wanted) == .orderedSame })
+            ?? running.first(where: { $0.activationPolicy == .regular && $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame }),
+           let url = app.bundleURL, let bundle = app.bundleIdentifier {
+            return Found(url: url, bundle: bundle, name: app.localizedName ?? name)
+        }
+        if wanted.contains("."), !wanted.hasSuffix(".app"), let url = byBundle(wanted), let found = found(url) { return found }
+        for folder in folders {
+            let url = folder.appendingPathComponent(name + ".app")
+            if FileManager.default.fileExists(atPath: url.path), let found = found(url) { return found }
+            // Case differs ("freeform"): one directory read per folder, never a deep search.
+            if let match = (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?
+                .first(where: { $0.caseInsensitiveCompare(name + ".app") == .orderedSame }),
+               let found = found(folder.appendingPathComponent(match)) { return found }
+        }
+        return nil
+    }
+
+    static func found(_ url: URL) -> Found? {
+        guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { return nil }
+        let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? url.deletingPathExtension().lastPathComponent
+        return Found(url: url, bundle: id, name: name)
+    }
+}
+
+/// How the Mac executor finds and opens apps and URLs: the real workspace, or a stand-in in tests.
+/// Each open answers the processes whose windows count as what opened.
+struct HandsOpener: Sendable {
+    var find: @Sendable (String) -> HandsApps.Found?
+    var app: @Sendable (HandsApps.Found) -> Result<Set<pid_t>, HandsMacExecutor.Failure>
+    var url: @Sendable (URL) -> Result<Set<pid_t>, HandsMacExecutor.Failure>
+
+    /// NSWorkspace. Without live input (tests, Foveo Dev) it opens nothing at all.
+    static func workspace(live: Bool) -> HandsOpener {
+        HandsOpener(
+            find: { HandsApps.find($0) },
+            app: { app in
+                guard live else { return .failure(.init(code: "live_input_off")) }
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                let done = DispatchSemaphore(value: 0)
+                let launched = HandsAtomic(0)
+                NSWorkspace.shared.openApplication(at: app.url, configuration: configuration) { running, _ in
+                    launched.value = Int64(running?.processIdentifier ?? 0)
+                    done.signal()
+                }
+                guard done.wait(timeout: .now() + 10) == .success else { return .failure(.init(code: "step_failed")) }
+                var pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: app.bundle).map(\.processIdentifier))
+                if launched.value > 0 { pids.insert(pid_t(launched.value)) }
+                return pids.isEmpty ? .failure(.init(code: "step_failed")) : .success(pids)
+            },
+            url: { url in
+                guard live else { return .failure(.init(code: "live_input_off")) }
+                guard let browser = NSWorkspace.shared.urlForApplication(toOpen: url).flatMap({ Bundle(url: $0)?.bundleIdentifier }),
+                      NSWorkspace.shared.open(url) else { return .failure(.init(code: "step_failed")) }
+                // The browser may still be starting: give it a moment to have a process.
+                for _ in 0..<50 {
+                    let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: browser).map(\.processIdentifier))
+                    if !pids.isEmpty { return .success(pids) }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                return .failure(.init(code: "step_failed"))
+            })
+    }
+}

@@ -262,21 +262,70 @@ enum HandsWindows {
         let app: String
         let title: String
         let bounds: CGRect
+        /// False for a window on another Space, or minimized: Foveo brings it forward before acting there.
+        var onScreen = true
     }
 
-    /// Normal on-screen windows, front to back.
+    /// Normal app windows on every Space: the ones on screen first, front to back, then the rest. Leaves out
+    /// tiny or invisible helper windows, and windows elsewhere that have no title or belong to a background app.
     static func list() -> [Info] {
-        guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
-        return raw.compactMap { entry in
-            guard entry[kCGWindowLayer as String] as? Int == 0,
-                  let id = entry[kCGWindowNumber as String] as? Int,
-                  let pid = entry[kCGWindowOwnerPID as String] as? Int,
-                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return nil }
-            let bounds = (entry[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero
-            guard bounds.width > 40, bounds.height > 30 else { return nil }
-            return Info(id: CGWindowID(id), pid: pid_t(pid), app: entry[kCGWindowOwnerName as String] as? String ?? "",
-                        title: entry[kCGWindowName as String] as? String ?? "", bounds: bounds)
+        let onScreen = rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        let all = rows(CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID))
+        return merge(onScreen: onScreen, all: all) { pid in
+            NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
         }
+    }
+
+    /// The window list as plain rows, so the merge below can be tested without a screen.
+    static func rows(_ raw: CFArray?) -> [[String: Any]] { (raw as? [[String: Any]]) ?? [] }
+
+    static func merge(onScreen: [[String: Any]], all: [[String: Any]], regular: (pid_t) -> Bool) -> [Info] {
+        var seen = Set<CGWindowID>()
+        var out = [Info]()
+        for row in onScreen {
+            guard let info = info(row), seen.insert(info.id).inserted else { continue }
+            out.append(info)
+        }
+        for row in all {
+            guard var info = info(row), !seen.contains(info.id) else { continue }
+            // Elsewhere: only titled windows of apps that show in the Dock, never their hidden helpers.
+            guard !info.title.isEmpty, !info.app.isEmpty, regular(info.pid) else { continue }
+            seen.insert(info.id)
+            info.onScreen = false
+            out.append(info)
+        }
+        return out
+    }
+
+    private static func info(_ entry: [String: Any]) -> Info? {
+        guard entry[kCGWindowLayer as String] as? Int == 0,
+              let id = entry[kCGWindowNumber as String] as? Int,
+              let pid = entry[kCGWindowOwnerPID as String] as? Int,
+              (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return nil }
+        let bounds = (entry[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero
+        guard bounds.width > 40, bounds.height > 30 else { return nil }
+        return Info(id: CGWindowID(id), pid: pid_t(pid), app: entry[kCGWindowOwnerName as String] as? String ?? "",
+                    title: entry[kCGWindowName as String] as? String ?? "", bounds: bounds)
+    }
+
+    /// The window under a point on screen, front to back: the first normal window there, or any window of the
+    /// login window or a security prompt. Foveo's own pill and brackets never count.
+    static func owner(at point: CGPoint) -> (id: CGWindowID, pid: pid_t, layer: Int)? {
+        let raw = rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        return owner(at: point, in: raw, me: getpid()) { HandsGuard.systemSecurity.contains(bundleID($0)) }
+    }
+
+    static func owner(at point: CGPoint, in rows: [[String: Any]], me: pid_t, security: (pid_t) -> Bool) -> (id: CGWindowID, pid: pid_t, layer: Int)? {
+        for entry in rows {
+            guard let id = entry[kCGWindowNumber as String] as? Int, let pid = (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init),
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = (entry[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
+                  bounds.contains(point) else { continue }
+            let layer = entry[kCGWindowLayer as String] as? Int ?? 0
+            if pid == me, !HandsGuard.isOwnAllowed(CGWindowID(id)) { continue }
+            if layer == 0 || security(pid) { return (CGWindowID(id), pid, layer) }
+        }
+        return nil
     }
 
     static func bundleID(_ pid: pid_t) -> String { NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "" }

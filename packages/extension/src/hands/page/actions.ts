@@ -1,7 +1,7 @@
-// The closed grammar: twelve packaged operations. No selectors, no script, no clipboard.
+// The closed grammar: fifteen packaged operations. No selectors, no script, no clipboard.
 // Every action waits for the page to settle (mutations quiet, layout done) instead of sleeping.
 
-import type { Expect, Step, Target } from '../generated';
+import type { Expect, Point, PointTarget, Step, Target } from '../generated';
 import { checkedOf, deepActive, fingerprint, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
 import { humanSeq, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, type Resolved } from './refs';
@@ -133,6 +133,87 @@ function pointerSequence(el: Element, types: string[]): void {
     } else {
       el.dispatchEvent(new MouseEvent(type, { ...base, detail: type === 'click' || type.startsWith('mouse') ? 1 : 0, buttons: type === 'mousedown' ? 1 : 0 }));
     }
+  }
+}
+
+/** The element under a viewport point, through open shadow roots. Never Foveo's own UI. */
+function elementAt(x: number, y: number): Element | undefined {
+  let el = document.elementFromPoint(x, y) ?? undefined;
+  for (let inner = el?.shadowRoot?.elementFromPoint(x, y); inner && inner !== el; inner = inner.shadowRoot?.elementFromPoint(x, y)) el = inner;
+  return el && !isFoveo(el) ? el : undefined;
+}
+
+/**
+ * A point in the step's space as viewport (CSS pixel) coordinates. normalized: 0 to 1 across the viewport;
+ * window: CSS pixels from its top-left. A point outside the viewport is refused, never clamped elsewhere.
+ */
+function toViewport(value: PointTarget, space: 'normalized' | 'window'): { x: number; y: number } | 'out_of_bounds' | 'not_found' {
+  const w = innerWidth;
+  const h = innerHeight;
+  if (Array.isArray(value) || ('x' in value && 'y' in value)) {
+    const [x, y] = Array.isArray(value) ? value : [(value as { x: number }).x, (value as { y: number }).y];
+    if (!(x >= 0 && y >= 0) || (space === 'window' ? x > w || y > h : x > 1 || y > 1)) return 'out_of_bounds';
+    const px = space === 'window' ? x : x * w;
+    const py = space === 'window' ? y : y * h;
+    return { x: Math.min(px, w - 1), y: Math.min(py, h - 1) };
+  }
+  const found = resolveTarget(value as Target);
+  if (!found.ok) return 'not_found';
+  const { x, y } = center(found.el);
+  return x >= 0 && y >= 0 && x < w && y < h ? { x, y } : 'out_of_bounds';
+}
+
+function pointerAt(type: string, x: number, y: number, button: number, buttons: number, detail = 1): void {
+  const el = elementAt(x, y) ?? document.documentElement;
+  const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window, button, buttons };
+  if (type.startsWith('pointer')) el.dispatchEvent(new PointerEvent(type, { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+  else el.dispatchEvent(new MouseEvent(type, { ...base, detail }));
+}
+
+/** `count` positions spread evenly along the line through the points (by length), first and last included. */
+function along(points: Array<{ x: number; y: number }>, count: number): Array<{ x: number; y: number }> {
+  const lengths = points.slice(1).map((p, i) => Math.hypot(p.x - points[i].x, p.y - points[i].y));
+  const total = lengths.reduce((a, b) => a + b, 0);
+  const n = Math.max(count, points.length, 2);
+  if (!total) return Array.from({ length: n }, () => points[0]);
+  const out: Array<{ x: number; y: number }> = [];
+  let segment = 0;
+  let walked = 0;
+  for (let i = 0; i < n; i += 1) {
+    const distance = (total * i) / (n - 1);
+    while (segment < lengths.length - 1 && walked + lengths[segment] < distance) walked += lengths[segment++];
+    const a = points[segment];
+    const b = points[segment + 1];
+    const f = lengths[segment] ? Math.min(1, Math.max(0, (distance - walked) / lengths[segment])) : 1;
+    out.push({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f });
+  }
+  out[n - 1] = points[points.length - 1];
+  return out;
+}
+
+/**
+ * Press, move through the path, release. Human input stops it at once, and a press already sent is
+ * always released at the last point reached.
+ */
+async function pressAlong(path: Array<{ x: number; y: number }>, durationMs: number, seq: number): Promise<'done' | 'interrupted'> {
+  const wait = Math.min(16, Math.max(8, durationMs / path.length));
+  let last = path[0];
+  pointerAt('pointermove', last.x, last.y, 0, 0);
+  pointerAt('mousemove', last.x, last.y, 0, 0);
+  pointerAt('pointerdown', last.x, last.y, 0, 1);
+  pointerAt('mousedown', last.x, last.y, 0, 1);
+  try {
+    for (const point of path.slice(1)) {
+      await sleep(wait);
+      if (humanSeq !== seq) return 'interrupted';
+      pointerAt('pointermove', point.x, point.y, 0, 1);
+      pointerAt('mousemove', point.x, point.y, 0, 1);
+      last = point;
+    }
+    return 'done';
+  } finally {
+    pointerAt('pointerup', last.x, last.y, 0, 0);
+    pointerAt('mouseup', last.x, last.y, 0, 0);
   }
 }
 
@@ -504,6 +585,45 @@ export async function act(args: ActArgs): Promise<ActOut> {
       case 'open':
         // The service worker navigates the tab; the page never does.
         return { status: 'failed', stop: 'internal', acted: false };
+      case 'click_at': {
+        const at = toViewport([step.x, step.y], step.space ?? 'normalized');
+        if (typeof at === 'string') return { status: 'failed', stop: at, acted: false };
+        if (!elementAt(at.x, at.y)) return { status: 'failed', stop: 'occluded', acted: false };
+        const button = step.button === 'right' ? 2 : 0;
+        ripple(at.x, at.y);
+        pointerAt('pointermove', at.x, at.y, 0, 0);
+        pointerAt('mousemove', at.x, at.y, 0, 0);
+        for (let click = 1; click <= (step.clicks ?? 1); click += 1) {
+          if (humanSeq !== seq) return { status: acted ? 'unknown' : 'not_run', acted, interrupted: true };
+          pointerAt('pointerdown', at.x, at.y, button, button === 2 ? 2 : 1, click);
+          pointerAt('mousedown', at.x, at.y, button, button === 2 ? 2 : 1, click);
+          const under = elementAt(at.x, at.y);
+          if (click === 1 && under instanceof HTMLElement && under.tabIndex >= 0 && deepActive() !== under) under.focus({ preventScroll: true });
+          pointerAt('pointerup', at.x, at.y, button, 0, click);
+          pointerAt('mouseup', at.x, at.y, button, 0, click);
+          pointerAt(button === 2 ? 'contextmenu' : 'click', at.x, at.y, button, 0, click);
+          acted = true;
+        }
+        if ((step.clicks ?? 1) === 2 && button === 0) pointerAt('dblclick', at.x, at.y, 0, 0, 2);
+        break;
+      }
+      case 'drag':
+      case 'stroke': {
+        const space = step.space ?? 'normalized';
+        const anchors: Point[] | PointTarget[] = step.do === 'drag' ? [step.from, step.to] : step.points;
+        const points: Array<{ x: number; y: number }> = [];
+        for (const anchor of anchors) {
+          const at = toViewport(anchor, space);
+          if (typeof at === 'string') return { status: 'failed', stop: at, acted: false };
+          if (!elementAt(at.x, at.y)) return { status: 'failed', stop: 'occluded', acted: false };
+          points.push(at);
+        }
+        const duration = step.duration_ms ?? (step.do === 'drag' ? 400 : 600);
+        const path = along(points, Math.max(points.length, Math.min(400, Math.round(duration / 12))));
+        acted = true;
+        if ((await pressAlong(path, duration, seq)) === 'interrupted') return { status: 'unknown', acted, interrupted: true };
+        break;
+      }
     }
     if (acted) await watch.settle(pace);
   } finally {

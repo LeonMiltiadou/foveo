@@ -341,24 +341,26 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         emit("executor.disconnected", ["executor": ex.id, "surface": ex.surface, "label": ex.label])
     }
 
-    /// Mac windows go to the Mac executor, tabs to the browser one. With no target, the browser executor
-    /// if one is connected (as on the Node hub), else this Mac.
-    func surface(for target: String?) -> String {
+    /// Mac windows (and "mac", this Mac with no window yet) go to the Mac executor, tabs to the browser one.
+    /// With no target, the surface asked for, else the browser executor if one is connected (as on the Node
+    /// hub), else this Mac.
+    func surface(for target: String?, wanted: String? = nil) -> String {
         if let target {
-            if target.hasPrefix("window:") { return "mac" }
+            if target == "mac" || target.hasPrefix("window:") { return "mac" }
             if target.hasPrefix("tab:") { return "browser" }
         }
+        if let wanted { return wanted }
         let connected = executors.values.filter(\.connected)
         if connected.contains(where: { $0.surface == "browser" }) { return "browser" }
         if connected.contains(where: { $0.surface == "mac" }) { return "mac" }
         return "browser"
     }
 
-    private func pickExecutor(_ target: String?) throws -> Executor {
-        let surface = surface(for: target)
+    private func pickExecutor(_ target: String?, surface wanted: String? = nil) throws -> Executor {
+        let surface = surface(for: target, wanted: wanted)
         var best: Executor?
         for ex in executors.values where ex.connected && ex.surface == surface {
-            if let target, !ex.liveTargets.contains(where: { $0.string("id") == target }) { continue }
+            if let target, target != "mac", !ex.liveTargets.contains(where: { $0.string("id") == target }) { continue }
             if best == nil || ex.lastSeen > best!.lastSeen { best = ex }
         }
         if best == nil, let target, executors.values.contains(where: { $0.connected && $0.surface == surface }) {
@@ -550,6 +552,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             var entry: JSONObject = ["i": step, "status": status]
             if let effect = input["effect"] { entry["effect"] = effect }
             if let ms = input["ms"] { entry["ms"] = ms }
+            if let target = input["target"] { entry["target"] = target }
             plan.steps[step - 1] = entry
         }
         if kind == "plan.paused" || kind == "human.took_over" { setStatus(plan, "paused_by_user", input["reason"] as? String) }
@@ -685,7 +688,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     /// Ask the executor to resolve and classify without side effects, then hash what it said.
     private func resolvePlan(_ plan: Plan, _ done: @escaping (HandsError?) -> Void) {
         let ex: Executor
-        do { ex = try pickExecutor(plan.input["target"] as? String) } catch { return done(error as? HandsError) }
+        do { ex = try pickExecutor(plan.input["target"] as? String, surface: plan.input["surface"] as? String) } catch { return done(error as? HandsError) }
         plan.executor = ex.key
         send(ex, ["id": Self.newId("c"), "kind": "preview", "plan": plan.input], timeoutMs: commandTimeoutMs) { [weak self] result in
             guard let self else { return }
@@ -734,8 +737,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let app = plan.binding?["app"] as? String
         let denied = HandsRules.originMatches(origin, policy["deny_origins"] as? [String] ?? []) ||
             HandsRules.appMatches(app, policy["deny_apps"] as? [String] ?? [])
+        // An app the plan opens counts as much as the one it starts in.
         plan.askAll = HandsRules.originMatches(origin, policy["ask_origins"] as? [String] ?? []) ||
-            HandsRules.appMatches(app, policy["ask_apps"] as? [String] ?? [])
+            HandsRules.appMatches(app, policy["ask_apps"] as? [String] ?? []) ||
+            steps.contains { $0.string("do") == "open" && HandsRules.appMatches($0["app"] as? String, policy["ask_apps"] as? [String] ?? []) }
         let sensitive = plan.preview?.contains { $0.string("tier") == "submit" } ?? false
         let everyPlan = policy.string("approval") == "external" && policy.string("decide_on") == "every_plan"
         plan.verdict = denied || (plan.preview?.contains { $0.string("tier") == "blocked" } ?? false) ? "blocked"

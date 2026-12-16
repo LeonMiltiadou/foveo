@@ -17,7 +17,7 @@ const defs = schema.$defs;
 const KNOWN_KEYS = new Set([
   'type', 'enum', 'const', 'properties', 'required', 'additionalProperties', 'items', 'minItems', 'maxItems',
   'minLength', 'maxLength', 'pattern', 'minimum', 'maximum', 'default', 'description', 'oneOf', 'anyOf',
-  'discriminator', '$ref', 'minProperties',
+  'discriminator', '$ref', 'minProperties', 'x-exactlyOne',
 ]);
 
 function refName(ref) {
@@ -105,6 +105,11 @@ function zodOf(node) {
       out = fields.length ? `z.strictObject({\n${indent(fields.join(',\n'), '  ')},\n})` : 'z.strictObject({})';
       if (node.minProperties !== undefined) {
         out += `.refine((value) => Object.keys(value).length >= ${node.minProperties}, { message: ${q(`Expected at least ${node.minProperties} fields`)} })`;
+      }
+      // x-exactlyOne: exactly one of these fields is present (open takes a url or an app, never both).
+      if (node['x-exactlyOne']) {
+        const keys = node['x-exactlyOne'];
+        out += `.refine((value) => ${q(keys)}.filter((key) => (value as Record<string, unknown>)[key] !== undefined).length === 1, { message: ${q(`Expected exactly one of ${keys.join(', ')}`)} })`;
       }
     }
   } else throw new Error(`Unsupported node ${q(node)}`);

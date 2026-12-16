@@ -324,6 +324,18 @@ struct HandsTests {
         #expect(mcp.string("name") == "Ada")
         #expect(mcp["logged_finish"] as? Bool == true)
         #expect(mcp["log_has_text"] as? Bool == false)
+
+        // A plan on "mac": nothing needing a window runs before an open, and after it the plan acts in the
+        // window that came forward, which its first step reports.
+        let open = try #require(results["open"])
+        #expect(open.string("none_status") == "stopped", "\(open)")
+        #expect(open.string("none_reason") == "no_window")
+        #expect(open.string("status") == "done", "\(open)")
+        #expect(open["steps"] as? [String] == ["ok", "ok", "ok"])
+        #expect(open.string("target") == "window:\(open["lab_window"] as? Int ?? -1)")
+        #expect(open["opened"] as? Int == 1)
+        #expect(open.string("name") == "Ada")
+        #expect(open["saves"] as? Int == 1)
     }
 
     /// Studio > Hands > Try it on a sample, in its own host so it runs beside the other lab test.

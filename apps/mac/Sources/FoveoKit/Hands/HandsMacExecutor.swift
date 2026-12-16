@@ -62,10 +62,24 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private var current: String?
     private var earlyStop = [String: String]()
     private let stateLock = NSLock()
+    private var chromeHandsCheck: (@Sendable () -> Bool)?
+    private var policyStore: HandsPolicyStore?
+
+    /// Whether Foveo for Chrome is connected as a browser executor: only then are Chromium windows its alone.
+    func setChromeHands(_ check: (@Sendable () -> Bool)?) { stateLock.withLock { chromeHandsCheck = check } }
+    var chromeHands: Bool { (stateLock.withLock { chromeHandsCheck })?() ?? false }
+
+    /// The policy, for the deny and ask lists when a plan opens an app the hub never saw.
+    func setPolicy(_ store: HandsPolicyStore?) { stateLock.withLock { policyStore = store } }
+    private var policy: JSONObject { stateLock.withLock { policyStore }?.policy ?? [:] }
+
+    /// Finds and opens apps and URLs. The real one refuses while there is no live input.
+    var opener: HandsOpener
 
     init(liveInput: Bool) {
         self.liveInput = liveInput
         takeover = HandsTakeover(gate: gate)
+        opener = .workspace(live: liveInput)
     }
 
     // MARK: Mailbox: decisions from the hub and answers from the pill
@@ -213,12 +227,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     func targets() -> [JSONObject] {
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let chrome = chromeHands
         var seenFront = false
         return HandsWindows.list().compactMap { info -> JSONObject? in
-            guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title) == nil else { return nil }
-            var target: JSONObject = ["id": "window:\(info.id)", "surface": "mac", "app": String(info.app.prefix(200))]
+            guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chrome) == nil else { return nil }
+            var target: JSONObject = ["id": "window:\(info.id)", "surface": "mac", "app": String(info.app.prefix(200)), "on_screen": info.onScreen]
             if !info.title.isEmpty { target["title"] = String(info.title.prefix(300)) }
-            if info.pid == front, !seenFront { target["active"] = true; seenFront = true }
+            if info.onScreen, info.pid == front, !seenFront { target["active"] = true; seenFront = true }
             return target
         }.prefix(200).map { $0 }
     }
@@ -233,32 +248,77 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var binding: JSONObject { ["surface": "mac", "app": String(app.prefix(200)), "window": Int(id)] }
     }
 
-    private func bind(_ target: String?) throws -> Bound {
+    /// A plan that starts with no window: target "mac", or no target and an open first. Its open binds it.
+    static func startsUnbound(_ plan: JSONObject) -> Bool {
+        let target = plan["target"] as? String
+        return target == "mac" || (target == nil && (plan["steps"] as? [JSONObject])?.first?.string("do") == "open")
+    }
+
+    /// Verbs that need no window: open, and a wait that only waits.
+    static func needsWindow(_ step: JSONObject) -> Bool {
+        switch step.string("do") {
+        case "open": return false
+        case "wait": return step["until"] != nil || step["gone"] != nil
+        default: return true
+        }
+    }
+
+    static let pointerVerbs: Set<String> = ["click_at", "drag", "stroke"]
+
+    /// The window a target names, or the front window. A window on another Space is brought forward first
+    /// when `bringForward` (a run or a look); a preview never moves anything, so there it is `other_space`.
+    private func bind(_ target: String?, bringForward: Bool) throws -> Bound {
         let windows = HandsWindows.list()
+        let chrome = chromeHands
         let info: HandsWindows.Info
-        if let target {
+        if let target, target != "mac" {
             guard target.hasPrefix("window:"), let number = UInt32(target.dropFirst(7)),
                   let found = windows.first(where: { $0.id == number }) else { throw Failure(code: "window_closed") }
             info = found
         } else {
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-            guard let found = windows.first(where: { $0.pid == front && HandsGuard.stop(pid: $0.pid, window: $0.id, title: $0.title) == nil })
-                ?? windows.first(where: { HandsGuard.stop(pid: $0.pid, window: $0.id, title: $0.title) == nil }) else {
-                throw Failure(code: "no_window")
-            }
+            let usable = windows.filter { $0.onScreen && HandsGuard.stop(pid: $0.pid, window: $0.id, title: $0.title, chromeHands: chrome) == nil }
+            guard let found = usable.first(where: { $0.pid == front }) ?? usable.first else { throw Failure(code: "no_window") }
             info = found
         }
+        // Hard stops before anything comes forward.
+        if let stop = HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
+        if !info.onScreen, bringForward { _ = bringToFront(pid: info.pid, window: info.id, element: nil) }
         wake(info.pid)
         let found: (AXUIElement, String)? = Self.onOwner(info.pid) {
             guard let element = HandsWindows.element(for: info.id, pid: info.pid) else { return nil }
             HandsAX.setTimeout(element)
             return (element, HandsAX.string(element, kAXTitleAttribute) ?? info.title)
         }
-        guard let (element, title) = found else { throw Failure(code: "unsupported") }
-        if let stop = HandsGuard.stop(pid: info.pid, window: info.id, title: title) { throw Failure(code: stop.rawValue) }
+        guard let (element, title) = found else { throw Failure(code: info.onScreen ? "unsupported" : "other_space") }
+        if let stop = HandsGuard.stop(pid: info.pid, window: info.id, title: title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
+        if !info.onScreen, bringForward { _ = bringToFront(pid: info.pid, window: info.id, element: element) }
         let app = NSRunningApplication(processIdentifier: info.pid)
         return Bound(id: info.id, pid: info.pid, window: element, app: app?.localizedName ?? info.app,
                      bundle: app?.bundleIdentifier ?? "", title: title)
+    }
+
+    /// Activates the window's app and raises the window, so macOS switches to its Space, then waits briefly
+    /// for it to be on screen. Never in tests or Foveo Dev (no live input): nothing there may take focus.
+    @discardableResult
+    private func bringToFront(pid: pid_t, window: CGWindowID, element: AXUIElement?) -> Bool {
+        guard liveInput else { return false }
+        if pid != getpid() { NSRunningApplication(processIdentifier: pid)?.activate() }
+        if let element {
+            Self.onOwner(pid) {
+                // A minimized window comes back first; activating its app never does that by itself.
+                if HandsAX.attribute(element, kAXMinimizedAttribute) as? Bool == true {
+                    AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                }
+                _ = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+            }
+        }
+        let end = Date().addingTimeInterval(1.5)
+        while Date() < end {
+            if HandsWindows.list().contains(where: { $0.id == window && $0.onScreen }) { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return false
     }
 
     /// Electron and Chromium shells expose their tree only when asked: once per process, never
@@ -334,7 +394,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     private func look(_ input: JSONObject) throws -> JSONObject {
-        let bound = try bind(input["target"] as? String)
+        let bound = try bind(input["target"] as? String, bringForward: true)
         var scope: AXUIElement?
         if let ref = input["scope"] as? String {
             switch Self.onOwner(bound.pid, { refsLock.withLock { refs.resolve(ref) } }) {
@@ -439,11 +499,30 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     private func preview(_ plan: JSONObject) throws -> JSONObject {
-        let bound = try bind(plan["target"] as? String)
         let steps = plan["steps"] as? [JSONObject] ?? []
+        var bound: Bound?
+        var binding: JSONObject = ["surface": "mac"]
+        if !Self.startsUnbound(plan) {
+            do {
+                bound = try bind(plan["target"] as? String, bringForward: false)
+                binding = bound!.binding
+            } catch let failure as Failure where failure.code == "other_space" {
+                // On another Space: the run brings it forward. Its refs resolve then.
+                if let target = plan["target"] as? String, let number = UInt32(target.dropFirst(7)),
+                   let info = HandsWindows.list().first(where: { $0.id == number }) {
+                    binding = ["surface": "mac", "app": String((NSRunningApplication(processIdentifier: info.pid)?.localizedName ?? info.app).prefix(200)),
+                               "window": Int(info.id)]
+                }
+            }
+        }
         let previews: [JSONObject] = steps.enumerated().map { index, step in
-            if step.string("do") == "open" { return ["i": index + 1, "resolved": "now", "tier": "blocked"] }
-            guard let target = step["target"] as? JSONObject, let ref = target["ref"] as? String else {
+            let verb = step.string("do")
+            if verb == "open" { return ["i": index + 1, "resolved": "now", "tier": openTier(step)] }
+            if Self.pointerVerbs.contains(verb), step["target"] == nil,
+               [step["from"], step["to"]].allSatisfy({ $0 == nil || HandsPointer.coordinates($0) != nil }) {
+                return ["i": index + 1, "resolved": "now", "tier": HandsRules.verbTiers[verb] ?? "write"]
+            }
+            guard let bound, let target = step["target"] as? JSONObject, let ref = target["ref"] as? String else {
                 return ["i": index + 1, "resolved": "late", "tier": "unknown"]
             }
             guard case .node(let node, _) = resolve(target, in: bound) else { return ["i": index + 1, "resolved": "late", "tier": "unknown"] }
@@ -453,7 +532,20 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if !node.name.isEmpty { entry["name"] = String(node.name.prefix(200)) }
             return entry
         }
-        return ["generation": refsLock.withLock { refs.generation }, "binding": bound.binding, "steps": previews]
+        return ["generation": refsLock.withLock { refs.generation }, "binding": binding, "steps": previews]
+    }
+
+    /// An app Foveo may never open is blocked at preview, before anyone is asked anything.
+    private func openTier(_ step: JSONObject) -> String {
+        guard let query = step["app"] as? String else { return HandsRules.verbTiers["open"] ?? "navigate" }
+        guard let found = opener.find(query) else { return "navigate" }
+        if HandsGuard.stop(app: found.bundle) != nil || deniedApp(found, query: query) { return "blocked" }
+        return HandsRules.verbTiers["open"] ?? "navigate"
+    }
+
+    private func deniedApp(_ found: HandsApps.Found, query: String) -> Bool {
+        let deny = policy["deny_apps"] as? [String] ?? []
+        return [found.name, found.bundle, query].contains { HandsRules.appMatches($0, deny) }
     }
 
     // MARK: Run
@@ -491,6 +583,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         "pause_timeout": "The plan stayed paused too long and was stopped.",
         "accessibility_revoked": "Accessibility permission was turned off, so Hands stopped.",
         "app_declined": "The person did not allow Foveo to use this app.",
+        "no_window": "That step needs a window. Open an app first, or pass a window: target from hands_status.",
+        "other_space": "That window is on another Space and did not come forward. Look again, or ask the person to switch to it.",
+        "app_not_found": "Check the name in hands_status, or use the app's bundle id.",
+        "denied_app": "This app is on the Hands deny list.",
+        "blocked_url": "Hands opens http and https addresses only, and never a browser's own pages.",
+        "live_input_off": "This copy of Foveo never opens apps or uses the pointer (tests and Foveo Dev).",
+        "out_of_bounds": "That point is outside the window. Use 0 to 1 with space normalized, or points inside the window with space window.",
+        "occluded": "Something else covers that point (another window, or Foveo's pill). Move it, or choose a point that shows.",
+        "window_hidden": "The window did not come to the front, so Foveo did not use the pointer.",
     ]
 
     private func show(_ mode: HandsHUDState.Mode, intent: String, step: String, target: CGRect? = nil, ripple: Bool = false,
@@ -517,6 +618,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "focus": return "Focusing\(quoted)"
         case "wait": return "Waiting"
         case "assert": return "Checking"
+        case "open": return step["app"] != nil ? "Opening \(HandsAX.clean(name ?? step.string("app"), 40))" : "Opening \(URL(string: step.string("url"))?.host ?? "a page")"
+        case "click_at": return step["button"] as? String == "right" ? "Right-clicking a point" : (step["clicks"] as? Int == 2 ? "Double-clicking a point" : "Clicking a point")
+        case "drag": return "Dragging"
+        case "stroke": return "Drawing a stroke"
         default: return step.string("do").capitalized
         }
     }
@@ -552,16 +657,22 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return out
         }
 
-        var bound: Bound
-        do { bound = try bind(plan["target"] as? String) }
-        catch let failure as Failure {
-            let status = ["foveo_ui", "system_security", "browser_window"].contains(failure.code) ? "denied" : "error"
-            return finish(status, failure.code, context: Self.reasonText[failure.code])
+        // A plan on "mac" starts with no window; its open binds one. Any other plan binds now, bringing a
+        // window on another Space forward first.
+        var bound: Bound?
+        if !Self.startsUnbound(plan) {
+            do { bound = try bind(plan["target"] as? String, bringForward: true) }
+            catch let failure as Failure {
+                let status = ["foveo_ui", "system_security", "browser_window"].contains(failure.code) ? "denied" : "error"
+                return finish(status, failure.code, context: Self.reasonText[failure.code])
+            }
         }
-        // The hub approved one window. Never run anywhere else.
-        if let approved = command["binding"] as? JSONObject, let window = approved["window"] as? Int, window != Int(bound.id) {
-            return finish("error", "window_changed")
+        // The hub approved one window (or none). Never run anywhere else.
+        if let approved = command["binding"] as? JSONObject {
+            let window = approved["window"] as? Int
+            if window != bound.map({ Int($0.id) }) { return finish("error", "window_changed") }
         }
+        let startWindow = bound?.id
 
         mailbox.reset()
         gate.begin()
@@ -578,9 +689,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             stateLock.withLock { current = nil }
             if hotkey { DispatchQueue.main.async { HandsStopHotKey.unregister() } }
         }
-        let settle = HandsSettle(pid: bound.pid)
+        var settle = bound.map { HandsSettle(pid: $0.pid) }
         show(gate.isPaused ? .paused(byYou: false) : .running, intent: intent, step: "Step 1/\(steps.count)")
-        let before = plan.string("finish") == "diff" ? outline(bound, maxChars: 6000).text : ""
+        let before = plan.string("finish") == "diff" ? bound.map { outline($0, maxChars: 6000).text } ?? "" : ""
 
         var cursor = 0
         var stop: (status: String, reason: String, detail: String?, candidates: [String])?
@@ -589,18 +700,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var handback = false
 
         // Ask-first apps: terminals, password managers, Keychain Access, System Settings.
-        if HandsGuard.askFirst(pid: bound.pid), !stateLock.withLock({ allowedApps.contains(bound.bundle) }) {
-            sink?.event(["kind": "step.asking", "plan_id": planId, "step": 1, "do": steps.first?.string("do") ?? "press"])
-            gate.ask()
-            mailbox.beginAsk()
-            show(.asking, intent: intent, step: "Let Foveo use \(bound.app) for this plan?")
-            let answer = mailbox.waitAnswer(timeout: 9 * 60, gate: gate)
-            gate.answered()
-            switch answer {
-            case "allow": stateLock.withLock { _ = allowedApps.insert(bound.bundle) }
-            case "stop", "timeout": stop = ("stopped_by_user", "stopped_by_user", nil, [])
-            default: stop = ("denied", "app_declined", nil, [])
-            }
+        if let start = bound, let refused = allowApp(start.app, bundle: start.bundle, planId: planId, step: 1,
+                                                    verb: steps.first?.string("do") ?? "press", intent: intent, opened: false) {
+            stop = (refused.status, refused.reason, nil, [])
         }
 
         while stop == nil, cursor < steps.count {
@@ -623,18 +725,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let step = steps[index]
             let verb = step.string("do")
 
-            // The binding is re-checked before every step.
-            let window = bound.window, id = bound.id
-            let title: String?? = Self.onOwner(bound.pid) {
-                HandsAX.isGone(window) || HandsAX.windowID(window) != id ? nil : .some(HandsAX.string(window, kAXTitleAttribute))
-            }
-            guard let title else {
-                stop = ("error", "window_closed", nil, [])
-                break
-            }
-            bound.title = title ?? bound.title
-            if let hard = HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title) {
-                stop = ("denied", hard.rawValue, nil, [])
+            if var current = bound {
+                // The binding is re-checked before every step.
+                let window = current.window, id = current.id
+                let title: String?? = Self.onOwner(current.pid) {
+                    HandsAX.isGone(window) || HandsAX.windowID(window) != id ? nil : .some(HandsAX.string(window, kAXTitleAttribute))
+                }
+                guard let title else {
+                    stop = ("error", "window_closed", nil, [])
+                    break
+                }
+                current.title = title ?? current.title
+                bound = current
+                if let hard = HandsGuard.stop(pid: current.pid, window: current.id, title: current.title, chromeHands: chromeHands) {
+                    stop = ("denied", hard.rawValue, nil, [])
+                    break
+                }
+            } else if Self.needsWindow(step) {
+                results[index] = ["i": n, "status": "failed"]
+                stop = ("stopped", "no_window", nil, [])
                 break
             }
             if Self.typing.contains(verb) || verb == "fill", HandsGuard.secureInputOn {
@@ -642,16 +751,39 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 handback = true
                 break
             }
+
+            // open: every check before anyone is asked anything, and before anything opens.
+            var opening: HandsApps.Found?
             if verb == "open" {
-                results[index] = ["i": n, "status": "failed"]
-                stop = ("stopped", "not_supported", "open loads a URL in a browser tab; it does nothing in a Mac window.", [])
-                break
+                if let query = step["app"] as? String {
+                    guard let found = opener.find(query) else {
+                        results[index] = ["i": n, "status": "failed"]
+                        stop = ("stopped", "app_not_found", "No app called \"\(HandsAX.clean(query, 60))\" on this Mac.", [])
+                        break
+                    }
+                    if let hard = HandsGuard.stop(app: found.bundle) {
+                        stop = ("denied", hard.rawValue, nil, [])
+                        break
+                    }
+                    if deniedApp(found, query: query) {
+                        stop = ("denied", "denied_app", nil, [])
+                        break
+                    }
+                    if let refused = allowApp(found.name, bundle: found.bundle, planId: planId, step: n, verb: verb, intent: intent) {
+                        stop = (refused.status, refused.reason, nil, [])
+                        break
+                    }
+                    opening = found
+                } else if !Self.openable(step.string("url")) {
+                    stop = ("denied", "blocked_url", nil, [])
+                    break
+                }
             }
 
             // Resolve the target now, at the moment the step runs.
             var node: HandsNode?
             var name: String?
-            if let target = step["target"] as? JSONObject {
+            if let bound, let target = step["target"] as? JSONObject {
                 switch resolve(target, in: bound) {
                 case .failed(let reason, let candidates):
                     results[index] = ["i": n, "status": "failed"]
@@ -686,7 +818,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     sink?.event(["kind": "step.asking", "plan_id": planId, "step": n, "do": verb])
                     gate.ask()
                     mailbox.beginAsk()
-                    show(.asking, intent: intent, step: askText(step, name, app: bound.app), target: node?.frame.map(Self.cocoa))
+                    show(.asking, intent: intent, step: askText(step, name, app: bound?.app ?? opening?.name ?? "this Mac"), target: node?.frame.map(Self.cocoa))
                     let answer = mailbox.waitAnswer(timeout: 9 * 60, gate: gate)
                     gate.answered()
                     if answer == "stop" || answer == "timeout" || gate.isStopped {
@@ -708,18 +840,31 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             sink?.event(["kind": "step.started", "plan_id": planId, "step": n, "do": verb])
             // A Stop or Pause may have landed while that was in flight: nothing is dispatched after it.
             guard gate.isRunning else { continue }
-            let frame = node?.frame.map(Self.cocoa)
-            show(.running, intent: intent, step: "Step \(n)/\(steps.count) · \(label(step, name))", target: frame, backTo: backTo)
+            let pointer = Self.pointerVerbs.contains(verb)
+            let frame = node?.frame.map(Self.cocoa) ?? (pointer ? bound.flatMap(windowFrame).map(Self.cocoa) : nil)
+            show(.running, intent: intent, step: "Step \(n)/\(steps.count) · \(label(step, name ?? opening?.name))", target: frame, backTo: backTo,
+                 pointer: pointer ? "Foveo is using the pointer" : nil)
             guard dwell(pace == "fast" ? 0.04 : 0.32) else { continue }
 
             let started = Date()
             gate.acting.value = 1
-            let sheetsBefore = modalCount(bound)
-            Self.onOwner(bound.pid) { settle.begin() }
-            // A wait keeps its own thread (it re-resolves on the owner as it polls), so the pill stays live.
-            var outcome = verb == "wait"
-                ? perform(step, node: node, bound: bound, pace: pace, settle: settle, backTo: &backTo)
-                : Self.onOwner(bound.pid) { perform(step, node: node, bound: bound, pace: pace, settle: settle, backTo: &backTo) }
+            let sheetsBefore = bound.map(modalCount) ?? 0
+            if let bound, let settle { Self.onOwner(bound.pid) { settle.begin() } }
+            var outcome: Outcome
+            var rebound: Bound??
+            if verb == "open" {
+                let opened = open(step, app: opening, backTo: &backTo)
+                outcome = opened.outcome
+                rebound = .some(opened.window)
+            } else if let current = bound, let settle {
+                // A wait and the pointer gestures keep their own thread (they reach the owner as needed), so
+                // the pill stays live while they run.
+                outcome = verb == "wait" || pointer
+                    ? perform(step, node: node, bound: current, pace: pace, settle: settle, backTo: &backTo)
+                    : Self.onOwner(current.pid) { perform(step, node: node, bound: current, pace: pace, settle: settle, backTo: &backTo) }
+            } else {
+                outcome = pause(ms: step["ms"] as? Int ?? 0)
+            }
             gate.acting.value = 0
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             if !gate.isRunning, outcome.status == "ok" || outcome.interrupted {
@@ -728,11 +873,21 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 outcome.effect = nil
                 outcome.stop = nil
             }
+            // After an open the plan acts in the window it brought forward (or in none, if none came).
+            var newTarget: String?
+            if let rebound {
+                if let old = bound, let settle { Self.onOwner(old.pid) { settle.end() } }
+                bound = rebound
+                settle = rebound.map { HandsSettle(pid: $0.pid) }
+                newTarget = rebound.map { "window:\($0.id)" }
+            }
             var entry: JSONObject = ["i": n, "status": outcome.status, "ms": ms]
             if let effect = outcome.effect { entry["effect"] = effect }
+            if let newTarget { entry["target"] = newTarget }
             results[index] = entry
             var finished: JSONObject = ["kind": "step.finished", "plan_id": planId, "step": n, "do": verb, "status": outcome.status, "ms": ms]
             if let effect = outcome.effect { finished["effect"] = effect }
+            if let newTarget { finished["target"] = newTarget }
             sink?.event(finished)
             if outcome.status == "ok", outcome.effect == "confirmed", let frame {
                 show(.running, intent: intent, step: "Step \(n)/\(steps.count) · \(label(step, name))", target: frame, ripple: verb == "press", backTo: backTo)
@@ -742,16 +897,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 continue
             }
             if let reason = outcome.stop {
-                stop = (outcome.status == "not_run" ? "stopped" : "stopped", reason, outcome.detail, [])
+                stop = ("stopped", reason, outcome.detail, [])
                 if reason == "secure_field" || reason == "secure_input" { handback = true }
                 break
             }
-            if let expect = step["expect"] as? JSONObject, let failed = check(expect, node: node, bound: bound) {
-                results[index] = ["i": n, "status": "failed", "ms": ms]
-                stop = ("stopped", "expect_failed", failed, [])
+            // An app that opened may first ask the person something: the same ask-first rule as at the start.
+            if rebound != nil, let next = bound, next.id != startWindow,
+               let refused = allowApp(next.app, bundle: next.bundle, planId: planId, step: n, verb: verb, intent: intent) {
+                stop = (refused.status, refused.reason, nil, [])
                 break
             }
-            if step["expect"] == nil, modalCount(bound) > sheetsBefore {
+            if let expect = step["expect"] as? JSONObject {
+                let failed = bound.map { check(expect, node: node, bound: $0) } ?? "There is no window to check."
+                if let failed {
+                    results[index] = ["i": n, "status": "failed", "ms": ms]
+                    stop = ("stopped", "expect_failed", failed, [])
+                    break
+                }
+            }
+            if step["expect"] == nil, rebound == nil, let bound, modalCount(bound) > sheetsBefore {
                 stop = ("stopped", "dialog", nil, [])
                 cursor += 1
                 break
@@ -770,29 +934,34 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         } else {
             final = ("done", "")
         }
+        let live = bound.flatMap { gone($0) ? nil : $0 }
+        let moved = bound?.id != startWindow
         var context = ""
         if let stop, final.reason == stop.reason {
             let intro = Self.reasonText[stop.reason] ?? "Stopped: \(stop.reason)."
             var parts = [stop.detail ?? "", intro]
             if !stop.candidates.isEmpty { parts.append(stop.candidates.joined(separator: "\n")) }
             else if intro.hasSuffix("Fresh refs:") || intro.hasSuffix("these refs:") {
-                if !gone(bound) { parts.append(outline(bound, maxChars: 4800).text) }
+                if let live { parts.append(outline(live, maxChars: 4800).text) }
             }
             context = parts.filter { !$0.isEmpty }.joined(separator: "\n")
         } else if final.status == "stopped_by_user" {
             context = final.reason == "accessibility_revoked" ? Self.reasonText["accessibility_revoked"]! : "The person stopped the plan. Nothing after that step ran."
         } else if final.status == "stopped" {
             context = "Stopped. Nothing after that step ran."
-        } else if !gone(bound), plan.string("finish") == "look" {
-            context = outline(bound, maxChars: 4800).text
-        } else if !gone(bound), plan.string("finish") == "diff" {
-            let now = outline(bound, maxChars: 6000).text
+        } else if let live, plan.string("finish") == "look" || (moved && plan.string("finish") == "diff") {
+            // A plan that opened another window reports that window, not a diff against the first one.
+            context = (moved ? "Now in \(live.app) [window:\(live.id)].\n" : "") + outline(live, maxChars: 4800).text
+        } else if let live, plan.string("finish") == "diff" {
+            let now = outline(live, maxChars: 6000).text
             let strip: (Substring) -> String = { $0.replacingOccurrences(of: #"\[g\d+:(f\d+:)?e\d+\]"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
             let seen = Set(before.split(separator: "\n").map(strip))
             let added = now.split(separator: "\n").enumerated().filter { $0.offset > 0 && !seen.contains(strip($0.element)) }.map { String($0.element) }
             context = added.isEmpty ? "No visible change in the outline." : "Changed in the window:\n" + added.prefix(40).joined(separator: "\n")
+        } else if moved, bound == nil, plan.string("finish") != "none" {
+            context = "No window Foveo can use came forward. Check hands_status for targets."
         }
-        Self.onOwner(bound.pid) { settle.end() }
+        if let bound, let settle { Self.onOwner(bound.pid) { settle.end() } }
         if final.status == "done" {
             show(.done, intent: "Done", step: "\(steps.count) step\(steps.count == 1 ? "" : "s")", backTo: backTo)
         } else if handback {
@@ -803,6 +972,90 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         DispatchQueue.main.async { [weak self] in self?.hud?.hide(after: backTo == nil ? 2.2 : 8) }
         return finish(final.status, final.reason, context: context)
+    }
+
+    /// Ask-first apps need the person's Allow in the pill, once per session. Nil when the plan may go on.
+    /// `opened`: an app the plan brought in, which the hub never classified, so the policy's ask list counts
+    /// too (for the app a plan starts in, the hub already asks at every step).
+    private func allowApp(_ app: String, bundle: String, planId: String, step: Int, verb: String, intent: String,
+                          opened: Bool = true) -> (status: String, reason: String)? {
+        let askList = opened ? policy["ask_apps"] as? [String] ?? [] : []
+        guard HandsGuard.askFirst(bundle: bundle) || HandsRules.appMatches(app, askList) || HandsRules.appMatches(bundle, askList),
+              !stateLock.withLock({ allowedApps.contains(bundle) }) else { return nil }
+        // Listening for the answer before anyone hears the question, so none is ever lost.
+        gate.ask()
+        mailbox.beginAsk()
+        sink?.event(["kind": "step.asking", "plan_id": planId, "step": step, "do": verb])
+        show(.asking, intent: intent, step: "Let Foveo use \(app) for this plan?")
+        let answer = mailbox.waitAnswer(timeout: 9 * 60, gate: gate)
+        gate.answered()
+        switch answer {
+        case "allow":
+            stateLock.withLock { _ = allowedApps.insert(bundle) }
+            return nil
+        case "stop", "timeout": return ("stopped_by_user", "stopped_by_user")
+        default: return ("denied", "app_declined")
+        }
+    }
+
+    /// http and https only, and never a browser's own pages. The hub checked this; the executor checks again.
+    static func openable(_ raw: String) -> Bool {
+        guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              url.host?.isEmpty == false else { return false }
+        return !HandsRules.blockedUrlPrefixes.contains { raw.lowercased().hasPrefix($0) }
+    }
+
+    /// A wait with no window: time only, and the gate checked as it passes.
+    private func pause(ms: Int) -> Outcome {
+        let end = Date().addingTimeInterval(Double(min(ms, 10_000)) / 1000)
+        while Date() < end {
+            guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return Outcome(effect: "confirmed")
+    }
+
+    /// Opens a URL in the default browser, or launches or switches to an app, then finds the window that came
+    /// forward for the rest of the plan (none, if no window Foveo may use came).
+    private func open(_ step: JSONObject, app: HandsApps.Found?, backTo: inout String?) -> (outcome: Outcome, window: Bound?) {
+        guard gate.isRunning else { return (Outcome(status: "not_run", interrupted: true), nil) }
+        let front = NSWorkspace.shared.frontmostApplication
+        let opened: Result<Set<pid_t>, Failure>
+        if let app {
+            opened = opener.app(app)
+        } else {
+            let raw = step.string("url")
+            guard Self.openable(raw), let url = URL(string: raw) else { return (Outcome(status: "not_run", stop: "blocked_url"), nil) }
+            opened = opener.url(url)
+        }
+        let pids: Set<pid_t>
+        switch opened {
+        case .failure(let failure):
+            let detail = failure.code == "step_failed" ? (app.map { "\($0.name) did not open." } ?? "No browser opened that address.") : nil
+            return (Outcome(status: "failed", stop: failure.code, detail: detail), nil)
+        case .success(let found): pids = found
+        }
+        let window = frontWindow(of: pids, timeout: 6)
+        if let window, front?.processIdentifier != window.pid { backTo = backTo ?? front?.localizedName }
+        return (Outcome(effect: window == nil ? "unverified" : "confirmed"), window)
+    }
+
+    /// The front on-screen window of those processes, bound for the plan, once it shows.
+    private func frontWindow(of pids: Set<pid_t>, timeout: TimeInterval) -> Bound? {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end, !gate.isStopped {
+            if let info = HandsWindows.list().first(where: { $0.onScreen && pids.contains($0.pid) }),
+               let bound = try? bind("window:\(info.id)", bringForward: false) {
+                return bound
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return nil
+    }
+
+    /// The window's frame in global display points (top-left origin, as CGEvent uses), while it is on screen.
+    private func windowFrame(_ bound: Bound) -> CGRect? {
+        HandsWindows.list().first { $0.id == bound.id && $0.onScreen }?.bounds
     }
 
     /// AX frames are top-left origin; windows are placed bottom-left. Same display arrangement.
@@ -986,6 +1239,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return Outcome(status: "failed", stop: "assert_failed", detail: failed)
             }
             return Outcome(effect: "confirmed")
+        case "click_at", "drag", "stroke":
+            return gesture(step, bound: bound, settle: settle, quiet: settleTime, backTo: &backTo)
         default:
             return Outcome(status: "failed", stop: "not_supported")
         }
@@ -1039,6 +1294,81 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if let up = synthetic.mouse(.leftMouseUp, at: point) { synthetic.post(up) }
         settle.wait(quiet: quiet)
         return Outcome(effect: settle.changed ? "confirmed" : "unverified", interrupted: !gate.isRunning)
+    }
+
+    /// click_at, drag and stroke: real pointer input inside the bound window, brought to the front first.
+    /// Every point must fall inside the window and show there (not under another window or Foveo's pill).
+    /// The gate is checked before every event, and a pressed button is always released.
+    private func gesture(_ step: JSONObject, bound: Bound, settle: HandsSettle, quiet: TimeInterval, backTo: inout String?) -> Outcome {
+        guard liveInput, AXIsProcessTrusted() else { return Outcome(status: "failed", stop: liveInput ? "needs_accessibility" : "live_input_off") }
+        if HandsGuard.secureInputOn { return Outcome(status: "not_run", stop: "secure_input") }
+        let verb = step.string("do")
+        let space = step["space"] as? String ?? "normalized"
+        // Real pointer input lands on whatever is in front: bring the window there first.
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier != bound.pid || windowFrame(bound) == nil {
+            if front?.processIdentifier != bound.pid { backTo = backTo ?? front?.localizedName }
+            bringToFront(pid: bound.pid, window: bound.id, element: bound.window)
+            guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+        }
+        guard let frame = windowFrame(bound) else { return Outcome(status: "failed", stop: "window_hidden") }
+
+        func mapped(_ value: Any?) -> CGPoint? {
+            if let (x, y) = HandsPointer.coordinates(value) { return HandsPointer.map(x, y, space: space, in: frame) }
+            guard let target = value as? JSONObject, case .node(let node, _) = resolve(target, in: bound), let box = node.frame,
+                  frame.contains(CGPoint(x: box.midX, y: box.midY)) else { return nil }
+            return CGPoint(x: box.midX, y: box.midY)
+        }
+        var anchors = [CGPoint]()
+        switch verb {
+        case "click_at":
+            guard let point = HandsPointer.map(HandsValidator.number(step["x"]) ?? -1, HandsValidator.number(step["y"]) ?? -1, space: space, in: frame) else {
+                return Outcome(status: "failed", stop: "out_of_bounds")
+            }
+            anchors = [point]
+        case "drag":
+            guard let from = mapped(step["from"]), let to = mapped(step["to"]) else {
+                let target = [step["from"], step["to"]].contains { $0 is JSONObject && HandsPointer.coordinates($0) == nil }
+                return Outcome(status: "failed", stop: target ? "not_found" : "out_of_bounds")
+            }
+            anchors = [from, to]
+        default:
+            let points = (step["points"] as? [Any] ?? []).map(mapped)
+            guard points.count >= 2, points.allSatisfy({ $0 != nil }) else { return Outcome(status: "failed", stop: "out_of_bounds") }
+            anchors = points.compactMap { $0 }
+        }
+        let duration = step["duration_ms"] as? Int ?? (verb == "drag" ? 400 : 600)
+        let path = verb == "click_at" ? anchors : HandsPointer.path(through: anchors, count: HandsPointer.samples(duration: duration, points: anchors.count))
+        // Everything the pointer will touch must show in this window.
+        let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        for point in path {
+            if gate.pillContains(point) { return Outcome(status: "failed", stop: "occluded", detail: "Foveo's pill covers part of that path.") }
+            let owner = HandsWindows.owner(at: point, in: rows, me: getpid()) { HandsGuard.systemSecurity.contains(HandsWindows.bundleID($0)) }
+            if let owner, HandsGuard.systemSecurity.contains(HandsWindows.bundleID(owner.pid)) { return Outcome(status: "not_run", stop: "system_security") }
+            guard owner?.pid == bound.pid else { return Outcome(status: "failed", stop: "occluded") }
+        }
+
+        let post: (CGEvent) -> Void = { [synthetic, gate] event in
+            synthetic.post(event)
+            gate.anchor(event.location)
+        }
+        let result: HandsPointer.Result
+        if verb == "click_at" {
+            result = HandsPointer.click(at: anchors[0], clicks: step["clicks"] as? Int ?? 1, right: step["button"] as? String == "right",
+                                        interval: 0.03, running: { gate.isRunning },
+                                        event: { synthetic.mouse($0, at: $1, clickState: $2) }, post: post, pause: { Thread.sleep(forTimeInterval: $0) })
+        } else {
+            let interval = min(0.016, max(0.008, Double(duration) / 1000 / Double(max(1, path.count))))
+            result = HandsPointer.press(along: path, interval: interval, running: { gate.isRunning },
+                                        event: { synthetic.mouse($0, at: $1) }, post: post, pause: { Thread.sleep(forTimeInterval: $0) })
+        }
+        switch result {
+        case .notStarted: return Outcome(status: "not_run", interrupted: true)
+        case .interrupted: return Outcome(status: "unknown", interrupted: true)
+        case .completed:
+            settle.wait(quiet: quiet)
+            return Outcome(effect: settle.changed ? "confirmed" : "unverified", interrupted: !gate.isRunning)
+        }
     }
 
     private func select(_ option: String, in node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {

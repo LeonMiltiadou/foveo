@@ -143,7 +143,7 @@ enum HandsRules {
         if verb == "key", let base = step.string("key").split(separator: "+").last, submitKeys.contains(String(base)) {
             tier = maxTier(tier, "submit")
         }
-        if verb == "open" {
+        if verb == "open", step["url"] != nil {
             let raw = step.string("url")
             let url = URL(string: raw)
             let lower = raw.lowercased()
@@ -153,6 +153,8 @@ enum HandsRules {
                 tier = "blocked"
             }
         }
+        // An app on the deny list is never opened. The executor checks the app it actually resolves too.
+        if verb == "open", let app = step["app"] as? String, appMatches(app, policy["deny_apps"] as? [String] ?? []) { tier = "blocked" }
         return tier
     }
 

@@ -46,14 +46,20 @@ enum HandsGuard {
 
     static func isOwnAllowed(_ id: CGWindowID) -> Bool { allowLock.withLock { ownAllowed.contains(id) } }
 
-    /// A hard stop for this window, or nil.
-    static func stop(pid: pid_t, window: CGWindowID, title: String) -> Stop? {
-        let bundle = HandsWindows.bundleID(pid)
-        if pid == getpid() || bundle.hasPrefix("io.github.leonmiltiadou.foveo") {
+    static func isFoveo(_ bundle: String) -> Bool { bundle.hasPrefix("io.github.leonmiltiadou.foveo") }
+
+    /// A hard stop for this window, or nil. Chromium windows belong to Foveo for Chrome while it is
+    /// connected (`chromeHands`); without it they are ordinary Mac windows, so an agent is never blind.
+    static func stop(pid: pid_t, window: CGWindowID, title: String, chromeHands: Bool) -> Stop? {
+        stop(bundle: HandsWindows.bundleID(pid), own: pid == getpid(), window: window, title: title, chromeHands: chromeHands)
+    }
+
+    static func stop(bundle: String, own: Bool, window: CGWindowID, title: String, chromeHands: Bool) -> Stop? {
+        if own || isFoveo(bundle) {
             return isOwnAllowed(window) ? nil : .foveo
         }
         if systemSecurity.contains(bundle) { return .systemSecurity }
-        if HandsWindows.browsers.contains(bundle) { return .browser }
+        if chromeHands, HandsWindows.browsers.contains(bundle) { return .browser }
         if ["com.apple.systempreferences", "com.apple.Settings"].contains(bundle) {
             let lower = title.lowercased()
             if privatePanes.contains(where: lower.contains) { return .systemSecurity }
@@ -61,10 +67,17 @@ enum HandsGuard {
         return nil
     }
 
-    static func askFirst(pid: pid_t) -> Bool {
-        let bundle = HandsWindows.bundleID(pid)
-        return terminals.contains(bundle) || passwordManagers.contains(bundle)
+    /// A hard stop for an app before Foveo opens it: Foveo itself, the login window, security prompts.
+    static func stop(app bundle: String) -> Stop? {
+        if isFoveo(bundle) || bundle == Bundle.main.bundleIdentifier { return .foveo }
+        if systemSecurity.contains(bundle) { return .systemSecurity }
+        return nil
     }
+
+    static func askFirst(pid: pid_t) -> Bool { askFirst(bundle: HandsWindows.bundleID(pid)) }
+
+    /// Terminals, password managers, Keychain Access and System Settings: the person allows them in the pill first.
+    static func askFirst(bundle: String) -> Bool { terminals.contains(bundle) || passwordManagers.contains(bundle) }
 
     static let text: [Stop: String] = [
         .secureInput: "Secure typing is on (a password prompt is open). Foveo hands it to the person and never types there.",
