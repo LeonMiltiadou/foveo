@@ -98,6 +98,8 @@ struct HandsLooksTests {
         #expect(HandsMacExecutor.presence(target)?(field) == false)
         #expect(HandsTargets.undecided(target)?(field) == true)
         #expect(HandsTargets.undecided(target)?(node("AXTextField", "", value: "short")) == false)
+        // A second search that finds what the first (timed out) did not: still never proof of gone.
+        #expect(HandsTargets.undecided(target)?(node("AXTextField", "", value: "a needle")) == true)
         #expect(HandsTargets.undecided(["role": "textbox", "value": "x"]) == nil)
         // An octal escape reads like a back-reference: refused.
         #expect(HandsText.regex(#"\012"#) == nil)
