@@ -191,23 +191,26 @@ final class BridgeSetup {
     }
 
     func pairBrowser(defaults: UserDefaults = .standard, open: (URL) -> Bool) async {
-        let failure = "Couldn’t open your browser. Check your Hub connection and try again."
-        await shareBrowserLink(defaults: defaults, failure: failure) { link in
-            guard open(link) else { throw BridgeError.unreachable }
-            return "Finish in the browser tab that just opened. The link works for five minutes."
-        }
+        await shareBrowserLink(defaults: defaults,
+                               success: "Finish in the browser tab that just opened. The link works for five minutes.",
+                               failure: "Couldn’t open your browser. Check your Hub connection and try again.",
+                               share: open)
     }
 
     func copyPairLink() async {
         guard Outside.allows("pair-browser") else { return }
-        let failure = "Couldn’t create a pairing link. Check your Hub connection and try again."
-        await shareBrowserLink(defaults: .standard, failure: failure) { link in
-            Clipboard.write(string: link.absoluteString)
-            return "Pairing link copied. Paste it into your browser within five minutes."
+        await copyPairLink(defaults: .standard) { Clipboard.write(string: $0) }
+    }
+
+    func copyPairLink(defaults: UserDefaults, copy: (String) -> Bool) async {
+        await shareBrowserLink(defaults: defaults,
+                               success: "Pairing link copied. Paste it into your browser within five minutes.",
+                               failure: "Couldn’t copy the pairing link. Try again.") { link in
+            copy(link.absoluteString)
         }
     }
 
-    private func shareBrowserLink(defaults: UserDefaults, failure: String, share: (URL) throws -> String) async {
+    private func shareBrowserLink(defaults: UserDefaults, success: String, failure: String, share: (URL) -> Bool) async {
         guard connected else { return }
         failedConfigSnippet = nil
         snippetCopied = false
@@ -218,11 +221,12 @@ final class BridgeSetup {
             guard active.base == (try BridgeClient.endpoint(hub)) else { throw BridgeError.unreachable }
             let link = try await active.browserPairURL()
             guard !Task.isCancelled, generation == connectionGeneration, saved == hub else { return }
-            notice = try share(link)
+            guard share(link) else { notice = failure; return }
             BrowserLink.record(hub: hub, defaults: defaults)
+            notice = success
         } catch {
             guard !Task.isCancelled, generation == connectionGeneration, saved == hub else { return }
-            notice = failure
+            notice = "Couldn’t create a pairing link. Check your Hub connection and try again."
         }
     }
 
