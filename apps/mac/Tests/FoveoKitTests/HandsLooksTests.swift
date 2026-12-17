@@ -309,6 +309,11 @@ struct HandsLooksTests {
                                              sleep: { _ = pause(); _ = gate.resume(); Thread.sleep(forTimeInterval: $0) }) { "still false" }
             #expect(real.interrupted && gate.isRunning)
         }
+        // A Pause counted before the check began, its state change and Resume inside the last sleep.
+        gate.countPause()
+        let spanning = HandsMacExecutor.poll(within: 0.05, running: { gate.isRunning }, pauses: { gate.pauses.value },
+                                             sleep: { _ = gate.enterPause(.pausedByYou, .click); _ = gate.resume(); Thread.sleep(forTimeInterval: $0) }) { "still false" }
+        #expect(spanning.interrupted && gate.isRunning)
         // Nothing in between: the false check is its answer.
         let calm = HandsMacExecutor.poll(within: 0.05, running: { gate.isRunning }, pauses: { gate.pauses.value }) { "still false" }
         #expect(!calm.interrupted)

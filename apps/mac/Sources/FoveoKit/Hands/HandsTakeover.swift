@@ -42,13 +42,12 @@ final class HandsGate: @unchecked Sendable {
     let lastEsc = HandsAtomic(0)
     /// Why it last paused or stopped, as a small code (see `Reason`).
     let reason = HandsAtomic(0)
-    /// How many times it was asked to pause, ever: a wait that sees this change knows a Pause came, even one
-    /// already Resumed by the time it looks. Counted before the state changes, so a wait that reads this and
-    /// then the state never misses one (an ask refused because the plan was not running counts too; then the
-    /// wait was interrupted anyway).
+    /// Every Pause and every Resume, counted before the state changes: a wait that reads this and then the
+    /// state never misses a Pause, even one that began before the wait and was Resumed during it. (An ask
+    /// refused because the plan was not running counts too; then the wait was interrupted anyway.)
     let pauses = HandsAtomic(0)
 
-    private func countPause() {
+    func countPause() {
         while true {
             let seen = pauses.value
             if pauses.compareExchange(seen, seen + 1) { return }
@@ -144,18 +143,20 @@ final class HandsGate: @unchecked Sendable {
     @discardableResult
     func pauseByYou(_ why: Reason) -> Bool {
         countPause()
-        for from in [State.running, .asking] where state.compareExchange(from.rawValue, State.pausedByYou.rawValue) {
-            reason.value = why.rawValue
-            return true
-        }
-        return false
+        return enterPause(.pausedByYou, why)
     }
 
     @discardableResult
     func pauseByAgent() -> Bool {
         countPause()
-        for from in [State.running, .asking] where state.compareExchange(from.rawValue, State.pausedByAgent.rawValue) {
-            reason.value = Reason.agent.rawValue
+        return enterPause(.pausedByAgent, .agent)
+    }
+
+    /// A Pause's state change, after it was counted.
+    @discardableResult
+    func enterPause(_ paused: State, _ why: Reason) -> Bool {
+        for from in [State.running, .asking] where state.compareExchange(from.rawValue, paused.rawValue) {
+            reason.value = why.rawValue
             return true
         }
         return false
@@ -171,6 +172,7 @@ final class HandsGate: @unchecked Sendable {
     /// Only the person's Resume (a pill button) comes back from a pause.
     @discardableResult
     func resume() -> Bool {
+        countPause()
         for from in [State.pausedByYou, .pausedByAgent] where state.compareExchange(from.rawValue, State.running.rawValue) {
             // Resume is a pill button: moving off it is not a takeover.
             pillGrace()
