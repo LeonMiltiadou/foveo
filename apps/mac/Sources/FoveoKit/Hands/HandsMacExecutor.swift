@@ -187,10 +187,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// The run loop notices the pause and reports it, whoever caused it.
     func pausePressed() { gate.pauseByYou(.pill) }
     func resumePressed() {
+        // Resume lets new plans run too, whether or not one is waiting here.
+        holdNext.value = 0
         // No plan to resume (a handback, or a plan that already ended): the bar goes back to the agent.
         guard gate.resume() else { return report(.resumed) }
         mailbox.pauseEnded()
-        holdNext.value = 0
         resumed()
     }
     func stopPressed() {
@@ -271,7 +272,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         holdNext.value = 0
         report(.end(by: by))
-        stateLock.withLock { sessionMirror = ["state": "ended"] }
+        // The person's yes to an ask-first app lasts for this session only.
+        stateLock.withLock {
+            sessionMirror = ["state": "ended"]
+            allowedApps.removeAll()
+        }
         let hidden = desktop.end(tidy: tidy)
         report(.tucked(0))
         let back = stateLock.withLock { () -> String? in

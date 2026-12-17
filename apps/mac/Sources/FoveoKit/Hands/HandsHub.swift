@@ -751,7 +751,6 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     func status(_ principal: HubPrincipal) -> JSONObject {
         let read = policy.read()
-        touchSession()
         let current = read.policy
         let list: [JSONObject] = executorOrder.compactMap { executors[$0] }.map {
             ["id": $0.id, "label": $0.label, "surface": $0.surface, "connected": $0.connected, "last_seen": HandsClock.now($0.lastSeen)]
@@ -1278,7 +1277,12 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
         async {
             do {
-                if name == "hands_status" { return done(text(self.status(Self.mcpPrincipal))) }
+                // Only an agent's hands_status wakes the bar: status reads over HTTP (an executor's health check,
+                // Settings) never start, extend or restart a session.
+                if name == "hands_status" {
+                    self.touchSession()
+                    return done(text(self.status(Self.mcpPrincipal)))
+                }
                 if name == "hands_stop" { return done(text(try self.stop(nil, args))) }
                 if name == "hands_end_session" {
                     return self.endSession(args, agent: agent) { result in

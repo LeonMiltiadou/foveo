@@ -479,7 +479,14 @@ try {
   const tidy = await api('GET', '/v1/hands/status', tokens.read);
   assert.deepEqual(tidy.body.policy.desktop, { tidy: true, max_visible: 3, park: 'minimize', on_end: 'leave' }, JSON.stringify(tidy.body.policy));
   assert.equal(tidy.body.policy.idle_end_minutes, 30);
-  await until(() => mac.sessions.some((c) => c.op === 'touch'), 'status touches the bar');
+  // Status over HTTP (an executor's health check, Settings) never wakes the bar; an agent's hands_status does.
+  const touches = () => mac.sessions.filter((c) => c.op === 'touch').length;
+  const touchedBefore = touches();
+  await api('GET', '/v1/hands/status', tokens.read);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(touches(), touchedBefore);
+  await mcp(async (c) => c.callTool({ name: 'hands_status', arguments: {} }));
+  await until(() => touches() > touchedBefore, 'hands_status touches the bar');
   const started = new Date().toISOString();
   await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
   const awake = await until(async () => { const b = (await api('GET', '/v1/hands/status', tokens.read)).body; return b.session?.state === 'thinking' ? b : null; }, 'session state');

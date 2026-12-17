@@ -816,7 +816,6 @@ export class HandsHub {
 
   status(principal: Principal): Record<string, unknown> {
     const { policy, error } = readPolicy(this.baseDir);
-    this.touchSession();
     const executors = [...this.executors.values()].map((ex) => ({
       id: ex.id, label: ex.label, surface: ex.surface, connected: ex.connected, last_seen: new Date(ex.lastSeen).toISOString(),
     }));
@@ -1220,7 +1219,9 @@ export class HandsHub {
       content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
     });
     try {
-      if (name === 'hands_status') return text(this.status(MCP_PRINCIPAL));
+      // Only an agent's hands_status wakes the bar: status reads over HTTP (an executor's health check,
+      // Settings) never start, extend or restart a session.
+      if (name === 'hands_status') { this.touchSession(); return text(this.status(MCP_PRINCIPAL)); }
       if (name === 'hands_stop') return text(this.stop(undefined, args));
       if (name === 'hands_end_session') return text(await this.endSession(args, agent));
       if (!this.policy().enabled) return text({ ok: false, error: 'hands_off' }, true);

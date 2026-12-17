@@ -61,6 +61,8 @@ enum HandsSessionFact: Equatable {
     case holdNewPlans(Bool)
     /// The pointer is over the idle dot.
     case hover(Bool)
+    /// Hands was turned on again: the person's own yes, so their End no longer holds.
+    case handsOn
 }
 
 /// Everything the bar draws, and nothing else.
@@ -243,6 +245,8 @@ struct HandsSessionMachine: Equatable {
             snapshot.tucked = max(0, count)
         case .otherSpace(let app):
             snapshot.otherSpace = app
+        case .handsOn:
+            cooldownUntil = 0
         case .holdNewPlans(let on):
             snapshot.holdNewPlans = on
         case .hover(let on):
@@ -334,10 +338,10 @@ enum HandsPillPlacement {
     }
 
     /// Stays put while clear; otherwise the first clear place in order; and when nothing is clear, a dot in the
-    /// corner farthest from what must stay clear.
+    /// farthest clear corner from what must stay clear (the farthest corner when none is clear).
     static func choose(screen: CGRect, size: CGSize, keepOut: [CGRect], current: Anchor?) -> Anchor {
         func clear(_ anchor: Anchor) -> Bool {
-            let frame = frame(anchor, screen: screen, size: size)
+            let frame = frame(anchor, screen: screen, size: anchor.isDot ? CGSize(width: dot, height: dot) : size)
             return !keepOut.contains { $0.intersects(frame) }
         }
         if let current, !current.isDot, clear(current) { return current }
@@ -347,8 +351,8 @@ enum HandsPillPlacement {
             : CGPoint(x: keepOut.map(\.midX).reduce(0, +) / CGFloat(keepOut.count), y: keepOut.map(\.midY).reduce(0, +) / CGFloat(keepOut.count))
         let corners: [(Corner, CGPoint)] = [(.topLeft, CGPoint(x: screen.minX, y: screen.minY)), (.topRight, CGPoint(x: screen.maxX, y: screen.minY)),
                                             (.bottomLeft, CGPoint(x: screen.minX, y: screen.maxY)), (.bottomRight, CGPoint(x: screen.maxX, y: screen.maxY))]
-        let far = corners.max { hypot($0.1.x - middle.x, $0.1.y - middle.y) < hypot($1.1.x - middle.x, $1.1.y - middle.y) }!
-        return .dot(far.0)
+        let byDistance = corners.sorted { hypot($0.1.x - middle.x, $0.1.y - middle.y) > hypot($1.1.x - middle.x, $1.1.y - middle.y) }
+        return byDistance.map { Anchor.dot($0.0) }.first(where: clear) ?? .dot(byDistance[0].0)
     }
 }
 

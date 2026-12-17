@@ -127,6 +127,11 @@ import Testing
         #expect(off.inCooldown)
         off.apply(.touch(agent: nil), now: 60)
         #expect(off.state != .thinking)
+        // Turning Hands on again is the person's own yes: the bar wakes for the next agent at once.
+        off.apply(.handsOn, now: 61)
+        #expect(!off.inCooldown)
+        off.apply(.touch(agent: nil), now: 62)
+        #expect(off.state == .thinking)
     }
 
     @Test func aLookNeverHidesAPlanAtWork() {
@@ -202,6 +207,17 @@ import Testing
         #expect(corner == .dot(.bottomRight))
         let dot = HandsPillPlacement.frame(corner, screen: screen, size: CGSize(width: 56, height: 56))
         #expect(dot.maxX == screen.maxX - HandsPillPlacement.margin)
+    }
+
+    @Test func theDotSkipsAFarCornerThePathEndsIn() {
+        // Every bar place is blocked, and the corner farthest from what must stay clear is where a drag ends:
+        // the dot goes to the farthest corner that is clear.
+        let keepOut = [CGRect(x: 40, y: 70, width: 1360, height: 800), CGRect(x: 1380, y: 840, width: 60, height: 60),
+                       CGRect(x: 50, y: 70, width: 20, height: 20), CGRect(x: 60, y: 80, width: 20, height: 20)]
+        let anchor = HandsPillPlacement.choose(screen: screen, size: size, keepOut: keepOut, current: nil)
+        #expect(anchor == .dot(.topRight), "\(anchor)")
+        let dot = HandsPillPlacement.frame(anchor, screen: screen, size: CGSize(width: HandsPillPlacement.dot, height: HandsPillPlacement.dot))
+        #expect(!keepOut.contains { $0.intersects(dot) })
     }
 
     // MARK: Tidy desktop
