@@ -4,7 +4,7 @@
   "title": "Foveo Hands protocol",
   "description": "The one source for Hands: MCP tools, the closed step grammar, refs, targets, risk tiers, the local driver routes and the executor channel. scripts/generate-hands.mjs turns it into TypeScript (zod), the extension's step union and Swift. Edit this file, then run npm run hands.",
   "x-protocol": 1,
-  "x-capabilities": ["look", "plans", "preview", "plan_hash", "stop", "events", "decisions", "request_id", "driver_only"],
+  "x-capabilities": ["look", "plans", "preview", "plan_hash", "stop", "events", "decisions", "request_id", "driver_only", "session", "tidy"],
   "x-scopes": {
     "hands:read": "Status, look and the event stream",
     "hands:run": "Plans and stop",
@@ -78,13 +78,15 @@
     "human.took_over",
     "plan.finished",
     "executor.connected",
-    "executor.disconnected"
+    "executor.disconnected",
+    "session.state",
+    "desktop.parked"
   ],
   "x-tools": [
     {
       "name": "hands_status",
       "title": "Foveo Hands status",
-      "description": "Show whether Foveo Hands is on, which surfaces and executors are connected, the controllable targets (Chrome tabs, and Mac windows: on_screen false means another Space or minimized; macOS lets Accessibility reach only the Space you are on, so Foveo activates that window's app to switch there before acting, and if macOS keeps it on the other Space the plan stops with other_space and the person switches), any running or paused plan, and the safety settings in force: policy.builtin_guards lists the hard stops (password managers, security prompts) and ask-first apps (terminals, System Settings, messaging and mail) that are always on, apart from your own ask_apps and deny_apps. Call this first, and again after hands_run returns status \"waiting\".",
+      "description": "Show whether Foveo Hands is on, which surfaces and executors are connected, the controllable targets (Chrome tabs, and Mac windows: on_screen false means another Space or minimized; macOS lets Accessibility reach only the Space you are on, so Foveo activates that window's app to switch there before acting, and if macOS keeps it on the other Space the plan stops with other_space and the person switches), any running or paused plan, and the safety settings in force: policy.builtin_guards lists the hard stops (password managers, security prompts) and ask-first apps (terminals, System Settings, messaging and mail) that are always on, apart from your own ask_apps and deny_apps. session says what the person sees in the session bar (state, started_at, agent_windows), and each Mac window says whether this session opened it (agent: opened, launched or borrowed) and whether Foveo tucked it away to keep the desktop tidy (parked: hidden or minimized); a plan on a parked window brings it back. policy.desktop and policy.idle_end_minutes are the person's Tidy desktop settings. Call this first, and again after hands_run returns status \"waiting\".",
       "input": "StatusInput",
       "scope": "hands:read"
     },
@@ -98,7 +100,7 @@
     {
       "name": "hands_run",
       "title": "Run a short plan",
-      "description": "Run 1 to 15 steps on one target in a single call, stopping at the first surprise (new dialog, URL change, ambiguous or stale target, secure field, human input, a fill that does not read back, a key that would land somewhere other than where the plan typed or over a selection it did not make). Verbs: press, fill, type, key, select, toggle, scroll, hover, open, focus, wait, assert, click_at, drag, stroke. Targets are refs from hands_look, {role, name, within?} or {text, nth?}; never CSS, XPath, regular expressions or script. open takes url (http or https only) or, on the Mac, app (a name such as \"Freeform\" or a bundle id); with surface \"mac\" and target \"mac\" it needs no window yet, and later steps in the same plan act in the window it brought forward. click_at, drag and stroke are pointer gestures for canvases, sliders and drawing: points are [x, y] in space \"normalized\" (0 to 1 across the window or tab, the default) or \"window\" (points from its top-left), and nothing outside it is touched. Prefer refs for ordinary controls. intent is shown to the human. Pass request_id so a retry never repeats an action. mode \"preview\" resolves and classifies without side effects and returns plan_hash; pass it back as expected_plan_hash to run exactly that plan. Returns within about 20 seconds; status \"waiting\" means a decision is pending, and asking says which step waits and why, so check hands_status. Sending, deleting or paying asks first. A step effect of \"sent\" means real pointer or key input went out but nothing Foveo can read changed: check it with hands_look (image true for canvases). A confirmed step says what changed in evidence; a pointer step names what was under the point in hit.",
+      "description": "Run 1 to 15 steps on one target in a single call, stopping at the first surprise (new dialog, URL change, ambiguous or stale target, secure field, human input, a fill that does not read back, a key that would land somewhere other than where the plan typed or over a selection it did not make). Verbs: press, fill, type, key, select, toggle, scroll, hover, open, focus, wait, assert, click_at, drag, stroke. Targets are refs from hands_look, {role, name, within?} or {text, nth?}; never CSS, XPath, regular expressions or script. open takes url (http or https only) or, on the Mac, app (a name such as \"Freeform\" or a bundle id); with surface \"mac\" and target \"mac\" it needs no window yet, and later steps in the same plan act in the window it brought forward. click_at, drag and stroke are pointer gestures for canvases, sliders and drawing: points are [x, y] in space \"normalized\" (0 to 1 across the window or tab, the default) or \"window\" (points from its top-left), and nothing outside it is touched. Prefer refs for ordinary controls. intent is shown to the human. Pass request_id so a retry never repeats an action. mode \"preview\" resolves and classifies without side effects and returns plan_hash; pass it back as expected_plan_hash to run exactly that plan. Returns within about 20 seconds; status \"waiting\" means a decision is pending, and asking says which step waits and why, so check hands_status. Sending, deleting or paying asks first. A step that closes its window (Meta+w, Meta+q or the window's Close button) is ok with closed true when the window went away cleanly; later steps then need an open or another target. After the person ends the session in the bar, hands_run and hands_look answer stopped_by_user with reason session_ended for 2 minutes: ask them before starting again. A step effect of \"sent\" means real pointer or key input went out but nothing Foveo can read changed: check it with hands_look (image true for canvases). A confirmed step says what changed in evidence; a pointer step names what was under the point in hit.",
       "input": "RunInput",
       "scope": "hands:run"
     },
@@ -107,6 +109,13 @@
       "title": "Pause or stop Hands",
       "description": "Pause or stop the running plan at once. Idempotent and never queued behind anything. Only the human can resume a paused plan.",
       "input": "StopInput",
+      "scope": "hands:run"
+    },
+    {
+      "name": "hands_end_session",
+      "title": "End the Hands session",
+      "description": "Call this when your task with Hands is done: the session bar says so and goes away, focus goes back to where the person was, and the windows this session opened are left as they are or hidden, by the person's setting (tidy overrides it for this call). Windows the person already had open are never touched. Idempotent.",
+      "input": "EndSessionInput",
       "scope": "hands:run"
     }
   ],
@@ -117,6 +126,7 @@
     { "method": "GET", "path": "/v1/hands/plans/:id", "scopes": ["hands:run", "hands:read"] },
     { "method": "POST", "path": "/v1/hands/plans/:id/stop", "scopes": ["hands:run"], "body": "StopInput" },
     { "method": "POST", "path": "/v1/hands/decisions/:id", "scopes": ["hands:decide"], "body": "DecisionInput" },
+    { "method": "POST", "path": "/v1/hands/session/end", "scopes": ["hands:run"], "body": "EndSessionInput" },
     { "method": "GET", "path": "/v1/hands/events", "scopes": ["hands:read"] },
     { "method": "GET", "path": "/v1/hands/executor/poll", "scopes": ["hands:executor"] },
     { "method": "POST", "path": "/v1/hands/executor/result", "scopes": ["hands:executor"], "body": "ExecutorResult" },
@@ -165,9 +175,9 @@
       "enum": ["confirmed", "unverified", "sent", "noop", "removed_text"]
     },
     "Evidence": {
-      "description": "What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts.",
+      "description": "What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly.",
       "type": "string",
-      "enum": ["value_changed", "focus_changed", "title_changed", "window_opened", "sheet_opened", "element_created_in_path", "element_gone", "checked_changed"]
+      "enum": ["value_changed", "focus_changed", "title_changed", "window_opened", "sheet_opened", "element_created_in_path", "element_gone", "checked_changed", "window_closed"]
     },
     "Hit": {
       "description": "What a pointer step landed on, read just before it pressed.",
@@ -193,7 +203,48 @@
     },
     "EventKind": {
       "type": "string",
-      "enum": ["plan.received", "plan.previewed", "decision.needed", "decision.made", "plan.started", "step.started", "step.finished", "plan.paused", "plan.resumed", "step.asking", "human.took_over", "plan.finished", "executor.connected", "executor.disconnected"]
+      "enum": ["plan.received", "plan.previewed", "decision.needed", "decision.made", "plan.started", "step.started", "step.finished", "plan.paused", "plan.resumed", "step.asking", "human.took_over", "plan.finished", "executor.connected", "executor.disconnected", "session.state", "desktop.parked"]
+    },
+    "SessionState": {
+      "description": "What the session bar shows. off: no session. looking: a look or preview. thinking: between commands. idle: quiet for 90 seconds (a dot). acting: a step runs. asking: the bar asks the person. paused: the person or the agent paused. ended: the session just ended.",
+      "type": "string",
+      "enum": ["off", "looking", "thinking", "idle", "acting", "asking", "paused", "ended"]
+    },
+    "Tidy": {
+      "description": "What happens to the windows a session opened when it ends: leave them, or hide them.",
+      "type": "string",
+      "enum": ["leave", "hide"]
+    },
+    "AgentOrigin": {
+      "description": "Who a Mac window belongs to in this session. launched: its app was not running before the session opened it. opened: the session opened it in an app already running. borrowed: it was there before (the person's own), so Foveo never tucks it away or closes it.",
+      "type": ["string", "null"],
+      "enum": ["opened", "launched", "borrowed"]
+    },
+    "Parked": {
+      "description": "How Foveo tucked a window the session opened away, to keep the desktop tidy: its app hidden, or the window minimized. Null while it shows.",
+      "type": ["string", "null"],
+      "enum": ["hidden", "minimized"]
+    },
+    "Rect": {
+      "type": "object",
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 0 },
+        "height": { "type": "number", "minimum": 0 }
+      },
+      "required": ["x", "y", "width", "height"],
+      "additionalProperties": false
+    },
+    "Overlay": {
+      "description": "Something of Foveo's over the window: its session bar, in points from the window's top-left. Foveo moves it out of a pointer step's way before acting.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["foveo_pill"] },
+        "rect": { "$ref": "#/$defs/Rect" }
+      },
+      "required": ["kind", "rect"],
+      "additionalProperties": false
     },
     "Ref": {
       "description": "Generation-stamped element ref from hands_look: g<look>:e<element> or g<look>:f<frame>:e<element>.",
@@ -546,6 +597,13 @@
       },
       "additionalProperties": false
     },
+    "EndSessionInput": {
+      "type": "object",
+      "properties": {
+        "tidy": { "$ref": "#/$defs/Tidy", "description": "Override the person's \"When a session ends\" setting for this call" }
+      },
+      "additionalProperties": false
+    },
     "DecisionInput": {
       "type": "object",
       "properties": {
@@ -580,7 +638,20 @@
         "ask_apps": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "maxItems": 200, "default": [] },
         "ask_origins": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "maxItems": 200, "default": [] },
         "pinnedExtensionId": { "type": ["string", "null"], "pattern": "^[a-p]{32}$", "default": null },
-        "allowRemote": { "type": "boolean", "default": false, "description": "Allow Hands from paired devices" }
+        "allowRemote": { "type": "boolean", "default": false, "description": "Allow Hands from paired devices" },
+        "desktop": {
+          "description": "Tidy desktop: how many windows this session opened may show at once on each display (0: no limit), how extra ones are tucked away, and what happens to them when a session ends. Windows the person had open are never touched.",
+          "type": "object",
+          "properties": {
+            "tidy": { "type": "boolean", "default": true },
+            "max_visible": { "type": "integer", "minimum": 0, "maximum": 3, "default": 2 },
+            "park": { "type": "string", "enum": ["auto", "minimize"], "default": "auto" },
+            "on_end": { "$ref": "#/$defs/Tidy", "default": "leave" }
+          },
+          "additionalProperties": false,
+          "default": { "tidy": true, "max_visible": 2, "park": "auto", "on_end": "leave" }
+        },
+        "idle_end_minutes": { "type": "integer", "minimum": 0, "maximum": 240, "default": 10, "description": "End a session after this many quiet minutes (0: never)" }
       },
       "additionalProperties": false
     },
@@ -606,7 +677,9 @@
         "origin": { "type": "string", "maxLength": 2048 },
         "app": { "type": "string", "maxLength": 200 },
         "active": { "type": "boolean" },
-        "on_screen": { "type": "boolean", "description": "false: on another Space or minimized. macOS lets Accessibility reach only the active Space, so Foveo activates the app to switch there before acting, or stops with other_space if macOS keeps it there" },
+        "on_screen": { "type": "boolean", "description": "false: on another Space, minimized or hidden. macOS lets Accessibility reach only the active Space, so Foveo activates the app to switch there before acting, or stops with other_space if macOS keeps it there. A window Foveo tucked away (parked) comes back when a plan names it" },
+        "agent": { "$ref": "#/$defs/AgentOrigin" },
+        "parked": { "$ref": "#/$defs/Parked" },
         "width": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Mac window width in points. Scale normalized points by it so circles stay round" },
         "height": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Mac window height in points" }
       },
@@ -638,6 +711,7 @@
         "target": { "$ref": "#/$defs/TargetId", "description": "The window the plan acts in from this step on: the window an open brought forward, or the new window of the same app that replaced a dialog the step closed (TextEdit's New Document). Later steps in the plan act there" },
         "evidence": { "$ref": "#/$defs/Evidence" },
         "hit": { "$ref": "#/$defs/Hit" },
+        "closed": { "type": "boolean", "description": "true: the step closed the plan's window and it went away cleanly. Later steps need an open or another target" },
         "reason": { "type": "string", "maxLength": 64, "description": "Why this step failed, when it did (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text)" }
       },
       "required": ["i", "status"],
@@ -653,7 +727,8 @@
         "truncated": { "type": "boolean", "description": "true: at least one text value in the outline was cut short (its line says truncated). Look again with detail full for longer values (find and scope only narrow which lines show)" },
         "width": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Mac window width in points. A normalized x of 1 is this many points" },
         "height": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Mac window height in points" },
-        "image": { "description": "JPEG data URL when image was asked for. Foveo's own pill and brackets are hidden and secure fields are blacked out before capture", "type": "string", "pattern": "^data:image/jpeg;base64,[A-Za-z0-9+/=]+$", "maxLength": 900000 }
+        "image": { "description": "JPEG data URL when image was asked for. Foveo's own pill and brackets are hidden and secure fields are blacked out before capture", "type": "string", "pattern": "^data:image/jpeg;base64,[A-Za-z0-9+/=]+$", "maxLength": 900000 },
+        "overlays": { "type": "array", "items": { "$ref": "#/$defs/Overlay" }, "maxItems": 4 }
       },
       "required": ["generation", "binding", "outline"],
       "additionalProperties": false
@@ -672,7 +747,7 @@
       "type": "object",
       "properties": {
         "status": { "$ref": "#/$defs/FinalStatus" },
-        "reason": { "type": "string", "maxLength": 64 },
+        "reason": { "type": "string", "maxLength": 64, "description": "Why the plan ended where it did. session_ended: the person ended the Hands session in the bar within the last 2 minutes; ask them before starting again" },
         "steps": { "type": "array", "items": { "$ref": "#/$defs/StepResult" }, "maxItems": 15 },
         "context": { "type": "string", "maxLength": 16000 }
       },
@@ -684,7 +759,8 @@
       "properties": {
         "id": { "type": "string" },
         "kind": { "const": "look" },
-        "input": { "$ref": "#/$defs/LookInput" }
+        "input": { "$ref": "#/$defs/LookInput" },
+        "agent": { "type": "string", "maxLength": 100, "description": "The MCP client's name, for the session bar" }
       },
       "required": ["id", "kind", "input"],
       "additionalProperties": false
@@ -694,7 +770,8 @@
       "properties": {
         "id": { "type": "string" },
         "kind": { "const": "preview" },
-        "plan": { "$ref": "#/$defs/RunInput" }
+        "plan": { "$ref": "#/$defs/RunInput" },
+        "agent": { "type": "string", "maxLength": 100, "description": "The MCP client's name, for the session bar" }
       },
       "required": ["id", "kind", "plan"],
       "additionalProperties": false
@@ -709,7 +786,8 @@
         "plan": { "$ref": "#/$defs/RunInput" },
         "approval": { "type": "string", "enum": ["builtin", "external"] },
         "ask": { "description": "Steps the executor must confirm in its own pill first", "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 15 } },
-        "binding": { "description": "The target the hub previewed and approved. The executor refuses to run anywhere else.", "$ref": "#/$defs/Binding" }
+        "binding": { "description": "The target the hub previewed and approved. The executor refuses to run anywhere else.", "$ref": "#/$defs/Binding" },
+        "agent": { "type": "string", "maxLength": 100, "description": "The MCP client's name, for the session bar" }
       },
       "required": ["id", "kind", "plan_id", "plan_hash", "plan", "approval", "ask"],
       "additionalProperties": false
@@ -737,18 +815,43 @@
       "required": ["id", "kind", "plan_id", "step", "decision"],
       "additionalProperties": false
     },
+    "SessionCommand": {
+      "description": "The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session). Answered at once.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "const": "session" },
+        "op": { "type": "string", "enum": ["touch", "end"] },
+        "tidy": { "$ref": "#/$defs/Tidy" },
+        "agent": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["id", "kind", "op"],
+      "additionalProperties": false
+    },
     "ExecutorCommand": {
       "oneOf": [
         { "$ref": "#/$defs/LookCommand" },
         { "$ref": "#/$defs/PreviewCommand" },
         { "$ref": "#/$defs/RunCommand" },
         { "$ref": "#/$defs/StopCommand" },
-        { "$ref": "#/$defs/DecideCommand" }
+        { "$ref": "#/$defs/DecideCommand" },
+        { "$ref": "#/$defs/SessionCommand" }
       ],
       "discriminator": { "propertyName": "kind" }
     },
+    "SessionResult": {
+      "type": "object",
+      "properties": {
+        "state": { "$ref": "#/$defs/SessionState" },
+        "started_at": { "type": "string", "maxLength": 40 },
+        "agent_windows": { "type": "integer", "minimum": 0 },
+        "hidden": { "type": "integer", "minimum": 0, "description": "Windows of the session the end tucked away" }
+      },
+      "required": ["state"],
+      "additionalProperties": false
+    },
     "ExecutorResult": {
-      "description": "The executor's answer to one command. result is checked against LookResult, PreviewResult or RunResult by command kind.",
+      "description": "The executor's answer to one command. result is checked against LookResult, PreviewResult, RunResult or SessionResult by command kind.",
       "type": "object",
       "properties": {
         "command_id": { "type": "string", "minLength": 1, "maxLength": 64 },
@@ -760,10 +863,10 @@
       "additionalProperties": false
     },
     "ExecutorEvent": {
-      "description": "Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step (what, and why it asks), so the plan reads waiting, with that as its asking, until the next step starts. On the Mac a submit key such as Enter is classified when the step runs, by what has focus, so a decision.request can come for a key step too.",
+      "description": "Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step (what, and why it asks), so the plan reads waiting, with that as its asking, until the next step starts. On the Mac a submit key such as Enter is classified when the step runs, by what has focus, so a decision.request can come for a key step too. session.state says what the session bar shows (state, started_at, agent_windows, and by: who ended it); desktop.parked says Foveo tucked a window the session opened away, or brought it back (window, how).",
       "type": "object",
       "properties": {
-        "kind": { "type": "string", "enum": ["step.started", "step.finished", "plan.paused", "plan.resumed", "step.asking", "human.took_over", "decision.request", "targets"] },
+        "kind": { "type": "string", "enum": ["step.started", "step.finished", "plan.paused", "plan.resumed", "step.asking", "human.took_over", "decision.request", "targets", "session.state", "desktop.parked"] },
         "plan_id": { "type": "string", "maxLength": 64 },
         "step": { "type": "integer", "minimum": 1, "maximum": 15 },
         "do": { "$ref": "#/$defs/Verb" },
@@ -778,7 +881,14 @@
         "evidence": { "$ref": "#/$defs/Evidence" },
         "hit": { "$ref": "#/$defs/Hit" },
         "target": { "$ref": "#/$defs/TargetId" },
-        "targets": { "type": "array", "items": { "$ref": "#/$defs/ControlTarget" }, "maxItems": 200 }
+        "targets": { "type": "array", "items": { "$ref": "#/$defs/ControlTarget" }, "maxItems": 200 },
+        "closed": { "type": "boolean" },
+        "state": { "$ref": "#/$defs/SessionState" },
+        "started_at": { "type": "string", "maxLength": 40 },
+        "agent_windows": { "type": "integer", "minimum": 0 },
+        "by": { "type": "string", "enum": ["person", "agent", "idle", "hands_off"] },
+        "window": { "type": "integer", "minimum": 0 },
+        "how": { "type": "string", "enum": ["hidden", "minimized", "shown"] }
       },
       "required": ["kind"],
       "additionalProperties": false

@@ -93,7 +93,8 @@ final class HubRoutes {
             if request.method == "POST", request.url.path == "/mcp" {
                 // Any call counts as activity, Hands calls included, before either side answers it.
                 if let id = request.headers["mcp-session-id"], sessions[id] != nil { sessions[id]?.lastSeen = Date() }
-                if let provider, let message = try? request.json(), let outcome = provider.mcp(message, principal: principal) {
+                if let provider, let message = try? request.json(), let outcome = provider.mcp(message, principal: principal,
+                                                                                              agent: request.headers["mcp-session-id"].flatMap { sessions[$0]?.name }) {
                     // A Hands answer tells the relay it was forgotten too, so it introduces its client again. A
                     // parked answer doesn't: the relay's next request carries the news.
                     guard case .response(var response) = outcome else { return outcome }

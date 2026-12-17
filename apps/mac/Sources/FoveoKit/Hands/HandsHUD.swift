@@ -1,108 +1,271 @@
 import AppKit
 import SwiftUI
 
-/// What the pill's buttons do. Set by `HandsService`; the HUD itself decides nothing.
+/// What the bar's buttons do. Set by `HandsService`; the bar itself decides nothing. Every one is a real click:
+/// the bar never takes keyboard focus, so nothing here has a shortcut (least of all Allow).
 struct HandsPillActions {
     var pause: () -> Void = {}
     var takeOver: () -> Void = {}
     var resume: () -> Void = {}
     var stop: () -> Void = {}
+    var end: () -> Void = {}
     var answer: (String) -> Void = { _ in }
     var back: (String) -> Void = { _ in }
+    var holdNewPlans: (Bool) -> Void = { _ in }
+    var showTucked: () -> Void = {}
+    var switchSpace: () -> Void = {}
+    var hover: (Bool) -> Void = { _ in }
 }
 
-/// The calm top pill: what Hands is doing, and the person's controls. Warm neutrals with the coral accent
-/// while Foveo acts, plain ink once the person has control, a still soft dot while it waits for the next plan.
-struct HandsPillView: View {
-    let state: HandsHUDState
+/// The session bar: one capsule for the whole session. Warm neutrals with the coral accent while Foveo acts,
+/// plain ink once the person has control, a still soft dot while the agent thinks, and a card when it asks.
+struct HandsBarView: View {
+    let snapshot: HandsSessionSnapshot
     var actions = HandsPillActions()
+    /// Placement found no clear spot: a dot in a corner until the step is done.
+    var dot = false
+
+    static let spring = Animation.spring(response: 0.3, dampingFraction: 0.85)
+
+    private var collapsed: Bool { dot || (snapshot.state == .idle && !snapshot.expanded) }
 
     var body: some View {
+        Group {
+            if collapsed { dotView }
+            else if snapshot.state == .asking { card }
+            else { capsule }
+        }
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
+        .padding(14)
+        .fixedSize()
+        .animation(Self.spring, value: snapshot.state)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Foveo Hands")
+    }
+
+    // MARK: Dot
+
+    private var dotView: some View {
+        ZStack {
+            Circle().fill(FoveoTheme.card)
+            Circle().strokeBorder(FoveoTheme.line, lineWidth: 1)
+            if snapshot.state == .acting || snapshot.state == .asking { HandsPulseDot() } else { HandsStillDot() }
+        }
+        .frame(width: HandsPillPlacement.dot, height: HandsPillPlacement.dot)
+        .contentShape(Circle())
+        .onHover { actions.hover($0) }
+        .accessibilityLabel(snapshot.title)
+    }
+
+    // MARK: Capsule
+
+    private var capsule: some View {
         HStack(spacing: 12) {
             indicator
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.intent.isEmpty ? "Foveo Hands" : state.intent)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(FoveoTheme.ink)
-                    .lineLimit(1)
-                Text(state.step)
-                    .font(.system(size: 12))
-                    .foregroundStyle(FoveoTheme.secondary)
-                    .lineLimit(1)
-                if let note = state.note {
+                HStack(spacing: 6) {
+                    Text(snapshot.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(FoveoTheme.ink)
+                        .lineLimit(1)
+                    if snapshot.state == .thinking || snapshot.state == .idle { HandsElapsed(since: snapshot.since) }
+                }
+                if let secondary {
+                    Text(secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(FoveoTheme.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let note = snapshot.acting?.note, snapshot.state == .acting {
                     Text(note)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(FoveoTheme.accent)
                         .lineLimit(1)
                 }
-                if let headsUp = state.headsUp, state.mode == .asking {
-                    Label(headsUp, systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(FoveoTheme.ink)
-                        .lineLimit(1)
-                        .accessibilityLabel(headsUp)
-                }
+                if snapshot.tucked > 0, snapshot.state != .ended { tucked }
+                if let app = snapshot.otherSpace, snapshot.state != .ended { otherSpace(app) }
             }
-            .frame(minWidth: 180, maxWidth: 360, alignment: .leading)
+            .frame(minWidth: 180, maxWidth: 340, alignment: .leading)
             Spacer(minLength: 0)
             controls
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(FoveoTheme.card)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(edge, lineWidth: 1)
-        )
-        .compositingGroup()
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
-        .padding(18)
-        .fixedSize()
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Foveo Hands")
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(FoveoTheme.card))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(edge, lineWidth: 1))
+        .onHover { if snapshot.state == .idle { actions.hover($0) } }
     }
 
-    private var acting: Bool { state.mode == .running || state.mode == .asking }
+    private var secondary: String? {
+        switch snapshot.state {
+        case .acting: snapshot.acting.map { $0.intent.isEmpty ? "Foveo Hands" : $0.intent }
+        case .thinking, .idle: snapshot.holdNewPlans ? "New plans wait for you" : snapshot.detail
+        case .paused: snapshot.detail
+        case .looking: snapshot.agent == HandsSessionMachine.defaultAgent ? nil : snapshot.agent
+        default: nil
+        }
+    }
 
-    private var edge: Color { acting ? FoveoTheme.accent.opacity(0.55) : FoveoTheme.line }
+    private var edge: Color { snapshot.state == .acting ? FoveoTheme.accent.opacity(0.55) : FoveoTheme.line }
 
     @ViewBuilder private var indicator: some View {
-        switch state.mode {
-        case .running, .asking:
-            HandsPulseDot()
-        case .idle:
-            ZStack {
-                Circle().fill(FoveoTheme.accentSoft).frame(width: 14, height: 14)
-                Circle().fill(FoveoTheme.accent.opacity(0.55)).frame(width: 7, height: 7)
-            }
-            .frame(width: 18, height: 18)
-        case .paused, .stopped, .handback:
-            Image(systemName: state.mode == .handback ? "hand.raised.fill" : (state.mode == .stopped ? "stop.circle.fill" : "pause.circle.fill"))
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(FoveoTheme.ink)
+        switch snapshot.state {
+        case .acting, .asking: HandsPulseDot()
+        case .thinking, .idle, .off: HandsStillDot()
+        case .looking:
+            Image(systemName: "eye").font(.system(size: 14, weight: .semibold)).foregroundStyle(FoveoTheme.accent).frame(width: 18, height: 18)
+        case .paused:
+            Image(systemName: snapshot.handback ? "hand.raised.fill" : "pause.circle.fill")
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(FoveoTheme.ink).frame(width: 18, height: 18)
+        case .ended:
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(FoveoTheme.secondary)
+                .frame(width: 18, height: 18)
+        }
+    }
+
+    private var tucked: some View {
+        HStack(spacing: 6) {
+            Text("\(snapshot.tucked) agent window\(snapshot.tucked == 1 ? "" : "s") tucked away")
+                .font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary).lineLimit(1)
+            Button("Show", action: actions.showTucked)
+                .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(FoveoTheme.accent)
+        }
+    }
+
+    private func otherSpace(_ app: String) -> some View {
+        HStack(spacing: 6) {
+            Text("\(app) is on another desktop").font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary).lineLimit(1)
+            Button("Switch to it", action: actions.switchSpace)
+                .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(FoveoTheme.accent)
         }
     }
 
     @ViewBuilder private var controls: some View {
         HStack(spacing: 6) {
-            if let back = state.backTo {
+            if let back = snapshot.backTo, snapshot.state != .ended {
                 HandsPillButton(title: "Back to \(back)", kind: .quiet) { actions.back(back) }
             }
-            switch state.mode {
-            case .running:
+            switch snapshot.state {
+            case .looking:
+                HandsPillButton(title: "End", kind: .quiet, action: actions.end)
+            case .thinking, .idle:
+                HandsPillButton(title: snapshot.holdNewPlans ? "Let plans run" : "Pause new plans", kind: .quiet) {
+                    actions.holdNewPlans(!snapshot.holdNewPlans)
+                }
+                HandsPillButton(title: "End", kind: .quiet, action: actions.end)
+            case .acting:
                 HandsPillButton(title: "Pause", kind: .quiet, action: actions.pause)
                 HandsPillButton(title: "Take Over", kind: .quiet, action: actions.takeOver)
-                HandsKeyHint(text: "Esc×2 Stop")
+                HandsPillButton(title: "Stop", kind: .quiet, action: actions.stop)
+                HandsKeyHint(text: "Esc×2")
             case .paused:
                 HandsPillButton(title: "Resume", kind: .primary, action: actions.resume)
-                HandsPillButton(title: "Stop", kind: .quiet, action: actions.stop)
-            case .asking:
-                HandsPillButton(title: "Allow", kind: .primary) { actions.answer("allow") }
-                HandsPillButton(title: "Skip", kind: .quiet) { actions.answer("skip") }
-                HandsPillButton(title: "Stop", kind: .quiet) { actions.answer("stop") }
-            case .idle, .stopped, .handback:
+                HandsPillButton(title: "End", kind: .quiet, action: actions.end)
+            case .asking, .ended, .off:
                 EmptyView()
+            }
+        }
+    }
+
+    // MARK: Asking card
+
+    private var card: some View {
+        let asking = snapshot.asking
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                HandsPulseDot()
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(asking.map { $0.intent.isEmpty ? "Foveo Hands" : $0.intent } ?? "Foveo Hands")
+                        .font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary).lineLimit(1)
+                    Text(snapshot.title)
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(FoveoTheme.ink)
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                if let asking { HandsCountdown(deadline: asking.deadline) }
+            }
+            if let why = asking?.why, !why.isEmpty {
+                Text(why).font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
+                    .lineLimit(4).fixedSize(horizontal: false, vertical: true)
+            }
+            if asking?.menuClosed == true {
+                Text("Foveo closed the menu to ask you. If you allow, it opens it again and chooses the item.")
+                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(FoveoTheme.accent)
+                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            }
+            if let headsUp = asking?.headsUp {
+                Label(headsUp, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(FoveoTheme.ink)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(headsUp)
+            }
+            HStack(spacing: 6) {
+                if let progress = asking?.progress {
+                    Text("Step \(progress)").font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundStyle(FoveoTheme.tertiary)
+                }
+                Spacer(minLength: 0)
+                HandsPillButton(title: "Stop", kind: .quiet) { actions.answer("stop") }
+                HandsPillButton(title: "Skip", kind: .quiet) { actions.answer("skip") }
+                HandsPillButton(title: "Allow", kind: .primary) { actions.answer("allow") }
+            }
+            .padding(.top, 2)
+        }
+        .padding(14)
+        .frame(width: 380, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(FoveoTheme.card))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(FoveoTheme.accent.opacity(0.55), lineWidth: 1))
+    }
+}
+
+/// The still, soft dot while the agent thinks.
+struct HandsStillDot: View {
+    var body: some View {
+        ZStack {
+            Circle().fill(FoveoTheme.accentSoft).frame(width: 14, height: 14)
+            Circle().fill(FoveoTheme.accent.opacity(0.55)).frame(width: 7, height: 7)
+        }
+        .frame(width: 18, height: 18)
+    }
+}
+
+/// How long the agent has been thinking, once it is more than a moment.
+struct HandsElapsed: View {
+    let since: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let seconds = Int(context.date.timeIntervalSince(since))
+            if TimeInterval(seconds) >= HandsSessionMachine.elapsedAfter {
+                Text(Self.text(seconds)).font(.system(size: 11.5, weight: .medium).monospacedDigit()).foregroundStyle(FoveoTheme.tertiary)
+            }
+        }
+    }
+
+    static func text(_ seconds: Int) -> String {
+        seconds < 60 ? "\(seconds)s" : seconds < 3600 ? "\(seconds / 60)m \(String(format: "%02d", seconds % 60))s" : "\(seconds / 3600)h \(seconds % 3600 / 60)m"
+    }
+}
+
+/// A ring that runs down in a question's last minute, so a timeout is never a surprise. Nothing before that.
+struct HandsCountdown: View {
+    let deadline: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let left = deadline.timeIntervalSince(context.date)
+            if left <= 60 {
+                ZStack {
+                    Circle().stroke(FoveoTheme.line, lineWidth: 2.5)
+                    Circle().trim(from: 0, to: max(0, left) / 60)
+                        .stroke(FoveoTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text("\(max(0, Int(left.rounded(.up))))").font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(FoveoTheme.secondary)
+                }
+                .frame(width: 26, height: 26)
+                .accessibilityLabel("\(max(0, Int(left))) seconds left to answer")
             }
         }
     }
@@ -225,70 +388,35 @@ final class HandsPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// When the pill comes on screen, lingers and goes, without a window: the HUD follows it, and tests read it.
-/// A finished plan leaves the pill up, calm, for `linger` seconds; a plan that starts in that time carries on
-/// in the same pill (no "Done" flash, no hide and show).
-struct HandsHUDLifecycle: Equatable {
-    static let linger: TimeInterval = 9
-    static let fade: TimeInterval = 0.35
-
-    /// Seconds on the clock the hide timer runs on (Dispatch's monotonic one), so a wall clock change can
-    /// never strand the pill on screen.
-    static var clock: TimeInterval { TimeInterval(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000 }
-
-    private(set) var visible = false
-    private(set) var hideAt: TimeInterval?
-    /// How many times the pill came on screen from hidden.
-    private(set) var appearances = 0
-
-    /// True when the pill must come on screen; false when it is already there and only changes in place.
-    mutating func show() -> Bool {
-        hideAt = nil
-        guard !visible else { return false }
-        visible = true
-        appearances += 1
-        return true
-    }
-
-    mutating func hide(after seconds: TimeInterval, now: TimeInterval = Self.clock) {
-        guard visible else { return }
-        hideAt = now + seconds
-    }
-
-    /// True when the pill should fade out now: its hide time passed and nothing showed since.
-    mutating func due(now: TimeInterval = Self.clock) -> Bool {
-        guard visible, let hideAt, now >= hideAt else { return false }
-        visible = false
-        self.hideAt = nil
-        return true
-    }
-
-    mutating func hideNow() {
-        visible = false
-        hideAt = nil
-    }
-}
-
-/// The two floating windows: the pill and the brackets. Non-activating, on every space, left out of
-/// screenshots and Foveo's own captures. The brackets never take a click.
+/// The bar and the brackets: non-activating, on every Space, left out of screenshots and Foveo's own captures.
+/// The brackets never take a click. One hosting view for the whole session: a new snapshot updates it in place.
 @MainActor
-final class HandsHUD: HandsHUDPresenting {
+final class HandsHUD: HandsSessionPresenting {
+    static let fade: TimeInterval = 0.35
+    static let glide: TimeInterval = 0.22
+
     var actions = HandsPillActions()
+    /// Where the bar is now (top-left global points), for the takeover gate.
+    var onFrame: (CGRect?) -> Void = { _ in }
     private var pill: HandsPanel?
-    private var pillView: HandsHostingView<HandsPillView>?
+    private var pillView: HandsHostingView<HandsBarView>?
     private var brackets: HandsPanel?
     private var rippleCount = 0
-    private var hideWork: DispatchWorkItem?
-    private(set) var lifecycle = HandsHUDLifecycle()
-    private(set) var state: HandsHUDState?
+    private var fading = false
+    private(set) var snapshot = HandsSessionSnapshot()
+    private(set) var anchor: HandsPillPlacement.Anchor = .topCenter
+    private var keepOut = [CGRect]()
+    private var keepOutStep: String?
+    /// Where the bar is going (Cocoa points): the gate uses it at once, not halfway through the glide.
+    private var placed: CGRect?
 
     /// For `CaptureController.excludedWindowNumbers`: always listed, since newer macOS versions no longer
     /// honour `sharingType` for every capture path.
     var windowNumbers: [Int] { [pill, brackets].compactMap { $0?.windowNumber }.filter { $0 > 0 } }
 
     var pillFrame: CGRect? {
-        guard let pill, pill.isVisible else { return nil }
-        return HandsHUD.topLeft(pill.frame)
+        guard let pill, pill.isVisible, !fading, let placed else { return nil }
+        return HandsHUD.topLeft(placed)
     }
 
     static func topLeft(_ frame: CGRect) -> CGRect {
@@ -299,6 +427,8 @@ final class HandsHUD: HandsHUDPresenting {
     private static func panel(clickThrough: Bool) -> HandsPanel {
         let panel = HandsPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.configureAsOverlay(level: .statusBar, sharing: .none, ignoresMouse: clickThrough)
+        // On every Space and over full-screen apps, never in Mission Control's window cycle, never moved by it.
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true
@@ -307,38 +437,20 @@ final class HandsHUD: HandsHUDPresenting {
         return panel
     }
 
-    func show(_ state: HandsHUDState) {
-        hideWork?.cancel()
-        hideWork = nil
-        let ripple = state.ripple && (self.state?.ripple != true || self.state?.target != state.target)
-        self.state = state
-        let appearing = lifecycle.show()
-        let pill = self.pill ?? Self.panel(clickThrough: false)
-        self.pill = pill
-        // One hosting view for the pill's life: a new state updates it in place, so nothing redraws from
-        // scratch (the pulse keeps its rhythm) between steps or between plans.
-        let root = HandsPillView(state: state, actions: actions)
-        let view: HandsHostingView<HandsPillView>
-        if let existing = pillView {
-            existing.rootView = root
-            view = existing
-        } else {
-            view = HandsHostingView(rootView: root)
-            pillView = view
-            pill.contentView = view
+    func render(_ snapshot: HandsSessionSnapshot) {
+        let ripple = snapshot.acting?.ripple == true && (self.snapshot.acting?.ripple != true || self.snapshot.acting?.target != snapshot.acting?.target)
+        let fresh = self.snapshot.state == .off
+        self.snapshot = snapshot
+        guard snapshot.state != .off else { return fadeOut() }
+        if fresh { anchor = .topCenter }
+        // A dodge holds for the step it was made for.
+        if !keepOut.isEmpty, snapshot.state != .acting || snapshot.acting?.step != keepOutStep {
+            keepOut = []
+            keepOutStep = nil
         }
-        let size = view.fittingSize
-        let screen = screen(for: state.target) ?? NSScreen.main ?? NSScreen.screens.first
-        if let screen {
-            let visible = screen.visibleFrame
-            let frame = CGRect(x: visible.midX - size.width / 2, y: visible.maxY - size.height + 6, width: size.width, height: size.height)
-            if pill.frame != frame { pill.setFrame(frame, display: true) }
-        }
-        // A fade that had begun stops where it is and comes back.
-        pill.animator().alphaValue = 1
-        if appearing || !pill.isVisible { pill.alphaValue = 1; pill.orderFrontRegardless() }
-
-        if let target = state.target, state.mode == .running || state.mode == .asking {
+        place()
+        let target = snapshot.acting?.target ?? snapshot.asking?.target
+        if let target, snapshot.state == .acting || snapshot.state == .asking {
             if ripple { rippleCount += 1 }
             let brackets = self.brackets ?? Self.panel(clickThrough: true)
             self.brackets = brackets
@@ -350,48 +462,102 @@ final class HandsHUD: HandsHUDPresenting {
         }
     }
 
-    /// Lingers, then fades out, unless another state shows first.
-    func hide(after seconds: TimeInterval) {
-        hideWork?.cancel()
-        lifecycle.hide(after: seconds)
-        brackets?.orderOut(nil)
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.lifecycle.due() else { return }
-            self.fadeOut()
+    func dodge(_ keepOut: [CGRect]) -> CGRect? {
+        self.keepOut = keepOut
+        keepOutStep = snapshot.acting?.step
+        if snapshot.state != .off { place() }
+        return pillFrame
+    }
+
+    /// Measures the bar, picks its place on the display Foveo works on, and glides it there.
+    private func place() {
+        let pill = self.pill ?? Self.panel(clickThrough: false)
+        self.pill = pill
+        let view: HandsHostingView<HandsBarView>
+        if let existing = pillView { view = existing } else {
+            view = HandsHostingView(rootView: HandsBarView(snapshot: snapshot, actions: actions))
+            pillView = view
+            pill.contentView = view
         }
-        hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+        view.rootView = HandsBarView(snapshot: snapshot, actions: actions)
+        let full = view.fittingSize
+        guard let screen = screen() else { return }
+        let visible = Self.topLeft(screen.visibleFrame)
+        anchor = HandsPillPlacement.choose(screen: visible, size: full, keepOut: keepOut, current: anchor)
+        var size = full
+        if anchor.isDot {
+            view.rootView = HandsBarView(snapshot: snapshot, actions: actions, dot: true)
+            size = view.fittingSize
+        }
+        let frame = Self.cocoa(HandsPillPlacement.frame(anchor, screen: visible, size: size))
+        let moving = pill.isVisible && !fading && placed != nil && placed?.origin != frame.origin
+        placed = frame
+        fading = false
+        if moving {
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                // A cross-fade instead of a glide.
+                pill.alphaValue = 0
+                pill.setFrame(frame, display: true)
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = Self.glide
+                    pill.animator().alphaValue = 1
+                }
+            } else {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = Self.glide
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+                    pill.animator().setFrame(frame, display: true)
+                }
+            }
+        } else if pill.frame != frame {
+            pill.setFrame(frame, display: true)
+        }
+        // A fade that had begun stops where it is and comes back.
+        pill.animator().alphaValue = 1
+        if !pill.isVisible { pill.alphaValue = 1; pill.orderFrontRegardless() }
+        onFrame(pillFrame)
+    }
+
+    private static func cocoa(_ frame: CGRect) -> CGRect { topLeft(frame) }
+
+    private func screen() -> NSScreen? {
+        let points = keepOut.map { CGPoint(x: $0.midX, y: $0.midY) }
+        let cocoaTargets = [snapshot.acting?.target, snapshot.asking?.target].compactMap { $0 }
+        if let first = points.first, let found = NSScreen.screens.first(where: { Self.topLeft($0.frame).contains(first) }) { return found }
+        if let target = cocoaTargets.first, let found = NSScreen.screens.first(where: { $0.frame.intersects(target) }) { return found }
+        if let placed, let found = NSScreen.screens.first(where: { $0.frame.intersects(placed) }) { return found }
+        return NSScreen.main ?? NSScreen.screens.first
     }
 
     private func fadeOut() {
-        guard let pill else { return }
+        brackets?.orderOut(nil)
+        keepOut = []
+        guard let pill, pill.isVisible else { return onFrame(nil) }
+        fading = true
+        onFrame(nil)
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = HandsHUDLifecycle.fade
+            context.duration = Self.fade
             pill.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             MainActor.assumeIsolated {
                 // Shown again while fading: it stays.
-                guard let self, !self.lifecycle.visible else { return }
+                guard let self, self.fading else { return }
+                self.fading = false
+                self.placed = nil
                 self.pill?.orderOut(nil)
                 self.pill?.alphaValue = 1
-                self.state = nil
             }
         })
     }
 
-    /// Hides at once (Stop, Hands turned off, the HUD going away), before the HUD can be released with its
-    /// panels still on screen.
+    /// Hides at once (Hands turned off, the HUD going away), before the HUD can be released with its panels
+    /// still on screen.
     func hideNow() {
-        hideWork?.cancel()
-        hideWork = nil
-        lifecycle.hideNow()
+        fading = false
+        placed = nil
+        snapshot = HandsSessionSnapshot()
         pill?.orderOut(nil)
         brackets?.orderOut(nil)
-        state = nil
-    }
-
-    private func screen(for target: CGRect?) -> NSScreen? {
-        guard let target else { return nil }
-        return NSScreen.screens.first { $0.frame.intersects(target) }
+        onFrame(nil)
     }
 }

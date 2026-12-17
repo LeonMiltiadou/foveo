@@ -50,7 +50,7 @@ struct HandsTests {
 
         try hub.policy(["enabled": true])
         #expect(try await hub.toolNames() == ["get_pins", "resolve_pins", "clear_pins", "pair_device",
-                                              "hands_status", "hands_look", "hands_run", "hands_stop"])
+                                              "hands_status", "hands_look", "hands_run", "hands_stop", "hands_end_session"])
         // Driver-only: Hands works for the person's own driver, but no MCP agent sees the tools.
         try hub.policy(["clients": "driver-only"])
         #expect(try await hub.toolNames() == ["get_pins", "resolve_pins", "clear_pins", "pair_device"])
@@ -625,6 +625,43 @@ struct HandsTests {
         #expect(menu["copies"] as? Int == 1)
     }
 
+    /// The session on real windows in the lab host: the desktop stays within its budget and swaps cleanly, a
+    /// window a plan closes on purpose is a clean ok, and the bar always glides out of a pointer step's way.
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2))) func macHandsSessionOnRealWindows() async throws {
+        let results = try await lab(HandsLabHarness.sessionScenarios)
+
+        let desktop = try #require(results["desktop"])
+        #expect(desktop["error"] == nil, "\(desktop)")
+        #expect(desktop.string("first_status") == "done", "\(desktop)")
+        #expect(desktop["minimized_after_first"] as? [Bool] == [true, false, false], "\(desktop)")
+        #expect(desktop.string("parked_listed") == "minimized" && desktop.string("parked_agent") == "opened", "\(desktop)")
+        #expect((desktop["parked_events"] as? Int ?? 0) >= 1, "\(desktop)")
+        #expect(desktop.string("second_status") == "done", "\(desktop)")
+        #expect(desktop["minimized_after_second"] as? [Bool] == [false, true, false], "\(desktop)")
+        #expect(desktop["visible"] as? Int == 2, "\(desktop)")
+
+        let close = try #require(results["close"])
+        #expect(close["error"] == nil, "\(close)")
+        let key = close["key_step"] as? JSONObject ?? [:]
+        #expect(key.string("status") == "ok" && key.string("effect") == "confirmed" && key.string("evidence") == "window_closed", "\(close)")
+        #expect(key["closed"] as? Bool == true, "\(close)")
+        // The next step needed a window: none, so the plan says so.
+        #expect(close.string("key_reason") == "no_window", "\(close)")
+        #expect(close["key_window_open"] as? Bool == false && close["key_listed"] as? Bool == false, "\(close)")
+        let button = close["button_step"] as? JSONObject ?? [:]
+        #expect(close.string("button_status") == "done" && button["closed"] as? Bool == true, "\(close)")
+        #expect(close["button_window_open"] as? Bool == false, "\(close)")
+
+        let dodge = try #require(results["pill-dodge"])
+        #expect(dodge["error"] == nil, "\(dodge)")
+        #expect(dodge.string("click_step_reason") != "occluded" && dodge.string("click_reason") != "occluded", "\(dodge)")
+        #expect(dodge.string("click_status") == "done", "\(dodge)")
+        #expect(dodge["bar_clear_after"] as? Bool == true, "\(dodge)")
+        if dodge["bar_over_window_before"] as? Bool == true {
+            #expect(dodge["look_overlays"] as? [String] == ["foveo_pill"], "\(dodge)")
+        }
+    }
+
     /// Safety on real windows in the lab host: a fill a page's script undoes is never ok, a menu over a
     /// transparent layer asks once before it opens or closes itself to ask and opens again on Allow, and keys,
     /// strokes and clicks report only what they can show.
@@ -695,9 +732,15 @@ struct HandsTests {
 
     @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason)) func pillAndBracketsStayOutOfCaptures() {
         let hud = HandsHUD()
-        hud.show(HandsHUDState(mode: .running, intent: "Saving the draft", step: "Step 1/2 · Clicking \"Save\"",
-                               target: CGRect(x: 200, y: 200, width: 80, height: 30)))
+        var snapshot = HandsSessionSnapshot()
+        snapshot.state = .acting
+        snapshot.acting = HandsActing(intent: "Saving the draft", step: "Clicking \"Save\"", progress: "1/2",
+                                      target: CGRect(x: 200, y: 200, width: 80, height: 30))
+        hud.render(snapshot)
         defer { hud.hideNow() }
+        let panel = NSApplication.shared.windows.first { $0.windowNumber == hud.windowNumbers.first }
+        #expect(panel?.collectionBehavior == [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle])
+        #expect(panel?.level == .statusBar)
         #expect(hud.windowNumbers.count == 2)
         #expect(hud.pillFrame != nil)
         let windows = NSApplication.shared.windows.filter { hud.windowNumbers.contains($0.windowNumber) }

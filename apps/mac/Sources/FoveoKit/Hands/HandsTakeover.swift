@@ -185,6 +185,17 @@ final class HandsGate: @unchecked Sendable {
         pillY.double = Double(frame?.minY ?? 0)
     }
 
+    /// The bar's frame as the gate knows it (top-left global points), nil while there is none.
+    var pillFrame: CGRect? {
+        let w = pillW.double, h = pillH.double
+        guard w > 0, h > 0 else { return nil }
+        return CGRect(x: pillX.double, y: pillY.double, width: w, height: h)
+    }
+
+    /// A real click (not on the bar) while a plan is on: the window under it becomes the person's.
+    func setHumanClick(_ handler: (@Sendable (CGPoint) -> Void)?) { zoneLock.withLock { humanClick = handler } }
+    private var humanClick: (@Sendable (CGPoint) -> Void)?
+
     func pillContains(_ point: CGPoint) -> Bool {
         let w = pillW.double, h = pillH.double
         guard w > 0, h > 0 else { return false }
@@ -242,6 +253,7 @@ final class HandsGate: @unchecked Sendable {
             return pauseByYou(.key) ? .paused(.key) : .ignored
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
             if pillContains(location) { return .ignored }
+            if let handler = zoneLock.withLock({ humanClick }) { DispatchQueue.global(qos: .utility).async { handler(location) } }
             guard current == .running else { return .ignored }
             return pauseByYou(.click) ? .paused(.click) : .ignored
         case .scrollWheel:

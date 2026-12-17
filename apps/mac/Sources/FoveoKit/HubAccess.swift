@@ -62,7 +62,7 @@ enum HubAccess {
     private static func handsRequirement(method: String, path: String) -> HubRequirement {
         switch (method, path) {
         case ("GET", "/v1/hands/status"), ("POST", "/v1/hands/look"): return .anyOf([.handsRead])
-        case ("POST", "/v1/hands/plans"): return .anyOf([.handsRun])
+        case ("POST", "/v1/hands/plans"), ("POST", "/v1/hands/session/end"): return .anyOf([.handsRun])
         case ("GET", "/v1/hands/events"): return .anyOf([.handsRead, .handsDecide])
         case ("POST", HandsOrigin.enrollPath): return .admin
         default: break

@@ -80,6 +80,8 @@ class Loopback {
     // While set, a key step first asks in the "pill", the way Foveo for Mac asks about a Return that sends.
     this.asking = null;
     this.stops = [];
+    // Session commands the bar got (touch, end), and what it answers.
+    this.sessions = [];
   }
   post(route, body) {
     return fetch(`${base}/v1/hands/executor/${route}`, {
@@ -141,6 +143,10 @@ class Loopback {
     } else if (cmd.kind === 'stop') {
       this.stops.push(cmd.plan_id);
       this.release?.();
+    } else if (cmd.kind === 'session') {
+      this.sessions.push(cmd);
+      const result = cmd.op === 'end' ? { state: 'ended', hidden: cmd.tidy === 'hide' ? 2 : 0 } : { state: 'thinking', agent_windows: 1 };
+      await this.post('result', { command_id: cmd.id, ok: true, result });
     }
   }
 }
@@ -204,9 +210,9 @@ try {
   assert.deepEqual(await handsTools(), []);
   check('off_by_default');
 
-  // 2. On: the four generated tools appear for MCP, and vanish again for driver-only.
+  // 2. On: the generated tools appear for MCP, and vanish again for driver-only.
   writePolicy({ enabled: true });
-  assert.deepEqual(await handsTools(), ['hands_look', 'hands_run', 'hands_status', 'hands_stop']);
+  assert.deepEqual(await handsTools(), ['hands_end_session', 'hands_look', 'hands_run', 'hands_status', 'hands_stop']);
   writePolicy({ enabled: true, clients: 'driver-only' });
   assert.deepEqual(await handsTools(), []);
   writePolicy({ enabled: true });
@@ -464,8 +470,69 @@ try {
   mac.asking = null;
   const answered = await until(async () => { const p = (await api('GET', `/v1/hands/plans/${asked.body.plan_id}`, tokens.read)).body; return p.status === 'done' ? p : null; }, 'answered');
   assert.equal(answered.asking, undefined);
-  mac.stop();
   check('return_asks_by_focus');
+
+  // 11d. The session bar. hands_status wakes it and reads it; the Tidy desktop settings round-trip; an agent
+  // ends it (tidying as asked) with no hold; the person's End holds new work back for two minutes on every
+  // hub, while hands_status still answers.
+  writePolicy({ enabled: true, desktop: { max_visible: 3, park: 'minimize' }, idle_end_minutes: 30 });
+  const tidy = await api('GET', '/v1/hands/status', tokens.read);
+  assert.deepEqual(tidy.body.policy.desktop, { tidy: true, max_visible: 3, park: 'minimize', on_end: 'leave' }, JSON.stringify(tidy.body.policy));
+  assert.equal(tidy.body.policy.idle_end_minutes, 30);
+  await until(() => mac.sessions.some((c) => c.op === 'touch'), 'status touches the bar');
+  const started = new Date().toISOString();
+  await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
+  const awake = await until(async () => { const b = (await api('GET', '/v1/hands/status', tokens.read)).body; return b.session?.state === 'thinking' ? b : null; }, 'session state');
+  assert.equal(awake.session.started_at, started);
+  assert.equal(awake.session.ended_by_person, undefined);
+  writePolicy({ enabled: true });
+  assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.policy.desktop, { tidy: true, max_visible: 2, park: 'auto', on_end: 'leave' });
+  // hands_end_session (MCP) and its route: the bar ends the session, tidying as asked, and names the agent.
+  const agentEnded = await mcp(async (c) => c.callTool({ name: 'hands_end_session', arguments: { tidy: 'hide' } }));
+  assert.equal(agentEnded.isError ?? false, false, JSON.stringify(agentEnded));
+  const endedBody = JSON.parse(agentEnded.content[0].text);
+  assert.deepEqual(endedBody, { ok: true, session: { state: 'ended', hidden: 2 } });
+  const lastEnd = () => mac.sessions.filter((c) => c.op === 'end').at(-1);
+  assert.deepEqual({ tidy: lastEnd().tidy, agent: lastEnd().agent }, { tidy: 'hide', agent: 'hands-contract' });
+  assert.equal((await api('POST', '/v1/hands/session/end', tokens.read, {})).status, 403);
+  const shred = await api('POST', '/v1/hands/session/end', tokens.run, { tidy: 'shred' });
+  assert.equal(shred.status, 400, JSON.stringify(shred.body));
+  const endRoute = await api('POST', '/v1/hands/session/end', tokens.run, {});
+  assert.equal(endRoute.status, 200, JSON.stringify(endRoute.body));
+  assert.equal(mac.sessions.filter((c) => c.op === 'end').length, 2);
+  assert.equal(lastEnd().tidy, undefined);
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.state, 'off');
+  // An agent's end holds nothing back.
+  await mac.post('event', { kind: 'targets', targets: [{ id: 'window:77', surface: 'mac', app: 'Notes', title: 'Note', on_screen: true }] });
+  assert.equal((await api('POST', '/v1/hands/look', tokens.run, { target: 'window:77' })).status, 200);
+  // The person's End in the bar: new work is refused for two minutes, and says why.
+  await mac.post('event', { kind: 'session.state', state: 'ended', by: 'person' });
+  const held = await until(async () => { const r = await api('POST', '/v1/hands/look', tokens.run, { target: 'window:77' }); return r.status === 409 ? r : null; }, 'cooldown');
+  const heldBody = (body) => {
+    assert.equal(body.error, 'session_ended', JSON.stringify(body));
+    assert.equal(body.status, 'stopped_by_user');
+    assert.equal(body.reason, 'session_ended');
+    assert.match(body.context, /The person ended the Hands session\. Ask them before starting again\./);
+    assert.ok(body.retry_after_ms > 100_000 && body.retry_after_ms <= 120_000, JSON.stringify(body));
+  };
+  heldBody(held.body);
+  const heldRun = await api('POST', '/v1/hands/plans?wait=1', tokens.run, { intent: 'Again', target: 'mac', request_id: 'r-held', steps: [{ do: 'wait', ms: 1 }] });
+  assert.equal(heldRun.status, 409, JSON.stringify(heldRun.body));
+  heldBody(heldRun.body);
+  const heldTool = await mcp(async (c) => c.callTool({ name: 'hands_run', arguments: { intent: 'Again', target: 'mac', steps: [{ do: 'wait', ms: 1 }] } }));
+  assert.equal(heldTool.isError, true);
+  assert.match(heldTool.content[0].text, /session_ended/);
+  const stillAnswers = await api('GET', '/v1/hands/status', tokens.read);
+  assert.equal(stillAnswers.status, 200);
+  assert.equal(stillAnswers.body.session.ended_by_person, true, JSON.stringify(stillAnswers.body.session));
+  assert.ok(stillAnswers.body.session.retry_after_ms > 0);
+  // Turning Hands off and on again is the person's own yes: the hold lifts.
+  writePolicy({ enabled: false });
+  await new Promise((r) => setTimeout(r, 6_000)); // one executor sweep sees Hands off
+  writePolicy({ enabled: true });
+  await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.session?.ended_by_person === undefined, 'on again lifts the hold');
+  mac.stop();
+  check('session');
 
   // 12. Foveo for Chrome's Hands switch: only the admin token, sent from an extension, enrolls it; leave turns Hands off.
   const extensionId = 'abcdefghijklmnop'.repeat(2);

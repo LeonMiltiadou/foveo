@@ -3,7 +3,7 @@
 
 export const HANDS_PROTOCOL = 1 as const;
 
-export const HANDS_CAPABILITIES = ["look","plans","preview","plan_hash","stop","events","decisions","request_id","driver_only"] as const;
+export const HANDS_CAPABILITIES = ["look","plans","preview","plan_hash","stop","events","decisions","request_id","driver_only","session","tidy"] as const;
 
 export const HANDS_SCOPES = {
   "hands:read": "Status, look and the event stream",
@@ -186,7 +186,7 @@ export const HANDS_RULES = {
   }
 } as const;
 
-export const HANDS_EVENTS = ["plan.received","plan.previewed","decision.needed","decision.made","plan.started","step.started","step.finished","plan.paused","plan.resumed","step.asking","human.took_over","plan.finished","executor.connected","executor.disconnected"] as const;
+export const HANDS_EVENTS = ["plan.received","plan.previewed","decision.needed","decision.made","plan.started","step.started","step.finished","plan.paused","plan.resumed","step.asking","human.took_over","plan.finished","executor.connected","executor.disconnected","session.state","desktop.parked"] as const;
 
 export const HANDS_ROUTES = [
   {
@@ -235,6 +235,14 @@ export const HANDS_ROUTES = [
       "hands:decide"
     ],
     "body": "DecisionInput"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/hands/session/end",
+    "scopes": [
+      "hands:run"
+    ],
+    "body": "EndSessionInput"
   },
   {
     "method": "GET",
@@ -298,8 +306,8 @@ export type StepStatus = "ok" | "failed" | "unknown" | "not_run";
 /** confirmed: a change Foveo can read followed the step, and evidence says which. unverified: an Accessibility action went through but nothing readable changed. sent: real pointer or key input was posted and nothing readable changed, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. removed_text: the step shrank text or removed an element it did not target, so the plan stopped. */
 export type Effect = "confirmed" | "unverified" | "sent" | "noop" | "removed_text";
 
-/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. */
-export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "sheet_opened" | "element_created_in_path" | "element_gone" | "checked_changed";
+/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. */
+export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "sheet_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed";
 
 /** What a pointer step landed on, read just before it pressed. */
 export type Hit = {
@@ -314,7 +322,32 @@ export type Decision = "allow" | "deny" | "ask_human";
 
 export type StopAction = "pause" | "stop";
 
-export type EventKind = "plan.received" | "plan.previewed" | "decision.needed" | "decision.made" | "plan.started" | "step.started" | "step.finished" | "plan.paused" | "plan.resumed" | "step.asking" | "human.took_over" | "plan.finished" | "executor.connected" | "executor.disconnected";
+export type EventKind = "plan.received" | "plan.previewed" | "decision.needed" | "decision.made" | "plan.started" | "step.started" | "step.finished" | "plan.paused" | "plan.resumed" | "step.asking" | "human.took_over" | "plan.finished" | "executor.connected" | "executor.disconnected" | "session.state" | "desktop.parked";
+
+/** What the session bar shows. off: no session. looking: a look or preview. thinking: between commands. idle: quiet for 90 seconds (a dot). acting: a step runs. asking: the bar asks the person. paused: the person or the agent paused. ended: the session just ended. */
+export type SessionState = "off" | "looking" | "thinking" | "idle" | "acting" | "asking" | "paused" | "ended";
+
+/** What happens to the windows a session opened when it ends: leave them, or hide them. */
+export type Tidy = "leave" | "hide";
+
+/** Who a Mac window belongs to in this session. launched: its app was not running before the session opened it. opened: the session opened it in an app already running. borrowed: it was there before (the person's own), so Foveo never tucks it away or closes it. */
+export type AgentOrigin = "opened" | "launched" | "borrowed" | null;
+
+/** How Foveo tucked a window the session opened away, to keep the desktop tidy: its app hidden, or the window minimized. Null while it shows. */
+export type Parked = "hidden" | "minimized" | null;
+
+export type Rect = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+/** Something of Foveo's over the window: its session bar, in points from the window's top-left. Foveo moves it out of a pointer step's way before acting. */
+export type Overlay = {
+  kind: "foveo_pill";
+  rect: Rect;
+};
 
 /** Generation-stamped element ref from hands_look: g<look>:e<element> or g<look>:f<frame>:e<element>. */
 export type Ref = string;
@@ -521,6 +554,11 @@ export type StopInput = {
   action?: StopAction;
 };
 
+export type EndSessionInput = {
+  /** Override the person's "When a session ends" setting for this call */
+  tidy?: Tidy;
+};
+
 export type DecisionInput = {
   decision: Decision;
   plan_hash: PlanHash;
@@ -547,6 +585,15 @@ export type Policy = {
   pinnedExtensionId?: string | null;
   /** Allow Hands from paired devices */
   allowRemote?: boolean;
+  /** Tidy desktop: how many windows this session opened may show at once on each display (0: no limit), how extra ones are tucked away, and what happens to them when a session ends. Windows the person had open are never touched. */
+  desktop?: {
+    tidy?: boolean;
+    max_visible?: number;
+    park?: "auto" | "minimize";
+    on_end?: Tidy;
+  };
+  /** End a session after this many quiet minutes (0: never) */
+  idle_end_minutes?: number;
 };
 
 /** What a plan is bound to. Re-checked before every step. */
@@ -565,8 +612,10 @@ export type ControlTarget = {
   origin?: string;
   app?: string;
   active?: boolean;
-  /** false: on another Space or minimized. macOS lets Accessibility reach only the active Space, so Foveo activates the app to switch there before acting, or stops with other_space if macOS keeps it there */
+  /** false: on another Space, minimized or hidden. macOS lets Accessibility reach only the active Space, so Foveo activates the app to switch there before acting, or stops with other_space if macOS keeps it there. A window Foveo tucked away (parked) comes back when a plan names it */
   on_screen?: boolean;
+  agent?: AgentOrigin;
+  parked?: Parked;
   /** Mac window width in points. Scale normalized points by it so circles stay round */
   width?: number;
   /** Mac window height in points */
@@ -594,6 +643,8 @@ export type StepResult = {
   target?: TargetId;
   evidence?: Evidence;
   hit?: Hit;
+  /** true: the step closed the plan's window and it went away cleanly. Later steps need an open or another target */
+  closed?: boolean;
   /** Why this step failed, when it did (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text) */
   reason?: string;
 };
@@ -611,6 +662,7 @@ export type LookResult = {
   height?: number;
   /** JPEG data URL when image was asked for. Foveo's own pill and brackets are hidden and secure fields are blacked out before capture */
   image?: string;
+  overlays?: Overlay[];
 };
 
 export type PreviewResult = {
@@ -621,6 +673,7 @@ export type PreviewResult = {
 
 export type RunResult = {
   status: FinalStatus;
+  /** Why the plan ended where it did. session_ended: the person ended the Hands session in the bar within the last 2 minutes; ask them before starting again */
   reason?: string;
   steps: StepResult[];
   context?: string;
@@ -630,12 +683,16 @@ export type LookCommand = {
   id: string;
   kind: "look";
   input: LookInput;
+  /** The MCP client's name, for the session bar */
+  agent?: string;
 };
 
 export type PreviewCommand = {
   id: string;
   kind: "preview";
   plan: RunInput;
+  /** The MCP client's name, for the session bar */
+  agent?: string;
 };
 
 export type RunCommand = {
@@ -649,6 +706,8 @@ export type RunCommand = {
   ask: number[];
   /** The target the hub previewed and approved. The executor refuses to run anywhere else. */
   binding?: Binding;
+  /** The MCP client's name, for the session bar */
+  agent?: string;
 };
 
 export type StopCommand = {
@@ -666,9 +725,26 @@ export type DecideCommand = {
   decision: Decision;
 };
 
-export type ExecutorCommand = LookCommand | PreviewCommand | RunCommand | StopCommand | DecideCommand;
+/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session). Answered at once. */
+export type SessionCommand = {
+  id: string;
+  kind: "session";
+  op: "touch" | "end";
+  tidy?: Tidy;
+  agent?: string;
+};
 
-/** The executor's answer to one command. result is checked against LookResult, PreviewResult or RunResult by command kind. */
+export type ExecutorCommand = LookCommand | PreviewCommand | RunCommand | StopCommand | DecideCommand | SessionCommand;
+
+export type SessionResult = {
+  state: SessionState;
+  started_at?: string;
+  agent_windows?: number;
+  /** Windows of the session the end tucked away */
+  hidden?: number;
+};
+
+/** The executor's answer to one command. result is checked against LookResult, PreviewResult, RunResult or SessionResult by command kind. */
 export type ExecutorResult = {
   command_id: string;
   ok: boolean;
@@ -676,9 +752,9 @@ export type ExecutorResult = {
   error?: string;
 };
 
-/** Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step (what, and why it asks), so the plan reads waiting, with that as its asking, until the next step starts. On the Mac a submit key such as Enter is classified when the step runs, by what has focus, so a decision.request can come for a key step too. */
+/** Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step (what, and why it asks), so the plan reads waiting, with that as its asking, until the next step starts. On the Mac a submit key such as Enter is classified when the step runs, by what has focus, so a decision.request can come for a key step too. session.state says what the session bar shows (state, started_at, agent_windows, and by: who ended it); desktop.parked says Foveo tucked a window the session opened away, or brought it back (window, how). */
 export type ExecutorEvent = {
-  kind: "step.started" | "step.finished" | "plan.paused" | "plan.resumed" | "step.asking" | "human.took_over" | "decision.request" | "targets";
+  kind: "step.started" | "step.finished" | "plan.paused" | "plan.resumed" | "step.asking" | "human.took_over" | "decision.request" | "targets" | "session.state" | "desktop.parked";
   plan_id?: string;
   step?: number;
   do?: Verb;
@@ -697,4 +773,11 @@ export type ExecutorEvent = {
   hit?: Hit;
   target?: TargetId;
   targets?: ControlTarget[];
+  closed?: boolean;
+  state?: SessionState;
+  started_at?: string;
+  agent_windows?: number;
+  by?: "person" | "agent" | "idle" | "hands_off";
+  window?: number;
+  how?: "hidden" | "minimized" | "shown";
 };

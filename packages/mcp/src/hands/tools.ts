@@ -2,7 +2,8 @@ import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { HANDS_TOOLS, type Policy } from './generated.js';
 
-export type HandsToolCall = (name: string, args: unknown) => Promise<CallToolResult>;
+/** `agent`: the calling MCP client's name, for the Mac's session bar. */
+export type HandsToolCall = (name: string, args: unknown, agent?: string) => Promise<CallToolResult>;
 
 /** Hands tools appear only while Hands is on and MCP clients may drive it. */
 export function handsToolsVisible(policy: Policy, local: boolean): boolean {
@@ -10,17 +11,17 @@ export function handsToolsVisible(policy: Policy, local: boolean): boolean {
 }
 
 /**
- * Registers the four generated Hands tools. Hidden tools are left out of tools/list entirely, so
+ * Registers the generated Hands tools. Hidden tools are left out of tools/list entirely, so
  * with Hands off (the default) or in driver-only mode an agent sees only the Eyes tools.
  */
-export function registerHandsTools(server: McpServer, call: HandsToolCall, visible: () => boolean): { sync: () => void } {
+export function registerHandsTools(server: McpServer, call: HandsToolCall, visible: () => boolean, agent: () => string | undefined = () => undefined): { sync: () => void } {
   const tools: RegisteredTool[] = HANDS_TOOLS.map((tool) =>
     server.registerTool(
       tool.name,
       { title: tool.title, description: tool.description, inputSchema: tool.input },
       // Re-check at call time: the policy may have changed since this list was built.
-      async (args: unknown) => (tool.name === 'hands_stop' || visible()
-        ? call(tool.name, args)
+      async (args: unknown) => (tool.name === 'hands_stop' || tool.name === 'hands_end_session' || visible()
+        ? call(tool.name, args, agent())
         : { isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, error: 'hands_unavailable' }) }] }),
     ));
   const sync = () => {

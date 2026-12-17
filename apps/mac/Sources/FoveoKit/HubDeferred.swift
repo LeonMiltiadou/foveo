@@ -48,8 +48,9 @@ protocol HubRouteProvider: AnyObject, Sendable {
     func respond(to request: HubRequest, principal: HubPrincipal) throws -> HubOutcome
     /// Extra MCP tools for tools/list on `/mcp`, given who is asking.
     func mcpTools(for principal: HubPrincipal) -> [JSONObject]
-    /// Answers an MCP message itself (a Hands tool call), or nil to leave it to the Eyes inbox.
-    func mcp(_ message: JSONObject, principal: HubPrincipal) -> HubOutcome?
+    /// Answers an MCP message itself (a Hands tool call), or nil to leave it to the Eyes inbox. `agent`: the
+    /// calling client's `clientInfo.name`, when its session is known.
+    func mcp(_ message: JSONObject, principal: HubPrincipal, agent: String?) -> HubOutcome?
     /// Calls `changed` (from any queue) whenever the extra tools come or go.
     func observeTools(_ changed: @escaping @Sendable () -> Void)
     /// A client was just handed a tool list with (or without) the extra tools.
@@ -58,7 +59,7 @@ protocol HubRouteProvider: AnyObject, Sendable {
 
 extension HubRouteProvider {
     func mcpTools(for principal: HubPrincipal) -> [JSONObject] { [] }
-    func mcp(_ message: JSONObject, principal: HubPrincipal) -> HubOutcome? { nil }
+    func mcp(_ message: JSONObject, principal: HubPrincipal, agent: String?) -> HubOutcome? { nil }
     func observeTools(_ changed: @escaping @Sendable () -> Void) {}
     func servedTools(handsVisible: Bool) {}
 }
