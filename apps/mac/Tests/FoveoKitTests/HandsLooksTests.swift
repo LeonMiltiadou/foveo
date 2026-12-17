@@ -44,6 +44,12 @@ struct HandsLooksTests {
     @Test func runawayRegexesAreRefusedAndModesDecideNames() throws {
         #expect(HandsText.regex("^(a+)+$") == nil)
         #expect(HandsText.regex("(a|aa)*b") == nil)
+        // Extra parentheses hide nothing; plain groups and lookaheads stay usable.
+        #expect(HandsText.regex("^((a+))+$") == nil)
+        #expect(HandsText.regex("^(?:(a*)b)*$") == nil)
+        #expect(HandsText.regex("(?:total|sum)") != nil)
+        #expect(HandsText.regex(#"(?:abc)+ \d{2}"#) != nil)
+        #expect(HandsText.regex(#"(?=x)[(+]"#) != nil)
         #expect(HandsText.regex(#"(\w)\1"#) == nil)
         #expect(HandsText.regex("[") == nil)
         #expect(HandsText.regex(#"invoice \d+"#) != nil)

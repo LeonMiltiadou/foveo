@@ -102,7 +102,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private var imageMaps = [CGWindowID: HandsShot.ImageMap]()
     /// The image map a pointer step was read with: the same one classifies, rechecks and dispatches it, so a
     /// look taken meanwhile never moves where a pixel lands.
-    private var stepImageMap: HandsShot.ImageMap?
+    /// nil between steps; .some(nil) for a pointer step that started with no picture, which stays without one.
+    private var stepImageMap: HandsShot.ImageMap??
     /// A selection the plan made itself, current as the step starts: a key that types over it may shorten the text.
     private var stepSelection: SelectionMark?
     /// Waking a Chromium app and putting it back to sleep at session end never interleave.
@@ -1324,7 +1325,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // Where to look around: the control itself, or where a gone ref's control last was.
         let element = node?.element ?? ownElement
         let parent: AXUIElement? = element.flatMap { HandsAX.attribute($0, kAXParentAttribute).map { $0 as! AXUIElement } } ?? ownParent
-        if let parent, !HandsAX.isGone(parent) {
+        // The parent too must be this window's (a window's own parent is the app, which holds every window).
+        if let parent, !HandsAX.isGone(parent), belongs(parent, to: bound) {
             var chain = [String]()
             var up: AXUIElement? = parent
             for _ in 0..<2 {
@@ -1868,7 +1870,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             var pointerAt: PointerRead?
             if Self.pointerVerbs.contains(verb), let bound {
                 // One picture's map for the whole step: read, any recheck after an Allow, and the gesture itself.
-                stateLock.withLock { stepImageMap = imageMaps[bound.id] }
+                stateLock.withLock { stepImageMap = .some(imageMaps[bound.id]) }
                 let read = pointerRead(step, bound: bound, bringForward: true)
                 pointerAt = read
                 if let control = read.submit {
@@ -2199,14 +2201,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 break
             }
             if let expect = step["expect"] as? JSONObject, !windowClosed {
-                var failed = bound.map { check(expect, node: node, bound: $0) } ?? "There is no window to check."
+                var checked = bound.map { checking(expect, node: node, bound: $0) } ?? ("There is no window to check.", false)
                 // A pause while the check was still false is not its answer: wait for Resume and check again (the
                 // step is not repeated). A Stop ends the plan as stopped, never as a failed check.
-                while failed != nil, gate.isPaused, let current = bound {
-                    Thread.sleep(forTimeInterval: 0.03)
-                    if gate.isRunning { failed = check(expect, node: node, bound: current) }
+                while checked.failed != nil, checked.interrupted, !gate.isStopped, let current = bound {
+                    while gate.isPaused { Thread.sleep(forTimeInterval: 0.03) }
+                    if gate.isStopped { break }
+                    checked = checking(expect, node: node, bound: current)
                 }
                 if gate.isStopped { break }
+                let failed = checked.failed
                 if let failed {
                     results[index] = ["i": n, "status": "failed", "ms": ms, "reason": "expect_failed"]
                     stop = ("stopped", "expect_failed", failed, [])
@@ -2749,16 +2753,21 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// Read every 100 ms until the check holds or within_ms (3 s by default, at most 10 s) runs out; a Stop or
     /// Pause ends it at once. Off the owner thread: each reading hops there.
-    private func check(_ expect: JSONObject, node: HandsNode?, bound: Bound) -> String? {
+    private func check(_ expect: JSONObject, node: HandsNode?, bound: Bound) -> String? { checking(expect, node: node, bound: bound).failed }
+
+    /// The check as `check` reads it, and whether it ended early because the plan was paused or stopped (so a
+    /// Resume that lands right after is never mistaken for the check's answer).
+    private func checking(_ expect: JSONObject, node: HandsNode?, bound: Bound) -> (failed: String?, interrupted: Bool) {
         let within = Double(min(max(expect["within_ms"] as? Int ?? 3000, 0), 10_000)) / 1000
         let end = Date().addingTimeInterval(within)
         while true {
-            guard let failed = Self.onOwner(bound.pid, { checkNow(expect, node: node, bound: bound) }) else { return nil }
+            guard let failed = Self.onOwner(bound.pid, { checkNow(expect, node: node, bound: bound) }) else { return (nil, false) }
             let left = end.timeIntervalSinceNow
-            guard left > 0, gate.isRunning else { return failed }
+            guard left > 0 else { return (failed, false) }
+            guard gate.isRunning else { return (failed, true) }
             // Never past the budget: the last reading starts before it runs out.
             Thread.sleep(forTimeInterval: min(0.1, left))
-            guard Date() < end else { return failed }
+            guard Date() < end else { return (failed, false) }
         }
     }
 
@@ -3000,9 +3009,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // A wait and a check act on nothing: ok says it held, and there is no effect to report.
             return until == nil && gone == nil ? Outcome() : Outcome(status: "failed", stop: "wait_timeout")
         case "assert":
-            if let failed = check(step["expect"] as? JSONObject ?? [:], node: node, bound: bound) {
+            let checked = checking(step["expect"] as? JSONObject ?? [:], node: node, bound: bound)
+            if let failed = checked.failed {
                 // A Pause or Stop while it was still false: not a failed check.
-                guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+                if checked.interrupted { return Outcome(status: "not_run", interrupted: true) }
                 return Outcome(status: "failed", stop: "assert_failed", detail: failed)
             }
             return Outcome()
@@ -3284,7 +3294,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// outside the latest look's picture of it, or with none).
     private func mapPoint(_ x: Double, _ y: Double, space: String, bound: Bound, frame: CGRect) -> CGPoint? {
         guard space == "image" else { return HandsPointer.map(x, y, space: space, in: frame) }
-        guard let map = stateLock.withLock({ stepImageMap ?? imageMaps[bound.id] }), let local = map.point(x, y) else { return nil }
+        guard let map = stateLock.withLock({ stepImageMap ?? .some(imageMaps[bound.id]) }) ?? nil, let local = map.point(x, y) else { return nil }
         return HandsPointer.map(Double(local.x), Double(local.y), space: "window", in: frame)
     }
 
@@ -3437,7 +3447,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
         }
         guard let frame = windowFrame(bound) else { return Outcome(status: "failed", stop: "window_hidden") }
-        if space == "image", stateLock.withLock({ stepImageMap ?? imageMaps[bound.id] }) == nil {
+        if space == "image", (stateLock.withLock({ stepImageMap ?? .some(imageMaps[bound.id]) }) ?? nil) == nil {
             return Outcome(status: "failed", stop: "not_supported",
                            detail: "space image reads pixels of the latest look's picture of this window, and there is none. Look with image true first.")
         }

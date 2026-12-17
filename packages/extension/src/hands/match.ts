@@ -66,7 +66,55 @@ export const wantedNumber = (text: string) => numbersIn(normalizeText(text))[0]?
  * Patterns that can run for minutes on a short string: a quantified group that holds a quantifier or an
  * alternation ((a+)+, (a|aa)*), and back-references. Refused, the same rule as Foveo for Mac.
  */
-export const runaway = (pattern: string) => /\([^()]*[+*}|][^()]*\)\s*[+*{]/.test(pattern) || /\\[1-9]/.test(pattern);
+export function runaway(pattern: string): boolean {
+  // Read group by group, however deep, so extra parentheses (^((a+))+$) hide nothing.
+  const p = pattern;
+  const groups: boolean[] = []; // per open group: holds a quantifier or an alternation, at any depth
+  let i = 0;
+  while (i < p.length) {
+    const c = p[i];
+    if (c === '\\') {
+      if (i + 1 < p.length && (/[1-9]/.test(p[i + 1]) || p[i + 1] === 'k')) return true;
+      i += 2;
+      continue;
+    }
+    if (c === '[') {
+      i += 1;
+      while (i < p.length && p[i] !== ']') i += p[i] === '\\' ? 2 : 1;
+      i += 1;
+      continue;
+    }
+    if (c === '(') {
+      groups.push(false);
+      i += 1;
+      // (?: (?= (?! (?<= (?<! (?<name>: the group's kind, never a quantifier.
+      if (p[i] === '?') {
+        i += 1;
+        if (':=!'.includes(p[i] ?? '#')) i += 1;
+        else if (p[i] === '<') {
+          i += 1;
+          if ('=!'.includes(p[i] ?? '#')) i += 1;
+          else {
+            while (i < p.length && p[i] !== '>') i += 1;
+            i += 1;
+          }
+        }
+      }
+      continue;
+    }
+    if (c === ')') {
+      const risky = groups.pop() ?? false;
+      i += 1;
+      const repeated = i < p.length && '+*{'.includes(p[i]);
+      if (risky && repeated) return true;
+      if (groups.length) groups[groups.length - 1] = groups[groups.length - 1] || risky || repeated || p[i] === '?';
+      continue;
+    }
+    if ('+*?{|'.includes(c) && groups.length) groups[groups.length - 1] = true;
+    i += 1;
+  }
+  return false;
+}
 
 /** The most text a regular expression is tested against. */
 export const REGEX_TEXT = 20_000;

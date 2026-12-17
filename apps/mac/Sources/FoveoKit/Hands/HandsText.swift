@@ -110,9 +110,49 @@ enum HandsText {
 
     /// Patterns that can run for minutes on a short string: a quantified group that holds a quantifier or an
     /// alternation ((a+)+, (a|aa)*), and back-references. The same rule as Foveo for Chrome.
+    /// Read group by group, however deep, so extra parentheses (`^((a+))+$`) hide nothing.
     static func runaway(_ pattern: String) -> Bool {
-        pattern.range(of: #"\([^()]*[+*}|][^()]*\)\s*[+*{]"#, options: .regularExpression) != nil
-            || pattern.range(of: #"\\[1-9]"#, options: .regularExpression) != nil
+        let p = Array(pattern)
+        var groups = [Bool]() // per open group: holds a quantifier or an alternation, at any depth
+        var i = 0
+        while i < p.count {
+            let c = p[i]
+            if c == "\\" {
+                if i + 1 < p.count, p[i + 1].isNumber && p[i + 1] != "0" || p[i + 1] == "k" { return true }
+                i += 2
+                continue
+            }
+            if c == "[" {
+                i += 1
+                while i < p.count, p[i] != "]" { i += p[i] == "\\" ? 2 : 1 }
+                i += 1
+                continue
+            }
+            if c == "(" {
+                groups.append(false)
+                i += 1
+                // (?: (?= (?! (?<= (?<! (?<name>: the group's kind, never a quantifier.
+                if i < p.count, p[i] == "?" {
+                    i += 1
+                    if i < p.count, ":=!".contains(p[i]) { i += 1 } else if i < p.count, p[i] == "<" {
+                        i += 1
+                        if i < p.count, "=!".contains(p[i]) { i += 1 } else { while i < p.count, p[i] != ">" { i += 1 }; i += 1 }
+                    }
+                }
+                continue
+            }
+            if c == ")" {
+                let risky = groups.popLast() ?? false
+                i += 1
+                let repeated = i < p.count && "+*{".contains(p[i])
+                if risky && repeated { return true }
+                if !groups.isEmpty { groups[groups.count - 1] = groups[groups.count - 1] || risky || repeated || (i < p.count && p[i] == "?") }
+                continue
+            }
+            if "+*?{|".contains(c), !groups.isEmpty { groups[groups.count - 1] = true }
+            i += 1
+        }
+        return false
     }
 
     /// The most text a regular expression is tested against, and for how long.
