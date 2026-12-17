@@ -18,7 +18,17 @@ app.setActivationPolicy(.accessory)
 DispatchQueue.main.async {
     Task { @MainActor in
         for name in names {
+            // A scenario that hangs (even with the main thread stuck) says which one and ends the host, so the
+            // test that started it fails instead of holding the whole run.
+            let watchdog = DispatchWorkItem {
+                let line = (try? JSONSerialization.data(withJSONObject: ["scenario": name, "error": "timed out after 45 s"], options: .sortedKeys))
+                print(String(decoding: line ?? Data(), as: UTF8.self))
+                fflush(stdout)
+                exit(1)
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 45, execute: watchdog)
             let result = await HandsLabHarness.run(name)
+            watchdog.cancel()
             let data = (try? JSONSerialization.data(withJSONObject: result, options: .sortedKeys)) ?? Data("{}".utf8)
             print(String(decoding: data, as: UTF8.self))
             fflush(stdout)
