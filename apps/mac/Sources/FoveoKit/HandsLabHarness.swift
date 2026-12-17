@@ -1280,16 +1280,44 @@ package enum HandsLabHarness {
     private static func webURL(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
         var out = [String: Any]()
         struct Missing: Error, CustomStringConvertible { let description: String }
-        guard let make = makeWebView else { throw Missing(description: "no web view") }
+        guard let executable = Bundle.main.executableURL else { throw Missing(description: "no host executable") }
         let page = """
         <!doctype html><html><body><button id="go" aria-label="Go">Go</button>
         <script>
         document.getElementById('go').addEventListener('click', () => { setTimeout(() => { location.hash = 'done'; }, 700); });
         </script></body></html>
         """
-        let web = try await window("Web address", make(page), size: CGSize(width: 420, height: 200))
-        defer { dismiss(web) }
-        let id = CGWindowID(web.windowNumber)
+        // The page lives in a second copy of this host: WebKit builds a page's accessibility only for a reader
+        // in another process, which is how Foveo reads every real app.
+        let helper = Process()
+        helper.executableURL = executable
+        helper.arguments = ["--serve-web", page]
+        let output = Pipe(), input = Pipe()
+        helper.standardOutput = output
+        helper.standardInput = input
+        try helper.run()
+        defer {
+            try? input.fileHandleForWriting.close()
+            helper.terminate()
+        }
+        let reader = output.fileHandleForReading
+        let line: Data = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                var data = Data()
+                while !data.contains(10) {
+                    let chunk = reader.availableData
+                    if chunk.isEmpty { break }
+                    data.append(chunk)
+                }
+                continuation.resume(returning: data)
+            }
+        }
+        guard let served = try? JSONSerialization.jsonObject(with: line) as? JSONObject, let number = served["window"] as? Int else {
+            throw Missing(description: "the page host never showed its window: \(String(decoding: line, as: UTF8.self).prefix(200))")
+        }
+        let id = CGWindowID(number)
+        let listed = Date().addingTimeInterval(5)
+        while Date() < listed, !HandsWindows.list().contains(where: { $0.id == id }) { try await Task.sleep(nanoseconds: 50_000_000) }
         var seen = ""
         func seek(_ seconds: TimeInterval) async throws -> Bool {
             let deadline = Date().addingTimeInterval(seconds)
@@ -1302,24 +1330,7 @@ package enum HandsLabHarness {
             }
             return false
         }
-        // WebKit builds a page's accessibility only once something asks for it from outside, and this host
-        // reads its own windows. Each way of asking, in turn, says which one this machine needed.
-        var found = try await seek(3)
-        out["web_found_by"] = "look"
-        if !found {
-            NSApp.activate(ignoringOtherApps: true)
-            web.makeKeyAndOrderFront(nil)
-            found = try await seek(3)
-            out["web_found_by"] = "activate"
-        }
-        if !found {
-            let app = AXUIElementCreateApplication(getpid())
-            for flag in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
-                AXUIElementSetAttributeValue(app, flag as CFString, kCFBooleanTrue)
-            }
-            found = try await seek(5)
-            out["web_found_by"] = "ax_flags"
-        }
+        let found = try await seek(10)
         out["web_found"] = found
         // A page Accessibility cannot see would skip every check below: that is a failure, not a pass.
         guard found else { throw Missing(description: "the page's Go button never showed to Accessibility; last look: \(seen.prefix(1500))") }
