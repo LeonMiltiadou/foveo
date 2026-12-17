@@ -2759,15 +2759,26 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Resume that lands right after is never mistaken for the check's answer).
     private func checking(_ expect: JSONObject, node: HandsNode?, bound: Bound) -> (failed: String?, interrupted: Bool) {
         let within = Double(min(max(expect["within_ms"] as? Int ?? 3000, 0), 10_000)) / 1000
+        return Self.poll(within: within, running: { gate.isRunning }) {
+            Self.onOwner(bound.pid, { checkNow(expect, node: node, bound: bound) })
+        }
+    }
+
+    /// Read until `read` returns nil (the check holds) or `within` seconds run out. A plan that is paused or
+    /// stopped when it ends while still false (even when the budget ran out during that pause) is `interrupted`,
+    /// never a failed check, and the flag is taken here so a Resume that lands after the return cannot hide it.
+    static func poll(within: TimeInterval, running: () -> Bool,
+                     sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                     read: () -> String?) -> (failed: String?, interrupted: Bool) {
         let end = Date().addingTimeInterval(within)
         while true {
-            guard let failed = Self.onOwner(bound.pid, { checkNow(expect, node: node, bound: bound) }) else { return (nil, false) }
+            guard let failed = read() else { return (nil, false) }
+            guard running() else { return (failed, true) }
             let left = end.timeIntervalSinceNow
             guard left > 0 else { return (failed, false) }
-            guard gate.isRunning else { return (failed, true) }
             // Never past the budget: the last reading starts before it runs out.
-            Thread.sleep(forTimeInterval: min(0.1, left))
-            guard Date() < end else { return (failed, false) }
+            sleep(min(0.1, left))
+            guard Date() < end else { return (failed, !running()) }
         }
     }
 

@@ -278,4 +278,19 @@ struct HandsLooksTests {
         #expect(abs(low.y - 574.0) < 1)
         #expect(narrow.point(1, 1500) != nil)
     }
+
+    @Test func aPauseNearTheEndOfACheckIsNeverItsAnswer() {
+        // Paused during the last sleep, with the budget gone by the time it wakes: interrupted, not failed.
+        var paused = false
+        let late = HandsMacExecutor.poll(within: 0.05, running: { !paused }, sleep: { paused = true; Thread.sleep(forTimeInterval: $0) }) { "still false" }
+        #expect(late.failed == "still false" && late.interrupted)
+        // Paused for one reading, resumed before the caller looks: the pause is still reported.
+        var readings = 0
+        let raced = HandsMacExecutor.poll(within: 1, running: { readings != 1 }) { readings += 1; return "still false" }
+        #expect(raced.interrupted && readings == 1)
+        // Running throughout: a false check is the answer once the budget runs out, and a true one ends at once.
+        let failed = HandsMacExecutor.poll(within: 0.05, running: { true }) { "still false" }
+        #expect(failed.failed == "still false" && !failed.interrupted)
+        #expect(HandsMacExecutor.poll(within: 1, running: { true }) { nil } == (nil, false))
+    }
 }
