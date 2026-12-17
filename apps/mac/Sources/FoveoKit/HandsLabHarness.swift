@@ -1290,15 +1290,35 @@ package enum HandsLabHarness {
         let web = try await window("Web address", make(page), size: CGSize(width: 420, height: 200))
         defer { dismiss(web) }
         let id = CGWindowID(web.windowNumber)
-        var found = false
         var seen = ""
-        let deadline = Date().addingTimeInterval(10)
-        while !found, Date() < deadline {
-            executor.receive(["id": "l", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
-            let look = try await sink.next()
-            seen = look.string("outline").isEmpty ? "\(look)" : look.string("outline")
-            found = seen.contains("button \"Go\"")
-            if !found { try await Task.sleep(nanoseconds: 200_000_000) }
+        func seek(_ seconds: TimeInterval) async throws -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline {
+                executor.receive(["id": "l", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
+                let look = try await sink.next()
+                seen = look.string("outline").isEmpty ? "\(look)" : look.string("outline")
+                if seen.contains("button \"Go\"") { return true }
+                try await Task.sleep(nanoseconds: 200_000_000)
+            }
+            return false
+        }
+        // WebKit builds a page's accessibility only once something asks for it from outside, and this host
+        // reads its own windows. Each way of asking, in turn, says which one this machine needed.
+        var found = try await seek(3)
+        out["web_found_by"] = "look"
+        if !found {
+            NSApp.activate(ignoringOtherApps: true)
+            web.makeKeyAndOrderFront(nil)
+            found = try await seek(3)
+            out["web_found_by"] = "activate"
+        }
+        if !found {
+            let app = AXUIElementCreateApplication(getpid())
+            for flag in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+                AXUIElementSetAttributeValue(app, flag as CFString, kCFBooleanTrue)
+            }
+            found = try await seek(5)
+            out["web_found_by"] = "ax_flags"
         }
         out["web_found"] = found
         // A page Accessibility cannot see would skip every check below: that is a failure, not a pass.
