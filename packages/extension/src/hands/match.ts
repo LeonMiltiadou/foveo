@@ -20,25 +20,62 @@ export function normalizeText(text: string): string {
     .toLowerCase();
 }
 
-/** Group separators a number may carry: 4,857 and 4.857 and 4 857 read as 4857. */
-const SEPARATORS = /[,.'\u2009\u202F\u00A0 ]/g;
-const NUMBER = /-?\d(?:[\d,.'\u2009\u202F\u00A0 ]*\d)?/g;
+/**
+ * A number as written: groups of three split by a separator (, . ' ’ or a space, no-break and thin spaces
+ * included) with an optional decimal part, or plain digits with one. The same rule as Foveo for Mac
+ * (HandsText.numbers), so "Items 1 2" holds two numbers and 3,5 is three and a half.
+ */
+const NUMBER = /-?\d{1,3}(?:[,.'\u2019 \u00A0\u2007\u2009\u202F]\d{3})+(?:[.,]\d+)?|-?\d+(?:[.,]\d+)?/g;
+const GROUP = /[,.'\u2019 \u00A0\u2007\u2009\u202F]/;
 
-/** The digits of a number with its group separators dropped (and its sign kept). */
-export const digitsOf = (text: string) => text.replace(SEPARATORS, '');
+/** One number in one form: group separators dropped, the decimal part after a full stop, zeros trimmed. */
+export function canonicalNumber(token: string): string {
+  let text = token.replace('\u2212', '-');
+  const negative = text.startsWith('-');
+  if (negative) text = text.slice(1);
+  let whole = text;
+  let fraction = '';
+  // The last separator is the decimal point when what follows it is not a group of three (4,857.5 and 3,5).
+  let last = -1;
+  for (let i = text.length - 1; i >= 0; i -= 1) if (GROUP.test(text[i])) { last = i; break; }
+  if (last >= 0) {
+    const after = text.slice(last + 1);
+    if (after.length !== 3 && (text[last] === '.' || text[last] === ',')) {
+      whole = text.slice(0, last);
+      fraction = after;
+    }
+  }
+  whole = whole.replace(/\D/g, '').replace(/^0+/, '');
+  fraction = fraction.replace(/0+$/, '');
+  return (negative ? '-' : '') + (whole || '0') + (fraction ? `.${fraction}` : '');
+}
 
-/** Every number written in the text, as digits. */
+/** Every number written in the text, each in one form (`digits`), with where it sits. */
 export function numbersIn(text: string): Array<{ digits: string; index: number; length: number }> {
   const out: Array<{ digits: string; index: number; length: number }> = [];
-  for (const found of text.matchAll(NUMBER)) out.push({ digits: digitsOf(found[0]), index: found.index ?? 0, length: found[0].length });
+  for (const found of text.replace(/\u2212/g, '-').matchAll(NUMBER)) {
+    out.push({ digits: canonicalNumber(found[0]), index: found.index ?? 0, length: found[0].length });
+  }
   return out;
 }
+
+/** The first number in what was asked for, in that form. */
+export const wantedNumber = (text: string) => numbersIn(normalizeText(text))[0]?.digits;
+
+/**
+ * Patterns that can run for minutes on a short string: a quantified group that holds a quantifier or an
+ * alternation ((a+)+, (a|aa)*), and back-references. Refused, the same rule as Foveo for Mac.
+ */
+export const runaway = (pattern: string) => /\([^()]*[+*}|][^()]*\)\s*[+*{]/.test(pattern) || /\\[1-9]/.test(pattern);
+
+/** The most text a regular expression is tested against. */
+export const REGEX_TEXT = 20_000;
 
 const compiled = new Map<string, RegExp | undefined>();
 
 /** A regular expression from match regex, or undefined when it is too long or does not compile. */
 export function regexOf(pattern: string, flags = 'i'): RegExp | undefined {
-  if (pattern.length > 200) return undefined;
+  if (pattern.length > 200 || runaway(pattern)) return undefined;
   const key = `${flags}/${pattern}`;
   if (compiled.has(key)) return compiled.get(key);
   let made: RegExp | undefined;
@@ -58,13 +95,13 @@ export function regexOf(pattern: string, flags = 'i'): RegExp | undefined {
  * must be inside what is there, as a check's text is.
  */
 export function textMatches(have: string, want: string, mode: Match = 'contains', names = false): boolean {
-  if (mode === 'regex') return regexOf(want)?.test(normalizeText(have)) ?? false;
+  if (mode === 'regex') return regexOf(want)?.test(normalizeText(have).slice(0, REGEX_TEXT)) ?? false;
   const h = normalizeText(have);
   const w = normalizeText(want);
   if (mode === 'exact') return h === w;
   if (mode === 'number') {
-    const wanted = digitsOf(w);
-    return /\d/.test(wanted) && numbersIn(h).some((n) => n.digits === wanted);
+    const wanted = wantedNumber(w);
+    return wanted !== undefined && numbersIn(h).some((n) => n.digits === wanted);
   }
   if (!w) return h === '';
   if (h.includes(w)) return true;

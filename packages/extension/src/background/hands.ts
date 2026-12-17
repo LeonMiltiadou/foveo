@@ -931,11 +931,18 @@ async function captureOnce(tab: chrome.tabs.Tab, crop?: string): Promise<Capture
  * A pointer step in space image, moved onto the page: its pixels of the tab's latest look image become
  * viewport points (space window). Without such an image of this page there is nothing to map from.
  */
-function fromImage(step: Step, tabId: number, page: string): Step | string {
+function fromImage(step: Step, tabId: number, page: string): Step | { stop: 'not_supported' | 'out_of_bounds'; detail: string } {
   if (!('space' in step) || step.space !== 'image') return step;
   const map = imageMaps.get(tabId);
-  if (!map || map.page !== page) return 'Space image needs a hands_look with an image of this page first. Look with image "window", then point at its pixels.';
-  const toPage = (x: number, y: number): [number, number] => [map.x + x / map.scale, map.y + y / map.scale];
+  if (!map || map.page !== page) {
+    return { stop: 'not_supported', detail: 'Space image needs a hands_look with an image of this page first. Look with image "window", then point at its pixels.' };
+  }
+  // A pixel outside the picture is nothing the agent saw: refused, never mapped past its edge.
+  let outside = false;
+  const toPage = (x: number, y: number): [number, number] => {
+    if (!(x >= 0 && y >= 0 && x <= map.w && y <= map.h)) outside = true;
+    return [map.x + x / map.scale, map.y + y / map.scale];
+  };
   const point = (p: unknown): unknown => {
     if (Array.isArray(p)) return toPage(Number(p[0]), Number(p[1]));
     if (p && typeof p === 'object' && 'x' in p && 'y' in p) {
@@ -951,6 +958,7 @@ function fromImage(step: Step, tabId: number, page: string): Step | string {
     copy.to = point(copy.to) as typeof copy.to;
   }
   if (copy.do === 'stroke') copy.points = copy.points.map(point) as typeof copy.points;
+  if (outside) return { stop: 'out_of_bounds', detail: `That point is outside the look's picture (${map.w}×${map.h} pixels).` };
   (copy as { space?: string }).space = 'window';
   return copy;
 }
@@ -1449,9 +1457,9 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       const n = index + 1;
       // Pixels of a look image become points on the page before anything else reads the step.
       const mapped = fromImage(active.steps[index], active.tabId, url);
-      if (typeof mapped === 'string') {
-        results[index] = { i: n, status: 'failed', reason: 'not_supported' };
-        stop = { status: 'stopped', reason: 'not_supported', detail: mapped };
+      if ('stop' in mapped) {
+        results[index] = { i: n, status: 'failed', reason: mapped.stop };
+        stop = { status: 'stopped', reason: mapped.stop, detail: mapped.detail };
         break;
       }
       const step = mapped;
@@ -1752,6 +1760,13 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         if (!checked || checked === 'timeout' || checked === 'replaced') {
           stop = { status: 'stopped', reason: 'page_unresponsive' };
           break;
+        }
+        if (!checked.passed && checked.interrupted) {
+          // The person took over while the check was still false: the page opened, its check is unknown, and the
+          // plan pauses (Resume carries on), the same as a step interrupted after it acted.
+          results[index] = { i: n, status: 'unknown', ms };
+          if (active.is('running')) active.pause('you', 'pointer');
+          continue;
         }
         if (!checked.passed) {
           results[index] = { ...results[index], status: 'failed' };

@@ -259,9 +259,12 @@ struct HandsObserved: Equatable {
 
     /// Text a key took away: the same text field kept focus, its text got shorter and is not empty, and the key
     /// was not one that deletes, cuts or undoes. Enter replacing a selected heading is this; Backspace is not.
-    static func removedText(before: HandsObserved?, after: HandsObserved?, key: String) -> Bool {
+    /// `replacing`: the length of a selection the plan made itself and this key typed over, which the text may
+    /// lose (less the one character that went in).
+    static func removedText(before: HandsObserved?, after: HandsObserved?, key: String, replacing: Int = 0) -> Bool {
         guard let before, let after, let a = before.valueCount, let b = after.valueCount, let focus = before.focus,
               focus == after.focus, b < a, b > 0 else { return false }
+        if replacing > 0, a - b <= replacing - 1 { return false }
         return !HandsKeys.removes(key)
     }
 }

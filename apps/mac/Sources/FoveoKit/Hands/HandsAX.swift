@@ -382,8 +382,10 @@ final class HandsRefs {
     private var numbers = [AXElementKey: Int]()
     private var elements = [Int: AXUIElement]()
     private var fingerprints = [Int: [Int: String]]()
-    /// Each number's identity when a look last listed it, kept after that look is let go.
-    private var lastFingerprint = [Int: String]()
+    /// The identities looks let go of had recorded, for the last `archive` generations: a ref from one of them
+    /// still names its control while it says what that look saw. Older than that, it is stale.
+    private var archived = [Int: [Int: String]]()
+    private static let archive = 64
     /// Each number's parent when a look last listed it: where a compact failure context looks around.
     private var lastParent = [Int: AXUIElement]()
     private var next = 1
@@ -398,12 +400,22 @@ final class HandsRefs {
     func nextGeneration() -> Int {
         generation += 1
         fingerprints[generation] = [:]
-        for old in fingerprints.keys where old <= generation - Self.keep { fingerprints[old] = nil }
+        for old in fingerprints.keys where old <= generation - Self.keep {
+            archived[old] = fingerprints[old]
+            fingerprints[old] = nil
+        }
+        for old in archived.keys where old <= generation - Self.archive { archived[old] = nil }
         if elements.count > 20_000 {
-            // A long session: forget elements the app has already destroyed.
+            // A long session: forget elements the app has already destroyed, and what was kept about them.
+            var forgotten = Set<Int>()
             for (number, element) in elements where HandsAX.isGone(element) {
                 elements[number] = nil
                 numbers[AXElementKey(element: element)] = nil
+                lastParent[number] = nil
+                forgotten.insert(number)
+            }
+            if !forgotten.isEmpty {
+                for gen in archived.keys { archived[gen] = archived[gen]?.filter { !forgotten.contains($0.key) } }
             }
         }
         return generation
@@ -420,7 +432,6 @@ final class HandsRefs {
         }
         if generation == 0 { nextGeneration() }
         fingerprints[generation, default: [:]][number] = node.fingerprint
-        lastFingerprint[number] = node.fingerprint
         if let parent { lastParent[number] = parent }
         return "g\(generation):e\(number)"
     }
@@ -471,12 +482,12 @@ final class HandsRefs {
         // Its element was forgotten once the app destroyed it: stale.
         guard let element = elements[number] else { return .failure(.staleRef) }
         guard let seen = fingerprints[gen]?[number] else {
-            // Its look was let go: the same element, alive and saying what it said when a look last listed it, is
-            // still that control. Anything else is stale.
-            guard fingerprints[gen] == nil, let last = lastFingerprint[number], let node = read(element), node.fingerprint == last else {
+            // Its look was let go: the same element, alive and saying what that look saw it say, is still that
+            // control. Anything else (renamed since, or a look too old to remember) is stale.
+            guard fingerprints[gen] == nil, let then = archived[gen]?[number], let node = read(element), node.fingerprint == then else {
                 return .failure(.staleRef)
             }
-            fingerprints[generation, default: [:]][number] = last
+            fingerprints[generation, default: [:]][number] = then
             rebound?("g\(generation):e\(number)")
             return .success(node)
         }

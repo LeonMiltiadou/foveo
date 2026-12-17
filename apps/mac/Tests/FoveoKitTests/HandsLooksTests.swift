@@ -38,6 +38,34 @@ struct HandsLooksTests {
         #expect(HandsText.numbers("3,5 and -1,200.50") == ["3.5", "-1200.5"])
     }
 
+    @Test func runawayRegexesAreRefusedAndModesDecideNames() throws {
+        #expect(HandsText.regex("^(a+)+$") == nil)
+        #expect(HandsText.regex("(a|aa)*b") == nil)
+        #expect(HandsText.regex(#"(\w)\1"#) == nil)
+        #expect(HandsText.regex("[") == nil)
+        #expect(HandsText.regex(#"invoice \d+"#) != nil)
+        #expect(!HandsText.matches(String(repeating: "a", count: 30) + "!", "^(a+)+$", mode: .regex))
+        // An invalid pattern can match nothing, so it can prove nothing gone.
+        #expect(HandsTargets.grader(["text": "[", "match": "regex"]) == nil)
+        #expect(HandsMacExecutor.presence(["text": "[", "match": "regex"]) == nil)
+        // A number target never matches a name with no number in it, equal or not.
+        let total = try #require(HandsTargets.grader(["role": "button", "name": "Total", "match": "number"]))
+        #expect(total(node("AXButton", "Total")) == nil)
+        let four = try #require(HandsTargets.grader(["role": "button", "name": "4857", "match": "number"]))
+        #expect(four(node("AXButton", "Pay 4,857")) == .partial)
+    }
+
+    @Test func typingOverThePlansOwnSelectionIsNotRemovedText() {
+        let before = HandsObserved(focus: "f", valueCount: 13, focusRole: "textbox")
+        // "Draft subject", "Draft" selected by the plan, then "x": 9 characters.
+        let after = HandsObserved(focus: "f", valueCount: 9, focusRole: "textbox")
+        #expect(HandsObserved.removedText(before: before, after: after, key: "x"))
+        #expect(!HandsObserved.removedText(before: before, after: after, key: "x", replacing: 5))
+        // More gone than was selected: still removed text.
+        let shorter = HandsObserved(focus: "f", valueCount: 4, focusRole: "textbox")
+        #expect(HandsObserved.removedText(before: before, after: shorter, key: "x", replacing: 5))
+    }
+
     @Test func theOtherModesCompareWhatTheyShould() {
         #expect(HandsText.matches("Save As…", "save", mode: .contains))
         #expect(!HandsText.matches("Save As…", "save", mode: .exact))
@@ -141,6 +169,27 @@ struct HandsLooksTests {
         #expect(refs.current(ref, read: { _ in self.node("AXButton", "Clear all") })?.name == "Clear all")
     }
 
+    @Test func anOldRefAnswersToWhatItsOwnLookSaw() {
+        let refs = HandsRefs()
+        refs.nextGeneration()
+        let element = AXUIElementCreateApplication(95_002)
+        let named = { (name: String) in
+            HandsNode(element: element, axRole: "AXButton", subrole: "", role: "button", name: name, value: nil, enabled: true, focused: false,
+                      frame: nil, identifier: "", children: [], titleElement: nil)
+        }
+        let first = refs.register(named("Clear"))
+        // A later look lists the same element under a new name.
+        refs.nextGeneration()
+        _ = refs.register(named("Clear all"))
+        for _ in 0..<6 { refs.nextGeneration() }
+        // The first look's ref named "Clear": the control now says "Clear all", so that ref is stale.
+        #expect((try? refs.resolve(first, read: { _ in named("Clear all") }).get()) == nil)
+        #expect((try? refs.resolve(first, read: { _ in named("Clear") }).get()) != nil)
+        // Far older than any look kept: stale whatever it says.
+        for _ in 0..<70 { refs.nextGeneration() }
+        #expect((try? refs.resolve(first, read: { _ in named("Clear") }).get()) == nil)
+    }
+
     @Test func nearRanksMenusFirstThenCloseNames() {
         let rank = { (name: String, role: String, onTop: Bool) in
             HandsTargets.nearRank(wantRole: "button", want: "Save", role: role, name: name, onTop: onTop)
@@ -207,11 +256,17 @@ struct HandsLooksTests {
         #expect(HandsShot.visible(area: window.offsetBy(dx: 400, dy: 0), window: window.offsetBy(dx: 400, dy: 0), display: display) == nil)
         #expect(HandsShot.mainDisplay(of: window, among: [CGRect(x: 1512, y: 0, width: 1920, height: 1080), display]) == display)
         // An image point maps back onto the window: visible origin plus pixels over scale.
-        let map = HandsShot.ImageMap(generation: 3, visible: CGRect(x: 0, y: 0, width: 700, height: 600), scale: 2, clipped: true)
+        let map = HandsShot.ImageMap(generation: 3, visible: CGRect(x: 0, y: 0, width: 700, height: 600), pixels: CGSize(width: 1400, height: 1200), clipped: true)
         #expect(map.point(700, 300) == CGPoint(x: 350, y: 150))
         #expect(map.point(1401, 10) == nil)
-        let wide = HandsShot.ImageMap(generation: 3, visible: CGRect(x: 0, y: 0, width: 2000, height: 1000), scale: 1568.0 / 2000, clipped: false)
+        #expect(map.scale == 2)
+        let wide = HandsShot.ImageMap(generation: 3, visible: CGRect(x: 0, y: 0, width: 2000, height: 1000), pixels: CGSize(width: 1568, height: 784), clipped: false)
         let corner = try #require(wide.point(1568, 784))
         #expect(abs(corner.x - 2000) < 0.01 && abs(corner.y - 1000) < 0.01)
+        // A narrow crop rounds its width far from exact: each axis maps on its own.
+        let narrow = HandsShot.ImageMap(generation: 3, visible: CGRect(x: 10, y: 0, width: 2, height: 900), pixels: CGSize(width: 3, height: 1568), clipped: true)
+        let low = try #require(narrow.point(1, 1000))
+        #expect(abs(low.y - 574.0) < 1)
+        #expect(narrow.point(1, 1500) != nil)
     }
 }

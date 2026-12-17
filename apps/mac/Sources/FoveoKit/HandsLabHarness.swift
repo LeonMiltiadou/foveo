@@ -1185,7 +1185,8 @@ package enum HandsLabHarness {
         let window = try await window("Look quality", content, size: content.frame.size)
         defer { dismiss(window) }
         let id = CGWindowID(window.windowNumber)
-        withExtendedLifetime(rows) {}
+        // The table holds its data source weakly: kept for the whole scenario.
+        defer { withExtendedLifetime(rows) {} }
         // Keys reach this process's own key window, and nothing else; pointer events are only captured.
         executor.inputOverride = { event, _ in
             if event.type == .keyDown || event.type == .keyUp { event.postToPid(getpid()) }
@@ -1258,7 +1259,8 @@ package enum HandsLabHarness {
     @MainActor
     private static func webURL(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
         var out = [String: Any]()
-        guard let make = makeWebView else { return ["web_error": "no web view"] }
+        struct Missing: Error, CustomStringConvertible { let description: String }
+        guard let make = makeWebView else { throw Missing(description: "no web view") }
         let page = """
         <!doctype html><html><body><button id="go" aria-label="Go">Go</button>
         <script>
@@ -1276,6 +1278,8 @@ package enum HandsLabHarness {
             if !found { try await Task.sleep(nanoseconds: 200_000_000) }
         }
         out["web_found"] = found
+        // A page Accessibility cannot see would skip every check below: that is a failure, not a pass.
+        guard found else { throw Missing(description: "the page's Go button never showed to Accessibility") }
         let started = Date()
         executor.receive(command(window: id, plan: "p_url", [
             ["do": "press", "target": target("button", "Go"), "expect": ["url": "#done"] as JSONObject],

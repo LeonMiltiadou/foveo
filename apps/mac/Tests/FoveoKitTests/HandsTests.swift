@@ -692,12 +692,11 @@ struct HandsTests {
 
         let web = try #require(results["web-url"])
         #expect(web["error"] == nil, "\(web)")
-        if web["web_found"] as? Bool == true {
-            // The address changed 0.7 s after the press: the check waited for it.
-            #expect(web.string("url_status") == "done", "\(web)")
-            #expect((web["url_ms"] as? Int ?? 0) >= 600, "\(web)")
-            #expect(web.string("never_status") == "stopped" && web.string("never_reason") == "assert_failed", "\(web)")
-        }
+        #expect(web["web_found"] as? Bool == true, "\(web)")
+        // The address changed 0.7 s after the press: the check waited for it.
+        #expect(web.string("url_status") == "done", "\(web)")
+        #expect((web["url_ms"] as? Int ?? 0) >= 600, "\(web)")
+        #expect(web.string("never_status") == "stopped" && web.string("never_reason") == "assert_failed", "\(web)")
     }
 
     /// Safety on real windows in the lab host: a fill a page's script undoes is never ok, a menu over a

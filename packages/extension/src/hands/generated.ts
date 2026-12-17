@@ -363,7 +363,7 @@ export type TargetRef = {
   ref: Ref;
 };
 
-/** How text is compared, after both sides are normalized (NFKC; direction and zero-width marks dropped; no-break and thin spaces read as spaces; spaces collapsed within each line; case folded). contains (the default): a name either way round (an exact name first), a target's or check's text inside what is there; an empty value check means the field is empty. exact: equal. number: digits compared with group separators (, . ' and thin spaces) dropped, so 4857 matches 4,857. regex: a regular expression of at most 200 characters, tested against the normalized text. */
+/** How text is compared, after both sides are normalized (NFKC; direction and zero-width marks dropped; no-break and thin spaces read as spaces; spaces collapsed within each line; case folded). contains (the default): a name either way round (an exact name first), a target's or check's text inside what is there; an empty value check means the field is empty. exact: equal. number: numbers compared as numbers, groups of three split by , . ' or a space read as one number and a separator before other than three digits read as a decimal point, so 4857 matches 4,857 and 3,5 is three and a half. regex: a regular expression of at most 200 characters, tested against the normalized text; a pattern that could run away (a quantified group holding a quantifier or an alternation, or a back-reference) or does not compile matches nothing. */
 export type Match = "contains" | "exact" | "number" | "regex";
 
 /** Resolved when the step runs. name matches by match: contains (the default) prefers an exact name, then a case-insensitive substring. */

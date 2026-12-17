@@ -84,14 +84,19 @@ enum HandsShot {
     struct ImageMap: Equatable {
         let generation: Int
         let visible: CGRect
-        let scale: CGFloat
+        /// The picture's size in pixels: each axis maps on its own.
+        let pixels: CGSize
         let clipped: Bool
+
+        /// Image pixels per window point across.
+        var scale: CGFloat { visible.width > 0 ? pixels.width / visible.width : 0 }
 
         /// A pixel of the picture as points from the window's top-left, or nil when it is outside the picture.
         func point(_ x: Double, _ y: Double) -> CGPoint? {
-            guard scale > 0, x.isFinite, y.isFinite, x >= 0, y >= 0,
-                  x <= Double(visible.width * scale), y <= Double(visible.height * scale) else { return nil }
-            return CGPoint(x: visible.minX + CGFloat(x) / scale, y: visible.minY + CGFloat(y) / scale)
+            guard pixels.width > 0, pixels.height > 0, x.isFinite, y.isFinite, x >= 0, y >= 0,
+                  x <= Double(pixels.width), y <= Double(pixels.height) else { return nil }
+            return CGPoint(x: visible.minX + CGFloat(x) * visible.width / pixels.width,
+                           y: visible.minY + CGFloat(y) * visible.height / pixels.height)
         }
     }
 
@@ -128,11 +133,12 @@ enum HandsShot {
         return min(display, maxSide / long)
     }
 
-    /// A mask (global points) in the picture's pixels, bottom-left origin as Core Graphics draws.
-    static func pixels(_ mask: CGRect, area: CGRect, scale: CGFloat, height: Int) -> CGRect {
+    /// A mask (global points) in the picture's pixels, bottom-left origin as Core Graphics draws. Each axis has
+    /// its own scale: a narrow picture rounds its width further from exact than its height.
+    static func pixels(_ mask: CGRect, area: CGRect, scale: CGSize, height: Int) -> CGRect {
         let padded = mask.insetBy(dx: -2, dy: -2)
-        return CGRect(x: (padded.minX - area.minX) * scale, y: CGFloat(height) - (padded.maxY - area.minY) * scale,
-                      width: padded.width * scale, height: padded.height * scale)
+        return CGRect(x: (padded.minX - area.minX) * scale.width, y: CGFloat(height) - (padded.maxY - area.minY) * scale.height,
+                      width: padded.width * scale.width, height: padded.height * scale.height)
     }
 
     /// Blacks out every mask and encodes a JPEG data URL under the schema's limit, shrinking if it must. Returns
@@ -184,22 +190,22 @@ enum HandsShot {
         guard done.wait(timeout: .now() + 5) == .success, let result = box.result else { return .failure(.failed) }
         switch result {
         case .failure(let failure): return .failure(failure)
-        case .success(let (image, scale, shown)):
+        case .success(let (image, shown, windowFrame)):
+            let scale = CGSize(width: CGFloat(image.width) / max(1, shown.width), height: CGFloat(image.height) / max(1, shown.height))
             let pixelMasks = masks.map { pixels($0, area: shown, scale: scale, height: image.height) }
             guard let (url, size) = encode(image, masks: pixelMasks) else { return .failure(.failed) }
-            // encode may have shrunk it: the scale is the final picture's.
-            let finalScale = size.width / max(1, shown.width)
-            let visible = shown.offsetBy(dx: -frame.minX, dy: -frame.minY)
-            let map = ImageMap(generation: generation, visible: visible, scale: finalScale,
+            // Relative to the window where the capture saw it (it may have moved since the area was read).
+            let visible = shown.offsetBy(dx: -windowFrame.minX, dy: -windowFrame.minY)
+            let map = ImageMap(generation: generation, visible: visible, pixels: size,
                                clipped: !shown.insetBy(dx: -1, dy: -1).contains(area))
-            return .success(Shot(url: url, map: map, pixels: size, window: frame.size))
+            return .success(Shot(url: url, map: map, pixels: size, window: windowFrame.size))
         }
     }
 
-    private final class Box: @unchecked Sendable { var result: Result<(CGImage, CGFloat, CGRect), Failure>? }
+    private final class Box: @unchecked Sendable { var result: Result<(CGImage, CGRect, CGRect), Failure>? }
 
-    /// The picture, its pixels per point, and the part of `area` it shows (all of it, on one display).
-    private static func grab(window: CGWindowID, pid: pid_t, windows wanted: Set<CGWindowID>, area: CGRect) async -> Result<(CGImage, CGFloat, CGRect), Failure> {
+    /// The picture, the part of `area` it shows, and the window's frame as the capture saw it.
+    private static func grab(window: CGWindowID, pid: pid_t, windows wanted: Set<CGWindowID>, area: CGRect) async -> Result<(CGImage, CGRect, CGRect), Failure> {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let target = content.windows.first(where: { $0.windowID == window }) else { return .failure(.notOnScreen) }
@@ -223,8 +229,10 @@ enum HandsShot {
             config.showsCursor = false
             config.captureResolution = .best
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            // The picture may come back at a slightly different size: masks follow the real one.
-            return .success((image, CGFloat(image.width) / max(1, local.width), shown))
+            // A window that moved since its area was read: the area no longer shows what was asked for.
+            guard target.frame.insetBy(dx: -2, dy: -2).contains(area) else { return .failure(.failed) }
+            // The picture may come back at a slightly different size: masks and the map follow the real one.
+            return .success((image, shown, target.frame))
         } catch {
             return .failure(CGPreflightScreenCaptureAccess() ? .failed : .screenRecording)
         }

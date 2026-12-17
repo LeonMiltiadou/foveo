@@ -19,23 +19,26 @@ enum HandsTargets {
     /// nothing (an empty name or text, a ref).
     static func grader(_ target: JSONObject) -> ((HandsNode) -> Grade?)? {
         let mode = HandsText.Mode(target["match"])
+        // A regular expression that does not compile, or could run away, matches nothing and proves nothing.
+        if mode == .regex, HandsText.regex(target.string("name") + target.string("value") + target.string("text")) == nil { return nil }
         if let role = target["role"] as? String {
             let roles = roles(role)
             if let value = target["value"] as? String {
                 let want = HandsText.normalize(value)
                 return { node in
-                    guard roles.contains(node.role), !node.secure, let have = node.valueText else { return nil }
-                    if mode != .regex, HandsText.normalize(have) == want { return .exact }
-                    return HandsText.matches(have, value, mode: mode) ? .partial : nil
+                    guard roles.contains(node.role), !node.secure, let have = node.valueText,
+                          HandsText.matches(have, value, mode: mode) else { return nil }
+                    // The mode decides what matches; an equal value then ranks first.
+                    return HandsText.normalize(have) == want ? .exact : .partial
                 }
             }
             let name = target.string("name")
             let want = HandsText.normalize(name)
             guard !want.isEmpty else { return nil }
             return { node in
-                guard roles.contains(node.role) else { return nil }
-                if mode != .regex, HandsText.normalize(node.name) == want { return .exact }
-                return HandsText.matches(node.name, name, mode: mode, either: true) ? .partial : nil
+                guard roles.contains(node.role), HandsText.normalize(node.name) == want && (mode == .contains || mode == .exact)
+                        || HandsText.matches(node.name, name, mode: mode, either: true) else { return nil }
+                return HandsText.normalize(node.name) == want ? .exact : .partial
             }
         }
         let text = target.string("text")

@@ -108,9 +108,20 @@ enum HandsText {
     private static let regexLock = NSLock()
     nonisolated(unsafe) private static var regexCache = [String: NSRegularExpression?]()
 
-    /// A regex of at most 200 characters, compiled once; nil when it does not compile.
+    /// Patterns that can run for minutes on a short string: a quantified group that holds a quantifier or an
+    /// alternation ((a+)+, (a|aa)*), and back-references. The same rule as Foveo for Chrome.
+    static func runaway(_ pattern: String) -> Bool {
+        pattern.range(of: #"\([^()]*[+*}|][^()]*\)\s*[+*{]"#, options: .regularExpression) != nil
+            || pattern.range(of: #"\\[1-9]"#, options: .regularExpression) != nil
+    }
+
+    /// The most text a regular expression is tested against, and for how long.
+    static let regexText = 20_000
+    static let regexBudget: TimeInterval = 0.05
+
+    /// A regex of at most 200 characters, compiled once; nil when it does not compile or could run away.
     static func regex(_ pattern: String) -> NSRegularExpression? {
-        guard pattern.count <= 200 else { return nil }
+        guard pattern.count <= 200, !runaway(pattern) else { return nil }
         return regexLock.withLock {
             if let cached = regexCache[pattern] { return cached }
             let compiled = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
@@ -137,8 +148,14 @@ enum HandsText {
             return numbers(haystack).contains(need)
         case .regex:
             guard let pattern = regex(want) else { return false }
-            let have = normalized(haystack)
-            return pattern.firstMatch(in: have, range: NSRange(have.startIndex..., in: have)) != nil
+            let have = String(normalized(haystack).prefix(regexText))
+            // Bounded in time too: a search past its budget is no match.
+            var found = false
+            let end = Date().addingTimeInterval(regexBudget)
+            pattern.enumerateMatches(in: have, options: [.reportProgress], range: NSRange(have.startIndex..., in: have)) { result, _, stop in
+                if result != nil { found = true; stop.pointee = true } else if Date() > end { stop.pointee = true }
+            }
+            return found
         }
     }
 

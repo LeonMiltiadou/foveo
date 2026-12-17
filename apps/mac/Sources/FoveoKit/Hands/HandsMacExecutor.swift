@@ -100,6 +100,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private var chromiumChecked = [pid_t: Bool]()
     /// The latest look's image of each window: how its pixels map onto the window, for space image.
     private var imageMaps = [CGWindowID: HandsShot.ImageMap]()
+    /// The image map a pointer step was read with: the same one classifies, rechecks and dispatches it, so a
+    /// look taken meanwhile never moves where a pixel lands.
+    private var stepImageMap: HandsShot.ImageMap?
+    /// A selection the plan made itself, current as the step starts: a key that types over it may shorten the text.
+    private var stepSelection: SelectionMark?
+    /// Waking a Chromium app and putting it back to sleep at session end never interleave.
+    private let chromiumLock = NSLock()
     private var current: String?
     private var earlyStop = [String: String]()
     private let stateLock = NSLock()
@@ -527,7 +534,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if let stop = HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
         // A window the session tucked away comes back before anything else (a preview never moves anything).
         let activated = !info.onScreen && bringForward && activateWindow(pid: info.pid, window: info.id, element: nil, allowed: allowed)
-        let woke = wake(info.pid)
+        // A preview changes nothing, so it never switches an app's page accessibility on.
+        let woke = bringForward && wake(info.pid)
         let found: (AXUIElement, String)? = Self.onOwner(info.pid) {
             guard let element = HandsWindows.element(for: info.id, pid: info.pid) else { return nil }
             HandsAX.setTimeout(element)
@@ -617,6 +625,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// True when Foveo switched it on just now.
     @discardableResult
     private func wake(_ pid: pid_t) -> Bool {
+        chromiumLock.lock()
+        defer { chromiumLock.unlock() }
         guard pid != getpid(), stateLock.withLock({ () -> Bool in
             guard chromiumChecked[pid] == nil else { return false }
             chromiumChecked[pid] = false
@@ -658,6 +668,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// The session ended: AXManualAccessibility off again in every app Foveo switched it on in (an app that
     /// ignores the reset keeps it until it quits). Apps something else switched on were never listed.
     private func sleepChromium() {
+        chromiumLock.lock()
+        defer { chromiumLock.unlock() }
         let woken = stateLock.withLock { () -> [pid_t] in
             defer { chromiumWoken.removeAll(); chromiumChecked.removeAll() }
             return Array(chromiumWoken.keys)
@@ -865,7 +877,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let title = HandsAX.string(bound.window, kAXTitleAttribute) ?? bound.title
         var header = "window \"\(HandsAX.clean(title, 80))\" (\(bound.app)) [window:\(bound.id)]"
         if let size = sizeNow(bound) { header += " \(Int(size.width.rounded()))×\(Int(size.height.rounded())) pt" }
-        let want = find.map { HandsAX.clean($0) }
+        let want = find.flatMap { HandsText.normalize($0).isEmpty ? nil : $0 }
         let state = OutlineState(focused: HandsAX.focusedElement(pid: bound.pid), browser: Self.webBrowsers.contains(bound.bundle), match: match)
         var overlays = [AXUIElement]()
         let menus = scope == nil ? Array(menusNow(bound).prefix(2)) : []
@@ -1291,7 +1303,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let limit = 1200
         // Nothing to look around (a ref no look gave, a step with no target) and nothing near: a short outline,
         // so the agent still has fresh refs to carry on with.
-        let placed = node != nil || ref.map { r in refsLock.withLock { refs.current(r) != nil || refs.parent(r) != nil } } == true
+        // Only ever this window: a ref from another window says nothing about it.
+        let (refElement, refParent) = ref.map { r in refsLock.withLock { (refs.current(r)?.element, refs.parent(r)) } } ?? (nil, nil)
+        let ownElement = refElement.flatMap { belongs($0, to: bound) ? $0 : nil }
+        let ownParent = refParent.flatMap { belongs($0, to: bound) ? $0 : nil }
+        let placed = node != nil || ownElement != nil || ownParent != nil
         if !placed, near.isEmpty {
             let text = outlineNow(bound, scope: nil, find: nil, full: false, maxChars: limit).text
             return text.count <= limit ? text : String(text.prefix(limit))
@@ -1306,8 +1322,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         refsLock.lock()
         defer { refsLock.unlock() }
         // Where to look around: the control itself, or where a gone ref's control last was.
-        let element = node?.element ?? ref.flatMap { refs.current($0)?.element }
-        let parent: AXUIElement? = element.flatMap { HandsAX.attribute($0, kAXParentAttribute).map { $0 as! AXUIElement } } ?? ref.flatMap { refs.parent($0) }
+        let element = node?.element ?? ownElement
+        let parent: AXUIElement? = element.flatMap { HandsAX.attribute($0, kAXParentAttribute).map { $0 as! AXUIElement } } ?? ownParent
         if let parent, !HandsAX.isGone(parent) {
             var chain = [String]()
             var up: AXUIElement? = parent
@@ -1358,7 +1374,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if case .success = resolveRefNow(ref, in: bound) { return .present }
             return .absent
         }
-        guard let matches = Self.presence(target) else { return .absent }
+        // A target that can match nothing (an invalid regex) can never prove something gone.
+        guard let matches = Self.presence(target) else { return .unknown }
         guard case .success(let roots) = rootsNow(target, in: bound) else { return .unknown }
         let need = (target["nth"] as? Int ?? 0) + 1
         var count = 0
@@ -1623,7 +1640,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         defer {
             gate.end()
-            stateLock.withLock { current = nil }
+            stateLock.withLock {
+                current = nil
+                stepImageMap = nil
+                stepSelection = nil
+            }
         }
         report(.touch(agent: command["agent"] as? String))
         let early = stateLock.withLock { earlyStop.removeValue(forKey: planId) }
@@ -1715,6 +1736,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let n = index + 1
             let step = steps[index]
             let verb = step.string("do")
+            stateLock.withLock {
+                stepImageMap = nil
+                stepSelection = planSelection
+            }
 
             if var current = bound {
                 // The binding is re-checked before every step.
@@ -1842,6 +1867,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             var pointerSubmit = false
             var pointerAt: PointerRead?
             if Self.pointerVerbs.contains(verb), let bound {
+                // One picture's map for the whole step: read, any recheck after an Allow, and the gesture itself.
+                stateLock.withLock { stepImageMap = imageMaps[bound.id] }
                 let read = pointerRead(step, bound: bound, bringForward: true)
                 pointerAt = read
                 if let control = read.submit {
@@ -2172,7 +2199,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 break
             }
             if let expect = step["expect"] as? JSONObject, !windowClosed {
-                let failed = bound.map { check(expect, node: node, bound: $0) } ?? "There is no window to check."
+                var failed = bound.map { check(expect, node: node, bound: $0) } ?? "There is no window to check."
+                // A pause while the check was still false is not its answer: wait for Resume and check again (the
+                // step is not repeated). A Stop ends the plan as stopped, never as a failed check.
+                while failed != nil, gate.isPaused, let current = bound {
+                    Thread.sleep(forTimeInterval: 0.03)
+                    if gate.isRunning { failed = check(expect, node: node, bound: current) }
+                }
+                if gate.isStopped { break }
                 if let failed {
                     results[index] = ["i": n, "status": "failed", "ms": ms, "reason": "expect_failed"]
                     stop = ("stopped", "expect_failed", failed, [])
@@ -2209,7 +2243,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if !stop.candidates.isEmpty { parts.append(stop.candidates.joined(separator: "\n")) }
             else if intro.hasSuffix("Fresh refs:") || intro.hasSuffix("these refs:") {
                 if let live {
-                    if command.string("failure_context") == "full" {
+                    if plan.string("failure_context") == "full" {
                         parts.append(outline(live, maxChars: 4800).text)
                     } else {
                         let node = stopNode, ref = stopRef, near = stopNear
@@ -2343,6 +2377,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     struct SelectionMark {
         let element: AXUIElement
         let range: String
+
+        /// How many characters it selects.
+        var length: Int { Int(range.split(separator: ":").last ?? "") ?? 0 }
 
         /// On the owner thread. Nil when nothing is selected there.
         static func read(_ element: AXUIElement) -> SelectionMark? {
@@ -2717,8 +2754,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let end = Date().addingTimeInterval(within)
         while true {
             guard let failed = Self.onOwner(bound.pid, { checkNow(expect, node: node, bound: bound) }) else { return nil }
-            guard Date() < end, gate.isRunning else { return failed }
-            Thread.sleep(forTimeInterval: 0.1)
+            let left = end.timeIntervalSinceNow
+            guard left > 0, gate.isRunning else { return failed }
+            // Never past the budget: the last reading starts before it runs out.
+            Thread.sleep(forTimeInterval: min(0.1, left))
+            guard Date() < end else { return failed }
         }
     }
 
@@ -2749,6 +2789,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
         }
         let mode = HandsText.Mode(expect["match"])
+        // A check must name something to check: a match or a time limit alone holds nothing.
+        guard ["visible", "gone", "text", "url", "value"].contains(where: { expect[$0] != nil }) else {
+            return "The check names nothing to check (visible, gone, text, url or value)."
+        }
         if let text = expect["text"] as? String {
             var found = false
             let cut = HandsAX.walk(bound.window, budget: 0.4) { node, _, _ in
@@ -2888,7 +2932,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // Text a key took away that it was never meant to (Enter over a selected heading), or a text field a
             // typed character took away: stop, and say so.
             let fieldGone = HandsKeys.types(key) && before.focusRole == "textbox" && focusedBefore.map(HandsAX.isGone) == true
-            if HandsObserved.removedText(before: before, after: after, key: key) || fieldGone {
+            // The plan's own selection, typed over: the text may shrink by what was selected, less what went in.
+            let mine = stateLock.withLock { stepSelection }
+            let replaced = mine.flatMap { mark in focusedBefore.map { CFEqual($0, mark.element) } == true ? mark.length : nil } ?? 0
+            if HandsObserved.removedText(before: before, after: after, key: key, replacing: replaced) || fieldGone {
                 let lost = fieldGone ? "removed the text field it typed in" : "took \((before.valueCount ?? 0) - (after.valueCount ?? 0)) characters out of the text"
                 return Outcome(status: "failed", effect: "removed_text", stop: "removed_text",
                                detail: "\(key) \(lost). Undo may bring it back.", interrupted: !gate.isRunning)
@@ -2954,6 +3001,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return until == nil && gone == nil ? Outcome() : Outcome(status: "failed", stop: "wait_timeout")
         case "assert":
             if let failed = check(step["expect"] as? JSONObject ?? [:], node: node, bound: bound) {
+                // A Pause or Stop while it was still false: not a failed check.
+                guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
                 return Outcome(status: "failed", stop: "assert_failed", detail: failed)
             }
             return Outcome()
@@ -3011,9 +3060,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         settle.wait(quiet: quiet)
         let expected = (value as NSString).substring(with: range)
-        var out = HandsAX.string(node.element, kAXSelectedTextAttribute) == expected
+        // The range asked for, holding the text asked for: an earlier selection of the same words is not it.
+        let kept = Self.selectedRange(node.element) == "\(range.location):\(range.length)"
+        var out = kept && HandsAX.string(node.element, kAXSelectedTextAttribute) == expected
             ? Outcome(effect: "confirmed", evidence: "selection_changed")
-            : (Self.selectedRange(node.element) == "\(range.location):\(range.length)" ? Outcome(effect: "unverified")
+            : (kept ? Outcome(effect: "unverified")
                 : Outcome(status: "failed", stop: "step_failed", detail: "The field did not keep the selection."))
         out.focus = node.element
         return out
@@ -3233,7 +3284,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// outside the latest look's picture of it, or with none).
     private func mapPoint(_ x: Double, _ y: Double, space: String, bound: Bound, frame: CGRect) -> CGPoint? {
         guard space == "image" else { return HandsPointer.map(x, y, space: space, in: frame) }
-        guard let map = stateLock.withLock({ imageMaps[bound.id] }), let local = map.point(x, y) else { return nil }
+        guard let map = stateLock.withLock({ stepImageMap ?? imageMaps[bound.id] }), let local = map.point(x, y) else { return nil }
         return HandsPointer.map(Double(local.x), Double(local.y), space: "window", in: frame)
     }
 
@@ -3386,7 +3437,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
         }
         guard let frame = windowFrame(bound) else { return Outcome(status: "failed", stop: "window_hidden") }
-        if space == "image", stateLock.withLock({ imageMaps[bound.id] }) == nil {
+        if space == "image", stateLock.withLock({ stepImageMap ?? imageMaps[bound.id] }) == nil {
             return Outcome(status: "failed", stop: "not_supported",
                            detail: "space image reads pixels of the latest look's picture of this window, and there is none. Look with image true first.")
         }

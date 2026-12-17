@@ -2,7 +2,7 @@
 // Every action waits for the page to settle (mutations quiet, layout done) instead of sleeping.
 
 import type { Evidence, Expect, Near, Point, PointTarget, Space, Step, Target } from '../generated';
-import { digitsOf, normalizeText, numbersIn, regexOf, textMatches, withinOf } from '../match';
+import { normalizeText, numbersIn, REGEX_TEXT, regexOf, textMatches, wantedNumber, withinOf } from '../match';
 import { checkedOf, composedParent, deepActive, fingerprint, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
 import { humanSeq, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, type Resolved } from './refs';
@@ -411,11 +411,20 @@ function valueText(el: Element): string {
   return currentValue(el);
 }
 
-/** A url check: the address equals it (exact), matches it (regex), or contains it. */
+/** A url check: the address equals it (exact), matches it (regex), holds the number (number), or contains it. */
 function urlMatches(href: string, want: string, mode: Expect['match']): boolean {
   if (mode === 'exact') return href === want;
-  if (mode === 'regex') return regexOf(want, '')?.test(href) ?? false;
+  if (mode === 'regex' || mode === 'number') return textMatches(safeDecode(href), want, mode);
   return href === want || href.includes(want);
+}
+
+/** An address as a person reads it (4%2C857 is 4,857); one that does not decode stays as it is. */
+function safeDecode(href: string): string {
+  try {
+    return decodeURIComponent(href);
+  } catch {
+    return href;
+  }
 }
 
 /** Present means one visible match. Ambiguity or a broken scope is never taken as present or gone. */
@@ -443,6 +452,10 @@ function renderedText(limit: number): string {
 
 export function checkExpect(expect: Expect | undefined, el?: Element): string | undefined {
   if (!expect) return undefined;
+  // A match or a time limit alone holds nothing: a check must name something to check.
+  if (!expect.visible && !expect.gone && expect.text === undefined && expect.url === undefined && expect.value === undefined) {
+    return 'the check names nothing to check (visible, gone, text, url or value)';
+  }
   if (expect.visible) {
     const state = presence(expect.visible);
     if (state !== 'present') {
@@ -493,9 +506,9 @@ function findInValue(value: string, text: string, mode: Expect['match'], occurre
   if (mode === 'regex') {
     const re = regexOf(text, 'gi');
     if (!re) return undefined;
-    for (const hit of value.matchAll(re)) if (hit[0]) found.push({ start: hit.index ?? 0, length: hit[0].length });
+    for (const hit of value.slice(0, REGEX_TEXT).matchAll(re)) if (hit[0]) found.push({ start: hit.index ?? 0, length: hit[0].length });
   } else if (mode === 'number') {
-    const wanted = digitsOf(normalizeText(text));
+    const wanted = wantedNumber(text);
     for (const n of numbersIn(value)) if (n.digits === wanted) found.push({ start: n.index, length: n.length });
   } else if (mode === 'exact') {
     if (normalizeText(value) === normalizeText(text)) found.push({ start: 0, length: value.length });
@@ -812,6 +825,8 @@ export async function act(args: ActArgs): Promise<ActOut> {
   }
   if (effect !== 'confirmed') evidence = undefined;
   const failedExpect = 'expect' in step ? await pollExpect(step.expect, el, seq) : undefined;
+  // Read again after the check's wait: the person may have taken over meanwhile, which is a pause, not a failure.
+  if (humanSeq !== seq) return { status: 'ok', effect, acted, interrupted: true };
   if (failedExpect) return { status: 'failed', effect, stop: 'expect_failed', detail: failedExpect, acted, interrupted };
   if (modal && !('expect' in step && step.expect)) {
     stop = 'dialog';

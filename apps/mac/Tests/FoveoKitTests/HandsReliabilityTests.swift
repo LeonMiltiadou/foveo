@@ -150,7 +150,7 @@ struct HandsReliabilityTests {
         #expect(HandsShot.scale(area: window.size, display: 2) * 3000 <= HandsShot.maxSide + 0.001)
         #expect(HandsShot.scale(area: CGSize(width: 400, height: 300), display: 2) == 2)
         // A mask lands where the field is, flipped into Core Graphics' bottom-left pixels.
-        let mask = HandsShot.pixels(CGRect(x: 150, y: 70, width: 100, height: 20), area: CGRect(x: 100, y: 50, width: 400, height: 300), scale: 2, height: 600)
+        let mask = HandsShot.pixels(CGRect(x: 150, y: 70, width: 100, height: 20), area: CGRect(x: 100, y: 50, width: 400, height: 300), scale: CGSize(width: 2, height: 2), height: 600)
         #expect(mask == CGRect(x: 96, y: 600 - 84, width: 208, height: 48))
     }
 

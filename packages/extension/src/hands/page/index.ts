@@ -5,7 +5,7 @@
 import type { Expect, Near, Step, Target } from '../generated';
 import { act, controlsAt, inspect, opensOf, pollExpect, type ActArgs } from './actions';
 import { deepActive, fingerprint } from './dom';
-import { arm, interruptNow, post, watchPointerMoves } from './guard';
+import { arm, humanSeq, interruptNow, post, watchPointerMoves } from './guard';
 import { byRef, currentGen, look, masks, rectForRef, refText, resolveTarget, type LookArgs } from './refs';
 import { bracket, setActionHandler, setCapture, setPill, type PillState } from './ui';
 
@@ -16,7 +16,7 @@ export interface HandsPageApi {
   /** The controls a pointer gesture would press, to classify before it runs. */
   controls: (args: { step: Step }) => ReturnType<typeof controlsAt>;
   /** Polls the check until it holds or its within_ms runs out. */
-  expect: (args: { expect: Expect }) => Promise<{ passed: true } | { passed: false; detail: string }>;
+  expect: (args: { expect: Expect }) => Promise<{ passed: true } | { passed: false; detail: string; interrupted?: boolean }>;
   arm: (args: { on: boolean }) => Promise<boolean>;
   pointer: (args: { on: boolean }) => boolean;
   pill: (args: PillState) => boolean;
@@ -52,8 +52,10 @@ const api: HandsPageApi = {
   act,
   controls: ({ step }) => controlsAt(step),
   expect: async ({ expect }) => {
-    const failed = await pollExpect(expect);
-    return failed ? { passed: false, detail: failed } : { passed: true };
+    const seq = humanSeq;
+    const failed = await pollExpect(expect, undefined, seq);
+    // The person took over while it was still false: that is a pause, not the check's answer.
+    return failed ? { passed: false, detail: failed, ...(humanSeq !== seq ? { interrupted: true } : {}) } : { passed: true };
   },
   arm: async ({ on }) => {
     if (!on) bracket(null);
