@@ -736,10 +736,16 @@ export class HandsHub {
    */
   private followSwitch(): boolean {
     const enabled = this.policy().enabled;
-    if (this.lastEnabled && !enabled) this.humanEnded();
+    if (this.lastEnabled && !enabled) this.switchedOff();
     if (this.lastEnabled === false && enabled) this.cooldownUntil = 0;
     this.lastEnabled = enabled;
     return enabled;
+  }
+
+  /** Hands was turned off (here, or by Foveo for Chrome's leave): the person ended the session. */
+  switchedOff(): void {
+    this.lastEnabled = false;
+    this.humanEnded();
   }
 
   /** Milliseconds the person's End still holds, or 0. */

@@ -650,10 +650,16 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     @discardableResult
     private func followSwitch() -> Bool {
         let enabled = policy.enabled
-        if lastEnabled == true, !enabled { humanEnded() }
+        if lastEnabled == true, !enabled { switchedOff() }
         if lastEnabled == false, enabled { cooldownUntil = .distantPast }
         lastEnabled = enabled
         return enabled
+    }
+
+    /// Hands was turned off (here, or by Foveo for Chrome's leave): the person ended the session.
+    func switchedOff() {
+        lastEnabled = false
+        humanEnded()
     }
 
     /// Milliseconds the person's End still holds, or 0.
@@ -1426,8 +1432,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             // A leave from a token replaced while its body was in flight must not turn off the newer enrollment.
             guard request.revalidate?() ?? true else { throw HandsError(401, "unauthorized", "This executor token was replaced.") }
             if enabled { try policy.write(["enabled": false], store: tokens.store) }
-            // The person turned Hands off in Chrome: that ends the session too.
-            sync { humanEnded() }
+            // The person turned Hands off in Chrome: that ends the session too, until Hands is turned on again.
+            sync { switchedOff() }
             stopAll()
             if principal.kind != .admin { try tokens.revoke(id: principal.id) }
             return .response(Self.response(200, ["ok": true, "enabled": false]))

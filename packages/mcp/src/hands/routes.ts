@@ -230,8 +230,8 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
       // A leave from a token replaced while its body was in flight must not turn off the newer enrollment.
       if (principal.valid && !principal.valid()) throw new HandsError(401, 'unauthorized', 'This executor token was replaced.');
       if (hub.policy().enabled) writePolicy(ctx.store, { enabled: false });
-      // The person turned Hands off in Chrome: that ends the session too.
-      hub.humanEnded();
+      // The person turned Hands off in Chrome: that ends the session too, until Hands is turned on again.
+      hub.switchedOff();
       hub.stopAll();
       if (principal.kind === 'token') tokens.revoke(principal.id);
       return send(res, 200, { ok: true, enabled: false });

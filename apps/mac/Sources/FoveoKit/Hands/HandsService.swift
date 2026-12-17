@@ -263,12 +263,17 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
         }
     }
 
+    /// Stops polling and cancels what is in flight. The session itself is invalidated only on deinit: a late
+    /// result or event (the session bar keeps reporting) must never start a task on an invalidated session,
+    /// which raises an uncaught exception.
     func stop() {
         lock.withLock { running = false }
         task?.cancel()
         watcher?.cancel()
-        session.invalidateAndCancel()
+        session.getAllTasks { $0.forEach { $0.cancel() } }
     }
+
+    deinit { session.invalidateAndCancel() }
 
     private var isRunning: Bool { lock.withLock { running } }
 
@@ -281,6 +286,7 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
     }
 
     private func request(_ path: String, method: String = "GET", body: JSONObject? = nil) throws -> URLRequest {
+        guard isRunning else { throw CancellationError() }
         let token = try lock.withLock({ self.token }) ?? mint()
         var request = URLRequest(url: base.appendingPathComponent(path))
         if path.contains("?") { request = URLRequest(url: URL(string: base.absoluteString + path)!) }
