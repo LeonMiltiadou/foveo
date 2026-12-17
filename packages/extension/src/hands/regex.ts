@@ -39,15 +39,30 @@ function canon(c: number): number {
   return c >= 128 && u < 128 ? c : u;
 }
 
-/** A set test that ignores case: the unit itself, or another unit that folds to the same one. */
+/** Every unit that folds to a given canonical unit, built once (one pass over the 65,536 UTF-16 units). */
+let foldGroups: Map<number, number[]> | undefined;
+
+function sameCase(c: number): number[] {
+  if (!foldGroups) {
+    foldGroups = new Map();
+    for (let unit = 0; unit < 0x10000; unit += 1) {
+      const up = canon(unit);
+      if (up === unit) continue;
+      const group = foldGroups.get(up) ?? [];
+      group.push(unit);
+      foldGroups.set(up, group);
+    }
+  }
+  const up = canon(c);
+  return [up, ...(foldGroups.get(up) ?? [])];
+}
+
+/**
+ * A set test that ignores case, as JavaScript's /i does: the unit itself, or any unit that folds to the same
+ * canonical unit (ς, σ and Σ alike).
+ */
 function folded(test: (c: number) => boolean): (c: number) => boolean {
-  return (c) => {
-    if (test(c)) return true;
-    const up = canon(c);
-    if (up !== c && test(up)) return true;
-    const low = String.fromCharCode(c).toLowerCase();
-    return low.length === 1 && low.charCodeAt(0) !== c && canon(low.charCodeAt(0)) === up && test(low.charCodeAt(0));
-  };
+  return (c) => test(c) || sameCase(c).some((other) => other !== c && test(other));
 }
 
 class Parser {
@@ -165,7 +180,11 @@ class Parser {
     this.i += 1;
     const simple: Record<string, number> = { n: 10, r: 13, t: 9, f: 12, v: 11 };
     if (e in simple) return simple[e];
-    if (e === '0' && !isDigit(this.p.charCodeAt(this.i))) return 0;
+    if (e === '0') {
+      // \0 alone is NUL; \012 is an octal escape, which this matcher does not read.
+      if (isDigit(this.p.charCodeAt(this.i))) throw new Unsupported();
+      return 0;
+    }
     if (/[1-9]|k|c|p|P/.test(e)) throw new Unsupported();
     const hex = e === 'x' ? 2 : e === 'u' ? 4 : 0;
     if (hex) {

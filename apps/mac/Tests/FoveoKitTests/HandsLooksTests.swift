@@ -76,6 +76,31 @@ struct HandsLooksTests {
         // More gone than was selected: still removed text.
         let shorter = HandsObserved(focus: "f", valueCount: 4, focusRole: "textbox")
         #expect(HandsObserved.removedText(before: before, after: shorter, key: "x", replacing: 5))
+        // Counted in UTF-16 units, as the selection is: "😀abcde" (7) with the emoji selected (2), then "x".
+        let emoji = HandsObserved(focus: "f", valueCount: "😀abcde".utf16.count, focusRole: "textbox")
+        #expect(!HandsObserved.removedText(before: emoji, after: HandsObserved(focus: "f", valueCount: "xabcde".utf16.count, focusRole: "textbox"),
+                                           key: "x", replacing: 2))
+        #expect(HandsObserved.removedText(before: emoji, after: HandsObserved(focus: "f", valueCount: "xbcde".utf16.count, focusRole: "textbox"),
+                                          key: "x", replacing: 2))
+    }
+
+    @Test func aRegexThatCannotReadAllTheTextDecidesNothing() {
+        let long = String(repeating: "a", count: 20_000) + "needle"
+        // Too long to search: neither found nor proven absent, and never a made-up end for $.
+        #expect(HandsText.regexSearch(long, "needle$") == nil)
+        #expect(HandsText.regexSearch(String(repeating: "a", count: 20_001), "^a+$") == nil)
+        #expect(!HandsText.matches(long, "needle$", mode: .regex))
+        #expect(HandsText.regexSearch("short needle", "needle$") == true)
+        #expect(HandsText.regexSearch("short", "needle") == false)
+        // A control the search could not decide keeps a regex target from being called gone.
+        let field = node("AXTextField", "", value: long)
+        let target: JSONObject = ["role": "textbox", "value": "needle$", "match": "regex"]
+        #expect(HandsMacExecutor.presence(target)?(field) == false)
+        #expect(HandsTargets.undecided(target)?(field) == true)
+        #expect(HandsTargets.undecided(target)?(node("AXTextField", "", value: "short")) == false)
+        #expect(HandsTargets.undecided(["role": "textbox", "value": "x"]) == nil)
+        // An octal escape reads like a back-reference: refused.
+        #expect(HandsText.regex(#"\012"#) == nil)
     }
 
     @Test func theOtherModesCompareWhatTheyShould() {
@@ -200,6 +225,25 @@ struct HandsLooksTests {
         // Far older than any look kept: stale whatever it says.
         for _ in 0..<70 { refs.nextGeneration() }
         #expect((try? refs.resolve(first, read: { _ in named("Clear") }).get()) == nil)
+    }
+
+    @Test func anOldRefNeverRewritesWhatTheCurrentLookRecorded() {
+        let refs = HandsRefs()
+        refs.nextGeneration()
+        let element = AXUIElementCreateApplication(95_003)
+        let named = { (name: String) in
+            HandsNode(element: element, axRole: "AXButton", subrole: "", role: "button", name: name, value: nil, enabled: true, focused: false,
+                      frame: nil, identifier: "", children: [], titleElement: nil)
+        }
+        let first = refs.register(named("Clear"))
+        for _ in 0..<5 { refs.nextGeneration() }
+        // The current look lists the same element as "Clear all".
+        let current = refs.register(named("Clear all"))
+        // It says "Clear" again: the old ref is stale (the current look has its own record), and the current
+        // ref still answers to "Clear all".
+        #expect((try? refs.resolve(first, read: { _ in named("Clear") }).get()) == nil)
+        #expect((try? refs.resolve(current, read: { _ in named("Clear") }).get()) == nil)
+        #expect((try? refs.resolve(current, read: { _ in named("Clear all") }).get()) != nil)
     }
 
     @Test func nearRanksMenusFirstThenCloseNames() {

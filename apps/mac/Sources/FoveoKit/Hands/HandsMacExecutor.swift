@@ -1380,11 +1380,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         guard let matches = Self.presence(target) else { return .unknown }
         guard case .success(let roots) = rootsNow(target, in: bound) else { return .unknown }
         let need = (target["nth"] as? Int ?? 0) + 1
+        let undecided = HandsTargets.undecided(target)
         var count = 0
         var cut = false
         for root in roots where count < need {
             let partial = HandsAX.walk(root, budget: 0.4) { node, _, _ in
-                if matches(node) { count += 1 }
+                if matches(node) {
+                    count += 1
+                } else if undecided?(node) == true {
+                    // A regex that could not read all of this control's text: it may be the one, so not gone.
+                    cut = true
+                }
                 return count < need
             }
             cut = cut || partial
@@ -1719,20 +1725,30 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if let bound { menuWatch.watch(bound.pid) }
         defer { menuWatch.stop() }
 
-        while stop == nil, cursor < steps.count {
-            if gate.isPaused {
+        /// While paused: the pill offers Resume (said once), for at most nine minutes, then carrying on. False when
+        /// the pause ran out and stopped the plan.
+        func holdWhilePaused() -> Bool {
+            while gate.isPaused {
                 if pausedAt == nil {
                     pausedAt = Date()
                     paused(byYou: gate.current == .pausedByYou)
                 }
                 Thread.sleep(forTimeInterval: 0.03)
-                if let since = pausedAt, Date().timeIntervalSince(since) > 9 * 60 { gate.stop(byYou: false, .agent); stop = ("stopped", "pause_timeout", nil, []) }
-                continue
+                if let since = pausedAt, Date().timeIntervalSince(since) > 9 * 60 {
+                    gate.stop(byYou: false, .agent)
+                    stop = ("stopped", "pause_timeout", nil, [])
+                    return false
+                }
             }
             if pausedAt != nil {
                 pausedAt = nil
                 acting(intent, "Carrying on", cursor + 1, of: steps.count)
             }
+            return true
+        }
+
+        while stop == nil, cursor < steps.count {
+            guard holdWhilePaused() else { break }
             if gate.isStopped { break }
             let index = cursor
             let n = index + 1
@@ -1870,8 +1886,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             var pointerAt: PointerRead?
             if Self.pointerVerbs.contains(verb), let bound {
                 // One picture's map for the whole step: read, any recheck after an Allow, and the gesture itself.
-                stateLock.withLock { stepImageMap = .some(imageMaps[bound.id]) }
-                let read = pointerRead(step, bound: bound, bringForward: true)
+                let captured = stateLock.withLock { () -> HandsShot.ImageMap?? in
+                    stepImageMap = .some(imageMaps[bound.id])
+                    return stepImageMap
+                }
+                let read = pointerRead(step, bound: bound, bringForward: true, captured: captured)
                 pointerAt = read
                 if let control = read.submit {
                     pointerSubmit = true
@@ -2004,7 +2023,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if askedNow, closedMenuItem == nil, let bound {
                 var changed = false
                 if Self.pointerVerbs.contains(verb) {
-                    changed = pointerRead(step, bound: bound, bringForward: false).signature != pointerAt?.signature
+                    changed = pointerRead(step, bound: bound, bringForward: false, captured: stateLock.withLock { stepImageMap }).signature
+                        != pointerAt?.signature
                 } else if let target = step["target"] as? JSONObject {
                     switch resolve(target, in: bound) {
                     case .node(let found, _):
@@ -2074,6 +2094,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             gate.acting.value = 0
             gate.pointerInFlight.value = 0
+            // A check or a wait acts on nothing: one a Pause cut short runs again from the start once the plan
+            // runs (a Stop ends it at the top of the loop), never counted as done.
+            if outcome.interrupted, verb == "assert" || verb == "wait", gate.isRunning || gate.isPaused || gate.isStopped { continue }
             // A step that closed its own dialog (TextEdit's Open panel, New Document) while the same app brought
             // up a new document window: the plan carries on there instead of ending with "window closed".
             // A step meant to close its window (Meta+w, Meta+q, the Close button) that did so cleanly is done:
@@ -2205,12 +2228,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 // A pause while the check was still false is not its answer: wait for Resume and check again (the
                 // step is not repeated). A Stop ends the plan as stopped, never as a failed check.
                 while checked.failed != nil, checked.interrupted, let current = bound {
-                    while gate.isPaused { Thread.sleep(forTimeInterval: 0.03) }
+                    // Paused as the run loop is: Resume offered, the same nine-minute limit.
+                    guard holdWhilePaused() else { break }
                     // Only a running plan reads again: stopped (or anything else) ends here.
                     guard gate.isRunning else { break }
                     checked = checking(expect, node: node, bound: current)
                 }
-                if gate.isStopped { break }
+                if gate.isStopped || stop != nil { break }
                 let failed = checked.failed
                 if let failed {
                     results[index] = ["i": n, "status": "failed", "ms": ms, "reason": "expect_failed"]
@@ -3309,10 +3333,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var signature: [String] { hits.map(\.signature) + [frame.map { "\($0.minX),\($0.minY),\($0.width),\($0.height)" } ?? "-"] }
     }
 
-    /// The picture map a step's points use: the one captured when the step was classified, even when that was
-    /// none, so a look that lands mid-step never moves the point; outside a pointer step, the latest look's.
-    private func imageMap(_ bound: Bound) -> HandsShot.ImageMap? {
-        stateLock.withLock { Self.imageMap(captured: stepImageMap, latest: imageMaps[bound.id]) }
+    /// The picture map a step's points use: the one the running step captured when it was classified (passed in,
+    /// even when that was none, so a look that lands mid-step never moves the point); with none passed (a
+    /// preview), this window's latest look's.
+    private func imageMap(_ bound: Bound, captured: HandsShot.ImageMap??) -> HandsShot.ImageMap? {
+        stateLock.withLock { Self.imageMap(captured: captured, latest: imageMaps[bound.id]) }
     }
 
     static func imageMap(captured: HandsShot.ImageMap??, latest: HandsShot.ImageMap?) -> HandsShot.ImageMap? {
@@ -3322,9 +3347,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// A point in the step's space as global display points, or nil outside the window (or, in space image,
     /// outside the latest look's picture of it, or with none).
-    private func mapPoint(_ x: Double, _ y: Double, space: String, bound: Bound, frame: CGRect) -> CGPoint? {
+    private func mapPoint(_ x: Double, _ y: Double, space: String, bound: Bound, frame: CGRect, captured: HandsShot.ImageMap??) -> CGPoint? {
         guard space == "image" else { return HandsPointer.map(x, y, space: space, in: frame) }
-        guard let map = imageMap(bound), let local = map.point(x, y) else { return nil }
+        guard let map = imageMap(bound, captured: captured), let local = map.point(x, y) else { return nil }
         return HandsPointer.map(Double(local.x), Double(local.y), space: "window", in: frame)
     }
 
@@ -3334,7 +3359,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return CGGetDisplaysWithPoint(point, 0, nil, &count) == .success && count > 0
     }
 
-    private func pointerRead(_ step: JSONObject, bound: Bound, bringForward: Bool) -> PointerRead {
+    private func pointerRead(_ step: JSONObject, bound: Bound, bringForward: Bool, captured: HandsShot.ImageMap?? = nil) -> PointerRead {
         let verb = step.string("do")
         let space = step["space"] as? String ?? "normalized"
         var frame = windowFrame(bound)
@@ -3359,7 +3384,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     read.hits.append(HitReport(submitName: ""))
                     continue
                 }
-                guard let point = mapPoint(x, y, space: space, bound: bound, frame: frame) else { continue }
+                guard let point = mapPoint(x, y, space: space, bound: bound, frame: frame, captured: captured) else { continue }
                 let hit = Self.onOwner(bound.pid) { hitAt(point, pid: bound.pid) }
                 read.hits.append(hit)
                 if read.submit == nil { read.submit = hit.submitName }
@@ -3477,13 +3502,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
         }
         guard let frame = windowFrame(bound) else { return Outcome(status: "failed", stop: "window_hidden") }
-        if space == "image", imageMap(bound) == nil {
+        // The map this step was classified with (gestures run only inside a run's pointer step).
+        let captured = stateLock.withLock { stepImageMap }
+        if space == "image", imageMap(bound, captured: captured) == nil {
             return Outcome(status: "failed", stop: "not_supported",
                            detail: "space image reads pixels of the latest look's picture of this window, and there is none. Look with image true first.")
         }
 
         func mapped(_ value: Any?) -> CGPoint? {
-            if let (x, y) = HandsPointer.coordinates(value) { return mapPoint(x, y, space: space, bound: bound, frame: frame) }
+            if let (x, y) = HandsPointer.coordinates(value) { return mapPoint(x, y, space: space, bound: bound, frame: frame, captured: captured) }
             guard let target = value as? JSONObject, case .node(let node, _) = resolve(target, in: bound), let box = node.frame,
                   frame.contains(CGPoint(x: box.midX, y: box.midY)) else { return nil }
             return CGPoint(x: box.midX, y: box.midY)
@@ -3491,7 +3518,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var anchors = [CGPoint]()
         switch verb {
         case "click_at":
-            guard let point = mapPoint(HandsValidator.number(step["x"]) ?? -1, HandsValidator.number(step["y"]) ?? -1, space: space, bound: bound, frame: frame) else {
+            guard let point = mapPoint(HandsValidator.number(step["x"]) ?? -1, HandsValidator.number(step["y"]) ?? -1, space: space, bound: bound,
+                                       frame: frame, captured: captured) else {
                 return Outcome(status: "failed", stop: "out_of_bounds")
             }
             anchors = [point]

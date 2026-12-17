@@ -484,7 +484,9 @@ final class HandsRefs {
         guard let seen = fingerprints[gen]?[number] else {
             // Its look was let go: the same element, alive and saying what that look saw it say, is still that
             // control. Anything else (renamed since, or a look too old to remember) is stale.
-            guard fingerprints[gen] == nil, let then = archived[gen]?[number], let node = read(element), node.fingerprint == then else {
+            // The current look already lists it under its own ref: that look's record stands, and this ref is stale.
+            guard fingerprints[gen] == nil, fingerprints[generation]?[number] == nil, let then = archived[gen]?[number],
+                  let node = read(element), node.fingerprint == then else {
                 return .failure(.staleRef)
             }
             fingerprints[generation, default: [:]][number] = then

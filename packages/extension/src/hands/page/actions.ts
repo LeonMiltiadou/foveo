@@ -2,7 +2,7 @@
 // Every action waits for the page to settle (mutations quiet, layout done) instead of sleeping.
 
 import type { Evidence, Expect, Near, Point, PointTarget, Space, Step, Target } from '../generated';
-import { textMatches, withinOf } from '../match';
+import { regexOf, textMatches, withinOf } from '../match';
 import { checkedOf, composedParent, deepActive, fingerprint, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
 import { humanSeq, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, type Resolved } from './refs';
@@ -429,6 +429,11 @@ function safeDecode(href: string): string {
 
 /** Present means one visible match. Ambiguity or a broken scope is never taken as present or gone. */
 function presence(target: Target): 'present' | 'gone' | 'unsure' {
+  // A pattern that is refused or does not compile matches nothing, so it proves nothing gone.
+  if ('match' in target && target.match === 'regex') {
+    const pattern = 'name' in target ? target.name : 'value' in target ? target.value : 'text' in target ? target.text : '';
+    if (!regexOf(pattern)) return 'unsure';
+  }
   const found = resolveTarget(target);
   if (found.ok) return isVisible(found.el) ? 'present' : 'gone';
   // A search cut short proves nothing either way.
@@ -743,9 +748,14 @@ export async function act(args: ActArgs): Promise<ActOut> {
           return unsupported;
         }
         acted = true;
-        effect = el.selectionStart === range.start && el.selectionEnd === range.start + range.length ? 'confirmed' : 'unverified';
+        // The same place holding the same text as before focus: a focus handler that rewrote the field is not
+        // what was asked for.
+        const kept = el.selectionStart === range.start && el.selectionEnd === range.start + range.length;
+        const same = el.value.slice(range.start, range.start + range.length) === value.slice(range.start, range.start + range.length);
+        effect = kept && same ? 'confirmed' : 'unverified';
         if (effect !== 'confirmed') {
-          return { status: 'failed', stop: 'step_failed', detail: 'The field did not keep the selection.', acted, interrupted: humanSeq !== seq };
+          const detail = kept ? 'The field changed its text when it took focus; nothing was typed.' : 'The field did not keep the selection.';
+          return { status: 'failed', stop: 'step_failed', detail, acted, interrupted: humanSeq !== seq };
         }
         evidence = 'selection_changed';
         break;

@@ -48,6 +48,24 @@ enum HandsTargets {
         }
     }
 
+    /// For a regex target: whether a control is one the search could not decide (its text too long, or the search
+    /// out of time). Such a control may still be the one wanted, so it never lets a check call the target gone.
+    /// Nil for other modes, where every comparison decides.
+    static func undecided(_ target: JSONObject) -> ((HandsNode) -> Bool)? {
+        guard HandsText.Mode(target["match"]) == .regex else { return nil }
+        let open = { (have: String?, want: String) in have.map { HandsText.regexSearch($0, want) == nil } ?? false }
+        if let role = target["role"] as? String {
+            let roles = roles(role)
+            if let value = target["value"] as? String {
+                return { node in roles.contains(node.role) && !node.secure && open(node.valueText, value) }
+            }
+            let name = target.string("name")
+            return { node in roles.contains(node.role) && open(node.name, name) }
+        }
+        let text = target.string("text")
+        return { node in open(node.name, text) || open(node.valueText, text) }
+    }
+
     /// What a name, value or text target asked for, as a step that found nothing reports it.
     static func wanted(_ target: JSONObject) -> JSONObject? {
         guard target["ref"] == nil else { return nil }

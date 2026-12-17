@@ -76,7 +76,8 @@ export function runaway(pattern: string): boolean {
   while (i < p.length) {
     const c = p[i];
     if (c === '\\') {
-      if (i + 1 < p.length && (/[1-9]/.test(p[i + 1]) || p[i + 1] === 'k')) return true;
+      // A back-reference, or an octal escape (\012) that reads like one.
+      if (i + 1 < p.length && (/[1-9]/.test(p[i + 1]) || p[i + 1] === 'k' || (p[i + 1] === '0' && /[0-9]/.test(p[i + 2] ?? '')))) return true;
       i += 2;
       continue;
     }
@@ -145,7 +146,12 @@ export function regexOf(pattern: string): LinearRegex | undefined {
  * must be inside what is there, as a check's text is.
  */
 export function textMatches(have: string, want: string, mode: Match = 'contains', names = false): boolean {
-  if (mode === 'regex') return regexOf(want)?.test(normalizeText(have).slice(0, REGEX_TEXT)) ?? false;
+  if (mode === 'regex') {
+    // Never a prefix: cutting the text would make up an end for $ to match. Longer text is not read, so it
+    // never matches (and the check says so instead of passing on part of it).
+    const text = normalizeText(have);
+    return text.length <= REGEX_TEXT && (regexOf(want)?.test(text) ?? false);
+  }
   const h = normalizeText(have);
   const w = normalizeText(want);
   if (mode === 'exact') return h === w;

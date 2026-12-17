@@ -119,7 +119,9 @@ enum HandsText {
         while i < p.count {
             let c = p[i]
             if c == "\\" {
-                if i + 1 < p.count, p[i + 1].isNumber && p[i + 1] != "0" || p[i + 1] == "k" { return true }
+                // A back-reference, or an octal escape (\012) that reads like one.
+                if i + 1 < p.count, p[i + 1].isNumber && p[i + 1] != "0" || p[i + 1] == "k"
+                    || p[i + 1] == "0" && i + 2 < p.count && p[i + 2].isNumber { return true }
                 i += 2
                 continue
             }
@@ -192,16 +194,30 @@ enum HandsText {
             guard let need = numbers(want).first else { return false }
             return numbers(haystack).contains(need)
         case .regex:
-            guard let pattern = regex(want) else { return false }
-            let have = String(normalized(haystack).prefix(regexText))
-            // Bounded in time too: a search past its budget is no match.
-            var found = false
-            let end = Date().addingTimeInterval(regexBudget)
-            pattern.enumerateMatches(in: have, options: [.reportProgress], range: NSRange(have.startIndex..., in: have)) { result, _, stop in
-                if result != nil { found = true; stop.pointee = true } else if Date() > end { stop.pointee = true }
-            }
-            return found
+            return regexSearch(haystack, want) ?? false
         }
+    }
+
+    /// A regex search, bounded: true found, false searched all of it and found nothing, nil could not tell (the
+    /// pattern is refused or does not compile, the text is longer than `regexText`, or the search ran past its
+    /// time budget). Nil proves neither that something is there nor that it is gone.
+    static func regexSearch(_ haystack: String, _ want: String) -> Bool? {
+        guard let pattern = regex(want) else { return nil }
+        let have = normalized(haystack)
+        // Never a prefix: cutting the text would make up an end for $ to match.
+        guard have.utf16.count <= regexText else { return nil }
+        var found = false, cut = false
+        let end = Date().addingTimeInterval(regexBudget)
+        pattern.enumerateMatches(in: have, options: [.reportProgress], range: NSRange(have.startIndex..., in: have)) { result, _, stop in
+            if result != nil {
+                found = true
+                stop.pointee = true
+            } else if Date() > end {
+                cut = true
+                stop.pointee = true
+            }
+        }
+        return found ? true : cut ? nil : false
     }
 
     /// Levenshtein distance, capped: past `limit` it stops counting.
