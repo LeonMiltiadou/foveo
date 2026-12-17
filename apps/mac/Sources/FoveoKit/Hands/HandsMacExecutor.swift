@@ -2759,22 +2759,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Resume that lands right after is never mistaken for the check's answer).
     private func checking(_ expect: JSONObject, node: HandsNode?, bound: Bound) -> (failed: String?, interrupted: Bool) {
         let within = Double(min(max(expect["within_ms"] as? Int ?? 3000, 0), 10_000)) / 1000
-        return Self.poll(within: within, running: { gate.isRunning }, pauses: { gate.pauses.value }) {
+        return Self.poll(within: within, observe: { let now = gate.observe(); return (now.state == .running, now.pauses) }) {
             Self.onOwner(bound.pid, { checkNow(expect, node: node, bound: bound) })
         }
     }
 
     /// Read until `read` returns nil (the check holds) or `within` seconds run out. A check still false when
     /// any Pause came while it ran (even one Resumed already, or one that let the budget run out) or the plan
-    /// stopped is `interrupted`, never a failed check: `pauses` counts every Pause, so none can slip between two
-    /// looks at the gate.
-    static func poll(within: TimeInterval, running: () -> Bool, pauses: () -> Int64,
+    /// stopped is `interrupted`, never a failed check. `observe` reads the gate's state and its Pause and Resume
+    /// count in one step, so no Pause can slip between two reads.
+    static func poll(within: TimeInterval, observe: () -> (running: Bool, pauses: Int64),
                      sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
                      read: () -> String?) -> (failed: String?, interrupted: Bool) {
         let end = Date().addingTimeInterval(within)
-        let before = pauses()
-        // The count first, then the state: the gate counts a Pause before it changes state, so one is never missed.
-        func interrupted() -> Bool { pauses() != before || !running() }
+        let before = observe().pauses
+        // One read of both: the gate changes its state and its count in the same atomic step.
+        func interrupted() -> Bool {
+            let now = observe()
+            return now.pauses != before || !now.running
+        }
         while true {
             guard let failed = read() else { return (nil, false) }
             guard !interrupted() else { return (failed, true) }

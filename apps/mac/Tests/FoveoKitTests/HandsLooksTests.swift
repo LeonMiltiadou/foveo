@@ -283,40 +283,45 @@ struct HandsLooksTests {
     }
 
     @Test func aPauseNearTheEndOfACheckIsNeverItsAnswer() {
-        // Paused during the last sleep, with the budget gone by the time it wakes: interrupted, not failed.
-        var paused = false, pauses: Int64 = 0
-        let late = HandsMacExecutor.poll(within: 0.05, running: { !paused }, pauses: { pauses },
-                                         sleep: { paused = true; pauses += 1; Thread.sleep(forTimeInterval: $0) }) { "still false" }
-        #expect(late.failed == "still false" && late.interrupted)
-        // Paused and Resumed during the last sleep, running again when it wakes: still interrupted.
-        var count: Int64 = 0
-        let both = HandsMacExecutor.poll(within: 0.05, running: { true }, pauses: { count },
-                                         sleep: { count += 1; Thread.sleep(forTimeInterval: $0) }) { "still false" }
-        #expect(both.interrupted)
-        // Paused for one reading, resumed before the caller looks: the pause is still reported.
-        var readings = 0
-        let raced = HandsMacExecutor.poll(within: 1, running: { readings != 1 }, pauses: { 0 }) { readings += 1; return "still false" }
-        #expect(raced.interrupted && readings == 1)
-        // Running throughout: a false check is the answer once the budget runs out, and a true one ends at once.
-        let failed = HandsMacExecutor.poll(within: 0.05, running: { true }, pauses: { 0 }) { "still false" }
-        #expect(failed.failed == "still false" && !failed.interrupted)
-        #expect(HandsMacExecutor.poll(within: 1, running: { true }, pauses: { 0 }) { nil } == (nil, false))
-        // With the real gate: a Pause and Resume during the last sleep, by you or by the agent.
         let gate = HandsGate()
         gate.begin()
+        let observe = { let now = gate.observe(); return (running: now.state == .running, pauses: now.pauses) }
+        // Paused during the last sleep, with the budget gone by the time it wakes: interrupted, not failed.
+        let late = HandsMacExecutor.poll(within: 0.05, observe: observe,
+                                         sleep: { _ = gate.pauseByYou(.click); Thread.sleep(forTimeInterval: $0) }) { "still false" }
+        #expect(late.failed == "still false" && late.interrupted)
+        _ = gate.resume()
+        // Paused and Resumed during the last sleep, by you or by the agent: running again when it wakes, still
+        // interrupted.
         for pause in [{ gate.pauseByYou(.click) }, { gate.pauseByAgent() }] {
-            let real = HandsMacExecutor.poll(within: 0.05, running: { gate.isRunning }, pauses: { gate.pauses.value },
+            let both = HandsMacExecutor.poll(within: 0.05, observe: observe,
                                              sleep: { _ = pause(); _ = gate.resume(); Thread.sleep(forTimeInterval: $0) }) { "still false" }
-            #expect(real.interrupted && gate.isRunning)
+            #expect(both.interrupted && gate.isRunning)
         }
-        // A Pause counted before the check began, its state change and Resume inside the last sleep.
-        gate.countPause()
-        let spanning = HandsMacExecutor.poll(within: 0.05, running: { gate.isRunning }, pauses: { gate.pauses.value },
-                                             sleep: { _ = gate.enterPause(.pausedByYou, .click); _ = gate.resume(); Thread.sleep(forTimeInterval: $0) }) { "still false" }
-        #expect(spanning.interrupted && gate.isRunning)
-        // Nothing in between: the false check is its answer.
-        let calm = HandsMacExecutor.poll(within: 0.05, running: { gate.isRunning }, pauses: { gate.pauses.value }) { "still false" }
-        #expect(!calm.interrupted)
+        // Paused and Resumed between two readings, before a look at the gate: the count already moved.
+        var readings = 0
+        let between = HandsMacExecutor.poll(within: 1, observe: observe) {
+            readings += 1
+            if readings == 1 { _ = gate.pauseByYou(.click); _ = gate.resume() }
+            return "still false"
+        }
+        #expect(between.interrupted && readings == 1)
+        // A Pause and a Resume each move the count with the state, in one step; a refused one moves nothing.
+        let start = gate.observe()
+        #expect(gate.pauseByAgent() && gate.observe() == (.pausedByAgent, start.pauses + 1))
+        #expect(!gate.pauseByYou(.click) && gate.observe().pauses == start.pauses + 1)
+        #expect(gate.resume() && gate.observe() == (.running, start.pauses + 2))
+        // Paused for one reading, resumed before the caller looks: the pause is still reported.
+        var stub = 0
+        let raced = HandsMacExecutor.poll(within: 1, observe: { (running: stub != 1, pauses: 0) }) { stub += 1; return "still false" }
+        #expect(raced.interrupted && stub == 1)
+        // Nothing in between: a false check is its answer once the budget runs out, and a true one ends at once.
+        let calm = HandsMacExecutor.poll(within: 0.05, observe: observe) { "still false" }
+        #expect(calm.failed == "still false" && !calm.interrupted)
+        #expect(HandsMacExecutor.poll(within: 1, observe: observe) { nil } == (nil, false))
+        // A Stop is never undone by a Pause or Resume.
+        gate.stop(byYou: true, .pill)
+        #expect(!gate.pauseByYou(.click) && !gate.resume() && gate.isStopped)
     }
 
     @Test func aPointerStepKeepsTheImageMapItWasClassifiedWith() {

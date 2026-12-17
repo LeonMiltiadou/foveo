@@ -35,6 +35,8 @@ enum HandsClockNs {
 final class HandsGate: @unchecked Sendable {
     enum State: Int64 { case idle = 0, running, asking, pausedByYou, pausedByAgent, stoppedByYou, stoppedByAgent }
 
+    /// The state in the low 8 bits, and above them a count of every Pause and Resume, changed together in one
+    /// atomic step: a wait reads both at once (`observe`), so no Pause can slip between two reads.
     private let state = HandsAtomic(State.idle.rawValue)
     /// 1 while a step is being carried out: only then does human input pause the plan.
     /// 1 while a step is being dispatched, for the tests and the log; a takeover mid-step makes it `unknown`.
@@ -42,17 +44,6 @@ final class HandsGate: @unchecked Sendable {
     let lastEsc = HandsAtomic(0)
     /// Why it last paused or stopped, as a small code (see `Reason`).
     let reason = HandsAtomic(0)
-    /// Every Pause and every Resume, counted before the state changes: a wait that reads this and then the
-    /// state never misses a Pause, even one that began before the wait and was Resumed during it. (An ask
-    /// refused because the plan was not running counts too; then the wait was interrupted anyway.)
-    let pauses = HandsAtomic(0)
-
-    func countPause() {
-        while true {
-            let seen = pauses.value
-            if pauses.compareExchange(seen, seen + 1) { return }
-        }
-    }
     /// The pointer where the plan last left it, in global display points.
     let anchorX = HandsAtomic(0), anchorY = HandsAtomic(0), anchored = HandsAtomic(0)
     /// The pill's frame in global display points (top-left origin): clicks there are the pill's own.
@@ -103,14 +94,32 @@ final class HandsGate: @unchecked Sendable {
         }
     }
 
-    var current: State { State(rawValue: state.value) ?? .idle }
+    var current: State { observe().state }
+
+    /// The state and the Pause and Resume count, read in one step. A wait that sees the count change knows a
+    /// Pause came, even one already Resumed.
+    func observe() -> (state: State, pauses: Int64) {
+        let packed = state.value
+        return (State(rawValue: packed & 0xFF) ?? .idle, packed >> 8)
+    }
+
+    /// Moves to `to` when the state is one of `from` (any state when nil), keeping the count, or adding one.
+    @discardableResult
+    private func move(from: [State]?, to: State, counted: Bool = false) -> Bool {
+        while true {
+            let packed = state.value
+            guard let now = State(rawValue: packed & 0xFF), from?.contains(now) ?? true else { return false }
+            let count = (packed >> 8) + (counted ? 1 : 0)
+            if state.compareExchange(packed, count << 8 | to.rawValue) { return true }
+        }
+    }
     var isRunning: Bool { current == .running }
     var isPaused: Bool { current == .pausedByYou || current == .pausedByAgent }
     var isStopped: Bool { current == .stoppedByYou || current == .stoppedByAgent }
     var lastReason: Reason { Reason(rawValue: reason.value) ?? .none }
 
     func begin() {
-        state.value = State.running.rawValue
+        move(from: nil, to: .running)
         acting.value = 0
         pointerInFlight.value = 0
         moveStart.value = 0
@@ -133,7 +142,7 @@ final class HandsGate: @unchecked Sendable {
     }
 
     func end() {
-        state.value = State.idle.rawValue
+        move(from: nil, to: .idle)
         acting.value = 0
         pointerInFlight.value = 0
         setScrollZones([])
@@ -142,50 +151,37 @@ final class HandsGate: @unchecked Sendable {
     /// The person took over. Only a running or asking plan pauses; a stop always wins.
     @discardableResult
     func pauseByYou(_ why: Reason) -> Bool {
-        countPause()
-        return enterPause(.pausedByYou, why)
+        guard move(from: [.running, .asking], to: .pausedByYou, counted: true) else { return false }
+        reason.value = why.rawValue
+        return true
     }
 
     @discardableResult
     func pauseByAgent() -> Bool {
-        countPause()
-        return enterPause(.pausedByAgent, .agent)
-    }
-
-    /// A Pause's state change, after it was counted.
-    @discardableResult
-    func enterPause(_ paused: State, _ why: Reason) -> Bool {
-        for from in [State.running, .asking] where state.compareExchange(from.rawValue, paused.rawValue) {
-            reason.value = why.rawValue
-            return true
-        }
-        return false
+        guard move(from: [.running, .asking], to: .pausedByAgent, counted: true) else { return false }
+        reason.value = Reason.agent.rawValue
+        return true
     }
 
     func stop(byYou: Bool, _ why: Reason) {
-        let current = self.current
-        guard current != .idle, current != .stoppedByYou, current != .stoppedByAgent else { return }
-        state.value = (byYou ? State.stoppedByYou : .stoppedByAgent).rawValue
+        guard move(from: [.running, .asking, .pausedByYou, .pausedByAgent], to: byYou ? .stoppedByYou : .stoppedByAgent) else { return }
         reason.value = why.rawValue
     }
 
     /// Only the person's Resume (a pill button) comes back from a pause.
     @discardableResult
     func resume() -> Bool {
-        countPause()
-        for from in [State.pausedByYou, .pausedByAgent] where state.compareExchange(from.rawValue, State.running.rawValue) {
-            // Resume is a pill button: moving off it is not a takeover.
-            pillGrace()
-            return true
-        }
-        return false
+        guard move(from: [.pausedByYou, .pausedByAgent], to: .running, counted: true) else { return false }
+        // Resume is a pill button: moving off it is not a takeover.
+        pillGrace()
+        return true
     }
 
-    @discardableResult func ask() -> Bool { state.compareExchange(State.running.rawValue, State.asking.rawValue) }
+    @discardableResult func ask() -> Bool { move(from: [.running], to: .asking) }
     /// The pill was answered (Allow or Skip): moving off it is not a takeover.
     @discardableResult func answered() -> Bool {
         pillGrace()
-        return state.compareExchange(State.asking.rawValue, State.running.rawValue)
+        return move(from: [.asking], to: .running)
     }
 
     func anchor(_ point: CGPoint) {
