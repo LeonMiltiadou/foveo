@@ -115,7 +115,7 @@ export function runaway(pattern: string): boolean {
 }
 
 /** The most text a regular expression is tested against. */
-export const REGEX_TEXT = 20_000;
+const REGEX_TEXT = 20_000;
 
 const compiled = new Map<string, LinearRegex | undefined>();
 

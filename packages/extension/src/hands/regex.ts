@@ -272,8 +272,6 @@ function compile(node: Node, prog: Inst[]): void {
 export interface LinearRegex {
   /** Whether it matches anywhere in `text`. */
   test(text: string): boolean;
-  /** Its non-empty, non-overlapping matches, left to right, as UTF-16 offsets. */
-  find(text: string): Array<{ start: number; length: number }>;
 }
 
 /** The pattern compiled, or undefined when it uses syntax this matcher does not read or grows too large. */
@@ -338,18 +336,5 @@ export function linearRegex(pattern: string): LinearRegex | undefined {
     return found;
   };
 
-  return {
-    test: (text) => exec(text, 0) !== undefined,
-    find: (text) => {
-      const out: Array<{ start: number; length: number }> = [];
-      let from = 0;
-      while (from <= text.length) {
-        const hit = exec(text, from);
-        if (!hit) break;
-        if (hit.end > hit.start) out.push({ start: hit.start, length: hit.end - hit.start });
-        from = hit.end > hit.start ? hit.end : hit.start + 1;
-      }
-      return out;
-    },
-  };
+  return { test: (text) => exec(text, 0) !== undefined };
 }

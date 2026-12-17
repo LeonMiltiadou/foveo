@@ -2,7 +2,7 @@
 // Every action waits for the page to settle (mutations quiet, layout done) instead of sleeping.
 
 import type { Evidence, Expect, Near, Point, PointTarget, Space, Step, Target } from '../generated';
-import { normalizeText, numbersIn, REGEX_TEXT, regexOf, textMatches, wantedNumber, withinOf } from '../match';
+import { textMatches, withinOf } from '../match';
 import { checkedOf, composedParent, deepActive, fingerprint, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
 import { humanSeq, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, type Resolved } from './refs';
@@ -500,27 +500,15 @@ export async function pollExpect(expect: Expect | undefined, el?: Element, seq =
   }
 }
 
-/** Where `text` (by match) sits in a field's value, as UTF-16 offsets: its occurrence-th match. */
-function findInValue(value: string, text: string, mode: Expect['match'], occurrence: number): { start: number; length: number } | undefined {
-  const found: Array<{ start: number; length: number }> = [];
-  if (mode === 'regex') {
-    const re = regexOf(text);
-    if (!re) return undefined;
-    found.push(...re.find(value.slice(0, REGEX_TEXT)));
-  } else if (mode === 'number') {
-    const wanted = wantedNumber(text);
-    for (const n of numbersIn(value)) if (n.digits === wanted) found.push({ start: n.index, length: n.length });
-  } else if (mode === 'exact') {
-    if (normalizeText(value) === normalizeText(text)) found.push({ start: 0, length: value.length });
-  } else {
-    // Case aside, the text as written: offsets must point into the value itself.
-    const hay = value.toLowerCase();
-    const want = text.toLowerCase();
-    if (hay.length === value.length && want.length === text.length) {
-      for (let at = hay.indexOf(want); at >= 0; at = hay.indexOf(want, at + 1)) found.push({ start: at, length: text.length });
-    }
-  }
-  return found[occurrence - 1];
+/** Where `text` sits in a field's value, case aside, as UTF-16 offsets: its occurrence-th place. */
+function findInValue(value: string, text: string, occurrence: number): { start: number; length: number } | undefined {
+  // The text as written: offsets must point into the value itself.
+  const hay = value.toLowerCase();
+  const want = text.toLowerCase();
+  if (hay.length !== value.length || want.length !== text.length) return undefined;
+  let seen = 0;
+  for (let at = hay.indexOf(want); at >= 0; at = hay.indexOf(want, at + 1)) if ((seen += 1) === occurrence) return { start: at, length: text.length };
+  return undefined;
 }
 
 async function waitFor(check: () => boolean, ms: number, seq: number): Promise<'ok' | 'timeout' | 'interrupted'> {
@@ -742,7 +730,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
         };
         if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return unsupported;
         const value = el.value;
-        const range = step.range ?? (step.text !== undefined ? findInValue(value, step.text, 'contains', step.occurrence ?? 1) : undefined);
+        const range = step.range ?? (step.text !== undefined ? findInValue(value, step.text, step.occurrence ?? 1) : undefined);
         if (!range) {
           return { status: 'failed', stop: 'not_found', detail: `That text is not in the field${(step.occurrence ?? 1) > 1 ? ` ${step.occurrence} times` : ''}.`, acted: false };
         }
