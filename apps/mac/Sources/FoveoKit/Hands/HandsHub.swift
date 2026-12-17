@@ -687,7 +687,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     /// Wakes the session bar (hands_status). Fire and forget: nobody waits on the bar.
     private func touchSession() {
-        guard policy.enabled else { return }
+        // The person's End holds: nothing wakes the bar until it lifts.
+        guard policy.enabled, cooldownLeftMs() == 0 else { return }
         for ex in macExecutors {
             send(ex, withAgent(["id": Self.newId("c"), "kind": "session", "op": "touch"], ex), timeoutMs: sessionTouchMs) { _ in }
         }

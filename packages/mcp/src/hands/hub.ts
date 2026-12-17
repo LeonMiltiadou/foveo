@@ -766,7 +766,8 @@ export class HandsHub {
 
   /** Wakes the session bar (hands_status). Fire and forget: nobody waits on the bar. */
   private touchSession(): void {
-    if (!this.policy().enabled) return;
+    // The person's End holds: nothing wakes the bar until it lifts.
+    if (!this.policy().enabled || this.cooldownLeft() > 0) return;
     for (const ex of this.macExecutors()) {
       void this.send(ex, { id: newId('c'), kind: 'session', op: 'touch', ...(this.agent ? { agent: this.agent } : {}) }, SESSION_TOUCH_MS).catch(() => {});
     }

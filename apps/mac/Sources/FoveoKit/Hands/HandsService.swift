@@ -136,7 +136,6 @@ final class HandsService {
             executor.gate.stop(byYou: false, .agent)
             executor.endSoon(by: .handsOff)
         }
-        if !lastEnabled, enabled { executor.handsOn() }
         lastEnabled = enabled
         hub?.checkTools()
         // Joined to the Node daemon: look again now and then, and take the port over if it has gone.

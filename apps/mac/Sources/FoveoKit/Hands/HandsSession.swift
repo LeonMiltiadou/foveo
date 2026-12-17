@@ -61,8 +61,6 @@ enum HandsSessionFact: Equatable {
     case holdNewPlans(Bool)
     /// The pointer is over the idle dot.
     case hover(Bool)
-    /// Hands was turned on again: the person's own yes, so their End no longer holds.
-    case handsOn
 }
 
 /// Everything the bar draws, and nothing else.
@@ -114,8 +112,6 @@ struct HandsSessionMachine: Equatable {
     static let idleAfter: TimeInterval = 90
     /// "Session ended" shows this long, then the bar goes.
     static let endedFor: TimeInterval = 1.2
-    /// After the person ends a session, agents' calls wake nothing for this long (the hubs refuse their work).
-    static let cooldown: TimeInterval = 120
     /// Elapsed time shows in the thinking bar after this long.
     static let elapsedAfter: TimeInterval = 5
 
@@ -129,10 +125,8 @@ struct HandsSessionMachine: Equatable {
     private var lookingSince: TimeInterval?
     /// A look finished inside its hold: thinking once the hold is over.
     private var lookDone = false
-    private(set) var cooldownUntil: TimeInterval = 0
 
     var state: HandsSessionState { snapshot.state }
-    var inCooldown: Bool { cooldownUntil > 0 }
 
     /// The MCP client's name, as the bar says it: "claude-code" is "Claude Code".
     static func agentName(_ raw: String?) -> String? {
@@ -165,7 +159,6 @@ struct HandsSessionMachine: Equatable {
 
     /// A session starts (or carries on): nothing comes back during the person's cooldown.
     private mutating func wake(agent: String?, now: TimeInterval, wall: Date) -> Bool {
-        if inCooldown { return false }
         if let name = Self.agentName(agent) { snapshot.agent = name }
         if snapshot.state == .off || snapshot.state == .ended {
             snapshot = HandsSessionSnapshot(agent: snapshot.agent, startedAt: wall, holdNewPlans: false)
@@ -233,7 +226,6 @@ struct HandsSessionMachine: Equatable {
         case .backTo(let app):
             snapshot.backTo = app
         case .end(let by):
-            if by == .person || by == .handsOff { cooldownUntil = now + Self.cooldown }
             guard snapshot.state != .off, snapshot.state != .ended else { return }
             move(.ended, now: now, wall: wall)
             snapshot.endedBy = by
@@ -245,8 +237,6 @@ struct HandsSessionMachine: Equatable {
             snapshot.tucked = max(0, count)
         case .otherSpace(let app):
             snapshot.otherSpace = app
-        case .handsOn:
-            cooldownUntil = 0
         case .holdNewPlans(let on):
             snapshot.holdNewPlans = on
         case .hover(let on):
@@ -255,9 +245,8 @@ struct HandsSessionMachine: Equatable {
     }
 
     /// Moves on with time: a finished look gives way, a quiet session shrinks and then ends, "Session ended"
-    /// goes, and the person's cooldown runs out.
+    /// goes.
     mutating func tick(now: TimeInterval, idleEndMinutes: Int, wall: Date = Date()) {
-        if cooldownUntil > 0, now >= cooldownUntil { cooldownUntil = 0 }
         switch snapshot.state {
         case .looking:
             if lookDone, let since = lookingSince, now - since >= Self.lookHold { move(.thinking, now: now, wall: wall) }
@@ -280,7 +269,6 @@ struct HandsSessionMachine: Equatable {
     /// The next time `tick` has something to do, if any.
     func nextDeadline(idleEndMinutes: Int) -> TimeInterval? {
         var times = [TimeInterval]()
-        if cooldownUntil > 0 { times.append(cooldownUntil) }
         switch snapshot.state {
         case .looking: if lookDone, let since = lookingSince { times.append(since + Self.lookHold) }
         case .thinking:

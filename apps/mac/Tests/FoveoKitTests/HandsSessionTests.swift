@@ -101,7 +101,6 @@ import Testing
         #expect(machine.nextDeadline(idleEndMinutes: 10) == 600)
         machine.tick(now: 600, idleEndMinutes: 10)
         #expect(machine.state == .ended && machine.snapshot.endedBy == .idle)
-        #expect(!machine.inCooldown)
         // Never, when the setting says so.
         var never = self.machine([(0, .touch(agent: nil))])
         never.tick(now: 90, idleEndMinutes: 0)
@@ -109,29 +108,17 @@ import Testing
         #expect(never.state == .idle)
     }
 
-    @Test func thePersonsEndHoldsAgentsOffForTwoMinutes() {
+    @Test func anEndedBarGoesAndTheNextAgentWakesIt() {
+        // The person's two-minute hold lives at the hub, which refuses agents' work and wakes no bar; the bar
+        // itself shows "Session ended", goes, and wakes for whatever reaches it next.
         var machine = machine([(0, .touch(agent: nil)), (5, .end(by: .person))])
-        #expect(machine.state == .ended && machine.inCooldown)
+        #expect(machine.state == .ended && machine.snapshot.endedBy == .person)
+        #expect(machine.nextDeadline(idleEndMinutes: 10) == 5 + HandsSessionMachine.endedFor)
         machine.tick(now: 6.3, idleEndMinutes: 10)
         #expect(machine.state == .off)
-        machine.apply(.touch(agent: nil), now: 30)
-        machine.apply(.looking(app: "Notes", planning: false, agent: nil), now: 31)
-        #expect(machine.state == .off)
-        #expect(machine.nextDeadline(idleEndMinutes: 10) == 125)
-        machine.tick(now: 125, idleEndMinutes: 10)
-        #expect(!machine.inCooldown)
-        machine.apply(.touch(agent: nil), now: 126)
+        #expect(machine.nextDeadline(idleEndMinutes: 10) == nil)
+        machine.apply(.touch(agent: nil), now: 130)
         #expect(machine.state == .thinking)
-        // Hands turned off is the person ending it too.
-        var off = self.machine([(0, .touch(agent: nil)), (1, .end(by: .handsOff))])
-        #expect(off.inCooldown)
-        off.apply(.touch(agent: nil), now: 60)
-        #expect(off.state != .thinking)
-        // Turning Hands on again is the person's own yes: the bar wakes for the next agent at once.
-        off.apply(.handsOn, now: 61)
-        #expect(!off.inCooldown)
-        off.apply(.touch(agent: nil), now: 62)
-        #expect(off.state == .thinking)
     }
 
     @Test func aLookNeverHidesAPlanAtWork() {

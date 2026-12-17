@@ -412,17 +412,25 @@ struct HandsReliabilityTests {
         #expect(executor.holdNext.value == 0)
     }
 
-    @Test(.timeLimit(.minutes(1))) func handsOnAfterOffLiftsTheBarsHold() async throws {
+    @Test(.timeLimit(.minutes(1))) func aStepUnderWayAtEndNeverBringsTheBarBack() async throws {
         let executor = HandsMacExecutor(liveInput: false)
+        executor.personPace = { "fast" }
         let bar = RecordingBar()
         executor.session = bar.session
+        let sink = HandsLabHarness.Sink()
+        executor.sink = sink
         bar.session.report(.touch(agent: nil))
-        // Off then on at once: the end is still queued when Hands comes back on, and must not hold the bar.
-        executor.endSoon(by: .handsOff)
-        executor.handsOn()
+        executor.endSoon(by: .person)
         try await bar.until { $0.state == .ended }
-        try await Task.sleep(nanoseconds: 100_000_000)
-        #expect(!bar.session.machine.inCooldown)
+        // A step that began before the End reports late: the bar stays ended.
+        executor.report(.acting(HandsActing(intent: "Draw", step: "Late step", progress: nil, target: nil), agent: nil))
+        try await bar.settle()
+        #expect(bar.session.snapshot.state == .ended)
+        #expect(!bar.snapshots.drop { $0.state != .ended }.contains { $0.state == .acting })
+        // A plan that reaches the Mac after it (the hub admitted it) shows at once.
+        executor.receive(Self.onMac("p_after", [["do": "wait", "ms": 1]]))
+        #expect(try await sink.next().string("status") == "done")
+        try await bar.until { $0.state == .thinking }
     }
 
     // MARK: Helpers

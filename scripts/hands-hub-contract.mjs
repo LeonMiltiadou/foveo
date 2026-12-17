@@ -529,6 +529,11 @@ try {
   const heldTool = await mcp(async (c) => c.callTool({ name: 'hands_run', arguments: { intent: 'Again', target: 'mac', steps: [{ do: 'wait', ms: 1 }] } }));
   assert.equal(heldTool.isError, true);
   assert.match(heldTool.content[0].text, /session_ended/);
+  // While the hold lasts, an agent's hands_status wakes no bar either.
+  const touchedHeld = touches();
+  await mcp(async (c) => c.callTool({ name: 'hands_status', arguments: {} }));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(touches(), touchedHeld);
   const stillAnswers = await api('GET', '/v1/hands/status', tokens.read);
   assert.equal(stillAnswers.status, 200);
   assert.equal(stillAnswers.body.session.ended_by_person, true, JSON.stringify(stillAnswers.body.session));

@@ -69,6 +69,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     let desktop: HandsDesktop
     /// The person's "Pause new plans" in the bar: the next plan starts paused.
     let holdNext = HandsAtomic(0)
+    /// Sessions ended so far, and that count when the running plan began: see `report`.
+    private let ends = HandsAtomic(0)
+    private let planEnds = HandsAtomic(0)
     private let sessionQueue = DispatchQueue(label: "foveo.hands.mac.session", qos: .userInitiated)
     /// The app the person was in before Foveo first brought another forward this session: focus goes back there
     /// when the session ends.
@@ -214,12 +217,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         sessionQueue.async { [self] in endSession(by: by) }
     }
 
-    /// Hands was turned on again: the bar's hold lifts. Queued behind any end still on its way (Hands turned
-    /// off a moment ago), so that end can never put the hold back afterwards.
-    func handsOn() {
-        sessionQueue.async { [self] in report(.handsOn) }
-    }
-
     /// The bar's "Pause new plans": the next plan starts paused, until the person resumes it.
     func holdNewPlans(_ on: Bool) {
         holdNext.value = on ? 1 : 0
@@ -245,8 +242,19 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     // MARK: Session
 
+    /// Tells the bar. The person's End holds agents back at the hub, which refuses their work and wakes no bar;
+    /// here, what a plan or look that began before the latest End still reports (a step already under way)
+    /// never brings the bar back.
     func report(_ fact: HandsSessionFact) {
-        DispatchQueue.main.async { [weak self] in self?.session?.report(fact) }
+        let from: Int64
+        switch fact {
+        case .acting, .asking, .planEnded: from = planEnds.value
+        default: from = ends.value
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, from == ends.value else { return }
+            session?.report(fact)
+        }
     }
 
     /// The bar changed state: remembered for the hub's session commands, and told to it. An end the agent asked
@@ -277,6 +285,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             mailbox.answer("stop")
         }
         holdNext.value = 0
+        ends.value += 1
         report(.end(by: by))
         // The person's yes to an ask-first app lasts for this session only.
         stateLock.withLock {
@@ -1377,6 +1386,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // The gate first, with any Stop or Pause that arrived early, so nothing comes forward after a Stop.
         mailbox.reset()
         gate.begin()
+        planEnds.value = ends.value
         stateLock.withLock {
             current = planId
             decidedApps.removeAll()
