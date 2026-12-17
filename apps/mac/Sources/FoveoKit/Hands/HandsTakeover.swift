@@ -42,9 +42,18 @@ final class HandsGate: @unchecked Sendable {
     let lastEsc = HandsAtomic(0)
     /// Why it last paused or stopped, as a small code (see `Reason`).
     let reason = HandsAtomic(0)
-    /// How many times it has paused, ever: a wait that sees this change knows a Pause came, even one already
-    /// Resumed by the time it looks.
+    /// How many times it was asked to pause, ever: a wait that sees this change knows a Pause came, even one
+    /// already Resumed by the time it looks. Counted before the state changes, so a wait that reads this and
+    /// then the state never misses one (an ask refused because the plan was not running counts too; then the
+    /// wait was interrupted anyway).
     let pauses = HandsAtomic(0)
+
+    private func countPause() {
+        while true {
+            let seen = pauses.value
+            if pauses.compareExchange(seen, seen + 1) { return }
+        }
+    }
     /// The pointer where the plan last left it, in global display points.
     let anchorX = HandsAtomic(0), anchorY = HandsAtomic(0), anchored = HandsAtomic(0)
     /// The pill's frame in global display points (top-left origin): clicks there are the pill's own.
@@ -134,9 +143,9 @@ final class HandsGate: @unchecked Sendable {
     /// The person took over. Only a running or asking plan pauses; a stop always wins.
     @discardableResult
     func pauseByYou(_ why: Reason) -> Bool {
+        countPause()
         for from in [State.running, .asking] where state.compareExchange(from.rawValue, State.pausedByYou.rawValue) {
             reason.value = why.rawValue
-            pauses.value += 1
             return true
         }
         return false
@@ -144,9 +153,9 @@ final class HandsGate: @unchecked Sendable {
 
     @discardableResult
     func pauseByAgent() -> Bool {
+        countPause()
         for from in [State.running, .asking] where state.compareExchange(from.rawValue, State.pausedByAgent.rawValue) {
             reason.value = Reason.agent.rawValue
-            pauses.value += 1
             return true
         }
         return false

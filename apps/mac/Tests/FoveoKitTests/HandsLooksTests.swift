@@ -301,12 +301,17 @@ struct HandsLooksTests {
         let failed = HandsMacExecutor.poll(within: 0.05, running: { true }, pauses: { 0 }) { "still false" }
         #expect(failed.failed == "still false" && !failed.interrupted)
         #expect(HandsMacExecutor.poll(within: 1, running: { true }, pauses: { 0 }) { nil } == (nil, false))
-        // The gate counts every Pause, by you or by the agent, and never a refused one.
+        // With the real gate: a Pause and Resume during the last sleep, by you or by the agent.
         let gate = HandsGate()
         gate.begin()
-        #expect(gate.pauseByYou(.click) && gate.resume() && gate.pauseByAgent())
-        #expect(!gate.pauseByYou(.click))
-        #expect(gate.pauses.value == 2)
+        for pause in [{ gate.pauseByYou(.click) }, { gate.pauseByAgent() }] {
+            let real = HandsMacExecutor.poll(within: 0.05, running: { gate.isRunning }, pauses: { gate.pauses.value },
+                                             sleep: { _ = pause(); _ = gate.resume(); Thread.sleep(forTimeInterval: $0) }) { "still false" }
+            #expect(real.interrupted && gate.isRunning)
+        }
+        // Nothing in between: the false check is its answer.
+        let calm = HandsMacExecutor.poll(within: 0.05, running: { gate.isRunning }, pauses: { gate.pauses.value }) { "still false" }
+        #expect(!calm.interrupted)
     }
 
     @Test func aPointerStepKeepsTheImageMapItWasClassifiedWith() {

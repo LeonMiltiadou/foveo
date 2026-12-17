@@ -2773,7 +2773,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                      read: () -> String?) -> (failed: String?, interrupted: Bool) {
         let end = Date().addingTimeInterval(within)
         let before = pauses()
-        func interrupted() -> Bool { !running() || pauses() != before }
+        // The count first, then the state: the gate counts a Pause before it changes state, so one is never missed.
+        func interrupted() -> Bool { pauses() != before || !running() }
         while true {
             guard let failed = read() else { return (nil, false) }
             guard !interrupted() else { return (failed, true) }
