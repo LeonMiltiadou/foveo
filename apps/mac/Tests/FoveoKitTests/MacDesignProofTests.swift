@@ -234,25 +234,22 @@ struct MacDesignProofTests {
         state.navigate(.captures(.all))
         HandsSettingsModel.make = proofHands
         try await render(HandsSettingsView(model: HandsSettingsModel.make()).background(FoveoTheme.canvas), "hands-settings-full",
-                         CGSize(width: StudioPaneLayout.paneSize.width, height: 1300), output)
+                         CGSize(width: StudioPaneLayout.paneSize.width, height: 1800), output)
         // Foveo for Chrome connected (the proof above shows its Connect button).
         let chromeConnected = HandsSettingsModel.make()
         chromeConnected.snapshot.chrome = true
         try await render(HandsSettingsView(model: chromeConnected).background(FoveoTheme.canvas), "hands-settings-chrome-connected",
-                         CGSize(width: StudioPaneLayout.paneSize.width, height: 1300), output)
-        let pills: [(String, HandsHUDState)] = [
-            ("running", HandsHUDState(mode: .running, intent: "Fill in the sign-up form", step: "Step 3/5 · Clicking \u{201C}Save\u{201D}")),
-            ("paused", HandsHUDState(mode: .paused(byYou: true), intent: "Paused - you have control",
-                                     step: "Resume when you are ready.")),
-            ("asking", HandsHUDState(mode: .asking, intent: "Reply to Sam",
-                                     step: "Step 3/4 · About to press Enter in Messages", note: "Return sends what is typed here.")),
-            ("handback", HandsHUDState(mode: .running, intent: "Rename the draft", step: "Step 2/4 · Typing a name",
-                                       backTo: "Notes", note: "Foveo is using the pointer")),
-            ("idle", HandsHUDState(mode: .idle, intent: "Ready for the next step", step: "Finished: Fill in the sign-up form")),
-        ]
-        for (name, state) in pills {
-            try await render(HandsProof { HandsPillView(state: state) }, "hands-pill-\(name)", CGSize(width: 620, height: 120), output)
+                         CGSize(width: StudioPaneLayout.paneSize.width, height: 1800), output)
+        for (name, snapshot, dot) in HandsBarProofs.all() {
+            let height: CGFloat = snapshot.state == .asking ? 300 : 130
+            try await render(HandsProof { HandsBarView(snapshot: snapshot, dot: dot) }, "hands-bar-\(name)", CGSize(width: 640, height: height), output)
         }
+        // Studio → Hands → Tidy desktop, with a setting changed from its default.
+        let tidy = HandsSettingsModel.make()
+        tidy.snapshot.desktop = HandsDesktopSettings(tidy: true, maxVisible: 1, park: "minimize", onEnd: "hide")
+        tidy.snapshot.idleEndMinutes = 30
+        try await render(HandsSettingsView(model: tidy).background(FoveoTheme.canvas), "hands-settings-tidy",
+                         CGSize(width: StudioPaneLayout.paneSize.width, height: 1800), output)
         try await render(HandsProof { HandsBracketsView(ripple: 0).frame(width: 180, height: 44) }, "hands-brackets",
                          CGSize(width: 320, height: 140), output)
         let shortcuts = KeyboardShortcutsView {}

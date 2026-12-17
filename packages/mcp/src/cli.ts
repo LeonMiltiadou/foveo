@@ -622,14 +622,14 @@ async function main(): Promise<void> {
     reader: () => clients.touch(session),
     pairDevice: handlePairDevice,
   });
-  const handsTools = registerHandsTools(mcpServer, async (name, handsArgs) => {
-    if (currentBridge.hands) return await currentBridge.hands.callTool(name, handsArgs);
+  const handsTools = registerHandsTools(mcpServer, async (name, handsArgs, agent) => {
+    if (currentBridge.hands) return await currentBridge.hands.callTool(name, handsArgs, agent);
     // Plans live in the process that owns the bridge, so a second window forwards to it.
     if (sharedFailed) connectSharedClient();
     if (!shared) return { isError: true, content: [{ type: 'text', text: 'Start a Foveo bridge to use Hands.' }] };
     const client = await shared;
     return (await client.callTool({ name, arguments: handsArgs as Record<string, unknown> })) as CallToolResult;
-  }, () => handsToolsVisible(readPolicy(paths.baseDir).policy, !publicUrl));
+  }, () => handsToolsVisible(readPolicy(paths.baseDir).policy, !publicUrl), () => clientInfo?.name);
   const handsPolicyFile = handsPaths(paths.baseDir).policy;
   fs.watchFile(handsPolicyFile, { interval: 1000, persistent: false }, () => handsTools.sync());
 

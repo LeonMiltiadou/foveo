@@ -571,7 +571,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         reader: () => reader,
       });
       const local = !publicMode && isLocalRequest(req);
-      registerHandsTools(mcpServer, (name, args) => hands.callTool(name, args), () => handsToolsVisible(hands.policy(), local));
+      registerHandsTools(mcpServer, (name, args, agent) => hands.callTool(name, args, agent), () => handsToolsVisible(hands.policy(), local), () => reader);
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
       });

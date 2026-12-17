@@ -23,6 +23,9 @@ struct HandsSettingsSnapshot: Equatable {
     var agents: [HandsAgentRow] = []
     /// The machine Eyes sends to, when it is not this Mac. Hands still runs here.
     var eyesRemoteHost: String?
+    /// Tidy desktop, and how long a quiet session lasts.
+    var desktop = HandsDesktopSettings()
+    var idleEndMinutes = 10
 
     /// A brand-new person can paste this into their agent and watch Hands answer.
     var canCopyTestPrompt: Bool { enabled && accessibility && agents.contains { $0.state != .notConnected } }
@@ -114,6 +117,8 @@ final class HandsSettingsModel: ObservableObject {
         next.clients = read.policy.string("clients").isEmpty ? "mcp" : read.policy.string("clients")
         next.approval = read.policy.string("approval").isEmpty ? "builtin" : read.policy.string("approval")
         next.policyError = read.error
+        next.desktop = HandsDesktopSettings(policy: read.policy)
+        next.idleEndMinutes = read.policy["idle_end_minutes"] as? Int ?? 10
         next.accessibility = service.accessibilityGranted
         next.recent = HandsSettingsSnapshot.activity(from: service.policy.recent(limit: 200))
         next.eyesRemoteHost = service.eyesIsRemote ? (URL(string: service.eyesAddress())?.host ?? "another machine") : nil
@@ -234,6 +239,30 @@ final class HandsSettingsModel: ObservableObject {
         refresh()
     }
 
+    /// Tidy desktop: one setting changed, the rest kept, written to hands.json.
+    func setDesktop(_ change: (inout HandsDesktopSettings) -> Void) {
+        var next = snapshot.desktop
+        change(&next)
+        snapshot.desktop = next
+        save(["desktop": ["tidy": next.tidy, "max_visible": next.maxVisible, "park": next.park, "on_end": next.onEnd] as JSONObject])
+    }
+
+    func setIdleEnd(_ minutes: Int) {
+        snapshot.idleEndMinutes = minutes
+        save(["idle_end_minutes": minutes])
+    }
+
+    private func save(_ patch: JSONObject) {
+        guard live else { return }
+        let service = HandsService.shared
+        do {
+            _ = try service.policy.write(patch, store: LocalInboxStore(directory: service.policy.directory))
+            error = nil
+        } catch {
+            self.error = "Could not save: \(error.localizedDescription)"
+        }
+    }
+
     func setPace(_ value: String) {
         pace = value
         if live { HandsService.pace = value }
@@ -296,6 +325,7 @@ struct HandsSettingsView: View {
                         .labelsHidden().pickerStyle(.segmented).fixedSize()
                     }
                 }
+                tidyGroup
                 SettingsGroup("You stay in control") {
                     SettingsRow("Move the mouse, click, scroll or type", detail: "Pauses before the next step. Only you can resume.",
                                 symbol: "cursorarrow.motionlines") { EmptyView() }
@@ -325,6 +355,57 @@ struct HandsSettingsView: View {
         }
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
+    }
+
+    // MARK: Tidy desktop
+
+    @ViewBuilder private var tidyGroup: some View {
+        let desktop = model.snapshot.desktop
+        SettingsGroup("Tidy desktop") {
+            SettingsToggle("Keep agent windows tidy",
+                           detail: "Windows an agent opens are tucked away when there are too many. Your own windows are never touched.",
+                           isOn: Binding(get: { desktop.tidy }, set: { on in model.setDesktop { $0.tidy = on } }))
+            SettingsRow("Agent windows on screen", detail: "On each display, at once") {
+                Picker("Agent windows on screen", selection: Binding(get: { desktop.maxVisible }, set: { value in model.setDesktop { $0.maxVisible = value } })) {
+                    Text("1").tag(1)
+                    Text("2").tag(2)
+                    Text("3").tag(3)
+                    Text("No limit").tag(0)
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+            }
+            .disabled(!desktop.tidy)
+            SettingsRow("Tuck extra windows away by", detail: desktop.park == "auto"
+                        ? "Hiding the app when all its windows are the agent's, otherwise minimizing"
+                        : "Minimizing them to the Dock") {
+                Picker("Tuck extra windows away by", selection: Binding(get: { desktop.park }, set: { value in model.setDesktop { $0.park = value } })) {
+                    Text("Automatic").tag("auto")
+                    Text("Minimizing").tag("minimize")
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+            }
+            .disabled(!desktop.tidy)
+            SettingsRow("When a session ends", detail: desktop.onEnd == "hide" ? "Agent windows are tucked away" : "Agent windows stay where they are") {
+                Picker("When a session ends", selection: Binding(get: { desktop.onEnd }, set: { value in model.setDesktop { $0.onEnd = value } })) {
+                    Text("Leave").tag("leave")
+                    Text("Hide").tag("hide")
+                }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+            }
+            SettingsRow("End an idle session after", detail: "The bar goes when your agent has been quiet this long") {
+                Picker("End an idle session after", selection: Binding(get: { model.snapshot.idleEndMinutes }, set: { model.setIdleEnd($0) })) {
+                    Text("5 minutes").tag(5)
+                    Text("10 minutes").tag(10)
+                    Text("30 minutes").tag(30)
+                    Text("1 hour").tag(60)
+                    Text("Never").tag(0)
+                    if ![5, 10, 30, 60, 0].contains(model.snapshot.idleEndMinutes) {
+                        Text("\(model.snapshot.idleEndMinutes) minutes").tag(model.snapshot.idleEndMinutes)
+                    }
+                }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
+            }
+        }
     }
 
     // MARK: AI agents

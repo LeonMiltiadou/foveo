@@ -345,13 +345,13 @@ test('driver-only mode hides hands_* from MCP while the HTTP driver API works', 
   }))).status).toBe(400);
 });
 
-test('MCP sees exactly the four generated tools and can read and run, never decide', async () => {
+test('MCP sees exactly the generated tools and can read and run, never decide', async () => {
   await config('--clients', 'mcp');
   const client = await mcpClient('hands-agent');
   try {
     const { tools } = await client.listTools();
     const hands = tools.filter((t) => t.name.startsWith('hands_'));
-    expect(hands.map((t) => t.name).sort()).toEqual(['hands_look', 'hands_run', 'hands_status', 'hands_stop']);
+    expect(hands.map((t) => t.name).sort()).toEqual(['hands_end_session', 'hands_look', 'hands_run', 'hands_status', 'hands_stop']);
     expect(tools.map((t) => t.name)).not.toEqual(expect.arrayContaining(['hands_resume']));
     expect(tools.some((t) => /approve|decide|resume/.test(t.name))).toBe(false);
 

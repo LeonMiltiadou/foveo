@@ -64,8 +64,8 @@ struct HandsReliabilityTests {
     @Test(.timeLimit(.minutes(1))) func anAskSaysWhichStepWhatAndWhy() async throws {
         let executor = HandsMacExecutor(liveInput: false)
         executor.personPace = { "fast" }
-        let hud = RecordingHUD()
-        executor.hud = hud
+        let bar = RecordingBar()
+        executor.session = bar.session
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
         var asked: JSONObject = [:]
@@ -87,10 +87,11 @@ struct HandsReliabilityTests {
         #expect(event.string("do") == "wait")
         #expect(!event.string("what").isEmpty)
         #expect(event.string("why") == "Hands settings ask before each step on this app or site.")
-        try await hud.settle()
-        let asking = try #require(hud.states.first { $0.mode == .asking })
-        #expect(asking.step.hasPrefix("Step 2/2 · About to "), "\(asking.step)")
-        #expect(asking.note == event.string("why"))
+        try await bar.settle()
+        let asking = try #require(bar.snapshots.first { $0.state == .asking }?.asking)
+        #expect(asking.progress == "2/2")
+        #expect(asking.what == event.string("what"))
+        #expect(asking.why == event.string("why"))
         // The hub schema takes both fields.
         #expect(throws: Never.self) { try HandsValidator.object("ExecutorEvent", event) }
     }
@@ -371,40 +372,13 @@ struct HandsReliabilityTests {
         #expect(HandsAX.label(title: nil, description: nil, titleText: nil, value: "typed", placeholder: "Search", help: "tip", axRole: "AXTextField", subrole: "") == "Search")
     }
 
-    // MARK: A calm pill between plans
+    // MARK: One bar for the session
 
-    @Test func thePillLingersAndCarriesOnInPlace() {
-        var pill = HandsHUDLifecycle()
-        let start: TimeInterval = 1_000
-        let at = { (seconds: TimeInterval) in start + seconds }
-        var steps = [Bool]()
-        steps.append(pill.show())                                   // the first plan: on screen
-        steps.append(pill.show())                                   // its next step: in place
-        // The first plan finishes: the pill stays for the linger, and the next plan arrives inside it.
-        pill.hide(after: HandsHUDLifecycle.linger, now: at(5))
-        steps.append(pill.due(now: at(8)))                          // still lingering
-        steps.append(pill.show())                                   // the second plan: in place
-        steps.append(pill.due(now: at(20)))                         // the old hide time passed: nothing hides
-        #expect(steps == [true, false, false, false, false])
-        #expect(pill.visible)
-        pill.hide(after: HandsHUDLifecycle.linger, now: at(30))
-        let early = pill.due(now: at(38))
-        let late = pill.due(now: at(39.5))
-        #expect(!early && late)
-        #expect(!pill.visible)
-        // One appearance for both plans: no hide and show in between.
-        #expect(pill.appearances == 1)
-        let again = pill.show()
-        #expect(again && pill.appearances == 2)
-        pill.hideNow()
-        #expect(!pill.visible && pill.hideAt == nil)
-    }
-
-    @Test(.timeLimit(.minutes(1))) func twoPlansInARowNeverFlashDone() async throws {
+    @Test(.timeLimit(.minutes(1))) func twoPlansInARowKeepOneBar() async throws {
         let executor = HandsMacExecutor(liveInput: false)
         executor.personPace = { "fast" }
-        let hud = RecordingHUD()
-        executor.hud = hud
+        let bar = RecordingBar()
+        executor.session = bar.session
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
         for id in ["p_one", "p_two"] {
@@ -412,14 +386,58 @@ struct HandsReliabilityTests {
             let result = try await sink.next()
             #expect(result.string("status") == "done")
         }
-        try await hud.settle()
-        let modes = hud.states.map(\.mode)
-        #expect(modes.filter { $0 == .idle }.count == 2, "\(modes)")
-        #expect(!modes.contains(.stopped))
-        #expect(hud.states.last?.intent == "Ready for the next step")
-        #expect(hud.states.last?.step == "Finished: Draw")
-        // Each finish lingers, never a short hide that would pop back up.
-        #expect(hud.hides == [HandsHUDLifecycle.linger, HandsHUDLifecycle.linger])
+        try await bar.settle()
+        let states = bar.snapshots.map(\.state)
+        // Acting, then thinking between plans: never off or ended, so the bar never flashes away.
+        #expect(states.contains(.acting) && states.last == .thinking, "\(states)")
+        #expect(!states.contains(.off) && !states.contains(.ended))
+        #expect(bar.snapshots.last?.detail == "Finished: Draw")
+        #expect(bar.snapshots.last?.title == "Your agent is working with Foveo")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func pauseNewPlansHoldsTheNextOne() async throws {
+        let executor = HandsMacExecutor(liveInput: false)
+        executor.personPace = { "fast" }
+        let bar = RecordingBar()
+        executor.session = bar.session
+        let sink = HandsLabHarness.Sink()
+        executor.sink = sink
+        executor.holdNewPlans(true)
+        executor.receive(Self.onMac("p_held", [["do": "wait", "ms": 1]]))
+        try await bar.until { $0.state == .paused }
+        #expect(bar.session.snapshot.pausedByYou)
+        executor.resumePressed()
+        let result = try await sink.next()
+        #expect(result.string("status") == "done")
+        #expect(executor.holdNext.value == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aStepUnderWayAtEndNeverBringsTheBarBack() async throws {
+        let executor = HandsMacExecutor(liveInput: false)
+        executor.personPace = { "fast" }
+        let bar = RecordingBar()
+        executor.session = bar.session
+        let sink = HandsLabHarness.Sink()
+        executor.sink = sink
+        bar.session.report(.touch(agent: nil))
+        executor.endSoon(by: .person)
+        try await bar.until { $0.state == .ended }
+        // A step that began before the End reports late: the bar stays ended.
+        executor.report(.acting(HandsActing(intent: "Draw", step: "Late step", progress: nil, target: nil), agent: nil))
+        try await bar.settle()
+        #expect(bar.session.snapshot.state == .ended)
+        #expect(!bar.snapshots.drop { $0.state != .ended }.contains { $0.state == .acting })
+        // A plan that reaches the Mac after it (the hub admitted it) shows at once, its question included.
+        sink.onEvent = { event in
+            if event.string("kind") == "decision.request" {
+                executor.receive(["id": "d1", "kind": "decide", "plan_id": "p_after", "step": 1, "decision": "ask_human"])
+            }
+        }
+        executor.receive(Self.onMac("p_after", [["do": "wait", "ms": 1]], ask: [1]))
+        try await bar.until { $0.state == .asking }
+        executor.answerPressed("allow")
+        #expect(try await sink.next().string("status") == "done")
+        try await bar.until { $0.state == .thinking }
     }
 
     // MARK: Helpers
@@ -430,17 +448,30 @@ struct HandsReliabilityTests {
     }
 }
 
-/// Records what the pill was asked to show, without a window.
+/// Records what the session bar was asked to show, without a window.
 @MainActor
-final class RecordingHUD: HandsHUDPresenting {
-    private(set) var states = [HandsHUDState]()
-    private(set) var hides = [TimeInterval]()
-    func show(_ state: HandsHUDState) { states.append(state) }
-    func hide(after seconds: TimeInterval) { hides.append(seconds) }
-    var pillFrame: CGRect? { nil }
+final class RecordingBar: HandsSessionPresenting {
+    let session = HandsSession()
+    private(set) var snapshots = [HandsSessionSnapshot]()
+    private(set) var dodges = [[CGRect]]()
+    var frame: CGRect?
+
+    init() { session.presenter = self }
+
+    func render(_ snapshot: HandsSessionSnapshot) { snapshots.append(snapshot) }
+    func dodge(_ keepOut: [CGRect]) -> CGRect? {
+        dodges.append(keepOut)
+        return frame
+    }
+    var pillFrame: CGRect? { frame }
 
     /// Lets the executor's main-queue updates land.
     func settle() async throws {
         for _ in 0..<5 { try await Task.sleep(nanoseconds: 20_000_000) }
+    }
+
+    func until(_ check: (HandsSessionSnapshot) -> Bool) async throws {
+        for _ in 0..<200 where !check(session.snapshot) { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(check(session.snapshot), "\(session.snapshot.state)")
     }
 }

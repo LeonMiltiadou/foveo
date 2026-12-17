@@ -85,7 +85,7 @@ test('Pin Mode is unchanged while Hands is off', async () => {
 
 test('turning Hands on and off again leaves no tools, executor or polling behind', async () => {
   await turnHandsOn(rig);
-  expect((await handsTools()).sort()).toEqual(['hands_look', 'hands_run', 'hands_status', 'hands_stop']);
+  expect((await handsTools()).sort()).toEqual(['hands_end_session', 'hands_look', 'hands_run', 'hands_status', 'hands_stop']);
   expect((await handsRequests()).some((u) => u.endsWith('/v1/hands/executor/enroll'))).toBe(true);
   // The same check sees the Hands script once Hands has acted in a tab.
   const page = await openLab(rig, 'form.html');

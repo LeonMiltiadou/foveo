@@ -15,6 +15,9 @@ final class HandsService {
     let policy: HandsPolicyStore
     let executor: HandsMacExecutor
     let hud = HandsHUD()
+    /// The session bar's one source of truth: the executor reports to it, the HUD draws it.
+    let session = HandsSession()
+    private var activationObserver: NSObjectProtocol?
     private(set) var hub: HandsHub?
     private var remote: HandsRemoteExecutor?
     private var localSink: HandsLocalSink?
@@ -45,16 +48,28 @@ final class HandsService {
         executor = HandsMacExecutor(liveInput: liveInput)
         executor.personPace = { HandsService.pace }
         executor.setPolicy(policy)
-        executor.hud = hud
+        let executor = executor
+        let policy = policy
+        executor.session = session
+        session.presenter = hud
+        session.emit = { executor.sessionChanged($0) }
+        session.onIdleEnd = { executor.endSoon(by: .idle) }
+        session.idleEndMinutes = { policy.policy["idle_end_minutes"] as? Int ?? 10 }
+        hud.onFrame = { executor.gate.setPill($0) }
         hud.actions = HandsPillActions(
-            pause: { [weak self] in self?.executor.pausePressed() },
-            takeOver: { [weak self] in self?.executor.pausePressed() },
-            resume: { [weak self] in self?.executor.resumePressed() },
-            stop: { [weak self] in self?.executor.stopPressed() },
-            answer: { [weak self] answer in self?.executor.answerPressed(answer) },
+            pause: { executor.pausePressed() },
+            takeOver: { executor.pausePressed() },
+            resume: { executor.resumePressed() },
+            stop: { executor.stopPressed() },
+            end: { executor.endPressed() },
+            answer: { answer in executor.answerPressed(answer) },
             back: { name in
                 NSWorkspace.shared.runningApplications.first { $0.localizedName == name }?.activate()
-            }
+            },
+            holdNewPlans: { executor.holdNewPlans($0) },
+            showTucked: { executor.showTucked() },
+            switchSpace: { executor.switchSpacePressed() },
+            hover: { [weak session] in session?.report(.hover($0)) }
         )
     }
 
@@ -69,6 +84,16 @@ final class HandsService {
     func start() {
         guard !started, Outside.allows("hands") else { return }
         started = true
+        // The person bringing an app forward themselves makes its windows theirs: never tucked away. Foveo's own
+        // activations (within half a second) and a plan's own work do not count.
+        let executor = executor
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            let sinceFoveo = HandsClockNs.now() - HandsSynthetic.lastActivation.value
+            guard sinceFoveo > 500_000_000, !(executor.isBusy && executor.gate.isRunning) else { return }
+            executor.desktop.adopt(pid: app.processIdentifier)
+        }
         refresh()
         let timer = Timer(timeInterval: 2, repeats: true) { _ in MainActor.assumeIsolated { HandsService.shared.refresh() } }
         RunLoop.main.add(timer, forMode: .common)
@@ -106,7 +131,11 @@ final class HandsService {
     /// Brings the loopback hub and the executor in line with the policy and the permission.
     func refresh() {
         let enabled = policy.enabled
-        if lastEnabled, !enabled { executor.gate.stop(byYou: false, .agent) }
+        // Turning Hands off ends the session, as the person.
+        if lastEnabled, !enabled {
+            executor.gate.stop(byYou: false, .agent)
+            executor.endSoon(by: .handsOff)
+        }
         lastEnabled = enabled
         hub?.checkTools()
         // Joined to the Node daemon: look again now and then, and take the port over if it has gone.
@@ -234,12 +263,17 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
         }
     }
 
+    /// Stops polling and cancels what is in flight. The session itself is invalidated only on deinit: a late
+    /// result or event (the session bar keeps reporting) must never start a task on an invalidated session,
+    /// which raises an uncaught exception.
     func stop() {
         lock.withLock { running = false }
         task?.cancel()
         watcher?.cancel()
-        session.invalidateAndCancel()
+        session.getAllTasks { $0.forEach { $0.cancel() } }
     }
+
+    deinit { session.invalidateAndCancel() }
 
     private var isRunning: Bool { lock.withLock { running } }
 
@@ -252,6 +286,7 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
     }
 
     private func request(_ path: String, method: String = "GET", body: JSONObject? = nil) throws -> URLRequest {
+        guard isRunning else { throw CancellationError() }
         let token = try lock.withLock({ self.token }) ?? mint()
         var request = URLRequest(url: base.appendingPathComponent(path))
         if path.contains("?") { request = URLRequest(url: URL(string: base.absoluteString + path)!) }

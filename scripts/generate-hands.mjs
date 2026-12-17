@@ -325,7 +325,7 @@ function swift() {
     `    static let verbTiers: [HandsVerb: HandsTier] = [`,
     ...verbTiers,
     '    ]',
-    '    /// MCP tools/list entries for the four Hands tools.',
+    '    /// MCP tools/list entries for the Hands tools.',
     `    static let toolsJSON = #"""\n[\n${compactTools}\n]\n"""#`,
     '}',
     '',

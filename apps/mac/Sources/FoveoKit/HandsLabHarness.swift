@@ -12,6 +12,7 @@ package enum HandsLabHarness {
     package static let reliabilityScenarios = ["reliability"]
     package static let auditScenarios = ["audit", "audit-menu"]
     package static let safetyScenarios = ["safety-fill", "safety-menu", "safety-keys"]
+    package static let sessionScenarios = ["desktop", "close", "pill-dodge"]
 
     @MainActor
     package static func run(_ scenario: String) async -> [String: Any] {
@@ -988,6 +989,147 @@ package enum HandsLabHarness {
         return out
     }
 
+    // MARK: Session bar and tidy desktop
+
+    /// A window of this process Hands may drive, that can be minimized.
+    @MainActor
+    private static func agentWindow(_ title: String, at offset: CGFloat) async throws -> NSWindow {
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 360, height: 220), styleMask: [.titled, .closable, .miniaturizable],
+                              backing: .buffered, defer: false)
+        window.title = title
+        window.isReleasedWhenClosed = false
+        window.contentView = NSView(frame: CGRect(x: 0, y: 0, width: 360, height: 220))
+        window.center()
+        window.setFrameOrigin(CGPoint(x: window.frame.minX + offset, y: window.frame.minY - offset))
+        window.makeKeyAndOrderFront(nil)
+        let id = CGWindowID(window.windowNumber)
+        HandsGuard.allowOwn(id, true)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            if HandsWindows.list().contains(where: { $0.id == id }), HandsWindows.element(for: id, pid: getpid()) != nil { return window }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        throw Timeout()
+    }
+
+    @MainActor
+    private static func waitFor(_ seconds: TimeInterval = 3, _ check: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !check(), Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+    }
+
+    /// Three windows the session opened, two allowed on screen: the least recently used one is minimized, and
+    /// naming it brings it back while the next least recent goes.
+    @MainActor
+    private static func desktop(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        var out = [String: Any]()
+        executor.tidies = true
+        executor.desktop.settings = { HandsDesktopSettings(tidy: true, maxVisible: 2, park: "minimize", onEnd: "leave") }
+        var windows = [NSWindow]()
+        for (i, title) in ["Agent one", "Agent two", "Agent three"].enumerated() { windows.append(try await agentWindow(title, at: CGFloat(i) * 40)) }
+        defer { for window in windows { window.deminiaturize(nil); dismiss(window) } }
+        let ids = windows.map { CGWindowID($0.windowNumber) }
+        for id in ids { executor.desktop.register(id, pid: getpid(), bundle: "lab", origin: .opened) }
+        // A plan in the third window: the first, least recently used, is tucked away.
+        executor.receive(command(window: ids[2], plan: "p_desk", [["do": "wait", "ms": 1]]))
+        let first = try await sink.next()
+        try await waitFor { windows[0].isMiniaturized }
+        out["first_status"] = first.string("status")
+        out["minimized_after_first"] = windows.map(\.isMiniaturized)
+        let targets = executor.targets()
+        let parked = targets.first { $0.string("id") == "window:\(ids[0])" }
+        out["parked_listed"] = parked?.string("parked") ?? ""
+        out["parked_agent"] = parked?.string("agent") ?? ""
+        out["parked_events"] = sink.kinds.filter { $0 == "desktop.parked" }.count
+        // Naming the tucked-away window swaps cleanly: it comes back and the next least recent goes.
+        executor.receive(command(window: ids[0], plan: "p_desk2", [["do": "wait", "ms": 1]]))
+        let second = try await sink.next()
+        try await waitFor { !windows[0].isMiniaturized && windows[1].isMiniaturized }
+        out["second_status"] = second.string("status")
+        out["second_reason"] = second.string("reason")
+        out["minimized_after_second"] = windows.map(\.isMiniaturized)
+        out["visible"] = windows.filter { !$0.isMiniaturized && $0.isVisible }.count
+        return out
+    }
+
+    /// Meta+w and the Close button close the plan's window cleanly: ok, confirmed, closed, and the plan has no
+    /// window after it.
+    @MainActor
+    private static func close(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        var out = [String: Any]()
+        let keyed = try await agentWindow("Close with keys", at: 0)
+        defer { dismiss(keyed) }
+        // The app's own File > Close (Meta+w), as any Mac app has it. The lab host never becomes the active app,
+        // so it has no key window: the item names the window it closes.
+        if NSApp.mainMenu == nil { NSApp.mainMenu = NSMenu() }
+        let file = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: "File")
+        let closeItem = NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        closeItem.target = keyed
+        menu.addItem(closeItem)
+        file.submenu = menu
+        NSApp.mainMenu?.addItem(file)
+        defer { NSApp.mainMenu?.removeItem(file) }
+        // Keys Foveo sends go to this process's menu, as the active app's would, and nowhere else.
+        executor.inputOverride = { event, _ in
+            guard event.type == .keyDown, let key = NSEvent(cgEvent: event) else { return }
+            DispatchQueue.main.async { _ = NSApp.mainMenu?.performKeyEquivalent(with: key) }
+        }
+        defer { executor.inputOverride = nil }
+
+        let keyedID = CGWindowID(keyed.windowNumber)
+        executor.receive(command(window: keyedID, plan: "p_close", [["do": "key", "key": "Meta+w"], ["do": "wait", "until": ["text": "x"], "ms": 100]]))
+        let byKey = try await sink.next()
+        out["key_status"] = byKey.string("status")
+        out["key_reason"] = byKey.string("reason")
+        out["key_step"] = firstStep(byKey)
+        out["key_window_open"] = keyed.isVisible
+        out["key_listed"] = executor.targets().contains { $0.string("id") == "window:\(keyedID)" }
+
+        let pressed = try await agentWindow("Close with the button", at: 40)
+        defer { dismiss(pressed) }
+        executor.receive(command(window: CGWindowID(pressed.windowNumber), plan: "p_close2", [["do": "press", "target": target("button", "Close")]]))
+        let byButton = try await sink.next()
+        out["button_status"] = byButton.string("status")
+        out["button_step"] = firstStep(byButton)
+        out["button_window_open"] = pressed.isVisible
+        return out
+    }
+
+    /// A click near the top of a window right under the session bar: the bar glides out of the way first, so the
+    /// click is never refused as covered by Foveo.
+    @MainActor
+    private static func pillDodge(_ lab: HandsLab, _ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        var out = [String: Any]()
+        let hud = HandsHUD()
+        let session = HandsSession()
+        session.presenter = hud
+        hud.onFrame = { executor.gate.setPill($0) }
+        executor.session = session
+        defer { hud.hideNow() }
+        guard let screen = lab.window.screen ?? NSScreen.main else { throw Missing() }
+        let visible = screen.visibleFrame
+        lab.window.setFrameTopLeftPoint(CGPoint(x: visible.midX - lab.window.frame.width / 2, y: visible.maxY))
+        session.report(.touch(agent: "lab"))
+        try await waitFor { executor.gate.pillFrame != nil }
+        let window = try require_(HandsWindows.list().first { $0.id == lab.windowID }?.bounds)
+        out["bar_over_window_before"] = executor.gate.pillFrame.map { $0.intersects(window) } ?? false
+        executor.receive(["id": "l1", "kind": "look", "input": ["target": "window:\(lab.windowID)"] as JSONObject])
+        let look = try await sink.next()
+        out["look_overlays"] = (look["overlays"] as? [JSONObject])?.map { $0.string("kind") } ?? []
+        executor.inputOverride = { _, _ in }
+        defer { executor.inputOverride = nil }
+        // Ten points into the window, at its middle: where the bar sat.
+        executor.receive(command(lab, [["do": "click_at", "x": Double(window.width / 2), "y": 10, "space": "window"]]))
+        let clicked = try await sink.next()
+        out["click_status"] = clicked.string("status")
+        out["click_reason"] = clicked.string("reason")
+        out["click_step_reason"] = firstStep(clicked).string("reason")
+        let point = CGPoint(x: window.midX, y: window.minY + 10)
+        out["bar_clear_after"] = !(executor.gate.pillFrame?.contains(point) ?? false)
+        return out
+    }
+
     private struct Missing: Error {}
 
     private static func require_<T>(_ value: T?) throws -> T {
@@ -1175,6 +1317,15 @@ package enum HandsLabHarness {
 
         case "safety-keys":
             return try await safetyKeys(lab, executor, sink)
+
+        case "desktop":
+            return try await desktop(executor, sink)
+
+        case "close":
+            return try await close(executor, sink)
+
+        case "pill-dodge":
+            return try await pillDodge(lab, executor, sink)
 
         default:
             return ["error": "unknown scenario"]
