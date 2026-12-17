@@ -247,15 +247,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// here, what a plan or look that began before the latest End still reports (a step already under way)
     /// never brings the bar back.
     func report(_ fact: HandsSessionFact) {
-        let from = stateLock.withLock { () -> Int in
+        // Queued under the lock, so the bar hears facts and ends in the order they happened.
+        stateLock.withLock {
+            let from: Int
             switch fact {
-            case .acting, .asking, .planEnded: return planEnds
-            default: return ends
+            case .acting, .asking, .planEnded: from = planEnds
+            default: from = ends
             }
-        }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, from == self.stateLock.withLock({ self.ends }) else { return }
-            session?.report(fact)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, from == self.stateLock.withLock({ self.ends }) else { return }
+                session?.report(fact)
+            }
         }
     }
 
@@ -282,10 +284,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// windows it tucked away.
     @discardableResult
     func endSession(by: HandsSessionEndedBy, tidy: String? = nil) -> Int {
-        // Counted with the check for a running plan: a plan that registers after this is new work, and one
-        // registered before it is stopped.
+        // One locked step, against a plan registering (`run`): a plan registered before it is stopped; one that
+        // registers after it is new work, and everything it reports reaches the bar after this end. The
+        // person's yes to an ask-first app lasts for this session only.
         let running = stateLock.withLock { () -> Bool in
             ends += 1
+            sessionMirror = ["state": "ended"]
+            allowedApps.removeAll()
+            DispatchQueue.main.async { [weak self] in self?.session?.report(.end(by: by)) }
             return current != nil
         }
         if running {
@@ -293,12 +299,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             mailbox.answer("stop")
         }
         holdNext.value = 0
-        report(.end(by: by))
-        // The person's yes to an ask-first app lasts for this session only.
-        stateLock.withLock {
-            sessionMirror = ["state": "ended"]
-            allowedApps.removeAll()
-        }
         let hidden = desktop.end(tidy: tidy)
         report(.tucked(0))
         let back = stateLock.withLock { () -> String? in
