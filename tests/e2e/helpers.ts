@@ -603,7 +603,7 @@ export interface ExtensionBrowserHandle {
 const HEADLESS = process.env.FOVEO_E2E_HEADLESS === '1';
 
 export async function launchChromiumWithExtension(userDataDir: string, deviceScaleFactor = 1, testCertificate?: string, darkMode = false,
-  extraArgs: string[] = []): Promise<ExtensionBrowserHandle> {
+  extraArgs: string[] = [], extensionPath = EXTENSION_DIST_PATH): Promise<ExtensionBrowserHandle> {
   assertBuiltArtifacts();
 
   const context = await chromium.launchPersistentContext(userDataDir, {
@@ -612,8 +612,8 @@ export async function launchChromiumWithExtension(userDataDir: string, deviceSca
     deviceScaleFactor,
     viewport: { width: 1280, height: 820 },
     args: [
-      `--disable-extensions-except=${EXTENSION_DIST_PATH}`,
-      `--load-extension=${EXTENSION_DIST_PATH}`,
+      `--disable-extensions-except=${extensionPath}`,
+      `--load-extension=${extensionPath}`,
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',

@@ -1,14 +1,14 @@
 import { once } from 'node:events';
 import { request as forward } from 'node:http';
 import { createServer } from 'node:https';
-import { existsSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { preview } from 'vite';
 import {
-  type DaemonHandle, getFreePort, launchChromiumWithExtension, makeTempDir, parsePngDimensions,
+  type DaemonHandle, EXTENSION_DIST_PATH, getFreePort, launchChromiumWithExtension, makeTempDir, parsePngDimensions,
   removeDirSafe, runBuiltCli, startBuiltDaemon, startMockTargetsWebhookServer, startSampleAppServer,
   MINIMAL_PNG_DATA_URL, testCertificate,
 } from './helpers.js';
@@ -256,15 +256,28 @@ test('toolbar follows the first real reader, copies the prompt and offers Mac ed
   }
 });
 
-test('Chrome asks before pairing through a real HTTPS reverse proxy and keeps its URL prefix', async () => {
+test('Chrome asks once for HTTPS pairing, then keeps the device and URL prefix through an update', async () => {
   const home = makeTempDir('foveo-proxy-');
   const { tls, fingerprint } = testCertificate(home);
-  const browser = await launchChromiumWithExtension(join(home, 'profile'), 1, fingerprint);
-  const daemon = await startBuiltDaemon({ homeDir: home, storeDir: join(home, 'store'), port: await getFreePort(),
-    publicUrl: 'https://default.example.test' });
-  const agent = await connect(daemon, 'Editor');
+  const profile = join(home, 'profile');
+  const extension = join(home, 'extension');
+  cpSync(EXTENSION_DIST_PATH, extension, { recursive: true });
+  const manifestPath = join(extension, 'manifest.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  // Exercise a real unpacked version change without shipping a second build in the repo.
+  writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: '0.0.1' }));
+  const launch = () => launchChromiumWithExtension(profile, 1, fingerprint, false,
+    ['--host-resolver-rules=MAP studio.example.test 127.0.0.1'], extension);
+  const options = { homeDir: home, storeDir: join(home, 'store'), port: await getFreePort(),
+    publicUrl: 'https://default.example.test' };
+  let daemon = await startBuiltDaemon(options);
+  let browser = await launch();
+  const site = await startSampleAppServer();
+  let agent = await connect(daemon, 'Editor');
+  let redemptions = 0;
   const proxy = createServer(tls, (req, res) => {
     if (!req.url?.startsWith('/team/')) return res.writeHead(404).end();
+    if (req.url === '/team/pair/redeem') redemptions++;
     const upstream = forward(daemon.baseUrl + req.url.slice('/team'.length), {
       method: req.method, headers: req.headers,
     }, reply => {
@@ -278,7 +291,13 @@ test('Chrome asks before pairing through a real HTTPS reverse proxy and keeps it
   proxy.listen(port, '127.0.0.1');
   try {
     await once(proxy, 'listening');
-    const target = 'https://127.0.0.1:' + port + '/team';
+    const id = browser.extensionId;
+    expect(await browser.serviceWorker.evaluate(() => chrome.runtime.getManifest().version)).toBe('0.0.1');
+    const popupUrl = `chrome-extension://${id}/popup.html`;
+    const popup = await browser.context.newPage();
+    await popup.goto(popupUrl);
+    await expect(popup.locator('#status-badge')).toHaveText('Not connected');
+    const target = 'https://studio.example.test:' + port + '/team';
     const { nonce } = await invite(agent, daemon, target, target);
     const page = await browser.context.newPage();
     const root = page.locator('#fvo-pair-root');
@@ -293,8 +312,54 @@ test('Chrome asks before pairing through a real HTTPS reverse proxy and keeps it
     await expect(page.locator('#fvo-pair-meta')).toHaveText(target);
     expect(new URL(page.url()).hash).toBe('');
     await root.screenshot({ path: test.info().outputPath('https.png') });
+    await page.close();
+    await popup.reload();
+    await expect(popup.locator('#status-badge')).toHaveText('Hub ready');
+    const devices = async () => (await (await api(daemon, daemon.token).request('/devices')).json()).devices;
+    const before = await devices();
+    expect(before).toHaveLength(1);
+    expect(redemptions).toBe(1);
+
+    await agent.close();
+    await browser.close();
+    await daemon.stop();
+    cpSync(EXTENSION_DIST_PATH, extension, { recursive: true });
+    browser = await launch();
+    expect(browser.extensionId).toBe(id);
+    expect(await browser.serviceWorker.evaluate(() => chrome.runtime.getManifest().version)).toBe(manifest.version);
+    const reopened = await browser.context.newPage();
+    await reopened.goto(popupUrl);
+    const badge = reopened.locator('#status-badge');
+    await expect(badge).toHaveText('Hub offline');
+    await expect(reopened.locator('#offline-row')).toContainText('Copy still works');
+
+    daemon = await startBuiltDaemon(options);
+    agent = await connect(daemon, 'Editor');
+    await expect(badge).toHaveText('Hub ready');
+    const tab = await browser.context.newPage();
+    await tab.goto(site.url);
+    await reopened.evaluate(() => chrome.runtime.sendMessage({ type: 'TOGGLE_ACTIVE_TAB' }));
+    await expect(tab.locator('.fvo-dock[data-bridge="connected"]')).toBeVisible();
+    await tab.locator('#upgrade-btn').click();
+    const note = tab.getByRole('textbox', { name: 'Pin note' });
+    await note.fill('Review the upgrade button after restart');
+    await note.press('Enter');
+    await tab.locator('.fvo-send-btn').click();
+    await expect(tab.locator('.fvo-toast')).toContainText('Sent #1');
+    expect(await call(agent, 'get_pins', { batchId: '#1' })).toContain('Review the upgrade button after restart');
+    expect((await devices()).map((d: { id: string }) => d.id)).toEqual([before[0].id]);
+    expect(redemptions).toBe(1);
+
+    const revoked = await runBuiltCli(['revoke', before[0].id], {
+      HOME: home, USERPROFILE: home, FOVEO_DIR: options.storeDir, FOVEO_PORT: String(options.port),
+    });
+    expect(revoked.code).toBe(0);
+    await reopened.reload();
+    await expect(badge).toHaveText('Pair again');
+    expect(redemptions).toBe(1);
   } finally {
     await browser.close();
+    await site.close();
     proxy.close();
     await agent.close();
     await daemon.stop();

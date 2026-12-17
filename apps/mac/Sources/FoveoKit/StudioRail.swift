@@ -65,6 +65,7 @@ struct HubStatus: Equatable {
 struct StudioRail: View {
     static let width: CGFloat = 218
 
+    @AppStorage(BrowserLink.key) private var lastBrowserLink: String?
     @ObservedObject var index: LibraryIndex
     let state: StudioState
     let activity: InboxActivity
@@ -115,7 +116,10 @@ struct StudioRail: View {
                 }
                 .help("Settings ⌘,")
             }
-            HubCard(status: HubStatus(activity), pairBrowser: pairBrowser) { state.navigate(.settings(.connections)) }
+            let history = BrowserLink.history(current: activity.destination, lastLink: lastBrowserLink)
+            HubCard(status: HubStatus(activity), pairBrowser: history == .sameHub ? nil : pairBrowser) {
+                state.navigate(.settings(.connections))
+            }
         }
         .padding(.horizontal, 10).padding(.bottom, 10)
         .frame(width: Self.width)
@@ -242,7 +246,7 @@ struct StudioRail: View {
 /// and Connections buttons. The dot stays neutral ink; coral is for actions and emerald for resolved pins.
 struct HubCard: View {
     let status: HubStatus
-    var pairBrowser: () -> Void = {}
+    var pairBrowser: (() -> Void)? = nil
     /// Opens Settings → Connections in this window.
     var configure: () -> Void = { FoveoStudioWindow.showSettings(.connections) }
 
@@ -260,8 +264,10 @@ struct HubCard: View {
                 .buttonStyle(.plain)
                 .help("Settings → Connections")
                 .accessibilityLabel("\(status.title), \(status.place)")
-                ChromeIconButton(symbol: "link", help: "Pair Browser", size: 23, action: pairBrowser)
-                    .disabled(status.state != .active)
+                if let pairBrowser {
+                    ChromeIconButton(symbol: "link", help: "Pair Browser", size: 23, action: pairBrowser)
+                        .disabled(status.state != .active)
+                }
                 ChromeIconButton(symbol: "slider.horizontal.3", help: "Settings → Connections", size: 23, action: configure)
             }
             Text(status.state == .setup ? "Connect one in Settings" : status.place)

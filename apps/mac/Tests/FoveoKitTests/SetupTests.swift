@@ -168,12 +168,37 @@ struct SetupTests {
 
     @Test func pairBrowserCardLabelsRenderedOnScreen() throws {
         Outside.makeInert()
-        let setup = BridgeSetup(saved: BridgeSettings.defaultURL)
+        let preferences = try TestPreferences.make()
+        defer { preferences.remove() }
+        let defaults = preferences.defaults
+        let lines = try connectionLabels(defaults)
+        #expect(lines.contains("Browser Extension"))
+        #expect(lines.contains("Pair Browser"))
+        #expect(!lines.contains("Foveo for Chrome"))
+        #expect(!lines.contains("Pair Chrome"))
+        #expect(lines.contains("Built-in Hub"))
+        #expect(!lines.contains { $0.localizedCaseInsensitiveContains("bridge") || $0.localizedCaseInsensitiveContains("daemon") })
+
+        // Reopen Settings with the preference written by previous releases, even for an unused link.
+        defaults.set(BridgeSettings.defaultURL, forKey: "chrome.pairedHub")
+        let reopened = try connectionLabels(defaults)
+        #expect(reopened.contains("Browser Extension"))
+        #expect(reopened.contains { $0.contains("Last pairing link") })
+        #expect(!reopened.contains { $0.contains("Pair Again") || $0.contains("Pair Browser") || $0.contains("Paired with") })
+
+        let switched = try connectionLabels(defaults, hub: "https://studio.example.test")
+        #expect(switched.contains("Pair Browser"))
+        #expect(switched.contains { $0.contains("Last link was for This Mac") })
+    }
+
+    private func connectionLabels(_ defaults: UserDefaults, hub: String = BridgeSettings.defaultURL) throws -> [String] {
+        let setup = BridgeSetup(saved: hub)
         setup.connected = true
-        setup.status = "Ready on this Mac"
+        if setup.usingLocal { setup.status = "Ready on this Mac" }
 
         let size = CGSize(width: 494, height: 500)
         let host = NSHostingView(rootView: BridgeSettingsView(setup: setup)
+            .defaultAppStorage(defaults)
             .frame(width: size.width, height: size.height)
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.displayScale, 2))
@@ -194,13 +219,7 @@ struct SetupTests {
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
-        let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-        #expect(lines.contains("Browser Extension"))
-        #expect(lines.contains("Pair Browser"))
-        #expect(!lines.contains("Foveo for Chrome"))
-        #expect(!lines.contains("Pair Chrome"))
-        #expect(lines.contains("Built-in Hub"))
-        #expect(!lines.contains { $0.localizedCaseInsensitiveContains("bridge") || $0.localizedCaseInsensitiveContains("daemon") })
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }
 
     @Test func setupScreens() async throws {

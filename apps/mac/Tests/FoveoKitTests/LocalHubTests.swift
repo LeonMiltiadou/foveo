@@ -318,8 +318,10 @@ extension BridgeTests {
         var stopped = false
         defer { if !stopped { inbox.hub.stop() } }
 
+        let preferences = try TestPreferences.make()
+        defer { preferences.remove() }
         let setup = BridgeSetup(saved: inbox.url.absoluteString)
-        await setup.pairBrowser { _ in
+        await setup.pairBrowser(defaults: preferences.defaults) { _ in
             Issue.record("Disconnected setup opened a browser link")
             return false
         }
@@ -331,11 +333,17 @@ extension BridgeTests {
         #expect(Outside.blocked.last == "pair-browser")
         #expect(setup.notice == nil)
 
+        // A failed copy must leave first-time pairing available.
+        await setup.copyPairLink(defaults: preferences.defaults) { _ in false }
+        #expect(setup.notice == "Couldn’t copy the pairing link. Try again.")
+        #expect(preferences.defaults.string(forKey: BrowserLink.key) == nil)
+
         var opened: URL?
-        await setup.pairBrowser { url in
+        await setup.pairBrowser(defaults: preferences.defaults) { url in
             opened = url
             return true
         }
+        #expect(preferences.defaults.string(forKey: BrowserLink.key) == inbox.url.absoluteString)
         let link = try #require(opened)
         #expect(link.path == "/pair")
         #expect(setup.notice == "Finish in the browser tab that just opened. The link works for five minutes.")
@@ -343,17 +351,28 @@ extension BridgeTests {
         let redeemed = try await inbox.call("pair/redeem", ["nonce": nonce], auth: nil, origin: "chrome-extension://example")
         #expect(try await inbox.acceptsDeviceToken(redeemed.string("token")))
 
-        await setup.pairBrowser { _ in false }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        preferences.defaults.removeObject(forKey: BrowserLink.key)
+        await setup.copyPairLink(defaults: preferences.defaults) { Clipboard.write(string: $0, to: board) }
+        #expect(setup.notice == "Pairing link copied. Paste it into your browser within five minutes.")
+        #expect(preferences.defaults.string(forKey: BrowserLink.key) == inbox.url.absoluteString)
+        let text = try #require(board.string(forType: .string))
+        let copiedNonce = try #require(URL(string: text)?.fragment)
+        let copied = try await inbox.call("pair/redeem", ["nonce": copiedNonce], auth: nil, origin: "chrome-extension://example")
+        #expect(try await inbox.acceptsDeviceToken(copied.string("token")))
+
+        await setup.pairBrowser(defaults: preferences.defaults) { _ in false }
         #expect(setup.notice == "Couldn’t open your browser. Check your Hub connection and try again.")
 
         inbox.hub.stop()
         stopped = true
         setup.notice = nil
-        await setup.pairBrowser { _ in
+        await setup.pairBrowser(defaults: preferences.defaults) { _ in
             Issue.record("Unreachable inbox opened a browser link")
             return false
         }
-        #expect(setup.notice == "Couldn’t open your browser. Check your Hub connection and try again.")
+        #expect(setup.notice == "Couldn’t create a pairing link. Check your Hub connection and try again.")
     }
 
     @Test func pairBrowserUsesDefaultBrowserAndNeverForcesChrome() throws {
