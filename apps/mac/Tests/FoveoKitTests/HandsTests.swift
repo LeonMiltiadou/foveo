@@ -662,6 +662,44 @@ struct HandsTests {
         }
     }
 
+    /// What a look shows and a plan names on real windows in the lab host: line breaks kept, an unnamed field by
+    /// its value, empty rows folded, select_text then a key it allows, space image on a window wider than the
+    /// picture, a window partly off its display pictured clipped, and a url check that waits for a late address.
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2))) func macHandsLookQualityOnARealWindow() async throws {
+        let results = try await lab(HandsLabHarness.lookScenarios)
+
+        let look = try #require(results["look-quality"])
+        #expect(look["error"] == nil, "\(look)")
+        #expect(look["newline_kept"] as? Bool == true, "\(look)")
+        #expect(look["rows_folded"] as? Bool == true, "\(look)")
+        #expect((look["row_lines"] as? Int ?? 99) <= 2, "\(look)")
+        #expect(look.string("value_status") == "done" && look.string("value_field") == "Final subject", "\(look)")
+        #expect(look.string("select_status") == "done", "\(look)")
+        #expect(look["select_steps"] as? [String] == ["ok", "ok"], "\(look)")
+        #expect(look.string("select_evidence") == "selection_changed", "\(look)")
+        #expect(look.string("select_text_after") == "Dear Sam,\nThanks again for .", "\(look)")
+        if look["screen_recording"] as? Bool == true {
+            let wide = look["wide_meta"] as? JSONObject ?? [:]
+            let pixels = wide["image_pixels"] as? JSONObject ?? [:]
+            #expect((pixels["w"] as? Double ?? 9999) <= 1568, "\(look)")
+            #expect((wide["window_points"] as? JSONObject)?["w"] as? Double == 1600, "\(look)")
+            #expect(look.string("image_click_status") == "done" && look.string("image_click_hit") == "Far right", "\(look)")
+            let clipped = look["clipped_meta"] as? JSONObject ?? [:]
+            #expect(clipped["clipped"] as? Bool == true, "\(look)")
+            let visible = clipped["visible_rect"] as? JSONObject ?? [:]
+            #expect(abs((visible["width"] as? Double ?? 0) - 1120) < 4, "\(look)")
+        }
+
+        let web = try #require(results["web-url"])
+        #expect(web["error"] == nil, "\(web)")
+        if web["web_found"] as? Bool == true {
+            // The address changed 0.7 s after the press: the check waited for it.
+            #expect(web.string("url_status") == "done", "\(web)")
+            #expect((web["url_ms"] as? Int ?? 0) >= 600, "\(web)")
+            #expect(web.string("never_status") == "stopped" && web.string("never_reason") == "assert_failed", "\(web)")
+        }
+    }
+
     /// Safety on real windows in the lab host: a fill a page's script undoes is never ok, a menu over a
     /// transparent layer asks once before it opens or closes itself to ask and opens again on Allow, and keys,
     /// strokes and clicks report only what they can show.

@@ -126,9 +126,14 @@ struct HandsAuditTests {
         // A ref a look gave whose control has gone is stale, not unknown.
         #expect(failure(refs.resolve(ref, read: { _ in nil })) == .staleRef)
         #expect((try? refs.resolve(ref, read: { _ in save }).get()) != nil)
-        // An old look that was let go: stale.
+        // An old look that was let go: the same control, unchanged, still resolves, under its ref now.
         for _ in 0..<5 { refs.nextGeneration() }
-        #expect(failure(refs.resolve(ref, read: { _ in save })) == .staleRef)
+        var now: String?
+        #expect((try? refs.resolve(ref, read: { _ in save }, rebound: { now = $0 }).get()) != nil)
+        #expect(now == "g6:e1")
+        // Changed since (renamed), or gone: stale.
+        #expect(failure(refs.resolve(ref, read: { _ in self.node(94_001, "AXButton", "Clear") })) == .staleRef)
+        #expect(failure(refs.resolve(ref, read: { _ in nil })) == .staleRef)
         #expect(HandsRefs.Failure.unknownRef.rawValue == "unknown_ref")
     }
 

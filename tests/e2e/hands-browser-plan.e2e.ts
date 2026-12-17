@@ -126,3 +126,91 @@ test('open goes to another page on the same site and its check runs on the page 
   await expect(page).toHaveURL(rig.lab.url('form.html'));
   await page.close();
 });
+
+test('a preview whose control is not on the page, with nothing before it to open one, is incomplete', async () => {
+  const page = await openLab(rig, 'form.html');
+  const stranded = await tool(rig, 'hands_run', {
+    intent: 'Fill the name and publish', mode: 'preview',
+    steps: [
+      { do: 'fill', target: { role: 'textbox', name: 'Full name' }, text: 'Ada' },
+      { do: 'press', target: { role: 'button', name: 'Publish everywhere' } },
+    ],
+  });
+  expect(stranded.raw.isError, stranded.text).toBeFalsy();
+  expect(stranded.json).toMatchObject({ verdict: 'incomplete', missing_steps: [2] });
+  expect(stranded.json.steps[1]).toMatchObject({ i: 2, missing: true });
+  expect(stranded.json.steps[0].missing).toBeUndefined();
+
+  // A submit before it may bring the control, so the same missing step leaves the verdict alone.
+  const opened = await tool(rig, 'hands_run', {
+    intent: 'Save and publish', mode: 'preview',
+    steps: [
+      { do: 'press', target: { role: 'button', name: 'Save details' } },
+      { do: 'press', target: { role: 'button', name: 'Publish everywhere' } },
+    ],
+  });
+  expect(opened.json.missing_steps).toEqual([2]);
+  expect(opened.json.steps[0]).toMatchObject({ opens: true });
+  expect(opened.json.verdict).not.toBe('incomplete');
+  // Nothing ran: previews have no side effects.
+  await expect(page.locator('[name=name]')).toHaveValue('');
+  await page.close();
+});
+
+test('confirmed steps say what changed, select_text selects inside a field, and a number check ignores separators', async () => {
+  const page = await openLab(rig, 'form.html');
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Fill a note and pick a word in it', request_id: 'plan-evidence', pace: 'fast',
+    steps: [
+      { do: 'fill', target: { role: 'textbox', name: 'Full name' }, text: 'Ada Lovelace' },
+      { do: 'toggle', target: { role: 'checkbox', name: 'Gift wrap' }, on: true },
+      { do: 'fill', target: { role: 'textbox', name: 'Notes' }, text: 'Ship 4,857 boxes, then boxes again' },
+      { do: 'select_text', target: { role: 'textbox', name: 'Notes' }, text: 'boxes', occurrence: 2 },
+      { do: 'assert', expect: { target: { role: 'textbox', name: 'Notes' }, value: '4857', match: 'number' } },
+    ],
+  });
+  expect(run.raw.isError, run.text).toBeFalsy();
+  expect(run.json).toMatchObject({ status: 'done' });
+  const steps = run.json.steps as Array<{ status: string; effect?: string; evidence?: string }>;
+  expect(steps.map((s) => s.status)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok']);
+  expect(steps[0]).toMatchObject({ effect: 'confirmed', evidence: 'value_changed' });
+  expect(steps[1]).toMatchObject({ effect: 'confirmed', evidence: 'checked_changed' });
+  expect(steps[3]).toMatchObject({ effect: 'confirmed', evidence: 'selection_changed' });
+  const selection = await page.locator('[name=notes]').evaluate((t: HTMLTextAreaElement) => [t.selectionStart, t.selectionEnd]);
+  expect(selection).toEqual([23, 28]);
+
+  // Already on: confirmed, and nothing changed to name.
+  const again = await tool(rig, 'hands_run', {
+    intent: 'Keep gift wrap on', request_id: 'plan-evidence-again', pace: 'fast',
+    steps: [{ do: 'toggle', target: { role: 'checkbox', name: 'Gift wrap' }, on: true }],
+  });
+  expect(again.json.steps[0]).toMatchObject({ status: 'ok', effect: 'confirmed' });
+  expect(again.json.steps[0].evidence).toBeUndefined();
+
+  // Outside a text field select_text is refused, with the gesture to use instead.
+  const refused = await tool(rig, 'hands_run', {
+    intent: 'Select the heading', request_id: 'plan-select-refused', pace: 'fast',
+    steps: [{ do: 'select_text', target: { role: 'button', name: 'Save draft' }, text: 'draft' }],
+  });
+  expect(refused.json).toMatchObject({ status: 'stopped', reason: 'not_supported' });
+  expect(refused.json.steps[0]).toMatchObject({ status: 'failed', reason: 'not_supported' });
+  expect(String(refused.json.context)).toContain('click_at');
+  await page.close();
+});
+
+test('a step whose control is not there stops with what it wanted and the controls near it', async () => {
+  const page = await openLab(rig, 'form.html');
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Save the draft', request_id: 'plan-near', pace: 'fast',
+    steps: [{ do: 'press', target: { role: 'button', name: 'Sav draft' } }],
+  });
+  expect(run.json).toMatchObject({ status: 'stopped', reason: 'not_found' });
+  const step = run.json.steps[0];
+  expect(step).toMatchObject({ status: 'failed', reason: 'not_found', wanted: { role: 'button', name: 'Sav draft' } });
+  expect(step.near.length).toBeGreaterThan(0);
+  expect(step.near.length).toBeLessThanOrEqual(5);
+  expect(step.near[0]).toMatchObject({ role: 'button', name: 'Save draft' });
+  expect(String(run.json.context).length).toBeLessThanOrEqual(1300);
+  expect(String(run.json.context)).toMatch(/button "Save draft" \[g\d+:e\d+\]/);
+  await page.close();
+});

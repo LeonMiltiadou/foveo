@@ -212,9 +212,38 @@ function askingOf(event: ExecutorEvent): Record<string, unknown> {
   return out;
 }
 
-function combineTier(rule: Tier, executor: PreviewTier): PreviewTier {
-  if (executor === 'unknown') return rule === 'submit' || rule === 'blocked' ? rule : 'unknown';
+const POINTER_VERBS = new Set<string>(['click_at', 'drag', 'stroke']);
+
+/**
+ * The executor's tier against the rules'. A step it could not resolve yet keeps the tier its label words give
+ * it; unknown is left only for a pointer step whose point could not be read. Same rule on the Swift hub.
+ */
+function combineTier(rule: Tier, executor: PreviewTier, verb: Step['do']): PreviewTier {
+  if (executor === 'unknown') return rule === 'submit' || rule === 'blocked' || !POINTER_VERBS.has(verb) ? rule : 'unknown';
   return maxTier(rule, executor);
+}
+
+/** Keys that shape only what a run reports, never what it does: a replay may differ in them. */
+const OUTPUT_ONLY_KEYS = ['finish', 'failure_context'] as const;
+
+/** The hash a request_id is held to: the plan without its output-only keys. Same rule on the Swift hub. */
+export function requestBodyHash(input: RunInput): string {
+  const hashed: Record<string, unknown> = { ...input };
+  for (const key of OUTPUT_ONLY_KEYS) delete hashed[key];
+  return sha256(canonicalJson(hashed));
+}
+
+type PreviewEntry = { i: number; do: Step['do']; tier: PreviewTier; missing?: boolean; opens?: boolean };
+
+/**
+ * A preview is incomplete when a step's target is not in the window now and no step before it opens a page,
+ * navigates or opens a menu that could bring it. Returns the verdict to show and every step found missing.
+ */
+export function previewVerdict(verdict: Verdict | undefined, steps: readonly PreviewEntry[]): { verdict: Verdict | undefined; missing_steps: number[] } {
+  const missing = steps.filter((s) => s.missing).map((s) => s.i);
+  const stranded = steps.some((step, index) => step.missing &&
+    !steps.slice(0, index).some((before) => before.do === 'open' || before.tier === 'navigate' || before.opens));
+  return { verdict: verdict === 'blocked' || !stranded ? verdict : 'incomplete', missing_steps: missing };
 }
 
 // ---------- state ----------
@@ -276,7 +305,7 @@ interface Plan {
   expected_plan_hash?: string;
   binding?: Binding;
   generation?: number;
-  preview?: Array<{ i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean }>;
+  preview?: Array<{ i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean; opens?: boolean }>;
   verdict?: Verdict;
   askAll?: boolean;
   steps: StepResult[];
@@ -710,6 +739,7 @@ export class HandsHub {
         ...(input.target ? { target: input.target } : {}),
         ...(input.evidence ? { evidence: input.evidence } : {}),
         ...(input.hit ? { hit: input.hit } : {}),
+        ...(input.ref_now ? { ref_now: input.ref_now } : {}),
         ...(input.closed ? { closed: true } : {}),
         ...(input.status === 'failed' && input.reason ? { reason: input.reason } : {}),
       };
@@ -924,6 +954,7 @@ export class HandsHub {
         resolved: resolved?.resolved ?? 'late',
         tier: resolved?.tier ?? 'unknown',
         ...(resolved?.missing ? { missing: true } : {}),
+        ...(resolved?.opens ? { opens: true } : {}),
       };
     });
     plan.plan_hash = sha256(canonicalJson({
@@ -942,7 +973,7 @@ export class HandsHub {
   /** Tiers and verdict against the policy in force now. Run again right before dispatch. */
   private classify(plan: Plan, policy: Policy): void {
     const binding = plan.binding;
-    plan.preview = plan.preview?.map((step, index) => ({ ...step, tier: step.tier === 'blocked' ? 'blocked' : combineTier(ruleTier(plan.input.steps[index], policy, plan.binding?.surface), step.tier) }));
+    plan.preview = plan.preview?.map((step, index) => ({ ...step, tier: step.tier === 'blocked' ? 'blocked' : combineTier(ruleTier(plan.input.steps[index], policy, plan.binding?.surface), step.tier, step.do) }));
     const denied = originMatches(binding?.origin, policy.deny_origins) || appMatches(binding?.app, policy.deny_apps);
     // An app the plan opens counts as much as the one it starts in.
     plan.askAll = originMatches(binding?.origin, policy.ask_origins) ||
@@ -956,13 +987,15 @@ export class HandsHub {
   }
 
   private previewBody(plan: Plan): Record<string, unknown> {
+    const { verdict, missing_steps } = previewVerdict(plan.verdict, plan.preview ?? []);
     return {
       plan_id: plan.plan_id,
       plan_hash: plan.plan_hash,
       expires_in_ms: HANDS_RULES.limits.previewTtlMs,
       binding: plan.binding,
       steps: plan.preview,
-      verdict: plan.verdict,
+      verdict,
+      missing_steps,
     };
   }
 
@@ -1007,12 +1040,15 @@ export class HandsHub {
       await this.resolvePlan(plan);
       this.setStatus(plan, 'previewed');
       this.remember(plan);
-      this.emit('plan.previewed', { plan_id: plan.plan_id, intent: plan.intent, plan_hash: plan.plan_hash, verdict: plan.verdict, steps: plan.preview, origin: plan.binding?.origin });
-      return { status: 200, body: { ok: true, ...this.previewBody(plan) } };
+      const body = this.previewBody(plan);
+      this.emit('plan.previewed', { plan_id: plan.plan_id, intent: plan.intent, plan_hash: plan.plan_hash, verdict: body.verdict, steps: plan.preview, origin: plan.binding?.origin });
+      return { status: 200, body: { ok: true, ...body } };
     }
 
     if (!input.request_id) throw new HandsError(400, 'request_id_required', 'Pass request_id so a retry never repeats an action.');
-    const bodyHash = sha256(canonicalJson(input));
+    // How a run reports (finish, failure_context) is not part of what it does: a replay that differs only there
+    // returns the earlier result, saying so.
+    const bodyHash = requestBodyHash(input);
     for (const [id, entry] of this.requests) {
       if (Date.now() - entry.at < REQUEST_TTL_MS) break;
       this.requests.delete(id);
@@ -1023,7 +1059,9 @@ export class HandsHub {
       const earlier = this.plans.get(seen.plan_id);
       if (!earlier) throw new HandsError(410, 'expired', 'The earlier result for this request_id is no longer kept. Use a new request_id only if you are sure it did not run.');
       if (options.wait) await this.waitFor(earlier, HANDS_RULES.limits.runWaitMs);
-      return this.respond(earlier);
+      const reply = this.respond(earlier);
+      const ignored = OUTPUT_ONLY_KEYS.some((key) => canonicalJson(earlier.input[key] ?? null) !== canonicalJson(input[key] ?? null));
+      return ignored ? { status: reply.status, body: { ...reply.body, note: 'finish_ignored_on_replay' } } : reply;
     }
     if (this.active) throw new HandsError(409, 'busy', 'Another plan is running or paused.', { plan_id: this.active.plan_id, plan_status: this.active.status });
 

@@ -616,6 +616,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if let target = input["target"] { entry["target"] = target }
             if let evidence = input["evidence"] { entry["evidence"] = evidence }
             if let hit = input["hit"] { entry["hit"] = hit }
+            if let refNow = input["ref_now"] { entry["ref_now"] = refNow }
             if input["closed"] as? Bool == true { entry["closed"] = true }
             if input.string("status") == "failed", let reason = input["reason"] { entry["reason"] = reason }
             plan.steps[step - 1] = entry
@@ -879,6 +880,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                                              "resolved": resolved?["resolved"] ?? "late", "tier": resolved?["tier"] ?? "unknown"]
                     if let target = step["target"] { entry["target"] = target }
                     if resolved?["missing"] as? Bool == true { entry["missing"] = true }
+                    if resolved?["opens"] as? Bool == true { entry["opens"] = true }
                     return entry
                 }
                 let fingerprints: [JSONObject] = plan.inputSteps.indices.map { index in
@@ -905,7 +907,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         plan.preview = plan.preview?.enumerated().map { index, entry in
             var entry = entry
             let tier = entry.string("tier")
-            entry["tier"] = tier == "blocked" ? "blocked" : HandsRules.combine(rule: HandsRules.ruleTier(steps[index], policy: policy, surface: plan.binding?["surface"] as? String), executor: tier)
+            entry["tier"] = tier == "blocked" ? "blocked" : HandsRules.combine(rule: HandsRules.ruleTier(steps[index], policy: policy, surface: plan.binding?["surface"] as? String), executor: tier,
+                                                                                verb: steps[index].string("do"))
             return entry
         }
         let origin = plan.binding?["origin"] as? String
@@ -924,8 +927,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     }
 
     private func previewBody(_ plan: Plan) -> JSONObject {
-        ["plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull(), "expires_in_ms": HandsRules.limit("previewTtlMs"),
-         "binding": plan.binding ?? NSNull(), "steps": plan.preview ?? [], "verdict": plan.verdict ?? NSNull()]
+        let shown = HandsRules.previewVerdict(plan.verdict, steps: plan.preview ?? [])
+        return ["plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull(), "expires_in_ms": HandsRules.limit("previewTtlMs"),
+                "binding": plan.binding ?? NSNull(), "steps": plan.preview ?? [], "verdict": shown.verdict ?? NSNull(), "missing_steps": shown.missing]
     }
 
     private func respond(_ plan: Plan) -> (Int, JSONObject) {
@@ -975,11 +979,11 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 if let error { return done(.failure(error)) }
                 self.setStatus(plan, "previewed")
                 self.remember(plan)
+                var reply = self.previewBody(plan)
                 var event: JSONObject = ["plan_id": plan.planId, "intent": plan.intent, "plan_hash": plan.planHash ?? NSNull(),
-                                         "verdict": plan.verdict ?? NSNull(), "steps": plan.preview ?? []]
+                                         "verdict": reply["verdict"] ?? NSNull(), "steps": plan.preview ?? []]
                 if let origin = plan.binding?["origin"] { event["origin"] = origin }
                 self.emit("plan.previewed", event)
-                var reply = self.previewBody(plan)
                 reply["ok"] = true
                 done(.success((200, reply)))
             }
@@ -989,7 +993,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         guard let requestId = input["request_id"] as? String else {
             return done(.failure(HandsError(400, "request_id_required", "Pass request_id so a retry never repeats an action.")))
         }
-        let bodyHash = HandsCanonical.sha256(HandsCanonical.encode(input))
+        // How a run reports (finish, failure_context) is not part of what it does: a replay that differs only there
+        // returns the earlier result, saying so.
+        let bodyHash = HandsRules.requestBodyHash(input)
         while let first = requestOrder.first, let entry = requests[first], Date().timeIntervalSince(entry.at) >= requestTTL {
             requests[first] = nil
             requestOrder.removeFirst()
@@ -1001,8 +1007,15 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             guard let earlier = plans[seen.planId] else {
                 return done(.failure(HandsError(410, "expired", "The earlier result for this request_id is no longer kept. Use a new request_id only if you are sure it did not run.")))
             }
-            if wait { waitFor(earlier, ms: HandsRules.limit("runWaitMs")) { [weak self] in if let self { done(.success(self.respond(earlier))) } } }
-            else { done(.success(respond(earlier))) }
+            let ignored = HandsRules.outputOnlyKeys.contains { HandsCanonical.encode(earlier.input[$0]) != HandsCanonical.encode(input[$0]) }
+            let reply = { [weak self] () -> (Int, JSONObject)? in
+                guard let self else { return nil }
+                var (status, body) = self.respond(earlier)
+                if ignored { body["note"] = "finish_ignored_on_replay" }
+                return (status, body)
+            }
+            if wait { waitFor(earlier, ms: HandsRules.limit("runWaitMs")) { if let answer = reply() { done(.success(answer)) } } }
+            else if let answer = reply() { done(.success(answer)) }
             return
         }
         if let active {

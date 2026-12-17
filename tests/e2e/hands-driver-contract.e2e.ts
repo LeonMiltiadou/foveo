@@ -400,7 +400,7 @@ test('preview changes nothing and its plan_hash is RFC 8785 canonical; drift ret
   expect(first.status).toBe(200);
   expect(first.body).toMatchObject({
     expires_in_ms: 30000, verdict: 'runnable', binding: { surface: 'browser', origin: page.origin, tab: 7 },
-    steps: [{ i: 1, do: 'fill', resolved: 'now', tier: 'write' }, { i: 2, do: 'press', resolved: 'late', tier: 'unknown' }],
+    steps: [{ i: 1, do: 'fill', resolved: 'now', tier: 'write' }, { i: 2, do: 'press', resolved: 'late', tier: 'write' }],
   });
   expect(first.body.plan_hash).toMatch(/^sha256:[a-f0-9]{64}$/);
 

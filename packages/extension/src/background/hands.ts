@@ -8,7 +8,10 @@ import {
   type Decision,
   type ExecutorCommand,
   type FinalStatus,
+  type ImageMeta,
   type LookCommand,
+  type Match,
+  type Near,
   type PreviewCommand,
   type PreviewStep,
   type PreviewTier,
@@ -17,6 +20,7 @@ import {
   type StepResult,
   type Target,
 } from '../hands/generated';
+import { wantedOf, withinOf } from '../hands/match';
 import type { ActOut } from '../hands/page/actions';
 import type { HandsPageApi, ResolveOut } from '../hands/page/index';
 import type { LookOut, masks as pageMasks } from '../hands/page/refs';
@@ -725,12 +729,12 @@ function shortUrl(url: string): string {
   }
 }
 
-async function compose(tab: chrome.tabs.Tab, options: { scope?: string; find?: string; detail?: 'compact' | 'full'; maxChars: number }): Promise<Composed> {
+async function compose(tab: chrome.tabs.Tab, options: { scope?: string; find?: string; match?: Match; detail?: 'compact' | 'full'; maxChars: number }): Promise<Composed> {
   const tabId = tab.id!;
   await inject(tabId);
   const gen = (tabGen.get(tabId) ?? 0) + 1;
   const scope = options.scope ? splitRef(options.scope) : undefined;
-  const args = { gen, scope: scope?.local, find: options.find, detail: options.detail ?? 'compact', maxChars: options.maxChars };
+  const args = { gen, scope: scope?.local, find: options.find, match: options.match, detail: options.detail ?? 'compact', maxChars: options.maxChars };
   let frames: Array<{ frameId: number; result: LookOut }>;
   if (scope) {
     const one = await call(tabId, scope.frameId, 'look', args, 6000);
@@ -773,7 +777,7 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
   // true is the whole window, like "window"; false is none.
   const wantImage = input.image !== undefined && input.image !== 'none' && input.image !== false;
   const composed = await compose(tab, {
-    scope: input.scope, find: input.find, detail: input.detail, maxChars: (input.max_tokens ?? 1200) * 4,
+    scope: input.scope, find: input.find, match: input.match, detail: input.detail, maxChars: (input.max_tokens ?? 1200) * 4,
   });
   const result: Record<string, unknown> = {
     generation: composed.gen,
@@ -784,7 +788,10 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
   if (wantImage) {
     const image = await captureImage(tab, typeof input.image === 'object' ? input.image.crop : undefined);
     if (image === 'no_crop') result.outline = `${composed.outline}\n(No image: that ref is no longer on the page. Look again for a fresh ref.)`;
-    else if (image) result.image = image;
+    else if (image) {
+      result.image = image.url;
+      result.image_meta = image.meta;
+    }
     else result.outline = `${composed.outline}\n(No image: bring the tab to the front and look again.)`;
   }
   return result;
@@ -802,7 +809,7 @@ type Masks = ReturnType<typeof pageMasks>;
 const capturing = new Map<number, Promise<unknown>>();
 
 /** One capture at a time per tab, so one capture's clean-up never shows Foveo's UI in another's picture. */
-function captureImage(tab: chrome.tabs.Tab, crop?: string): Promise<string | 'no_crop' | undefined> {
+function captureImage(tab: chrome.tabs.Tab, crop?: string): Promise<Captured | 'no_crop' | undefined> {
   const tabId = tab.id!;
   const next = (capturing.get(tabId) ?? Promise.resolve()).then(() => captureOnce(tab, crop), () => captureOnce(tab, crop));
   const settled = next.catch(() => undefined);
@@ -813,7 +820,15 @@ function captureImage(tab: chrome.tabs.Tab, crop?: string): Promise<string | 'no
   return next;
 }
 
-async function captureOnce(tab: chrome.tabs.Tab, crop?: string): Promise<string | 'no_crop' | undefined> {
+type Captured = { url: string; meta: ImageMeta };
+
+/**
+ * The latest look image of each tab, as a map back onto the page: a pixel (px, py) of the picture is the
+ * viewport point (x + px / scale, y + py / scale). Kept only while the tab stays on the page it showed.
+ */
+const imageMaps = new Map<number, { page: string; x: number; y: number; scale: number; w: number; h: number }>();
+
+async function captureOnce(tab: chrome.tabs.Tab, crop?: string): Promise<Captured | 'no_crop' | undefined> {
   const tabId = tab.id!;
   const front = async () => (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0];
   const before = await front();
@@ -891,9 +906,53 @@ async function captureOnce(tab: chrome.tabs.Tab, crop?: string): Promise<string 
     let binary = '';
     for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     const url = `data:image/jpeg;base64,${btoa(binary)}`;
-    if (url.length < 880_000) return url;
+    if (url.length < 880_000) {
+      // Image pixels per viewport point, and the part of the viewport the picture shows.
+      const perPoint = scale * out;
+      const visible = { x: source[0] / scale, y: source[1] / scale, width: source[2] / scale, height: source[3] / scale };
+      imageMaps.set(tabId, { page, x: visible.x, y: visible.y, scale: perPoint, w: canvas.width, h: canvas.height });
+      const round = (n: number) => Math.round(n * 100) / 100;
+      return {
+        url,
+        meta: {
+          window_points: { w: Math.round(top.vw), h: Math.round(top.vh) },
+          image_pixels: { w: canvas.width, h: canvas.height },
+          scale: round(perPoint),
+          clipped: false,
+          visible_rect: { x: round(visible.x), y: round(visible.y), width: round(visible.width), height: round(visible.height) },
+        },
+      };
+    }
   }
   return undefined;
+}
+
+/**
+ * A pointer step in space image, moved onto the page: its pixels of the tab's latest look image become
+ * viewport points (space window). Without such an image of this page there is nothing to map from.
+ */
+function fromImage(step: Step, tabId: number, page: string): Step | string {
+  if (!('space' in step) || step.space !== 'image') return step;
+  const map = imageMaps.get(tabId);
+  if (!map || map.page !== page) return 'Space image needs a hands_look with an image of this page first. Look with image "window", then point at its pixels.';
+  const toPage = (x: number, y: number): [number, number] => [map.x + x / map.scale, map.y + y / map.scale];
+  const point = (p: unknown): unknown => {
+    if (Array.isArray(p)) return toPage(Number(p[0]), Number(p[1]));
+    if (p && typeof p === 'object' && 'x' in p && 'y' in p) {
+      const [x, y] = toPage(Number((p as { x: number }).x), Number((p as { y: number }).y));
+      return { x, y };
+    }
+    return p; // a control target: no pixels to move
+  };
+  const copy = structuredClone(step) as Step & { x?: number; y?: number; from?: unknown; to?: unknown; points?: unknown[] };
+  if (copy.do === 'click_at') [copy.x, copy.y] = toPage(copy.x, copy.y);
+  if (copy.do === 'drag') {
+    copy.from = point(copy.from) as typeof copy.from;
+    copy.to = point(copy.to) as typeof copy.to;
+  }
+  if (copy.do === 'stroke') copy.points = copy.points.map(point) as typeof copy.points;
+  (copy as { space?: string }).space = 'window';
+  return copy;
 }
 
 // ---------- preview ----------
@@ -928,22 +987,26 @@ async function preview(command: PreviewCommand): Promise<Record<string, unknown>
       continue;
     }
     if (!target) {
-      steps.push({ i, resolved: 'now', tier: verbTier(step) });
+      // A right click opens the page's context menu, which a later step may use.
+      const opens = step.do === 'click_at' && step.button === 'right';
+      steps.push({ i, resolved: 'now', tier: verbTier(step), ...(opens ? { opens: true } : {}) });
       continue;
     }
+    // Looked up now, as it stands, with no side effects. A name or text target is still found again when it runs.
+    const found = await resolveStep(tab.id!, target);
+    const opens = found.ok && found.opens && step.do === 'press';
+    const missing = !found.ok && (found.error === 'not_found' || found.error === 'stale_ref' || found.error === 'unknown_ref');
     if (!('ref' in target)) {
-      steps.push({ i, resolved: 'late', tier: 'unknown' });
+      steps.push({ i, resolved: 'late', tier: 'unknown', ...(missing ? { missing: true } : {}), ...(opens ? { opens: true } : {}) });
       continue;
     }
-    const local = localTarget(target);
-    const found = await call(tab.id!, local.frameId ?? 0, 'resolve', { target: local.target });
-    if (!found || found === 'timeout' || !found.ok) {
-      steps.push({ i, resolved: 'now', tier: verbTier(step) });
+    if (!found.ok) {
+      steps.push({ i, resolved: 'now', tier: verbTier(step), ...(missing ? { missing: true } : {}) });
       continue;
     }
     steps.push({
       i, resolved: 'now', tier: tierFor(step, found), ref: target.ref, role: found.role.slice(0, 64) || undefined,
-      name: found.name.slice(0, 200), fingerprint: found.fingerprint,
+      name: found.name.slice(0, 200), fingerprint: found.fingerprint, ...(opens ? { opens: true } : {}),
     });
   }
   return { generation: tabGen.get(tab.id!) ?? 0, binding, steps };
@@ -1180,6 +1243,7 @@ function label(step: Step, name?: string): string {
     case 'click_at': return step.button === 'right' ? 'Right-clicking a point' : step.clicks === 2 ? 'Double-clicking a point' : 'Clicking a point';
     case 'drag': return 'Dragging';
     case 'stroke': return 'Drawing a stroke';
+    case 'select_text': return `Selecting text in ${q(name)}`;
   }
 }
 
@@ -1233,6 +1297,34 @@ async function freshLook(active: ActivePlan, find?: string, maxChars = 3000): Pr
   }
 }
 
+const COMPACT_CHARS = 1200;
+
+/**
+ * The compact story of a stop: the page header, what went wrong, then the candidates, the near list or the
+ * outline narrowed to what the step looked for, cut at a line to at most 1,200 characters.
+ */
+async function compactContext(active: ActivePlan, stop: { reason: string; detail?: string; candidates?: string[]; near?: Near[]; find?: string }): Promise<string> {
+  const intro = REASON_TEXT[stop.reason] ?? `Stopped: ${stop.reason}.`;
+  const fresh = /Fresh refs:$/.test(intro);
+  let header = '';
+  let body = '';
+  if (stop.candidates?.length) body = stop.candidates.join('\n');
+  else if (stop.near?.length) body = stop.near.map((c) => `${c.role || 'text'} "${(c.name ?? '').replace(/"/g, "'")}" [${c.ref}]`).join('\n');
+  else if (fresh) {
+    const outline = await freshLook(active, stop.find, COMPACT_CHARS * 2);
+    const [first = '', ...rest] = outline.split('\n');
+    header = first;
+    body = rest.join('\n');
+  }
+  if (!header) {
+    const tab = await chrome.tabs.get(active.tabId).catch(() => undefined);
+    if (tab) header = `page "${(tab.title ?? '').replace(/"/g, "'").slice(0, 120)}" ${shortUrl(tab.url ?? '')} (tab:${active.tabId})`;
+  }
+  const text = [header, stop.detail ?? '', intro, body].filter(Boolean).join('\n');
+  const more = '\n… more on the page: hands_look shows it all.';
+  return text.length <= COMPACT_CHARS ? text : `${text.slice(0, COMPACT_CHARS - more.length).replace(/\n[^\n]*$/, '')}${more}`;
+}
+
 const REASON_TEXT: Record<string, string> = {
   ambiguous_target: 'Two or more elements match that target. Use one of these refs:',
   stale_ref: 'That ref is gone or changed since the look. Fresh refs:',
@@ -1243,7 +1335,7 @@ const REASON_TEXT: Record<string, string> = {
   secure_field: 'That is a password, one-time code or card field. Foveo hands it to the person and never types there.',
   foveo_ui: 'That target is part of Foveo itself.',
   needs_trusted_input: 'The control did not respond to a scripted click. Ask the person to click it.',
-  not_supported: 'Opening an app works on Mac targets only. Use surface "mac" (target "mac" or a window: target).',
+  not_supported: 'Foveo cannot do that step in a browser tab.',
   out_of_bounds: 'That point is outside the tab. Use 0 to 1 with space normalized, or CSS pixels inside the tab with space window.',
   occluded: 'Foveo\'s own pill or a frame covers that point. Choose a point on the page itself.',
   expect_failed: 'A check after the step failed. Fresh refs:',
@@ -1328,7 +1420,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
   if (pending.early === 'pause') active.pause('agent');
   let url = stripHash(tab.url);
   let origin = originOf(tab.url);
-  let stop: { status: FinalStatus; reason: string; detail?: string; candidates?: string[]; find?: string } | undefined;
+  let stop: { status: FinalStatus; reason: string; detail?: string; candidates?: string[]; near?: Near[]; find?: string } | undefined;
   let handback: { frameId: number; ref: string } | undefined;
   const before = command.plan.finish === 'diff' ? await freshLook(active, undefined, 6000) : '';
   try {
@@ -1355,7 +1447,14 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       }
       const index = active.cursor;
       const n = index + 1;
-      const step = active.steps[index];
+      // Pixels of a look image become points on the page before anything else reads the step.
+      const mapped = fromImage(active.steps[index], active.tabId, url);
+      if (typeof mapped === 'string') {
+        results[index] = { i: n, status: 'failed', reason: 'not_supported' };
+        stop = { status: 'stopped', reason: 'not_supported', detail: mapped };
+        break;
+      }
+      const step = mapped;
 
       // The binding is re-checked before every step. The top document is read first, so the one checked
       // below is that document or an older one, never a replacement loaded after the check.
@@ -1395,10 +1494,19 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         }
       }
       if (target) {
-        const resolved = await resolveStep(active, target);
+        const resolved = await resolveStep(active.tabId, target);
         if (!resolved.ok) {
-          results[index] = { i: n, status: 'failed' };
-          stop = { status: 'stopped', reason: resolved.error, candidates: resolved.candidates, find: 'name' in target ? target.name : 'text' in target ? target.text : undefined };
+          const wanted = resolved.error === 'not_found' ? wantedOf(target) : undefined;
+          results[index] = {
+            i: n, status: 'failed',
+            ...(resolved.error === 'not_found' ? { reason: 'not_found' } : {}),
+            ...(wanted ? { wanted } : {}),
+            ...(resolved.near?.length ? { near: resolved.near } : {}),
+          };
+          stop = {
+            status: 'stopped', reason: resolved.error, candidates: resolved.candidates, near: resolved.near,
+            find: 'name' in target ? target.name : 'text' in target ? target.text : 'value' in target ? target.value : undefined,
+          };
           break;
         }
         frameId = resolved.frameId;
@@ -1430,8 +1538,8 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       }
       if (step.do === 'open' && step.url === undefined) {
         // An app opens on the Mac, never from a tab.
-        results[index] = { i: n, status: 'failed' };
-        stop = { status: 'stopped', reason: 'not_supported' };
+        results[index] = { i: n, status: 'failed', reason: 'not_supported' };
+        stop = { status: 'stopped', reason: 'not_supported', detail: 'Opening an app works on Mac targets only. Use surface "mac" (target "mac" or a window: target).' };
         break;
       }
       if (step.do === 'open' && (blocked(step.url) || !(HANDS_RULES.openSchemes as readonly string[]).includes(originOf(step.url) ? new URL(step.url!).protocol : ''))) {
@@ -1540,7 +1648,9 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         await sleep(100);
         out = { status: 'ok', effect: 'confirmed', acted: true, navigates: true };
       } else {
-        const deadline = step.do === 'wait' ? Math.min(step.ms ?? 10_000, 10_000) + 3000 : step.do === 'type' ? 8000 + step.text.length * 20 : 8000;
+        const base = step.do === 'wait' ? Math.min(step.ms ?? 10_000, 10_000) + 3000 : step.do === 'type' ? 8000 + step.text.length * 20 : 8000;
+        // A check after the step may keep reading for its within_ms.
+        const deadline = base + ('expect' in step && step.expect ? withinOf(step.expect) : 0);
         const dialogSeen = active.changed(deadline + 500).then(() => 'signal' as const);
         const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, ref: localRef, fingerprint, pace: active.pace, since }, deadline, actDoc);
         let raced = await Promise.race([acting, dialogSeen]);
@@ -1602,8 +1712,14 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         results[index] = { i: n, status: 'not_run' };
         break;
       }
-      results[index] = { i: n, status: out.status, ...(out.effect ? { effect: out.effect } : {}), ms };
-      void active.post({ kind: 'step.finished', step: n, do: step.do, status: out.status, ...(out.effect ? { effect: out.effect } : {}), ms });
+      // Evidence only with a confirmed effect: what Foveo read that changed, never a guess.
+      const evidence = out.effect === 'confirmed' && out.evidence ? { evidence: out.evidence } : {};
+      const reason = out.stop === 'not_found' || out.stop === 'not_supported' ? { reason: out.stop } : {};
+      results[index] = {
+        i: n, status: out.status, ...(out.effect ? { effect: out.effect } : {}), ...evidence, ms, ...reason,
+        ...(out.stop === 'not_found' && out.near?.length ? { near: out.near.map((c) => ({ ...c, ref: frameRef(c.ref, frameId) })) } : {}),
+      };
+      void active.post({ kind: 'step.finished', step: n, do: step.do, status: out.status, ...(out.effect ? { effect: out.effect } : {}), ...evidence, ms });
       active.cursor += 1;
 
       if (moved) {
@@ -1630,9 +1746,10 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       }
       if (step.do === 'open' && 'expect' in localized.step && localized.step.expect) {
         // An inline check on open runs on the page it opened.
-        const checked = await call(active.tabId, 0, 'expect', { expect: (localized.step as Extract<Step, { do: 'open' }>).expect! }, 4000);
+        const openExpect = (localized.step as Extract<Step, { do: 'open' }>).expect!;
+        const checked = await callAsync(active.tabId, 0, 'expect', { expect: openExpect }, withinOf(openExpect) + 2000);
         // No reply means no check ran, which is never a pass.
-        if (!checked || checked === 'timeout') {
+        if (!checked || checked === 'timeout' || checked === 'replaced') {
           stop = { status: 'stopped', reason: 'page_unresponsive' };
           break;
         }
@@ -1643,7 +1760,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         }
       }
       if (out.stop) {
-        stop = { status: 'stopped', reason: out.stop, detail: out.detail, candidates: out.candidates };
+        stop = { status: 'stopped', reason: out.stop, detail: out.detail, candidates: out.candidates, near: results[index].near };
         if (out.stop === 'secure_field') await pill(active, { mode: 'handback', intent: 'Your turn', step: 'Foveo does not type passwords.' });
         break;
       }
@@ -1656,12 +1773,14 @@ async function run(command: RunCommand, loop: number): Promise<void> {
     // Finish: the honest result, with fresh refs where the agent needs them.
     const final = active.final ?? (stop ? { status: stop.status, reason: stop.reason } : { status: 'done' as FinalStatus, reason: '' });
     let context = '';
-    if (stop) {
+    if (stop && command.plan.failure_context === 'full') {
       const intro = REASON_TEXT[stop.reason] ?? `Stopped: ${stop.reason}.`;
       const parts = [stop.detail ?? '', intro];
       if (stop.candidates?.length) parts.push(stop.candidates.join('\n'));
       else if (/Fresh refs:$/.test(intro)) parts.push(await freshLook(active, stop.find));
       context = parts.filter(Boolean).join('\n');
+    } else if (stop) {
+      context = await compactContext(active, stop);
     } else if (active.final) {
       context = active.final.status === 'stopped_by_user' ? 'The person stopped the plan. Nothing after that step ran.' : 'Stopped. Nothing after that step ran.';
     } else if (command.plan.finish === 'look') {
@@ -1689,24 +1808,32 @@ async function run(command: RunCommand, loop: number): Promise<void> {
   }
 }
 
-async function resolveStep(active: ActivePlan, target: Target): Promise<
-  | { ok: true; frameId: number; ref: string; name: string; secure: boolean; foveo: boolean; fingerprint: string }
-  | { ok: false; error: string; candidates?: string[] }
-> {
+type Resolution =
+  | { ok: true; frameId: number; ref: string; role: string; name: string; secure: boolean; foveo: boolean; fingerprint: string; opens: boolean }
+  | { ok: false; error: string; candidates?: string[]; near?: Near[] };
+
+/** Near controls a frame offered, with refs that carry the frame. */
+const nearIn = (frameId: number, near: Near[] | undefined) => (near ?? []).map((c) => ({ ...c, ref: frameRef(c.ref, frameId) }));
+
+async function resolveStep(tabId: number, target: Target): Promise<Resolution> {
   const local = localTarget(target);
-  const ask = async (frameId: number) => call(active.tabId, frameId, 'resolve', { target: local.target });
-  const done = (frameId: number, found: Extract<ResolveOut, { ok: true }>) => ({ ok: true as const, frameId, ref: found.ref, name: found.name, secure: found.secure, foveo: found.foveo, fingerprint: found.fingerprint });
+  const ask = async (frameId: number) => call(tabId, frameId, 'resolve', { target: local.target });
+  const done = (frameId: number, found: Extract<ResolveOut, { ok: true }>) => ({
+    ok: true as const, frameId, ref: found.ref, role: found.role, name: found.name, secure: found.secure, foveo: found.foveo,
+    fingerprint: found.fingerprint, opens: found.opens,
+  });
   if (local.frameId !== undefined) {
     const found = await ask(local.frameId);
     if (!found || found === 'timeout') return { ok: false, error: found === 'timeout' ? 'page_unresponsive' : 'stale_ref' };
-    return found.ok ? done(local.frameId, found) : found;
+    if (found.ok) return done(local.frameId, found);
+    return { ...found, ...(found.near ? { near: nearIn(local.frameId, found.near) } : {}) };
   }
   // Late-bound: the top frame first; frames only when the top has no match.
   const top = await ask(0);
   if (top === 'timeout') return { ok: false, error: 'page_unresponsive' };
   if (top?.ok) return done(0, top);
   if (top && top.error === 'ambiguous_target') return top;
-  const all = await callAll(active.tabId, 'resolve', { target: local.target }, 3000);
+  const all = await callAll(tabId, 'resolve', { target: local.target }, 3000);
   const hits = all.filter((r) => r.frameId !== 0 && r.result.ok);
   const unsure = all.filter((r) => r.frameId !== 0 && !r.result.ok && r.result.error === 'ambiguous_target');
   // One match is only unique if no other frame had several.
@@ -1718,7 +1845,12 @@ async function resolveStep(active: ActivePlan, target: Target): Promise<
     ].filter(Boolean);
     return { ok: false, error: 'ambiguous_target', candidates: candidates.slice(0, 12) };
   }
-  return { ok: false, error: 'not_found' };
+  // Near controls from the top frame first, then from frames.
+  const near = [
+    ...(top && !top.ok ? top.near ?? [] : []),
+    ...all.filter((r) => r.frameId !== 0).flatMap((r) => (r.result.ok ? [] : nearIn(r.frameId, r.result.near))),
+  ].slice(0, 5);
+  return { ok: false, error: 'not_found', ...(near.length ? { near } : {}) };
 }
 
 // ---------- wiring ----------

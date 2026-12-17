@@ -10,7 +10,8 @@ let app = NSApplication.shared
 MainActor.assumeIsolated {
     HandsLabHarness.makeWebView = { html in
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 420, height: 200))
-        web.loadHTMLString(html, baseURL: nil)
+        // An address of its own (never fetched: the page is the string), so a check on the URL has one to read.
+        web.loadHTMLString(html, baseURL: URL(string: "https://lab.invalid/start"))
         return web
     }
 }

@@ -68,7 +68,7 @@ enum HandsAX {
         kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
         kAXPlaceholderValueAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXPositionAttribute,
         kAXSizeAttribute, kAXIdentifierAttribute, "AXVisibleChildren", kAXChildrenAttribute, kAXTitleUIElementAttribute,
-        kAXHelpAttribute,
+        kAXHelpAttribute, kAXRoleDescriptionAttribute,
     ] as [CFString]
 
     /// Names for the window buttons and other controls that carry only a subrole.
@@ -78,16 +78,38 @@ enum HandsAX {
         "AXDecrementArrow": "Decrement", "AXSearchField": "Search", "AXToolbarButton": "Toolbar",
     ]
 
+    /// Role descriptions that only restate the role ("text field"): never a name.
+    static let genericRoleDescriptions: Set<String> = [
+        "text field", "text entry area", "search text field", "secure text field", "combo box", "text", "editable text",
+        "text area", "search field", "pop up button", "field",
+    ]
+
+    /// An identifier worth reading as a name: written by the app's developer, not one AppKit made up ("_NS:123")
+    /// or a bare number or id.
+    static func meaningfulIdentifier(_ identifier: String) -> Bool {
+        let trimmed = identifier.trimmingCharacters(in: .whitespaces)
+        guard trimmed.count >= 3, trimmed.count <= 80, !trimmed.hasPrefix("_NS:"),
+              trimmed.contains(where: \.isLetter) else { return false }
+        // A UUID or a long hex run names nothing a person would recognize.
+        return trimmed.range(of: #"^[0-9A-Fa-f-]{16,}$"#, options: .regularExpression) == nil
+    }
+
     /// The name a control shows or says: its title, its description, the label beside it, its text, its
-    /// placeholder, then its tooltip (AXHelp), and last what its subrole says it is. Icon-only buttons
-    /// usually carry only the tooltip or the subrole.
+    /// placeholder, then its tooltip (AXHelp). A text or combo box with none of those is named by its identifier,
+    /// then a role description that says more than its role ("address and search bar"). Last, what its subrole
+    /// says it is. Icon-only buttons usually carry only the tooltip or the subrole.
     static func label(title: String?, description: String?, titleText: String?, value: Any?, placeholder: String?,
-                      help: String?, axRole: String, subrole: String) -> String {
+                      help: String?, axRole: String, subrole: String, identifier: String = "", roleDescription: String? = nil) -> String {
         let text: (String?) -> String? = { $0.map { clean($0) }.flatMap { $0.isEmpty ? nil : $0 } }
         if let name = text(title) ?? text(description) ?? text(titleText) { return name }
         if axRole == "AXStaticText", let name = text(value as? String) { return name }
-        if ["AXTextField", "AXTextArea", "AXComboBox"].contains(axRole), let name = text(placeholder) { return name }
+        let field = ["AXTextField", "AXTextArea", "AXComboBox"].contains(axRole)
+        if field, let name = text(placeholder) { return name }
         if let name = text(help) { return name }
+        if field {
+            if meaningfulIdentifier(identifier) { return clean(identifier, 80) }
+            if let described = text(roleDescription), !genericRoleDescriptions.contains(described.lowercased()) { return described }
+        }
         return subroleNames[subrole] ?? ""
     }
 
@@ -197,7 +219,8 @@ enum HandsAX {
         let titled = [at(2) as? String, at(3) as? String].contains { !($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let titleText = titled ? nil : titleElement.flatMap { string($0, kAXValueAttribute) ?? string($0, kAXTitleAttribute) }
         let name = label(title: at(2) as? String, description: at(3) as? String, titleText: titleText, value: at(4),
-                         placeholder: at(5) as? String, help: at(14) as? String, axRole: axRole, subrole: subrole)
+                         placeholder: at(5) as? String, help: at(14) as? String, axRole: axRole, subrole: subrole,
+                         identifier: at(10) as? String ?? "", roleDescription: at(15) as? String)
         let frame: CGRect? = {
             guard let origin = point(at(8)), let size = size(at(9)) else { return nil }
             return CGRect(origin: origin, size: size)
@@ -309,6 +332,14 @@ enum HandsAX {
         return collapsed.count > limit ? (String(collapsed.prefix(limit - 1)) + "…", true) : (collapsed, false)
     }
 
+    /// Like `cut`, but line breaks kept as a literal \\n, so a multi-line value shows its lines in one outline
+    /// line. Spaces are collapsed within each line only.
+    static func cutLines(_ text: String, _ limit: Int) -> (text: String, cut: Bool) {
+        let lines = HandsText.normalized(text).split(separator: "\n", omittingEmptySubsequences: false)
+        let joined = lines.map { $0.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }.joined(separator: "\\n")
+        return joined.count > limit ? (String(joined.prefix(limit - 1)) + "…", true) : (joined, false)
+    }
+
     static func clean(_ text: String, _ limit: Int = 200) -> String {
         let collapsed = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
         return collapsed.count > limit ? String(collapsed.prefix(limit - 1)) + "…" : collapsed
@@ -351,6 +382,10 @@ final class HandsRefs {
     private var numbers = [AXElementKey: Int]()
     private var elements = [Int: AXUIElement]()
     private var fingerprints = [Int: [Int: String]]()
+    /// Each number's identity when a look last listed it, kept after that look is let go.
+    private var lastFingerprint = [Int: String]()
+    /// Each number's parent when a look last listed it: where a compact failure context looks around.
+    private var lastParent = [Int: AXUIElement]()
     private var next = 1
 
     struct AXElementKey: Hashable {
@@ -374,7 +409,7 @@ final class HandsRefs {
         return generation
     }
 
-    func register(_ node: HandsNode) -> String {
+    func register(_ node: HandsNode, parent: AXUIElement? = nil) -> String {
         let key = AXElementKey(element: node.element)
         let number: Int
         if let known = numbers[key] { number = known } else {
@@ -385,8 +420,25 @@ final class HandsRefs {
         }
         if generation == 0 { nextGeneration() }
         fingerprints[generation, default: [:]][number] = node.fingerprint
+        lastFingerprint[number] = node.fingerprint
+        if let parent { lastParent[number] = parent }
         return "g\(generation):e\(number)"
     }
+
+    /// The element number in a ref, if it is one.
+    static func number(_ ref: String) -> Int? {
+        guard let match = ref.wholeMatch(of: #/g(\d+):(?:f\d+:)?e(\d+)/#) else { return nil }
+        return Int(match.output.2)
+    }
+
+    /// The element a ref named, as it reads now (whatever it says now), if the app still has it.
+    func current(_ ref: String, read: (AXUIElement) -> HandsNode? = HandsAX.node) -> HandsNode? {
+        guard let number = Self.number(ref), let element = elements[number] else { return nil }
+        return read(element)
+    }
+
+    /// Where a ref's control was the last time a look listed it: its parent then.
+    func parent(_ ref: String) -> AXUIElement? { Self.number(ref).flatMap { lastParent[$0] } }
 
     /// unknown_ref: no look ever gave that ref (a typo or a made-up number). stale_ref: a look gave it, and its
     /// control is gone or changed since.
@@ -410,12 +462,24 @@ final class HandsRefs {
 
     /// `read` reads an element now (HandsAX.node). `relocate` lists the controls in the window with a
     /// fingerprint; without it a rebuilt element is stale.
+    /// `rebound` hears the ref's current form when a ref from a look already let go still names the same,
+    /// unchanged control (it is listed in the current look from then on).
     func resolve(_ ref: String, read: (AXUIElement) -> HandsNode? = HandsAX.node,
-                 relocate: ((String) -> [HandsNode])? = nil) -> Result<HandsNode, Failure> {
+                 relocate: ((String) -> [HandsNode])? = nil, rebound: ((String) -> Void)? = nil) -> Result<HandsNode, Failure> {
         guard let match = ref.wholeMatch(of: #/g(\d+):e(\d+)/#), let gen = Int(match.output.1), let number = Int(match.output.2),
               issued(gen, number) else { return .failure(.unknownRef) }
-        // Issued, but its look was let go, or its element was forgotten once the app destroyed it: stale.
-        guard let element = elements[number], let seen = fingerprints[gen]?[number] else { return .failure(.staleRef) }
+        // Its element was forgotten once the app destroyed it: stale.
+        guard let element = elements[number] else { return .failure(.staleRef) }
+        guard let seen = fingerprints[gen]?[number] else {
+            // Its look was let go: the same element, alive and saying what it said when a look last listed it, is
+            // still that control. Anything else is stale.
+            guard fingerprints[gen] == nil, let last = lastFingerprint[number], let node = read(element), node.fingerprint == last else {
+                return .failure(.staleRef)
+            }
+            fingerprints[generation, default: [:]][number] = last
+            rebound?("g\(generation):e\(number)")
+            return .success(node)
+        }
         if let node = read(element), node.fingerprint == seen { return .success(node) }
         // Gone or changed: the same control again, by identity, if exactly one in the window has it.
         guard Self.identifiable(seen), let relocate else { return .failure(.staleRef) }
@@ -431,8 +495,12 @@ final class HandsRefs {
 
 /// Mac windows Hands may drive, and the window a target names.
 enum HandsWindows {
-    /// Chromium browsers: their tabs belong to Foveo for Chrome, and walking their web content would wake
-    /// the browser's whole accessibility engine.
+    /// Chrome itself: its windows belong to Foveo for Chrome while that is connected.
+    static let chromeBrowsers: Set<String> = [
+        "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary", "org.chromium.Chromium",
+    ]
+
+    /// Chromium browsers, whose tab strips name every open page.
     static let browsers: Set<String> = [
         "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
         "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.edgemac", "company.thebrowser.Browser",

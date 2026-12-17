@@ -2,8 +2,8 @@
 // content.js gains nothing. The service worker owns the plan; this file runs one bounded operation
 // at a time and answers.
 
-import type { Step, Target } from '../generated';
-import { act, checkExpect, controlsAt, inspect, type ActArgs } from './actions';
+import type { Expect, Near, Step, Target } from '../generated';
+import { act, controlsAt, inspect, opensOf, pollExpect, type ActArgs } from './actions';
 import { deepActive, fingerprint } from './dom';
 import { arm, interruptNow, post, watchPointerMoves } from './guard';
 import { byRef, currentGen, look, masks, rectForRef, refText, resolveTarget, type LookArgs } from './refs';
@@ -15,7 +15,8 @@ export interface HandsPageApi {
   act: (args: ActArgs) => ReturnType<typeof act>;
   /** The controls a pointer gesture would press, to classify before it runs. */
   controls: (args: { step: Step }) => ReturnType<typeof controlsAt>;
-  expect: (args: { expect: Parameters<typeof checkExpect>[0] }) => { passed: true } | { passed: false; detail: string };
+  /** Polls the check until it holds or its within_ms runs out. */
+  expect: (args: { expect: Expect }) => Promise<{ passed: true } | { passed: false; detail: string }>;
   arm: (args: { on: boolean }) => Promise<boolean>;
   pointer: (args: { on: boolean }) => boolean;
   pill: (args: PillState) => boolean;
@@ -32,21 +33,26 @@ export interface HandsPageApi {
 }
 
 export type ResolveOut =
-  | { ok: true; ref: string; role: string; name: string; fingerprint: string; secure: boolean; foveo: boolean }
-  | { ok: false; error: string; candidates?: string[] };
+  | { ok: true; ref: string; role: string; name: string; fingerprint: string; secure: boolean; foveo: boolean; opens: boolean }
+  | { ok: false; error: string; candidates?: string[]; near?: Near[] };
 
 const api: HandsPageApi = {
   look,
   resolve: ({ target }) => {
     const found = resolveTarget(target);
-    if (!found.ok) return { ok: false, error: found.error, ...(found.candidates ? { candidates: found.candidates } : {}) };
+    if (!found.ok) {
+      return { ok: false, error: found.error, ...(found.candidates ? { candidates: found.candidates } : {}), ...(found.near?.length ? { near: found.near } : {}) };
+    }
     const info = inspect(found.el);
-    return { ok: true, ref: refText(found.n), role: info.role, name: info.name, fingerprint: fingerprint(found.el), secure: info.secure, foveo: info.foveo };
+    return {
+      ok: true, ref: refText(found.n), role: info.role, name: info.name, fingerprint: fingerprint(found.el),
+      secure: info.secure, foveo: info.foveo, opens: opensOf(found.el),
+    };
   },
   act,
   controls: ({ step }) => controlsAt(step),
-  expect: ({ expect }) => {
-    const failed = checkExpect(expect);
+  expect: async ({ expect }) => {
+    const failed = await pollExpect(expect);
     return failed ? { passed: false, detail: failed } : { passed: true };
   },
   arm: async ({ on }) => {

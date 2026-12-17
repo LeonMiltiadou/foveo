@@ -13,6 +13,7 @@ package enum HandsLabHarness {
     package static let auditScenarios = ["audit", "audit-menu"]
     package static let safetyScenarios = ["safety-fill", "safety-menu", "safety-keys"]
     package static let sessionScenarios = ["desktop", "close", "pill-dodge"]
+    package static let lookScenarios = ["look-quality", "web-url"]
 
     @MainActor
     package static func run(_ scenario: String) async -> [String: Any] {
@@ -1147,6 +1148,148 @@ package enum HandsLabHarness {
         return (Int(pixels[offset]) + Int(pixels[offset + 1]) + Int(pixels[offset + 2])) / 3
     }
 
+    /// A table of empty rows: nothing in them to name.
+    private final class EmptyRows: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+        func numberOfRows(in tableView: NSTableView) -> Int { 12 }
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? { nil }
+    }
+
+    /// What a look shows and what a plan can name on a real window: a multi-line text keeps its line breaks, an
+    /// unnamed field is found by its value, empty rows fold into one line, select_text then a key that replaces
+    /// the selection it made, and a look's picture of a wide window and of one partly off its display.
+    @MainActor
+    private static func lookQuality(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        var out = [String: Any]()
+        let content = NSView(frame: CGRect(x: 0, y: 0, width: 1600, height: 420))
+        let scroll = NSScrollView(frame: CGRect(x: 20, y: 250, width: 360, height: 150))
+        let text = NSTextView(frame: scroll.bounds)
+        text.string = "Dear Sam,\nThanks again for the boxes."
+        scroll.documentView = text
+        content.addSubview(scroll)
+        let field = NSTextField(string: "Draft subject")
+        field.frame = CGRect(x: 20, y: 210, width: 360, height: 24)
+        content.addSubview(field)
+        let tableScroll = NSScrollView(frame: CGRect(x: 400, y: 160, width: 300, height: 240))
+        let table = NSTableView(frame: tableScroll.bounds)
+        table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("c")))
+        table.headerView = nil
+        let rows = EmptyRows()
+        table.dataSource = rows
+        table.delegate = rows
+        tableScroll.documentView = table
+        content.addSubview(tableScroll)
+        let far = NSButton(title: "Far right", target: nil, action: nil)
+        far.frame = CGRect(x: 1460, y: 30, width: 120, height: 32)
+        content.addSubview(far)
+        let window = try await window("Look quality", content, size: content.frame.size)
+        defer { dismiss(window) }
+        let id = CGWindowID(window.windowNumber)
+        withExtendedLifetime(rows) {}
+        // Keys reach this process's own key window, and nothing else; pointer events are only captured.
+        executor.inputOverride = { event, _ in
+            if event.type == .keyDown || event.type == .keyUp { event.postToPid(getpid()) }
+        }
+        defer { executor.inputOverride = nil }
+
+        executor.receive(["id": "l1", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
+        let look = try await sink.next()
+        let outline = look.string("outline")
+        out["outline"] = outline
+        out["newline_kept"] = outline.contains(#"Dear Sam,\nThanks again"#)
+        out["rows_folded"] = outline.contains("row ×") && outline.contains("(unnamed)")
+        out["row_lines"] = outline.split(separator: "\n").filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("row") }.count
+
+        // The unnamed field, by the value it holds.
+        executor.receive(command(window: id, plan: "p_value", [
+            ["do": "fill", "target": ["role": "textbox", "value": "Draft subject"] as JSONObject, "text": "Final subject"],
+        ]))
+        let byValue = try await sink.next()
+        out["value_status"] = byValue.string("status")
+        out["value_field"] = field.stringValue
+
+        // select_text, then a key that replaces what it selected: the plan made that selection, so it is allowed.
+        executor.receive(command(window: id, plan: "p_select", [
+            ["do": "select_text", "target": ["role": "textbox", "value": "boxes"] as JSONObject, "text": "the boxes"],
+            ["do": "key", "key": "Backspace"],
+        ]))
+        let selected = try await sink.next()
+        out["select_status"] = selected.string("status")
+        out["select_reason"] = selected.string("reason")
+        out["select_steps"] = statuses(selected)
+        out["select_evidence"] = firstStep(selected).string("evidence")
+        out["select_text_after"] = text.string
+
+        // A window wider than the picture: space image lands where the picture shows the button.
+        out["screen_recording"] = CGPreflightScreenCaptureAccess()
+        executor.receive(["id": "l2", "kind": "look", "input": ["target": "window:\(id)", "image": true] as JSONObject])
+        let pictured = try await sink.next()
+        if let meta = pictured["image_meta"] as? JSONObject {
+            out["wide_meta"] = meta
+            let scale = meta["scale"] as? Double ?? 1
+            // The button's centre, from the window's top-left, in picture pixels.
+            let centre = CGPoint(x: far.frame.midX, y: window.frame.height - far.frame.midY)
+            executor.receive(command(window: id, plan: "p_image", [
+                ["do": "click_at", "x": Double(centre.x) * scale, "y": Double(centre.y) * scale, "space": "image"],
+            ]))
+            let clicked = try await sink.next()
+            out["image_click_status"] = clicked.string("status")
+            out["image_click_hit"] = (firstStep(clicked)["hit"] as? JSONObject)?.string("name") ?? ""
+        }
+
+        // 30% of the window off the right edge of its display: the picture is of the part that shows.
+        if let screen = window.screen ?? NSScreen.main {
+            var frame = window.frame
+            frame.origin.x = screen.frame.maxX - frame.width * 0.7
+            window.setFrame(frame, display: true)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            executor.receive(["id": "l3", "kind": "look", "input": ["target": "window:\(id)", "image": true] as JSONObject])
+            let clipped = try await sink.next()
+            out["clipped_meta"] = clipped["image_meta"] ?? NSNull()
+            out["clipped_note"] = clipped.string("outline").split(separator: "\n").last.map(String.init) ?? ""
+        }
+        return out
+    }
+
+    /// A page that moves to another address a moment after a step: a url check waits for it (and for the page to
+    /// finish loading), and one that never comes true fails once within_ms runs out.
+    @MainActor
+    private static func webURL(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        var out = [String: Any]()
+        guard let make = makeWebView else { return ["web_error": "no web view"] }
+        let page = """
+        <!doctype html><html><body><button id="go" aria-label="Go">Go</button>
+        <script>
+        document.getElementById('go').addEventListener('click', () => { setTimeout(() => { location.hash = 'done'; }, 700); });
+        </script></body></html>
+        """
+        let web = try await window("Web address", make(page), size: CGSize(width: 420, height: 200))
+        defer { dismiss(web) }
+        let id = CGWindowID(web.windowNumber)
+        var found = false
+        let deadline = Date().addingTimeInterval(10)
+        while !found, Date() < deadline {
+            executor.receive(["id": "l", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
+            found = try await sink.next().string("outline").contains("button \"Go\"")
+            if !found { try await Task.sleep(nanoseconds: 200_000_000) }
+        }
+        out["web_found"] = found
+        let started = Date()
+        executor.receive(command(window: id, plan: "p_url", [
+            ["do": "press", "target": target("button", "Go"), "expect": ["url": "#done"] as JSONObject],
+        ]))
+        let waited = try await sink.next()
+        out["url_status"] = waited.string("status")
+        out["url_reason"] = waited.string("reason")
+        out["url_ms"] = Int(Date().timeIntervalSince(started) * 1000)
+        executor.receive(command(window: id, plan: "p_never", [
+            ["do": "assert", "expect": ["url": "#never", "within_ms": 300] as JSONObject],
+        ]))
+        let never = try await sink.next()
+        out["never_status"] = never.string("status")
+        out["never_reason"] = never.string("reason")
+        return out
+    }
+
     @MainActor
     private static func body(_ scenario: String) async throws -> [String: Any] {
         if scenario == "rehearsal" { return try await rehearsal(trusted: true) }
@@ -1326,6 +1469,12 @@ package enum HandsLabHarness {
 
         case "pill-dodge":
             return try await pillDodge(lab, executor, sink)
+
+        case "look-quality":
+            return try await lookQuality(executor, sink)
+
+        case "web-url":
+            return try await webURL(executor, sink)
 
         default:
             return ["error": "unknown scenario"]

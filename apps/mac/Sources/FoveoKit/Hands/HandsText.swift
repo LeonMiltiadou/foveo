@@ -1,18 +1,37 @@
 import Foundation
 
-/// Text as a person reads it, for comparing what an app shows with what a plan asked for: invisible
-/// direction marks dropped (Calculator wraps its display in them), runs of spaces and tabs collapsed, ends
-/// trimmed. Line breaks are kept, so a multi-line value still compares line by line.
+/// Text as a person reads it, for comparing what an app shows with what a plan asked for: compatibility forms
+/// folded (NFKC), invisible direction and zero-width marks dropped (Calculator wraps its display in them),
+/// no-break and thin spaces read as spaces, runs of spaces and tabs collapsed within each line, ends trimmed.
+/// Line breaks are kept, so a multi-line value still compares line by line.
 enum HandsText {
-    /// Bidi and direction marks: LRM, RLM, ALM, the embeddings and overrides, and the isolates.
-    static let marks: Set<UInt32> = [0x200E, 0x200F, 0x061C, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069]
+    /// Bidi and direction marks: ALM, LRM, RLM, the embeddings and overrides, and the isolates.
+    static let marks: Set<UInt32> = [0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069]
+    /// Zero-width spaces and joiners, and the byte order mark.
+    static let zeroWidth: Set<UInt32> = [0x200B, 0x200C, 0x200D, 0xFEFF]
+    /// Spaces that read as a plain space: no-break, figure, thin and narrow no-break.
+    static let spaces: Set<UInt32> = [0x00A0, 0x2007, 0x2009, 0x202F]
+    private static let lineBreaks: Set<Unicode.Scalar> = ["\n", "\r", "\u{2028}", "\u{2029}"]
 
+    /// The normalized form, case kept.
     static func normalized(_ text: String) -> String {
         var out = String.UnicodeScalarView()
         var space = false
-        for scalar in text.unicodeScalars where !marks.contains(scalar.value) {
-            // Horizontal whitespace (spaces, tabs, no-break spaces) collapses to one space; line breaks stay.
-            if scalar.properties.isWhitespace, !["\n", "\r", "\u{2028}", "\u{2029}"].contains(scalar) {
+        var lastBreak = false
+        for scalar in text.precomposedStringWithCompatibilityMapping.unicodeScalars {
+            if marks.contains(scalar.value) || zeroWidth.contains(scalar.value) { continue }
+            if lineBreaks.contains(scalar) {
+                // \r\n is one break.
+                if scalar == "\n", lastBreak, out.last == "\n" { lastBreak = false; continue }
+                while out.last == " " { out.removeLast() }
+                out.append("\n")
+                space = false
+                lastBreak = scalar == "\r"
+                continue
+            }
+            lastBreak = false
+            // Horizontal whitespace (spaces, tabs, no-break and thin spaces) collapses to one space within a line.
+            if spaces.contains(scalar.value) || scalar.properties.isWhitespace {
                 space = true
                 continue
             }
@@ -24,7 +43,10 @@ enum HandsText {
     }
 
     /// For matching names and text: normalized and case-folded.
-    static func key(_ text: String) -> String { normalized(text).lowercased() }
+    static func normalize(_ text: String) -> String { normalized(text).lowercased() }
+
+    /// The same as `normalize`, under the name the older call sites use.
+    static func key(_ text: String) -> String { normalize(text) }
 
     /// For a fill's read-back: direction marks dropped and line endings read alike, every other character kept,
     /// so a field that dropped a space or a line break did not take what was asked.
@@ -41,5 +63,102 @@ enum HandsText {
     static func same(_ a: String?, _ b: String) -> Bool {
         guard let a else { return false }
         return normalized(a) == normalized(b)
+    }
+
+    // MARK: Match modes
+
+    /// How a plan compares text: the schema's Match.
+    enum Mode: String {
+        case contains, exact, number, regex
+
+        init(_ raw: Any?) { self = (raw as? String).flatMap(Mode.init(rawValue:)) ?? .contains }
+    }
+
+    /// A number as written: digit groups split by a separator (, . ' ’ or a space, thin spaces included) with an
+    /// optional decimal part, or plain digits with one.
+    private static let numberPattern = try! NSRegularExpression(pattern: #"-?\d{1,3}(?:[,.'’ ]\d{3})+(?:[.,]\d+)?|-?\d+(?:[.,]\d+)?"#)
+
+    /// Every number written in the text, in one form: group separators dropped, the decimal part after a full stop,
+    /// leading and trailing zeros trimmed ("4,857", "4 857" and "4857.00" are all "4857"). Both sides of a number
+    /// match are read this way, so a grouping either side reads alike.
+    static func numbers(_ text: String) -> [String] {
+        let clean = normalized(text).replacingOccurrences(of: "−", with: "-")
+        let range = NSRange(clean.startIndex..., in: clean)
+        return numberPattern.matches(in: clean, range: range).compactMap { found in
+            guard let span = Range(found.range, in: clean) else { return nil }
+            var token = String(clean[span])
+            let negative = token.hasPrefix("-")
+            if negative { token.removeFirst() }
+            var whole = token, fraction = ""
+            // The last separator is the decimal point when what follows it is not a group of three ("4,857.5", "3,5").
+            if let last = token.lastIndex(where: { ",.'’ ".contains($0) }) {
+                let after = token[token.index(after: last)...]
+                if after.count != 3, token[last] == "." || token[last] == "," {
+                    whole = String(token[..<last])
+                    fraction = String(after)
+                }
+            }
+            whole = whole.filter(\.isNumber)
+            while fraction.hasSuffix("0") { fraction.removeLast() }
+            let trimmed = String(whole.drop { $0 == "0" })
+            return (negative ? "-" : "") + (trimmed.isEmpty ? "0" : trimmed) + (fraction.isEmpty ? "" : "." + fraction)
+        }
+    }
+
+    private static let regexLock = NSLock()
+    nonisolated(unsafe) private static var regexCache = [String: NSRegularExpression?]()
+
+    /// A regex of at most 200 characters, compiled once; nil when it does not compile.
+    static func regex(_ pattern: String) -> NSRegularExpression? {
+        guard pattern.count <= 200 else { return nil }
+        return regexLock.withLock {
+            if let cached = regexCache[pattern] { return cached }
+            let compiled = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+            if regexCache.count > 64 { regexCache.removeAll() }
+            regexCache[pattern] = compiled
+            return compiled
+        }
+    }
+
+    /// Whether `haystack` (what is there) matches `want` (what the plan asked for) in a mode.
+    /// contains: `want` is in it. `either`: or it is in `want` (names: "Save" is wanted, "Save As…" is not the
+    /// only way round). exact: equal. number: one of its numbers is the wanted number. regex: found in it.
+    static func matches(_ haystack: String, _ want: String, mode: Mode, either: Bool = false) -> Bool {
+        switch mode {
+        case .contains:
+            let have = normalize(haystack), need = normalize(want)
+            // Nothing wanted: only nothing there matches (an empty field).
+            guard !need.isEmpty else { return have.isEmpty }
+            return have.contains(need) || (either && have.count >= 2 && need.contains(have))
+        case .exact:
+            return normalize(haystack) == normalize(want)
+        case .number:
+            guard let need = numbers(want).first else { return false }
+            return numbers(haystack).contains(need)
+        case .regex:
+            guard let pattern = regex(want) else { return false }
+            let have = normalized(haystack)
+            return pattern.firstMatch(in: have, range: NSRange(have.startIndex..., in: have)) != nil
+        }
+    }
+
+    /// Levenshtein distance, capped: past `limit` it stops counting.
+    static func distance(_ a: String, _ b: String, limit: Int = 3) -> Int {
+        let a = Array(a), b = Array(b)
+        guard abs(a.count - b.count) <= limit else { return limit + 1 }
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var previous = Array(0...b.count)
+        for i in 1...a.count {
+            var row = [i] + Array(repeating: 0, count: b.count)
+            var best = row[0]
+            for j in 1...b.count {
+                row[j] = min(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
+                best = min(best, row[j])
+            }
+            if best > limit { return limit + 1 }
+            previous = row
+        }
+        return previous[b.count]
     }
 }

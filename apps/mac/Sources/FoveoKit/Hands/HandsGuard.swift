@@ -47,8 +47,9 @@ enum HandsGuard {
 
     static func isFoveo(_ bundle: String) -> Bool { bundle.hasPrefix("io.github.leonmiltiadou.foveo") }
 
-    /// A hard stop for this window, or nil. Chromium windows belong to Foveo for Chrome while it is
-    /// connected (`chromeHands`); without it they are ordinary Mac windows, so an agent is never blind.
+    /// A hard stop for this window, or nil. Chrome windows belong to Foveo for Chrome while it is connected
+    /// (`chromeHands`). Without it, and in every other Chromium browser (Dia, Arc, Edge, Brave), they are ordinary
+    /// Mac windows, so an agent is never blind.
     static func stop(pid: pid_t, window: CGWindowID, title: String, chromeHands: Bool) -> Stop? {
         stop(bundle: HandsWindows.bundleID(pid), own: pid == getpid(), window: window, title: title, chromeHands: chromeHands)
     }
@@ -59,7 +60,7 @@ enum HandsGuard {
         }
         if systemSecurity.contains(bundle) { return .systemSecurity }
         if passwordManagers.contains(bundle) { return .passwordManager }
-        if chromeHands, HandsWindows.browsers.contains(bundle) { return .browser }
+        if chromeHands, HandsWindows.chromeBrowsers.contains(bundle) { return .browser }
         if systemSettings.contains(bundle) {
             let lower = title.lowercased()
             if privatePanes.contains(where: lower.contains) { return .systemSecurity }

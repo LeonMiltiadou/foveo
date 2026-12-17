@@ -1,7 +1,8 @@
 // The closed grammar: fifteen packaged operations. No selectors, no script, no clipboard.
 // Every action waits for the page to settle (mutations quiet, layout done) instead of sleeping.
 
-import type { Expect, Point, PointTarget, Step, Target } from '../generated';
+import type { Evidence, Expect, Near, Point, PointTarget, Space, Step, Target } from '../generated';
+import { digitsOf, normalizeText, numbersIn, regexOf, textMatches, withinOf } from '../match';
 import { checkedOf, composedParent, deepActive, fingerprint, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
 import { humanSeq, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, type Resolved } from './refs';
@@ -21,6 +22,8 @@ export interface ActArgs {
 export interface ActOut {
   status: 'ok' | 'failed' | 'unknown' | 'not_run';
   effect?: 'confirmed' | 'unverified' | 'noop';
+  /** What Foveo read that confirms the step, only with effect confirmed and only when one of these is true. */
+  evidence?: Evidence;
   /** Why the plan should stop after this step. */
   stop?: string;
   /** Short plain detail for context. */
@@ -32,6 +35,7 @@ export interface ActOut {
   /** Human input arrived while this step ran. */
   interrupted?: boolean;
   candidates?: string[];
+  near?: Near[];
 }
 
 const SUBMIT_TYPES = new Set(['submit', 'image']);
@@ -47,6 +51,17 @@ function willNavigate(el: Element | undefined, step: Step): boolean {
   return false;
 }
 
+/**
+ * True when pressing this control opens something a later step may need: a menu or popup it owns, a
+ * collapsed section, another page by link, or a form submit. A preview counts such a step as an opener.
+ */
+export function opensOf(el: Element): boolean {
+  const popup = el.getAttribute('aria-haspopup');
+  if (popup && popup !== 'false') return true;
+  if (el.getAttribute('aria-expanded') === 'false') return true;
+  return willNavigate(el, { do: 'press', target: { ref: '' } });
+}
+
 const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -56,6 +71,7 @@ class Watch {
   last = performance.now();
   private observers: MutationObserver[] = [];
   readonly href = location.href;
+  readonly title = document.title;
   readonly active = deepActive();
   readonly modals = openModals();
 
@@ -110,6 +126,22 @@ class Watch {
     for (const el of openModals()) if (!this.modals.has(el)) return el;
     return undefined;
   }
+
+  /**
+   * The one thing Foveo can read that changed, for a step confirmed by the page answering: a dialog opened,
+   * the pressed control went away, the page's title changed, the control's checked state or value changed, or
+   * focus moved there. Undefined when only unnamed mutations changed: confirmed, with no evidence claimed.
+   */
+  evidence(before: { checked?: boolean | null; value?: string }): Evidence | undefined {
+    if (this.newModal()) return 'sheet_opened';
+    if (this.el && !this.el.isConnected) return 'element_gone';
+    if (document.title !== this.title) return 'title_changed';
+    if (this.el && before.checked !== undefined && checkedOf(this.el) !== before.checked) return 'checked_changed';
+    if (this.el && before.value !== undefined && !isSecure(this.el) && currentValue(this.el) !== before.value) return 'value_changed';
+    const active = deepActive();
+    if (active !== this.active && active !== null && active !== document.body) return 'focus_changed';
+    return undefined;
+  }
 }
 
 function center(el: Element): { x: number; y: number } {
@@ -147,10 +179,12 @@ function elementAt(x: number, y: number): Element | undefined {
  * A point in the step's space as viewport (CSS pixel) coordinates. normalized: 0 to 1 across the viewport;
  * window: CSS pixels from its top-left. A point outside the viewport is refused, never clamped elsewhere.
  */
-function toViewport(value: PointTarget, space: 'normalized' | 'window'): { x: number; y: number; el?: Element } | 'out_of_bounds' | 'not_found' {
+function toViewport(value: PointTarget, space: Space): { x: number; y: number; el?: Element } | 'out_of_bounds' | 'not_found' | 'not_supported' {
   const w = innerWidth;
   const h = innerHeight;
   if (Array.isArray(value) || ('x' in value && 'y' in value)) {
+    // The service worker turns image pixels into tab points before a step reaches the page.
+    if (space === 'image') return 'not_supported';
     const [x, y] = Array.isArray(value) ? value : [(value as { x: number }).x, (value as { y: number }).y];
     if (!(x >= 0 && y >= 0) || (space === 'window' ? x > w || y > h : x > 1 || y > 1)) return 'out_of_bounds';
     const px = space === 'window' ? x : x * w;
@@ -372,6 +406,18 @@ function optionMatch(select: HTMLSelectElement, want: string): HTMLOptionElement
   return partial.length ? 'ambiguous' : undefined;
 }
 
+/** The control's value as the check reads it: the field's own value, else its text. */
+function valueText(el: Element): string {
+  return currentValue(el);
+}
+
+/** A url check: the address equals it (exact), matches it (regex), or contains it. */
+function urlMatches(href: string, want: string, mode: Expect['match']): boolean {
+  if (mode === 'exact') return href === want;
+  if (mode === 'regex') return regexOf(want, '')?.test(href) ?? false;
+  return href === want || href.includes(want);
+}
+
 /** Present means one visible match. Ambiguity or a broken scope is never taken as present or gone. */
 function presence(target: Target): 'present' | 'gone' | 'unsure' {
   const found = resolveTarget(target);
@@ -409,10 +455,10 @@ export function checkExpect(expect: Expect | undefined, el?: Element): string | 
     if (state === 'present') return 'expected gone: still there';
     if (state === 'unsure') return 'expected gone: Foveo cannot tell (the ref changed, the target is ambiguous, or the page is too large to search)';
   }
-  if (expect.text && !renderedText(100_000).toLowerCase().includes(expect.text.toLowerCase())) {
+  if (expect.text && !textMatches(renderedText(100_000), expect.text, expect.match ?? 'contains')) {
     return 'expected text not found';
   }
-  if (expect.url && location.href !== expect.url && !location.href.includes(expect.url)) return 'expected url not reached';
+  if (expect.url && !urlMatches(location.href, expect.url, expect.match)) return 'expected url not reached';
   if (expect.value !== undefined) {
     if (expect.target) {
       const found = resolveTarget(expect.target);
@@ -421,9 +467,47 @@ export function checkExpect(expect: Expect | undefined, el?: Element): string | 
     }
     if (!el) return 'expected value: no target';
     if (isSecure(el)) return 'expected value: secure field';
-    if (currentValue(el).trim() !== expect.value.trim()) return 'expected value differs';
+    if (!textMatches(valueText(el), expect.value, expect.match ?? 'contains')) return 'expected value differs';
   }
   return undefined;
+}
+
+/**
+ * The check, read every 100 ms until it holds or within_ms runs out. A url check also waits for the page to
+ * finish loading. Human input stops the wait at once, with the check as it stands then.
+ */
+export async function pollExpect(expect: Expect | undefined, el?: Element, seq = humanSeq): Promise<string | undefined> {
+  if (!expect) return undefined;
+  const deadline = performance.now() + withinOf(expect);
+  for (;;) {
+    let failed = checkExpect(expect, el);
+    if (!failed && expect.url && document.readyState !== 'complete') failed = 'expected url: the page is still loading';
+    if (!failed || performance.now() >= deadline || humanSeq !== seq) return failed;
+    await sleep(Math.min(100, Math.max(0, deadline - performance.now())));
+  }
+}
+
+/** Where `text` (by match) sits in a field's value, as UTF-16 offsets: its occurrence-th match. */
+function findInValue(value: string, text: string, mode: Expect['match'], occurrence: number): { start: number; length: number } | undefined {
+  const found: Array<{ start: number; length: number }> = [];
+  if (mode === 'regex') {
+    const re = regexOf(text, 'gi');
+    if (!re) return undefined;
+    for (const hit of value.matchAll(re)) if (hit[0]) found.push({ start: hit.index ?? 0, length: hit[0].length });
+  } else if (mode === 'number') {
+    const wanted = digitsOf(normalizeText(text));
+    for (const n of numbersIn(value)) if (n.digits === wanted) found.push({ start: n.index, length: n.length });
+  } else if (mode === 'exact') {
+    if (normalizeText(value) === normalizeText(text)) found.push({ start: 0, length: value.length });
+  } else {
+    // Case aside, the text as written: offsets must point into the value itself.
+    const hay = value.toLowerCase();
+    const want = text.toLowerCase();
+    if (hay.length === value.length && want.length === text.length) {
+      for (let at = hay.indexOf(want); at >= 0; at = hay.indexOf(want, at + 1)) found.push({ start: at, length: text.length });
+    }
+  }
+  return found[occurrence - 1];
 }
 
 async function waitFor(check: () => boolean, ms: number, seq: number): Promise<'ok' | 'timeout' | 'interrupted'> {
@@ -451,7 +535,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
   // The person touched this frame after the worker's last check: their input wins, even if the worker missed it.
   if (args.since !== undefined && lastHumanAt >= args.since) return { status: 'not_run', acted: false, interrupted: true };
   const resolved = lookup(args.ref);
-  if (resolved && !resolved.ok) return { status: 'failed', stop: resolved.error, acted: false, candidates: resolved.candidates };
+  if (resolved && !resolved.ok) return { status: 'failed', stop: resolved.error, acted: false, candidates: resolved.candidates, near: resolved.near };
   const el = resolved?.ok ? resolved.el : undefined;
   if (el && isFoveo(el)) return { status: 'not_run', stop: 'foveo_ui', acted: false };
   // The control must still be the one that was resolved (and approved): same role, name and kind.
@@ -466,9 +550,12 @@ export async function act(args: ActArgs): Promise<ActOut> {
     if (changed()) return { status: 'not_run', stop: 'stale_ref', detail: 'The control changed before Foveo acted.', acted: false };
   }
   const watch = new Watch(el);
+  // What the step's own control said before it acted, so a change there can be named as evidence.
+  const before: { checked?: boolean | null; value?: string } = el ? { checked: checkedOf(el), value: isSecure(el) ? undefined : currentValue(el) } : {};
   let hit: Element | undefined;
   let acted = false;
   let effect: ActOut['effect'] = 'unverified';
+  let evidence: Evidence | undefined;
   let stop: string | undefined;
   let detail: string | undefined;
   try {
@@ -485,6 +572,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
       case 'fill':
       case 'type': {
         const target = el ?? deepActive();
+        if (target && !el) before.value = isSecure(target) ? undefined : currentValue(target);
         if (!target || !editable(target)) {
           if (target instanceof HTMLSelectElement && step.do === 'fill') {
             const option = optionMatch(target, step.text);
@@ -494,6 +582,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
               acted = true;
             }
             effect = target.selectedIndex === option.index ? 'confirmed' : 'unverified';
+            if (acted && effect === 'confirmed') evidence = 'value_changed';
             break;
           }
           return { status: 'failed', stop: 'not_editable', detail: 'That target does not take text.', acted: false };
@@ -505,6 +594,8 @@ export async function act(args: ActArgs): Promise<ActOut> {
           acted = true;
           if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) target.dispatchEvent(new Event('change', { bubbles: true }));
           effect = currentValue(target).replace(/\s+/g, ' ').trim() === step.text.replace(/\s+/g, ' ').trim() ? 'confirmed' : 'unverified';
+          // Read back as asked. A field that already held exactly this changed nothing.
+          if (effect === 'confirmed' && currentValue(target) !== (el ? before.value : undefined)) evidence = 'value_changed';
         } else {
           const before = currentValue(target);
           // Chunked so the person can take over mid-way; never splits a surrogate pair.
@@ -518,6 +609,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
           if (humanSeq !== seq) return { status: 'unknown', acted: true, interrupted: true };
           if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) target.dispatchEvent(new Event('change', { bubbles: true }));
           effect = currentValue(target).length > before.length ? 'confirmed' : 'unverified';
+          if (effect === 'confirmed') evidence = 'value_changed';
         }
         break;
       }
@@ -544,6 +636,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
           chooseOption(el, option);
           acted = true;
           effect = el.selectedIndex === option.index ? 'confirmed' : 'unverified';
+          if (effect === 'confirmed') evidence = 'value_changed';
           break;
         }
         // A custom listbox or combobox: open it, then press the one option with that name, looking
@@ -580,6 +673,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
         acted = true;
         await watch.settle(pace);
         effect = checkedOf(el) === step.on ? 'confirmed' : 'noop';
+        if (effect === 'confirmed') evidence = 'checked_changed';
         break;
       }
       case 'scroll': {
@@ -608,6 +702,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
         (el as HTMLElement).focus?.({ preventScroll: true });
         acted = true;
         effect = deepActive() === el ? 'confirmed' : 'unverified';
+        if (effect === 'confirmed' && watch.active !== el) evidence = 'focus_changed';
         break;
       }
       case 'wait': {
@@ -621,8 +716,38 @@ export async function act(args: ActArgs): Promise<ActOut> {
         return { status: 'ok', effect: 'confirmed', acted: false };
       }
       case 'assert': {
-        const failed = checkExpect(step.expect);
+        const failed = await pollExpect(step.expect, undefined, seq);
+        if (humanSeq !== seq) return { status: 'not_run', acted: false, interrupted: true };
         return failed ? { status: 'failed', stop: 'assert_failed', detail: failed, acted: false } : { status: 'ok', effect: 'confirmed', acted: false };
+      }
+      case 'select_text': {
+        if (!el) return { status: 'failed', stop: 'not_found', acted: false };
+        if (isSecure(el)) return { status: 'not_run', stop: 'secure_field', acted: false };
+        const unsupported: ActOut = {
+          status: 'failed', stop: 'not_supported', acted: false,
+          detail: 'Foveo can select text only inside a text field or text area here. Use click_at and drag over the text instead.',
+        };
+        if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return unsupported;
+        const value = el.value;
+        const range = step.range ?? (step.text !== undefined ? findInValue(value, step.text, 'contains', step.occurrence ?? 1) : undefined);
+        if (!range) {
+          return { status: 'failed', stop: 'not_found', detail: `That text is not in the field${(step.occurrence ?? 1) > 1 ? ` ${step.occurrence} times` : ''}.`, acted: false };
+        }
+        if (range.start + range.length > value.length) return { status: 'failed', stop: 'not_found', detail: `The field holds ${value.length} characters.`, acted: false };
+        if (deepActive() !== el) el.focus({ preventScroll: true });
+        try {
+          el.setSelectionRange(range.start, range.start + range.length);
+        } catch {
+          // Some input types (email, number) have no selection Foveo can set.
+          return unsupported;
+        }
+        acted = true;
+        effect = el.selectionStart === range.start && el.selectionEnd === range.start + range.length ? 'confirmed' : 'unverified';
+        if (effect !== 'confirmed') {
+          return { status: 'failed', stop: 'step_failed', detail: 'The field did not keep the selection.', acted, interrupted: humanSeq !== seq };
+        }
+        evidence = 'selection_changed';
+        break;
       }
       case 'open':
         // The service worker navigates the tab; the page never does.
@@ -683,8 +808,10 @@ export async function act(args: ActArgs): Promise<ActOut> {
     if (step.do === 'press' || step.do === 'select' || step.do === 'key') {
       effect = watch.changed() || modal ? 'confirmed' : 'noop';
     } else if (watch.changed()) effect = 'confirmed';
+    if (effect === 'confirmed') evidence = watch.evidence(before);
   }
-  const failedExpect = 'expect' in step ? checkExpect(step.expect, el) : undefined;
+  if (effect !== 'confirmed') evidence = undefined;
+  const failedExpect = 'expect' in step ? await pollExpect(step.expect, el, seq) : undefined;
   if (failedExpect) return { status: 'failed', effect, stop: 'expect_failed', detail: failedExpect, acted, interrupted };
   if (modal && !('expect' in step && step.expect)) {
     stop = 'dialog';
@@ -698,6 +825,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
   if (el && effect === 'confirmed') bracket(el, 'ok');
   return {
     status: 'ok', effect, acted, interrupted,
+    ...(evidence ? { evidence } : {}),
     navigates: willNavigate(el ?? hit, step),
     ...(stop ? { stop } : {}),
     ...(detail ? { detail } : {}),
