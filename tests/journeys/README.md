@@ -37,3 +37,4 @@ These prompts are real end-to-end QA scripts designed for an AI agent to run aga
 | 11 | [Drive Hands from a wrapper](11-hands-driver-contract.md) | Turn Hands on, mint scoped tokens, preview and run a plan, approve it from a decider, and check that nothing typed leaks into events or the log. |
 | 12 | [Let an agent use Chrome](12-hands-in-chrome.md) | Turn Hands on from the popup, watch an agent fill a form, take over mid-plan, and check that passwords, payments and deletes stay with you. |
 | 13 | [Let an agent use a Mac app](13-hands-on-the-mac.md) | Turn Hands on in the Foveo window, grant Accessibility, rehearse on the sample form, take over mid-plan, and check that passwords, terminals and Foveo's own windows stay with you. |
+| 14 | [Keep the browser paired after an update](14-browser-update.md) | Upgrade the Mac Hub and unpacked extension with a persistent profile, send a new pin through MCP and check offline recovery, changed Hubs and revocation. |

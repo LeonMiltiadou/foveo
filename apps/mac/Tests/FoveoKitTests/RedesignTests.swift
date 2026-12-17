@@ -81,24 +81,24 @@ struct RedesignTests {
         #expect(SendPopover.filter(targets, query: "nothing like this").isEmpty)
     }
 
-    @Test func chromeFollowsTheHubThisMacUses() throws {
+    @Test func browserLinksFollowTheHubThisMacUses() throws {
         let preferences = try TestPreferences.make()
         defer { preferences.remove() }
         let defaults = preferences.defaults
-        #expect(ChromePairing.hub(defaults: defaults) == nil)
-        #expect(ChromePairing.sync(current: BridgeSettings.defaultURL, pairedTo: nil) == .notPaired)
+        #expect(defaults.string(forKey: BrowserLink.key) == nil)
+        #expect(BrowserLink.history(current: BridgeSettings.defaultURL, lastLink: nil) == .noLink)
 
-        ChromePairing.record(hub: "https://Studio.example.ts.net/", defaults: defaults)
-        let paired = ChromePairing.hub(defaults: defaults)
-        #expect(ChromePairing.sync(current: "https://studio.example.ts.net", pairedTo: paired) == .sameHub)
-        #expect(ChromePairing.sync(current: BridgeSettings.defaultURL, pairedTo: paired) == .otherHub("studio"))
-        #expect(ChromePairing.sync(current: "https://studio.example.ts.net",
-                                   pairedTo: BridgeSettings.defaultURL) == .otherHub("This Mac"))
+        BrowserLink.record(hub: "https://Studio.example.ts.net/", defaults: defaults)
+        let linkHub = defaults.string(forKey: BrowserLink.key)
+        #expect(BrowserLink.history(current: "https://studio.example.ts.net", lastLink: linkHub) == .sameHub)
+        #expect(BrowserLink.history(current: BridgeSettings.defaultURL, lastLink: linkHub) == .otherHub("studio"))
+        #expect(BrowserLink.history(current: "https://studio.example.ts.net",
+                                   lastLink: BridgeSettings.defaultURL) == .otherHub("This Mac"))
 
-        #expect(BridgeControls.chromeStatus(.notPaired, hub: "This Mac") == "Pin live web pages into the same Inbox.")
-        #expect(BridgeControls.chromeStatus(.sameHub, hub: "studio").contains("same Hub as this Mac"))
-        #expect(BridgeControls.chromeStatus(.otherHub("This Mac"), hub: "studio")
-                == "Last paired with This Mac. Pair again so your browser follows studio.")
+        #expect(BridgeControls.browserStatus(.noLink, hub: "This Mac") == "Pin live web pages into the same Inbox.")
+        #expect(BridgeControls.browserStatus(.sameHub, hub: "studio").contains("Last pairing link was for studio"))
+        #expect(BridgeControls.browserStatus(.otherHub("This Mac"), hub: "studio")
+                == "Last link was for This Mac. Pair here to use studio.")
     }
 
     /// Recordings go to an agent as keyframes and open in Review; only GIFs stay file-only.

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Studio → Settings → Connections: one Hub that your agents read from (this Mac, or another machine over
-/// Tailscale), and the browser extension paired to that same Hub.
+/// Tailscale), and a link to pair a browser with that Hub.
 struct BridgeSettingsView: View {
     @State var setup = BridgeSetup()
 
@@ -25,13 +25,14 @@ struct BridgeControls: View {
     @Bindable var setup: BridgeSetup
     @AppStorage(BridgeSettings.urlKey) private var savedAddress = BridgeSettings.defaultURL
 
+    @AppStorage(BrowserLink.key) private var lastBrowserLink: String?
     @State private var refreshID = 0
     @FocusState private var codeFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             hubSection
-            chromeSection
+            browserSection
             if let notice = setup.notice {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(notice).font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
@@ -260,18 +261,18 @@ struct BridgeControls: View {
     private static let extensionInstallURL = URL(string: "https://usefoveo.com/#install")!
 
     /// What the Browser card says about the browser extension and this Mac's Hub.
-    static func chromeStatus(_ sync: ChromePairing.Sync, hub: String) -> String {
-        switch sync {
-        case .notPaired: "Pin live web pages into the same Inbox."
-        case .sameHub: "Paired with \(hub), the same Hub as this Mac."
-        case .otherHub(let other): "Last paired with \(other). Pair again so your browser follows \(hub)."
+    static func browserStatus(_ history: BrowserLink.History, hub: String) -> String {
+        switch history {
+        case .noLink: "Pin live web pages into the same Inbox."
+        case .sameHub: "Last pairing link was for \(hub)."
+        case .otherHub(let other): "Last link was for \(other). Pair here to use \(hub)."
         }
     }
 
-    private var chromeSection: some View {
+    private var browserSection: some View {
         let hub = setup.usingLocal ? "This Mac" : (setup.activeRemoteHost.map(InboxActivity.displayHost) ?? "your Hub")
-        let sync = setup.chromeSync
-        let drifted: Bool = if case .otherHub = sync { true } else { false }
+        let history = BrowserLink.history(current: setup.saved, lastLink: lastBrowserLink)
+        let drifted: Bool = if case .otherHub = history { true } else { false }
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 SectionLabel("Browser")
@@ -280,7 +281,7 @@ struct BridgeControls: View {
             .padding(.horizontal, 4)
             card {
             HStack(spacing: 12) {
-                machineIcon("globe", active: sync == .sameHub)
+                machineIcon("globe", active: false)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Browser Extension").font(.system(size: 13, weight: .medium))
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -288,17 +289,19 @@ struct BridgeControls: View {
                             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
                                 .foregroundStyle(MacChrome.coralText)
                         }
-                        Text(Self.chromeStatus(sync, hub: hub))
+                        Text(Self.browserStatus(history, hub: hub))
                             .font(.system(size: 11.5)).foregroundStyle(drifted ? MacChrome.coralText : FoveoTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 8)
-                Button(sync == .sameHub ? "Pair Again" : "Pair Browser") { Task { await setup.pairBrowser() } }
-                    .buttonStyle(StudioButton(primary: sync != .sameHub, small: true))
-                    .disabled(!setup.connected)
-                    .help("Opens a one-time pairing link for \(hub) in your default browser")
+                if history != .sameHub {
+                    pairButton
+                        .buttonStyle(StudioButton(primary: true, small: true))
+                        .help("Opens a one-time pairing link for \(hub) in your default browser")
+                }
                 Menu {
+                    if history == .sameHub { pairButton }
                     Button("Copy Pairing Link") { Task { await setup.copyPairLink() } }
                         .disabled(!setup.connected)
                     Button("Get the Extension") {
@@ -316,6 +319,11 @@ struct BridgeControls: View {
             .padding(.horizontal, 14).padding(.vertical, 10)
             }
         }
+    }
+
+    private var pairButton: some View {
+        Button("Pair Browser") { Task { await setup.pairBrowser() } }
+            .disabled(!setup.connected)
     }
 
     private var manualDisclosure: some View {

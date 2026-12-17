@@ -9,8 +9,6 @@ final class BridgeSetup {
 
     private let connector = AgentConnector()
     var client: BridgeClient?
-    /// The Hub the browser extension was last paired with from this Mac.
-    var chromePairedHub: String? = ChromePairing.hub()
     var enabled = Set<String>()
     var activeAgents = Set<String>()
     private var connectionGeneration = UUID()
@@ -192,38 +190,39 @@ final class BridgeSetup {
         await pairBrowser(open: NSWorkspace.shared.open)
     }
 
-    /// Pairs the browser extension with the Hub this Mac is using right now, so Mac and browser
-    /// never drift to different Hubs. The link is minted by that Hub and opened in the default browser.
-    func pairBrowser(open: (URL) -> Bool, defaults: UserDefaults = .standard) async {
+    func pairBrowser(defaults: UserDefaults = .standard, open: (URL) -> Bool) async {
+        let failure = "Couldn’t open your browser. Check your Hub connection and try again."
+        await shareBrowserLink(defaults: defaults, failure: failure) { link in
+            guard open(link) else { throw BridgeError.unreachable }
+            return "Finish in the browser tab that just opened. The link works for five minutes."
+        }
+    }
+
+    func copyPairLink() async {
+        guard Outside.allows("pair-browser") else { return }
+        let failure = "Couldn’t create a pairing link. Check your Hub connection and try again."
+        await shareBrowserLink(defaults: .standard, failure: failure) { link in
+            Clipboard.write(string: link.absoluteString)
+            return "Pairing link copied. Paste it into your browser within five minutes."
+        }
+    }
+
+    private func shareBrowserLink(defaults: UserDefaults, failure: String, share: (URL) throws -> String) async {
         guard connected else { return }
         failedConfigSnippet = nil
         snippetCopied = false
+        let generation = connectionGeneration
+        let hub = saved
         do {
             let active = try client ?? BridgeSettings.client()
+            guard active.base == (try BridgeClient.endpoint(hub)) else { throw BridgeError.unreachable }
             let link = try await active.browserPairURL()
-            guard open(link) else { throw BridgeError.unreachable }
-            ChromePairing.record(hub: saved, defaults: defaults)
-            chromePairedHub = ChromePairing.hub(defaults: defaults)
-            notice = "Finish in the browser tab that just opened. The link works for five minutes."
-        } catch { notice = "Couldn’t open your browser. Check your Hub connection and try again." }
-    }
-
-    /// Whether the browser extension was last paired with the Hub this Mac uses.
-    var chromeSync: ChromePairing.Sync { ChromePairing.sync(current: saved, pairedTo: chromePairedHub) }
-
-    func copyPairLink() async {
-        guard Outside.allows("pair-browser"), connected else { return }
-        failedConfigSnippet = nil
-        snippetCopied = false
-        do {
-            let active = try client ?? BridgeSettings.client()
-            let link = try await active.browserPairURL()
-            Clipboard.write(string: link.absoluteString)
-            ChromePairing.record(hub: saved)
-            chromePairedHub = ChromePairing.hub()
-            notice = "Pairing link copied. Paste it into your browser within five minutes."
+            guard !Task.isCancelled, generation == connectionGeneration, saved == hub else { return }
+            notice = try share(link)
+            BrowserLink.record(hub: hub, defaults: defaults)
         } catch {
-            notice = "Couldn’t create a pairing link. Check your Hub connection and try again."
+            guard !Task.isCancelled, generation == connectionGeneration, saved == hub else { return }
+            notice = failure
         }
     }
 
@@ -461,28 +460,25 @@ extension Notification.Name {
     static let bridgePaired = Notification.Name("FoveoBridgePaired")
 }
 
-/// Remembers which Hub the browser extension was last paired with from this Mac, so Settings can
-/// say whether Mac and browser send to the same place.
-@MainActor
-enum ChromePairing {
+/// Older builds used this same key when opening or copying a link. Only the extension
+/// knows whether it redeemed the link and whether its device still has access.
+enum BrowserLink {
     static let key = "chrome.pairedHub"
 
-    enum Sync: Equatable {
-        case notPaired
+    enum History: Equatable {
+        case noLink
         case sameHub
         case otherHub(String)
     }
 
-    static func hub(defaults: UserDefaults = .standard) -> String? { defaults.string(forKey: key) }
-
-    static func record(hub: String, defaults: UserDefaults = .standard) {
+    @MainActor static func record(hub: String, defaults: UserDefaults) {
         defaults.set(TargetMemory.hubKey(hub), forKey: key)
     }
 
-    static func sync(current: String, pairedTo: String?) -> Sync {
-        guard let pairedTo, !pairedTo.isEmpty else { return .notPaired }
-        if TargetMemory.hubKey(current) == TargetMemory.hubKey(pairedTo) { return .sameHub }
-        let host = BridgeSetup.isLocal(pairedTo) ? "This Mac" : (URL(string: pairedTo)?.host.map(InboxActivity.displayHost) ?? pairedTo)
+    @MainActor static func history(current: String, lastLink: String?) -> History {
+        guard let lastLink, !lastLink.isEmpty else { return .noLink }
+        if TargetMemory.hubKey(current) == TargetMemory.hubKey(lastLink) { return .sameHub }
+        let host = BridgeSetup.isLocal(lastLink) ? "This Mac" : (URL(string: lastLink)?.host.map(InboxActivity.displayHost) ?? "another Hub")
         return .otherHub(host)
     }
 }

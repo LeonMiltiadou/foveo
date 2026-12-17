@@ -134,7 +134,7 @@ enum SettingsSection: String, CaseIterable {
         switch self {
         case .general: "Startup, what happens after a capture, and updates"
         case .shortcuts: "The keys that capture from anywhere"
-        case .connections: "Where your agents read pins, and the browser paired to it"
+        case .connections: "Your Hub and browser extension"
         case .library: "Where captures are saved and how long they stay"
         case .about: "Version, updates and the setup guide"
         }

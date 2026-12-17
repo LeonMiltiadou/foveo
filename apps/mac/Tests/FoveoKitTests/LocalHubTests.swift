@@ -318,8 +318,10 @@ extension BridgeTests {
         var stopped = false
         defer { if !stopped { inbox.hub.stop() } }
 
+        let preferences = try TestPreferences.make()
+        defer { preferences.remove() }
         let setup = BridgeSetup(saved: inbox.url.absoluteString)
-        await setup.pairBrowser { _ in
+        await setup.pairBrowser(defaults: preferences.defaults) { _ in
             Issue.record("Disconnected setup opened a browser link")
             return false
         }
@@ -332,10 +334,11 @@ extension BridgeTests {
         #expect(setup.notice == nil)
 
         var opened: URL?
-        await setup.pairBrowser { url in
+        await setup.pairBrowser(defaults: preferences.defaults) { url in
             opened = url
             return true
         }
+        #expect(preferences.defaults.string(forKey: BrowserLink.key) == inbox.url.absoluteString)
         let link = try #require(opened)
         #expect(link.path == "/pair")
         #expect(setup.notice == "Finish in the browser tab that just opened. The link works for five minutes.")
@@ -343,13 +346,13 @@ extension BridgeTests {
         let redeemed = try await inbox.call("pair/redeem", ["nonce": nonce], auth: nil, origin: "chrome-extension://example")
         #expect(try await inbox.acceptsDeviceToken(redeemed.string("token")))
 
-        await setup.pairBrowser { _ in false }
+        await setup.pairBrowser(defaults: preferences.defaults) { _ in false }
         #expect(setup.notice == "Couldn’t open your browser. Check your Hub connection and try again.")
 
         inbox.hub.stop()
         stopped = true
         setup.notice = nil
-        await setup.pairBrowser { _ in
+        await setup.pairBrowser(defaults: preferences.defaults) { _ in
             Issue.record("Unreachable inbox opened a browser link")
             return false
         }
