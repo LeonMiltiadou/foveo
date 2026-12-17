@@ -3301,11 +3301,22 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var signature: [String] { hits.map(\.signature) + [frame.map { "\($0.minX),\($0.minY),\($0.width),\($0.height)" } ?? "-"] }
     }
 
+    /// The picture map a step's points use: the one captured when the step was classified, even when that was
+    /// none, so a look that lands mid-step never moves the point; outside a pointer step, the latest look's.
+    private func imageMap(_ bound: Bound) -> HandsShot.ImageMap? {
+        stateLock.withLock { Self.imageMap(captured: stepImageMap, latest: imageMaps[bound.id]) }
+    }
+
+    static func imageMap(captured: HandsShot.ImageMap??, latest: HandsShot.ImageMap?) -> HandsShot.ImageMap? {
+        if let captured { return captured }
+        return latest
+    }
+
     /// A point in the step's space as global display points, or nil outside the window (or, in space image,
     /// outside the latest look's picture of it, or with none).
     private func mapPoint(_ x: Double, _ y: Double, space: String, bound: Bound, frame: CGRect) -> CGPoint? {
         guard space == "image" else { return HandsPointer.map(x, y, space: space, in: frame) }
-        guard let map = stateLock.withLock({ stepImageMap ?? .some(imageMaps[bound.id]) }) ?? nil, let local = map.point(x, y) else { return nil }
+        guard let map = imageMap(bound), let local = map.point(x, y) else { return nil }
         return HandsPointer.map(Double(local.x), Double(local.y), space: "window", in: frame)
     }
 
@@ -3458,7 +3469,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
         }
         guard let frame = windowFrame(bound) else { return Outcome(status: "failed", stop: "window_hidden") }
-        if space == "image", (stateLock.withLock({ stepImageMap ?? .some(imageMaps[bound.id]) }) ?? nil) == nil {
+        if space == "image", imageMap(bound) == nil {
             return Outcome(status: "failed", stop: "not_supported",
                            detail: "space image reads pixels of the latest look's picture of this window, and there is none. Look with image true first.")
         }

@@ -44,12 +44,15 @@ struct HandsLooksTests {
     @Test func runawayRegexesAreRefusedAndModesDecideNames() throws {
         #expect(HandsText.regex("^(a+)+$") == nil)
         #expect(HandsText.regex("(a|aa)*b") == nil)
-        // Extra parentheses hide nothing; plain groups and lookaheads stay usable.
+        // Extra parentheses hide nothing; plain and named groups stay usable, look-arounds and inline flags do not.
         #expect(HandsText.regex("^((a+))+$") == nil)
         #expect(HandsText.regex("^(?:(a*)b)*$") == nil)
         #expect(HandsText.regex("(?:total|sum)") != nil)
         #expect(HandsText.regex(#"(?:abc)+ \d{2}"#) != nil)
-        #expect(HandsText.regex(#"(?=x)[(+]"#) != nil)
+        #expect(HandsText.regex(#"(?<word>\w+) [(+]"#) != nil)
+        #expect(HandsText.regex(#"(?=x)x"#) == nil)
+        #expect(HandsText.regex(#"(?<!a)b"#) == nil)
+        #expect(HandsText.regex("(?i)a") == nil)
         #expect(HandsText.regex(#"(\w)\1"#) == nil)
         #expect(HandsText.regex("[") == nil)
         #expect(HandsText.regex(#"invoice \d+"#) != nil)
@@ -292,5 +295,16 @@ struct HandsLooksTests {
         let failed = HandsMacExecutor.poll(within: 0.05, running: { true }) { "still false" }
         #expect(failed.failed == "still false" && !failed.interrupted)
         #expect(HandsMacExecutor.poll(within: 1, running: { true }) { nil } == (nil, false))
+    }
+
+    @Test func aPointerStepKeepsTheImageMapItWasClassifiedWith() {
+        let early = HandsShot.ImageMap(generation: 1, visible: CGRect(x: 0, y: 0, width: 700, height: 600), pixels: CGSize(width: 1400, height: 1200), clipped: false)
+        let late = HandsShot.ImageMap(generation: 2, visible: CGRect(x: 0, y: 0, width: 700, height: 600), pixels: CGSize(width: 700, height: 600), clipped: false)
+        // No picture when classified, one taken mid-step: the step still has none, so a space image point stops.
+        #expect(HandsMacExecutor.imageMap(captured: .some(nil), latest: late) == nil)
+        // A picture when classified: a later look does not change where the point lands.
+        #expect(HandsMacExecutor.imageMap(captured: .some(early), latest: late)?.generation == 1)
+        // Outside a pointer step: the latest look's.
+        #expect(HandsMacExecutor.imageMap(captured: nil, latest: late)?.generation == 2)
     }
 }

@@ -108,8 +108,9 @@ enum HandsText {
     private static let regexLock = NSLock()
     nonisolated(unsafe) private static var regexCache = [String: NSRegularExpression?]()
 
-    /// Patterns that can run for minutes on a short string: a quantified group that holds a quantifier or an
-    /// alternation ((a+)+, (a|aa)*), and back-references. The same rule as Foveo for Chrome.
+    /// Patterns Foveo refuses: those that can run for minutes on a short string (a quantified group that holds a
+    /// quantifier or an alternation, (a+)+ or (a|aa)*, and back-references), and look-arounds and inline flags,
+    /// which Foveo for Chrome's linear-time matcher does not read. The same rule as Foveo for Chrome.
     /// Read group by group, however deep, so extra parentheses (`^((a+))+$`) hide nothing.
     static func runaway(_ pattern: String) -> Bool {
         let p = Array(pattern)
@@ -131,12 +132,16 @@ enum HandsText {
             if c == "(" {
                 groups.append(false)
                 i += 1
-                // (?: (?= (?! (?<= (?<! (?<name>: the group's kind, never a quantifier.
+                // (?: and (?<name> only: the group's kind, never a quantifier.
                 if i < p.count, p[i] == "?" {
                     i += 1
-                    if i < p.count, ":=!".contains(p[i]) { i += 1 } else if i < p.count, p[i] == "<" {
+                    if i < p.count, p[i] == ":" {
                         i += 1
-                        if i < p.count, "=!".contains(p[i]) { i += 1 } else { while i < p.count, p[i] != ">" { i += 1 }; i += 1 }
+                    } else if i + 1 < p.count, p[i] == "<", p[i + 1].isLetter || p[i + 1] == "_" {
+                        while i < p.count, p[i] != ">" { i += 1 }
+                        i += 1
+                    } else {
+                        return true
                     }
                 }
                 continue

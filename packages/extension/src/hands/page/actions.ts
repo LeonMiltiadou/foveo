@@ -504,9 +504,9 @@ export async function pollExpect(expect: Expect | undefined, el?: Element, seq =
 function findInValue(value: string, text: string, mode: Expect['match'], occurrence: number): { start: number; length: number } | undefined {
   const found: Array<{ start: number; length: number }> = [];
   if (mode === 'regex') {
-    const re = regexOf(text, 'gi');
+    const re = regexOf(text);
     if (!re) return undefined;
-    for (const hit of value.slice(0, REGEX_TEXT).matchAll(re)) if (hit[0]) found.push({ start: hit.index ?? 0, length: hit[0].length });
+    found.push(...re.find(value.slice(0, REGEX_TEXT)));
   } else if (mode === 'number') {
     const wanted = wantedNumber(text);
     for (const n of numbersIn(value)) if (n.digits === wanted) found.push({ start: n.index, length: n.length });

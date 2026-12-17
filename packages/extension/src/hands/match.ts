@@ -3,6 +3,7 @@
 // each line (line breaks kept), ends trimmed, case folded. Then the four match modes of the schema.
 
 import type { Expect, Match, Target, Wanted } from './generated';
+import { linearRegex, type LinearRegex } from './regex';
 
 const MARKS = /[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 const SPACES = /[\u00A0\u2007\u2009\u202F]/g;
@@ -63,8 +64,9 @@ export function numbersIn(text: string): Array<{ digits: string; index: number; 
 export const wantedNumber = (text: string) => numbersIn(normalizeText(text))[0]?.digits;
 
 /**
- * Patterns that can run for minutes on a short string: a quantified group that holds a quantifier or an
- * alternation ((a+)+, (a|aa)*), and back-references. Refused, the same rule as Foveo for Mac.
+ * Patterns Foveo refuses: those that can run for minutes on a short string elsewhere (a quantified group that
+ * holds a quantifier or an alternation, (a+)+ or (a|aa)*, and back-references), and look-arounds and inline
+ * flags, which the linear-time matcher does not read. The same rule as Foveo for Mac.
  */
 export function runaway(pattern: string): boolean {
   // Read group by group, however deep, so extra parentheses (^((a+))+$) hide nothing.
@@ -87,18 +89,14 @@ export function runaway(pattern: string): boolean {
     if (c === '(') {
       groups.push(false);
       i += 1;
-      // (?: (?= (?! (?<= (?<! (?<name>: the group's kind, never a quantifier.
+      // (?: and (?<name> only: the group's kind, never a quantifier.
       if (p[i] === '?') {
         i += 1;
-        if (':=!'.includes(p[i] ?? '#')) i += 1;
-        else if (p[i] === '<') {
+        if (p[i] === ':') i += 1;
+        else if (p[i] === '<' && /[A-Za-z_]/.test(p[i + 1] ?? '')) {
+          while (i < p.length && p[i] !== '>') i += 1;
           i += 1;
-          if ('=!'.includes(p[i] ?? '#')) i += 1;
-          else {
-            while (i < p.length && p[i] !== '>') i += 1;
-            i += 1;
-          }
-        }
+        } else return true;
       }
       continue;
     }
@@ -119,21 +117,25 @@ export function runaway(pattern: string): boolean {
 /** The most text a regular expression is tested against. */
 export const REGEX_TEXT = 20_000;
 
-const compiled = new Map<string, RegExp | undefined>();
+const compiled = new Map<string, LinearRegex | undefined>();
 
-/** A regular expression from match regex, or undefined when it is too long or does not compile. */
-export function regexOf(pattern: string, flags = 'i'): RegExp | undefined {
+/**
+ * A regular expression from match regex (case-insensitive), or undefined when it is too long, refused, or
+ * does not compile. It runs on a linear-time matcher, never a native RegExp: nothing on a page can interrupt a
+ * RegExp that backtracks, so a check's deadline could not stop one.
+ */
+export function regexOf(pattern: string): LinearRegex | undefined {
   if (pattern.length > 200 || runaway(pattern)) return undefined;
-  const key = `${flags}/${pattern}`;
-  if (compiled.has(key)) return compiled.get(key);
-  let made: RegExp | undefined;
+  if (compiled.has(pattern)) return compiled.get(pattern);
+  let made: LinearRegex | undefined;
   try {
-    made = new RegExp(pattern, flags);
+    new RegExp(pattern, 'i'); // the JavaScript syntax rules; compiling runs nothing
+    made = linearRegex(pattern);
   } catch {
     made = undefined;
   }
   if (compiled.size > 64) compiled.clear();
-  compiled.set(key, made);
+  compiled.set(pattern, made);
   return made;
 }
 
