@@ -214,6 +214,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         sessionQueue.async { [self] in endSession(by: by) }
     }
 
+    /// Hands was turned on again: the bar's hold lifts. Queued behind any end still on its way (Hands turned
+    /// off a moment ago), so that end can never put the hold back afterwards.
+    func handsOn() {
+        sessionQueue.async { [self] in report(.handsOn) }
+    }
+
     /// The bar's "Pause new plans": the next plan starts paused, until the person resumes it.
     func holdNewPlans(_ on: Bool) {
         holdNext.value = on ? 1 : 0

@@ -412,6 +412,19 @@ struct HandsReliabilityTests {
         #expect(executor.holdNext.value == 0)
     }
 
+    @Test(.timeLimit(.minutes(1))) func handsOnAfterOffLiftsTheBarsHold() async throws {
+        let executor = HandsMacExecutor(liveInput: false)
+        let bar = RecordingBar()
+        executor.session = bar.session
+        bar.session.report(.touch(agent: nil))
+        // Off then on at once: the end is still queued when Hands comes back on, and must not hold the bar.
+        executor.endSoon(by: .handsOff)
+        executor.handsOn()
+        try await bar.until { $0.state == .ended }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(!bar.session.machine.inCooldown)
+    }
+
     // MARK: Helpers
 
     static func onMac(_ id: String, _ steps: [JSONObject], ask: [Int] = []) -> JSONObject {
