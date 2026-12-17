@@ -3,7 +3,7 @@
 
 export const HANDS_PROTOCOL = 1 as const;
 
-export const HANDS_CAPABILITIES = ["look","plans","preview","plan_hash","stop","events","decisions","request_id","driver_only","session","tidy"] as const;
+export const HANDS_CAPABILITIES = ["look","plans","preview","plan_hash","stop","events","decisions","request_id","driver_only","session","tidy","select_text","match","image_space","failure_context"] as const;
 
 export const HANDS_SCOPES = {
   "hands:read": "Status, look and the event stream",
@@ -35,7 +35,8 @@ export const HANDS_RULES = {
     "assert": "read",
     "click_at": "write",
     "drag": "write",
-    "stroke": "write"
+    "stroke": "write",
+    "select_text": "write"
   },
   "submitWords": [
     "send",
@@ -289,10 +290,10 @@ export type Scope = "hands:read" | "hands:run" | "hands:decide" | "hands:executo
 /** Risk tier of a step. blocked covers the hard stops no setting turns off. */
 export type Tier = "read" | "navigate" | "write" | "submit" | "blocked";
 
-/** A late-bound target is classified when it resolves, so preview may say unknown. */
+/** A late-bound target is classified by its label words, and again when it resolves. unknown is only for a point that could not be read. */
 export type PreviewTier = "read" | "navigate" | "write" | "submit" | "blocked" | "unknown";
 
-export type Verb = "press" | "fill" | "type" | "key" | "select" | "toggle" | "scroll" | "hover" | "open" | "focus" | "wait" | "assert" | "click_at" | "drag" | "stroke";
+export type Verb = "press" | "fill" | "type" | "key" | "select" | "toggle" | "scroll" | "hover" | "open" | "focus" | "wait" | "assert" | "click_at" | "drag" | "stroke" | "select_text";
 
 export type Surface = "browser" | "mac";
 
@@ -306,8 +307,8 @@ export type StepStatus = "ok" | "failed" | "unknown" | "not_run";
 /** confirmed: a change Foveo can read followed the step, and evidence says which. unverified: an Accessibility action went through but nothing readable changed. sent: real pointer or key input was posted and nothing readable changed, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. removed_text: the step shrank text or removed an element it did not target, so the plan stopped. */
 export type Effect = "confirmed" | "unverified" | "sent" | "noop" | "removed_text";
 
-/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. */
-export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "sheet_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed";
+/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: select_text read back the text it selected. */
+export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "sheet_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed";
 
 /** What a pointer step landed on, read just before it pressed. */
 export type Hit = {
@@ -316,7 +317,8 @@ export type Hit = {
   ref?: Ref;
 };
 
-export type Verdict = "runnable" | "needs_decision" | "blocked";
+/** runnable: nothing asks first. needs_decision: a step sends, pays or deletes, or the app or site asks first. blocked: a hard stop or the deny list. incomplete (preview only): a step's target is not in the window now and no step before it opens, navigates or opens a menu that could bring it; missing_steps lists those steps. */
+export type Verdict = "runnable" | "needs_decision" | "blocked" | "incomplete";
 
 export type Decision = "allow" | "deny" | "ask_human";
 
@@ -361,22 +363,35 @@ export type TargetRef = {
   ref: Ref;
 };
 
-/** Resolved when the step runs. name matches exactly or by case-insensitive substring. */
+/** How text is compared, after both sides are normalized (NFKC; direction and zero-width marks dropped; no-break and thin spaces read as spaces; spaces collapsed within each line; case folded). contains (the default): a name either way round (an exact name first), a target's or check's text inside what is there; an empty value check means the field is empty. exact: equal. number: numbers compared as numbers, groups of three split by , . ' or a space read as one number and a separator before other than three digits read as a decimal point, so 4857 matches 4,857 and 3,5 is three and a half. regex: a regular expression of at most 200 characters, tested against the normalized text; a pattern that could run away (a quantified group holding a quantifier or an alternation, or a back-reference), uses a look-around, inline flags or an octal escape, or does not compile matches nothing; text longer than 20,000 characters is not searched, so it never matches and never proves a target gone. */
+export type Match = "contains" | "exact" | "number" | "regex";
+
+/** Resolved when the step runs. name matches by match: contains (the default) prefers an exact name, then a case-insensitive substring. */
 export type TargetRole = {
   role: string;
   name: string;
   within?: Ref;
+  match?: Match;
 };
 
 export type TargetText = {
   text: string;
   nth?: number;
+  match?: Match;
 };
 
-/** A ref, {role, name, within?} or {text, nth?}. No CSS, XPath, regular expressions or script. */
-export type Target = TargetRef | TargetRole | TargetText;
+/** A control by its role and the value it holds, for unnamed text fields and combo boxes. value matches by match (contains by default). */
+export type TargetValue = {
+  role: string;
+  value: string;
+  within?: Ref;
+  match?: Match;
+};
 
-/** An inline check after the step. Any failed check stops the plan. */
+/** A ref, {role, name, within?}, {role, value, within?} or {text, nth?}, each with an optional match. No CSS, XPath or script, and a regular expression only as match regex. */
+export type Target = TargetRef | TargetRole | TargetValue | TargetText;
+
+/** An inline check after the step, read every 100 ms until it holds or within_ms runs out (a url check also waits for the page to finish loading). Any check still failing then stops the plan. */
 export type Expect = {
   visible?: Target;
   gone?: Target;
@@ -385,19 +400,23 @@ export type Expect = {
   value?: string;
   /** The control whose value is checked. Defaults to the step's own target; required for value on a step with none */
   target?: Target;
+  /** How text, value and url are compared (contains by default) */
+  match?: Match;
+  /** How long the check may take to come true */
+  within_ms?: number;
 };
 
-/** [x, y] or {x, y} in the step's space: normalized (0 to 1 across the window or tab) or window (points from its top-left). */
+/** [x, y] or {x, y} in the step's space: normalized (0 to 1 across the window or tab), window (points from its top-left) or image (pixels of the latest look's image of that window). */
 export type Point = number[] | {
   x: number;
   y: number;
 };
 
-/** Where a drag starts or ends: a point, or a control by ref, {role, name} or {text}. */
-export type PointTarget = Point | TargetRef | TargetRole | TargetText;
+/** Where a drag starts or ends: a point, or a control by ref, {role, name}, {role, value} or {text}. */
+export type PointTarget = Point | TargetRef | TargetRole | TargetValue | TargetText;
 
-/** normalized: 0 to 1 across the window or tab. window: points from its top-left. */
-export type Space = "normalized" | "window";
+/** normalized: 0 to 1 across the window or tab. window: points from its top-left. image: pixels of the latest hands_look image of that window (image_meta gives its size and scale), so a point read off the picture lands where it shows there. */
+export type Space = "normalized" | "window" | "image";
 
 export type PressStep = {
   do: "press";
@@ -514,7 +533,20 @@ export type StrokeStep = {
   expect?: Expect;
 };
 
-export type Step = PressStep | FillStep | TypeStep | KeyStep | SelectStep | ToggleStep | ScrollStep | HoverStep | OpenStep | FocusStep | WaitStep | AssertStep | ClickAtStep | DragStep | StrokeStep;
+/** Select text in a field: the occurrence-th place text appears (case aside), or range (UTF-16 offsets). A key right after it may replace the selection. A web field Accessibility cannot read answers not_supported: use click_at and drag there. */
+export type SelectTextStep = {
+  do: "select_text";
+  target: Target;
+  text?: string;
+  occurrence?: number;
+  range?: {
+    start: number;
+    length: number;
+  };
+  expect?: Expect;
+};
+
+export type Step = PressStep | FillStep | TypeStep | KeyStep | SelectStep | ToggleStep | ScrollStep | HoverStep | OpenStep | FocusStep | WaitStep | AssertStep | ClickAtStep | DragStep | StrokeStep | SelectTextStep;
 
 export type StatusInput = Record<string, never>;
 
@@ -525,8 +557,9 @@ export type LookCrop = {
 export type LookInput = {
   target?: TargetId;
   scope?: Ref;
-  /** Only show elements whose name or text contains this */
+  /** Only show elements whose name or text matches this (by match) */
   find?: string;
+  match?: Match;
   detail?: "compact" | "full";
   max_tokens?: number;
   /** Screenshot: none (default, or false), the whole window ("window" or true), or a crop around one ref */
@@ -548,6 +581,8 @@ export type RunInput = {
   pace?: "calm" | "fast";
   finish?: "diff" | "look" | "none";
   proof?: "none" | "final" | "on_stop";
+  /** What a plan that stops early says about the window: compact (a header, the failed control's neighbourhood or the near list, at most 1,200 characters) or full (the whole outline) */
+  failure_context?: "compact" | "full";
 };
 
 export type StopInput = {
@@ -630,8 +665,25 @@ export type PreviewStep = {
   role?: string;
   name?: string;
   fingerprint?: string;
-  /** true: the target cannot be found in the window now. For a name or text target an earlier step may bring it, or the step stops with not_found; a ref that a look never gave stops with unknown_ref, and one whose control has gone stops with stale_ref */
+  /** true: the target cannot be found in the window now. For a name or text target an earlier step may bring it (if none opens, navigates or opens a menu, the preview verdict is incomplete), or the step stops with not_found; a ref that a look never gave stops with unknown_ref, and one whose control has gone stops with stale_ref */
   missing?: boolean;
+  /** true: this step opens a menu, popover or page, so a missing target in a later step may come with it */
+  opens?: boolean;
+};
+
+/** What a step that found nothing was looking for. */
+export type Wanted = {
+  role?: string;
+  name?: string;
+  value?: string;
+  text?: string;
+};
+
+/** A control close to what a step wanted, with a fresh ref: the same role with another name, a name inside the wanted one or around it, or one a typo away. Items of an open menu or sheet come first. */
+export type Near = {
+  ref: Ref;
+  role?: string;
+  name?: string;
 };
 
 export type StepResult = {
@@ -645,8 +697,26 @@ export type StepResult = {
   hit?: Hit;
   /** true: the step closed the plan's window and it went away cleanly. Later steps need an open or another target */
   closed?: boolean;
-  /** Why this step failed, when it did (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text) */
+  /** Why this step failed, when it did (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text, not_found, off_display, not_supported) */
   reason?: string;
+  /** The step named a control by a ref from an older look, and it is the same control, unchanged: this is its ref now */
+  ref_now?: Ref;
+  wanted?: Wanted;
+  near?: Near[];
+};
+
+export type Size = {
+  w: number;
+  h: number;
+};
+
+/** How the look's image maps onto the window. window_points: the window's size; image_pixels: the picture's; scale: image pixels per window point. clipped: part of the window was off its display, and visible_rect (points from the window's top-left) is the part in the picture. Pass space image to point at pixels of this picture. */
+export type ImageMeta = {
+  window_points: Size;
+  image_pixels: Size;
+  scale: number;
+  clipped: boolean;
+  visible_rect: Rect;
 };
 
 export type LookResult = {
@@ -662,6 +732,7 @@ export type LookResult = {
   height?: number;
   /** JPEG data URL when image was asked for. Foveo's own pill and brackets are hidden and secure fields are blacked out before capture */
   image?: string;
+  image_meta?: ImageMeta;
   overlays?: Overlay[];
 };
 
@@ -771,6 +842,7 @@ export type ExecutorEvent = {
   unverified_before?: number[];
   evidence?: Evidence;
   hit?: Hit;
+  ref_now?: Ref;
   target?: TargetId;
   targets?: ControlTarget[];
   closed?: boolean;

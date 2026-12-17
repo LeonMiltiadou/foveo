@@ -1,7 +1,8 @@
 // Generation-stamped refs and the outline. Refs live only in this isolated world (a WeakMap and
 // WeakRefs); nothing is ever written into the page.
 
-import type { Target } from '../generated';
+import type { Match, Near, Target } from '../generated';
+import { editDistance, normalizeText, sameText, textMatches } from '../match';
 import {
   CONTEXT, INTERACTIVE, checkedOf, clean, composedChildren, composedParent, fingerprint, isPainted, isSecure, isVisible,
   nameOf, roleOf, textOf, walk,
@@ -42,7 +43,7 @@ export const refText = (n: number) => `g${currentGen}:e${n}`;
 
 export type Resolved =
   | { ok: true; el: Element; n: number }
-  | { ok: false; error: 'stale_ref' | 'ambiguous_target' | 'not_found'; candidates?: string[]; detail?: ResolveDetail };
+  | { ok: false; error: 'stale_ref' | 'ambiguous_target' | 'not_found'; candidates?: string[]; detail?: ResolveDetail; near?: Near[] };
 
 /**
  * Why a target did not resolve, when that matters to a gone check. gone: the element has left the page.
@@ -94,6 +95,45 @@ function candidatesOut(found: Element[]): string[] {
   return found.slice(0, 8).map((el) => `${roleOf(el) || 'text'} "${safe(nameOf(el, 60))}" [${refText(register(el))}]`);
 }
 
+/** Inside an open menu, listbox or dialog: those come first in a near list, as the person sees them first. */
+function onTop(el: Element): boolean {
+  for (let n: Element | null = el; n; n = composedParent(n)) {
+    const role = roleOf(n);
+    if (['menu', 'listbox', 'dialog', 'alertdialog'].includes(role) || (n instanceof HTMLDialogElement && n.open)) return true;
+  }
+  return false;
+}
+
+/**
+ * Up to five controls close to what a target wanted, with fresh refs: a name containing or contained in the
+ * wanted one, one a typo or two away, then the same role with another name. Open menus and dialogs first.
+ */
+function nearOf(target: Target, scope: Element | Document): Near[] {
+  if ('ref' in target) return [];
+  const want = normalizeText('text' in target ? target.text : 'value' in target ? target.value : target.name);
+  const roles = 'role' in target ? ROLE_ALIASES[target.role] ?? [target.role] : undefined;
+  const scored: Array<{ el: Element; score: number }> = [];
+  let scanned = 0;
+  for (const el of visibleElements(scope)) {
+    if (++scanned > 6000 || scored.length > 200) break;
+    const role = roleOf(el);
+    if (!INTERACTIVE.has(role) || role === 'iframe') continue;
+    const name = normalizeText(nameOf(el, 200));
+    const have = 'value' in target ? normalizeText(valueOf(el) ?? '') : name;
+    const sameRole = roles?.includes(role) ?? false;
+    let score = 0;
+    if (want && have && (have.includes(want) || (have.length >= 2 && want.includes(have)))) score = 3;
+    else if (want && have && have.length <= 60 && want.length <= 60 && editDistance(have, want) <= 2) score = 2;
+    else if (sameRole && name) score = 1;
+    if (!score) continue;
+    if (roles && !sameRole) score -= 0.5;
+    if (onTop(el)) score += 10;
+    scored.push({ el, score });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 5).map(({ el }) => ({ ref: refText(register(el)), role: roleOf(el).slice(0, 64) || undefined, name: nameOf(el, 200) || undefined }));
+}
+
 /** Late-bound targets resolve now, at the moment the step runs. No selectors, no script. */
 export function resolveTarget(target: Target): Resolved {
   if ('ref' in target) return byRef(target.ref);
@@ -105,21 +145,25 @@ export function resolveTarget(target: Target): Resolved {
       scope = within.el;
     }
     const roles = ROLE_ALIASES[target.role] ?? [target.role];
-    const want = clean(target.name, 200).toLowerCase();
+    const byValue = 'value' in target;
+    const want = byValue ? target.value : target.name;
+    const mode: Match = target.match ?? 'contains';
     const exact: Element[] = [];
     const partial: Element[] = [];
     for (const el of visibleElements(scope)) {
       if (!roles.includes(roleOf(el))) continue;
-      const name = nameOf(el, 200).toLowerCase();
-      if (name === want) exact.push(el);
-      else if (want && name.includes(want)) partial.push(el);
+      if (byValue && isSecure(el)) continue;
+      const have = byValue ? valueOf(el, 400) ?? '' : nameOf(el, 200);
+      if (mode === 'contains' && sameText(have, want)) exact.push(el);
+      else if (textMatches(have, want, mode, !byValue)) partial.push(el);
     }
     const found = exact.length ? exact : partial;
     if (found.length === 1) return { ok: true, el: found[0], n: register(found[0]) };
-    if (!found.length) return { ok: false, error: 'not_found' };
+    if (!found.length) return { ok: false, error: 'not_found', near: nearOf(target, scope) };
     return { ok: false, error: 'ambiguous_target', candidates: candidatesOut(found) };
   }
-  const want = clean(target.text, 200).toLowerCase();
+  const want = target.text;
+  const mode: Match = target.match ?? 'contains';
   const matches = new Set<Element>();
   let scanned = 0;
   let incomplete = false;
@@ -129,7 +173,7 @@ export function resolveTarget(target: Target): Resolved {
       break;
     }
     if (/^(HTML|BODY|HEAD)$/.test(el.tagName)) continue;
-    if (textOf(el, 400).toLowerCase().includes(want)) matches.add(el);
+    if (textMatches(textOf(el, 400), want, mode)) matches.add(el);
   }
   // Keep the deepest matches, then lift each to its nearest interactive ancestor.
   for (const el of [...matches]) {
@@ -155,17 +199,17 @@ export function resolveTarget(target: Target): Resolved {
     return el ? { ok: true, el, n: register(el) } : { ok: false, error: 'not_found' };
   }
   if (lifted.length === 1) return { ok: true, el: lifted[0], n: register(lifted[0]) };
-  if (!lifted.length) return { ok: false, error: 'not_found' };
+  if (!lifted.length) return { ok: false, error: 'not_found', near: nearOf(target, document) };
   return { ok: false, error: 'ambiguous_target', candidates: candidatesOut(lifted) };
 }
 
 const safe = (text: string) => text.replace(/\[/g, '(').replace(/\]/g, ')').replace(/"/g, "'");
 
-function valueOf(el: Element): string | undefined {
+export function valueOf(el: Element, max = 80): string | undefined {
   if (isSecure(el)) return undefined;
   if (el instanceof HTMLSelectElement) return el.selectedOptions[0]?.textContent?.trim() ?? '';
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value;
-  if ((el as HTMLElement).isContentEditable) return textOf(el, 80);
+  if ((el as HTMLElement).isContentEditable) return textOf(el, max);
   return undefined;
 }
 
@@ -211,6 +255,7 @@ export interface LookArgs {
   gen: number;
   scope?: string;
   find?: string;
+  match?: Match;
   detail?: 'compact' | 'full';
   maxChars: number;
 }
@@ -243,7 +288,8 @@ export function look(args: LookArgs): LookOut {
     if (!scoped.ok) return { ok: false, error: scoped.error, outline: '', partial: false, count: 0, ...base };
     root = scoped.el;
   }
-  const find = args.find ? clean(args.find, 200).toLowerCase() : '';
+  const find = args.find ? clean(args.find, 200) : '';
+  const mode: Match = args.match ?? 'contains';
   const lines: string[] = [];
   let chars = 0;
   let count = 0;
@@ -265,8 +311,7 @@ export function look(args: LookArgs): LookOut {
     let withRef: (() => string) | undefined;
     if (include) {
       if (find) {
-        const hay = nameOf(el, 200).toLowerCase();
-        include = hay.includes(find);
+        include = textMatches(nameOf(el, 200), find, mode);
       }
       // Measure without a ref first, so lines past the budget never mint one.
       if (include) {
@@ -282,7 +327,7 @@ export function look(args: LookArgs): LookOut {
       }
     } else if (find && !INTERACTIVE.has(role)) {
       const own = Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(' ');
-      if (own.toLowerCase().includes(find)) {
+      if (textMatches(own, find, mode)) {
         include = true;
         line = `text "${safe(clean(own, 100))}"`;
         withRef = () => `${line} [${refText(register(el))}]`;
@@ -323,7 +368,7 @@ export function look(args: LookArgs): LookOut {
  * whole document, whatever a look's scope or outline pruning left out. Painted, not visible to
  * assistive tech: aria-hidden or inert content still shows in the picture.
  */
-export function masks(): { href: string; secure: Array<[number, number, number, number]>; frames: FrameRect[]; vw: number; sx: number; sy: number } {
+export function masks(): { href: string; secure: Array<[number, number, number, number]>; frames: FrameRect[]; vw: number; vh: number; sx: number; sy: number } {
   const secure: Array<[number, number, number, number]> = [];
   const frames: FrameRect[] = [];
   for (const el of walk(document)) {
@@ -333,7 +378,7 @@ export function masks(): { href: string; secure: Array<[number, number, number, 
     }
     if (isSecure(el) && isPainted(el)) secure.push(rectOf(el));
   }
-  return { href: location.href, secure, frames, vw: innerWidth, sx: scrollX, sy: scrollY };
+  return { href: location.href, secure, frames, vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY };
 }
 
 export function rectForRef(ref: string): [number, number, number, number] | undefined {

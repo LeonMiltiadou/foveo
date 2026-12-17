@@ -275,7 +275,9 @@ try {
   })).digest('hex');
   assert.equal(preview.body.plan_hash, expected);
   assert.equal(preview.body.verdict, 'runnable');
-  assert.deepEqual(preview.body.steps.map((s) => [s.i, s.do, s.resolved, s.tier]), [[1, 'fill', 'now', 'write'], [2, 'press', 'late', 'unknown']]);
+  // A step that resolves only when it runs takes the tier its label words give it.
+  assert.deepEqual(preview.body.steps.map((s) => [s.i, s.do, s.resolved, s.tier]), [[1, 'fill', 'now', 'write'], [2, 'press', 'late', 'write']]);
+  assert.deepEqual(preview.body.missing_steps, []);
   assert.equal(loopback.runs, before);
   check('preview_hash', { plan_hash: expected });
 
@@ -289,6 +291,16 @@ try {
   assert.deepEqual(run.body.steps.map((s) => s.status), ['ok', 'ok']);
   const replay = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-run', { expected_plan_hash: expected }));
   assert.equal(replay.body.plan_id, run.body.plan_id);
+  assert.equal(replay.body.note, undefined);
+  assert.equal(loopback.runs, before + 1);
+  // How a run reports is not what it does: a replay that differs only in finish or failure_context returns the
+  // earlier result and says the difference was ignored.
+  for (const extra of [{ finish: 'none' }, { failure_context: 'full' }]) {
+    const reported = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-run', { expected_plan_hash: expected, ...extra }));
+    assert.equal(reported.status, 200, JSON.stringify(reported.body));
+    assert.equal(reported.body.plan_id, run.body.plan_id);
+    assert.equal(reported.body.note, 'finish_ignored_on_replay');
+  }
   assert.equal(loopback.runs, before + 1);
   const conflict = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-run', { intent: 'Something else' }));
   assert.equal(conflict.status, 409);
@@ -410,8 +422,8 @@ try {
   })).digest('hex');
   assert.equal(drawn.body.plan_hash, drawnHash);
   assert.equal(drawn.body.verdict, 'runnable');
-  // Unresolved steps read unknown until they run; nothing here asks first.
-  assert.deepEqual(drawn.body.steps.map((s) => s.tier), Array(6).fill('unknown'));
+  // Unresolved steps take their rule tier; only points that could not be read yet stay unknown. Nothing asks first.
+  assert.deepEqual(drawn.body.steps.map((s) => s.tier), ['navigate', 'read', 'unknown', 'unknown', 'unknown', 'navigate']);
   // Run it: the open's new window comes back on its step.
   const ran = await api('POST', '/v1/hands/plans?wait=1', tokens.run, { ...desktop(smile), mode: 'run', request_id: 'r-desktop', expected_plan_hash: drawnHash });
   assert.equal(ran.status, 200, JSON.stringify(ran.body));
@@ -434,11 +446,18 @@ try {
   // A target nothing matches now is said to be missing, never left to read as a real control.
   const missing = await api('POST', '/v1/hands/plans', tokens.run, { intent: 'Press it', mode: 'preview', target: 'tab:7', steps: [{ do: 'press', target: { role: 'button', name: 'Nowhere' } }] });
   assert.equal(missing.body.steps[0].missing, true, JSON.stringify(missing.body));
+  // Nothing before it could bring it: the preview says the plan is incomplete, and which steps are missing.
+  assert.equal(missing.body.verdict, 'incomplete');
+  assert.deepEqual(missing.body.missing_steps, [1]);
+  const brought = await api('POST', '/v1/hands/plans', tokens.run, { intent: 'Open then press', mode: 'preview', target: 'tab:7',
+    steps: [{ do: 'open', url: `${ORIGIN}/next` }, { do: 'press', target: { role: 'button', name: 'Nowhere' } }] });
+  assert.equal(brought.body.verdict, 'runnable', JSON.stringify(brought.body));
+  assert.deepEqual(brought.body.missing_steps, [2]);
   const enterTab = await api('POST', '/v1/hands/plans', tokens.run, { intent: 'Send it', mode: 'preview', target: 'tab:7', steps: [{ do: 'key', key: 'Enter' }] });
   assert.equal(enterTab.body.steps[0].tier, 'submit', JSON.stringify(enterTab.body));
   assert.equal(enterTab.body.verdict, 'needs_decision');
   const enterMac = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'key', key: 'Enter' }]));
-  assert.deepEqual(enterMac.body.steps.map((s) => s.tier), ['unknown'], JSON.stringify(enterMac.body));
+  assert.deepEqual(enterMac.body.steps.map((s) => s.tier), ['write'], JSON.stringify(enterMac.body));
   assert.equal(enterMac.body.verdict, 'runnable');
   // Shortcut chords that send, delete or quit are submits by rule on every surface, whatever order the
   // modifiers are written in, so preview and run agree.
@@ -447,7 +466,7 @@ try {
   assert.deepEqual(chordMac.body.steps.map((s) => s.tier), chords.map(() => 'submit'), JSON.stringify(chordMac.body));
   assert.equal(chordMac.body.verdict, 'needs_decision');
   const plainKeys = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'key', key: 'Meta+c' }, { do: 'key', key: 'Shift+Tab' }]));
-  assert.deepEqual(plainKeys.body.steps.map((s) => s.tier), ['unknown', 'unknown'], JSON.stringify(plainKeys.body));
+  assert.deepEqual(plainKeys.body.steps.map((s) => s.tier), ['write', 'write'], JSON.stringify(plainKeys.body));
   // expect.value reads a field, so it needs one: the step's own target or expect.target.
   const noField = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'key', key: 'Tab', expect: { value: 'hello' } }]));
   assert.equal(noField.status, 400, JSON.stringify(noField.body));

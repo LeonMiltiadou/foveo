@@ -118,7 +118,7 @@ struct HandsObserved: Equatable {
     /// The window's static text (a calculator's display, a status line), so a key that changes only what
     /// is shown still reads as a change.
     var texts: String? = ""
-    /// How long the focused element's text is, in characters: nil when it could not be read.
+    /// How long the focused element's text is, in UTF-16 units: nil when it could not be read.
     var valueCount: Int? = 0
     /// The focused element's role, so text lost from a text field can be told from a list that changed.
     var focusRole: String? = ""
@@ -147,7 +147,8 @@ struct HandsObserved: Equatable {
                 // Long documents are compared by length and both ends, never kept whole.
                 let value = node.valueText ?? ""
                 out.value = "\(value.count):\(value.prefix(200)):\(value.suffix(200))"
-                out.valueCount = node.valueText.map(\.count)
+                // UTF-16 units, as a selection's range counts them.
+                out.valueCount = node.valueText.map(\.utf16.count)
                 out.focusRole = node.role
             } else {
                 out.focus = nil
@@ -259,9 +260,12 @@ struct HandsObserved: Equatable {
 
     /// Text a key took away: the same text field kept focus, its text got shorter and is not empty, and the key
     /// was not one that deletes, cuts or undoes. Enter replacing a selected heading is this; Backspace is not.
-    static func removedText(before: HandsObserved?, after: HandsObserved?, key: String) -> Bool {
+    /// `replacing`: the length of a selection the plan made itself and this key typed over, which the text may
+    /// lose (less the one character that went in). Lengths in UTF-16 units, as the selection range counts them.
+    static func removedText(before: HandsObserved?, after: HandsObserved?, key: String, replacing: Int = 0) -> Bool {
         guard let before, let after, let a = before.valueCount, let b = after.valueCount, let focus = before.focus,
               focus == after.focus, b < a, b > 0 else { return false }
+        if replacing > 0, a - b <= replacing - 1 { return false }
         return !HandsKeys.removes(key)
     }
 }

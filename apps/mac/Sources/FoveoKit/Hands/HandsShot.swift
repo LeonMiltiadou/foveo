@@ -13,7 +13,7 @@ enum HandsShot {
     static let maxLength = 900_000
 
     enum Failure: Error, Equatable {
-        case screenRecording, notOnScreen, cropGone, unchecked, spansDisplays, failed
+        case screenRecording, notOnScreen, cropGone, unchecked, mostlyOffDisplay, failed
 
         /// The line the look's outline ends with instead of a picture: what happened, and what to do.
         var note: String {
@@ -23,7 +23,7 @@ enum HandsShot {
             case .notOnScreen: "(No image: the window is not on screen. Bring it forward, or look again.)"
             case .cropGone: "(No image: that ref is no longer in the window. Look again for a fresh ref.)"
             case .unchecked: "(No image: Foveo could not read every part of the window in time to black out password fields, so it took no picture. Look again, or use the outline.)"
-            case .spansDisplays: "(No image: the window is not wholly on one display (it spans two, or runs off the edge). Ask the person to move it fully onto one screen, then look again, or crop to a ref.)"
+            case .mostlyOffDisplay: "(No image: less than half of the window, or none of that crop, is on its display (mostly_off_display). Ask the person to move it onto the screen, then look again.)"
             case .failed: "(No image: the capture failed. Look again.)"
             }
         }
@@ -59,6 +59,65 @@ enum HandsShot {
         })
     }
 
+    /// A picture and how it maps onto the window.
+    struct Shot {
+        let url: String
+        let map: ImageMap
+        let pixels: CGSize
+        let window: CGSize
+
+        /// image_meta as the schema gives it.
+        var meta: JSONObject {
+            let rect = map.visible
+            return [
+                "window_points": ["w": Double(window.width), "h": Double(window.height)],
+                "image_pixels": ["w": Double(pixels.width), "h": Double(pixels.height)],
+                "scale": (Double(map.scale) * 1000).rounded() / 1000,
+                "clipped": map.clipped,
+                "visible_rect": ["x": Double(rect.minX), "y": Double(rect.minY), "width": Double(rect.width), "height": Double(rect.height)],
+            ]
+        }
+    }
+
+    /// How a look's picture maps onto its window: the part of the window it shows (points from the window's
+    /// top-left) and image pixels per point. Kept per window for `space: "image"`.
+    struct ImageMap: Equatable {
+        let generation: Int
+        let visible: CGRect
+        /// The picture's size in pixels: each axis maps on its own.
+        let pixels: CGSize
+        let clipped: Bool
+
+        /// Image pixels per window point across.
+        var scale: CGFloat { visible.width > 0 ? pixels.width / visible.width : 0 }
+
+        /// A pixel of the picture as points from the window's top-left, or nil when it is outside the picture.
+        func point(_ x: Double, _ y: Double) -> CGPoint? {
+            guard pixels.width > 0, pixels.height > 0, x.isFinite, y.isFinite, x >= 0, y >= 0,
+                  x <= Double(pixels.width), y <= Double(pixels.height) else { return nil }
+            return CGPoint(x: visible.minX + CGFloat(x) * visible.width / pixels.width,
+                           y: visible.minY + CGFloat(y) * visible.height / pixels.height)
+        }
+    }
+
+    /// The display a window is on: the one holding most of it.
+    static func mainDisplay(of frame: CGRect, among displays: [CGRect]) -> CGRect? {
+        displays.max { overlap(frame, $0) < overlap(frame, $1) }.flatMap { overlap(frame, $0) > 0 ? $0 : nil }
+    }
+
+    static func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let both = a.intersection(b)
+        return both.isNull ? 0 : both.width * both.height
+    }
+
+    /// The part of `area` to capture: what of it is on the window's main display. Nil when less than half of the
+    /// window is there, or none of the area: a picture of a sliver would mislead more than help.
+    static func visible(area: CGRect, window: CGRect, display: CGRect) -> CGRect? {
+        guard window.width > 0, window.height > 0, overlap(window, display) * 2 >= window.width * window.height else { return nil }
+        let shown = area.intersection(display)
+        return shown.isNull || shown.width < 1 || shown.height < 1 ? nil : shown
+    }
+
     /// The area to capture in global points (top-left origin): the window, or a crop around a control with a
     /// margin, kept inside the window.
     static func area(window: CGRect, crop: CGRect?) -> CGRect? {
@@ -74,15 +133,17 @@ enum HandsShot {
         return min(display, maxSide / long)
     }
 
-    /// A mask (global points) in the picture's pixels, bottom-left origin as Core Graphics draws.
-    static func pixels(_ mask: CGRect, area: CGRect, scale: CGFloat, height: Int) -> CGRect {
+    /// A mask (global points) in the picture's pixels, bottom-left origin as Core Graphics draws. Each axis has
+    /// its own scale: a narrow picture rounds its width further from exact than its height.
+    static func pixels(_ mask: CGRect, area: CGRect, scale: CGSize, height: Int) -> CGRect {
         let padded = mask.insetBy(dx: -2, dy: -2)
-        return CGRect(x: (padded.minX - area.minX) * scale, y: CGFloat(height) - (padded.maxY - area.minY) * scale,
-                      width: padded.width * scale, height: padded.height * scale)
+        return CGRect(x: (padded.minX - area.minX) * scale.width, y: CGFloat(height) - (padded.maxY - area.minY) * scale.height,
+                      width: padded.width * scale.width, height: padded.height * scale.height)
     }
 
-    /// Blacks out every mask and encodes a JPEG data URL under the schema's limit, shrinking if it must.
-    static func encode(_ image: CGImage, masks: [CGRect]) -> String? {
+    /// Blacks out every mask and encodes a JPEG data URL under the schema's limit, shrinking if it must. Returns
+    /// the URL and the final picture's size in pixels.
+    static func encode(_ image: CGImage, masks: [CGRect]) -> (String, CGSize)? {
         let width = image.width, height = image.height
         guard width > 0, height > 0,
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -100,7 +161,7 @@ enum HandsShot {
             CGImageDestinationAddImage(destination, scaled, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
             guard CGImageDestinationFinalize(destination) else { continue }
             let url = "data:image/jpeg;base64," + (data as Data).base64EncodedString()
-            if url.count <= maxLength { return url }
+            if url.count <= maxLength { return (url, CGSize(width: scaled.width, height: scaled.height)) }
         }
         return nil
     }
@@ -115,9 +176,10 @@ enum HandsShot {
     }
 
     /// Captures `area` (global points) of the display the window is on, with only `windows` (the window and the
-    /// palettes whose password fields were read) in the picture, then masks and encodes it. Blocks the calling
-    /// thread (never the main thread) until done.
-    static func capture(window: CGWindowID, pid: pid_t, windows: Set<CGWindowID>, area: CGRect, masks: [CGRect]) -> Result<String, Failure> {
+    /// palettes whose password fields were read) in the picture, then masks and encodes it. Only the part on the
+    /// window's main display is captured (clipped). Blocks the calling thread (never the main thread) until done.
+    static func capture(window: CGWindowID, frame: CGRect, generation: Int, pid: pid_t, windows: Set<CGWindowID>, area: CGRect,
+                        masks: [CGRect]) -> Result<Shot, Failure> {
         guard CGPreflightScreenCaptureAccess() else { return .failure(.screenRecording) }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
@@ -128,30 +190,34 @@ enum HandsShot {
         guard done.wait(timeout: .now() + 5) == .success, let result = box.result else { return .failure(.failed) }
         switch result {
         case .failure(let failure): return .failure(failure)
-        case .success(let (image, scale, shown)):
+        case .success(let (image, shown, windowFrame)):
+            let scale = CGSize(width: CGFloat(image.width) / max(1, shown.width), height: CGFloat(image.height) / max(1, shown.height))
             let pixelMasks = masks.map { pixels($0, area: shown, scale: scale, height: image.height) }
-            return encode(image, masks: pixelMasks).map { .success($0) } ?? .failure(.failed)
+            guard let (url, size) = encode(image, masks: pixelMasks) else { return .failure(.failed) }
+            // Relative to the window where the capture saw it (it may have moved since the area was read).
+            let visible = shown.offsetBy(dx: -windowFrame.minX, dy: -windowFrame.minY)
+            let map = ImageMap(generation: generation, visible: visible, pixels: size,
+                               clipped: !shown.insetBy(dx: -1, dy: -1).contains(area))
+            return .success(Shot(url: url, map: map, pixels: size, window: windowFrame.size))
         }
     }
 
-    private final class Box: @unchecked Sendable { var result: Result<(CGImage, CGFloat, CGRect), Failure>? }
+    private final class Box: @unchecked Sendable { var result: Result<(CGImage, CGRect, CGRect), Failure>? }
 
-    /// The picture, its pixels per point, and the part of `area` it shows (all of it, on one display).
-    private static func grab(window: CGWindowID, pid: pid_t, windows wanted: Set<CGWindowID>, area: CGRect) async -> Result<(CGImage, CGFloat, CGRect), Failure> {
+    /// The picture, the part of `area` it shows, and the window's frame as the capture saw it.
+    private static func grab(window: CGWindowID, pid: pid_t, windows wanted: Set<CGWindowID>, area: CGRect) async -> Result<(CGImage, CGRect, CGRect), Failure> {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let target = content.windows.first(where: { $0.windowID == window }) else { return .failure(.notOnScreen) }
-            let center = CGPoint(x: target.frame.midX, y: target.frame.midY)
-            guard let display = content.displays.first(where: { $0.frame.contains(center) })
-                ?? content.displays.first(where: { $0.frame.intersects(target.frame) }) else { return .failure(.notOnScreen) }
+            guard let main = mainDisplay(of: target.frame, among: content.displays.map(\.frame)),
+                  let display = content.displays.first(where: { $0.frame == main }) else { return .failure(.notOnScreen) }
             // The window and its checked palettes; never another window, another app, or Foveo's own pill.
             let windows = content.windows.filter {
                 wanted.contains($0.windowID) && $0.owningApplication?.processID == pid && $0.isOnScreen && $0.frame.intersects(area)
             }
             let filter = SCContentFilter(display: display, including: windows.isEmpty ? [target] : windows)
-            // The whole area on one display, or no picture: a window across two, or off the edge, would come back cut.
-            guard display.frame.insetBy(dx: -1, dy: -1).contains(area) else { return .failure(.spansDisplays) }
-            let shown = area.intersection(display.frame)
+            // Only what is on the window's main display; under half of the window there, no picture.
+            guard let shown = visible(area: area, window: target.frame, display: display.frame) else { return .failure(.mostlyOffDisplay) }
             let local = shown.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
             guard !local.isNull, local.width >= 1, local.height >= 1 else { return .failure(.notOnScreen) }
             let native = CGFloat(CGDisplayPixelsWide(display.displayID)) / max(1, display.frame.width)
@@ -163,8 +229,10 @@ enum HandsShot {
             config.showsCursor = false
             config.captureResolution = .best
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            // The picture may come back at a slightly different size: masks follow the real one.
-            return .success((image, CGFloat(image.width) / max(1, local.width), shown))
+            // A window that moved since its area was read: the area no longer shows what was asked for.
+            guard target.frame.insetBy(dx: -2, dy: -2).contains(area) else { return .failure(.failed) }
+            // The picture may come back at a slightly different size: masks and the map follow the real one.
+            return .success((image, shown, target.frame))
         } catch {
             return .failure(CGPreflightScreenCaptureAccess() ? .failed : .screenRecording)
         }

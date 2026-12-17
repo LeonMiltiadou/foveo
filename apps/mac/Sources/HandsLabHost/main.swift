@@ -4,13 +4,45 @@ import WebKit
 
 // Test host for the Hands Accessibility scenarios (see HandsLabHarness). Runs the named scenarios in a
 // real, running app process, prints one JSON line per scenario, and quits. Never shipped in Foveo.app.
-let names = CommandLine.arguments.dropFirst().isEmpty ? HandsLabHarness.scenarios : Array(CommandLine.arguments.dropFirst())
+let arguments = Array(CommandLine.arguments.dropFirst())
 let app = NSApplication.shared
+
+// `--serve-web <html>`: a page in a window of its own process, for a scenario that reads it from outside (WebKit
+// builds a page's accessibility only for a reader in another process). Prints its window number, and ends when
+// the scenario closes its input.
+if arguments.first == "--serve-web", arguments.count == 2 {
+    nonisolated(unsafe) var served: NSWindow?
+    app.setActivationPolicy(.accessory)
+    DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+            let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 420, height: 200))
+            web.loadHTMLString(arguments[1], baseURL: URL(string: "https://lab.invalid/start"))
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+            window.title = "Web address"
+            window.isReleasedWhenClosed = false
+            window.contentView = web
+            window.center()
+            window.makeKeyAndOrderFront(nil)
+            served = window
+            print("{\"window\": \(window.windowNumber), \"pid\": \(getpid())}")
+            fflush(stdout)
+        }
+    }
+    DispatchQueue.global().async {
+        _ = FileHandle.standardInput.readDataToEndOfFile()
+        exit(0)
+    }
+    app.run()
+    withExtendedLifetime(served) {}
+}
+
+let names = arguments.isEmpty ? HandsLabHarness.scenarios : arguments
 // The safety-fill page needs a web view; WebKit stays out of FoveoKit, so the host makes it.
 MainActor.assumeIsolated {
     HandsLabHarness.makeWebView = { html in
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 420, height: 200))
-        web.loadHTMLString(html, baseURL: nil)
+        // An address of its own (never fetched: the page is the string), so a check on the URL has one to read.
+        web.loadHTMLString(html, baseURL: URL(string: "https://lab.invalid/start"))
         return web
     }
 }
@@ -21,7 +53,8 @@ DispatchQueue.main.async {
             // A scenario that hangs (even with the main thread stuck) says which one and ends the host, so the
             // test that started it fails instead of holding the whole run.
             let watchdog = DispatchWorkItem {
-                let line = (try? JSONSerialization.data(withJSONObject: ["scenario": name, "error": "timed out after 45 s"], options: .sortedKeys))
+                let line = (try? JSONSerialization.data(withJSONObject: ["scenario": name, "error": "timed out after 45 s",
+                                                                         "trail": HandsLabHarness.trail()], options: .sortedKeys))
                 print(String(decoding: line ?? Data(), as: UTF8.self))
                 fflush(stdout)
                 exit(1)

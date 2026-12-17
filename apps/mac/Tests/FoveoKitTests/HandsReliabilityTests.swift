@@ -150,7 +150,7 @@ struct HandsReliabilityTests {
         #expect(HandsShot.scale(area: window.size, display: 2) * 3000 <= HandsShot.maxSide + 0.001)
         #expect(HandsShot.scale(area: CGSize(width: 400, height: 300), display: 2) == 2)
         // A mask lands where the field is, flipped into Core Graphics' bottom-left pixels.
-        let mask = HandsShot.pixels(CGRect(x: 150, y: 70, width: 100, height: 20), area: CGRect(x: 100, y: 50, width: 400, height: 300), scale: 2, height: 600)
+        let mask = HandsShot.pixels(CGRect(x: 150, y: 70, width: 100, height: 20), area: CGRect(x: 100, y: 50, width: 400, height: 300), scale: CGSize(width: 2, height: 2), height: 600)
         #expect(mask == CGRect(x: 96, y: 600 - 84, width: 208, height: 48))
     }
 
@@ -162,7 +162,8 @@ struct HandsReliabilityTests {
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         let image = try #require(context.makeImage())
         let mask = CGRect(x: 100, y: 80, width: 120, height: 40)
-        let url = try #require(HandsShot.encode(image, masks: [mask]))
+        let (url, size) = try #require(HandsShot.encode(image, masks: [mask]))
+        #expect(size == CGSize(width: width, height: height))
         #expect(url.hasPrefix("data:image/jpeg;base64,") && url.count <= HandsShot.maxLength)
         #expect(throws: Never.self) { try HandsValidator.object("LookResult", ["generation": 1, "binding": ["surface": "mac"], "outline": "x", "image": url] as JSONObject) }
         let data = try #require(Data(base64Encoded: String(url.dropFirst("data:image/jpeg;base64,".count))))
@@ -175,7 +176,7 @@ struct HandsReliabilityTests {
     @Test func missingScreenRecordingSaysWhatToDo() {
         let note = HandsShot.Failure.screenRecording.note
         #expect(note.contains("Screen Recording") && note.contains("System Settings") && note.contains("look again"))
-        for failure in [HandsShot.Failure.notOnScreen, .cropGone, .unchecked, .spansDisplays, .failed] {
+        for failure in [HandsShot.Failure.notOnScreen, .cropGone, .unchecked, .mostlyOffDisplay, .failed] {
             #expect(failure.note.hasPrefix("(No image: ") && !failure.note.contains("unsupported"), "\(failure)")
         }
     }
@@ -323,9 +324,11 @@ struct HandsReliabilityTests {
         // Names that differ only late are two controls, not one.
         let long = String(repeating: "Quarterly revenue by region ", count: 4)
         #expect(node(92_003, "AXButton", long + "North").fingerprint != node(92_004, "AXButton", long + "South").fingerprint)
-        // Refs older than the kept generations stay stale.
+        // Refs older than the kept generations resolve only to the same control, unchanged; never to one that
+        // says something else now.
         for _ in 0..<5 { refs.nextGeneration() }
-        #expect((try? refs.resolve(ref, read: { _ in delete }).get()) == nil)
+        #expect((try? refs.resolve(ref, read: { _ in reused }).get()) == nil)
+        #expect((try? refs.resolve(ref, read: { _ in delete }).get()) != nil)
     }
 
     @Test func resolvingAnOldRefNeverChangesWhatANewerOneNames() {

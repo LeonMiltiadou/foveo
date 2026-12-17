@@ -13,6 +13,7 @@ package enum HandsLabHarness {
     package static let auditScenarios = ["audit", "audit-menu"]
     package static let safetyScenarios = ["safety-fill", "safety-menu", "safety-keys"]
     package static let sessionScenarios = ["desktop", "close", "pill-dodge"]
+    package static let lookScenarios = ["look-quality", "web-url"]
 
     @MainActor
     package static func run(_ scenario: String) async -> [String: Any] {
@@ -27,15 +28,35 @@ package enum HandsLabHarness {
 
     struct Timeout: Error {}
 
+    private static let trailLock = NSLock()
+    nonisolated(unsafe) private static var trailLines = [String]()
+
+    /// The last events and results the executor sent, for a scenario that hangs: the host prints them when its
+    /// watchdog fires, so a failure says where it stopped.
+    package static func trail() -> String { trailLock.withLock { trailLines.suffix(20).joined(separator: " | ") } }
+
+    static func note(_ body: JSONObject, _ what: String) {
+        let step = (body["step"] as? Int).map { " \($0)" } ?? ""
+        let line = "\(what) \(body.string("kind"))\(step) \(body.string("status")) \(body.string("reason"))"
+        trailLock.withLock {
+            trailLines.append(line.trimmingCharacters(in: .whitespaces))
+            if trailLines.count > 200 { trailLines.removeFirst(100) }
+        }
+    }
+
     final class Sink: HandsExecutorSink, @unchecked Sendable {
         private let lock = NSLock()
         private var results = [JSONObject]()
         private var events = [JSONObject]()
         var onEvent: ((JSONObject) -> Void)?
 
-        func result(_ body: JSONObject) { lock.withLock { results.append(body) } }
+        func result(_ body: JSONObject) {
+            HandsLabHarness.note(body["result"] as? JSONObject ?? body, "result")
+            lock.withLock { results.append(body) }
+        }
 
         @discardableResult func event(_ body: JSONObject) -> Bool {
+            HandsLabHarness.note(body, "event")
             lock.withLock { events.append(body) }
             onEvent?(body)
             return true
@@ -1147,6 +1168,189 @@ package enum HandsLabHarness {
         return (Int(pixels[offset]) + Int(pixels[offset + 1]) + Int(pixels[offset + 2])) / 3
     }
 
+    /// A table of empty rows: nothing in them to name.
+    private final class EmptyRows: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+        func numberOfRows(in tableView: NSTableView) -> Int { 12 }
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? { nil }
+    }
+
+    /// What a look shows and what a plan can name on a real window: a multi-line text keeps its line breaks, an
+    /// unnamed field is found by its value, empty rows fold into one line, select_text then a key that replaces
+    /// the selection it made, and a look's picture of a wide window and of one partly off its display.
+    @MainActor
+    private static func lookQuality(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        var out = [String: Any]()
+        let content = NSView(frame: CGRect(x: 0, y: 0, width: 1600, height: 420))
+        let scroll = NSScrollView(frame: CGRect(x: 20, y: 250, width: 360, height: 150))
+        let text = NSTextView(frame: scroll.bounds)
+        text.string = "Dear Sam,\nThanks again for the boxes."
+        scroll.documentView = text
+        content.addSubview(scroll)
+        let field = NSTextField(string: "Draft subject")
+        field.frame = CGRect(x: 20, y: 210, width: 360, height: 24)
+        content.addSubview(field)
+        let tableScroll = NSScrollView(frame: CGRect(x: 400, y: 160, width: 300, height: 240))
+        let table = NSTableView(frame: tableScroll.bounds)
+        table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("c")))
+        table.headerView = nil
+        let rows = EmptyRows()
+        table.dataSource = rows
+        table.delegate = rows
+        tableScroll.documentView = table
+        content.addSubview(tableScroll)
+        // On the part of the window any display shows (a CI display may be 1024 points wide).
+        let far = NSButton(title: "Far right", target: nil, action: nil)
+        far.frame = CGRect(x: 760, y: 30, width: 120, height: 32)
+        content.addSubview(far)
+        let window = try await window("Look quality", content, size: content.frame.size)
+        defer { dismiss(window) }
+        let id = CGWindowID(window.windowNumber)
+        // The table holds its data source weakly: kept for the whole scenario.
+        defer { withExtendedLifetime(rows) {} }
+        // Keys reach this process's own key window, and nothing else; pointer events are only captured.
+        executor.inputOverride = { event, _ in
+            if event.type == .keyDown || event.type == .keyUp { event.postToPid(getpid()) }
+        }
+        defer { executor.inputOverride = nil }
+
+        executor.receive(["id": "l1", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
+        let look = try await sink.next()
+        let outline = look.string("outline")
+        out["outline"] = outline
+        out["newline_kept"] = outline.contains(#"Dear Sam,\nThanks again"#)
+        out["rows_folded"] = outline.contains("row ×") && outline.contains("(unnamed)")
+        out["row_lines"] = outline.split(separator: "\n").filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("row") }.count
+
+        // The unnamed field, by the value it holds.
+        executor.receive(command(window: id, plan: "p_value", [
+            ["do": "fill", "target": ["role": "textbox", "value": "Draft subject"] as JSONObject, "text": "Final subject"],
+        ]))
+        let byValue = try await sink.next()
+        out["value_status"] = byValue.string("status")
+        out["value_field"] = field.stringValue
+
+        // select_text, then a key that replaces what it selected: the plan made that selection, so it is allowed.
+        executor.receive(command(window: id, plan: "p_select", [
+            ["do": "select_text", "target": ["role": "textbox", "value": "boxes"] as JSONObject, "text": "the boxes"],
+            ["do": "key", "key": "Backspace"],
+        ]))
+        let selected = try await sink.next()
+        out["select_status"] = selected.string("status")
+        out["select_reason"] = selected.string("reason")
+        out["select_steps"] = statuses(selected)
+        out["select_evidence"] = firstStep(selected).string("evidence")
+        out["select_text_after"] = text.string
+
+        // A window wider than the picture: space image lands where the picture shows the button.
+        out["screen_recording"] = CGPreflightScreenCaptureAccess()
+        executor.receive(["id": "l2", "kind": "look", "input": ["target": "window:\(id)", "image": true] as JSONObject])
+        let pictured = try await sink.next()
+        if let meta = pictured["image_meta"] as? JSONObject {
+            out["wide_meta"] = meta
+            let scale = meta["scale"] as? Double ?? 1
+            // The button's centre, from the window's top-left, in picture pixels.
+            let centre = CGPoint(x: far.frame.midX, y: window.frame.height - far.frame.midY)
+            executor.receive(command(window: id, plan: "p_image", [
+                ["do": "click_at", "x": Double(centre.x) * scale, "y": Double(centre.y) * scale, "space": "image"],
+            ]))
+            let clicked = try await sink.next()
+            out["image_click_status"] = clicked.string("status")
+            out["image_click_hit"] = (firstStep(clicked)["hit"] as? JSONObject)?.string("name") ?? ""
+        }
+
+        // 30% of the window off the right edge of its display: the picture is of the part that shows.
+        if let screen = window.screen ?? NSScreen.main {
+            var frame = window.frame
+            frame.origin.x = screen.frame.maxX - frame.width * 0.7
+            window.setFrame(frame, display: true)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            let shown = window.frame.intersection(screen.frame)
+            out["clipped_expected_width"] = Double(shown.isNull ? 0 : shown.width)
+            executor.receive(["id": "l3", "kind": "look", "input": ["target": "window:\(id)", "image": true] as JSONObject])
+            let clipped = try await sink.next()
+            out["clipped_meta"] = clipped["image_meta"] ?? NSNull()
+            out["clipped_note"] = clipped.string("outline").split(separator: "\n").last.map(String.init) ?? ""
+        }
+        return out
+    }
+
+    /// A page that moves to another address a moment after a step: a url check waits for it (and for the page to
+    /// finish loading), and one that never comes true fails once within_ms runs out.
+    @MainActor
+    private static func webURL(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
+        var out = [String: Any]()
+        struct Missing: Error, CustomStringConvertible { let description: String }
+        guard let executable = Bundle.main.executableURL else { throw Missing(description: "no host executable") }
+        let page = """
+        <!doctype html><html><body><button id="go" aria-label="Go">Go</button>
+        <script>
+        document.getElementById('go').addEventListener('click', () => { setTimeout(() => { location.hash = 'done'; }, 700); });
+        </script></body></html>
+        """
+        // The page lives in a second copy of this host: WebKit builds a page's accessibility only for a reader
+        // in another process, which is how Foveo reads every real app.
+        let helper = Process()
+        helper.executableURL = executable
+        helper.arguments = ["--serve-web", page]
+        let output = Pipe(), input = Pipe()
+        helper.standardOutput = output
+        helper.standardInput = input
+        try helper.run()
+        defer {
+            try? input.fileHandleForWriting.close()
+            helper.terminate()
+        }
+        let reader = output.fileHandleForReading
+        let line: Data = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                var data = Data()
+                while !data.contains(10) {
+                    let chunk = reader.availableData
+                    if chunk.isEmpty { break }
+                    data.append(chunk)
+                }
+                continuation.resume(returning: data)
+            }
+        }
+        guard let served = try? JSONSerialization.jsonObject(with: line) as? JSONObject, let number = served["window"] as? Int else {
+            throw Missing(description: "the page host never showed its window: \(String(decoding: line, as: UTF8.self).prefix(200))")
+        }
+        let id = CGWindowID(number)
+        let listed = Date().addingTimeInterval(5)
+        while Date() < listed, !HandsWindows.list().contains(where: { $0.id == id }) { try await Task.sleep(nanoseconds: 50_000_000) }
+        var seen = ""
+        func seek(_ seconds: TimeInterval) async throws -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline {
+                executor.receive(["id": "l", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
+                let look = try await sink.next()
+                seen = look.string("outline").isEmpty ? "\(look)" : look.string("outline")
+                if seen.contains("button \"Go\"") { return true }
+                try await Task.sleep(nanoseconds: 200_000_000)
+            }
+            return false
+        }
+        let found = try await seek(10)
+        out["web_found"] = found
+        // A page Accessibility cannot see would skip every check below: that is a failure, not a pass.
+        guard found else { throw Missing(description: "the page's Go button never showed to Accessibility; last look: \(seen.prefix(1500))") }
+        let started = Date()
+        executor.receive(command(window: id, plan: "p_url", [
+            ["do": "press", "target": target("button", "Go"), "expect": ["url": "#done"] as JSONObject],
+        ]))
+        let waited = try await sink.next()
+        out["url_status"] = waited.string("status")
+        out["url_reason"] = waited.string("reason")
+        out["url_ms"] = Int(Date().timeIntervalSince(started) * 1000)
+        executor.receive(command(window: id, plan: "p_never", [
+            ["do": "assert", "expect": ["url": "#never", "within_ms": 300] as JSONObject],
+        ]))
+        let never = try await sink.next()
+        out["never_status"] = never.string("status")
+        out["never_reason"] = never.string("reason")
+        return out
+    }
+
     @MainActor
     private static func body(_ scenario: String) async throws -> [String: Any] {
         if scenario == "rehearsal" { return try await rehearsal(trusted: true) }
@@ -1326,6 +1530,12 @@ package enum HandsLabHarness {
 
         case "pill-dodge":
             return try await pillDodge(lab, executor, sink)
+
+        case "look-quality":
+            return try await lookQuality(executor, sink)
+
+        case "web-url":
+            return try await webURL(executor, sink)
 
         default:
             return ["error": "unknown scenario"]

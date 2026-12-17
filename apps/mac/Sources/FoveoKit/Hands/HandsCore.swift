@@ -199,9 +199,35 @@ enum HandsRules {
         key.split(separator: "+").last.map { submitKeys.contains(String($0)) } ?? false
     }
 
-    static func combine(rule: String, executor: String) -> String {
-        if executor == "unknown" { return rule == "submit" || rule == "blocked" ? rule : "unknown" }
+    static let pointerVerbs: Set<String> = ["click_at", "drag", "stroke"]
+
+    /// The executor's tier against the rules'. A step it could not resolve yet keeps the tier its label words give
+    /// it; unknown is left only for a pointer step whose point could not be read. Same rule on the Node hub.
+    static func combine(rule: String, executor: String, verb: String) -> String {
+        if executor == "unknown" { return rule == "submit" || rule == "blocked" || !pointerVerbs.contains(verb) ? rule : "unknown" }
         return maxTier(rule, executor)
+    }
+
+    /// Keys that shape only what a run reports, never what it does: a replay may differ in them.
+    static let outputOnlyKeys = ["finish", "failure_context"]
+
+    /// The hash a request_id is held to: the plan without its output-only keys. Same rule on the Node hub.
+    static func requestBodyHash(_ input: JSONObject) -> String {
+        var hashed = input
+        for key in outputOnlyKeys { hashed[key] = nil }
+        return HandsCanonical.sha256(HandsCanonical.encode(hashed))
+    }
+
+    /// A preview is incomplete when a step's target is not in the window now and no step before it opens a page,
+    /// navigates or opens a menu that could bring it. The verdict to show, and every step found missing.
+    static func previewVerdict(_ verdict: String?, steps: [JSONObject]) -> (verdict: String?, missing: [Int]) {
+        let missing = steps.filter { $0["missing"] as? Bool == true }.compactMap { $0["i"] as? Int }
+        let stranded = steps.enumerated().contains { index, step in
+            step["missing"] as? Bool == true && !steps.prefix(index).contains { before in
+                before.string("do") == "open" || before.string("tier") == "navigate" || before["opens"] as? Bool == true
+            }
+        }
+        return (verdict == "blocked" || !stranded ? verdict : "incomplete", missing)
     }
 
     static func origin(of url: URL) -> String? {

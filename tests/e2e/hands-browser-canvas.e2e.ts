@@ -89,3 +89,32 @@ test('opening an app is for the Mac, so a tab plan that asks for one never start
   expect(bad.text).toMatch(/url|invalid/i);
   await page.close();
 });
+
+test('a point read off the look image lands where it shows, and with no image space image is refused', async () => {
+  const page = await openLab(rig, 'canvas.html');
+  const early = await tool(rig, 'hands_run', {
+    intent: 'Click a pixel', request_id: 'canvas-image-none', pace: 'fast',
+    steps: [{ do: 'click_at', x: 10, y: 10, space: 'image' }],
+  });
+  expect(early.json).toMatchObject({ status: 'stopped', reason: 'not_supported' });
+  expect(early.json.steps[0]).toMatchObject({ status: 'failed', reason: 'not_supported' });
+  expect((await sketch(page)).downs).toBe(0);
+
+  const look = await tool(rig, 'hands_look', { image: 'window' });
+  const meta = look.json.image_meta;
+  const size = await page.evaluate(() => [innerWidth, innerHeight]);
+  expect(meta).toMatchObject({ window_points: { w: size[0], h: size[1] }, clipped: false, visible_rect: { x: 0, y: 0 } });
+  expect(meta.scale).toBeCloseTo(meta.image_pixels.w / size[0], 1);
+
+  const { w, h } = meta.image_pixels as { w: number; h: number };
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Drag across the picture', request_id: 'canvas-image', pace: 'fast',
+    steps: [{ do: 'drag', from: [w * 0.25, h * 0.4], to: { x: w * 0.75, y: h * 0.4 }, space: 'image', duration_ms: 150 }],
+  });
+  expect(run.json).toMatchObject({ status: 'done' });
+  const [stroke] = (await sketch(page)).strokes as number[][][];
+  expect(Math.abs(stroke[0][0] - 0.25 * size[0])).toBeLessThan(3);
+  expect(Math.abs(stroke[0][1] - 0.4 * size[1])).toBeLessThan(3);
+  expect(Math.abs(stroke.at(-1)![0] - 0.75 * size[0])).toBeLessThan(3);
+  await page.close();
+});
