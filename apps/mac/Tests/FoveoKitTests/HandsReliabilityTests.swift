@@ -427,8 +427,15 @@ struct HandsReliabilityTests {
         try await bar.settle()
         #expect(bar.session.snapshot.state == .ended)
         #expect(!bar.snapshots.drop { $0.state != .ended }.contains { $0.state == .acting })
-        // A plan that reaches the Mac after it (the hub admitted it) shows at once.
-        executor.receive(Self.onMac("p_after", [["do": "wait", "ms": 1]]))
+        // A plan that reaches the Mac after it (the hub admitted it) shows at once, its question included.
+        sink.onEvent = { event in
+            if event.string("kind") == "decision.request" {
+                executor.receive(["id": "d1", "kind": "decide", "plan_id": "p_after", "step": 1, "decision": "ask_human"])
+            }
+        }
+        executor.receive(Self.onMac("p_after", [["do": "wait", "ms": 1]], ask: [1]))
+        try await bar.until { $0.state == .asking }
+        executor.answerPressed("allow")
         #expect(try await sink.next().string("status") == "done")
         try await bar.until { $0.state == .thinking }
     }

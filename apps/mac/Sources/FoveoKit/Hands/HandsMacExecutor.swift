@@ -69,9 +69,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     let desktop: HandsDesktop
     /// The person's "Pause new plans" in the bar: the next plan starts paused.
     let holdNext = HandsAtomic(0)
-    /// Sessions ended so far, and that count when the running plan began: see `report`.
-    private let ends = HandsAtomic(0)
-    private let planEnds = HandsAtomic(0)
+    /// Sessions ended so far, and that count when the running plan began (both under `stateLock`, with
+    /// `current`, so an End and a plan starting are always one before the other): see `report`.
+    private var ends = 0
+    private var planEnds = 0
     private let sessionQueue = DispatchQueue(label: "foveo.hands.mac.session", qos: .userInitiated)
     /// The app the person was in before Foveo first brought another forward this session: focus goes back there
     /// when the session ends.
@@ -246,13 +247,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// here, what a plan or look that began before the latest End still reports (a step already under way)
     /// never brings the bar back.
     func report(_ fact: HandsSessionFact) {
-        let from: Int64
-        switch fact {
-        case .acting, .asking, .planEnded: from = planEnds.value
-        default: from = ends.value
+        let from = stateLock.withLock { () -> Int in
+            switch fact {
+            case .acting, .asking, .planEnded: return planEnds
+            default: return ends
+            }
         }
         DispatchQueue.main.async { [weak self] in
-            guard let self, from == ends.value else { return }
+            guard let self, from == self.stateLock.withLock({ self.ends }) else { return }
             session?.report(fact)
         }
     }
@@ -280,12 +282,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// windows it tucked away.
     @discardableResult
     func endSession(by: HandsSessionEndedBy, tidy: String? = nil) -> Int {
-        if planId != nil {
+        // Counted with the check for a running plan: a plan that registers after this is new work, and one
+        // registered before it is stopped.
+        let running = stateLock.withLock { () -> Bool in
+            ends += 1
+            return current != nil
+        }
+        if running {
             gate.stop(byYou: by != .agent, by == .agent ? .agent : .pill)
             mailbox.answer("stop")
         }
         holdNext.value = 0
-        ends.value += 1
         report(.end(by: by))
         // The person's yes to an ask-first app lasts for this session only.
         stateLock.withLock {
@@ -1386,9 +1393,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // The gate first, with any Stop or Pause that arrived early, so nothing comes forward after a Stop.
         mailbox.reset()
         gate.begin()
-        planEnds.value = ends.value
         stateLock.withLock {
             current = planId
+            planEnds = ends
             decidedApps.removeAll()
             runApproval = approval
         }
