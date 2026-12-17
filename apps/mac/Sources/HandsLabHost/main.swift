@@ -22,7 +22,8 @@ DispatchQueue.main.async {
             // A scenario that hangs (even with the main thread stuck) says which one and ends the host, so the
             // test that started it fails instead of holding the whole run.
             let watchdog = DispatchWorkItem {
-                let line = (try? JSONSerialization.data(withJSONObject: ["scenario": name, "error": "timed out after 45 s"], options: .sortedKeys))
+                let line = (try? JSONSerialization.data(withJSONObject: ["scenario": name, "error": "timed out after 45 s",
+                                                                         "trail": HandsLabHarness.trail()], options: .sortedKeys))
                 print(String(decoding: line ?? Data(), as: UTF8.self))
                 fflush(stdout)
                 exit(1)

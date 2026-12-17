@@ -2204,9 +2204,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 var checked = bound.map { checking(expect, node: node, bound: $0) } ?? ("There is no window to check.", false)
                 // A pause while the check was still false is not its answer: wait for Resume and check again (the
                 // step is not repeated). A Stop ends the plan as stopped, never as a failed check.
-                while checked.failed != nil, checked.interrupted, !gate.isStopped, let current = bound {
+                while checked.failed != nil, checked.interrupted, let current = bound {
                     while gate.isPaused { Thread.sleep(forTimeInterval: 0.03) }
-                    if gate.isStopped { break }
+                    // Only a running plan reads again: stopped (or anything else) ends here.
+                    guard gate.isRunning else { break }
                     checked = checking(expect, node: node, bound: current)
                 }
                 if gate.isStopped { break }

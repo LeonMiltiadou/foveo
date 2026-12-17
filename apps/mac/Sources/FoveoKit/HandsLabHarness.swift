@@ -28,15 +28,35 @@ package enum HandsLabHarness {
 
     struct Timeout: Error {}
 
+    private static let trailLock = NSLock()
+    nonisolated(unsafe) private static var trailLines = [String]()
+
+    /// The last events and results the executor sent, for a scenario that hangs: the host prints them when its
+    /// watchdog fires, so a failure says where it stopped.
+    package static func trail() -> String { trailLock.withLock { trailLines.suffix(20).joined(separator: " | ") } }
+
+    static func note(_ body: JSONObject, _ what: String) {
+        let step = (body["step"] as? Int).map { " \($0)" } ?? ""
+        let line = "\(what) \(body.string("kind"))\(step) \(body.string("status")) \(body.string("reason"))"
+        trailLock.withLock {
+            trailLines.append(line.trimmingCharacters(in: .whitespaces))
+            if trailLines.count > 200 { trailLines.removeFirst(100) }
+        }
+    }
+
     final class Sink: HandsExecutorSink, @unchecked Sendable {
         private let lock = NSLock()
         private var results = [JSONObject]()
         private var events = [JSONObject]()
         var onEvent: ((JSONObject) -> Void)?
 
-        func result(_ body: JSONObject) { lock.withLock { results.append(body) } }
+        func result(_ body: JSONObject) {
+            HandsLabHarness.note(body["result"] as? JSONObject ?? body, "result")
+            lock.withLock { results.append(body) }
+        }
 
         @discardableResult func event(_ body: JSONObject) -> Bool {
+            HandsLabHarness.note(body, "event")
             lock.withLock { events.append(body) }
             onEvent?(body)
             return true
@@ -1271,15 +1291,18 @@ package enum HandsLabHarness {
         defer { dismiss(web) }
         let id = CGWindowID(web.windowNumber)
         var found = false
+        var seen = ""
         let deadline = Date().addingTimeInterval(10)
         while !found, Date() < deadline {
             executor.receive(["id": "l", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
-            found = try await sink.next().string("outline").contains("button \"Go\"")
+            let look = try await sink.next()
+            seen = look.string("outline").isEmpty ? "\(look)" : look.string("outline")
+            found = seen.contains("button \"Go\"")
             if !found { try await Task.sleep(nanoseconds: 200_000_000) }
         }
         out["web_found"] = found
         // A page Accessibility cannot see would skip every check below: that is a failure, not a pass.
-        guard found else { throw Missing(description: "the page's Go button never showed to Accessibility") }
+        guard found else { throw Missing(description: "the page's Go button never showed to Accessibility; last look: \(seen.prefix(1500))") }
         let started = Date()
         executor.receive(command(window: id, plan: "p_url", [
             ["do": "press", "target": target("button", "Go"), "expect": ["url": "#done"] as JSONObject],
