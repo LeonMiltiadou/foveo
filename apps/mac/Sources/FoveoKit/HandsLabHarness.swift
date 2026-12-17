@@ -1178,8 +1178,9 @@ package enum HandsLabHarness {
         table.delegate = rows
         tableScroll.documentView = table
         content.addSubview(tableScroll)
+        // On the part of the window any display shows (a CI display may be 1024 points wide).
         let far = NSButton(title: "Far right", target: nil, action: nil)
-        far.frame = CGRect(x: 1460, y: 30, width: 120, height: 32)
+        far.frame = CGRect(x: 760, y: 30, width: 120, height: 32)
         content.addSubview(far)
         let window = try await window("Look quality", content, size: content.frame.size)
         defer { dismiss(window) }
@@ -1242,6 +1243,8 @@ package enum HandsLabHarness {
             frame.origin.x = screen.frame.maxX - frame.width * 0.7
             window.setFrame(frame, display: true)
             try await Task.sleep(nanoseconds: 300_000_000)
+            let shown = window.frame.intersection(screen.frame)
+            out["clipped_expected_width"] = Double(shown.isNull ? 0 : shown.width)
             executor.receive(["id": "l3", "kind": "look", "input": ["target": "window:\(id)", "image": true] as JSONObject])
             let clipped = try await sink.next()
             out["clipped_meta"] = clipped["image_meta"] ?? NSNull()

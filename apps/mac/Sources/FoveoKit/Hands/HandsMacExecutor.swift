@@ -1289,6 +1289,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// sits (two levels of ancestors and up to 6 controls either side), or the near list. At most 1,200 characters.
     private func compactContextNow(_ bound: Bound, node: HandsNode?, ref: String?, near: [JSONObject]) -> String {
         let limit = 1200
+        // Nothing to look around (a ref no look gave, a step with no target) and nothing near: a short outline,
+        // so the agent still has fresh refs to carry on with.
+        let placed = node != nil || ref.map { r in refsLock.withLock { refs.current(r) != nil || refs.parent(r) != nil } } == true
+        if !placed, near.isEmpty {
+            let text = outlineNow(bound, scope: nil, find: nil, full: false, maxChars: limit).text
+            return text.count <= limit ? text : String(text.prefix(limit))
+        }
         let title = HandsAX.clean(HandsAX.string(bound.window, kAXTitleAttribute) ?? bound.title, 60)
         var controls = 0
         HandsAX.walk(bound.window, budget: 0.2) { node, _, _ in

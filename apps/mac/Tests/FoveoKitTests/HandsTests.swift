@@ -687,7 +687,7 @@ struct HandsTests {
             let clipped = look["clipped_meta"] as? JSONObject ?? [:]
             #expect(clipped["clipped"] as? Bool == true, "\(look)")
             let visible = clipped["visible_rect"] as? JSONObject ?? [:]
-            #expect(abs((visible["width"] as? Double ?? 0) - 1120) < 4, "\(look)")
+            #expect(abs((visible["width"] as? Double ?? 0) - (look["clipped_expected_width"] as? Double ?? -99)) < 4, "\(look)")
         }
 
         let web = try #require(results["web-url"])
