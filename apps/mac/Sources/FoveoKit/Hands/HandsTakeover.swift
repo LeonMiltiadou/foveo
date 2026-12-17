@@ -42,6 +42,9 @@ final class HandsGate: @unchecked Sendable {
     let lastEsc = HandsAtomic(0)
     /// Why it last paused or stopped, as a small code (see `Reason`).
     let reason = HandsAtomic(0)
+    /// How many times it has paused, ever: a wait that sees this change knows a Pause came, even one already
+    /// Resumed by the time it looks.
+    let pauses = HandsAtomic(0)
     /// The pointer where the plan last left it, in global display points.
     let anchorX = HandsAtomic(0), anchorY = HandsAtomic(0), anchored = HandsAtomic(0)
     /// The pill's frame in global display points (top-left origin): clicks there are the pill's own.
@@ -133,6 +136,7 @@ final class HandsGate: @unchecked Sendable {
     func pauseByYou(_ why: Reason) -> Bool {
         for from in [State.running, .asking] where state.compareExchange(from.rawValue, State.pausedByYou.rawValue) {
             reason.value = why.rawValue
+            pauses.value += 1
             return true
         }
         return false
@@ -142,6 +146,7 @@ final class HandsGate: @unchecked Sendable {
     func pauseByAgent() -> Bool {
         for from in [State.running, .asking] where state.compareExchange(from.rawValue, State.pausedByAgent.rawValue) {
             reason.value = Reason.agent.rawValue
+            pauses.value += 1
             return true
         }
         return false

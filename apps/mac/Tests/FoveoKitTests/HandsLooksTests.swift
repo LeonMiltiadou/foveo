@@ -284,17 +284,29 @@ struct HandsLooksTests {
 
     @Test func aPauseNearTheEndOfACheckIsNeverItsAnswer() {
         // Paused during the last sleep, with the budget gone by the time it wakes: interrupted, not failed.
-        var paused = false
-        let late = HandsMacExecutor.poll(within: 0.05, running: { !paused }, sleep: { paused = true; Thread.sleep(forTimeInterval: $0) }) { "still false" }
+        var paused = false, pauses: Int64 = 0
+        let late = HandsMacExecutor.poll(within: 0.05, running: { !paused }, pauses: { pauses },
+                                         sleep: { paused = true; pauses += 1; Thread.sleep(forTimeInterval: $0) }) { "still false" }
         #expect(late.failed == "still false" && late.interrupted)
+        // Paused and Resumed during the last sleep, running again when it wakes: still interrupted.
+        var count: Int64 = 0
+        let both = HandsMacExecutor.poll(within: 0.05, running: { true }, pauses: { count },
+                                         sleep: { count += 1; Thread.sleep(forTimeInterval: $0) }) { "still false" }
+        #expect(both.interrupted)
         // Paused for one reading, resumed before the caller looks: the pause is still reported.
         var readings = 0
-        let raced = HandsMacExecutor.poll(within: 1, running: { readings != 1 }) { readings += 1; return "still false" }
+        let raced = HandsMacExecutor.poll(within: 1, running: { readings != 1 }, pauses: { 0 }) { readings += 1; return "still false" }
         #expect(raced.interrupted && readings == 1)
         // Running throughout: a false check is the answer once the budget runs out, and a true one ends at once.
-        let failed = HandsMacExecutor.poll(within: 0.05, running: { true }) { "still false" }
+        let failed = HandsMacExecutor.poll(within: 0.05, running: { true }, pauses: { 0 }) { "still false" }
         #expect(failed.failed == "still false" && !failed.interrupted)
-        #expect(HandsMacExecutor.poll(within: 1, running: { true }) { nil } == (nil, false))
+        #expect(HandsMacExecutor.poll(within: 1, running: { true }, pauses: { 0 }) { nil } == (nil, false))
+        // The gate counts every Pause, by you or by the agent, and never a refused one.
+        let gate = HandsGate()
+        gate.begin()
+        #expect(gate.pauseByYou(.click) && gate.resume() && gate.pauseByAgent())
+        #expect(!gate.pauseByYou(.click))
+        #expect(gate.pauses.value == 2)
     }
 
     @Test func aPointerStepKeepsTheImageMapItWasClassifiedWith() {

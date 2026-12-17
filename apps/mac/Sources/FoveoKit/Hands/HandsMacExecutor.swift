@@ -2759,26 +2759,29 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Resume that lands right after is never mistaken for the check's answer).
     private func checking(_ expect: JSONObject, node: HandsNode?, bound: Bound) -> (failed: String?, interrupted: Bool) {
         let within = Double(min(max(expect["within_ms"] as? Int ?? 3000, 0), 10_000)) / 1000
-        return Self.poll(within: within, running: { gate.isRunning }) {
+        return Self.poll(within: within, running: { gate.isRunning }, pauses: { gate.pauses.value }) {
             Self.onOwner(bound.pid, { checkNow(expect, node: node, bound: bound) })
         }
     }
 
-    /// Read until `read` returns nil (the check holds) or `within` seconds run out. A plan that is paused or
-    /// stopped when it ends while still false (even when the budget ran out during that pause) is `interrupted`,
-    /// never a failed check, and the flag is taken here so a Resume that lands after the return cannot hide it.
-    static func poll(within: TimeInterval, running: () -> Bool,
+    /// Read until `read` returns nil (the check holds) or `within` seconds run out. A check still false when
+    /// any Pause came while it ran (even one Resumed already, or one that let the budget run out) or the plan
+    /// stopped is `interrupted`, never a failed check: `pauses` counts every Pause, so none can slip between two
+    /// looks at the gate.
+    static func poll(within: TimeInterval, running: () -> Bool, pauses: () -> Int64,
                      sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
                      read: () -> String?) -> (failed: String?, interrupted: Bool) {
         let end = Date().addingTimeInterval(within)
+        let before = pauses()
+        func interrupted() -> Bool { !running() || pauses() != before }
         while true {
             guard let failed = read() else { return (nil, false) }
-            guard running() else { return (failed, true) }
+            guard !interrupted() else { return (failed, true) }
             let left = end.timeIntervalSinceNow
             guard left > 0 else { return (failed, false) }
             // Never past the budget: the last reading starts before it runs out.
             sleep(min(0.1, left))
-            guard Date() < end else { return (failed, !running()) }
+            guard Date() < end else { return (failed, interrupted()) }
         }
     }
 
