@@ -1057,22 +1057,26 @@ package enum HandsLabHarness {
     @MainActor
     private static func close(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> [String: Any] {
         var out = [String: Any]()
-        // The app's own File > Close (Meta+w), as any Mac app has it.
+        let keyed = try await agentWindow("Close with keys", at: 0)
+        defer { dismiss(keyed) }
+        // The app's own File > Close (Meta+w), as any Mac app has it. The lab host never becomes the active app,
+        // so it has no key window: the item names the window it closes.
         if NSApp.mainMenu == nil { NSApp.mainMenu = NSMenu() }
         let file = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
         let menu = NSMenu(title: "File")
-        menu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        let closeItem = NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        closeItem.target = keyed
+        menu.addItem(closeItem)
         file.submenu = menu
         NSApp.mainMenu?.addItem(file)
         defer { NSApp.mainMenu?.removeItem(file) }
-        // Keys Foveo sends reach this process, and nothing else.
+        // Keys Foveo sends go to this process's menu, as the active app's would, and nowhere else.
         executor.inputOverride = { event, _ in
-            if event.type == .keyDown || event.type == .keyUp { event.postToPid(getpid()) }
+            guard event.type == .keyDown, let key = NSEvent(cgEvent: event) else { return }
+            DispatchQueue.main.async { _ = NSApp.mainMenu?.performKeyEquivalent(with: key) }
         }
         defer { executor.inputOverride = nil }
 
-        let keyed = try await agentWindow("Close with keys", at: 0)
-        defer { dismiss(keyed) }
         let keyedID = CGWindowID(keyed.windowNumber)
         executor.receive(command(window: keyedID, plan: "p_close", [["do": "key", "key": "Meta+w"], ["do": "wait", "until": ["text": "x"], "ms": 100]]))
         let byKey = try await sink.next()

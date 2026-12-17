@@ -429,7 +429,6 @@ final class HandsHUD: HandsSessionPresenting {
         panel.configureAsOverlay(level: .statusBar, sharing: .none, ignoresMouse: clickThrough)
         // On every Space and over full-screen apps, never in Mission Control's window cycle, never moved by it.
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true
         panel.isReleasedWhenClosed = false

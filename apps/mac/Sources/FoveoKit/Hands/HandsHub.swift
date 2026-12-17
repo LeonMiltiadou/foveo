@@ -1050,12 +1050,13 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         for decision in decisions.values where decision.planId == plan.planId && !decision.done {
             decision.resolve?("deny", "plan_finished")
         }
-        setStatus(plan, status, reason)
-        if active === plan { active = nil }
+        // Logged and sent before anyone waiting hears the plan is done: a waiter answers on another thread.
         var event: JSONObject = ["plan_id": plan.planId, "status": status, "steps": plan.steps]
         if let reason { event["reason"] = reason }
         if let origin = plan.binding?["origin"] { event["origin"] = origin }
         emit("plan.finished", event)
+        setStatus(plan, status, reason)
+        if active === plan { active = nil }
     }
 
     private func drive(_ plan: Plan) {

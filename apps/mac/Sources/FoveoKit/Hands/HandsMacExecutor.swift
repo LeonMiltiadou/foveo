@@ -1783,8 +1783,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // A step meant to close its window (Meta+w, Meta+q, the Close button) that did so cleanly is done:
             // the plan has no window after it.
             var windowClosed = false
-            if verb != "open", rebound == nil, outcome.stop == nil, gate.isRunning, let current = bound, closed(current) {
-                let closing = Self.closes(step, node)
+            let closing = verb != "open" && Self.closes(step, node)
+            if verb != "open", rebound == nil, outcome.stop == nil, gate.isRunning, let current = bound,
+               closed(current) || (closing && closes(current, within: 0.6)) {
                 if let next = replacement(for: current, before: windowsBefore, timeout: closing ? 0.3 : 1.0) {
                     rebound = .some(next)
                 } else if closing {
@@ -2399,6 +2400,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Gone, or no longer on screen: a panel an app keeps for reuse (an Open panel) is only hidden when it closes.
     private func closed(_ bound: Bound) -> Bool {
         gone(bound) || !HandsWindows.list().contains { $0.id == bound.id && $0.onScreen }
+    }
+
+    /// A step meant to close its window: an app closes it a moment after the key or press lands.
+    private func closes(_ bound: Bound, within seconds: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end, gate.isRunning {
+            Thread.sleep(forTimeInterval: 0.05)
+            if closed(bound) { return true }
+        }
+        return false
     }
 
     private func modalCount(_ bound: Bound) -> Int { Self.onOwner(bound.pid) { modalCountNow(bound) } }
