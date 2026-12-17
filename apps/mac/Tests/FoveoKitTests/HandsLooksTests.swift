@@ -35,6 +35,9 @@ struct HandsLooksTests {
         #expect(HandsText.matches("4'857", "4857", mode: .number))
         #expect(!HandsText.matches("48,57", "4857", mode: .number))
         #expect(!HandsText.matches("14,857", "4857", mode: .number))
+        // 3,5 is three and a half, never 35 (Foveo for Chrome reads it the same way).
+        #expect(!HandsText.matches("35", "3,5", mode: .number))
+        #expect(HandsText.matches("3.5", "3,5", mode: .number))
         #expect(HandsText.numbers("3,5 and -1,200.50") == ["3.5", "-1200.5"])
     }
 
