@@ -1101,6 +1101,8 @@ struct HandsRunCommand: Codable, Equatable, Sendable {
     var `planHash`: String
     var `plan`: HandsRunInput
     var `approval`: String
+    var `decisionTimeoutMs`: Int?
+    var `decisionDeadlineMs`: Int?
     var `ask`: [Int]
     var `binding`: HandsBinding?
     var `agent`: String?
@@ -1112,6 +1114,8 @@ struct HandsRunCommand: Codable, Equatable, Sendable {
         case `planHash` = "plan_hash"
         case `plan` = "plan"
         case `approval` = "approval"
+        case `decisionTimeoutMs` = "decision_timeout_ms"
+        case `decisionDeadlineMs` = "decision_deadline_ms"
         case `ask` = "ask"
         case `binding` = "binding"
         case `agent` = "agent"
@@ -1137,6 +1141,7 @@ struct HandsDecideCommand: Codable, Equatable, Sendable {
     var `kind`: String
     var `planId`: String
     var `step`: Int
+    var `questionId`: String?
     var `decision`: HandsDecision
 
     enum CodingKeys: String, CodingKey {
@@ -1144,6 +1149,7 @@ struct HandsDecideCommand: Codable, Equatable, Sendable {
         case `kind` = "kind"
         case `planId` = "plan_id"
         case `step` = "step"
+        case `questionId` = "question_id"
         case `decision` = "decision"
     }
 }
@@ -1175,10 +1181,13 @@ struct HandsExecutorCommand: Codable, Equatable, Sendable {
     var `planId`: String?
     var `planHash`: String?
     var `approval`: String?
+    var `decisionTimeoutMs`: Int?
+    var `decisionDeadlineMs`: Int?
     var `ask`: [Int]?
     var `binding`: HandsBinding?
     var `action`: HandsStopAction?
     var `step`: Int?
+    var `questionId`: String?
     var `decision`: HandsDecision?
     var `op`: String?
     var `tidy`: HandsTidy?
@@ -1192,10 +1201,13 @@ struct HandsExecutorCommand: Codable, Equatable, Sendable {
         case `planId` = "plan_id"
         case `planHash` = "plan_hash"
         case `approval` = "approval"
+        case `decisionTimeoutMs` = "decision_timeout_ms"
+        case `decisionDeadlineMs` = "decision_deadline_ms"
         case `ask` = "ask"
         case `binding` = "binding"
         case `action` = "action"
         case `step` = "step"
+        case `questionId` = "question_id"
         case `decision` = "decision"
         case `op` = "op"
         case `tidy` = "tidy"
@@ -1238,6 +1250,9 @@ struct HandsExecutorResult: Codable, Equatable, Sendable {
 /// Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step (what, and why it asks), so the plan reads waiting, with that as its asking, until the next step starts. On the Mac a submit key such as Enter is classified when the step runs, by what has focus, so a decision.request can come for a key step too. session.state says what the session bar shows (state, started_at, agent_windows, and by: who ended it); desktop.parked says Foveo tucked a window the session opened away, or brought it back (window, how).
 struct HandsExecutorEvent: Codable, Equatable, Sendable {
     var `kind`: String
+    var `questionId`: String?
+    var `decisionDeadlineMs`: Int?
+    var `outcome`: String?
     var `planId`: String?
     var `step`: Int?
     var `do`: HandsVerb?
@@ -1266,6 +1281,9 @@ struct HandsExecutorEvent: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case `kind` = "kind"
+        case `questionId` = "question_id"
+        case `decisionDeadlineMs` = "decision_deadline_ms"
+        case `outcome` = "outcome"
         case `planId` = "plan_id"
         case `step` = "step"
         case `do` = "do"

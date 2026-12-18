@@ -125,10 +125,12 @@ class Loopback {
       const results = cmd.plan.steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
       for (const [index, step] of cmd.plan.steps.entries()) {
         if (this.asking && step.do === 'key') {
+          assert.equal(cmd.decision_timeout_ms, 3200);
           const about = { what: 'press Enter in Messages', why: 'Return sends what is typed here.', unverified_before: [1] };
           await this.post('event', { kind: 'decision.request', plan_id: cmd.plan_id, step: index + 1, do: step.do, tier: 'submit', ...about });
           await this.post('event', { kind: 'step.asking', plan_id: cmd.plan_id, step: index + 1, do: step.do, ...about });
           await this.asking;
+          await this.post('event', { kind: 'step.answered', plan_id: cmd.plan_id, step: index + 1, outcome: 'allow' });
         }
         await this.post('event', { kind: 'step.started', plan_id: cmd.plan_id, step: index + 1, do: step.do });
         if (this.hold) await this.hold;
@@ -375,6 +377,31 @@ try {
   assert.equal(closed.body.status, 'denied', JSON.stringify(closed.body));
   assert.equal(closed.body.reason, 'no_decider');
   assert.equal(closed.body.ok, false);
+
+  const decide = await mint(['hands:decide']);
+  const listener = events(decide);
+  assert.equal(await listener.ready, 200);
+  try {
+    writePolicy({ enabled: true, approval: 'external', decide_on: 'every_plan', decision_timeout_ms: 1000 });
+    const count = loopback.runs;
+    for (const end of ['timeout', 'stop']) {
+      const pending = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-external-' + end));
+      assert.equal(pending.body.status, 'waiting', JSON.stringify(pending.body));
+      const { plan_id, plan_hash, decision_id } = pending.body;
+      if (end === 'stop') await api('POST', '/v1/hands/plans/' + plan_id + '/stop', tokens.run, { action: 'stop' });
+      const record = await until(async () => listener.seen.find(e => e.kind === 'decision.made' && e.decision_id === decision_id), 'decision ended');
+      assert.equal(record.source, 'external');
+      assert.equal(record.decision, 'deny');
+      assert.equal(record.reason, end === 'stop' ? 'stopped' : 'timeout');
+      const late = await api('POST', '/v1/hands/decisions/' + decision_id, decide, { decision: 'allow', plan_hash });
+      assert.equal(late.status, 409);
+      const final = (await api('GET', '/v1/hands/plans/' + plan_id, tokens.read)).body;
+      assert.equal(final.status, end === 'stop' ? 'stopped' : 'denied');
+      assert.equal(loopback.runs, count);
+    }
+  } finally {
+    listener.close();
+  }
   writePolicy({ enabled: true });
   check('external_fails_closed');
 
@@ -545,6 +572,7 @@ try {
   const withField = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'key', key: 'Tab', expect: { value: 'hello', target: { role: 'textbox', name: 'Title' } } }]));
   assert.equal(withField.status, 200, JSON.stringify(withField.body));
   let answer;
+  writePolicy({ enabled: true, decision_timeout_ms: 3200 });
   mac.asking = new Promise((r) => { answer = r; });
   const asked = await api('POST', '/v1/hands/plans?wait=1', tokens.run, {
     intent: 'Reply to Sam', target: 'mac', request_id: 'r-ask', steps: [{ do: 'wait', ms: 1 }, { do: 'key', key: 'Enter' }],
@@ -559,6 +587,14 @@ try {
   mac.asking = null;
   const answered = await until(async () => { const p = (await api('GET', `/v1/hands/plans/${asked.body.plan_id}`, tokens.read)).body; return p.status === 'done' ? p : null; }, 'answered');
   assert.equal(answered.asking, undefined);
+  const decisions = fs.readFileSync(path.join(dir, 'hands', 'log.jsonl'), 'utf8').trim().split('\n')
+    .map(line => JSON.parse(line)).filter(e => e.kind === 'decision.made' && e.plan_id === asked.body.plan_id);
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0].source, 'mac_pill');
+  assert.equal(decisions[0].outcome, 'allow');
+  assert.equal(decisions[0].step, 2);
+  assert.equal(decisions[0].what, undefined);
+  assert.equal(decisions[0].intent, undefined);
   check('return_asks_by_focus');
 
   // 11d. The session bar. hands_status wakes it and reads it; the Tidy desktop settings round-trip; an agent

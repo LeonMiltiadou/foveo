@@ -247,7 +247,7 @@ struct HandsDesktopTests {
         let mailbox = HandsMacExecutor.Mailbox()
         mailbox.beginAsk()
         gate.ask()
-        async let answer = Task.detached { mailbox.waitAnswer(timeout: 5, gate: gate) }.value
+        async let answer = Task.detached { mailbox.waitAnswer(until: Date().addingTimeInterval(5), gate: gate) }.value
         try? await Task.sleep(nanoseconds: 150_000_000)
         gate.pauseByYou(.pill)
         try? await Task.sleep(nanoseconds: 150_000_000)
@@ -259,7 +259,7 @@ struct HandsDesktopTests {
         let quick = HandsMacExecutor.Mailbox()
         quick.beginAsk()
         gate.ask()
-        async let missed = Task.detached { quick.waitAnswer(timeout: 5, gate: gate) }.value
+        async let missed = Task.detached { quick.waitAnswer(until: Date().addingTimeInterval(5), gate: gate) }.value
         try? await Task.sleep(nanoseconds: 100_000_000)
         gate.pauseByYou(.pill)
         _ = gate.resume()

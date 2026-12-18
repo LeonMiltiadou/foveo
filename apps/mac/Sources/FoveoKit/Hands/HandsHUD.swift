@@ -8,7 +8,7 @@ struct HandsPillActions {
     var resume: () -> Void = {}
     var stop: () -> Void = {}
     var end: () -> Void = {}
-    var answer: (String) -> Void = { _ in }
+    var answer: (String, UUID) -> Void = { _, _ in }
     var back: () -> Void = {}
     var holdNewPlans: (Bool) -> Void = { _ in }
     var showTucked: () -> Void = {}
@@ -199,9 +199,9 @@ struct HandsBarView: View {
                     Text("Step \(progress)").font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundStyle(FoveoTheme.tertiary)
                 }
                 Spacer(minLength: 0)
-                HandsPillButton(title: "Stop", kind: .quiet) { actions.answer("stop") }
-                HandsPillButton(title: "Skip", kind: .quiet) { actions.answer("skip") }
-                HandsPillButton(title: "Allow", kind: .primary) { actions.answer("allow") }
+                HandsPillButton(title: "Stop", kind: .quiet) { if let asking { actions.answer("stop", asking.questionID) } }
+                HandsPillButton(title: "Skip", kind: .quiet) { if let asking { actions.answer("skip", asking.questionID) } }
+                HandsPillButton(title: "Allow", kind: .primary) { if let asking { actions.answer("allow", asking.questionID) } }
             }
             .padding(.top, 2)
         }

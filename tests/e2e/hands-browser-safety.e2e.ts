@@ -1,6 +1,8 @@
 // Hard stops and ask-in-the-pill on real pages: password, one-time code and card fields are handed
 // back with zero canary leakage in replies, events or the local log; "Pay now" and "Delete account"
 // ask in the pill (Allow, Skip, Stop) before anything is sent.
+import fs from 'node:fs';
+import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { handsLog, openEvents, openLab, pill, planState, refFor, startHandsRig, tool, turnHandsOn, waitPlan, type HandsRig } from './hands-helpers.js';
 
@@ -107,6 +109,8 @@ test('"Pay now" asks in the pill and runs only on Allow', async () => {
   await pill(page).getByRole('button', { name: 'Allow' }).click();
   const done = await waitPlan(rig, result.json.plan_id);
   expect(done.status).toBe('done');
+  await expect.poll(() => handsLog(rig).split('\n').some((line) =>
+    line.includes(result.json.plan_id) && line.includes('"source":"browser_pill"') && line.includes('"outcome":"allow"'))).toBe(true);
   expect(done.steps[0]).toMatchObject({ status: 'ok' });
   expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(1);
   await expect(page.locator('#status')).toHaveText('Paid');
@@ -191,6 +195,8 @@ test('"Delete account" can be skipped or stopped from the pill, and a late-bound
   await pill(page).getByRole('button', { name: 'Stop' }).click();
   const stopped = await waitPlan(rig, late.json.plan_id);
   expect(stopped.status).toBe('stopped_by_user');
+  await expect.poll(() => handsLog(rig).split('\n').some((line) =>
+    line.includes(late.json.plan_id) && line.includes('"source":"browser_pill"') && line.includes('"outcome":"stop"'))).toBe(true);
   expect(rig.lab.records.filter((r) => r.route === '/api/delete')).toHaveLength(0);
   expect((await planState(rig, late.json.plan_id)).steps[0].status).toBe('not_run');
   await page.close();
@@ -208,4 +214,59 @@ test('no canary or typed secret reaches replies, the event stream or the local l
     expect(text.includes(TYPED), `${where} leaked typed text`).toBe(false);
   }
   expect(rig.pageErrors).toEqual([]);
+});
+
+test('an unanswered pill expires without paying and releases the next plan', async () => {
+  const page = await openLab(rig, 'secure.html');
+  const paid = rig.lab.records.filter((r) => r.route === '/api/pay').length;
+  const policy = path.join(rig.home, 'store', 'hands.json');
+  const original = fs.readFileSync(policy, 'utf8');
+  try {
+    fs.writeFileSync(policy, JSON.stringify({ ...JSON.parse(original), decision_timeout_ms: 1000 }));
+    const result = await run({
+      intent: 'Check payment', request_id: 'safety-deadline', pace: 'fast',
+      steps: [{ do: 'press', target: { role: 'button', name: 'Pay now' } }],
+    });
+    expect(result.json.status).toBe('waiting');
+    await expect(pill(page)).toHaveAttribute('data-mode', 'asking');
+    expect(await waitPlan(rig, result.json.plan_id, undefined, 4000)).toMatchObject({ status: 'denied', reason: 'timeout' });
+    await expect(pill(page)).not.toHaveAttribute('data-mode', 'asking');
+    expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(paid);
+    expect((await run({ intent: 'Continue', request_id: 'safety-after-timeout', steps: [{ do: 'wait', ms: 20 }] })).json.status).toBe('done');
+    await expect.poll(() => events.raw()).toMatch(/event: decision\.made\ndata: [^\n]*browser_pill[^\n]*timeout/);
+  } finally {
+    fs.writeFileSync(policy, original);
+    await page.close();
+  }
+});
+
+test('external handoff uses the remaining time and cannot be answered twice', async () => {
+  const page = await openLab(rig, 'secure.html');
+  const paid = rig.lab.records.filter((r) => r.route === '/api/pay').length;
+  const policy = path.join(rig.home, 'store', 'hands.json');
+  const original = fs.readFileSync(policy, 'utf8');
+  try {
+    fs.writeFileSync(policy, JSON.stringify({ ...JSON.parse(original), approval: 'external', decision_timeout_ms: 3000 }));
+    const result = await run({
+      intent: 'Confirm payment', request_id: 'safety-pass-to-pill', pace: 'fast',
+      steps: [{ do: 'press', target: { role: 'button', name: 'Pay now' } }],
+    });
+    expect(result.json.status).toBe('waiting');
+    const question = (await planState(rig, result.json.plan_id));
+    expect(question.decision_id).toBeTruthy();
+    const handoff = () => fetch(rig.daemon.baseUrl + '/v1/hands/decisions/' + question.decision_id, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + rig.daemon.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision: 'ask_human', plan_hash: question.plan_hash }),
+    });
+    // Let the external stage use half the budget before displaying the pill.
+    await page.waitForTimeout(1500);
+    expect((await handoff()).status).toBe(200);
+    await expect(pill(page)).toHaveAttribute('data-mode', 'asking');
+    expect((await handoff()).status).toBe(409);
+    expect(await waitPlan(rig, question.plan_id, undefined, 2500)).toMatchObject({ status: 'denied', reason: 'timeout' });
+    expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(paid);
+  } finally {
+    fs.writeFileSync(policy, original);
+    await page.close();
+  }
 });

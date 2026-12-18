@@ -552,7 +552,12 @@ test('external approval fails closed, only hands:decide can decide, and plan_has
 
     await config('--decision-timeout-ms', '1000');
     const timedOut = await api('POST', '/v1/hands/plans', tokens.run, sendPlan('r-timeout'));
+    const expired = await decider.waitFor((e) => e.kind === 'decision.needed' && e.plan_id === timedOut.body.plan_id);
     expect(await waitForPlan(timedOut.body.plan_id)).toMatchObject({ status: 'denied', reason: 'timeout' });
+    const late = await api('POST', `/v1/hands/decisions/${expired.decision_id}`, tokens.decide, { decision: 'allow', plan_hash: expired.plan_hash });
+    expect(late.status).toBe(409);
+    expect(await decider.waitFor((e) => e.kind === 'decision.made' && e.decision_id === expired.decision_id))
+      .toMatchObject({ source: 'external', decision: 'deny', reason: 'timeout' });
     expect(page.runs).toBe(before + 1);
   } finally {
     decider.close();

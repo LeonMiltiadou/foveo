@@ -38,6 +38,7 @@ struct HandsAsking: Equatable {
     var target: CGRect?
     /// When the question times out (the plan stops): the ring shows only in its last minute.
     var deadline: Date
+    var questionID = UUID()
 }
 
 /// What the executor tells the session. Posted to the main thread; the machine decides what the bar shows.

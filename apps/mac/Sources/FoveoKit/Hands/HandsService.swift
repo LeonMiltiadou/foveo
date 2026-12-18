@@ -61,7 +61,7 @@ final class HandsService {
             resume: { executor.resumePressed() },
             stop: { executor.stopPressed() },
             end: { executor.endPressed() },
-            answer: { answer in executor.answerPressed(answer) },
+            answer: { executor.answerPressed($0, question: $1) },
             back: { executor.backPressed() },
             holdNewPlans: { executor.holdNewPlans($0) },
             showTucked: { executor.showTucked() },

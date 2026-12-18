@@ -98,6 +98,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Apps a decider allowed for the plan running now (a decider answers for one plan, never the session).
     private var decidedApps = Set<String>()
     private var runApproval = ""
+    // Confined to the serial run queue. Only the first handoff inherits an existing deadline.
+    private var decisionTimeout: TimeInterval = 120
+    private var handoffDeadline: Date?
+    private var scopedQuestions = false
     /// Chromium browsers and Electron apps Foveo switched AXManualAccessibility on in this session, and when. Each
     /// is switched off again when the session ends. An app Foveo found already on is never listed: something else
     /// (VoiceOver, another tool) turned it on, and it stays as it was.
@@ -174,23 +178,42 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     final class Mailbox: @unchecked Sendable {
         private let condition = NSCondition()
-        private var decisions = [Int: String]()
+        private var pending: (step: Int, id: String?)?
+        private var decision: String?
         private var answer: String?
         private var asking = false
+        private var question = UUID()
 
-        func decide(_ step: Int, _ decision: String) {
-            condition.withLock { decisions[step] = decision; condition.broadcast() }
+        func beginDecision(_ step: Int, id: String?) {
+            condition.withLock { pending = (step, id); decision = nil }
         }
 
-        func waitDecision(_ step: Int, timeout: TimeInterval, gate: HandsGate) -> String? {
-            let deadline = Date().addingTimeInterval(timeout)
-            return condition.withLock {
-                while decisions[step] == nil, !gate.isStopped, Date() < deadline { condition.wait(until: min(deadline, Date().addingTimeInterval(0.05))) }
-                return decisions.removeValue(forKey: step)
+        func decide(_ step: Int, id: String?, _ value: String) {
+            condition.withLock {
+                guard let pending, pending.step == step, pending.id == id, decision == nil else { return }
+                decision = value
+                condition.broadcast()
             }
         }
 
-        func beginAsk() { condition.withLock { answer = nil; asking = true } }
+        func waitDecision(until deadline: Date, gate: HandsGate) -> String? {
+            condition.withLock {
+                defer { pending = nil; decision = nil }
+                while decision == nil, !gate.isStopped, Date() < deadline {
+                    condition.wait(until: min(deadline, Date().addingTimeInterval(0.05)))
+                }
+                return Date() < deadline ? decision : nil
+            }
+        }
+
+        @discardableResult func beginAsk() -> UUID {
+            condition.withLock {
+                answer = nil
+                asking = true
+                question = UUID()
+                return question
+            }
+        }
 
         /// Resume after a Pause that landed during a question: a wait that slept through both still hears
         /// that the question was interrupted, and asks again.
@@ -202,18 +225,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
         }
 
-        func answer(_ value: String) {
+        func answer(_ value: String, question id: UUID? = nil) {
             condition.withLock {
-                guard asking else { return }
+                guard asking, answer == nil, id == nil || id == question else { return }
                 answer = value
                 asking = false
                 condition.broadcast()
             }
         }
 
-        func waitAnswer(timeout: TimeInterval, gate: HandsGate) -> String {
-            let deadline = Date().addingTimeInterval(timeout)
-            return condition.withLock {
+        func waitAnswer(until deadline: Date, gate: HandsGate) -> String {
+            condition.withLock {
                 while answer == nil, Date() < deadline {
                     if gate.isStopped { asking = false; return "stop" }
                     // Never "skip": a Pause decides nothing, however soon Resume follows.
@@ -221,11 +243,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     condition.wait(until: min(deadline, Date().addingTimeInterval(0.05)))
                 }
                 asking = false
+                if gate.isStopped { return "stop" }
+                if Date() >= deadline { return "timeout" }
                 return answer ?? "timeout"
             }
         }
 
-        func reset() { condition.withLock { decisions.removeAll(); answer = nil; asking = false } }
+        func reset() { condition.withLock { pending = nil; decision = nil; answer = nil; asking = false } }
     }
 
     // MARK: Pill buttons (main thread)
@@ -248,7 +272,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         gate.stop(byYou: true, .pill)
         mailbox.answer("stop")
     }
-    func answerPressed(_ answer: String) { mailbox.answer(answer) }
+    func answerPressed(_ answer: String, question: UUID? = nil) {
+        guard gate.current == .asking, ["allow", "skip", "stop", "deny"].contains(answer) else { return }
+        mailbox.answer(answer, question: question)
+    }
     /// The global stop shortcut, the backstop when the tap is not available.
     func hotkeyStop() { gate.stop(byYou: true, .hotkey) }
 
@@ -555,7 +582,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 stateLock.withLock { earlyStop[plan] = action }
             }
         case "decide":
-            mailbox.decide(command["step"] as? Int ?? 0, command.string("decision"))
+            if let id = command["plan_id"] as? String, stateLock.withLock({ current }) != id { return }
+            mailbox.decide(command["step"] as? Int ?? 0, id: command["question_id"] as? String, command.string("decision"))
         case "look":
             lookQueue.async { [self] in reply(id) { try look(command["input"] as? JSONObject ?? [:], agent: command["agent"] as? String) } }
         case "preview":
@@ -1898,6 +1926,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         "step_failed": "The step did not work. Fresh refs:",
         "denied": "The step was not allowed.",
         "window_resized": "The window changed size. Look again and plan new coordinates before continuing.",
+        "timeout": "Approval expired. The requested action did not run.",
         "pause_timeout": "The plan stayed paused too long and was stopped.",
         "accessibility_revoked": "Accessibility permission was turned off, so Hands stopped.",
         "app_declined": "The person did not allow Foveo to use this app.",
@@ -1986,6 +2015,37 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return gate.isRunning
     }
 
+    private func nextDeadline() -> Date {
+        defer { handoffDeadline = nil }
+        let deadline = Date().addingTimeInterval(decisionTimeout)
+        return min(handoffDeadline ?? deadline, deadline)
+    }
+
+    private func requestDecision(planId: String, step: Int, verb: String, about: JSONObject = [:], deadline: Date) -> String {
+        let id = scopedQuestions ? UUID().uuidString : nil
+        mailbox.beginDecision(step, id: id)
+        var request: JSONObject = ["kind": "decision.request", "plan_id": planId, "step": step, "do": verb, "tier": "submit"]
+        if let id {
+            request["question_id"] = id
+            request["decision_deadline_ms"] = Int(deadline.timeIntervalSince1970 * 1000)
+        }
+        sink?.event(request.merging(about) { a, _ in a })
+        let builtin = stateLock.withLock { runApproval } == "builtin"
+        let limit = builtin ? min(deadline, Date().addingTimeInterval(15)) : deadline
+        if let answer = mailbox.waitDecision(until: limit, gate: gate) { return answer }
+        return builtin && Date() < deadline ? "ask_human" : "timeout"
+    }
+
+    private func pillAnswer(planId: String, step: Int, deadline: Date) -> String {
+        let answer = mailbox.waitAnswer(until: deadline, gate: gate)
+        gate.answered()
+        if scopedQuestions {
+            let outcome = gate.isStopped ? "cancelled" : answer == "deny" ? "skip" : answer
+            sink?.event(["kind": "step.answered", "plan_id": planId, "step": step, "outcome": outcome])
+        }
+        return answer == "deny" ? "skip" : answer
+    }
+
     private func run(_ command: JSONObject) throws -> JSONObject {
         let planId = command.string("plan_id")
         let plan = command["plan"] as? JSONObject ?? [:]
@@ -2005,6 +2065,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let observed = stateLock.withLock { (sizes: observedSizes, maps: imageMaps) }
         // The gate first, with any Stop or Pause that arrived early, so nothing comes forward after a Stop.
         mailbox.reset()
+        scopedQuestions = command["decision_timeout_ms"] != nil
+        decisionTimeout = Double(command["decision_timeout_ms"] as? Int ?? 120_000) / 1000
+        handoffDeadline = (command["decision_deadline_ms"] as? Int).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         let admitted = stateLock.withLock { () -> Bool in
             guard !handingBack else { return false }
             gate.begin()
@@ -2426,15 +2489,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if asks, allowed[n] != action {
                 var about: JSONObject = ["what": HandsAX.cap(what), "why": HandsAX.cap(why)]
                 if !unverified.isEmpty { about["unverified_before"] = unverified }
-                var decision = "ask_human"
-                if approval == "builtin" || lateSubmit {
-                    sink?.event((["kind": "decision.request", "plan_id": planId, "step": n, "do": verb, "tier": "submit"] as JSONObject).merging(about) { a, _ in a })
-                    let waited = mailbox.waitDecision(n, timeout: approval == "builtin" ? 15 : 9 * 60, gate: gate)
-                    decision = waited ?? (approval == "builtin" ? "ask_human" : "deny")
-                }
+                let deadline = nextDeadline()
+                let decision = approval == "builtin" || lateSubmit
+                    ? requestDecision(planId: planId, step: n, verb: verb, about: about, deadline: deadline) : "ask_human"
                 if gate.isStopped { break }
-                if decision == "deny" {
-                    stop = ("denied", "denied", nil, [])
+                if decision == "timeout" || decision == "deny" {
+                    stop = ("denied", decision == "timeout" ? "timeout" : "denied", nil, [])
                     break
                 }
                 if decision != "ask_human" {
@@ -2455,18 +2515,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     guard gate.ask() else { continue }
                     let switched = returnForReading()
                     let beforeDecision = gate.inputStamp
-                    mailbox.beginAsk()
+                    let question = mailbox.beginAsk()
                     var asking: JSONObject = ["kind": "step.asking", "plan_id": planId, "step": n, "do": verb]
                     if closedMenuItem != nil { asking["why"] = HandsAX.cap(note) }
                     sink?.event(asking.merging(about) { a, _ in a })
                     report(.asking(HandsAsking(intent: intent, what: what, why: why, headsUp: Self.headsUp(unverified), menuClosed: closedMenuItem != nil,
                                                progress: "\(n)/\(steps.count)", target: node?.frame.map(Self.cocoa),
-                                               deadline: Date().addingTimeInterval(9 * 60))))
-                    let answer = mailbox.waitAnswer(timeout: 9 * 60, gate: gate)
-                    gate.answered()
-                    if answer == "stop" || answer == "timeout" || gate.isStopped {
-                        if !gate.isStopped { gate.stop(byYou: answer == "stop", .pill) }
-                        stop = answer == "timeout" ? ("stopped", "pause_timeout", nil, []) : ("stopped_by_user", "stopped_by_user", nil, [])
+                                               deadline: deadline, questionID: question)))
+                    let answer = pillAnswer(planId: planId, step: n, deadline: deadline)
+                    if answer == "timeout" { stop = ("denied", "timeout", nil, []); break }
+                    if answer == "stop" || gate.isStopped {
+                        if !gate.isStopped { gate.stop(byYou: true, .pill) }
+                        stop = ("stopped_by_user", "stopped_by_user", nil, [])
                         break
                     }
                     if closedMenuItem != nil, answer == "paused" || gate.isPaused {
@@ -2476,7 +2536,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         break
                     }
                     // Answered is answered, even if a Pause lands before the step runs.
-                    if answer != "paused", answer != "skip" {
+                    if answer == "allow" {
                         allowed[n] = action
                         askedNow = true
                     }
@@ -3190,11 +3250,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func allowApp(_ app: String, bundle: String, planId: String, step: Int, verb: String, intent: String,
                           opened: Bool = true, unverified: [Int] = []) -> AppAnswer {
         guard needsAllow(app, bundle: bundle, opened: opened) else { return .allowed }
+        let deadline = nextDeadline()
         // Under external approval an app on the policy's ask list is the decider's call, by the app Foveo
         // resolved, whatever the plan called it (the built-in ask-first apps still ask the person).
         if stateLock.withLock({ runApproval }) == "external", !HandsGuard.askFirst(bundle: bundle) {
-            sink?.event(["kind": "decision.request", "plan_id": planId, "step": step, "do": verb, "tier": "submit"])
-            let decision = mailbox.waitDecision(step, timeout: 9 * 60, gate: gate) ?? "deny"
+            let decision = requestDecision(planId: planId, step: step, verb: verb, deadline: deadline)
+            if decision == "timeout" { return .refused(status: "denied", reason: "timeout") }
             if gate.isStopped { return .refused(status: "stopped", reason: "stopped") }
             if decision == "deny" { return .refused(status: "denied", reason: "denied") }
             if decision != "ask_human" {
@@ -3206,7 +3267,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         guard gate.ask() else { return .paused }
         let switched = returnForReading()
         let beforeDecision = gate.inputStamp
-        mailbox.beginAsk()
+        let question = mailbox.beginAsk()
         let why = HandsGuard.askFirst(bundle: bundle)
             ? HandsGuard.askFirstWhy(app: app, bundle: bundle)
             : "\(app) is on the Hands ask-first list."
@@ -3216,9 +3277,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if !unverified.isEmpty { asking["unverified_before"] = unverified }
         sink?.event(asking)
         report(.asking(HandsAsking(intent: intent, what: "use \(app) for this \(duration)", why: why, headsUp: Self.headsUp(unverified),
-                                   deadline: Date().addingTimeInterval(9 * 60))))
-        let answer = mailbox.waitAnswer(timeout: 9 * 60, gate: gate)
-        gate.answered()
+                                   deadline: deadline, questionID: question)))
+        let answer = pillAnswer(planId: planId, step: step, deadline: deadline)
         if answer == "paused" { return .paused }
         switch answer {
         case "allow":
@@ -3235,7 +3295,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if runApproval == "external", !HandsGuard.askFirst(bundle: bundle) { _ = decidedApps.insert(bundle) } else { _ = allowedApps.insert(bundle) }
             }
             return .allowed
-        case "stop", "timeout": return .refused(status: "stopped_by_user", reason: "stopped_by_user")
+        case "timeout": return .refused(status: "denied", reason: "timeout")
+        case "stop": return .refused(status: "stopped_by_user", reason: "stopped_by_user")
         default: return .refused(status: "denied", reason: "app_declined")
         }
     }
