@@ -6,7 +6,7 @@ import type { Expect, Near, Step, Target } from '../generated';
 import { act, controlsAt, inspect, opensOf, pollExpect, type ActArgs } from './actions';
 import { deepActive, fingerprint } from './dom';
 import { arm, humanSeq, interruptNow, post, watchPointerMoves } from './guard';
-import { byRef, currentGen, look, masks, rectForRef, refText, resolveTarget, type LookArgs } from './refs';
+import { byRef, currentGen, look, masks, watchCapture, rectForRef, refText, resolveTarget, type LookArgs } from './refs';
 import { bracket, setActionHandler, setCapture, setPill, type PillState } from './ui';
 
 export interface HandsPageApi {
@@ -71,6 +71,7 @@ const api: HandsPageApi = {
     return true;
   },
   capture: async ({ on }) => {
+    watchCapture(on);
     setCapture(on);
     // Two frames so the hidden pill and brackets are really off screen before the capture.
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));

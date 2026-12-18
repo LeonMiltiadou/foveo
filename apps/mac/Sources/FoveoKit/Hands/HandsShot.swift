@@ -13,11 +13,13 @@ enum HandsShot {
     static let maxLength = 900_000
 
     enum Failure: Error, Equatable {
-        case screenRecording, notOnScreen, cropGone, menuUnavailable, unchecked, mostlyOffDisplay, failed
+        case webContent, screenRecording, notOnScreen, cropGone, menuUnavailable, unchecked, mostlyOffDisplay, failed
 
         /// The line the look's outline ends with instead of a picture: what happened, and what to do.
         var note: String {
             switch self {
+            case .webContent:
+                "(No image: macOS cannot verify every password field in web content. Use the outline or a connected browser tab.)"
             case .screenRecording:
                 "(No image: Screen Recording is off for Foveo. Ask the person to turn on Foveo in System Settings > Privacy & Security > Screen & System Audio Recording, then look again. The outline above still works without it.)"
             case .notOnScreen: "(No image: the window is not on screen. Bring it forward, or look again.)"
@@ -180,7 +182,7 @@ enum HandsShot {
     /// palettes whose password fields were read) in the picture, then masks and encodes it. Only the part on the
     /// window's main display is captured (clipped). Blocks the calling thread (never the main thread) until done.
     static func capture(window: CGWindowID, frame: CGRect, generation: Int, pid: pid_t, windows: Set<CGWindowID>, area: CGRect,
-                        masks: [CGRect]) -> Result<Shot, Failure> {
+                        masks: [CGRect], stillCovered: () -> Bool) -> Result<Shot, Failure> {
         guard CGPreflightScreenCaptureAccess() else { return .failure(.screenRecording) }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
@@ -192,6 +194,7 @@ enum HandsShot {
         switch result {
         case .failure(let failure): return .failure(failure)
         case .success(let (image, shown, windowFrame)):
+            guard windowFrame == frame, stillCovered() else { return .failure(.unchecked) }
             let scale = CGSize(width: CGFloat(image.width) / max(1, shown.width), height: CGFloat(image.height) / max(1, shown.height))
             let pixelMasks = masks.map { pixels($0, area: shown, scale: scale, height: image.height) }
             guard let (url, size) = encode(image, masks: pixelMasks) else { return .failure(.failed) }

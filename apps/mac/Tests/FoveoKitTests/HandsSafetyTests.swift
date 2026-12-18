@@ -17,17 +17,17 @@ struct HandsSafetyTests {
     @Test func submitChordsAskFirstInAnyModifierOrder() {
         let chords = ["Meta+Backspace", "Meta+Delete", "Alt+Meta+Backspace", "Meta+Alt+Backspace", "Shift+Meta+Backspace",
                       "Shift+Meta+Delete", "Meta+Enter", "Control+Enter", "Shift+Meta+Enter", "Meta+Shift+D", "Shift+Meta+d",
-                      "Meta+D", "Meta+q", "Meta+Q"]
+                      "Meta+d", "Meta+D", "Meta+q", "Meta+Q"]
         for key in chords {
             #expect(HandsRules.ruleTier(["do": "key", "key": key], policy: [:], surface: "mac") == "submit", "\(key)")
             #expect(HandsRules.ruleTier(["do": "key", "key": key], policy: [:], surface: "browser") == "submit", "\(key)")
         }
-        // Copy, a plain letter, Tab and a Meta+d bookmark are not; bare Enter on the Mac waits for focus.
-        for key in ["Meta+c", "d", "D", "Shift+Tab", "Meta+d", "Alt+Backspace"] {
+        // Copy, a plain letter and Tab are not; bare Enter on the Mac waits for focus.
+        for key in ["Meta+c", "d", "D", "Shift+Tab", "Alt+Backspace"] {
             #expect(HandsRules.ruleTier(["do": "key", "key": key], policy: [:], surface: "mac") != "submit", "\(key)")
         }
         #expect(HandsRules.chord("Shift+Meta+d") == HandsRules.chord("Meta+Shift+D"))
-        #expect(HandsRules.chord("Meta+D") == "Shift+Meta+d")
+        #expect(HandsRules.chord("Meta+D") == "Meta+d")
     }
 
     // MARK: expect.value needs a field (#26)

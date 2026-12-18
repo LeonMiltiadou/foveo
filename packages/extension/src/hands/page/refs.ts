@@ -363,22 +363,104 @@ export function look(args: LookArgs): LookOut {
   };
 }
 
+// Endpoint comparisons alone miss a field that appears and disappears while
+// Chrome is capturing. Watch the page and each shadow tree until the second read.
+let monitor: CaptureWatch | undefined;
+
+class CaptureWatch {
+  changed = false;
+  readonly roots = new Set<ShadowRoot>();
+  private readonly guarded = new Set<Element>();
+  private readonly observer = new MutationObserver((records) => {
+    if (records.some((r) => !isFoveoHost(r.target))) this.changed = true;
+  });
+  private readonly events = new AbortController();
+  private frame = 0;
+
+  private observe(tree: Document | ShadowRoot): void {
+    this.observer.observe(tree, { childList: true, subtree: true, attributes: true, characterData: true });
+    for (const name of ['animationstart', 'animationend', 'transitionrun', 'transitionend']) {
+      tree.addEventListener(name, (event) => {
+        if (event.target instanceof Element && this.guarded.has(event.target)) this.changed = true;
+      }, { capture: true, signal: this.events.signal });
+    }
+  }
+
+  start(): void {
+    this.observe(document);
+    const parents = new WeakMap<Element, Element>();
+    const register = (root: ShadowRoot) => {
+      this.roots.add(root);
+      this.observe(root);
+    };
+    for (const el of walk(document, register, parents)) {
+      if (!(el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement || isSecure(el))) continue;
+      for (let node: Element | undefined = el; node && !this.guarded.has(node); node = parents.get(node)) {
+        this.guarded.add(node);
+      }
+    }
+    // CSS and Web Animations can leave the DOM and both endpoint rectangles unchanged.
+    const sample = () => {
+      this.checkMotion();
+      if (!this.changed && this.guarded.size) this.frame = requestAnimationFrame(sample);
+    };
+    sample();
+  }
+
+  checkMotion(): void {
+    for (const el of this.guarded) {
+      if (el.getAnimations().some((a) => a.pending || a.playState === 'running')) {
+        this.changed = true;
+        return;
+      }
+    }
+  }
+
+  stop(): void {
+    cancelAnimationFrame(this.frame);
+    this.events.abort();
+    this.observer.disconnect();
+  }
+}
+
+export function watchCapture(on: boolean): void {
+  monitor?.stop();
+  monitor = undefined;
+  if (!on) return;
+  const watch = new CaptureWatch();
+  try {
+    watch.start();
+    monitor = watch;
+  } catch (error) {
+    watch.stop();
+    throw error;
+  }
+}
+
 /**
  * What a screenshot must black out, measured now: every painted secure field and every iframe in the
  * whole document, whatever a look's scope or outline pruning left out. Painted, not visible to
  * assistive tech: aria-hidden or inert content still shows in the picture.
  */
-export function masks(): { href: string; secure: Array<[number, number, number, number]>; frames: FrameRect[]; vw: number; vh: number; sx: number; sy: number } {
+export function masks(): { complete: boolean; href: string; secure: Array<[number, number, number, number]>; frames: FrameRect[]; vw: number; vh: number; sx: number; sy: number } {
   const secure: Array<[number, number, number, number]> = [];
   const frames: FrameRect[] = [];
-  for (const el of walk(document)) {
+  // attachShadow on an existing host emits no light-DOM mutation. Any tree
+  // we did not observe from the outset could already have lost a field.
+  const remaining = new Set(monitor?.roots);
+  let unknownRoot = false;
+  for (const el of walk(document, (root) => { if (!remaining.delete(root)) unknownRoot = true; })) {
     if (el instanceof HTMLIFrameElement || el instanceof HTMLFrameElement) {
       if (isPainted(el)) frames.push({ src: (el as HTMLIFrameElement).src || 'about:srcdoc', rect: rectOf(el) });
       continue;
     }
     if (isSecure(el) && isPainted(el)) secure.push(rectOf(el));
   }
-  return { href: location.href, secure, frames, vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY };
+  const viewport = window.visualViewport;
+  monitor?.checkMotion();
+  const complete = !!monitor && !monitor.changed && !unknownRoot && !remaining.size && document.readyState === 'complete'
+    && (!viewport || (viewport.scale === 1 && viewport.offsetLeft === 0 && viewport.offsetTop === 0));
+  return { complete, href: location.href, secure, frames, vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY };
 }
 
 export function rectForRef(ref: string): [number, number, number, number] | undefined {

@@ -421,7 +421,7 @@ final class HandsSynthetic: @unchecked Sendable {
     /// A key such as "Control+Shift+a" or "Enter", as a key code and modifier flags.
     static func parse(_ key: String) -> (CGKeyCode, CGEventFlags)? {
         var flags = CGEventFlags()
-        let parts = key.split(separator: "+").map(String.init)
+        let parts = HandsRules.chord(key).split(separator: "+").map(String.init)
         for modifier in parts.dropLast() {
             switch modifier {
             case "Control": flags.insert(.maskControl)
@@ -432,7 +432,6 @@ final class HandsSynthetic: @unchecked Sendable {
             }
         }
         guard let base = parts.last, let code = keyCodes[base] ?? keyCodes[base.lowercased()] else { return nil }
-        if base.count == 1, base.uppercased() == base, base.lowercased() != base { flags.insert(.maskShift) }
         return (code, flags)
     }
 

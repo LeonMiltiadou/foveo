@@ -1,6 +1,7 @@
 // hands_look against real Chromium and the unpacked extension: a compact outline within its token
 // budget, stable gN:eM refs, closed shadow DOM and a cross-origin frame, and secure fields that
 // never leave the page, in text or in pixels.
+import { writeFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { openLab, refFor, startHandsRig, tool, turnHandsOn, type HandsRig } from './hands-helpers.js';
 
@@ -95,21 +96,21 @@ test('closed shadow DOM and a cross-origin frame get refs, and plans act inside 
 });
 
 /** Decodes a look's JPEG in the page and returns, for each box (page CSS pixels), its brightest sampled pixel. */
-async function brightest(page: Page, data: string, boxes: Array<{ x: number; y: number; width: number; height: number }>) {
-  return page.evaluate(async ({ data, boxes }) => {
+async function brightest(page: Page, data: string, boxes: Array<{ x: number; y: number; width: number; height: number }>, width?: number) {
+  return page.evaluate(async ({ data, boxes, width }) => {
     const img = new Image();
     img.src = `data:image/jpeg;base64,${data}`;
     await img.decode();
     const canvas = new OffscreenCanvas(img.width, img.height);
     const ctx = canvas.getContext('2d')!;
     ctx.drawImage(img, 0, 0);
-    const scale = img.width / innerWidth;
+    const scale = img.width / (width ?? innerWidth);
     const at = (x: number, y: number) => Array.from(ctx.getImageData(Math.round(x * scale), Math.round(y * scale), 1, 1).data.slice(0, 3)).reduce((a, b) => a + b, 0);
     return {
       boxes: boxes.map((b) => Math.max(...[0.1, 0.3, 0.5, 0.7, 0.9].map((fx) => at(b.x + b.width * fx, b.y + b.height / 2)))),
       page: at(8, 8),
     };
-  }, { data, boxes });
+  }, { data, boxes, width });
 }
 
 const imageOf = (raw: Record<string, unknown>) =>
@@ -215,3 +216,123 @@ test('switching tabs and back during a proof discards it and releases the captur
   await page.close();
   await other.close();
 });
+
+test('shortcut effects distinguish Save, Duplicate, Undo and Redo without changing text case', async () => {
+  const page = await openLab(rig, 'form.html');
+  const field = page.getByRole('textbox', { name: 'Full name' });
+  await field.focus();
+  await page.evaluate(() => {
+    const input = document.activeElement as HTMLInputElement;
+    const log = document.createElement('output');
+    log.id = 'edits';
+    document.body.append(log);
+    const effects: string[] = [];
+    let undone = '';
+    input.addEventListener('keydown', (event) => {
+      if (!event.metaKey) return;
+      event.preventDefault();
+      if (event.key === 's' && !event.shiftKey) localStorage.setItem('saved', input.value);
+      if (event.key === 'S' && event.shiftKey) localStorage.setItem('copy', input.value);
+      if (event.key === 'z' && !event.shiftKey) { undone = input.value; input.value = ''; }
+      if (event.key === 'Z' && event.shiftKey) input.value = undone;
+      effects.push([event.key, input.value, localStorage.getItem('saved'), localStorage.getItem('copy')].join('/'));
+      log.textContent = effects.join(',');
+    });
+  });
+  const result = await tool(rig, 'hands_run', {
+    request_id: 'shortcut-effects', intent: 'Check the sample editor', pace: 'fast',
+    steps: [{ do: 'fill', target: { role: 'textbox', name: 'Full name' }, text: 'AbC' },
+      ...['Meta+S', 'Meta+Z', 'Shift+Meta+z', 'Meta+Shift+s'].map((key) => ({ do: 'key', key }))],
+  });
+  expect(result.json.status, result.text).toBe('done');
+  await expect(field).toHaveValue('AbC');
+  expect(await page.locator('#edits').textContent()).toBe('s/AbC/AbC/,z//AbC/,Z/AbC/AbC/,S/AbC/AbC/AbC');
+  await page.close();
+});
+
+test('an empty password field is masked in a crop, a full picture and a proof', async () => {
+  const page = await openLab(rig, 'secure.html');
+  const password = page.locator('[name=password]');
+  await password.fill('');
+  const box = (await password.boundingBox())!;
+  const full = await tool(rig, 'hands_look', { image: 'window' });
+  const ref = refFor(full.text, /textbox "Password"/);
+  const crop = await tool(rig, 'hands_look', { image: { crop: ref } });
+  const proof = await tool(rig, 'hands_run', {
+    request_id: 'empty-field', intent: 'Inspect the empty field', proof: 'final', steps: [{ do: 'wait', ms: 10 }],
+  });
+  for (const reply of [full, crop, proof]) {
+    const data = imageOf(reply.raw)?.data;
+    expect(data, reply.text).toBeTruthy();
+    const rect = reply.json.image_meta.visible_rect;
+    const sampled = await brightest(page, data!, [{ ...box, x: box.x - rect.x, y: box.y - rect.y }], rect.width);
+    expect(sampled.boxes[0]).toBeLessThan(120);
+    expect(sampled.page).toBeGreaterThan(450);
+    if (reply === crop && process.env.FOVEO_MASK_PROOF) writeFileSync(process.env.FOVEO_MASK_PROOF, Buffer.from(data!, 'base64'));
+  }
+  await page.close();
+});
+
+for (const change of ['transient password', 'shadow attachment', 'animated field', 'animated parent', 'animated frame'] as const) {
+  test('an unstable page with ' + change + ' cannot supply a window, crop or proof', async () => {
+    const page = await openLab(rig, 'form.html');
+    const first = await tool(rig, 'hands_look', {});
+    const ref = refFor(first.text, /textbox "Full name"/);
+    // Install the real pill before listening for its capture marker.
+    const ready = await tool(rig, 'hands_run', {
+      request_id: 'prepare-picture-' + change.replace(' ', '-'), intent: 'Check this sample', finish: 'none', steps: [{ do: 'wait', ms: 10 }],
+    });
+    expect(ready.json.status).toBe('done');
+    await page.evaluate((change) => {
+      const hosts = Array.from({ length: 3 }, () => document.body.appendChild(document.createElement('div')));
+      const input = document.createElement('input');
+      input.type = 'password';
+      input.setAttribute('aria-hidden', 'true');
+      input.style.cssText = 'background:white;width:260px;height:80px';
+      const host = hosts[0];
+      host.style.cssText = 'position:fixed;top:10px;left:10px';
+      let motion: Animation | undefined;
+      if (change.startsWith('animated')) {
+        const child = host.appendChild(change === 'animated frame' ? document.createElement('iframe') : input);
+        // Exercise actual movement, plus a delayed animation whose rectangles always agree.
+        const target = change === 'animated parent' ? host : child;
+        motion = target.animate([{ transform: 'none' }, { transform: 'translateX(80px)' }, { transform: 'none' }],
+          { duration: 100, delay: change === 'animated parent' ? 60000 : 0, iterations: Infinity });
+        if (child instanceof HTMLIFrameElement) child.contentDocument!.body.append(input);
+      }
+      let count = 0;
+      // Keep the witness outside the DOM so the counter itself cannot invalidate a picture.
+      Object.assign(window, { captures: () => count });
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('[data-hands-capture]')) return;
+        if (motion) {
+          if (motion.playState === 'running' && input.isConnected) count++;
+          return;
+        }
+        const parent = change === 'shadow attachment' ? hosts[count].attachShadow({ mode: 'closed' }) : document.body;
+        parent.append(input);
+        requestAnimationFrame(() => {
+          if (input.isConnected && document.querySelector('[data-hands-capture]')) count++;
+          input.remove();
+        });
+      });
+      observer.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-hands-capture'] });
+    }, change);
+    const captures = () => page.evaluate(() => (window as Window & typeof globalThis & { captures(): number }).captures());
+    for (const [index, image] of ['window', { crop: ref }].entries()) {
+      const look = await tool(rig, 'hands_look', { image });
+      expect(await captures()).toBe(index + 1);
+      expect.soft(Boolean(imageOf(look.raw))).toBe(false);
+      expect.soft(look.text).toContain('No image');
+    }
+    const run = await tool(rig, 'hands_run', {
+      request_id: 'changing-field-' + change.replace(' ', '-'), intent: 'Check this sample', proof: 'final', steps: [{ do: 'wait', ms: 20 }],
+    });
+    expect(run.json.status).toBe('done');
+    expect(await captures()).toBe(3);
+    expect.soft(Boolean(imageOf(run.raw))).toBe(false);
+    expect.soft(run.json.proof_error).toBeTruthy();
+    await expect(page.locator('[data-hands-capture]')).toHaveCount(0);
+    await page.close();
+  });
+}

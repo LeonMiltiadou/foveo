@@ -37,8 +37,8 @@
     "submitKeys": ["Enter"],
     "submitKeySurfaces": ["browser"],
     "chordTiers": {
-      "submit": ["Meta+Backspace", "Meta+Delete", "Meta+Alt+Backspace", "Meta+Shift+Backspace", "Meta+Shift+Delete", "Meta+Enter", "Control+Enter", "Meta+Shift+Enter", "Meta+Shift+D", "Meta+q", "Meta+Shift+q"],
-      "note": "Shortcut chords that delete, send, quit or log out, on every surface and in every app. Matched in any modifier order and letter case (Shift+Meta+d is Meta+Shift+D; an upper-case letter implies Shift). Bare Enter is classified by what has focus instead."
+      "submit": ["Meta+Backspace", "Meta+Delete", "Meta+Alt+Backspace", "Meta+Shift+Backspace", "Meta+Shift+Delete", "Meta+Enter", "Control+Enter", "Meta+Shift+Enter", "Meta+Shift+D", "Meta+d", "Meta+q", "Meta+Shift+q"],
+      "note": "Shortcut chords that delete, send, quit or log out, on every surface and in every app. Matched in any modifier order and letter case (Meta+S is Meta+s, and Shift must be explicit). The D shortcut stays guarded with or without Shift. Bare Enter is classified by what has focus instead."
     },
     "blockedUrlPrefixes": ["chrome://", "chrome-extension://", "edge://", "brave://", "about:", "devtools://", "view-source:", "https://chrome.google.com/webstore", "https://chromewebstore.google.com"],
     "openSchemes": ["http:", "https:"],
@@ -416,6 +416,7 @@
       "properties": {
         "do": { "const": "key" },
         "key": {
+          "description": "Modified letters are case-insensitive. Meta+S means Meta+s. Include Shift explicitly for Meta+Shift+s. Bare capital letters retain their case.",
           "type": "string",
           "pattern": "^((Control|Alt|Shift|Meta)\\+){0,3}([A-Za-z0-9]|Enter|Tab|Escape|Backspace|Delete|Space|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown|F[1-9]|F1[0-2])$"
         },

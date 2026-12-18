@@ -42,3 +42,5 @@ These offscreen Mac renders use sample data. The long goal exercises older clien
 ![Paused in a narrow space with Resume and End](images/hands-paused.png)
 
 ![Approval with the menu notice and countdown](images/hands-asking.png)
+
+In Mac CI only, ask the disposable editor to save with `Meta+S` and make a copy with `Shift+Meta+s`. Read both temporary files independently. Compare text after Undo and Redo, including letter case. In the WebKit helper with a painted password field hidden from Accessibility, ask for a window, a crop and a final proof. Expect the outline to work and each picture to be refused with a privacy explanation.

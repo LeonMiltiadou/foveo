@@ -920,6 +920,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                                              "resolved": resolved?["resolved"] ?? "late", "tier": resolved?["tier"] ?? "unknown"]
                     if let target = step["target"] { entry["target"] = target }
                     if let path = step["path"] { entry["path"] = path }
+                    if let key = step["key"] as? String, !HandsKeys.split(key).mods.isDisjoint(with: ["Meta", "Control", "Alt"]) {
+                        entry["key"] = key
+                    }
                     if resolved?.string("tier") == "blocked", resolved?.string("reason") == "secure_field" { entry["reason"] = "secure_field" }
                     if let why = resolved?["app_approval"] { entry["app_approval"] = why }
                     if resolved?["missing"] as? Bool == true { entry["missing"] = true }
@@ -1009,8 +1012,14 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     }
 
     func createPlan(_ body: Any, wait: Bool, agent: String? = nil, _ done: @escaping (Result<(Int, JSONObject), HandsError>) -> Void) {
-        let input: JSONObject
+        var input: JSONObject
         do { input = try HandsValidator.object("RunInput", body) } catch { return done(.failure(HandsError.invalid(error))) }
+        // Hash, preview, approval and dispatch all refer to the same effective shortcut.
+        input["steps"] = (input["steps"] as? [JSONObject] ?? []).map { original in
+            var step = original
+            if let key = step["key"] as? String { step["key"] = HandsRules.chord(key) }
+            return step
+        }
         do { try admitWork() } catch { return done(.failure(error as! HandsError)) }
         if let agent { self.agent = agent }
 

@@ -356,7 +356,9 @@ function pressKey(target: Element, combo: string): void {
   const parts = combo.split('+');
   const name = parts.pop()!;
   const mods = new Set(parts);
-  const key = name === 'Space' ? ' ' : name;
+  const letter = /^[A-Za-z]$/.test(name);
+  if (letter && !mods.size && name === name.toUpperCase()) mods.add('Shift');
+  const key = name === 'Space' ? ' ' : !letter ? name : mods.has('Shift') ? name.toUpperCase() : name.toLowerCase();
   const init = {
     key, code: KEY_CODES[name] ?? (name.length === 1 ? (/\d/.test(name) ? `Digit${name}` : `Key${name.toUpperCase()}`) : name),
     bubbles: true, cancelable: true, composed: true,
@@ -367,7 +369,7 @@ function pressKey(target: Element, combo: string): void {
   if (allowed && key.length === 1 && !init.ctrlKey && !init.metaKey) target.dispatchEvent(new KeyboardEvent('keypress', init));
   // Default actions a scripted key does not get by itself.
   if (allowed) {
-    if ((init.ctrlKey || init.metaKey) && name.toLowerCase() === 'a' && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
+    if ((init.ctrlKey || init.metaKey) && !init.altKey && !init.shiftKey && name.toLowerCase() === 'a' && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
       target.select();
     } else if (name === 'Enter') {
       if (target instanceof HTMLInputElement && target.form && !['button', 'checkbox', 'radio'].includes(target.type)) target.form.requestSubmit();

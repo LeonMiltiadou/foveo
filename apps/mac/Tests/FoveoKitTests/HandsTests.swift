@@ -569,6 +569,7 @@ struct HandsTests {
         #expect(run.string("send_what").contains("Enter"))
         #expect(run["send_steps"] as? [String] == ["ok", "not_run"], "\(run)")
         #expect(run["saves_after_send"] as? Int == 1)
+        #expect(run["incomplete_refused"] as? Bool == true, "\(run)")
         // The picture: with Screen Recording, the password field is black; without it, a note says what to do.
         if run["picture_screen_recording"] as? Bool == true {
             #expect(run["picture"] as? Bool == true, "\(run)")
@@ -716,6 +717,7 @@ struct HandsTests {
         let web = try #require(results["web-url"])
         #expect(web["error"] == nil, "\(web)")
         #expect(web["web_found"] as? Bool == true, "\(web)")
+        for key in ["window", "crop", "proof"] { #expect(web[key] as? Bool == true, "\(web)") }
         #expect(web["frozen"] as? Int == 1 && web.string("stall") == "app_not_responding", "\(web)")
         #expect(web["thawed"] as? Bool == true && web.string("resume") == "done", "\(web)")
         // The address changed 0.7 s after the press: the check waited for it.
@@ -792,6 +794,9 @@ struct HandsTests {
         #expect(docs.string("named") == "done" && docs.string("a_typed") == "alpha!", "\(docs)")
         #expect(docs.string("keys") == "done" && docs.string("a_final") == "", "\(docs)")
         #expect((docs["a_events"] as? [String])?.count ?? 0 >= 4, "\(docs)")
+        #expect(docs.string("saved") == "Sample" && docs["early_copy"] as? Bool == false, "\(docs)")
+        #expect(docs.string("copy") == "SampleAbC", "\(docs)")
+        #expect(docs.string("undone") == "Sample" && docs.string("redone") == "SampleAbC", "\(docs)")
         #expect(docs.string("rename") == "focus_elsewhere" && docs["list_keys"] as? [Int] == [36], "\(docs)")
         #expect(docs["list_kept"] as? Bool == true, "\(docs)")
         let ids = try #require(docs["ids"] as? [Int])

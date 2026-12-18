@@ -217,8 +217,9 @@ enum HandsAX {
         func at(_ index: Int) -> Any? { isError(array[index]) ? nil : array[index] }
         guard let axRole = at(0) as? String else { return nil }
         let subrole = at(1) as? String ?? ""
-        let visible = includeOffscreen ? nil : at(11) as? [AXUIElement]
-        let children = (visible?.isEmpty == false ? visible : nil) ?? at(12) as? [AXUIElement] ?? []
+        let visible = at(11) as? [AXUIElement]
+        let useVisible = !includeOffscreen && visible?.isEmpty == false
+        let children = (useVisible ? visible : at(12) as? [AXUIElement]) ?? []
         let titleElement = at(13).flatMap { CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
         let titled = [at(2) as? String, at(3) as? String].contains { !($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let titleText = titled ? nil : titleElement.flatMap { string($0, kAXValueAttribute) ?? string($0, kAXTitleAttribute) }
@@ -231,18 +232,25 @@ enum HandsAX {
         }()
         let secure = subrole == "AXSecureTextField" || axRole == "AXSecureTextField"
         let said = [at(2), at(3), at(14)].compactMap { $0 as? String }.joined(separator: " ")
-        // A child list that failed to read, as opposed to one the element does not have or that is empty.
-        let childrenFailed = children.isEmpty && [array[11], array[12]].allSatisfy { value in
+        // A visible subset cannot vouch for a failed full read. Leaves can legitimately
+        // omit children, but a visible child contradicts an empty full list.
+        func readFailed(_ index: Int) -> Bool {
+            let value = array[index]
+            guard isError(value) else { return false }
             var code = AXError.success
-            guard isError(value), AXValueGetValue(value as! AXValue, .axError, &code) else { return false }
+            guard AXValueGetValue(value as! AXValue, .axError, &code) else { return true }
             return code != .noValue && code != .attributeUnsupported
         }
+        let childrenFailed = !useVisible && (readFailed(12)
+            || (children.isEmpty && (visible?.isEmpty == false || readFailed(11)))
+            || (at(12) != nil && !(array[12] is NSNull) && !(array[12] is [AXUIElement])))
         var node = HandsNode(
             element: element, axRole: axRole, subrole: subrole, role: role(axRole, subrole),
             name: name, value: secure ? nil : at(4), enabled: (at(6) as? Bool) ?? true,
             focused: (at(7) as? Bool) ?? false, frame: frame, identifier: at(10) as? String ?? "",
             children: children, titleElement: titleElement, said: said)
-        node.childrenFailed = childrenFailed
+        // A missing subrole on an unreadable text field can hide AXSecureTextField.
+        node.childrenFailed = childrenFailed || (axRole == "AXTextField" && readFailed(1))
         return node
     }
 

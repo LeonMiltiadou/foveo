@@ -180,15 +180,17 @@ enum HandsRules {
     private static let modifierOrder = ["Control", "Alt", "Shift", "Meta"]
 
     /// A key chord in one canonical form, whatever order its modifiers come in: Shift+Meta+d and Meta+Shift+D
-    /// are the same chord. An upper-case letter implies Shift, as it does when the key is pressed. Same rule
+    /// are the same chord. Only a bare capital types with Shift. In shortcuts Shift must be explicit. Same rule
     /// on the Node hub (canonicalChord).
     static func chord(_ key: String) -> String {
         var parts = key.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
         var base = parts.popLast() ?? ""
         var mods = Set(parts)
+        guard mods.isSubset(of: modifierOrder) else { return key }
         if base.count == 1, let letter = base.unicodeScalars.first, letter.isASCII, CharacterSet.letters.contains(letter) {
-            if base != base.lowercased() { mods.insert("Shift") }
-            base = base.lowercased()
+            if mods.isEmpty, base != base.lowercased() { mods.insert("Shift") }
+            // Older browser executors forward this token as KeyboardEvent.key verbatim.
+            base = mods.contains("Shift") ? base.uppercased() : base.lowercased()
         }
         return (modifierOrder.filter(mods.contains) + [base]).joined(separator: "+")
     }

@@ -305,7 +305,24 @@ package enum HandsLabHarness {
             out["picture"] = false
         }
         lab.password.stringValue = ""
+
+        // The visible subset reports a field, but the full list is unavailable.
+        // A picture must fail before reaching the Screen Recording check.
+        let group = IncompleteGroup(frame: NSRect(x: 12, y: 12, width: 160, height: 28))
+        group.addSubview(NSSecureTextField(frame: group.bounds))
+        lab.window.contentView?.addSubview(group)
+        defer { group.removeFromSuperview() }
+        executor.receive(["id": "l4", "kind": "look", "input": ["target": "window:\(lab.windowID)", "image": true] as JSONObject])
+        let incomplete = try await sink.next()
+        out["incomplete_refused"] = incomplete["image"] == nil && incomplete.string("outline").contains("could not read every part")
         return out
+    }
+
+    final class IncompleteGroup: NSView {
+        override func isAccessibilityElement() -> Bool { true }
+        override func accessibilityRole() -> NSAccessibility.Role? { .group }
+        override func accessibilityChildren() -> [Any]? { nil }
+        override func accessibilityVisibleChildren() -> [Any]? { subviews }
     }
 
     /// A control that counts its presses and can say it is disabled: a gallery tile as SwiftUI reports one.
@@ -677,6 +694,11 @@ package enum HandsLabHarness {
         defer { dismiss(second) }
         let id = CGWindowID(first.windowNumber)
         var eventsA = [String](), eventsB = [String]()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let saved = folder.appendingPathComponent("Sample.txt")
+        let copy = folder.appendingPathComponent("Copy.txt")
         executor.inputOverride = { event, pid in
             MainActor.assumeIsolated {
                 guard pid == getpid(), let window = NSApp.keyWindow,
@@ -684,7 +706,11 @@ package enum HandsLabHarness {
                 let record = "\(event.type.rawValue):\(key.keyCode)"
                 if view === a { eventsA.append(record) } else if view === b { eventsB.append(record) }
                 guard event.type == .keyDown else { return }
-                if key.modifierFlags.contains(.command), key.keyCode == 0 { view.selectAll(nil) }
+                if key.modifierFlags.contains(.command), key.keyCode == 1 {
+                    try? view.string.write(to: key.modifierFlags.contains(.shift) ? copy : saved, atomically: true, encoding: .utf8)
+                } else if key.modifierFlags.contains(.command), key.keyCode == 6 {
+                    if key.modifierFlags.contains(.shift) { view.undoManager?.redo() } else { view.undoManager?.undo() }
+                } else if key.modifierFlags.contains(.command), key.keyCode == 0 { view.selectAll(nil) }
                 else if key.keyCode == 51 { view.deleteBackward(nil) }
                 else { view.keyDown(with: key) }
             }
@@ -731,6 +757,21 @@ package enum HandsLabHarness {
         out["a_selection"] = NSStringFromRange(a.selectedRange())
         out["b_final"] = b.string
         out["ids"] = [Int(id), second.windowNumber]
+        a.allowsUndo = true
+        a.undoManager?.removeAllActions()
+        a.string = "Sample"
+        try await front(first, a)
+        _ = try await run("save_upper", [["do": "key", "key": "Meta+S"]])
+        out["saved"] = try? String(contentsOf: saved, encoding: .utf8)
+        out["early_copy"] = FileManager.default.fileExists(atPath: copy.path)
+        a.insertText("AbC", replacementRange: a.selectedRange())
+        a.breakUndoCoalescing()
+        _ = try await run("duplicate", [["do": "key", "key": "Shift+Meta+s"]])
+        out["copy"] = try? String(contentsOf: copy, encoding: .utf8)
+        _ = try await run("undo", [["do": "key", "key": "Meta+Z"]])
+        out["undone"] = a.string
+        _ = try await run("redo", [["do": "key", "key": "Meta+Shift+z"]])
+        out["redone"] = a.string
         let count = eventsA.count
         // A planned selection is only valid in its original editor. Move focus after
         // the first step, during a pause, and while an explicit approval is pending.
@@ -1589,6 +1630,7 @@ package enum HandsLabHarness {
         guard let executable = Bundle.main.executableURL else { throw Missing(description: "no host executable") }
         let page = """
         <!doctype html><html><body><button id="go" aria-label="Go">Go</button>
+        <input type="password" aria-hidden="true">
         <script>
         document.getElementById('go').addEventListener('click', () => { setTimeout(() => { location.hash = 'done'; }, 700); });
         </script></body></html>
@@ -1640,6 +1682,20 @@ package enum HandsLabHarness {
         out["web_found"] = found
         // A page Accessibility cannot see would skip every check below: that is a failure, not a pass.
         guard found else { throw Missing(description: "the page's Go button never showed to Accessibility; last look: \(seen.prefix(1500))") }
+        // A painted field hidden from Accessibility cannot be ruled out even when AX sees the button.
+        let button = refFor(seen, "button \"Go\"")
+        for (name, image) in [("window", "window" as Any), ("crop", ["crop": button] as Any)] {
+            executor.receive(["id": name, "kind": "look", "input": ["target": "window:\(id)", "image": image] as JSONObject])
+            let answer = try await sink.next()
+            out[name] = !button.isEmpty && answer["image"] == nil && answer.string("outline").contains("web content")
+        }
+        var proof = command(window: id, plan: "proof", [["do": "wait", "ms": 1]])
+        var plan = proof["plan"] as! JSONObject
+        plan["proof"] = "final"
+        proof["plan"] = plan
+        executor.receive(proof)
+        let checked = try await sink.next()
+        out["proof"] = checked.string("status") == "done" && checked["image"] == nil && checked.string("proof_error").contains("web content")
         let started = Date()
         executor.receive(command(window: id, plan: "p_url", [
             ["do": "press", "target": target("button", "Go"), "expect": ["url": "#done"] as JSONObject],

@@ -4,21 +4,24 @@
 import { isFoveoHost } from '../../shared/foveoRoot';
 
 /** Open and closed shadow roots. chrome.dom reaches closed ones from an extension's isolated world. */
-export function shadowOf(el: Element): ShadowRoot | null {
+export function shadowOf(el: Element, strict = false): ShadowRoot | null {
   try {
     const dom = (globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?: (e: HTMLElement) => ShadowRoot | null } } }).chrome?.dom;
     if (dom?.openOrClosedShadowRoot && el instanceof HTMLElement) return dom.openOrClosedShadowRoot(el) ?? null;
-  } catch {
-    // Fall back to open roots only.
+    if (strict && el instanceof HTMLElement) throw new Error('Shadow inspection unavailable');
+  } catch (error) {
+    if (strict) throw error;
+    // Fall back to open roots only for outlines.
   }
   return el.shadowRoot;
 }
 
 /** Children in the composed tree: a shadow host's shadow content, else its light children. */
-export function composedChildren(el: Element | ShadowRoot | Document): Element[] {
+export function composedChildren(el: Element | ShadowRoot | Document, inspectRoot?: (root: ShadowRoot) => void): Element[] {
   if (el instanceof Element) {
-    const root = shadowOf(el);
+    const root = shadowOf(el, !!inspectRoot);
     if (root) {
+      inspectRoot?.(root);
       // Slotted light children render through slots; walk the shadow tree and expand slots.
       return Array.from(root.children);
     }
@@ -224,14 +227,19 @@ export function fingerprint(el: Element): string {
 }
 
 /** Every element in the composed tree, in document order, skipping Foveo's own UI. */
-export function* walk(root: Element | Document | ShadowRoot): Generator<Element> {
-  const stack: Element[] = composedChildren(root).reverse();
+export function* walk(root: Element | Document | ShadowRoot, inspectRoot?: (root: ShadowRoot) => void,
+                     parents?: WeakMap<Element, Element>): Generator<Element> {
+  const stack: Element[] = composedChildren(root, inspectRoot).reverse();
   while (stack.length) {
     const el = stack.pop()!;
     if (isFoveoHost(el)) continue;
     yield el;
-    const kids = composedChildren(el);
-    for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
+    const kids = composedChildren(el, inspectRoot);
+    for (let i = kids.length - 1; i >= 0; i -= 1) {
+      // assignedSlot alone cannot identify a slot inside a closed shadow root.
+      parents?.set(kids[i], el);
+      stack.push(kids[i]);
+    }
   }
 }
 
