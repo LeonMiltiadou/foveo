@@ -783,13 +783,13 @@ package enum HandsLabHarness {
         _ = try await run("redo", [["do": "key", "key": "Meta+Shift+z"]])
         out["redone"] = a.string
         // Editing a field changes the editor only. Read the file independently.
-        let quote = #"He said "yes" to 'one' \ [g1:e9]"#
+        let quote = "\u{0301}" + #"He said "yes" to 'one' \ [g1:e9]"#
         let draft = try await run("draft", [["do": "fill", "target": target("textbox", "Notes"), "text": quote]])
         out["draft_scope"] = firstStep(draft).string("verification")
         out["draft_kept"] = a.string == quote && (try? String(contentsOf: saved, encoding: .utf8)) == "Sample"
         executor.receive(["id": "quotes", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
         let outline = try await sink.next().string("outline")
-        out["readback"] = outline.contains(#"value="He said \"yes\" to 'one' \\ \u005bg1:e9\u005d""#)
+        out["readback"] = outline.contains("value=\"\u{0301}" + #"He said \"yes\" to 'one' \\ \u005bg1:e9\u005d""#)
         moveOnSave = true
         let previous = saves
         for chained in [false, true] {

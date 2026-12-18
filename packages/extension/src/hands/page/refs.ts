@@ -4,7 +4,7 @@
 import type { Match, Near, Target } from '../generated';
 import { editDistance, normalizeText, sameText, textMatches } from '../match';
 import {
-  CONTEXT, INTERACTIVE, checkedOf, clean, composedChildren, composedParent, fingerprint, isPainted, isSecure, isVisible,
+  CONTEXT, INTERACTIVE, checkedOf, clean, composedChildren, composedParent, fingerprint, isDisabled, isPainted, isSecure, isVisible,
   nameOf, roleOf, textOf, walk,
 } from './dom';
 import { isFoveoHost } from '../../shared/foveoRoot';
@@ -241,7 +241,7 @@ export function describe(el: Element, role: string, withRef = true): string {
   if (checked !== undefined && ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio', 'button'].includes(role)) {
     if (role !== 'button' || el.hasAttribute('aria-pressed')) line += checked ? ' checked' : ' unchecked';
   }
-  if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') line += ' disabled';
+  if (isDisabled(el)) line += ' disabled';
   if (el.getAttribute('aria-expanded')) line += el.getAttribute('aria-expanded') === 'true' ? ' expanded' : ' collapsed';
   if ((el as HTMLInputElement).required) line += ' required';
   if (role === 'link') {

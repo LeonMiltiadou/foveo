@@ -365,7 +365,8 @@ enum HandsAX {
 
     /// JSON string contents, without delimiters. Brackets in app text cannot introduce refs.
     static func escaped(_ text: String) -> String {
-        HandsCanonical.string(text).dropFirst().dropLast()
+        // A leading combining mark can join the opening quote into a single Character.
+        String(HandsCanonical.string(text).unicodeScalars.dropFirst().dropLast())
             .replacingOccurrences(of: "[", with: "\\u005b").replacingOccurrences(of: "]", with: "\\u005d")
     }
 

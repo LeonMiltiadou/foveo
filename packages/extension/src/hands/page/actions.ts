@@ -3,12 +3,16 @@
 
 import type { Evidence, Expect, Near, Point, PointTarget, Space, Step, Target } from '../generated';
 import { regexOf, textMatches, withinOf } from '../match';
-import { checkedOf, composedParent, deepActive, fingerprint, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
+import { checkedOf, composedParent, deepActive, fingerprint, isDisabled, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
 import { humanSeq, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, type Resolved } from './refs';
 import { bracket, ripple } from './ui';
 
+/** Local identity only. The worker keeps this within one document and plan. */
+interface EditorIdentity { ref: string; fingerprint: string }
+
 export interface ActArgs {
+  expectedEditor?: EditorIdentity;
   step: Step;
   viewport?: { width: number; height: number };
   /** The resolved target as a local ref (gN:eM), when the step has one. */
@@ -25,6 +29,8 @@ export interface ActOut {
   effect?: 'confirmed' | 'unverified' | 'noop';
   /** What Foveo read that confirms the step, only with effect confirmed and only when one of these is true. */
   evidence?: Evidence;
+  /** Supplied only after reading the complete intended value from this editor. */
+  editor?: EditorIdentity;
   /** Why the plan should stop after this step. */
   stop?: string;
   /** Short plain detail for context. */
@@ -308,8 +314,6 @@ function currentValue(el: Element): string {
 
 /** Insert text like a person typing: execCommand fires real beforeinput/input events and keeps undo. */
 function insertText(el: Element, text: string, replace: boolean): void {
-  const html = el as HTMLElement;
-  if (deepActive() !== el) html.focus({ preventScroll: true });
   if (replace) {
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.select();
     else {
@@ -327,17 +331,15 @@ function insertText(el: Element, text: string, replace: boolean): void {
       // Some input types have no selection.
     }
   }
-  const before = currentValue(el);
-  const ok = text ? document.execCommand('insertText', false, text) : document.execCommand('delete', false);
-  if (ok && currentValue(el) !== before) return;
-  // Fallback: the native setter, then the events frameworks listen to.
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-    const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-    setter?.call(el, replace ? text : el.value + text);
-  } else if (replace) html.textContent = text;
-  else html.append(text);
-  el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
+  // A page can handle the edit and restore the old value. Never replay the write.
+  if (deepActive() !== el || !canEdit(el)) return;
+  if (text) document.execCommand('insertText', false, text);
+  else document.execCommand('delete', false);
+}
+
+function canEdit(el: Element): boolean {
+  return el.isConnected && editable(el) && !isSecure(el) && !isDisabled(el) && el.getAttribute('aria-readonly') !== 'true'
+    && !((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.readOnly);
 }
 
 const KEY_CODES: Record<string, string> = { Enter: 'Enter', Tab: 'Tab', Escape: 'Escape', Backspace: 'Backspace', Delete: 'Delete', Space: 'Space', ' ': 'Space' };
@@ -345,7 +347,7 @@ const KEY_CODES: Record<string, string> = { Enter: 'Enter', Tab: 'Tab', Escape: 
 function focusables(): HTMLElement[] {
   const out: HTMLElement[] = [];
   for (const el of walk(document)) {
-    if (!(el instanceof HTMLElement) || el.tabIndex < 0 || (el as HTMLButtonElement).disabled) continue;
+    if (!(el instanceof HTMLElement) || el.tabIndex < 0 || isDisabled(el)) continue;
     if (!isVisible(el) || isFoveo(el)) continue;
     out.push(el);
   }
@@ -560,6 +562,12 @@ export async function act(args: ActArgs): Promise<ActOut> {
     if (humanSeq !== seq) return { status: 'not_run', acted: false, interrupted: true };
     if (changed()) return { status: 'not_run', stop: 'stale_ref', detail: 'The control changed before Foveo acted.', acted: false };
   }
+  if (args.expectedEditor) {
+    const last = lookup(args.expectedEditor.ref);
+    if (!last?.ok || last.el !== deepActive() || !canEdit(last.el) || fingerprint(last.el) !== args.expectedEditor.fingerprint) {
+      return { status: 'failed', stop: 'focus_elsewhere', acted: false };
+    }
+  }
   const watch = new Watch(el);
   // What the step's own control said before it acted, so a change there can be named as evidence.
   const before: { checked?: boolean | null; value?: string } = el ? { checked: checkedOf(el), value: isSecure(el) ? undefined : currentValue(el) } : {};
@@ -567,13 +575,14 @@ export async function act(args: ActArgs): Promise<ActOut> {
   let acted = false;
   let effect: ActOut['effect'] = 'unverified';
   let evidence: Evidence | undefined;
+  let edit: { target: HTMLElement; expected: string; date: boolean; identity: string } | undefined;
   let stop: string | undefined;
   let detail: string | undefined;
   try {
     switch (step.do) {
       case 'press': {
         if (!el) return { status: 'failed', stop: 'not_found', acted: false };
-        if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') {
+        if (isDisabled(el)) {
           return { status: 'failed', stop: 'disabled', detail: 'The control is disabled.', acted: false };
         }
         press(el);
@@ -584,6 +593,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
       case 'type': {
         const target = el ?? deepActive();
         if (target && !el) before.value = isSecure(target) ? undefined : currentValue(target);
+        if (target && isDisabled(target)) return { status: 'failed', stop: 'disabled', acted: false };
         if (!target || !editable(target)) {
           if (target instanceof HTMLSelectElement && step.do === 'fill') {
             const option = optionMatch(target, step.text);
@@ -599,64 +609,69 @@ export async function act(args: ActArgs): Promise<ActOut> {
           return { status: 'failed', stop: 'not_editable', detail: 'That target does not take text.', acted: false };
         }
         if (isSecure(target)) return { status: 'not_run', stop: 'secure_field', acted: false };
+        if (!canEdit(target)) return { status: 'failed', stop: 'not_editable', acted: false };
         if (!el) bracket(target);
-        // A date segment is not a complete value. Validate off the page first:
-        // assigning an invalid date to a live input would silently clear it.
-        if (target instanceof HTMLInputElement && ['date', 'month', 'week', 'time', 'datetime-local'].includes(target.type)) {
+        const date = target instanceof HTMLInputElement && ['date', 'month', 'week', 'time', 'datetime-local'].includes(target.type);
+        const initial = currentValue(target);
+        let expected = step.do === 'fill' ? step.text : initial + step.text;
+        if (date) {
+          // Invalid fragments clear a live date. Validate before focusing or changing it.
           const probe = document.createElement('input');
           probe.type = target.type;
           probe.value = step.text;
-          if (step.do !== 'fill' || (step.text && !probe.value) || target.readOnly || target.disabled) {
+          if (step.do !== 'fill' || (step.text && !probe.value)) {
             return { status: 'failed', stop: 'fill_unverified', acted: false,
               detail: 'Nothing was typed. Fill the whole date or time in the field’s standard format, or use its picker.' };
           }
-          const value = probe.value;
-          if (target.value !== value) {
-            target.value = value;
+          expected = probe.value;
+        }
+        const identity = fingerprint(target);
+        const ready = () => deepActive() === target && canEdit(target) && fingerprint(target) === identity;
+        if (deepActive() !== target) target.focus({ preventScroll: true });
+        // Focus handlers can redirect input, replace the editor or disable a whole fieldset.
+        if (humanSeq !== seq) return { status: 'not_run', acted: false, interrupted: true };
+        if (!ready() || currentValue(target) !== initial) return { status: 'failed', stop: 'focus_elsewhere', acted: false };
+        edit = { target, expected, date, identity };
+        if (date) {
+          if (initial !== expected) {
+            target.value = expected;
             acted = true;
             target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-            if (target.isConnected && target.value === value) target.dispatchEvent(new Event('change', { bubbles: true }));
           }
-          if (!target.isConnected || target.value !== value || !target.validity.valid) {
-            return { status: 'failed', stop: 'fill_unverified', acted, detail: 'Check the whole date or time before continuing. Do not repeat the edit.' };
-          }
-          effect = 'confirmed';
-          if (acted) evidence = 'value_changed';
-          break;
-        }
-        if (step.do === 'fill') {
+        } else if (step.do === 'fill') {
           insertText(target, step.text, true);
           acted = true;
-          if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) target.dispatchEvent(new Event('change', { bubbles: true }));
-          effect = currentValue(target).replace(/\s+/g, ' ').trim() === step.text.replace(/\s+/g, ' ').trim() ? 'confirmed' : 'unverified';
-          // Read back as asked. A field that already held exactly this changed nothing.
-          if (effect === 'confirmed' && currentValue(target) !== (el ? before.value : undefined)) evidence = 'value_changed';
         } else {
-          const before = currentValue(target);
-          // Chunked so the person can take over mid-way; never splits a surrogate pair.
+          // Recheck the same editor before every chunk, even after a page input handler.
           const chars = Array.from(step.text);
           for (let i = 0; i < chars.length; i += 20) {
-            if (humanSeq !== seq) return { status: 'unknown', acted: true, interrupted: true };
+            if (humanSeq !== seq) return { status: 'unknown', acted, interrupted: true };
+            if (!ready()) return { status: 'failed', stop: 'focus_elsewhere', acted };
             insertText(target, chars.slice(i, i + 20).join(''), false);
             acted = true;
             if (pace === 'calm' && chars.length > 20) await sleep(16);
           }
-          if (humanSeq !== seq) return { status: 'unknown', acted: true, interrupted: true };
-          if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) target.dispatchEvent(new Event('change', { bubbles: true }));
-          effect = currentValue(target).length > before.length ? 'confirmed' : 'unverified';
-          if (effect === 'confirmed') evidence = 'value_changed';
+        }
+        if (acted && humanSeq === seq && ready() && currentValue(target) === expected
+            && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
+          target.dispatchEvent(new Event('change', { bubbles: true }));
         }
         break;
       }
       case 'key': {
         const target = el ?? deepActive() ?? document.body;
+        if (isDisabled(target)) return { status: 'failed', stop: 'disabled', acted: false };
         if (isSecure(target)) return { status: 'not_run', stop: 'secure_field', acted: false };
         if (el && deepActive() !== el) (el as HTMLElement).focus?.({ preventScroll: true });
+        if (el && editable(target) && (deepActive() !== target || !canEdit(target) || changed())) {
+          return { status: 'failed', stop: 'focus_elsewhere', acted: false };
+        }
         pressKey(target, step.key);
         acted = true;
         break;
       }
       case 'select': {
+        if (el && isDisabled(el)) return { status: 'failed', stop: 'disabled', acted: false };
         if (!el) return { status: 'failed', stop: 'not_found', acted: false };
         if (el instanceof HTMLSelectElement) {
           const option = optionMatch(el, step.option);
@@ -845,14 +860,14 @@ export async function act(args: ActArgs): Promise<ActOut> {
         break;
       }
     }
-    if (acted) await watch.settle(pace);
+    if (acted || edit) await watch.settle(pace);
   } finally {
     watch.stop();
   }
 
   const interrupted = humanSeq !== seq;
   const modal = watch.newModal();
-  if (acted && effect === 'unverified') {
+  if (acted && !edit && effect === 'unverified') {
     if (step.do === 'press' || step.do === 'select' || step.do === 'key') {
       effect = watch.changed() || modal ? 'confirmed' : 'noop';
     } else if (watch.changed()) effect = 'confirmed';
@@ -863,6 +878,20 @@ export async function act(args: ActArgs): Promise<ActOut> {
   // Read again after the check's wait: the person may have taken over meanwhile, which is a pause, not a failure.
   if (humanSeq !== seq) return { status: 'ok', effect, acted, interrupted: true };
   if (failedExpect) return { status: 'failed', effect, stop: 'expect_failed', detail: failedExpect, acted, interrupted };
+  // Only the settled editor itself can verify an edit. A changed status line is unrelated.
+  let editor: EditorIdentity | undefined;
+  if (edit && !modal) {
+    const { target, expected, date } = edit;
+    if (!canEdit(target) || currentValue(target) !== expected || (date && target instanceof HTMLInputElement && !target.validity.valid)) {
+      return { status: 'failed', stop: 'fill_unverified', effect: 'unverified', acted };
+    }
+    if (deepActive() !== target || fingerprint(target) !== edit.identity) {
+      return { status: 'failed', stop: 'focus_elsewhere', effect: 'unverified', acted };
+    }
+    editor = { ref: refText(register(target)), fingerprint: edit.identity };
+    effect = 'confirmed';
+    if (before.value !== expected) evidence = 'value_changed';
+  }
   if (modal && !('expect' in step && step.expect)) {
     stop = 'dialog';
     detail = `A dialog opened: ${describe(modal, roleOf(modal) || 'dialog')}`;
@@ -876,6 +905,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
   return {
     status: 'ok', effect, acted, interrupted,
     ...(evidence ? { evidence } : {}),
+    ...(editor ? { editor } : {}),
     navigates: willNavigate(el ?? hit, step),
     ...(stop ? { stop } : {}),
     ...(detail ? { detail } : {}),
