@@ -1635,7 +1635,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         "window_hidden": "The window did not come to the front, so Foveo did not use the pointer.",
         "fill_unverified": "Foveo could not confirm the text went into that field, so it stopped before anything else ran (the field may be empty or hold something else). Look again, or ask the person to fill it. Fresh refs:",
         "target_changed": "What was approved changed or went away while Foveo asked (a menu closed, the control moved or became something else), so Foveo did not act. Look again and run the step afresh. Fresh refs:",
-        "focus_elsewhere": "Keyboard focus moved away from where the plan last worked, so Foveo did not press the key. Target the key at a control, or focus it first. Fresh refs:",
+        "focus_elsewhere": "Check the intended window and field before continuing. Do not retry an edit until you have checked its result. Fresh refs:",
         "would_replace_selection": "Text the plan did not select is selected there, and that key would replace it, so Foveo did not press it. Fresh refs:",
         "removed_text": "That key took text away it was not meant to, so Foveo stopped. Undo may bring it back. Fresh refs:",
     ]
@@ -1743,6 +1743,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         report(.touch(agent: command["agent"] as? String))
         let early = stateLock.withLock { earlyStop.removeValue(forKey: planId) }
         if early == "stop" { gate.stop(byYou: false, .agent) } else if early == "pause" { gate.pauseByAgent() }
+        let initialPauses = gate.observe().pauses
         var cursor = 0
         var stop: (status: String, reason: String, detail: String?, candidates: [String])?
         var pausedAt: Date?
@@ -1831,7 +1832,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         /// Steps whose effect Foveo could not confirm (unverified or sent), shown with the next question asked.
         var unverified = [Int]()
         /// Where the plan last left keyboard focus (fill, type, focus, key), and a selection it made itself.
-        var focusIntent: FocusIntent?
+        var focusIntent: AXUIElement?
+        var destinations = [Int: KeyboardDestination]()
+        var waitingForEditor = false
         var planSelection: SelectionMark?
         /// Menus the plan's own steps opened, by step; the last step that opened one; and, by step, the item a
         /// menu choice approved the step before.
@@ -1998,13 +2001,43 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     name = control
                 }
             }
-            // A key goes where focus is: never somewhere other than where the plan last worked, and never over a
-            // selection the plan did not make. Checked before anyone is asked anything.
-            if verb == "key", let bound,
-               let blocked = Self.onOwner(bound.pid, { keyGuard(step, node: node, bound: bound, intent: focusIntent, selection: planSelection) }) {
-                results[index] = ["i": n, "status": "failed", "reason": blocked.reason]
-                stop = ("stopped", blocked.reason, blocked.detail, [])
-                break
+            if let bound, verb == "key" || verb == "type" {
+                gate.backgroundWork(in: nil)
+                if gate.recentInput, gate.pauseByYou(.key) { continue }
+                if index == 0, destinations[n] == nil { prepareKeyboard(bound, initialPauses: initialPauses) }
+                guard gate.isRunning else { continue }
+                let issue: Outcome? = Self.onOwner(bound.pid) {
+                    guard let focused = keyboardFocus(bound, matching: node == nil ? focusIntent : nil) else {
+                        return focusFailure(bound)
+                    }
+                    let target = node?.element ?? focused
+                    guard owns(target, in: bound) else { return focusFailure(bound) }
+                    if HandsAX.node(target)?.secure == true { return Outcome(status: "not_run", stop: "secure_field") }
+                    if HandsKeys.selects(step.string("key")), HandsKeys.split(step.string("key")).base.lowercased() == "a",
+                       waitingForEditor || bound.bundle == "com.apple.finder" {
+                        guard let role = HandsAX.node(target)?.role, ["textbox", "searchbox", "combobox"].contains(role) else {
+                            return focusFailure(bound, "The rename editor is not ready. Wait for a text field before Select All.")
+                        }
+                    }
+                    if let blocked = selectionGuard(step, element: target, selection: planSelection) {
+                        return Outcome(status: "failed", stop: blocked.reason, detail: blocked.detail)
+                    }
+                    let range = Self.selectedRange(target)
+                    if let previous = destinations[n] {
+                        guard CFEqual(previous.focused, focused), CFEqual(previous.target, target), previous.range == range else {
+                            return focusFailure(bound, "The field or selection changed while the step was waiting.")
+                        }
+                    } else {
+                        destinations[n] = KeyboardDestination(focused: focused, target: target, range: range)
+                    }
+                    return nil
+                }
+                if let issue, let reason = issue.stop {
+                    results[index] = ["i": n, "status": "failed", "reason": reason]
+                    stop = ("stopped", reason, issue.detail, [])
+                    handback = reason == "secure_field"
+                    break
+                }
             }
             // Return sends only where it lands on a composer or a Send default button: read that now.
             var returnWhy: String?
@@ -2134,7 +2167,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 } else if let target = step["target"] as? JSONObject {
                     switch resolve(target, in: bound) {
                     case .node(let found, _):
-                        changed = found.fingerprint != node?.fingerprint
+                        changed = found.fingerprint != node?.fingerprint || node.map { !CFEqual($0.element, found.element) } == true
                         if !changed { node = found }
                     case .failed: changed = true
                     }
@@ -2174,14 +2207,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 stop = ("stopped", "window_resized", nil, [])
                 break
             }
-            // Focus and selection may have moved while the pill asked or the step dwelt: checked again now.
-            if verb == "key", let bound,
-               let blocked = Self.onOwner(bound.pid, { keyGuard(step, node: node, bound: bound, intent: focusIntent, selection: planSelection) }) {
-                results[index] = ["i": n, "status": "failed", "reason": blocked.reason]
-                stop = ("stopped", blocked.reason, blocked.detail, [])
-                break
-            }
-
             let started = Date()
             if let bound { menuWatch.noteStep(window: bound.id) }
             gate.acting.value = 1
@@ -2217,8 +2242,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 // A wait and the pointer gestures keep their own thread (they reach the owner as needed), so
                 // the pill stays live while they run.
                 outcome = verb == "wait" || verb == "assert" || pointer
-                    ? perform(step, node: node, bound: current, pace: pace, settle: settle, backTo: &backTo)
-                    : Self.onOwner(current.pid) { perform(step, node: node, bound: current, pace: pace, settle: settle, backTo: &backTo) }
+                    ? perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle, backTo: &backTo)
+                    : Self.onOwner(current.pid) { perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle, backTo: &backTo) }
             } else {
                 outcome = pause(ms: step["ms"] as? Int ?? 0)
             }
@@ -2268,27 +2293,29 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             // Where the plan's keys go next, and whether a selection there is the plan's own.
             if outcome.status == "ok", let current = bound {
+                if !["wait", "assert", "scroll", "hover"].contains(verb) { waitingForEditor = false }
                 switch verb {
                 case "fill", "type", "focus":
                     if let element = outcome.focus ?? node?.element {
-                        focusIntent = Self.onOwner(current.pid) { FocusIntent.read(element, bundle: current.bundle) }
+                        focusIntent = element
                     }
                     planSelection = nil
                 case "key":
                     let key = step.string("key")
-                    if let element = outcome.focus {
-                        let chrome = focusIntent.map { CFEqual($0.element, element) && $0.chrome } ?? false
-                        focusIntent = Self.onOwner(current.pid) { FocusIntent.read(element, bundle: current.bundle, chrome: chrome) }
-                    }
+                    focusIntent = outcome.focus
+                    waitingForEditor = HandsKeys.split(key).base == "Enter"
                     if HandsKeys.selects(key) {
-                        planSelection = Self.onOwner(current.pid) { HandsAX.focusedElement(pid: current.pid).flatMap(SelectionMark.read) }
+                        planSelection = Self.onOwner(current.pid) {
+                            guard let expected = outcome.focus, let now = keyboardFocus(current), CFEqual(now, expected) else { return nil }
+                            return SelectionMark.read(now)
+                        }
                     } else if HandsKeys.replacesSelection(key) || HandsKeys.types(key) {
                         planSelection = nil
                     }
                 case "select_text":
                     // The plan made this selection: a key right after it may replace it.
                     if let element = node?.element {
-                        focusIntent = Self.onOwner(current.pid) { FocusIntent.read(element, bundle: current.bundle) }
+                        focusIntent = element
                         planSelection = Self.onOwner(current.pid) { SelectionMark.read(element) }
                     }
                 case "wait", "assert", "scroll", "hover": break
@@ -2544,19 +2571,52 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return "Heads-up: step\(sorted.count > 1 ? "s" : "") \(list) couldn't be confirmed"
     }
 
-    /// Where the plan last left keyboard focus, as the pill and the agent read it.
-    struct FocusIntent {
-        let element: AXUIElement
-        let label: String
-        /// A browser's own address or search bar.
-        let chrome: Bool
+    /// Keep the actual AX objects across dwell, an approval and a pause. Another field can
+    /// have exactly the same name, role and value, even within the same document.
+    private struct KeyboardDestination {
+        let focused: AXUIElement
+        let target: AXUIElement
+        let range: String?
+    }
 
-        /// On the owner thread.
-        static func read(_ element: AXUIElement, bundle: String, chrome: Bool? = nil) -> FocusIntent {
-            let node = HandsAX.node(element)
-            return FocusIntent(element: element, label: node.map(HandsMacExecutor.describe) ?? "the field it last used",
-                               chrome: chrome ?? node.map { HandsMacExecutor.browserChrome($0, bundle: bundle) } ?? false)
+    private func owns(_ element: AXUIElement, in bound: Bound) -> Bool {
+        HandsAX.windowID(bound.window) == bound.id && HandsAX.belongs(element, to: bound.window)
+    }
+
+    private func keyboardWindow(_ bound: Bound) -> Bool {
+        guard !liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid,
+              HandsWindows.sheetElements(of: bound.window).isEmpty,
+              let focused = HandsAX.focusedWindow(pid: bound.pid) else { return false }
+        return CFEqual(focused, bound.window) && HandsAX.windowID(focused) == bound.id
+    }
+
+    private func keyboardFocus(_ bound: Bound, matching intended: AXUIElement? = nil) -> AXUIElement? {
+        guard let focused = HandsAX.focusedElement(pid: bound.pid), owns(focused, in: bound),
+              keyboardWindow(bound) else { return nil }
+        if let intended, !CFEqual(focused, intended) {
+            guard owns(intended, in: bound), let role = HandsAX.node(intended)?.role,
+                  ["textbox", "searchbox", "combobox"].contains(role),
+                  HandsAX.isInside(focused, intended, limit: 6) else { return nil }
         }
+        return focused
+    }
+
+    private func focusFailure(_ bound: Bound, _ issue: String = "The intended field does not have keyboard focus.") -> Outcome {
+        let actual = HandsAX.focusedWindow(pid: bound.pid).flatMap(HandsAX.windowID).map { "window:\($0)" } ?? "unknown"
+        return Outcome(status: "failed", stop: "focus_elsewhere",
+                       detail: "Target window:\(bound.id), keyboard window: \(actual). \(issue)")
+    }
+
+    /// A visible window can be behind another document. Only try to raise it at the
+    /// beginning of a plan, never in response to a later focus change or a takeover.
+    private func prepareKeyboard(_ bound: Bound, initialPauses: Int64) {
+        guard liveInput, gate.isRunning, !gate.recentInput, gate.observe().pauses == initialPauses,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid,
+              let active = HandsAX.focusedWindow(pid: bound.pid), !CFEqual(active, bound.window),
+              HandsAX.string(active, kAXSubroleAttribute) == "AXStandardWindow",
+              HandsWindows.sheetElements(of: active).isEmpty, HandsWindows.sheetElements(of: bound.window).isEmpty else { return }
+        _ = activateWindow(pid: bound.pid, window: bound.id, element: bound.window,
+                           allowed: { self.gate.isRunning && !self.gate.recentInput && self.gate.observe().pauses == initialPauses })
     }
 
     /// A text selection the plan made itself (select all, Shift with an arrow): the element and its range.
@@ -2603,32 +2663,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
     }
 
-    /// Whether a key may go where focus is now. Nil: it may. On the owner thread.
-    private func keyGuard(_ step: JSONObject, node: HandsNode?, bound: Bound, intent: FocusIntent?, selection: SelectionMark?) -> (reason: String, detail: String)? {
+    /// Never read a selection from whichever document happens to be in front.
+    private func selectionGuard(_ step: JSONObject, element: AXUIElement, selection: SelectionMark?) -> (reason: String, detail: String)? {
         let key = step.string("key")
-        var focused = HandsAX.focusedElement(pid: bound.pid)
-        let holds = { (element: AXUIElement) in focused.map { CFEqual($0, element) || HandsAX.isInside($0, element, limit: 6) } ?? false }
-        if node == nil, let intent, !holds(intent.element) {
-            // A browser's address bar takes Enter only while it is editing: give it focus back and check again.
-            if intent.chrome, HandsKeys.split(key).base == "Enter" {
-                AXUIElementSetAttributeValue(intent.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                Thread.sleep(forTimeInterval: 0.05)
-                focused = HandsAX.focusedElement(pid: bound.pid)
-            }
-            if !holds(intent.element) {
-                let there = focused.flatMap(HandsAX.node).map(Self.describe) ?? "nothing Foveo can read"
-                return ("focus_elsewhere", "Keyboard focus is in \(there), but the plan last worked in \(intent.label). Foveo did not press \(key).")
-            }
-        }
-        guard HandsKeys.replacesSelection(key), let element = node?.element ?? focused else { return nil }
+        guard step.string("do") == "type" || HandsKeys.replacesSelection(key) else { return nil }
         // Return in a one-line field submits it rather than typing over what is selected there.
         let role = HandsAX.string(element, kAXRoleAttribute) ?? ""
         if HandsKeys.split(key).base == "Enter", ["AXTextField", "AXComboBox", "AXSearchField"].contains(role) { return nil }
         let selected = HandsAX.string(element, kAXSelectedTextAttribute) ?? ""
-        guard !selected.isEmpty else { return nil }
+        guard !selected.isEmpty || (Self.selectionRange(element)?.length ?? 0) > 0 else { return nil }
         if let selection, CFEqual(selection.element, element), selection.range == Self.selectedRange(element) { return nil }
         let place = HandsAX.node(element).map(Self.describe) ?? "the focused field"
-        return ("would_replace_selection", "\(selected.count) characters are selected in \(place), and the plan did not select them: \(key) would replace them, so Foveo did not press it.")
+        return ("would_replace_selection", "The plan did not select the text in \(place). This input would replace it.")
     }
 
     /// Closes an open menu on purpose: AXCancel, else Escape sent to the app. Waits briefly until it is gone.
@@ -2642,7 +2688,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         _ = Self.onOwner(bound.pid) { AXUIElementPerformAction(menu, kAXCancelAction as CFString) }
         var end = Date().addingTimeInterval(0.5)
         while showing(), Date() < end { Thread.sleep(forTimeInterval: 0.03) }
-        guard showing(), canPost, let (code, flags) = HandsSynthetic.parse("Escape") else { return }
+        guard showing(), canPost, let (code, flags) = HandsSynthetic.parse("Escape"),
+              Self.onOwner(bound.pid, { keyboardWindow(bound) }), gate.isRunning else { return }
         if let down = synthetic.key(code, down: true, flags: flags) { post(down, pid: bound.pid) }
         if let up = synthetic.key(code, down: false, flags: flags) { post(up, pid: bound.pid) }
         end = Date().addingTimeInterval(0.4)
@@ -3086,12 +3133,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private func axDone(_ error: AXError) -> Bool { error == .success || error == .cannotComplete }
 
-    private func perform(_ step: JSONObject, node: HandsNode?, bound: Bound, pace: String, settle: HandsSettle, backTo: inout String?) -> Outcome {
+    private func perform(_ step: JSONObject, node: HandsNode?, destination: KeyboardDestination?, bound: Bound, pace: String, settle: HandsSettle, backTo: inout String?) -> Outcome {
         let settleTime = Self.settleQuiet(pace: pace)
         let verb = step.string("do")
         // A disabled control refuses; a gallery tile SwiftUI reports as disabled still selects and opens.
         if let node, node.refuses, ["press", "fill", "type", "select", "toggle", "key"].contains(verb) {
             return Outcome(status: "failed", stop: "disabled")
+        }
+        if let node, ["fill", "focus", "select_text"].contains(verb) {
+            guard owns(node.element, in: bound) else { return focusFailure(bound) }
+            if !HandsWindows.sheetElements(of: bound.window).isEmpty { return Outcome(status: "failed", stop: "dialog") }
         }
         switch verb {
         case "press":
@@ -3116,58 +3167,74 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "fill":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
             return fill(step.string("text"), into: node, bound: bound, settle: settle, quiet: settleTime)
-        case "type":
-            let text = step.string("text")
-            var element = node?.element
-            if let element { AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
-            else {
-                let app = AXUIElementCreateApplication(bound.pid)
-                HandsAX.setTimeout(app)
-                element = HandsAX.attribute(app, kAXFocusedUIElementAttribute).map { $0 as! AXUIElement }
+        case "type", "key":
+            guard let destination, let current = keyboardFocus(bound), CFEqual(current, destination.focused),
+                  owns(destination.target, in: bound), Self.selectedRange(destination.target) == destination.range,
+                  node.map({ CFEqual($0.element, destination.target) }) ?? true else { return focusFailure(bound) }
+            let element = destination.target
+            if node != nil, !CFEqual(current, element) {
+                guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+                AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             }
-            guard let element else { return Outcome(status: "failed", stop: "not_editable") }
-            if HandsAX.node(element)?.secure == true { return Outcome(status: "not_run", stop: "secure_field") }
-            var typed = insert(text, into: element, bound: bound, settle: settle, quiet: settleTime)
-            typed.focus = element
-            return typed
-        case "key":
-            guard let (code, flags) = HandsSynthetic.parse(step.string("key")) else { return Outcome(status: "failed", stop: "step_failed") }
-            if let node {
-                AXUIElementSetAttributeValue(node.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                // A key goes to whatever has focus: if the target would not take it, nothing is sent.
-                guard Self.holdsFocus(node.element, pid: bound.pid) else {
-                    return Outcome(status: "failed", stop: "focus_elsewhere",
-                                   detail: "\(Self.describe(node).prefix(1).uppercased() + Self.describe(node).dropFirst()) did not take keyboard focus, so Foveo did not press \(step.string("key")).")
-                }
+            guard let focusedBefore = keyboardFocus(bound, matching: element), let field = HandsAX.node(focusedBefore) else {
+                return focusFailure(bound)
             }
-            let app = AXUIElementCreateApplication(bound.pid)
-            HandsAX.setTimeout(app)
-            if let focused = HandsAX.attribute(app, kAXFocusedUIElementAttribute), HandsAX.node(focused as! AXUIElement)?.secure == true {
-                return Outcome(status: "not_run", stop: "secure_field")
+            if field.secure || node?.secure == true { return Outcome(status: "not_run", stop: "secure_field") }
+            let mine = stateLock.withLock { stepSelection }
+            if let blocked = selectionGuard(step, element: focusedBefore, selection: mine) {
+                return Outcome(status: "failed", stop: blocked.reason, detail: blocked.detail)
             }
-            guard canPost else { return Outcome(status: "failed", stop: "needs_accessibility") }
+            if verb == "type" {
+                var typed = insert(step.string("text"), into: focusedBefore, bound: bound, settle: settle, quiet: settleTime)
+                typed.focus = focusedBefore
+                return typed
+            }
             let key = step.string("key")
-            let focusedBefore = HandsAX.focusedElement(pid: bound.pid)
-            let before = HandsObserved.read(pid: bound.pid, window: bound.window)
-            if let down = synthetic.key(code, down: true, flags: flags) { post(down, pid: bound.pid) }
+            guard let (code, flags) = HandsSynthetic.parse(key),
+                  let down = synthetic.key(code, down: true, flags: flags),
+                  let up = synthetic.key(code, down: false, flags: flags) else { return Outcome(status: "failed", stop: "step_failed") }
+            guard canPost else { return Outcome(status: "failed", stop: "needs_accessibility") }
+            let range = Self.selectedRange(focusedBefore)
+            var before = HandsObserved.read(pid: bound.pid, window: bound.window)
+            // The number of windows in the process can change for unrelated reasons.
+            before.windows = nil
+            guard Self.selectedRange(focusedBefore) == range, readyForInput(focusedBefore, bound) else { return focusFailure(bound) }
+            post(down, pid: bound.pid)
             // A press already sent gets its release, whatever happens in between.
-            if let up = synthetic.key(code, down: false, flags: flags) { post(up, pid: bound.pid) }
+            post(up, pid: bound.pid)
             settle.wait(quiet: settleTime)
             // Confirmed only by a change Foveo can read; a key on a canvas is honestly just sent.
             let after = HandsObserved.read(pid: bound.pid, window: bound.window)
+            let nextFocus = keyboardFocus(bound)
+            // A key may open a sheet or close the bound document. The outer loop handles
+            // those transitions. A sibling's changed value is never evidence for a key.
+            guard let nextFocus else {
+                if !Self.closes(step, node), !HandsAX.isGone(bound.window), HandsWindows.sheetElements(of: bound.window).isEmpty,
+                   HandsAX.focusedWindow(pid: bound.pid).map({ !CFEqual($0, bound.window) }) == true {
+                    return focusFailure(bound, "The keyboard window changed after the key was sent. Check its effect.")
+                }
+                var sent = Outcome(effect: "sent")
+                sent.focus = focusedBefore
+                return sent
+            }
             // Text a key took away that it was never meant to (Enter over a selected heading), or a text field a
             // typed character took away: stop, and say so.
-            let fieldGone = HandsKeys.types(key) && before.focusRole == "textbox" && focusedBefore.map(HandsAX.isGone) == true
+            let fieldGone = HandsKeys.types(key) && before.focusRole == "textbox" && HandsAX.isGone(focusedBefore)
             // The plan's own selection, typed over: the text may shrink by what was selected, less what went in.
-            let mine = stateLock.withLock { stepSelection }
-            let replaced = mine.flatMap { mark in focusedBefore.map { CFEqual($0, mark.element) } == true ? mark.length : nil } ?? 0
+            let replaced = mine.flatMap { CFEqual(focusedBefore, $0.element) ? $0.length : nil } ?? 0
             if HandsObserved.removedText(before: before, after: after, key: key, replacing: replaced) || fieldGone {
                 let lost = fieldGone ? "removed the text field it typed in" : "took \((before.valueCount ?? 0) - (after.valueCount ?? 0)) characters out of the text"
                 return Outcome(status: "failed", effect: "removed_text", stop: "removed_text",
                                detail: "\(key) \(lost). Undo may bring it back.", interrupted: !gate.isRunning)
             }
             var out = Outcome.read(HandsObserved.evidence(before: before, after: after), interrupted: !gate.isRunning)
-            out.focus = HandsAX.focusedElement(pid: bound.pid)
+            // Do not adopt another document (or another selection) as the next key's destination.
+            // Tab and Return can intentionally move focus within this same window.
+            let navigation = ["Tab", "Enter", "Escape"].contains(HandsKeys.split(key).base)
+            if !navigation && !CFEqual(nextFocus, focusedBefore) {
+                return focusFailure(bound, "Focus changed after the key was sent. Check its effect before continuing.")
+            }
+            out.focus = navigation ? nextFocus : focusedBefore
             return out
         case "select":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
@@ -3211,7 +3278,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if node.secure { return Outcome(status: "not_run", stop: "secure_field") }
             AXUIElementSetAttributeValue(node.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             settle.wait(quiet: settleTime)
-            var focused = Outcome.read(Self.holdsFocus(node.element, pid: bound.pid) ? "focus_changed" : nil, otherwise: "unverified")
+            var focused = Outcome.read(keyboardFocus(bound, matching: node.element) != nil ? "focus_changed" : nil, otherwise: "unverified")
             focused.focus = node.element
             return focused
         case "wait":
@@ -3282,6 +3349,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             range = found
         }
         var wanted = CFRange(location: range.location, length: range.length)
+        guard readyForInput(node.element, bound) else { return focusFailure(bound) }
         guard let axRange = AXValueCreate(.cfRange, &wanted),
               axDone(AXUIElementSetAttributeValue(node.element, kAXSelectedTextRangeAttribute as CFString, axRange)) else {
             return Outcome(status: "failed", stop: "step_failed", detail: "The field did not take the selection.")
@@ -3303,16 +3371,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func insert(_ text: String, into element: AXUIElement, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
         // One selection replacement, in the app's own undo history. Never repeat a write the app accepted.
         let before = Self.readBack(element)
+        let initialRange = Self.selectedRange(element)
         var expected: String?
         if let before, let range = Self.selectionRange(element), range.location >= 0, range.length >= 0,
            range.location <= before.utf16.count, range.length <= before.utf16.count - range.location {
             expected = (before as NSString).replacingCharacters(in: NSRange(location: range.location, length: range.length), with: text)
         }
         if settable(element, kAXSelectedTextAttribute) {
-            guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+            guard Self.selectedRange(element) == initialRange, readyForInput(element, bound) else { return focusFailure(bound) }
             let accepted = axDone(AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString))
             settle.wait(quiet: quiet)
             let after = Self.readBack(element)
+            guard readyForInput(element, bound) else { return focusFailure(bound, "Focus changed during the edit. Check the result.") }
             if let expected, after == expected { return Outcome.read(after != before ? "value_changed" : nil) }
             if accepted || after != before {
                 if expected == nil, after != before, after?.contains(text) == true { return Outcome.read("value_changed") }
@@ -3321,23 +3391,26 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         guard canPost else { return Outcome(status: "failed", stop: "not_editable") }
         if HandsGuard.secureInputOn { return Outcome(status: "not_run", stop: "secure_input") }
+        guard Self.selectedRange(element) == initialRange else { return focusFailure(bound, "The selection changed before typing.") }
         for chunk in HandsSynthetic.chunks(text) {
             guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
+            guard readyForInput(element, bound) else { return focusFailure(bound, "Typing stopped. Check for a partial edit.") }
             if let down = synthetic.unicode(chunk, down: true) { post(down, pid: bound.pid) }
             if let up = synthetic.unicode(chunk, down: false) { post(up, pid: bound.pid) }
             Thread.sleep(forTimeInterval: 0.008)
         }
         settle.wait(quiet: quiet)
+        guard readyForInput(element, bound) else { return focusFailure(bound, "Focus changed during typing. Check the result.") }
         let after = Self.readBack(element) ?? ""
         if let expected, after != expected { return Outcome(status: "failed", stop: "fill_unverified") }
         return Outcome.read(HandsText.normalized(after).contains(HandsText.normalized(text)) && after != before ? "value_changed" : nil)
     }
 
-    /// The field holds keyboard focus: it is the app's focused element, or that element sits inside it (a web
-    /// field whose inner editor takes focus).
-    static func holdsFocus(_ element: AXUIElement, pid: pid_t) -> Bool {
-        guard let focused = HandsAX.focusedElement(pid: pid) else { return false }
-        return CFEqual(focused, element) || HandsAX.isInside(focused, element, limit: 6)
+    /// Check the exact editor again at each dispatch, including every fallback chunk.
+    private func readyForInput(_ element: AXUIElement, _ bound: Bound) -> Bool {
+        guard let node = HandsAX.node(element), !node.secure,
+              let now = keyboardFocus(bound), CFEqual(element, now) else { return false }
+        return !HandsGuard.secureInputOn && gate.isRunning
     }
 
     /// Inside a web page: an AXWebArea above it.
@@ -3370,71 +3443,62 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         var unverified = Outcome(status: "failed", stop: "fill_unverified", detail: "Foveo filled \(Self.describe(node)) but could not read the text back, so it stopped before anything else ran.")
         unverified.focus = element
-        // A native field in another app can accept one value write without taking keyboard focus.
-        // Never send keys or make a second edit if the host did not confirm this write.
-        if liveInput, !web, !chrome, valueSettable, NSWorkspace.shared.frontmostApplication?.processIdentifier != bound.pid {
-            guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
-            guard axDone(AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)) else { return unverified }
+        // An AX write addressed directly to a native field needs no keyboard activation.
+        // A slow or failed response does not mean the app ignored the edit. Never replay it.
+        if !web, !chrome, valueSettable {
+            if !liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid && keyboardWindow(bound) {
+                gate.backgroundWork(in: nil)
+                if gate.recentInput, gate.pauseByYou(.key) { return Outcome(status: "not_run", interrupted: true) }
+                guard gate.isRunning, owns(element, in: bound) else { return focusFailure(bound) }
+                AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                settle.wait(quiet: quiet)
+            }
+            guard owns(element, in: bound), HandsWindows.sheetElements(of: bound.window).isEmpty,
+                  HandsAX.node(element)?.secure == false, gate.isRunning else { return focusFailure(bound) }
+            _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
             settle.wait(quiet: quiet)
-            return HandsText.exact(Self.readBack(element), text) ? Outcome(effect: "confirmed", evidence: "value_changed") : unverified
+            guard owns(element, in: bound), HandsText.exact(Self.readBack(element), text) else { return unverified }
+            var done = Outcome(effect: "confirmed", evidence: "value_changed")
+            done.focus = element
+            return done
         }
         gate.backgroundWork(in: nil)
         if gate.recentInput, gate.pauseByYou(.key) { return Outcome(status: "not_run", interrupted: true) }
-        // 1. Focus, so the field is in its editing state and the next key lands there.
+        guard keyboardWindow(bound), gate.isRunning, owns(element, in: bound) else { return focusFailure(bound) }
         AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         settle.wait(quiet: quiet)
-        var focused = Self.holdsFocus(element, pid: bound.pid)
-        // 2. Accessibility's own value, where a page or a browser bar will not quietly ignore or undo it.
-        if !web, !chrome, valueSettable {
-            if axDone(AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)) {
-                settle.wait(quiet: quiet)
-                if HandsText.exact(Self.readBack(element), text) {
-                    var done = Outcome(effect: "confirmed", evidence: "value_changed")
-                    done.focus = element
-                    return done
-                }
-            }
-        }
-        // 3. Select everything there and type over it.
-        if !focused {
-            AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-            settle.wait(quiet: quiet)
-            focused = Self.holdsFocus(element, pid: bound.pid)
-        }
+        guard let editor = keyboardFocus(bound, matching: element), readyForInput(editor, bound) else { return focusFailure(bound) }
         let readable = Self.readBack(element)
         let current = readable ?? ""
         var selected = false
-        // Selecting by range needs the text's length: an unreadable field is selected with the keys instead.
+        // Selecting by range needs the text length. An unreadable field needs keyboard selection.
         if readable != nil, settable(element, kAXSelectedTextRangeAttribute) {
             var range = CFRange(location: 0, length: current.utf16.count)
             if let value = AXValueCreate(.cfRange, &range) {
-                selected = axDone(AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value))
+                guard readyForInput(editor, bound), owns(element, in: bound) else { return focusFailure(bound) }
+                let result = AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value)
+                selected = Self.selectedRange(element) == "0:\(current.utf16.count)"
+                if !selected && axDone(result) { return unverified }
             }
         }
-        // Outside a page, Accessibility can replace the selection too.
-        if !web, !chrome, selected, settable(element, kAXSelectedTextAttribute),
-           axDone(AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)) {
+        if !web, !chrome, selected, settable(element, kAXSelectedTextAttribute) {
+            guard readyForInput(editor, bound), owns(element, in: bound) else { return focusFailure(bound) }
+            _ = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
             settle.wait(quiet: quiet)
-            if HandsText.exact(Self.readBack(element), text) {
-                var done = Outcome(effect: "confirmed", evidence: "value_changed")
-                done.focus = element
-                return done
-            }
+            guard owns(element, in: bound), HandsText.exact(Self.readBack(element), text) else { return unverified }
+            var done = Outcome(effect: "confirmed", evidence: "value_changed")
+            done.focus = editor
+            return done
         }
-        // Real keys only into a field that has focus now: anywhere else they would land in whatever does.
-        focused = focused && Self.holdsFocus(element, pid: bound.pid)
-        guard canPost, focused else {
-            if !focused { unverified.detail = "\(Self.describe(node).prefix(1).uppercased() + Self.describe(node).dropFirst()) did not take keyboard focus, so Foveo typed nothing and stopped." }
-            return unverified
-        }
+        guard canPost else { return unverified }
         if HandsGuard.secureInputOn { return Outcome(status: "not_run", stop: "secure_input") }
         let lostFocus = { [self] () -> Outcome? in
-            guard Self.holdsFocus(element, pid: bound.pid) else {
-                unverified.detail = "\(Self.describe(node).prefix(1).uppercased() + Self.describe(node).dropFirst()) lost keyboard focus while Foveo filled it, so it stopped typing."
-                return unverified
+            guard owns(element, in: bound), readyForInput(editor, bound) else {
+                return focusFailure(bound, "Foveo stopped filling the field. Check for a partial edit.")
             }
             return nil
         }
+        if let lost = lostFocus() { return lost }
         if !selected, let (code, flags) = HandsSynthetic.parse("Meta+a") {
             guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
             if let down = synthetic.key(code, down: true, flags: flags) { post(down, pid: bound.pid) }
@@ -3443,6 +3507,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.03)
         }
         if let lost = lostFocus() { return lost }
+        if let readable, !readable.isEmpty, Self.selectedRange(element) != "0:\(readable.utf16.count)" { return unverified }
         if text.isEmpty {
             guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
             if let (code, flags) = HandsSynthetic.parse("Backspace") {
@@ -3459,7 +3524,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
         }
         settle.wait(quiet: quiet)
-        // 4. Read back what the field now holds, every character of it.
+        if let lost = lostFocus() { return lost }
+        // Read back what the field now holds, every character of it.
         guard HandsText.exact(Self.readBack(element), text) else { return unverified }
         var done = Outcome(effect: "confirmed", evidence: "value_changed")
         done.focus = element
@@ -3838,6 +3904,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let want = HandsAX.clean(option).lowercased()
         func matches(_ text: String) -> Bool { text.lowercased() == want }
         if node.axRole == "AXComboBox", settable(node.element, kAXValueAttribute) {
+            guard gate.isRunning, owns(node.element, in: bound) else { return focusFailure(bound) }
             AXUIElementSetAttributeValue(node.element, kAXValueAttribute as CFString, option as CFString)
             settle.wait(quiet: quiet)
             return HandsAX.node(node.element)?.valueText == option ? Outcome(effect: "confirmed", evidence: "value_changed") : Outcome(effect: "noop", stop: "noop")
@@ -3886,6 +3953,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return target == nil
         }
         guard let target else { return Outcome(status: "failed", stop: "not_found", detail: "No option named \"\(HandsAX.clean(option, 40))\".") }
+        guard gate.isRunning, owns(target.element, in: bound) else { return focusFailure(bound) }
         if target.role == "row" || target.role == "cell", settable(target.element, kAXSelectedAttribute) {
             AXUIElementSetAttributeValue(target.element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
         } else {

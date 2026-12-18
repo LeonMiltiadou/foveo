@@ -248,12 +248,31 @@ enum HandsAX {
         return (parent as! AXUIElement)
     }
 
+    static func related(_ element: AXUIElement, _ attributeName: String) -> AXUIElement? {
+        guard let value = attribute(element, attributeName), CFGetTypeID(value as CFTypeRef) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    /// AXWindow on a sheet's child points at the *document*. AXTopLevelUIElement
+    /// distinguishes the sheet. Never resolve a missing owner by role, label or PID alone.
+    static func belongs(_ element: AXUIElement, to window: AXUIElement) -> Bool {
+        if CFEqual(element, window) { return true }
+        if let top = related(element, kAXTopLevelUIElementAttribute), !CFEqual(top, window) { return false }
+        if let owner = related(element, kAXWindowAttribute) { return CFEqual(owner, window) }
+        return isInside(element, window)
+    }
+
+    static func focusedWindow(pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        setTimeout(app)
+        return related(app, kAXFocusedWindowAttribute)
+    }
+
     /// The app's focused element: the one control that has focus, whatever the others report.
     static func focusedElement(pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         setTimeout(app)
-        guard let focused = attribute(app, kAXFocusedUIElementAttribute), CFGetTypeID(focused as CFTypeRef) == AXUIElementGetTypeID() else { return nil }
-        return (focused as! AXUIElement)
+        return related(app, kAXFocusedUIElementAttribute)
     }
 
     /// Context and pop-up menus the app has open now (never its menu bar). macOS puts an open context menu
