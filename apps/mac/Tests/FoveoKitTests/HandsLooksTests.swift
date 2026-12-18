@@ -141,7 +141,7 @@ struct HandsLooksTests {
 
     @Test func multiLineValuesShowTheirBreaks() {
         #expect(HandsAX.cutLines("Dear Sam,\n\nThanks   again", 200).text == #"Dear Sam,\n\nThanks again"#)
-        #expect(HandsAX.cutLines("one\ntwo", 5) == ("one\\…", true))
+        #expect(HandsAX.cutLines("one\ntwo", 5) == ("one…", true))
     }
 
     @Test func unnamedFieldsAreNamedByWhatTheAppSays() {

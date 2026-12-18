@@ -203,7 +203,8 @@ export function resolveTarget(target: Target): Resolved {
   return { ok: false, error: 'ambiguous_target', candidates: candidatesOut(lifted) };
 }
 
-const safe = (text: string) => text.replace(/\[/g, '(').replace(/\]/g, ')').replace(/"/g, "'");
+// Keep quoted values reversible, without letting page text masquerade as a ref.
+const safe = (text: string) => JSON.stringify(text).slice(1, -1).replace(/\[/g, '\\u005b').replace(/\]/g, '\\u005d');
 
 export function valueOf(el: Element, max = 80): string | undefined {
   if (isSecure(el)) return undefined;

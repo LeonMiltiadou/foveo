@@ -926,24 +926,21 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// others report). `truncated` turns true when a value was cut.
     /// `place`: an unnamed text or combo box shows where it sits instead ("(unnamed, in toolbar 'Format')").
     private func line(_ node: HandsNode, ref: String, focused: Bool = false, full: Bool = false, place: String? = nil, truncated: inout Bool) -> String {
-        let quote = { (text: String) in
-            text.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")").replacingOccurrences(of: "\"", with: "'")
-        }
         let limit = Self.valueLimit(full: full)
         let value = node.secure ? nil : node.valueText.flatMap { $0.isEmpty ? nil : $0 }
         // Static text named by its own text shows that text once, at the value's length.
         let textOnly = node.role == "text" && value.map { HandsAX.clean($0) == node.name } == true
-        let shownName: (text: String, cut: Bool) = textOnly ? HandsAX.cutLines(value ?? "", limit) : (HandsAX.cut(node.name, 80).text, false)
-        var text = "\(node.role.isEmpty ? "element" : node.role)\(shownName.text.isEmpty ? "" : " \"\(quote(shownName.text))\"")"
-        if shownName.text.isEmpty, let place { text += " (unnamed, in \(quote(place)))" }
+        let shownName: (text: String, cut: Bool) = textOnly ? HandsAX.cutLines(value ?? "", limit) : (HandsAX.escaped(HandsAX.cut(node.name, 80).text), false)
+        var text = "\(node.role.isEmpty ? "element" : node.role)\(shownName.text.isEmpty ? "" : " \"\(shownName.text)\"")"
+        if shownName.text.isEmpty, let place { text += " (unnamed, in \(HandsAX.escaped(place)))" }
         text += " [\(ref)]"
         if shownName.cut { text += " truncated"; truncated = true }
         if node.secure { return text + " (secure field: value hidden, Foveo will not type here)" }
         if let checked = node.checked { text += checked ? " checked" : " unchecked" }
         else if !textOnly, ["textbox", "searchbox", "combobox", "slider", "spinbutton", "text"].contains(node.role), let value {
             // Line breaks show as a literal \n, so a multi-line field reads as one line here.
-            let shown = ["textbox", "searchbox", "text"].contains(node.role) ? HandsAX.cutLines(value, limit) : HandsAX.cut(value, limit)
-            text += " value=\"\(quote(shown.text))\""
+            let shown = HandsAX.cutLines(value, limit)
+            text += " value=\"\(shown.text)\""
             if shown.cut { text += " truncated"; truncated = true }
         }
         if node.refuses { text += " disabled" }
@@ -1799,6 +1796,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var interrupted = false
         /// What Foveo read that confirms the step (with effect confirmed).
         var evidence: String?
+        /// What the observation can prove, independently of successful dispatch.
+        var verification: String?
         /// What a pointer step landed on: role, name and ref.
         var hit: JSONObject?
         /// The element the step left keyboard focus in (fill, type, focus), for the next untargeted key.
@@ -1851,7 +1850,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         "out_of_bounds": "That point is outside the window. Use 0 to 1 with space normalized, or points inside the window with space window.",
         "occluded": "Something else covers that point (another window, or Foveo's pill). Move it, or choose a point that shows.",
         "window_hidden": "The window did not come to the front, so Foveo did not use the pointer.",
-        "fill_unverified": "Foveo could not confirm the text went into that field, so it stopped before anything else ran (the field may be empty or hold something else). Look again, or ask the person to fill it. Fresh refs:",
+        "fill_unverified": "Foveo could not verify the complete value. Check it before continuing. Fresh refs:",
         "target_changed": "The target moved, changed or disappeared before the action. Look again and check its current position. Fresh refs:",
         "focus_elsewhere": "Check the intended window and field before continuing. Do not retry an edit until you have checked its result. Fresh refs:",
         "would_replace_selection": "Text the plan did not select is selected there, and that key would replace it, so Foveo did not press it. Fresh refs:",
@@ -2554,6 +2553,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 outcome.status = "unknown"
                 outcome.effect = nil
                 outcome.evidence = nil
+                outcome.verification = nil
                 outcome.stop = nil
             }
             // A step that opens a menu: the menu it opened, for the step that chooses in it.
@@ -2636,6 +2636,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if let refNow { entry["ref_now"] = refNow }
             if let effect = outcome.effect { entry["effect"] = effect }
             if outcome.effect == "confirmed", let evidence = outcome.evidence { entry["evidence"] = evidence }
+            if let verification = outcome.verification { entry["verification"] = verification }
             if windowClosed { entry["closed"] = true }
             if let hit = outcome.hit ?? (pointer ? pointerAt?.hits.first?.json : nil) { entry["hit"] = hit }
             if outcome.status == "failed", let reason = outcome.stop { entry["reason"] = String(reason.prefix(64)) }
@@ -2656,6 +2657,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 stop = ("stopped", reason, outcome.detail, [])
                 stopNode = node
                 if reason == "secure_field" || reason == "secure_input" { handback = true }
+                break
+            }
+            if outcome.verification == "focus_moved", n < steps.count {
+                stop = ("stopped", "focus_elsewhere", outcome.detail, [])
                 break
             }
             // An app that opened may first ask the person something: the same ask-first rule as at the start.
@@ -3551,7 +3556,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return click(node, bound: bound, settle: settle, quiet: settleTime)
         case "fill":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
-            return fill(step.string("text"), into: node, bound: bound, settle: settle, quiet: settleTime)
+            let filled = fill(step.string("text"), into: node, bound: bound, settle: settle, quiet: settleTime)
+            return editorResult(filled, field: node, in: bound)
         case "type", "key":
             guard let destination, let current = keyboardFocus(bound), CFEqual(current, destination.focused),
                   owns(destination.target, in: bound), Self.selectedRange(destination.target) == destination.range,
@@ -3570,9 +3576,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return Outcome(status: "failed", stop: blocked.reason, detail: blocked.detail)
             }
             if verb == "type" {
+                if let blocked = Self.componentGuard(node ?? field) { return blocked }
                 var typed = insert(step.string("text"), into: focusedBefore, bound: bound, settle: settle, quiet: settleTime)
                 typed.focus = focusedBefore
-                return typed
+                return editorResult(typed, field: field, in: bound)
             }
             let key = step.string("key")
             guard let (code, flags) = HandsSynthetic.parse(key),
@@ -3583,22 +3590,36 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             var before = HandsObserved.read(pid: bound.pid, window: bound.window)
             // The number of windows in the process can change for unrelated reasons.
             before.windows = nil
+            before.selection = range
             guard Self.selectedRange(focusedBefore) == range, readyForInput(focusedBefore, bound) else { return focusFailure(bound) }
             post(down, pid: bound.pid)
             // A press already sent gets its release, whatever happens in between.
             post(up, pid: bound.pid)
             settle.wait(quiet: settleTime)
             // Confirmed only by a change Foveo can read; a key on a canvas is honestly just sent.
-            let after = HandsObserved.read(pid: bound.pid, window: bound.window)
+            var after = HandsObserved.read(pid: bound.pid, window: bound.window)
             let nextFocus = keyboardFocus(bound)
+            // A Save can replace the editor or move focus. The key has already gone out.
+            // Neither a changed title nor a new responder proves persistence on disk.
+            let save = HandsRules.chord(key) == HandsRules.chord("Meta+s")
+            func movedAfterDispatch() -> Outcome {
+                var moved = focusFailure(bound, "The key was sent before focus moved. Inspect its effect before continuing.")
+                moved.effect = "sent"
+                moved.verification = "focus_moved"
+                if save {
+                    moved.status = "ok"
+                    moved.stop = nil
+                }
+                return moved
+            }
             // A key may open a sheet or close the bound document. The outer loop handles
             // those transitions. A sibling's changed value is never evidence for a key.
             guard let nextFocus else {
                 if !Self.closes(step, node), !HandsAX.isGone(bound.window), HandsWindows.sheetElements(of: bound.window).isEmpty,
-                   HandsAX.focusedWindow(pid: bound.pid).map({ !CFEqual($0, bound.window) }) == true {
-                    return focusFailure(bound, "The keyboard window changed after the key was sent. Check its effect.")
+                   save || HandsAX.focusedWindow(pid: bound.pid).map({ !CFEqual($0, bound.window) }) == true {
+                    return movedAfterDispatch()
                 }
-                var sent = Outcome(effect: "sent")
+                var sent = Outcome(effect: "sent", verification: save ? "dispatch_only" : nil)
                 sent.focus = focusedBefore
                 return sent
             }
@@ -3612,13 +3633,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return Outcome(status: "failed", effect: "removed_text", stop: "removed_text",
                                detail: "\(key) \(lost). Undo may bring it back.", interrupted: !gate.isRunning)
             }
-            var out = Outcome.read(HandsObserved.evidence(before: before, after: after), interrupted: !gate.isRunning)
+            if CFEqual(nextFocus, focusedBefore) { after.selection = Self.selectedRange(nextFocus) }
+            var out = save ? Outcome(effect: "sent", verification: "dispatch_only")
+                : Outcome.read(HandsObserved.evidence(before: before, after: after), interrupted: !gate.isRunning)
             // Do not adopt another document (or another selection) as the next key's destination.
             // Tab and Return can intentionally move focus within this same window.
             let navigation = ["Tab", "Enter", "Escape"].contains(HandsKeys.split(key).base)
             if !navigation && !CFEqual(nextFocus, focusedBefore) {
-                return focusFailure(bound, "Focus changed after the key was sent. Check its effect before continuing.")
+                return movedAfterDispatch()
             }
+            if out.evidence == "value_changed" { out = editorResult(out, field: field, in: bound) }
             out.focus = navigation ? nextFocus : focusedBefore
             return out
         case "select":
@@ -3825,19 +3849,53 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         webBrowsers.contains(bundle) && ["textbox", "searchbox", "combobox"].contains(node.role) && !inWebArea(node.element)
     }
 
-    /// fill, verified: focus the field; outside web pages and browser bars try AXSetValue and read it back;
-    /// then select everything and type it with tagged key events, and read it back again. A value that still
-    /// does not read as the text stops the plan with fill_unverified, never ok: a form must never be sent with
-    /// fields Foveo could not see filled. On the owner thread.
+    /// A successful editor read is local to that editor. Finder may keep showing a
+    /// provisional name indefinitely, or discard it on Escape.
+    private func editorResult(_ result: Outcome, field: HandsNode, in bound: Bound) -> Outcome {
+        guard result.effect == "confirmed", result.evidence == "value_changed",
+              ["textbox", "searchbox", "combobox"].contains(field.role) || bound.bundle == "com.apple.finder" else { return result }
+        var edit = result
+        edit.verification = "editor_only"
+        if bound.bundle == "com.apple.finder", field.role != "searchbox" {
+            edit.effect = "unverified"
+            edit.evidence = nil
+        }
+        return edit
+    }
+
+    /// A day/month spin field can read back the requested number without changing the
+    /// page's date. Do not type into individual parts as if they were whole text fields.
+    private static func componentGuard(_ node: HandsNode, web: Bool? = nil) -> Outcome? {
+        guard web ?? inWebArea(node.element) else { return nil }
+        var current: AXUIElement? = node.element
+        for _ in 0..<8 {
+            guard let here = current else { break }
+            let role = HandsAX.string(here, kAXRoleAttribute) ?? ""
+            if role == "AXWebArea" || role == "AXWindow" { break }
+            if ["AXDateField", "AXTimeField", "AXDateTimeArea", "AXIncrementor"].contains(role)
+                || HandsAX.string(here, "AXARIARole") == "spinbutton"
+                || ((HandsAX.attribute(here, "AXDateTimeComponents") as? NSNumber)?.intValue ?? 0) > 0 {
+                return Outcome(status: "failed", stop: "fill_unverified",
+                               detail: "Nothing was typed. This control exposes a component or stepper. Use the picker and verify the whole value before submitting.",
+                               verification: "component_only")
+            }
+            current = HandsAX.parent(here)
+        }
+        return nil
+    }
+
+    /// Choose a single write path, then read the complete field back. An uncertain write
+    /// stops the plan without retrying. This verifies the editor, never a committed file.
     private func fill(_ text: String, into node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
         let element = node.element
         let web = Self.inWebArea(element)
+        if let blocked = Self.componentGuard(node, web: web) { return blocked }
         let chrome = !web && Self.browserChrome(node, bundle: bound.bundle)
         let valueSettable = settable(element, kAXValueAttribute)
         guard ["textbox", "searchbox", "combobox"].contains(node.role) || valueSettable else {
             return Outcome(status: "failed", stop: "not_editable")
         }
-        var unverified = Outcome(status: "failed", stop: "fill_unverified", detail: "Foveo filled \(Self.describe(node)) but could not read the text back, so it stopped before anything else ran.")
+        var unverified = Outcome(status: "failed", stop: "fill_unverified", detail: "Check \(Self.describe(node)) for a partial edit. The complete text could not be verified.")
         unverified.focus = element
         // An AX write addressed directly to a native field needs no keyboard activation.
         // A slow or failed response does not mean the app ignored the edit. Never replay it.

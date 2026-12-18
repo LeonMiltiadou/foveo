@@ -23,6 +23,12 @@ Run `documentInputStaysInTheBoundWindow` on the built lab host. Give two throwaw
 
 Move focus to B between selection and deletion, while paused and while a test approval is pending. Change only the selection during another approval. Try typing behind a sheet. Require a safe stop in every case. Leave a list focused after Return as if a rename editor were slow to appear. Select All must never reach the list. Check the document itself before retrying any step that may already have sent input.
 
+### Editing, saving and readback
+
+1. In the two-document Mac CI lab, ask Hands to select the text without editing it. Compare the range and contents independently. Fill a draft containing double quotes, an apostrophe, a backslash and a ref-like string. Decode its outline value. Verify the file still contains the earlier text.
+2. Have the disposable app change windows as it handles Save. Read the file and count the Save events. Require one dispatch, no claim of persistence, and no following Delete in either window. Repeat with Save as the last step. It should finish with a notice that focus moved.
+3. In the WebKit CI helper, try filling just the visible day of a composite date. Check the page's event counter and that the next step did not run. In a disposable headless browser profile, test an incomplete date and a whole date through MCP. Compare the DOM value and event log. Require zero changes for the incomplete date and one change for the whole date.
+
 ### Recovery, typing, menus and scrolling (Mac CI lab only)
 
 Use the disposable lab host and its web helper. Never use a personal document.

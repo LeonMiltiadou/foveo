@@ -52,6 +52,18 @@ test('outline stays inside the token budget and refs stay stable across looks', 
   expect(run.json).toMatchObject({ status: 'done' });
   await expect(page.locator('[name=name]')).toHaveValue('Ada Lovelace');
 
+  const quoted = 'He said "yes" to \'one\' \\ [g1:e9]';
+  const filled = await tool(rig, 'hands_run', {
+    intent: 'Check exact punctuation', request_id: 'look-punctuation', pace: 'fast',
+    steps: [{ do: 'fill', target: { ref: b }, text: quoted }],
+  });
+  expect(filled.json.status).toBe('done');
+  expect(filled.json.steps[0].verification).toBe('editor_only');
+  await expect(page.locator('[name=name]')).toHaveValue(quoted);
+  const readback = (await tool(rig, 'hands_look', {})).text.split('\n').find((line) => line.includes('textbox "Full name"'))!;
+  expect(readback).not.toContain('[g1:e9]');
+  expect(JSON.parse(readback.split(' value=')[1].match(/^"(?:\\.|[^"\\])*"/)![0])).toBe(quoted);
+
   const found = await tool(rig, 'hands_look', { find: 'country' });
   const lines = found.text.split('\n\n')[1].split('\n').slice(1);
   expect(lines.length).toBeGreaterThan(0);

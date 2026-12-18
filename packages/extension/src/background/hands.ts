@@ -1764,8 +1764,11 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         break;
       }
       // Evidence only with a confirmed effect: what Foveo read that changed, never a guess.
-      const evidence = out.effect === 'confirmed' && out.evidence ? { evidence: out.evidence } : {};
-      const reason = out.stop === 'not_found' || out.stop === 'not_supported' ? { reason: out.stop } : {};
+      const evidence = {
+        ...(out.effect === 'confirmed' && out.evidence ? { evidence: out.evidence } : {}),
+        ...(out.effect === 'confirmed' && ['fill', 'type'].includes(step.do) ? { verification: 'editor_only' as const } : {}),
+      };
+      const reason = out.stop === 'not_found' || out.stop === 'not_supported' || out.stop === 'fill_unverified' ? { reason: out.stop } : {};
       results[index] = {
         i: n, status: out.status, ...(out.effect ? { effect: out.effect } : {}), ...evidence, ms, ...reason,
         ...(out.stop === 'not_found' && out.near?.length ? { near: out.near.map((c) => ({ ...c, ref: frameRef(c.ref, frameId) })) } : {}),

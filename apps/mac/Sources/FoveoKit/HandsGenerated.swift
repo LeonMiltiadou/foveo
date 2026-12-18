@@ -170,6 +170,13 @@ enum HandsEffect: String, Codable, CaseIterable, Sendable {
     case `removedText` = "removed_text"
 }
 
+enum HandsVerification: String, Codable, CaseIterable, Sendable {
+    case `editorOnly` = "editor_only"
+    case `componentOnly` = "component_only"
+    case `dispatchOnly` = "dispatch_only"
+    case `focusMoved` = "focus_moved"
+}
+
 enum HandsEvidence: String, Codable, CaseIterable, Sendable {
     case `valueChanged` = "value_changed"
     case `focusChanged` = "focus_changed"
@@ -181,6 +188,7 @@ enum HandsEvidence: String, Codable, CaseIterable, Sendable {
     case `checkedChanged` = "checked_changed"
     case `windowClosed` = "window_closed"
     case `selectionChanged` = "selection_changed"
+    case `displayChanged` = "display_changed"
     case `targetVisible` = "target_visible"
 }
 
@@ -947,6 +955,7 @@ struct HandsStepResult: Codable, Equatable, Sendable {
     var `ms`: Int?
     var `target`: String?
     var `evidence`: HandsEvidence?
+    var `verification`: HandsVerification?
     var `hit`: HandsHit?
     var `closed`: Bool?
     var `reason`: String?
@@ -961,6 +970,7 @@ struct HandsStepResult: Codable, Equatable, Sendable {
         case `ms` = "ms"
         case `target` = "target"
         case `evidence` = "evidence"
+        case `verification` = "verification"
         case `hit` = "hit"
         case `closed` = "closed"
         case `reason` = "reason"
@@ -1239,6 +1249,7 @@ struct HandsExecutorEvent: Codable, Equatable, Sendable {
     var `why`: String?
     var `unverifiedBefore`: [Int]?
     var `evidence`: HandsEvidence?
+    var `verification`: HandsVerification?
     var `hit`: HandsHit?
     var `refNow`: String?
     var `target`: String?
@@ -1266,6 +1277,7 @@ struct HandsExecutorEvent: Codable, Equatable, Sendable {
         case `why` = "why"
         case `unverifiedBefore` = "unverified_before"
         case `evidence` = "evidence"
+        case `verification` = "verification"
         case `hit` = "hit"
         case `refNow` = "ref_now"
         case `target` = "target"

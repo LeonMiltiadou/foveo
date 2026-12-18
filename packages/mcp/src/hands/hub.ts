@@ -747,6 +747,7 @@ export class HandsHub {
         i: input.step, status: input.status, ...(input.effect ? { effect: input.effect } : {}), ...(input.ms !== undefined ? { ms: input.ms } : {}),
         ...(input.target ? { target: input.target } : {}),
         ...(input.evidence ? { evidence: input.evidence } : {}),
+        ...(input.verification ? { verification: input.verification } : {}),
         ...(input.hit ? { hit: input.hit } : {}),
         ...(input.ref_now ? { ref_now: input.ref_now } : {}),
         ...(input.closed ? { closed: true } : {}),

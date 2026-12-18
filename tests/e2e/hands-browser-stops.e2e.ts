@@ -195,3 +195,31 @@ test('a ref whose control changed is never taken as gone', async () => {
   expect(statuses(unknown.json)).not.toEqual(['ok']);
   await page.close();
 });
+
+test('a day alone cannot clear or commit a date, and a full edit fires one change', async () => {
+  const page = await openLab(rig, 'form.html');
+  await page.evaluate(() => {
+    const date = document.createElement('input');
+    date.type = 'date';
+    date.setAttribute('aria-label', 'Visit date');
+    date.value = '2025-08-01';
+    date.dataset.log = '';
+    for (const kind of ['input', 'change']) date.addEventListener(kind, () => { date.dataset.log += kind + ' ' + date.value + '|'; });
+    document.body.prepend(date);
+  });
+  const date = page.getByLabel('Visit date');
+  const fill = (text: string) => tool(rig, 'hands_run', {
+    intent: 'Set a visit date', request_id: 'date-' + text, pace: 'fast',
+    steps: [{ do: 'fill', target: { role: 'textbox', name: 'Visit date' }, text }, { do: 'wait', ms: 1 }],
+  });
+  const partial = await fill('24');
+  expect(partial.json.reason).toBe('fill_unverified');
+  expect(statuses(partial.json)).toEqual(['failed', 'not_run']);
+  await expect(date).toHaveValue('2025-08-01');
+  await expect(date).toHaveAttribute('data-log', '');
+  const whole = await fill('2025-08-24');
+  expect(whole.json.status).toBe('done');
+  expect(whole.json.steps[0].verification).toBe('editor_only');
+  await expect(date).toHaveValue('2025-08-24');
+  await expect(date).toHaveAttribute('data-log', 'input 2025-08-24|change 2025-08-24|');
+});

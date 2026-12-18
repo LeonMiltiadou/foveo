@@ -600,6 +600,30 @@ export async function act(args: ActArgs): Promise<ActOut> {
         }
         if (isSecure(target)) return { status: 'not_run', stop: 'secure_field', acted: false };
         if (!el) bracket(target);
+        // A date segment is not a complete value. Validate off the page first:
+        // assigning an invalid date to a live input would silently clear it.
+        if (target instanceof HTMLInputElement && ['date', 'month', 'week', 'time', 'datetime-local'].includes(target.type)) {
+          const probe = document.createElement('input');
+          probe.type = target.type;
+          probe.value = step.text;
+          if (step.do !== 'fill' || (step.text && !probe.value) || target.readOnly || target.disabled) {
+            return { status: 'failed', stop: 'fill_unverified', acted: false,
+              detail: 'Nothing was typed. Fill the whole date or time in the field’s standard format, or use its picker.' };
+          }
+          const value = probe.value;
+          if (target.value !== value) {
+            target.value = value;
+            acted = true;
+            target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+            if (target.isConnected && target.value === value) target.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          if (!target.isConnected || target.value !== value || !target.validity.valid) {
+            return { status: 'failed', stop: 'fill_unverified', acted, detail: 'Check the whole date or time before continuing. Do not repeat the edit.' };
+          }
+          effect = 'confirmed';
+          if (acted) evidence = 'value_changed';
+          break;
+        }
         if (step.do === 'fill') {
           insertText(target, step.text, true);
           acted = true;
