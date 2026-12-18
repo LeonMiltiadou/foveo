@@ -4874,8 +4874,33 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         let viewport = window.intersection(frame)
         guard viewport.height > 8, viewport.width > 8 else { return changed }
-        let point = CGPoint(x: viewport.midX, y: viewport.midY)
-        guard Self.onDisplay(point) else { return Outcome(status: "failed", stop: "off_display") }
+        // A wheel over a nested list can move its rows while the document stays
+        // still. Avoid those bounds, and track the container itself, never its rows.
+        func nested(_ item: HandsNode) -> Bool {
+            ["AXScrollArea", "AXScrollBar", "AXWebArea", "AXList", "AXTable", "AXOutline", "AXGrid"].contains(item.axRole)
+        }
+        var excluded = [CGRect]()
+        var content = [HandsNode]()
+        HandsAX.walk(page, budget: 0.15, maxNodes: 300) { item, depth, _ in
+            guard depth > 0 else { return true }
+            let container = nested(item)
+            if let rect = item.frame, rect.height > 1, rect.width > 1, viewport.intersects(rect) {
+                if container { excluded.append(rect.insetBy(dx: -2, dy: -2)) }
+                if content.count < 12, !item.secure,
+                   container || ["text", "heading", "button", "link", "img", "textbox"].contains(item.role) {
+                    content.append(item)
+                }
+            }
+            return !container
+        }
+        let points = [(0.5, 0.5), (0.5, 0.125), (0.5, 0.875), (0.125, 0.5), (0.875, 0.5)].map { x, y in
+            CGPoint(x: viewport.minX + viewport.width * x, y: viewport.minY + viewport.height * y)
+        }
+        let blocked = Outcome(status: "failed", stop: "occluded",
+                              detail: "There is no clear page scroll point outside other controls. Try scrolling to a named item.")
+        guard let point = points.first(where: { point in
+            Self.onDisplay(point) && !excluded.contains(where: { $0.contains(point) })
+        }) else { return blocked }
         clearPath(HandsPillPlacement.keepOut(target: CGRect(origin: point, size: .zero), path: [point], window: window))
         func samePage() -> Bool {
             keyboardWindow(bound) && windowFrame(bound) == window && owns(page, in: bound)
@@ -4887,7 +4912,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             var current = hit
             for _ in 0..<64 {
                 if CFEqual(current, page) { return hit }
-                guard let item = HandsAX.node(current), !item.secure, item.axRole != "AXWebArea",
+                guard let item = HandsAX.node(current), !item.secure, !nested(item),
                       !["spinbutton", "slider", "combobox", "textbox", "searchbox"].contains(item.role),
                       let parent = HandsAX.parent(current) else { return nil }
                 current = parent
@@ -4897,8 +4922,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // Chromium answers a hit test from its cache while asking the renderer
         // asynchronously. After a scroll, wait for two matching reads on this
         // same page before sampling content. No input is sent while waiting.
-        let blocked = Outcome(status: "failed", stop: "occluded",
-                              detail: "The middle of the page is not clear to scroll. Try scrolling to a named item.")
         guard var hit = surface() else { return blocked }
         let until = ProcessInfo.processInfo.systemUptime + 0.25
         while true {
@@ -4914,16 +4937,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             hit = next
         }
-        var anchors = [(HandsNode, CGFloat)]()
-        HandsAX.walk(page, budget: 0.15, maxNodes: 300) { item, _, _ in
-            guard anchors.count < 12 else { return false }
-            if item.axRole == "AXWebArea", !CFEqual(item.element, page) { return false }
-            if let rect = item.frame, rect.height > 1, rect.width > 1, viewport.intersects(rect),
-               ["text", "heading", "button", "link", "img", "textbox"].contains(item.role), !item.secure {
-                anchors.append((item, rect.midY))
-            }
-            return true
+        func position(_ node: HandsNode) -> CGFloat? {
+            guard let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
+                  HandsAX.isInside(node.element, page) else { return nil }
+            return fresh.frame?.midY
         }
+        let anchors = content.compactMap { item in position(item).map { (item, $0) } }
         guard !anchors.isEmpty else {
             return Outcome(status: "failed", stop: "not_visible", detail: "There is no readable page content to track. Try scrolling to a named item.")
         }
@@ -4948,11 +4967,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             settle.wait(quiet: max(quiet, 0.06), cap: 0.2)
             guard gate.isRunning, gate.observe().pauses == pauses else { return Outcome(status: "unknown", interrupted: true) }
             guard samePage() else { return changed }
-            let positions: [CGFloat?] = anchors.map { node, _ in
-                guard let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
-                      HandsAX.isInside(node.element, page) else { return nil }
-                return fresh.frame?.midY
-            }
+            let positions = anchors.map { position($0.0) }
             if previous == positions, zip(anchors, positions).contains(where: { anchor, position in
                 guard let position else { return false }
                 return down ? position < anchor.1 - 1 : position > anchor.1 + 1

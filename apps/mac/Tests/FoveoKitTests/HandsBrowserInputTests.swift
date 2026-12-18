@@ -423,13 +423,14 @@ struct HandsBrowserInputTests {
     }
 
     @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
-                   "Real input only to a disposable browser in Mac CI"), .timeLimit(.minutes(1)))
-    func movementInsideAListDoesNotConfirmPageDown() async throws {
-        let initial = "page-still|list-still|0"
+                   "Real input only to a disposable browser in Mac CI"), .timeLimit(.minutes(1)), arguments: [false, true])
+    func movementInsideAListDoesNotConfirmPageDown(fillsPage: Bool) async throws {
+        let initial = "page-still|list-still|0|0"
         try await withChrome(initial: initial, html: """
         <!doctype html><meta charset="utf-8">
         <style>body {margin:0; height:300vh} header {height:20vh}
-        ul {height:55vh; overflow:auto; margin:0; padding:0} li {height:10vh}</style>
+        ul {height:55vh; overflow:auto; margin:0; padding:0} li {height:10vh}
+        \(fillsPage ? "header {display:none} ul {height:100vh}" : "")</style>
         <header>Inventory</header><ul aria-label="Items"></ul><footer>Summary</footer>
         <script>
         const list = document.querySelector('ul');
@@ -438,11 +439,12 @@ struct HandsBrowserInputTests {
           row.textContent = 'Item ' + index;
           list.append(row);
         }
-        let clicks = 0;
+        let clicks = 0, wheels = 0;
         function record() {
           document.title = 'TEST_MARKER' + [scrollY > 0 ? 'page-moved' : 'page-still',
-            list.scrollTop > 0 ? 'list-moved' : 'list-still', clicks].join('|');
+            list.scrollTop > 0 ? 'list-moved' : 'list-still', clicks, wheels].join('|');
         }
+        addEventListener('wheel', () => { wheels++; record(); }, { passive: true });
         addEventListener('scroll', record, true);
         addEventListener('click', () => { clicks++; record(); });
         requestAnimationFrame(record);
@@ -461,16 +463,15 @@ struct HandsBrowserInputTests {
             let result = try await sink.next()
             let first = try #require((result["steps"] as? [JSONObject])?.first)
             let observed = receipt()
-            let moved = observed.hasPrefix("page-moved|list-still|0") && result.string("status") == "done"
-                && first.string("evidence") == "scroll_changed"
-            let stopped = observed.hasPrefix(initial) && result.string("status") == "stopped"
-                && first.string("status") == "failed" && first["evidence"] == nil
-            var path = [String]()
-            HandsAX.walk(window, budget: 0.4) { node, _, parents in
-                if path.isEmpty && node.name == "Item 1" { path = (parents + [node]).map(\.axRole) }
-                return path.isEmpty
+            if fillsPage {
+                #expect(result.string("reason") == "occluded" && first.string("status") == "failed" && first["evidence"] == nil,
+                        "\(observed) \(first)")
+                #expect(observed.hasPrefix(initial), "\(observed)")
+            } else {
+                #expect(result.string("status") == "done" && first.string("evidence") == "scroll_changed",
+                        "\(result.string("context").prefix(240)) \(observed) \(first)")
+                #expect(observed.hasPrefix("page-moved|list-still|0|1"), "\(observed)")
             }
-            #expect(moved || stopped, "\(observed) \(first) \(path)")
         }
     }
 
