@@ -116,6 +116,7 @@ class Loopback {
       const steps = cmd.plan.steps.map((step, index) => step.target?.ref
         ? { i: index + 1, resolved: 'now', tier: 'write', ref: step.target.ref, fingerprint: `v1:${step.target.ref}` }
         : { i: index + 1, resolved: 'late', tier: 'unknown', ...(step.target?.name === 'Nowhere' ? { missing: true } : {}) });
+      if (cmd.plan.steps[0].target?.name === 'Password') steps[0] = { i: 1, tier: 'blocked', resolved: 'now', reason: 'secure_field' };
       if (cmd.plan.steps[0].app === 'Terminal') steps[0].app_approval = 'Terminal asks before first use in this session.';
       await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, steps } });
     } else if (cmd.kind === 'run') {
@@ -359,6 +360,7 @@ try {
   }, 'stopped plan');
   const stopEnded = Date.now() - stopAt;
   assert.equal(settled.status, 'stopped');
+  assert.equal(settled.ok, false, 'a stopped plan is not a successful run');
   assert(stopEnded < 500, `the running plan took ${stopEnded}ms to end after stop`);
   assert.equal((await api('GET', '/v1/hands/plans/p_nope', tokens.read)).status, 404);
   check('busy_and_stop');
@@ -368,6 +370,7 @@ try {
   const closed = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-external'));
   assert.equal(closed.body.status, 'denied', JSON.stringify(closed.body));
   assert.equal(closed.body.reason, 'no_decider');
+  assert.equal(closed.body.ok, false);
   writePolicy({ enabled: true });
   check('external_fails_closed');
 
@@ -420,6 +423,21 @@ try {
   const runSchema = listed.tools.find((t) => t.name === 'hands_run').inputSchema;
   assert.equal(runSchema.properties.steps.items.$ref, '#/$defs/Step');
   assert.ok(runSchema.$defs.Target && JSON.stringify(runSchema).length < 20000);
+  const beforePassword = mac.runs;
+  const password = [{ do: 'fill', target: { role: 'textbox', name: 'Password' }, text: 'unused' }];
+  const refused = await api('POST', '/v1/hands/plans?wait=1', tokens.run, desktop(password, { mode: 'run', request_id: 'r-password' }));
+  assert.equal(refused.body.reason, 'secure_field', JSON.stringify(refused.body));
+  assert.equal(refused.body.ok, false);
+  assert.equal(mac.runs, beforePassword);
+  const menu = [{ do: 'menu', path: ['Format', 'Make Plain Text'] }];
+  const menuPreview = await api('POST', '/v1/hands/plans', tokens.run, desktop(menu));
+  assert.equal(menuPreview.body.verdict, 'needs_decision', JSON.stringify(menuPreview.body));
+  assert.equal(menuPreview.body.steps[0].tier, 'submit');
+  assert.deepEqual(menuPreview.body.steps[0].path, menu[0].path);
+  const tabMenu = await api('POST', '/v1/hands/look', tokens.read, { target: 'tab:7', menu_path: [] });
+  assert.equal(tabMenu.status, 400, JSON.stringify(tabMenu.body));
+  const badMenu = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'menu', path: ['Format'] }]));
+  assert.equal(badMenu.status, 400);
   const smile = [
     { do: 'open', app: 'Freeform' },
     { do: 'wait', ms: 800 },

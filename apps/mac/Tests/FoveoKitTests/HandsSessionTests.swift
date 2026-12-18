@@ -475,6 +475,13 @@ enum HandsBarProofs {
                                         headsUp: "Heads-up: steps 2–3 couldn't be confirmed", progress: "4/5",
                                         deadline: Date().addingTimeInterval(9 * 60))
             }, false),
+            ("narrow-application-menu", with {
+                $0.state = .asking
+                $0.asking = HandsAsking(intent: "Change the format of the sample",
+                                        what: "choose Format › Make Plain Text in TextEdit",
+                                        why: "Menu commands can change this document or the whole app. Check the command before allowing it.",
+                                        progress: "2/3", deadline: Date().addingTimeInterval(9 * 60))
+            }, false),
             ("asking-menu-countdown", with {
                 $0.state = .asking
                 $0.asking = HandsAsking(intent: "Tidy the board", what: "open the menu and choose \u{201C}Delete\u{201D} in Freeform",

@@ -1018,7 +1018,7 @@ async function preview(command: PreviewCommand): Promise<Record<string, unknown>
   for (const [index, step] of command.plan.steps.entries()) {
     const i = index + 1;
     const target = 'target' in step ? step.target : undefined;
-    if (step.do === 'open' && step.app !== undefined) {
+    if (step.do === 'menu' || (step.do === 'open' && step.app !== undefined)) {
       // Opening an app is for Mac targets: a tab plan that asks for it never starts.
       steps.push({ i, resolved: 'now', tier: 'blocked' });
       continue;
@@ -1043,6 +1043,7 @@ async function preview(command: PreviewCommand): Promise<Record<string, unknown>
     }
     steps.push({
       i, resolved: 'now', tier: tierFor(step, found), ref: target.ref, role: found.role.slice(0, 64) || undefined,
+      ...(found.secure && TYPING.has(step.do) ? { reason: 'secure_field' as const } : {}),
       name: found.name.slice(0, 200), fingerprint: found.fingerprint, ...(opens ? { opens: true } : {}),
     });
   }
@@ -1265,6 +1266,7 @@ async function pill(active: ActivePlan, state: Parameters<HandsPageApi['pill']>[
 function label(step: Step, name?: string): string {
   const q = (text?: string) => (text ? `“${text.length > 40 ? `${text.slice(0, 39)}…` : text}”` : 'here');
   switch (step.do) {
+    case 'menu': return 'Choosing a Mac menu item';
     case 'press': return `Clicking ${q(name)}`;
     case 'fill': return `Filling ${q(name)}`;
     case 'type': return `Typing in ${q(name)}`;
@@ -1581,10 +1583,10 @@ async function run(command: RunCommand, loop: number): Promise<void> {
           name = submit.name || name;
         }
       }
-      if (step.do === 'open' && step.url === undefined) {
+      if (step.do === 'menu' || (step.do === 'open' && step.url === undefined)) {
         // An app opens on the Mac, never from a tab.
         results[index] = { i: n, status: 'failed', reason: 'not_supported' };
-        stop = { status: 'stopped', reason: 'not_supported', detail: 'Opening an app works on Mac targets only. Use surface "mac" (target "mac" or a window: target).' };
+        stop = { status: 'stopped', reason: 'not_supported', detail: 'App launches and application menus work on Mac targets only. Use surface "mac" (target "mac" or a window: target).' };
         break;
       }
       if (step.do === 'open' && (blocked(step.url) || !(HANDS_RULES.openSchemes as readonly string[]).includes(originOf(step.url) ? new URL(step.url!).protocol : ''))) {

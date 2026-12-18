@@ -592,14 +592,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // Just switched on: the page builds its accessibility in a moment.
         if woke, let (element, _) = found { waitForWebArea(element, pid: info.pid) }
         guard let (element, title) = found else {
+            if HandsWindows.presence(info.id, pid: info.pid) == false {
+                desktop.tombstone(info.id)
+                throw Failure(code: "window_closed")
+            }
+            guard Self.onOwner(info.pid, { HandsWindows.respondingWindows(info.pid) != nil }) else {
+                throw Failure(code: "app_not_responding")
+            }
             guard !info.onScreen else { throw Failure(code: "unsupported") }
             if activated || (bringForward && liveInput) {
                 let here = HandsWindows.list().contains { $0.pid == info.pid && $0.onScreen && $0.id != info.id }
-                // Its app came to the front and has no other window here, yet the window is not there: it closed.
-                if !here, NSWorkspace.shared.frontmostApplication?.processIdentifier == info.pid {
-                    desktop.tombstone(info.id)
-                    throw Failure(code: "window_closed")
-                }
                 // macOS kept the app on this desktop: the person can go to the other one from the bar.
                 if here {
                     stateLock.withLock { otherSpacePid = info.pid }
@@ -1146,8 +1148,20 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let beforeSize = windowFrame(bound)?.size
         let maxChars = (input["max_tokens"] as? Int ?? 1200) * 4
         let pictureOnly = input.string("detail") == "image"
-        let result = pictureOnly ? Outline(text: "", partial: false, size: windowFrame(bound)?.size) : outline(bound, scope: scope, find: input["find"] as? String, match: HandsText.Mode(input["match"]),
+        let result: Outline
+        if let path = input["menu_path"] as? [String] {
+            guard scope == nil, input["find"] == nil, !pictureOnly else { throw Failure(code: "invalid_input") }
+            let items = try Self.onOwner(bound.pid) { () -> HandsApplicationMenu.Items in
+                guard keyboardWindow(bound) else { return .failure(Failure(code: "focus_elsewhere")) }
+                return HandsApplicationMenu.choices(pid: bound.pid, path: path)
+            }.get()
+            let lines = items.map { $0.name + ($0.children.isEmpty ? "" : " ›") + ($0.enabled ? "" : " (disabled)") }
+            let text = lines.joined(separator: "\n")
+            result = Outline(text: HandsAX.cap(text, maxChars), partial: text.utf16.count > maxChars, size: beforeSize)
+        } else {
+            result = pictureOnly ? Outline(text: "", partial: false, size: windowFrame(bound)?.size) : outline(bound, scope: scope, find: input["find"] as? String, match: HandsText.Mode(input["match"]),
                              full: input.string("detail") == "full", maxChars: maxChars)
+        }
         var out: JSONObject = ["generation": refsLock.withLock { refs.generation }, "binding": bound.binding, "outline": result.text]
         if result.partial { out["partial"] = true }
         if result.truncated { out["truncated"] = true }
@@ -1245,8 +1259,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case failed(String, candidates: [String])
     }
 
-    private func resolve(_ target: JSONObject, in bound: Bound) -> Resolved {
-        Self.onOwner(bound.pid) { resolveNow(target, in: bound) }
+    private func resolve(_ target: JSONObject, in bound: Bound, includeOffscreen: Bool = false) -> Resolved {
+        Self.onOwner(bound.pid) { resolveNow(target, in: bound, includeOffscreen: includeOffscreen) }
     }
 
     /// The roots a name, value or text target is looked for in: an open menu first (it is on top), then the
@@ -1256,7 +1270,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return resolveRefNow(within, in: bound).map { [$0.element] }
     }
 
-    private func resolveNow(_ target: JSONObject, in bound: Bound) -> Resolved {
+    private func resolveNow(_ target: JSONObject, in bound: Bound, includeOffscreen: Bool = false) -> Resolved {
         if let ref = target["ref"] as? String {
             var now: String?
             switch resolveRefNow(ref, in: bound, rebound: { now = $0 }) {
@@ -1275,7 +1289,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var seen = Set<HandsRefs.AXElementKey>()
         if target["role"] != nil {
             for root in roots {
-                HandsAX.walk(root, budget: 0.4) { node, _, _ in
+                let incomplete = HandsAX.walk(root, budget: 0.4, includeOffscreen: includeOffscreen) { node, _, _ in
                     guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
                     switch grade(node) {
                     case .exact: exact.append(node)
@@ -1284,15 +1298,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     }
                     return true
                 }
+                if includeOffscreen, incomplete { return .failed("not_visible", candidates: []) }
             }
         } else {
             var matches = [(HandsNode, [HandsNode])]()
             for root in roots {
-                HandsAX.walk(root, budget: 0.4) { node, _, parents in
+                let incomplete = HandsAX.walk(root, budget: 0.4, includeOffscreen: includeOffscreen) { node, _, parents in
                     guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
                     if grade(node) != nil { matches.append((node, parents)) }
                     return true
                 }
+                if includeOffscreen, incomplete { return .failed("not_visible", candidates: []) }
             }
             // Keep the deepest matches, lifted to the control that holds them.
             for (node, parents) in matches {
@@ -1501,6 +1517,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let verb = step.string("do")
             if verb == "open" { return ["i": index + 1, "resolved": "now", "tier": openTier(step)] }
             guard Date() < readUntil else { return ["i": index + 1, "resolved": "late", "tier": "unknown"] }
+            if verb == "menu" {
+                var entry: JSONObject = ["i": index + 1, "resolved": "late", "tier": "submit",
+                                         "name": HandsAX.cap(HandsApplicationMenu.title(step))]
+                if let bound, case .failure(let failure) = Self.onOwner(bound.pid, { HandsApplicationMenu.item(pid: bound.pid, step: step) }),
+                   failure.code == "not_found" { entry["missing"] = true }
+                return entry
+            }
             if Self.pointerVerbs.contains(verb) {
                 // The same reading of what is under each point as the run makes before it presses: a point on
                 // Delete in an open context menu asks first here too, and so does one that cannot be read.
@@ -1516,9 +1539,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard let bound, let target = step["target"] as? JSONObject else {
                 return ["i": index + 1, "resolved": "late", "tier": "unknown"]
             }
-            switch resolve(target, in: bound) {
+            switch resolve(target, in: bound, includeOffscreen: verb == "scroll" && step["by"] == nil) {
             case .node(let node, _):
                 var entry: JSONObject = ["i": index + 1, "resolved": "late", "tier": tier(step, node)]
+                if node.secure, entry.string("tier") == "blocked" { entry["reason"] = "secure_field" }
                 // A ref is pinned now; a {role, name} or {text} target is still found again when its step runs.
                 if let ref = target["ref"] as? String {
                     entry["resolved"] = "now"
@@ -1601,6 +1625,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         "unknown_ref": "No look gave that ref. Use a ref from the latest look. Fresh refs:",
         "not_found": "Nothing in the window matches that target. Fresh refs:",
         "window_closed": "The window closed.",
+        "app_not_responding": "The app did not answer. Wait for it to respond, then look at the same window and check for any changes before continuing.",
+        "not_visible": "The item is still outside the visible area or its position cannot be verified. Scroll the containing list and look again.",
         "dialog": "A dialog or sheet opened. The person can answer it; look again afterwards.",
         "secure_field": "That is a password field. Foveo hands it to the person and never types there.",
         "secure_input": "Secure typing is on (a password prompt is open). Foveo hands it to the person and never types there.",
@@ -1634,7 +1660,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         "occluded": "Something else covers that point (another window, or Foveo's pill). Move it, or choose a point that shows.",
         "window_hidden": "The window did not come to the front, so Foveo did not use the pointer.",
         "fill_unverified": "Foveo could not confirm the text went into that field, so it stopped before anything else ran (the field may be empty or hold something else). Look again, or ask the person to fill it. Fresh refs:",
-        "target_changed": "What was approved changed or went away while Foveo asked (a menu closed, the control moved or became something else), so Foveo did not act. Look again and run the step afresh. Fresh refs:",
+        "target_changed": "The target moved, changed or disappeared before the action. Look again and check its current position. Fresh refs:",
         "focus_elsewhere": "Check the intended window and field before continuing. Do not retry an edit until you have checked its result. Fresh refs:",
         "would_replace_selection": "Text the plan did not select is selected there, and that key would replace it, so Foveo did not press it. Fresh refs:",
         "removed_text": "That key took text away it was not meant to, so Foveo stopped. Undo may bring it back. Fresh refs:",
@@ -1657,6 +1683,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "key": return "Pressing \(step.string("key"))"
         case "select": return "Choosing \"\(HandsAX.clean(step.string("option"), 40))\""
         case "toggle": return "Turning\(quoted) \((step["on"] as? Bool ?? true) ? "on" : "off")"
+        case "menu": return "Choosing \(HandsApplicationMenu.title(step))"
         case "scroll": return "Scrolling"
         case "hover": return "Pointing at\(quoted)"
         case "focus": return "Focusing\(quoted)"
@@ -1676,12 +1703,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let what = (name ?? "").isEmpty ? "a control" : "\"\(HandsAX.clean(name ?? "", 40))\""
             return "press \(what) in \(app)"
         }
+        if step.string("do") == "menu" { return "choose \(HandsApplicationMenu.title(step)) in \(HandsAX.clean(app, 60))" }
         let what = label(step, name).replacingOccurrences(of: "Clicking", with: "press").replacingOccurrences(of: "Pressing", with: "press")
         return "\(what.prefix(1).lowercased() + what.dropFirst()) in \(app)"
     }
 
     /// Why a step asks first, in one sentence. `returnWhy`: what a Return key would do here, if it sends.
     private func askWhy(_ step: JSONObject, _ node: HandsNode?, pointerSubmit: String?, returnWhy: String?, hubAsked: Bool) -> String {
+        if step.string("do") == "menu" { return "Menu commands can change this document or the whole app. Check the command before allowing it." }
         if let returnWhy { return returnWhy }
         if pointerSubmit == "" { return "Foveo could not verify what is at this point. Check it before allowing." }
         if pointerSubmit != nil { return "This point may send, pay or delete. Check the target before allowing it." }
@@ -1862,11 +1891,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 // The binding is re-checked before every step.
                 let window = current.window, id = current.id
                 let title: String?? = Self.onOwner(current.pid) {
-                    HandsAX.isGone(window) || HandsAX.windowID(window) != id ? nil : .some(HandsAX.string(window, kAXTitleAttribute))
+                    HandsAX.string(window, kAXRoleAttribute) == nil || HandsAX.windowID(window) != id ? nil : .some(HandsAX.string(window, kAXTitleAttribute))
                 }
                 guard let title else {
-                    desktop.tombstone(id)
-                    stop = ("error", "window_closed", nil, [])
+                    let closed = HandsWindows.presence(id, pid: current.pid) == false
+                    if closed { desktop.tombstone(id) }
+                    let reason = closed ? "window_closed" : "app_not_responding"
+                    results[index] = ["i": n, "status": "failed", "reason": reason]
+                    stop = ("error", reason, nil, [])
                     break
                 }
                 current.title = title ?? current.title
@@ -1892,7 +1924,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
                 if stop != nil { break }
             }
-            if Self.typing.contains(verb) || verb == "fill", HandsGuard.secureInputOn {
+            if Self.typing.contains(verb) || verb == "fill" || verb == "menu", HandsGuard.secureInputOn {
                 stop = ("stopped", "secure_input", nil, [])
                 handback = true
                 break
@@ -1952,8 +1984,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             var node: HandsNode?
             var name: String?
             var refNow: String?
+            if verb == "menu", let bound {
+                switch Self.onOwner(bound.pid, { HandsApplicationMenu.item(pid: bound.pid, step: step) }) {
+                case .success(let item): node = item; name = item.name
+                case .failure(let failure):
+                    results[index] = ["i": n, "status": "failed", "reason": failure.code]
+                    stop = ("stopped", failure.code, "Check the exact, enabled menu path with hands_look and menu_path.", [])
+                }
+                if stop != nil { break }
+            }
             if let bound, let target = step["target"] as? JSONObject {
-                switch resolve(target, in: bound) {
+                switch resolve(target, in: bound, includeOffscreen: verb == "scroll" && step["by"] == nil) {
                 case .failed(let reason, let candidates):
                     var entry: JSONObject = ["i": n, "status": "failed", "reason": reason]
                     var detail: String?
@@ -2001,14 +2042,27 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     name = control
                 }
             }
-            if let bound, verb == "key" || verb == "type" {
+            if let bound, verb == "key" || verb == "type" || verb == "menu" {
                 gate.backgroundWork(in: nil)
                 if gate.recentInput, gate.pauseByYou(.key) { continue }
-                if index == 0, destinations[n] == nil { prepareKeyboard(bound, initialPauses: initialPauses) }
+                if verb != "menu", index == 0, destinations[n] == nil { prepareKeyboard(bound, initialPauses: initialPauses) }
                 guard gate.isRunning else { continue }
                 let issue: Outcome? = Self.onOwner(bound.pid) {
-                    guard let focused = keyboardFocus(bound, matching: node == nil ? focusIntent : nil) else {
+                    guard let focused = keyboardFocus(bound, matching: node == nil || verb == "menu" ? focusIntent : nil) else {
                         return focusFailure(bound)
+                    }
+                    if verb == "menu", let node {
+                        guard let editor = HandsAX.node(focused), !editor.secure, !HandsGuard.secureInputOn else {
+                            return Outcome(status: "not_run", stop: "secure_field")
+                        }
+                        let range = Self.selectedRange(focused)
+                        if let previous = destinations[n] {
+                            guard CFEqual(previous.focused, focused), previous.range == range else { return focusFailure(bound) }
+                            guard CFEqual(previous.target, node.element) else { return Outcome(status: "failed", stop: "target_changed") }
+                        } else {
+                            destinations[n] = KeyboardDestination(focused: focused, target: node.element, range: range)
+                        }
+                        return nil
                     }
                     let target = node?.element ?? focused
                     guard owns(target, in: bound) else { return focusFailure(bound) }
@@ -2165,7 +2219,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     changed = pointerRead(step, bound: bound, bringForward: false, captured: stateLock.withLock { stepImageMap }).signature
                         != pointerAt?.signature
                 } else if let target = step["target"] as? JSONObject {
-                    switch resolve(target, in: bound) {
+                    switch resolve(target, in: bound, includeOffscreen: verb == "scroll" && step["by"] == nil) {
                     case .node(let found, _):
                         changed = found.fingerprint != node?.fingerprint || node.map { !CFEqual($0.element, found.element) } == true
                         if !changed { node = found }
@@ -2197,7 +2251,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let pointer = Self.pointerVerbs.contains(verb)
             let frame = node?.frame.map(Self.cocoa) ?? (pointer ? bound.flatMap(windowFrame).map(Self.cocoa) : nil)
             let description = label(step, name ?? opening?.name)
-            let change = ["fill", "type", "open", "press", "toggle", "select"].contains(verb)
+            let change = ["fill", "type", "open", "press", "toggle", "select", "menu"].contains(verb)
                 || (verb == "key" && !["escape", "esc"].contains(step.string("key").lowercased()))
             acting(intent, description, n, of: steps.count, target: frame, backTo: backTo,
                    note: pointer ? "Foveo is using the pointer" : nil, change: change ? description : nil)
@@ -2429,7 +2483,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             final = ("done", "")
         }
         // An ask-first app nobody allowed is never read back to the agent.
-        let live = bound.flatMap { gone($0) || needsAllow($0.app, bundle: $0.bundle, opened: $0.id != startWindow) ? nil : $0 }
+        let live = bound.flatMap { final.reason == "app_not_responding" || gone($0) || needsAllow($0.app, bundle: $0.bundle, opened: $0.id != startWindow) ? nil : $0 }
         let moved = bound?.id != startWindow
         var context = ""
         if let stop, final.reason == stop.reason {
@@ -2459,7 +2513,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let strip: (Substring) -> String = { $0.replacingOccurrences(of: #"\[g\d+:(f\d+:)?e\d+\]"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
             let seen = Set(before.split(separator: "\n").map(strip))
             let added = now.split(separator: "\n").enumerated().filter { $0.offset > 0 && !seen.contains(strip($0.element)) }.map { String($0.element) }
-            context = added.isEmpty ? "No visible change in the outline." : "Changed in the window:\n" + added.prefix(40).joined(separator: "\n")
+            context = added.isEmpty ? "No new lines in the outline. Check each step’s evidence for value or selection changes." : "Changed in the window:\n" + added.prefix(40).joined(separator: "\n")
         } else if closedWindow, bound == nil {
             context = "The window closed. Open one, or name another target, to carry on."
         } else if moved, bound == nil, plan.string("finish") != "none" {
@@ -2964,9 +3018,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private func gone(_ bound: Bound) -> Bool { Self.onOwner(bound.pid) { HandsAX.isGone(bound.window) } }
 
-    /// Gone, or no longer on screen: a panel an app keeps for reuse (an Open panel) is only hidden when it closes.
+    /// A closed panel can still be cached by the window server. Check both identities.
     private func closed(_ bound: Bound) -> Bool {
-        gone(bound) || !HandsWindows.list().contains { $0.id == bound.id && $0.onScreen }
+        if HandsWindows.list().contains(where: { $0.id == bound.id && $0.pid == bound.pid && $0.onScreen }) { return false }
+        guard let present = HandsWindows.presence(bound.id, pid: bound.pid) else { return false }
+        if !present { return true }
+        // A reusable panel may be ordered out but still have a WindowServer record.
+        // A minimized or stalled window must not count as a successful close.
+        return Self.onOwner(bound.pid) {
+            guard let windows = HandsWindows.respondingWindows(bound.pid) else { return false }
+            return !windows.contains { CFEqual($0, bound.window) || HandsAX.windowID($0) == bound.id }
+        }
     }
 
     /// A step meant to close its window: an app closes it a moment after the key or press lands.
@@ -3145,6 +3207,23 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if !HandsWindows.sheetElements(of: bound.window).isEmpty { return Outcome(status: "failed", stop: "dialog") }
         }
         switch verb {
+        case "menu":
+            guard let destination, case .success(let current) = HandsApplicationMenu.item(pid: bound.pid, step: step),
+                  CFEqual(destination.target, current.element), actions(current.element).contains(kAXPressAction as String) else {
+                return Outcome(status: "failed", stop: "target_changed")
+            }
+            guard HandsAX.string(current.element, kAXTitleAttribute) == current.name,
+                  HandsAX.attribute(current.element, kAXEnabledAttribute) as? Bool == true,
+                  gate.isRunning else { return Outcome(status: "failed", stop: "target_changed") }
+            guard Self.selectedRange(destination.focused) == destination.range,
+                  readyForInput(destination.focused, bound) else { return focusFailure(bound) }
+            let result = AXUIElementPerformAction(current.element, kAXPressAction as CFString)
+            settle.wait(quiet: settleTime)
+            guard result == .success else {
+                return Outcome(status: "failed", stop: result == .cannotComplete ? "app_not_responding" : "target_changed",
+                               detail: "Check the command's effect before trying it again.")
+            }
+            return Outcome(effect: "sent")
         case "press":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
             if actions(node.element).contains(kAXPressAction as String) {
@@ -3252,15 +3331,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return after == on ? Outcome(effect: "confirmed", evidence: "checked_changed") : Outcome(effect: "noop", stop: "noop")
         case "scroll":
             if let node, step["by"] == nil {
-                var moved = false
-                if actions(node.element).contains("AXScrollToVisible") {
-                    _ = AXUIElementPerformAction(node.element, "AXScrollToVisible" as CFString)
-                    settle.wait(quiet: settleTime)
-                    let now = HandsAX.node(node.element)?.frame
-                    moved = now != nil && node.frame != nil && now != node.frame
-                }
-                // Already in view: nothing moved, and nothing needed to.
-                return Outcome.read(moved ? "value_changed" : nil, otherwise: "unverified")
+                return reveal(node, in: bound, settle: settle, quiet: settleTime)
             }
             return scroll(step.string("by"), in: node?.element ?? bound.window, settle: settle, quiet: settleTime)
         case "hover":
@@ -3366,8 +3437,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return out
     }
 
-    /// Text in through Accessibility when the field takes it, else chunked unicode key events posted to the
-    /// app (no activation). Never the clipboard.
+    /// Fall back to keys only when the editor cannot accept a native replacement.
+    /// A partially delivered string must never be replayed.
+    private func postText(_ text: String, editor: AXUIElement, bound: Bound) -> Outcome? {
+        for units in HandsSynthetic.chunks(text) {
+            guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
+            guard let down = synthetic.unicode(units, down: true), let up = synthetic.unicode(units, down: false) else {
+                return Outcome(status: "failed", stop: "fill_unverified")
+            }
+            var sent = [UniChar](repeating: 0, count: units.count), count = 0
+            down.keyboardGetUnicodeString(maxStringLength: sent.count, actualStringLength: &count, unicodeString: &sent)
+            guard count == units.count, sent == units else { return Outcome(status: "failed", stop: "fill_unverified") }
+            guard readyForInput(editor, bound) else { return focusFailure(bound, "Typing stopped. Check for a partial edit.") }
+            post(down, pid: bound.pid)
+            post(up, pid: bound.pid)
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        return nil
+    }
+
     private func insert(_ text: String, into element: AXUIElement, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
         // One selection replacement, in the app's own undo history. Never repeat a write the app accepted.
         let before = Self.readBack(element)
@@ -3379,31 +3467,33 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         if settable(element, kAXSelectedTextAttribute) {
             guard Self.selectedRange(element) == initialRange, readyForInput(element, bound) else { return focusFailure(bound) }
-            let accepted = axDone(AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString))
+            let write = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
             settle.wait(quiet: quiet)
             let after = Self.readBack(element)
             guard readyForInput(element, bound) else { return focusFailure(bound, "Focus changed during the edit. Check the result.") }
             if let expected, after == expected { return Outcome.read(after != before ? "value_changed" : nil) }
-            if accepted || after != before {
-                if expected == nil, after != before, after?.contains(text) == true { return Outcome.read("value_changed") }
+            if write != .attributeUnsupported || after != before {
+                if expected == nil, let before, after == before + text { return Outcome.read("value_changed") }
                 return Outcome(status: "failed", stop: "fill_unverified", detail: "Check the edit before continuing. Foveo did not type it a second time.")
             }
         }
         guard canPost else { return Outcome(status: "failed", stop: "not_editable") }
         if HandsGuard.secureInputOn { return Outcome(status: "not_run", stop: "secure_input") }
         guard Self.selectedRange(element) == initialRange else { return focusFailure(bound, "The selection changed before typing.") }
-        for chunk in HandsSynthetic.chunks(text) {
-            guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
-            guard readyForInput(element, bound) else { return focusFailure(bound, "Typing stopped. Check for a partial edit.") }
-            if let down = synthetic.unicode(chunk, down: true) { post(down, pid: bound.pid) }
-            if let up = synthetic.unicode(chunk, down: false) { post(up, pid: bound.pid) }
-            Thread.sleep(forTimeInterval: 0.008)
-        }
+        if let stopped = postText(text, editor: element, bound: bound) { return stopped }
         settle.wait(quiet: quiet)
         guard readyForInput(element, bound) else { return focusFailure(bound, "Focus changed during typing. Check the result.") }
-        let after = Self.readBack(element) ?? ""
-        if let expected, after != expected { return Outcome(status: "failed", stop: "fill_unverified") }
-        return Outcome.read(HandsText.normalized(after).contains(HandsText.normalized(text)) && after != before ? "value_changed" : nil)
+        let after = Self.readBack(element)
+        if let expected {
+            guard after == expected else { return Outcome(status: "failed", stop: "fill_unverified") }
+            return Outcome.read(after != before ? "value_changed" : nil)
+        }
+        // No selection range on a display. An unreadable receiver proves only dispatch.
+        guard let after else { return before == nil ? Outcome(effect: "sent") : Outcome(status: "failed", stop: "fill_unverified") }
+        guard after == text || after == (before ?? "") + text, after != before else {
+            return Outcome(status: "failed", stop: "fill_unverified", detail: "The field did not confirm the complete text. Check for a partial edit before continuing.")
+        }
+        return Outcome.read("value_changed")
     }
 
     /// Check the exact editor again at each dispatch, including every fallback chunk.
@@ -3515,13 +3605,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if let up = synthetic.key(code, down: false, flags: flags) { post(up, pid: bound.pid) }
             }
         } else {
-            for chunk in HandsSynthetic.chunks(text) {
-                guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
-                if let lost = lostFocus() { return lost }
-                if let down = synthetic.unicode(chunk, down: true) { post(down, pid: bound.pid) }
-                if let up = synthetic.unicode(chunk, down: false) { post(up, pid: bound.pid) }
-                Thread.sleep(forTimeInterval: 0.008)
-            }
+            if let stopped = postText(text, editor: editor, bound: bound) { return stopped }
         }
         settle.wait(quiet: quiet)
         if let lost = lostFocus() { return lost }
@@ -3965,6 +4049,47 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if chosen { return Outcome(effect: "confirmed", evidence: after?.checked != nil ? "checked_changed" : "value_changed") }
         // The app said something changed, but nothing Foveo reads shows the choice.
         return settle.changed ? Outcome(effect: "unverified") : Outcome(effect: "noop", stop: "noop")
+    }
+
+    /// A named scroll promises a usable row. Scroll only the target or its
+    /// enclosing row, and check the same element inside every clipping viewport.
+    private func reveal(_ target: HandsNode, in bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+        func inspect() -> (visible: Bool, action: AXUIElement?)? {
+            guard owns(target.element, in: bound), let item = HandsAX.node(target.element),
+                  item.fingerprint == target.fingerprint, let rect = item.frame, !rect.isEmpty,
+                  var viewport = windowFrame(bound) else { return nil }
+            var current = item
+            var action: AXUIElement?
+            var hidden = false
+            for _ in 0..<64 {
+                if CFEqual(current.element, bound.window) {
+                    let center = CGPoint(x: rect.midX, y: rect.midY)
+                    return (!hidden && viewport.contains(center), action)
+                }
+                if HandsAX.attribute(current.element, "AXHidden") as? Bool == true { hidden = true }
+                if current.axRole == "AXScrollArea" {
+                    guard let frame = current.frame else { return nil }
+                    viewport = viewport.intersection(frame)
+                }
+                if action == nil, (CFEqual(current.element, target.element) || ["AXRow", "AXCell"].contains(current.axRole)),
+                   actions(current.element).contains("AXScrollToVisible") { action = current.element }
+                guard let parent = HandsAX.parent(current.element), let node = HandsAX.node(parent) else { return nil }
+                current = node
+            }
+            return nil
+        }
+        let failure = Outcome(status: "failed", stop: "not_visible")
+        guard let check = inspect() else { return failure }
+        if check.visible { return Outcome.read("target_visible") }
+        guard let action = check.action, owns(action, in: bound), gate.isRunning else { return failure }
+        _ = AXUIElementPerformAction(action, "AXScrollToVisible" as CFString)
+        let deadline = Date().addingTimeInterval(0.75)
+        repeat {
+            settle.wait(quiet: max(quiet, 0.04))
+            guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
+            if inspect()?.visible == true { return Outcome.read("target_visible") }
+        } while Date() < deadline
+        return failure
     }
 
     private func scroll(_ by: String, in element: AXUIElement, settle: HandsSettle, quiet: TimeInterval) -> Outcome {

@@ -3,7 +3,7 @@
 
 export const HANDS_PROTOCOL = 1 as const;
 
-export const HANDS_CAPABILITIES = ["look","plans","preview","plan_hash","stop","events","decisions","request_id","driver_only","session","tidy","select_text","match","image_space","failure_context"] as const;
+export const HANDS_CAPABILITIES = ["look","plans","preview","plan_hash","stop","events","decisions","request_id","driver_only","session","tidy","select_text","match","image_space","failure_context","menu"] as const;
 
 export const HANDS_SCOPES = {
   "hands:read": "Status, look and the event stream",
@@ -22,6 +22,7 @@ export const HANDS_RULES = {
   ],
   "verbTiers": {
     "press": "write",
+    "menu": "submit",
     "fill": "write",
     "type": "write",
     "key": "write",
@@ -293,7 +294,7 @@ export type Tier = "read" | "navigate" | "write" | "submit" | "blocked";
 /** A late-bound target is classified by its label words, and again when it resolves. unknown is only for a point that could not be read. */
 export type PreviewTier = "read" | "navigate" | "write" | "submit" | "blocked" | "unknown";
 
-export type Verb = "press" | "fill" | "type" | "key" | "select" | "toggle" | "scroll" | "hover" | "open" | "focus" | "wait" | "assert" | "click_at" | "drag" | "stroke" | "select_text";
+export type Verb = "press" | "menu" | "fill" | "type" | "key" | "select" | "toggle" | "scroll" | "hover" | "open" | "focus" | "wait" | "assert" | "click_at" | "drag" | "stroke" | "select_text";
 
 export type Surface = "browser" | "mac";
 
@@ -307,8 +308,8 @@ export type StepStatus = "ok" | "failed" | "unknown" | "not_run";
 /** confirmed: a change Foveo can read followed the step, and evidence says which. unverified: an Accessibility action went through but nothing readable changed. sent: real pointer or key input was posted and nothing readable changed, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. removed_text: the step shrank text or removed an element it did not target, so the plan stopped. */
 export type Effect = "confirmed" | "unverified" | "sent" | "noop" | "removed_text";
 
-/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: select_text read back the text it selected. */
-export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "sheet_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed";
+/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: select_text read back the text it selected. target_visible: a named Mac scroll verified the item inside its viewport. */
+export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "sheet_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "target_visible";
 
 /** What a pointer step landed on, read just before it pressed. */
 export type Hit = {
@@ -417,6 +418,15 @@ export type PointTarget = Point | TargetRef | TargetRole | TargetValue | TargetT
 
 /** normalized: 0 to 1 across the window or tab. window: points from its top-left. image: pixels of the latest hands_look image of that window (image_meta gives its size and scale), so a point read off the picture lands where it shows there. */
 export type Space = "normalized" | "window" | "image";
+
+export type MenuLabel = string;
+
+/** Mac only. Choose an exact application menu path in the focused window. Requires approval. */
+export type MenuStep = {
+  do: "menu";
+  path: MenuLabel[];
+  expect?: Expect;
+};
 
 export type PressStep = {
   do: "press";
@@ -546,7 +556,7 @@ export type SelectTextStep = {
   expect?: Expect;
 };
 
-export type Step = PressStep | FillStep | TypeStep | KeyStep | SelectStep | ToggleStep | ScrollStep | HoverStep | OpenStep | FocusStep | WaitStep | AssertStep | ClickAtStep | DragStep | StrokeStep | SelectTextStep;
+export type Step = PressStep | MenuStep | FillStep | TypeStep | KeyStep | SelectStep | ToggleStep | ScrollStep | HoverStep | OpenStep | FocusStep | WaitStep | AssertStep | ClickAtStep | DragStep | StrokeStep | SelectTextStep;
 
 export type StatusInput = {
   /** Include off-screen and tucked Mac windows */
@@ -560,6 +570,8 @@ export type LookCrop = {
 export type LookInput = {
   target?: TargetId;
   scope?: Ref;
+  /** Mac only. List choices in the focused app menu without opening it. Use [] for menu bar labels. */
+  menu_path?: MenuLabel[];
   /** Only show elements whose name or text matches this (by match) */
   find?: string;
   match?: Match;
@@ -671,6 +683,7 @@ export type PreviewStep = {
   ref?: Ref;
   role?: string;
   name?: string;
+  reason?: "secure_field";
   /** Why the Mac will ask for app access before this step */
   app_approval?: string;
   fingerprint?: string;

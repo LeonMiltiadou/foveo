@@ -12,3 +12,5 @@ Act as a developer trying Foveo Hands for the first time with their coding agent
 8. Turn Hands off from the popup. Confirm the tools disappear, the hub shows no executor and no further Hands requests leave the browser. Record the verdict, screenshots of the pill in each state and any friction.
 
 On the canvas, try a pixel before any look with `proof: "on_stop"`. Check that the proof does not become a look. Request `detail: "image"`, resize the viewport and verify an old point stops before drawing. Look again, draw with `proof: "final"`, and inspect the image. Verify masking on the secure form for both picture modes. During a takeover, try session cleanup, confirm Resume stays usable, then resume yourself.
+
+In the isolated form, ask the agent to check an expectation that will fail and inspect the returned status and `ok: false`. Try the fixture password field by ref. Expect `secure_field`, no input and no value in the response.

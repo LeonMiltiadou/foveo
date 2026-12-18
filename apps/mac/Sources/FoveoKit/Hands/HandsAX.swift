@@ -207,13 +207,17 @@ enum HandsAX {
 
     /// Every attribute Hands needs from one element, in one round trip.
     static func node(_ element: AXUIElement) -> HandsNode? {
+        node(element, includeOffscreen: false)
+    }
+
+    private static func node(_ element: AXUIElement, includeOffscreen: Bool) -> HandsNode? {
         var values: CFArray?
         let result = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &values)
         guard result == .success, let array = values as? [Any], array.count == attributes.count else { return nil }
         func at(_ index: Int) -> Any? { isError(array[index]) ? nil : array[index] }
         guard let axRole = at(0) as? String else { return nil }
         let subrole = at(1) as? String ?? ""
-        let visible = at(11) as? [AXUIElement]
+        let visible = includeOffscreen ? nil : at(11) as? [AXUIElement]
         let children = (visible?.isEmpty == false ? visible : nil) ?? at(12) as? [AXUIElement] ?? []
         let titleElement = at(13).flatMap { CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
         let titled = [at(2) as? String, at(3) as? String].contains { !($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -372,7 +376,7 @@ enum HandsAX {
     /// cannot be read (its subtree is skipped) or a subtree cut off by depth also makes it partial, for walks
     /// that must see everything (the password fields to black out).
     @discardableResult
-    static func walk(_ root: AXUIElement, budget: TimeInterval = 0.25, maxNodes: Int = 4000, strict: Bool = false,
+    static func walk(_ root: AXUIElement, budget: TimeInterval = 0.25, maxNodes: Int = 4000, strict: Bool = false, includeOffscreen: Bool = false,
                      visit: (HandsNode, _ depth: Int, _ parents: [HandsNode]) -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(budget)
         var stack: [(AXUIElement, Int, [HandsNode])] = [(root, 0, [])]
@@ -381,7 +385,7 @@ enum HandsAX {
         while let (element, depth, parents) = stack.popLast() {
             if Date() > deadline || count >= maxNodes { return true }
             count += 1
-            guard let node = node(element) else { missed = missed || strict; continue }
+            guard let node = node(element, includeOffscreen: includeOffscreen) else { missed = missed || strict; continue }
             if strict, node.childrenFailed { missed = true }
             guard visit(node, depth, parents) else { continue }
             guard depth < 60 else { missed = missed || (strict && !node.children.isEmpty); continue }
@@ -812,11 +816,22 @@ enum HandsWindows {
         return .missing
     }
 
-    /// The AX window element for a window number, by asking its app.
-    static func element(for id: CGWindowID, pid: pid_t) -> AXUIElement? {
+    /// Independent of the app's AX service. A failed WindowServer read is unknown,
+    /// never evidence of closure. Window numbers alone can be reused by another app.
+    static func presence(_ id: CGWindowID, pid: pid_t) -> Bool? {
+        guard let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]] else { return nil }
+        return info.contains {
+            $0[kCGWindowNumber as String] as? CGWindowID == id && $0[kCGWindowOwnerPID as String] as? pid_t == pid
+        }
+    }
+
+    static func respondingWindows(_ pid: pid_t) -> [AXUIElement]? {
         let app = AXUIElementCreateApplication(pid)
         HandsAX.setTimeout(app)
-        guard let windows = HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
-        return windows.first { HandsAX.windowID($0) == id }
+        return HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement]
+    }
+
+    static func element(for id: CGWindowID, pid: pid_t) -> AXUIElement? {
+        respondingWindows(pid)?.first { HandsAX.windowID($0) == id }
     }
 }

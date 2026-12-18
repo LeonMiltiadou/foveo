@@ -755,6 +755,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if let agent { self.agent = agent }
         let ex: Executor
         do { ex = try pickExecutor(input["target"] as? String) } catch { return done(.failure(error as! HandsError)) }
+        if input["menu_path"] != nil, ex.surface != "mac" {
+            return done(.failure(HandsError(400, "invalid_input", "Application menus require a Mac window.")))
+        }
         send(ex, withAgent(["id": Self.newId("c"), "kind": "look", "input": input], ex), timeoutMs: commandTimeoutMs) { [weak self] result in
             guard let self else { return }
             switch result {
@@ -890,6 +893,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     private func responseView(_ plan: Plan) -> JSONObject {
         var body = view(plan)
+        body["ok"] = !Self.terminal.contains(plan.status) || ["done", "previewed"].contains(plan.status)
         if let proof = lastProof, proof.id == plan.planId {
             body.merge(proof.fields) { value, _ in value }
         }
@@ -915,6 +919,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     var entry: JSONObject = ["i": index + 1, "do": step.string("do"),
                                              "resolved": resolved?["resolved"] ?? "late", "tier": resolved?["tier"] ?? "unknown"]
                     if let target = step["target"] { entry["target"] = target }
+                    if let path = step["path"] { entry["path"] = path }
+                    if resolved?.string("tier") == "blocked", resolved?.string("reason") == "secure_field" { entry["reason"] = "secure_field" }
                     if let why = resolved?["app_approval"] { entry["app_approval"] = why }
                     if resolved?["missing"] as? Bool == true { entry["missing"] = true }
                     if resolved?["opens"] as? Bool == true { entry["opens"] = true }
@@ -960,6 +966,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let everyPlan = policy.string("approval") == "external" && policy.string("decide_on") == "every_plan"
         plan.verdict = denied || (plan.preview?.contains { $0.string("tier") == "blocked" } ?? false) ? "blocked"
             : everyPlan || plan.askAll || sensitive || plan.preview?.contains(where: { $0["app_approval"] != nil }) == true ? "needs_decision" : "runnable"
+        if plan.preview?.contains(where: { $0.string("reason") == "secure_field" }) == true { plan.reason = "secure_field" }
         if denied { plan.reason = origin != nil && HandsRules.originMatches(origin, policy["deny_origins"] as? [String] ?? []) ? "denied_origin" : "denied_app" }
     }
 
@@ -977,12 +984,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             body["expected_plan_hash"] = plan.expectedPlanHash ?? NSNull()
             return (409, body)
         }
-        var body = responseView(plan)
+        let body = responseView(plan)
         if ["running", "paused", "stopping"].contains(plan.status) {
-            body["ok"] = true
             return (202, body)
         }
-        body["ok"] = plan.status != "error"
         return (200, body)
     }
 
@@ -1461,8 +1466,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
         if let planMatch, method == "GET", planMatch.output.2 == nil {
             try need(principal, .handsRun, .handsRead)
-            var body = try sync { try getPlan(String(planMatch.output.1)) }
-            body["ok"] = true
+            let body = try sync { try getPlan(String(planMatch.output.1)) }
             return .response(Self.response(200, body))
         }
         // Ending a session always works, like a stop, even after Hands was turned off.
