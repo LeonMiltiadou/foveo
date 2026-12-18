@@ -3206,9 +3206,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return out
     }
 
-    /// The front on-screen window of those processes that Foveo may bind, once it shows. Confirmed when it is
-    /// plainly what the open brought: for an app, its app is frontmost; for a URL, the window is new or its
-    /// title changed. Unconfirmed at the deadline, the front bindable window is returned as such.
     /// Prefer a browser window with a real tab strip or page to a transient
     /// panel. Never choose past a modal prompt or operate on its controls.
     private func openCandidates(_ pids: Set<pid_t>) throws -> [HandsWindows.Info] {
@@ -3243,28 +3240,50 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return pages + other
     }
 
+    /// For an app open, prefer the focused document. A floating panel or the
+    /// previous key window can still lead the window server's stacking order.
+    /// URL opens instead need evidence of a new window or changed title.
     private func frontWindow(of pids: Set<pid_t>, before: [CGWindowID: String?]?, timeout: TimeInterval) throws -> (bound: Bound, confirmed: Bool)? {
         let end = Date().addingTimeInterval(timeout)
         var fallback: Bound?
         while gate.isRunning && !gate.recentInput {
             let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
-            // Every eligible window in turn: one AX cannot reach never hides the next.
-            for info in try openCandidates(pids) {
+            var candidates = try openCandidates(pids)
+            var focused: AXUIElement?
+            let openedPID = frontmost.flatMap { pids.contains($0) ? $0 : nil } ?? (pids.count == 1 ? pids.first : nil)
+            if before == nil, let pid = openedPID {
+                let active = Self.onOwner(pid) {
+                    HandsAX.focusedWindow(pid: pid).flatMap { element in
+                        HandsAX.windowID(element).map { (id: $0, element: element) }
+                    }
+                }
+                if let active, let match = candidates.first(where: { $0.pid == pid && $0.id == active.id }) {
+                    candidates = [match]
+                    focused = active.element
+                }
+            }
+            for info in candidates {
                 guard let bound = try? bind("window:\(info.id)", bringForward: false) else { continue }
+                if let focused {
+                    // Do not keep a stale fallback if focus changed during binding.
+                    guard CFEqual(focused, bound.window), Self.onOwner(bound.pid, {
+                        HandsAX.focusedWindow(pid: bound.pid).map { CFEqual($0, focused) } == true
+                    }) else { continue }
+                }
                 fallback = fallback ?? bound
                 let confirmed: Bool
                 if let before {
                     // New since the open, or a window whose known title changed. A window that existed with
                     // no readable title stays unconfirmed.
                     let now: String? = Self.onOwner(bound.pid) { HandsAX.string(bound.window, kAXTitleAttribute) }
-                    let front = frontmost.map(pids.contains) ?? false
+                    let front = frontmost == bound.pid
                     switch before[info.id] {
                     case .none: confirmed = front
                     case .some(.none): confirmed = false
                     case .some(.some(let title)): confirmed = front && now != nil && now != title
                     }
                 } else {
-                    confirmed = frontmost.map(pids.contains) ?? false
+                    confirmed = frontmost == bound.pid && (focused != nil || candidates.count == 1)
                 }
                 if confirmed { return (bound, true) }
             }

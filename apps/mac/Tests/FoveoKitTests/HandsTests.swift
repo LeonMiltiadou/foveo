@@ -650,6 +650,7 @@ struct HandsTests {
         let results = try await lab(["handback"])
         let run = try #require(results["handback"])
         #expect(run["error"] == nil, "\(run)")
+        #expect(run["allow_work"] as? Bool == true && run["switch_work"] as? Bool == true, "\(run)")
         #expect(run["allow_ask"] as? Bool == true && run["allow_front"] as? Bool == true, "\(run)")
         #expect(run.string("allow_status") == "done" && run["allow_selection"] as? Int == 4, "\(run)")
         #expect(run["allow_returned"] as? Bool == true && run["work_only"] as? Bool == true, "\(run)")
