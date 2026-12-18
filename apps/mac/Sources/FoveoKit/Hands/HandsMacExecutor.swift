@@ -943,6 +943,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             text += " value=\"\(shown.text)\""
             if shown.cut { text += " truncated"; truncated = true }
         }
+        if node.selected { text += " selected" }
         if node.refuses { text += " disabled" }
         if focused { text += " focused" }
         return text
@@ -969,6 +970,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// What one outline is being built with: the app's focused element, and how much static text is in.
     private final class OutlineState {
         let focused: AXUIElement?
+        var listedFocus = false
         /// A web browser's window: its tab strip folds sooner.
         let browser: Bool
         let match: HandsText.Mode
@@ -1017,8 +1019,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard let child = HandsAX.node(element) else { return }
             if child.role == "tab" {
                 count += 1
-                let selected = (child.value as? NSNumber)?.intValue == 1 || (HandsAX.attribute(element, kAXSelectedAttribute) as? Bool) == true
-                if selected, active == nil { active = child.name }
+                if child.selected, active == nil { active = child.name }
             } else if depth < 1, ["AXGroup", "AXScrollArea", "AXList"].contains(child.axRole) {
                 child.children.prefix(300).forEach { visit($0, depth: depth + 1) }
             }
@@ -1038,8 +1039,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         /// Controls with something named or valued under them.
         var namedBelow = Set<HandsRefs.AXElementKey>()
         let compact = want == nil && !full
-        let partial = HandsAX.walk(root, budget: budget) { node, depth, parents in
-            if skip(node, depth) { return false }
+        var seen = Set<HandsRefs.AXElementKey>()
+        let partial = HandsAX.walk(root, budget: budget, searchRows: want != nil) { node, depth, parents in
+            if skip(node, depth) || !seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted { return false }
+            if node.repeatsListLabel(in: parents), !node.secure { return true }
             if compact, !node.name.isEmpty || !(node.valueText ?? "").isEmpty {
                 for parent in parents { namedBelow.insert(HandsRefs.AXElementKey(element: parent.element)) }
             }
@@ -1072,13 +1075,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             if node.frame.map({ $0.width < 1 || $0.height < 1 }) == true, !focused { include = false }
             guard include else { return true }
+            if focused { state.listedFocus = true }
             let level = want != nil ? 0 : (parents.reversed().lazy.compactMap { depthOf[HandsRefs.AXElementKey(element: $0.element)] }.first.map { $0 + 1 } ?? 0)
             let key = HandsRefs.AXElementKey(element: node.element)
             depthOf[key] = level
             let place = node.name.isEmpty && ["textbox", "searchbox", "combobox"].contains(node.role) ? Self.place(parents) : nil
-            let text = String(repeating: "  ", count: min(level, 8) + 1)
+            var text = String(repeating: "  ", count: min(level, 8) + 1)
                 + line(node, ref: refs.register(node, parent: parents.last?.element), focused: focused, full: full, place: place, truncated: &state.truncated)
-            let droppable = compact && HandsLookNoise.dropped(role: node.role, name: node.name, value: node.valueText, focused: focused, checked: node.checked,
+            if want != nil, let frame = node.frame,
+               parents.contains(where: { $0.axRole == "AXScrollArea" && $0.frame?.intersects(frame) == false }) {
+                text += " offscreen"
+            }
+            let droppable = compact && !node.selected && HandsLookNoise.dropped(role: node.role, name: node.name, value: node.valueText, focused: focused, checked: node.checked,
                                                               secure: node.secure, namedBelow: false, inSidebar: parents.contains(where: Self.isSidebar))
             entries.append(Entry(text: text, key: key, droppable: droppable))
             if interactive { state.controls += 1 }
@@ -1099,7 +1107,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var header = "window \"\(HandsAX.clean(title, 80))\" (\(bound.app)) [window:\(bound.id)]"
         if let size = sizeNow(bound) { header += " \(Int(size.width.rounded()))×\(Int(size.height.rounded())) pt" }
         let want = find.flatMap { HandsText.normalize($0).isEmpty ? nil : $0 }
-        let state = OutlineState(focused: HandsAX.focusedElement(pid: bound.pid), browser: Self.webBrowsers.contains(bound.bundle), match: match)
+        let owner = HandsAX.focusedElement(pid: bound.pid)
+        let focus = owner.flatMap { owns($0, in: bound) ? (Self.inlineEditor($0) ?? $0) : nil }
+        let state = OutlineState(focused: focus, browser: Self.webBrowsers.contains(bound.bundle), match: match)
         var overlays = [AXUIElement]()
         let menus = scope == nil ? Array(menusNow(bound).prefix(2)) : []
         let main = lines(scope ?? bound.window, want: want, full: full, budget: 0.25, state: state) { node, depth in
@@ -1150,6 +1160,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             section.lines.forEach(add)
         }
         if !sections.isEmpty { add("window content") }
+        // An inline field editor can be the app's exact AX focus without being in
+        // the list's visible children. Keep its own ref, even in a long outline.
+        if scope == nil, !state.listedFocus, let focus = state.focused, owns(focus, in: bound),
+           let editor = HandsAX.node(focus), editor.role == "textbox", editor.focused,
+           want.map({ HandsText.matches(editor.name, $0, mode: match) || HandsText.matches(editor.valueText ?? "", $0, mode: match) }) ?? true {
+            add("  " + line(editor, ref: refs.register(editor), focused: true, full: full, truncated: &state.truncated))
+        }
         main.lines.forEach(add)
         if more > 0 { out.append("… \(more) more (narrow with find or scope)") }
         if main.lines.isEmpty, sections.allSatisfy(\.lines.isEmpty) {
@@ -1477,7 +1494,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var seen = Set<HandsRefs.AXElementKey>()
         if target["role"] != nil {
             for root in roots {
-                let incomplete = HandsAX.walk(root, budget: 0.4, includeOffscreen: includeOffscreen) { node, _, _ in
+                let incomplete = HandsAX.walk(root, budget: 0.4, includeOffscreen: includeOffscreen, searchRows: includeOffscreen) { node, _, _ in
                     guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
                     switch grade(node) {
                     case .exact: exact.append(node)
@@ -1491,9 +1508,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         } else {
             var matches = [(HandsNode, [HandsNode])]()
             for root in roots {
-                let incomplete = HandsAX.walk(root, budget: 0.4, includeOffscreen: includeOffscreen) { node, _, parents in
+                let incomplete = HandsAX.walk(root, budget: 0.4, includeOffscreen: includeOffscreen, searchRows: includeOffscreen) { node, _, parents in
                     guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
-                    if grade(node) != nil { matches.append((node, parents)) }
+                    if grade(node) != nil, !node.repeatsListLabel(in: parents) { matches.append((node, parents)) }
                     return true
                 }
                 if includeOffscreen, incomplete { return .failed("not_visible", candidates: []) }
@@ -1526,22 +1543,23 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let role = target["role"] as? String
         let byValue = target["value"] != nil
         let menus = menusNow(bound)
-        var ranked = [(rank: Int, order: Int, node: HandsNode)]()
+        var ranked = [(rank: Int, gap: Int, order: Int, node: HandsNode)]()
         var seen = Set<HandsRefs.AXElementKey>()
         for root in roots {
             let inMenu = menus.contains { CFEqual($0, root) }
-            HandsAX.walk(root, budget: 0.3) { node, _, parents in
+            HandsAX.walk(root, budget: 0.3, searchRows: true) { node, _, parents in
                 guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
-                guard HandsAX.interactive.contains(node.role), !node.secure else { return true }
+                guard HandsAX.interactive.contains(node.role), !node.secure,
+                      role == node.role || !node.repeatsListLabel(in: parents) else { return true }
                 let onTop = inMenu || parents.contains { Self.overlayRoles.contains($0.axRole) }
                 let said = byValue ? node.valueText ?? "" : node.name
                 if let rank = HandsTargets.nearRank(wantRole: role, want: want, role: node.role, name: said, onTop: onTop) {
-                    ranked.append((rank, ranked.count, node))
+                    ranked.append((rank, HandsTargets.neighbourGap(want, said), ranked.count, node))
                 }
                 return true
             }
         }
-        let best = ranked.sorted { ($0.rank, $0.order) < ($1.rank, $1.order) }.prefix(5)
+        let best = ranked.sorted { ($0.rank, $0.gap, $0.order) < ($1.rank, $1.gap, $1.order) }.prefix(5)
         let near: [JSONObject] = refsLock.withLock {
             best.map { item in
                 var entry: JSONObject = ["ref": refs.register(item.node)]
@@ -2072,6 +2090,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var focusIntent: AXUIElement?
         var destinations = [Int: KeyboardDestination]()
         var waitingForEditor = false
+        var returnRow: AXUIElement?
         var planSelection: SelectionMark?
         /// Menus the plan's own steps opened, by step; the last step that opened one; and, by step, the item a
         /// menu choice approved the step before.
@@ -2265,7 +2284,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if verb != "menu", index == 0, destinations[n] == nil { prepareKeyboard(bound, initialPauses: initialPauses) }
                 guard gate.isRunning else { continue }
                 let issue: Outcome? = Self.onOwner(bound.pid) {
-                    guard let focused = keyboardFocus(bound, matching: node == nil || verb == "menu" ? focusIntent : nil) else {
+                    guard let focused = keyboardFocus(bound, matching: node == nil || verb == "menu" ? focusIntent : nil,
+                                                      afterReturn: waitingForEditor && gate.observe().pauses == initialPauses ? returnRow : nil) else {
                         return focusFailure(bound)
                     }
                     if verb == "menu", let node {
@@ -2284,22 +2304,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     let target = node?.element ?? focused
                     guard owns(target, in: bound) else { return focusFailure(bound) }
                     if HandsAX.node(target)?.secure == true { return Outcome(status: "not_run", stop: "secure_field") }
-                    if HandsKeys.selects(step.string("key")), HandsKeys.split(step.string("key")).base.lowercased() == "a",
-                       waitingForEditor || bound.bundle == "com.apple.finder" {
+                    let selectAll = HandsKeys.selects(step.string("key")) && HandsKeys.split(step.string("key")).base.lowercased() == "a"
+                    if (selectAll && waitingForEditor) || (verb == "type" && returnRow != nil)
+                        || ((selectAll || verb == "type") && bound.bundle == "com.apple.finder") {
                         guard let role = HandsAX.node(target)?.role, ["textbox", "searchbox", "combobox"].contains(role) else {
-                            return focusFailure(bound, "The rename editor is not ready. Wait for a text field before Select All.")
+                            return focusFailure(bound, "The editor is not ready. Check the focused field before selecting or typing.")
                         }
                     }
                     if let blocked = selectionGuard(step, element: target, selection: planSelection) {
                         return Outcome(status: "failed", stop: blocked.reason, detail: blocked.detail)
                     }
                     let range = Self.selectedRange(target)
+                    let row = HandsKeys.split(step.string("key")).base == "Enter" ? Self.selectedRow(target) : nil
                     if let previous = destinations[n] {
+                        guard previous.row == row else { return focusFailure(bound, "The selected item changed before Return.") }
                         guard CFEqual(previous.focused, focused), CFEqual(previous.target, target), previous.range == range else {
                             return focusFailure(bound, "The field or selection changed while the step was waiting.")
                         }
                     } else {
-                        destinations[n] = KeyboardDestination(focused: focused, target: target, range: range)
+                        destinations[n] = KeyboardDestination(focused: focused, target: target, range: range, row: row)
                     }
                     return nil
                 }
@@ -2573,7 +2596,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             // Where the plan's keys go next, and whether a selection there is the plan's own.
             if outcome.status == "ok", let current = bound {
-                if !["wait", "assert", "scroll", "hover"].contains(verb) { waitingForEditor = false }
+                if !["wait", "assert", "scroll", "hover"].contains(verb) { waitingForEditor = false; returnRow = nil }
                 switch verb {
                 case "fill", "type", "focus":
                     if let element = outcome.focus ?? node?.element {
@@ -2584,6 +2607,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     let key = step.string("key")
                     focusIntent = outcome.focus
                     waitingForEditor = HandsKeys.split(key).base == "Enter"
+                    returnRow = destinations[n]?.row
                     if HandsKeys.selects(key) {
                         planSelection = Self.onOwner(current.pid) {
                             guard let expected = outcome.focus, let now = keyboardFocus(current), CFEqual(now, expected) else { return nil }
@@ -2871,6 +2895,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let focused: AXUIElement
         let target: AXUIElement
         let range: String?
+        var row: AXUIElement?
     }
 
     private func owns(_ element: AXUIElement, in bound: Bound) -> Bool {
@@ -2884,10 +2909,39 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return CFEqual(focused, bound.window) && HandsAX.windowID(focused) == bound.id
     }
 
-    private func keyboardFocus(_ bound: Bound, matching intended: AXUIElement? = nil) -> AXUIElement? {
-        guard let focused = HandsAX.focusedElement(pid: bound.pid), owns(focused, in: bound),
+    /// Some lists keep AX focus while a single selected row owns the inline editor.
+    /// Neither the selected row nor a matching name alone is a keyboard destination.
+    private static func selectedRow(_ list: AXUIElement) -> AXUIElement? {
+        guard let role = HandsAX.string(list, kAXRoleAttribute),
+              ["AXTable", "AXOutline", "AXList", "AXBrowser"].contains(role),
+              let rows = (HandsAX.attribute(list, kAXSelectedRowsAttribute) ?? HandsAX.attribute(list, kAXSelectedChildrenAttribute)) as? [AXUIElement],
+              rows.count == 1, let row = rows.first, HandsAX.isInside(row, list) else { return nil }
+        return row
+    }
+
+    private static func inlineEditor(_ list: AXUIElement) -> AXUIElement? {
+        guard let row = selectedRow(list) else { return nil }
+        var editors = [AXUIElement]()
+        let partial = HandsAX.walk(row, budget: 0.08, maxNodes: 80, strict: true, includeOffscreen: true) { item, _, _ in
+            if item.focused, item.role == "textbox" { editors.append(item.element) }
+            return true
+        }
+        guard !partial, editors.count == 1, let editor = editors.first, HandsAX.isInside(editor, row),
+              let field = HandsAX.node(editor), field.focused, field.secure || (field.enabled && selectedRange(editor) != nil) else { return nil }
+        return editor
+    }
+
+    private func keyboardFocus(_ bound: Bound, matching intended: AXUIElement? = nil, afterReturn: AXUIElement? = nil) -> AXUIElement? {
+        guard let owner = HandsAX.focusedElement(pid: bound.pid), owns(owner, in: bound),
               keyboardWindow(bound) else { return nil }
+        let focused = Self.inlineEditor(owner) ?? owner
+        guard CFEqual(owner, focused) || owns(focused, in: bound) else { return nil }
         if let intended, !CFEqual(focused, intended) {
+            // Return can open the editor after the step settles. Only accept a new
+            // focused field within the original list's one selected row.
+            if let row = afterReturn, owns(intended, in: bound), Self.selectedRow(intended) == row,
+               HandsAX.isInside(focused, row), let field = HandsAX.node(focused),
+               field.role == "textbox", field.focused, !field.secure, Self.selectedRange(focused) != nil { return focused }
             guard owns(intended, in: bound), let role = HandsAX.node(intended)?.role,
                   ["textbox", "searchbox", "combobox"].contains(role),
                   HandsAX.isInside(focused, intended, limit: 6) else { return nil }
@@ -3591,6 +3645,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // The number of windows in the process can change for unrelated reasons.
             before.windows = nil
             before.selection = range
+            if HandsKeys.split(key).base == "Enter", destination.row != Self.selectedRow(focusedBefore) {
+                return focusFailure(bound, "The selected item changed before Return.")
+            }
             guard Self.selectedRange(focusedBefore) == range, readyForInput(focusedBefore, bound) else { return focusFailure(bound) }
             post(down, pid: bound.pid)
             // A press already sent gets its release, whatever happens in between.
@@ -3639,6 +3696,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // Do not adopt another document (or another selection) as the next key's destination.
             // Tab and Return can intentionally move focus within this same window.
             let navigation = ["Tab", "Enter", "Escape"].contains(HandsKeys.split(key).base)
+            if let row = destination.row, !CFEqual(nextFocus, focusedBefore), !HandsAX.isInside(nextFocus, row) {
+                return movedAfterDispatch()
+            }
             if !navigation && !CFEqual(nextFocus, focusedBefore) {
                 return movedAfterDispatch()
             }
@@ -4415,41 +4475,78 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// A named scroll promises a usable row. Scroll only the target or its
     /// enclosing row, and check the same element inside every clipping viewport.
     private func reveal(_ target: HandsNode, in bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
-        func inspect() -> (visible: Bool, action: AXUIElement?)? {
-            guard owns(target.element, in: bound), let item = HandsAX.node(target.element),
-                  item.fingerprint == target.fingerprint, let rect = item.frame, !rect.isEmpty,
-                  var viewport = windowFrame(bound) else { return nil }
-            var current = item
+        struct Position {
+            var visible = false
             var action: AXUIElement?
+            var bar: AXUIElement?
+            var direction = 0
+        }
+        func inspect() -> Position? {
+            guard owns(target.element, in: bound), let item = HandsAX.node(target.element),
+                  item.fingerprint == target.fingerprint, var viewport = windowFrame(bound) else { return nil }
+            var current = item
+            var position = Position()
             var hidden = false
             for _ in 0..<64 {
                 if CFEqual(current.element, bound.window) {
-                    let center = CGPoint(x: rect.midX, y: rect.midY)
-                    return (!hidden && viewport.contains(center), action)
+                    if let rect = item.frame, !rect.isEmpty, !hidden {
+                        position.visible = viewport.contains(CGPoint(x: rect.midX, y: rect.midY))
+                    }
+                    return position
                 }
                 if HandsAX.attribute(current.element, "AXHidden") as? Bool == true { hidden = true }
                 if current.axRole == "AXScrollArea" {
-                    guard let frame = current.frame else { return nil }
+                    guard let frame = current.frame, !frame.isEmpty else { return nil }
                     viewport = viewport.intersection(frame)
+                    if position.direction == 0, let rect = item.frame, !rect.isEmpty,
+                       rect.midY < frame.minY || rect.midY >= frame.maxY {
+                        position.direction = rect.midY < frame.minY ? -1 : 1
+                        position.bar = HandsAX.related(current.element, kAXVerticalScrollBarAttribute)
+                    }
                 }
-                if action == nil, (CFEqual(current.element, target.element) || ["AXRow", "AXCell"].contains(current.axRole)),
-                   actions(current.element).contains("AXScrollToVisible") { action = current.element }
+                if position.action == nil, (CFEqual(current.element, target.element) || ["AXRow", "AXCell"].contains(current.axRole)),
+                   actions(current.element).contains("AXScrollToVisible") { position.action = current.element }
                 guard let parent = HandsAX.parent(current.element), let node = HandsAX.node(parent) else { return nil }
                 current = node
             }
             return nil
         }
         let failure = Outcome(status: "failed", stop: "not_visible")
-        guard let check = inspect() else { return failure }
-        if check.visible { return Outcome.read("target_visible") }
-        guard let action = check.action, owns(action, in: bound), gate.isRunning else { return failure }
-        _ = AXUIElementPerformAction(action, "AXScrollToVisible" as CFString)
-        let deadline = Date().addingTimeInterval(0.75)
-        repeat {
+        guard var position = inspect() else { return failure }
+        if position.visible { return Outcome.read("target_visible") }
+        let deadline = Date().addingTimeInterval(1.2)
+        if let action = position.action, owns(action, in: bound), gate.isRunning {
+            let sent = axDone(AXUIElementPerformAction(action, "AXScrollToVisible" as CFString))
+            // A smooth reveal can continue after the first quiet interval.
+            let until = Date().addingTimeInterval(0.75)
+            repeat {
+                settle.wait(quiet: max(quiet, 0.06))
+                guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
+                guard let next = inspect() else { return failure }
+                if next.visible { return Outcome.read("target_visible") }
+                position = next
+            } while sent && Date() < until
+        }
+
+        // Not every list implements AXScrollToVisible. Narrow the range of its
+        // own scrollbar using the item's live position. Never scroll a sibling.
+        guard let bar = position.bar, owns(bar, in: bound), settable(bar, kAXValueAttribute) else { return failure }
+        var low = (HandsAX.attribute(bar, kAXMinValueAttribute) as? NSNumber)?.doubleValue ?? 0
+        var high = (HandsAX.attribute(bar, kAXMaxValueAttribute) as? NSNumber)?.doubleValue ?? 1
+        for _ in 0..<10 {
+            guard Date() < deadline, let current = (HandsAX.attribute(bar, kAXValueAttribute) as? NSNumber)?.doubleValue,
+                  current >= low, current <= high, low < high, let owner = position.bar, CFEqual(owner, bar),
+                  owns(bar, in: bound), owns(target.element, in: bound), gate.isRunning else { return failure }
+            if position.direction < 0 { high = current } else { low = current }
+            let next = (low + high) / 2
+            guard next.isFinite, next != current, gate.isRunning,
+                  AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: next)) == .success else { return failure }
             settle.wait(quiet: max(quiet, 0.04))
             guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
-            if inspect()?.visible == true { return Outcome.read("target_visible") }
-        } while Date() < deadline
+            guard let updated = inspect() else { return failure }
+            if updated.visible { return Outcome.read("target_visible") }
+            position = updated
+        }
         return failure
     }
 

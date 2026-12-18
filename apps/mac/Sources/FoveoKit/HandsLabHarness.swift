@@ -889,6 +889,119 @@ package enum HandsLabHarness {
         return out
     }
 
+    /// A real scroll view with a virtualized accessibility list. A row and its
+    /// passive label describe one item. The inline editor has its own identity.
+    @MainActor
+    private static func listNavigation(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> JSONObject {
+        let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 340, height: 220))
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .legacy
+        let list = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 1800))
+        list.setAccessibilityElement(true)
+        list.setAccessibilityRole(.table)
+        list.setAccessibilityLabel("Sidebar")
+        var rows = [NSView]()
+        for i in 1...60 {
+            let row = NSView(frame: CGRect(x: 0, y: (60 - i) * 30, width: 300, height: 30))
+            row.setAccessibilityElement(true)
+            row.setAccessibilityRole(.row)
+            row.setAccessibilitySelected(i == 2)
+            let label = NSTextField(labelWithString: i == 2 ? "Appearance" : i == 55 ? "Draft.txt" : "Item \(i).txt")
+            label.frame = CGRect(x: 8, y: 5, width: 230, height: 20)
+            row.addSubview(label)
+            row.setAccessibilityChildren([label])
+            list.addSubview(row)
+            rows.append(row)
+        }
+        list.setAccessibilityRows(rows)
+        list.setAccessibilityChildren(rows)
+        list.setAccessibilitySelectedRows([rows[1]])
+        scroll.documentView = list
+        let host = try await window("List navigation", scroll, size: scroll.frame.size)
+        defer { dismiss(host) }
+        let id = CGWindowID(host.windowNumber)
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: list.frame.height - scroll.contentView.bounds.height))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let draft = rows[54]
+        var out = JSONObject()
+        func visible() -> Bool { scroll.documentVisibleRect.contains(CGPoint(x: draft.frame.midX, y: draft.frame.midY)) }
+        func look(_ find: String? = nil) async throws -> String {
+            var input: JSONObject = ["target": "window:\(id)"]
+            if let find { input["find"] = find }
+            executor.receive(["id": "items", "kind": "look", "input": input])
+            return try await sink.next().string("outline")
+        }
+        let first = try await look()
+        out["first"] = String(first.prefix(380))
+        out["selected"] = first.split(separator: "\n").contains { $0.contains("row \"Appearance\"") && $0.contains(" selected") }
+        let found = try await look("Draft.txt")
+        out["found"] = found
+        if out["selected"] as? Bool != true || !found.contains("row \"Draft.txt\"") {
+            let app = AXUIElementCreateApplication(getpid())
+            if let windows = HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement],
+               let root = windows.first(where: { HandsAX.windowID($0) == id }) {
+                var roles = [String]()
+                HandsAX.walk(root, maxNodes: 14) { node, depth, _ in
+                    roles.append("\(depth) \(node.axRole) children=\(node.children.count) named=\(!node.name.isEmpty) focused=\(node.focused)")
+                    return true
+                }
+                out["roles"] = roles.joined(separator: " | ")
+            }
+        }
+        out["before"] = visible()
+        executor.receive(command(window: id, plan: "missing", [
+            ["do": "scroll", "target": ["role": "row", "name": "Item 55.txt", "match": "exact"]],
+        ]))
+        let missing = try await sink.next()
+        out["missing"] = missing.string("reason")
+        let near = firstStep(missing)["near"] as? [JSONObject] ?? []
+        out["near"] = near.map { $0.string("name") }
+        executor.receive(command(window: id, plan: "reveal", [
+            ["do": "scroll", "target": ["text": "Draft.txt", "match": "exact"]],
+        ]))
+        let reveal = try await sink.next()
+        out["reason"] = reveal.string("reason")
+        out["evidence"] = firstStep(reveal).string("evidence")
+        out["after"] = visible()
+        guard visible() else { return out }
+
+        let field = NSTextField(string: "Draft.txt")
+        field.frame = CGRect(x: 8, y: 3, width: 230, height: 24)
+        field.setAccessibilityLabel("Rename")
+        draft.subviews.forEach { $0.removeFromSuperview() }
+        draft.addSubview(field)
+        draft.setAccessibilityChildren([field])
+        host.makeFirstResponder(field)
+        try await waitFor { field.currentEditor() != nil }
+        let editing = try await look("Draft.txt")
+        out["editing"] = editing
+        var keys = [Int]()
+        executor.inputOverride = { event, pid in
+            MainActor.assumeIsolated {
+                guard pid == getpid(), event.type == .keyDown,
+                      let editor = field.currentEditor(), host.firstResponder === editor,
+                      let key = NSEvent(cgEvent: event) else { return }
+                keys.append(Int(key.keyCode))
+                if key.keyCode == 0, key.modifierFlags.contains(.command) { editor.selectAll(nil) }
+                else if key.keyCode == 53 { _ = field.abortEditing() }
+                else { editor.keyDown(with: key) }
+            }
+        }
+        defer { executor.inputOverride = nil }
+        executor.receive(command(window: id, plan: "edit", [
+            ["do": "key", "key": "Meta+a"], ["do": "type", "text": "Updated.txt"],
+        ]))
+        let edit = try await sink.next()
+        out["edit"] = edit.string("status")
+        out["edit_reason"] = edit.string("reason")
+        out["editor_value"] = field.currentEditor()?.string
+        executor.receive(command(window: id, plan: "cancel", [["do": "key", "key": "Escape"]]))
+        out["escape"] = try await sink.next().string("status")
+        out["keys"] = keys
+        out["closed"] = field.currentEditor() == nil
+        return out
+    }
+
     private final class Readout: NSView {
         override var acceptsFirstResponder: Bool { true }
     }
@@ -2133,6 +2246,7 @@ package enum HandsLabHarness {
         case "safety-menu":
             return try await safetyMenu(lab, executor, sink)
 
+        case "list-navigation": return try await listNavigation(executor, sink)
         case "controls": return try await controls(lab, executor, sink)
         case "documents": return try await documents(executor, sink)
         case "safety-keys":

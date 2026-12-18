@@ -76,6 +76,19 @@ enum HandsTargets {
         return out.isEmpty ? nil : out
     }
 
+    /// Only break ties between suggestions. Numbered neighbours never make a target resolve.
+    static func neighbourGap(_ wanted: String, _ name: String) -> Int {
+        func parts(_ raw: String) -> (Substring, Int, Substring)? {
+            let text = HandsText.normalize(raw)
+            guard let start = text.firstIndex(where: \.isNumber) else { return nil }
+            let digits = text[start...].prefix(while: \.isNumber)
+            guard let number = Int(digits) else { return nil }
+            return (text[..<start], number, text[digits.endIndex...])
+        }
+        guard let a = parts(wanted), let b = parts(name), a.0 == b.0, a.2 == b.2 else { return .max }
+        return abs(a.1 - b.1)
+    }
+
     /// How close a control is to what a step wanted; lower is closer, nil is not near at all. Items of an open
     /// menu or sheet (`onTop`) come first. Then, in order: the wanted name under another role, a name inside the
     /// wanted one or around it, one a typo or two away (edit distance 2 at most), and the same role under another name.
@@ -137,7 +150,8 @@ enum HandsLookNoise {
             var end = index + 1
             while end < lines.count, !ref.isEmpty, split(lines[end]).text == text { end += 1 }
             let count = end - index
-            if count >= 3 {
+            let namedItem = text.trimmingCharacters(in: .whitespaces)
+            if count >= 3, !namedItem.hasPrefix("row \""), !namedItem.hasPrefix("cell \"") {
                 let unnamed = !text.contains("\"") ? " (unnamed)" : ""
                 // The words stay where they were, the count after the name: `row ×23 (unnamed) [g4:e9]`.
                 let core = text.replacingOccurrences(of: #"^(\s*\S+(?: "[^"]*")?)"#, with: "$1 ×\(count)\(unnamed)", options: .regularExpression)
