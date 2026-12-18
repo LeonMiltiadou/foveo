@@ -14,9 +14,9 @@ struct HandsCalculatorTests {
         options.createsNewApplicationInstance = true
         options.addsToRecentItems = false
         let app = try await NSWorkspace.shared.openApplication(at: url, configuration: options)
+        defer { if !app.isTerminated { app.terminate() } }
         let pid = app.processIdentifier
         try #require(app.bundleIdentifier == bundle && app.bundleURL?.path == url.path)
-        defer { if !app.isTerminated { app.terminate() } }
 
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(10)
@@ -70,18 +70,7 @@ struct HandsCalculatorTests {
                 executor.receive(["kind": "decide", "decision": "deny", "step": event["step"] ?? 1])
             }
         }
-        // No global keys or pointer events. Refuse even PID-directed keys if
-        // another app, window or sheet took over the fixture.
-        executor.inputOverride = { event, destination in
-            guard destination == pid, event.type == .keyDown || event.type == .keyUp,
-                  event.flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty,
-                  app.isActive, let current = HandsAX.focusedWindow(pid: pid), CFEqual(current, window),
-                  HandsWindows.sheetElements(of: current).isEmpty else {
-                Issue.record("Refused synthetic input outside the Calculator fixture")
-                return
-            }
-            event.postToPid(pid)
-        }
+        executor.inputOverride = { _, _ in Issue.record("Arithmetic must use only Calculator buttons") }
         defer { executor.inputOverride = nil; sink.onEvent = nil }
         func run(_ name: String, _ steps: [JSONObject]) async throws -> JSONObject {
             try #require(app.isActive && HandsAX.focusedWindow(pid: pid).flatMap(HandsAX.windowID) == id)
@@ -104,12 +93,15 @@ struct HandsCalculatorTests {
             values = display()
         }
         try #require(result.string("status") == "done", "\(result) \(initial)")
+        let steps = try #require(result["steps"] as? [JSONObject])
+        #expect(steps.map { $0.string("evidence") } == Array(repeating: "display_changed", count: 3), "\(result)")
         try #require(values.contains("127"), "\(values) \(result) \(controls())")
         #expect(!sink.kinds.contains("step.asking") && !sink.kinds.contains("decision.request"))
 
         // An unsupported suffix must not leave a partial expression behind.
         let refused = try await run("mixed", [["do": "type", "text": "45w"]])
         #expect(refused.string("status") == "stopped", "\(refused)")
+        #expect(refused.string("reason") == "not_supported", "\(refused)")
         #expect(display() == values, "\(controls())")
     }
 }

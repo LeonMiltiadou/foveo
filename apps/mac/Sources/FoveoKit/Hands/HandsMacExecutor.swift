@@ -2309,6 +2309,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         /// Where the plan last left keyboard focus (fill, type, focus, key), and a selection it made itself.
         var focusIntent: AXUIElement?
         var destinations = [Int: KeyboardDestination]()
+        var calculations = [Int: (input: String, display: [String])]()
         var waitingForEditor = false
         var returnRow: AXUIElement?
         var planSelection: SelectionMark?
@@ -2502,9 +2503,24 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if let bound, verb == "key" || verb == "type" || verb == "menu" {
                 gate.backgroundWork(in: nil)
                 if gate.recentInput, gate.pauseByYou(.key) { continue }
-                if verb != "menu", index == 0, destinations[n] == nil { prepareKeyboard(bound, initialPauses: initialPauses) }
+                if verb != "menu", index == 0, destinations[n] == nil, calculations[n] == nil { prepareKeyboard(bound, initialPauses: initialPauses) }
                 guard gate.isRunning else { continue }
                 let issue: Outcome? = Self.onOwner(bound.pid) {
+                    if let input = HandsCalculator.input(step, in: bound) {
+                        guard focusIntent == nil, calculatorReady(bound), let pad = HandsCalculator.read(bound) else {
+                            return focusFailure(bound, "Check the Calculator window and its keypad before continuing.")
+                        }
+                        // Reject an unsupported suffix before the first press.
+                        guard (1...32).contains(input.utf8.count), Set(input).allSatisfy({ pad.button($0, in: bound) != nil }) else {
+                            return Outcome(status: "failed", stop: "not_supported",
+                                           detail: "Use up to 32 digits or operations with matching Calculator buttons. Nothing was entered.")
+                        }
+                        if let previous = calculations[n], previous.display != pad.display {
+                            return Outcome(status: "failed", stop: "target_changed")
+                        }
+                        calculations[n] = (input, pad.display)
+                        return nil
+                    }
                     guard let focused = keyboardFocus(bound, matching: node == nil || verb == "menu" ? focusIntent : nil,
                                                       afterReturn: waitingForEditor && gate.observe().pauses == initialPauses ? returnRow : nil) else {
                         return focusFailure(bound)
@@ -2757,6 +2773,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     if let bound, let settle { Self.onOwner(bound.pid) { settle.end() } }
                     continue
                 }
+            } else if let calculation = calculations[n], let current = bound, let settle {
+                outcome = calculate(calculation.input, display: calculation.display, in: current, settle: settle, pace: pace)
             } else if let item = closedMenuItem, let current = bound, let settle, let opener = menuOpener {
                 outcome = reopenAndChoose(item, bound: current, opener: opener, pace: pace, settle: settle)
             } else if let current = bound, let settle {
@@ -3235,6 +3253,67 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
               HandsWindows.sheetElements(of: active).isEmpty, HandsWindows.sheetElements(of: bound.window).isEmpty else { return }
         _ = activateWindow(pid: bound.pid, window: bound.id, element: bound.window,
                            allowed: { self.gate.isRunning && !self.gate.recentInput && self.gate.observe().pauses == initialPauses })
+    }
+
+    private func calculatorReady(_ bound: Bound) -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == bound.pid,
+              app.bundleIdentifier == bound.bundle, app.bundleURL?.path == "/System/Applications/Calculator.app",
+              HandsAX.openMenus(pid: bound.pid).isEmpty, menuWatch.menus(pid: bound.pid).isEmpty,
+              keyboardWindow(bound), !HandsGuard.secureInputOn else { return false }
+        // No focused child is normal on the keypad. Never redirect input
+        // intended for another window, an editor or a selection to a button.
+        if let owner = HandsAX.focusedElement(pid: bound.pid) {
+            guard HandsAX.pid(owner) == bound.pid, let node = HandsAX.node(owner), !node.secure,
+                  SelectionMark.read(owner) == nil else { return false }
+            // Calculator can expose an AXUnknown placeholder with no window
+            // relationship. It never receives the action. Reject any other owner.
+            if node.axRole == "AXUnknown" {
+                for attribute in [kAXWindowAttribute, kAXTopLevelUIElementAttribute] {
+                    if let window = HandsAX.related(owner, attribute), !CFEqual(window, bound.window) { return false }
+                }
+            } else {
+                guard owns(owner, in: bound), ["AXWindow", "AXGroup", "AXStaticText", "AXButton"].contains(node.axRole) else { return false }
+            }
+        }
+        return true
+    }
+
+    private func calculate(_ input: String, display: [String], in bound: Bound, settle: HandsSettle, pace: String) -> Outcome {
+        let pauses = gate.observe().pauses
+        var expected = display
+        let partial = Outcome(status: "failed", stop: "fill_unverified",
+                              detail: "Calculator may have received part of the expression. Check the display before continuing.")
+        for (index, symbol) in input.enumerated() {
+            guard let pad = HandsCalculator.read(bound), pad.display == expected,
+                  let button = pad.button(symbol, in: bound), actions(button.element).contains(kAXPressAction as String),
+                  calculatorReady(bound) else {
+                return Outcome(status: "failed", stop: "target_changed", detail: "Check the Calculator display before continuing.")
+            }
+            if gate.recentInput { _ = gate.pauseByYou(.key) }
+            guard gate.isRunning, gate.observe().pauses == pauses else {
+                // Never resume in the middle of an expression or run its next step.
+                return index == 0 || gate.isStopped ? Outcome(status: "not_run", interrupted: true) : partial
+            }
+            let sent = AXUIElementPerformAction(button.element, kAXPressAction as CFString)
+            // Read only. A timeout or an unchanged display never earns a second press.
+            let deadline = ContinuousClock.now + .milliseconds(600)
+            var updated: [String]?
+            repeat {
+                settle.wait(quiet: Self.settleQuiet(pace: pace))
+                if gate.recentInput { _ = gate.pauseByYou(.key) }
+                guard gate.isRunning, gate.observe().pauses == pauses else {
+                    return gate.isStopped ? Outcome(status: "unknown", interrupted: true) : partial
+                }
+                guard keyboardWindow(bound) else { return focusFailure(bound, "Check the calculation before continuing.") }
+                if let next = HandsCalculator.read(bound), next.display != expected {
+                    updated = next.display
+                    break
+                }
+            } while ContinuousClock.now < deadline
+            guard sent == .success, let updated else { return partial }
+            expected = updated
+        }
+        return Outcome(effect: "confirmed", evidence: "display_changed")
     }
 
     /// A text selection the plan made itself (select all, Shift with an arrow): the element and its range.
