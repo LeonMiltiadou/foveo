@@ -190,6 +190,7 @@ enum HandsEvidence: String, Codable, CaseIterable, Sendable {
     case `selectionChanged` = "selection_changed"
     case `displayChanged` = "display_changed"
     case `targetVisible` = "target_visible"
+    case `scrollChanged` = "scroll_changed"
 }
 
 /// What a pointer step landed on, read just before it pressed.

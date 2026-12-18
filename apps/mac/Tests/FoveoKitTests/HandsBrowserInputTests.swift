@@ -144,7 +144,7 @@ struct HandsBrowserInputTests {
             let outline = look.string("outline")
             try #require(outline.contains("textbox \"Draft\""), "\(look.string("error")) \(outline.suffix(750))")
             #expect(outline.contains("img \"Sketch\"") && outline.contains("window_pt="), "\(outline.suffix(500))")
-            routeKeyboard(chrome, window: window, executor: executor, receipt: receipt)
+            routeInput(chrome, window: window, executor: executor, receipt: receipt)
             defer { executor.inputOverride = nil }
             func plan(_ label: String, _ steps: [JSONObject]) async throws {
                 executor.receive(["id": label, "kind": "run", "plan_id": label, "approval": "builtin", "ask": [Int](),
@@ -217,7 +217,7 @@ struct HandsBrowserInputTests {
         </script>
         """) { chrome, executor, sink, receipt, check in
             let (window, id) = try await listedWindow(chrome, initial: initial, receipt: receipt)
-            routeKeyboard(chrome, window: window, executor: executor, receipt: receipt)
+            routeInput(chrome, window: window, executor: executor, receipt: receipt)
             defer { executor.inputOverride = nil }
             let target = "window:\(id)"
             executor.receive(["id": "controls", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
@@ -316,16 +316,199 @@ struct HandsBrowserInputTests {
         }
     }
 
+    @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+                   "Real input only to a disposable browser in Mac CI"), .timeLimit(.minutes(1)))
+    func pageScrollAndHeadingUseTheDocumentViewport() async throws {
+        let initial = "start|outside|0"
+        try await withChrome(initial: initial, html: """
+        <!doctype html><meta charset="utf-8">
+        <button autofocus>Start</button>
+        <div style="height:20vh">Introduction</div><div style="height:20vh">Overview</div>
+        <div style="height:20vh">Examples</div><div style="height:20vh">More examples</div>
+        <div style="height:40vh">Notes</div><div style="height:40vh">Examples continued</div>
+        <div style="height:220vh">Further reading</div><h2 id="details">Details</h2>
+        <div style="height:150vh">Summary</div>
+        <script>
+        let clicks = 0, wheels = 0;
+        addEventListener('wheel', event => {
+          if (++wheels === 2) event.preventDefault();
+          record();
+        }, { passive: false });
+        function record() {
+          const rect = document.querySelector('#details').getBoundingClientRect();
+          const inside = rect.top >= 0 && rect.bottom <= innerHeight;
+          const position = scrollY === 0 ? 'start' : scrollY < innerHeight * 1.5 ? 'page' : 'far';
+          document.title = 'TEST_MARKER' + [position, inside ? 'inside' : 'outside', clicks, wheels].join('|');
+        }
+        addEventListener('click', () => { clicks++; record(); });
+        addEventListener('scroll', record);
+        requestAnimationFrame(record);
+        </script>
+        """) { chrome, executor, sink, receipt, check in
+            let (window, id) = try await listedWindow(chrome, initial: initial, receipt: receipt)
+            routeInput(chrome, window: window, executor: executor, wheel: true, receipt: receipt)
+            defer { executor.inputOverride = nil }
+            let target = "window:\(id)"
+            executor.receive(["id": "page", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
+            let outline = try await sink.next().string("outline")
+            try #require(outline.contains("Start"), "\(outline.suffix(400))")
+            func scroll(_ name: String, _ step: JSONObject, evidence: String) async throws {
+                executor.receive(["id": name, "kind": "run", "plan_id": name, "approval": "builtin", "ask": [Int](),
+                                  "plan": ["target": target, "intent": "Read details", "finish": "none", "pace": "fast", "steps": [step]] as JSONObject])
+                let result = try await sink.next()
+                let first = (result["steps"] as? [JSONObject])?.first
+                #expect(result.string("status") == "done" && first?.string("evidence") == evidence,
+                        "\(result.string("context").prefix(240)) \(String(describing: first)) \(receipt())")
+            }
+            try await scroll("down", ["do": "scroll", "by": "page_down"], evidence: "scroll_changed")
+            let firstScroll = receipt()
+            #expect(firstScroll.hasPrefix("page|outside|0|1"), "\(firstScroll)")
+            if firstScroll.hasPrefix("page|outside|0|1") {
+                let steps: [JSONObject] = [["do": "scroll", "by": "page_down"],
+                                           ["do": "press", "target": ["role": "button", "name": "Start"]]]
+                executor.receive(["id": "blocked", "kind": "run", "plan_id": "blocked", "approval": "builtin", "ask": [Int](),
+                                  "plan": ["target": target, "intent": "Check page progress", "finish": "none", "pace": "fast", "steps": steps] as JSONObject])
+                let blocked = try await sink.next()
+                let results = try #require(blocked["steps"] as? [JSONObject])
+                #expect(blocked.string("reason") == "step_failed" && results.map { $0.string("status") } == ["failed", "not_run"],
+                        "\(blocked.string("context").prefix(200)) \(results)")
+                try await check("page|outside|0|2")
+                try await scroll("up", ["do": "scroll", "by": "page_up"], evidence: "scroll_changed")
+                try await check("start|outside|0|3")
+            }
+            try await scroll("heading", ["do": "scroll", "target": ["role": "heading", "name": "Details"]], evidence: "target_visible")
+            try await check("far|inside|0|3")
+        }
+    }
+
+    @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+                   "Real input only to a disposable browser in Mac CI"), .timeLimit(.minutes(1)))
+    func pressRevealsAClippedPageButtonBeforeActing() async throws {
+        let initial = "edge|0|0"
+        try await withChrome(initial: initial, html: """
+        <!doctype html><meta charset="utf-8">
+        <style>body {height:300vh} button {position:absolute; left:20%; top:calc(100vh - 6px); height:44px}</style>
+        <button id="entry">Show entry</button>
+        <script>
+        const entry = document.querySelector('#entry');
+        let hits = 0, misses = 0;
+        function visible() {
+          const rect = entry.getBoundingClientRect();
+          return rect.top >= 0 && rect.bottom <= innerHeight;
+        }
+        function record() {
+          document.title = 'TEST_MARKER' + [visible() ? 'inside' : 'edge', hits, misses].join('|');
+        }
+        addEventListener('click', event => {
+          if (event.target === entry && visible()) hits++; else misses++;
+          record();
+        });
+        addEventListener('scroll', record);
+        requestAnimationFrame(record);
+        </script>
+        """) { chrome, executor, sink, receipt, check in
+            let (window, id) = try await listedWindow(chrome, initial: initial, receipt: receipt)
+            routeInput(chrome, window: window, executor: executor, pointer: true, receipt: receipt)
+            defer { executor.inputOverride = nil }
+            let target = "window:\(id)"
+            executor.receive(["id": "edge", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
+            _ = try await sink.next()
+            let press: JSONObject = ["do": "press", "target": ["role": "button", "name": "Show entry"]]
+            executor.receive(["id": "show", "kind": "run", "plan_id": "show", "approval": "builtin", "ask": [Int](),
+                              "plan": ["target": target, "intent": "Show entry", "finish": "none", "pace": "fast", "steps": [press]] as JSONObject])
+            let result = try await sink.next()
+            #expect(result.string("status") == "done", "\(result.string("context").prefix(240)) \(receipt())")
+            try await check("inside|1|0")
+        }
+    }
+
+    @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+                   "Real input only to a disposable browser in Mac CI"), .timeLimit(.minutes(1)), arguments: [false, true])
+    func movementInsideAListDoesNotConfirmPageDown(fillsPage: Bool) async throws {
+        let initial = "page-still|list-still|0|0"
+        try await withChrome(initial: initial, html: """
+        <!doctype html><meta charset="utf-8">
+        <style>body {margin:0; height:300vh} header {height:20vh}
+        ul {height:55vh; overflow:auto; margin:0; padding:0} li {height:10vh}
+        \(fillsPage ? "header {display:none} ul {height:100vh}" : "")</style>
+        <header>Inventory</header><ul aria-label="Items"></ul><footer>Summary</footer>
+        <script>
+        const list = document.querySelector('ul');
+        for (let index = 0; index < 30; index++) {
+          const row = document.createElement('li');
+          row.textContent = 'Item ' + index;
+          list.append(row);
+        }
+        let clicks = 0, wheels = 0;
+        function record() {
+          document.title = 'TEST_MARKER' + [scrollY > 0 ? 'page-moved' : 'page-still',
+            list.scrollTop > 0 ? 'list-moved' : 'list-still', clicks, wheels].join('|');
+        }
+        addEventListener('wheel', () => { wheels++; record(); }, { passive: true });
+        addEventListener('scroll', record, true);
+        addEventListener('click', () => { clicks++; record(); });
+        requestAnimationFrame(record);
+        </script>
+        """) { chrome, executor, sink, receipt, _ in
+            let (window, id) = try await listedWindow(chrome, initial: initial, receipt: receipt)
+            routeInput(chrome, window: window, executor: executor, wheel: true, receipt: receipt)
+            defer { executor.inputOverride = nil }
+            let target = "window:\(id)"
+            executor.receive(["id": "inventory", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
+            let outline = try await sink.next().string("outline")
+            try #require(outline.contains("Item 1"), "\(outline.suffix(400))")
+            let step: JSONObject = ["do": "scroll", "by": "page_down"]
+            executor.receive(["id": "outer", "kind": "run", "plan_id": "outer", "approval": "builtin", "ask": [Int](),
+                              "plan": ["target": target, "intent": "Read the page", "finish": "none", "pace": "fast", "steps": [step]] as JSONObject])
+            let result = try await sink.next()
+            let first = try #require((result["steps"] as? [JSONObject])?.first)
+            let observed = receipt()
+            if fillsPage {
+                #expect(result.string("reason") == "occluded" && first.string("status") == "failed" && first["evidence"] == nil,
+                        "\(observed) \(first)")
+                #expect(observed.hasPrefix(initial), "\(observed)")
+            } else {
+                #expect(result.string("status") == "done" && first.string("evidence") == "scroll_changed",
+                        "\(result.string("context").prefix(240)) \(observed) \(first)")
+                #expect(observed.hasPrefix("page-moved|list-still|0|1"), "\(observed)")
+            }
+        }
+    }
+
     /// Restrict native test input to this exact disposable browser and page.
-    private func routeKeyboard(_ chrome: Process, window: AXUIElement, executor: HandsMacExecutor,
-                               receipt: @escaping () -> String) {
+    private func routeInput(_ chrome: Process, window: AXUIElement, executor: HandsMacExecutor,
+                            pointer: Bool = false, wheel: Bool = false, receipt: @escaping () -> String) {
         let pid = chrome.processIdentifier
+        let source = executor.synthetic
+        var pressed = false
         executor.inputOverride = { event, destination in
-            guard destination == pid, chrome.isRunning, event.type == .keyDown || event.type == .keyUp,
+            // Always pair a press already delivered, including if it closed the page.
+            if event.type == .leftMouseUp, pressed {
+                pressed = false
+                source.post(event)
+                return
+            }
+            let key = destination == pid && (event.type == .keyDown || event.type == .keyUp)
+            let scroll = wheel && destination == nil && event.type == .scrollWheel
+            let click = pointer && destination == nil && [.mouseMoved, .leftMouseDown].contains(event.type)
+            guard (key || click || scroll), chrome.isRunning,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                   let active = HandsAX.focusedWindow(pid: pid), CFEqual(window, active),
-                  receipt() != "no fixture" else { return }
-            event.postToPid(pid)
+                  receipt() != "no fixture" else {
+                Issue.record("Refused event outside the expected browser fixture: \(event.type.rawValue)")
+                return
+            }
+            if !key {
+                guard HandsAX.node(window)?.frame?.contains(event.location) == true,
+                      let hit = HandsAX.hit(at: event.location), HandsAX.pid(hit) == pid,
+                      HandsAX.belongs(hit, to: window), HandsMacExecutor.inWebArea(hit) || HandsAX.node(hit)?.role == "document" else {
+                    Issue.record("Refused pointer event outside the fixture page: \(event.type.rawValue)")
+                    return
+                }
+                pressed = event.type == .leftMouseDown
+            }
+            // Keep the production routing for each event after the isolation checks.
+            source.post(event, pid: destination)
         }
     }
 

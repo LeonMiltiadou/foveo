@@ -399,3 +399,111 @@ test('transformed text needs an exact expected value in the same editor after on
   }
   await page.close();
 });
+
+test('scroll checks the requested viewport and stops before a covered or unreachable control', async () => {
+  const page = await openLab(rig, 'form.html');
+  await page.evaluate(() => {
+    document.body.innerHTML = `
+      <div style="height:300vh"></div>
+      <button id="end">Last entry</button>
+      <div style="height:100vh"></div>
+      <section role="region" aria-label="List" style="height:140px;overflow:auto">
+        <div style="height:800px"></div>
+      </section>`;
+    document.querySelector('#end')!.addEventListener('click', () => document.body.dataset.clicked = 'yes');
+  });
+  const entry = { role: 'button', name: 'Last entry' };
+  const run = async (id: string, steps: object[]) => (await tool(rig, 'hands_run', {
+    intent: 'Inspect the last entry', request_id: id, pace: 'fast', steps,
+  })).json;
+
+  const down = await run('scroll-first', [{ do: 'scroll', by: 'page_down' }]);
+  expect.soft(down.steps).toMatchObject([{ status: 'ok', effect: 'confirmed', evidence: 'scroll_changed' }]);
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+  const reveal = await run('scroll-reveal', [{ do: 'scroll', target: entry }]);
+  expect.soft(reveal.steps).toMatchObject([{ status: 'ok', effect: 'confirmed', evidence: 'target_visible' }]);
+  await expect(page.locator('#end')).toBeInViewport({ ratio: 1 });
+
+  await page.evaluate(() => {
+    const cover = document.createElement('div');
+    cover.style.cssText = 'position:fixed;inset:0;background:black;z-index:10';
+    document.body.append(cover);
+  });
+  const covered = await run('scroll-covered', [{ do: 'scroll', target: entry }, { do: 'press', target: entry }]);
+  expect.soft(covered).toMatchObject({ status: 'stopped', reason: 'occluded' });
+  expect.soft(statuses(covered)).toEqual(['failed', 'not_run']);
+  expect.soft(await page.evaluate(() => document.body.dataset.clicked)).toBeUndefined();
+  await page.evaluate(() => document.body.lastElementChild!.remove());
+
+  const list = page.getByRole('region', { name: 'List' });
+  const bottom = await run('scroll-bottom', [{ do: 'scroll', by: 'bottom' }, { do: 'scroll', by: 'bottom' }]);
+  expect(bottom.steps).toMatchObject([{ evidence: 'scroll_changed' }, { effect: 'confirmed' }]);
+  expect(bottom.steps[1].evidence).toBeUndefined();
+  const nested = await run('scroll-inside', [{ do: 'scroll', target: { role: 'region', name: 'List' }, by: 'page_down' }]);
+  expect(nested.steps).toMatchObject([{ evidence: 'scroll_changed' }]);
+  const top = await list.evaluate((el) => el.scrollTop);
+  expect(top).toBeGreaterThan(0);
+  expect(top).toBeLessThanOrEqual(140);
+  const limit = await run('scroll-limit', [{ do: 'scroll', by: 'page_down' }, { do: 'press', target: entry }]);
+  expect.soft(limit).toMatchObject({ status: 'stopped', reason: 'noop' });
+  expect.soft(statuses(limit)).toEqual(['failed', 'not_run']);
+  await page.close();
+});
+
+test('covered lists stop before scrolling or continuing, even when a panel appears during motion', async () => {
+  const page = await openLab(rig, 'form.html');
+  await page.evaluate(() => {
+    document.body.innerHTML = `
+      <section role="region" aria-label="Stock" style="height:140px;overflow:auto">
+        <div style="height:900px"></div>
+      </section>
+      <button>Continue</button>
+      <div id="cover" style="position:fixed;inset:0;z-index:10;background:white"></div>`;
+    document.querySelector('button')!.onclick = () => { document.body.dataset.clicked = 'yes'; };
+  });
+  const list = page.getByRole('region', { name: 'Stock' });
+  for (const when of ['before', 'during']) {
+    if (when === 'during') await list.evaluate(el => {
+      const cover = document.getElementById('cover')!;
+      cover.hidden = true;
+      el.addEventListener('scroll', () => { cover.hidden = false; }, { once: true });
+    });
+    const { json } = await tool(rig, 'hands_run', {
+      intent: 'Read stock', request_id: 'scroll-cover-' + when, pace: 'fast',
+      steps: [{ do: 'scroll', target: { role: 'region', name: 'Stock' }, by: 'page_down' },
+        { do: 'press', target: { role: 'button', name: 'Continue' } }],
+    });
+    expect.soft(json.reason, when).toBe('occluded');
+    expect.soft(statuses(json), when).toEqual(['failed', 'not_run']);
+    expect.soft(json.steps[0].evidence).toBeUndefined();
+    expect.soft(await list.evaluate(el => el.scrollTop > 0)).toBe(when === 'during');
+    expect.soft(await page.evaluate(() => document.body.dataset.clicked)).toBeUndefined();
+  }
+  await page.close();
+});
+
+test('a scroll waits until offsets settle even without DOM mutations', async () => {
+  const page = await openLab(rig, 'form.html');
+  await page.evaluate(() => {
+    document.body.innerHTML = '<button>Continue</button><div style="height:300vh"></div>';
+    document.querySelector('button')!.onclick = () => { document.body.dataset.clicked = 'yes'; };
+    addEventListener('scroll', () => {
+      const start = performance.now();
+      const y = scrollY;
+      const animate = () => {
+        const fraction = Math.max(0, 1 - (performance.now() - start) / 500);
+        scrollTo({ top: y * fraction, behavior: 'instant' });
+        if (fraction) requestAnimationFrame(animate);
+      };
+      requestAnimationFrame(animate);
+    }, { once: true });
+  });
+  const { json } = await tool(rig, 'hands_run', {
+    intent: 'Check progress', request_id: 'scroll-return', pace: 'fast',
+    steps: [{ do: 'scroll', by: 'page_down' }, { do: 'press', target: { role: 'button', name: 'Continue' } }],
+  });
+  expect.soft(json.reason).toBe('noop');
+  expect.soft(statuses(json)).toEqual(['failed', 'not_run']);
+  expect.soft(await page.evaluate(() => [scrollY, document.body.dataset.clicked])).toEqual([0, undefined]);
+  await page.close();
+});

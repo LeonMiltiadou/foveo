@@ -107,14 +107,23 @@ class Watch {
     }
   }
 
-  /** Wait until mutations stay quiet, within a cap. */
-  async settle(pace: 'calm' | 'fast'): Promise<void> {
+  /** Scroll handlers can keep moving a view without mutating the DOM. */
+  async settle(pace: 'calm' | 'fast', position?: () => string): Promise<boolean> {
     const quiet = pace === 'fast' ? 60 : 140;
     const cap = pace === 'fast' ? 900 : 1500;
     const start = performance.now();
+    let stationarySince = start;
+    let lastPosition = position?.();
     await frames();
-    while (performance.now() - start < cap) {
-      if (performance.now() - this.last >= quiet && performance.now() - start >= quiet) break;
+    for (;;) {
+      const now = performance.now();
+      const current = position?.();
+      if (current !== lastPosition) {
+        lastPosition = current;
+        stationarySince = now;
+      }
+      if (now - this.last >= quiet && now - stationarySince >= quiet) return true;
+      if (now - start >= cap) return now - stationarySince >= quiet;
       await sleep(25);
     }
   }
@@ -560,7 +569,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
   if (changed()) return { status: 'not_run', stop: 'stale_ref', detail: 'The control changed before Foveo acted.', acted: false };
 
   if (el) {
-    inView(el);
+    if (step.do !== 'scroll' || step.by) inView(el);
     bracket(el);
     if (pace === 'calm') await sleep(140);
     if (humanSeq !== seq) return { status: 'not_run', acted: false, interrupted: true };
@@ -580,6 +589,9 @@ export async function act(args: ActArgs): Promise<ActOut> {
   let effect: ActOut['effect'] = 'unverified';
   let evidence: Evidence | undefined;
   let edit: { target: HTMLElement; initial: string; expected: string; date: boolean; identity: string } | undefined;
+  let scroll: { scroller: Element; start: number } | undefined;
+  let scrollPosition: (() => string) | undefined;
+  let settledPosition: string | undefined;
   let changeValue: string | undefined;
   let stopObservingChange: (() => void) | undefined;
   let stop: string | undefined;
@@ -763,14 +775,21 @@ export async function act(args: ActArgs): Promise<ActOut> {
         if (el && !step.by) {
           (el as HTMLElement).scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
         } else {
+          if (el && !shows({ ...center(el), el })) {
+            return { status: 'failed', stop: 'occluded', acted: false, detail: 'The middle of the scroll area is covered or outside the view.' };
+          }
           const scroller = el ?? document.scrollingElement ?? document.documentElement;
-          const amount = step.by === 'page_up' ? -innerHeight * 0.85 : innerHeight * 0.85;
+          scroll = { scroller, start: scroller.scrollTop };
+          const amount = scroller.clientHeight * (step.by === 'page_up' ? -0.85 : 0.85);
           if (step.by === 'top') scroller.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
           else if (step.by === 'bottom') scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'instant' as ScrollBehavior });
           else scroller.scrollBy({ top: amount, behavior: 'instant' as ScrollBehavior });
         }
+        scrollPosition = () => {
+          const rect = el?.getBoundingClientRect();
+          return [scroll?.scroller.scrollTop, rect?.left, rect?.top, rect?.width, rect?.height].join(',');
+        };
         acted = true;
-        effect = 'confirmed';
         break;
       }
       case 'hover': {
@@ -893,7 +912,9 @@ export async function act(args: ActArgs): Promise<ActOut> {
         break;
       }
     }
-    if (acted || edit) await watch.settle(pace);
+    if (acted || edit) {
+      if (await watch.settle(pace, scrollPosition)) settledPosition = scrollPosition?.();
+    }
   } finally {
     stopObservingChange?.();
     watch.stop();
@@ -901,7 +922,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
 
   const interrupted = humanSeq !== seq;
   const modal = watch.newModal();
-  if (acted && !edit && effect === 'unverified') {
+  if (acted && !edit && step.do !== 'scroll' && effect === 'unverified') {
     if (step.do === 'press' || step.do === 'select' || step.do === 'key') {
       effect = watch.changed() || modal ? 'confirmed' : 'noop';
     } else if (watch.changed()) effect = 'confirmed';
@@ -911,6 +932,33 @@ export async function act(args: ActArgs): Promise<ActOut> {
   const failedExpect = 'expect' in step ? await pollExpect(step.expect, edit?.target ?? el, seq) : undefined;
   // Read again after the check's wait: the person may have taken over meanwhile, which is a pause, not a failure.
   if (humanSeq !== seq) return { status: 'ok', effect, acted, interrupted: true };
+  if (step.do === 'scroll' && !modal && !failedExpect) {
+    if (el && (!isVisible(el) || changed())) return { status: 'failed', stop: 'target_changed', effect, acted };
+    if (settledPosition === undefined || settledPosition !== scrollPosition?.()) {
+      return { status: 'failed', stop: 'step_failed', effect, acted, detail: 'The view kept moving. Look again before continuing.' };
+    }
+    if (el && !shows({ ...center(el), el })) return {
+      status: 'failed', stop: 'occluded', effect, acted, detail: 'The centre of the item is covered or outside the view.',
+    };
+    if (scroll) {
+      const { scroller, start } = scroll;
+      if (!el && scroller !== (document.scrollingElement ?? document.documentElement)) {
+        return { status: 'failed', stop: 'target_changed', effect, acted };
+      }
+      const end = scroller.scrollTop;
+      const reached = step.by === 'top' ? Math.abs(end) < 1
+        : step.by === 'bottom' ? Math.abs(Math.max(0, scroller.scrollHeight - scroller.clientHeight) - end) <= 1
+        : step.by === 'page_up' ? end < start : end > start;
+      if (!reached) return {
+        status: 'failed', stop: end === start ? 'noop' : 'step_failed', effect: end === start ? 'noop' : 'unverified', acted,
+        detail: end === start ? 'The view did not move. It may already be at the edge.' : 'The view did not reach the requested position.',
+      };
+      if (end !== start) evidence = 'scroll_changed';
+    } else if (el) {
+      evidence = 'target_visible';
+    }
+    effect = 'confirmed';
+  }
   if (choiceStillSelected && !choiceStillSelected()) return { status: 'failed', stop: 'target_changed', effect: 'unverified', acted };
   if (failedExpect) return { status: 'failed', effect, stop: 'expect_failed', detail: failedExpect, acted, interrupted };
   // Only the settled editor itself can verify an edit. A changed status line is unrelated.

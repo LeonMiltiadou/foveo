@@ -34,8 +34,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     let liveInput: Bool
     /// Context and pop-up menus opening in the bound app, so one Foveo opened is always found.
     let menuWatch = HandsMenuWatch()
-    /// Where synthetic input goes instead of the system, in the lab host only: the events are built, tagged and
-    /// handed here, never posted. Nil everywhere else.
+    /// Tests can intercept tagged events. Only the isolated CI browser fixture
+    /// forwards pointer events, after checking the exact window and page.
     var inputOverride: ((CGEvent, pid_t?) -> Void)?
 
     /// Real input may go out: live input with Accessibility granted, or the lab's stand-in.
@@ -2198,10 +2198,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
                 if stop != nil { break }
             }
-            // A keyboard or web popup plan may start back in the chat. Only
+            // A plan requiring the active window may start back in the chat. Only
             // return from that exact window before resolving the step afresh.
             if index == 0, let bound, ["key", "type", "menu", "focus"].contains(verb)
-                || (verb == "select" && Self.webBrowsers.contains(bound.bundle)),
+                || (Self.webBrowsers.contains(bound.bundle) && (verb == "select" || Self.pagesDocument(step))),
                gate.observe().pauses == initialPauses, gate.inputStamp == initialInput,
                let origin = stateLock.withLock({ sessionBackTo }), !origin.same(as: ReturnWindow(bound)), isFront(origin),
                !resumeWork(ReturnWindow(bound)) {
@@ -3672,9 +3672,23 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             return Outcome(effect: "sent")
         case "press":
-            guard let node else { return Outcome(status: "failed", stop: "not_found") }
+            guard var node else { return Outcome(status: "failed", stop: "not_found") }
+            let web = Self.inWebArea(node.element)
+            let pauses = gate.observe().pauses
+            if web {
+                let shown = reveal(node, in: bound, settle: settle, quiet: settleTime)
+                guard shown.status == "ok" else { return shown }
+                guard let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
+                      !fresh.secure, !fresh.refuses, gate.observe().pauses == pauses else {
+                    return Outcome(status: "failed", stop: "target_changed")
+                }
+                node = fresh
+            }
             if actions(node.element).contains(kAXPressAction as String) {
                 let before = HandsObserved.read(pid: bound.pid, window: bound.window)
+                if web, !pageHit(node, bound: bound, system: false) || gate.observe().pauses != pauses {
+                    return Outcome(status: "failed", stop: "target_changed")
+                }
                 guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
                 let pressed = axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString))
                 settle.wait(quiet: settleTime)
@@ -3689,7 +3703,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             gate.backgroundWork(in: nil)
             if gate.recentInput, gate.pauseByYou(.pointer) { return Outcome(status: "not_run", interrupted: true) }
-            return click(node, bound: bound, settle: settle, quiet: settleTime)
+            return click(node, bound: bound, settle: settle, quiet: settleTime, webPauses: web ? pauses : nil)
         case "fill":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
             let filled = fill(step.string("text"), into: node, bound: bound, settle: settle, quiet: settleTime,
@@ -3814,7 +3828,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if let node, step["by"] == nil {
                 return reveal(node, in: bound, settle: settle, quiet: settleTime)
             }
-            return scroll(step.string("by"), in: node?.element ?? bound.window, settle: settle, quiet: settleTime)
+            let by = step.string("by")
+            if Self.pagesDocument(step), Self.webBrowsers.contains(bound.bundle) {
+                return scrollPage(down: by != "page_up", bound: bound, settle: settle, quiet: settleTime)
+            }
+            return scroll(by, in: node?.element ?? bound.window, settle: settle, quiet: settleTime)
         case "hover":
             guard let node, let frame = node.frame else { return Outcome(status: "failed", stop: "not_found") }
             guard canPost, let move = synthetic.move(to: CGPoint(x: frame.midX, y: frame.midY)) else {
@@ -4239,16 +4257,42 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return node.name.isEmpty ? role : "\(role) \"\(HandsAX.clean(node.name, 40))\""
     }
 
+    private static func protectedWindow(_ pid: pid_t) -> Bool {
+        let bundle = HandsWindows.bundleID(pid)
+        return HandsGuard.systemSecurity.contains(bundle) || HandsGuard.passwordManagers.contains(bundle)
+    }
+
+    /// A renderer can move or cover an item between a reveal and a press.
+    /// Only accept its own hit or non-interactive content inside that control.
+    private func pageHit(_ node: HandsNode, bound: Bound, system: Bool) -> Bool {
+        guard let rect = node.frame, owns(node.element, in: bound), HandsWindows.sheetElements(of: bound.window).isEmpty,
+              let fresh = HandsAX.node(node.element), fresh.frame == rect, fresh.fingerprint == node.fingerprint,
+              !fresh.refuses, !fresh.secure, menusNow(bound).isEmpty,
+              let hit = HandsAX.hit(at: CGPoint(x: rect.midX, y: rect.midY), in: system ? nil : bound.pid) else { return false }
+        var current = hit
+        for _ in 0..<16 {
+            if CFEqual(current, node.element) { return true }
+            guard let child = HandsAX.node(current), !child.secure, !HandsAX.interactive.contains(child.role),
+                  let parent = HandsAX.parent(current) else { return false }
+            current = parent
+        }
+        return false
+    }
+
     /// A control that ignores AXPress: a real click, announced, from the pointer the person can see.
     /// Move, check the gate, down, up (the release always follows a press already sent).
-    private func click(_ node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+    private func click(_ node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval, webPauses: Int64?) -> Outcome {
         guard let frame = node.frame, canPost else { return Outcome(status: "failed", stop: "needs_accessibility") }
         let point = CGPoint(x: frame.midX, y: frame.midY)
         func stillThere() -> Bool {
+            if let webPauses {
+                guard keyboardWindow(bound), pageHit(node, bound: bound, system: true),
+                      gate.observe().pauses == webPauses else { return false }
+            }
             guard HandsAX.node(node.element)?.frame == frame, !gate.pillContains(point) else { return false }
             let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
             return HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
-                                      companions: companions(bound), security: { _ in false }) == .clear
+                                      companions: companions(bound), security: Self.protectedWindow) == .clear
         }
         let front = NSWorkspace.shared.frontmostApplication
         if front?.processIdentifier != bound.pid {
@@ -4516,12 +4560,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // over it (Freeform's pen tools). Another app's window, or another document or dialog of the same
         // app, covers it: say which, and where.
         let own = self.companions(bound)
-        let security: (pid_t) -> Bool = { pid in
-            let bundle = HandsWindows.bundleID(pid)
-            return HandsGuard.systemSecurity.contains(bundle) || HandsGuard.passwordManagers.contains(bundle)
-        }
         let cover: (CGPoint, [[String: Any]]) -> HandsWindows.Cover = { point, rows in
-            HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid, companions: own, security: security)
+            HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid, companions: own, security: Self.protectedWindow)
         }
         let onScreen = { HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)) }
         // The bar moves out of the pointer's way, and the gate knows where it went, before anything is checked.
@@ -4817,16 +4857,139 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return settle.changed ? Outcome(effect: "unverified") : Outcome(effect: "noop", stop: "noop")
     }
 
+    private static func pagesDocument(_ step: JSONObject) -> Bool {
+        step.string("do") == "scroll" && step["target"] == nil && ["", "page_down", "page_up"].contains(step.string("by"))
+    }
+
+    /// The first AXScrollArea in a browser may belong to its sidebar. Send
+    /// one wheel event inside the page and observe the same content moving.
+    private func scrollPage(down: Bool, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+        gate.backgroundWork(in: nil)
+        if gate.recentInput, gate.pauseByYou(.pointer) { return Outcome(status: "not_run", interrupted: true) }
+        let pauses = gate.observe().pauses
+        let changed = Outcome(status: "failed", stop: "target_changed", detail: "The page or its viewport changed. Look again.")
+        guard canPost, keyboardWindow(bound), let page = Self.webArea(bound.window), owns(page, in: bound),
+              let frame = HandsAX.node(page)?.frame, let window = windowFrame(bound) else {
+            return focusFailure(bound, "The browser page must be visible in the active window to scroll it.")
+        }
+        let viewport = window.intersection(frame)
+        guard viewport.height > 8, viewport.width > 8 else { return changed }
+        // A wheel over a nested list can move its rows while the document stays
+        // still. Avoid those bounds, and track the container itself, never its rows.
+        func nested(_ item: HandsNode) -> Bool {
+            ["AXScrollArea", "AXScrollBar", "AXWebArea", "AXList", "AXTable", "AXOutline", "AXGrid"].contains(item.axRole)
+        }
+        var excluded = [CGRect]()
+        var content = [HandsNode]()
+        HandsAX.walk(page, budget: 0.15, maxNodes: 300) { item, depth, _ in
+            guard depth > 0 else { return true }
+            let container = nested(item)
+            if let rect = item.frame, rect.height > 1, rect.width > 1, viewport.intersects(rect) {
+                if container { excluded.append(rect.insetBy(dx: -2, dy: -2)) }
+                if content.count < 12, !item.secure,
+                   container || ["text", "heading", "button", "link", "img", "textbox"].contains(item.role) {
+                    content.append(item)
+                }
+            }
+            return !container
+        }
+        let points = [(0.5, 0.5), (0.5, 0.125), (0.5, 0.875), (0.125, 0.5), (0.875, 0.5)].map { x, y in
+            CGPoint(x: viewport.minX + viewport.width * x, y: viewport.minY + viewport.height * y)
+        }
+        let blocked = Outcome(status: "failed", stop: "occluded",
+                              detail: "There is no clear page scroll point outside other controls. Try scrolling to a named item.")
+        guard let point = points.first(where: { point in
+            Self.onDisplay(point) && !excluded.contains(where: { $0.contains(point) })
+        }) else { return blocked }
+        clearPath(HandsPillPlacement.keepOut(target: CGRect(origin: point, size: .zero), path: [point], window: window))
+        func samePage() -> Bool {
+            keyboardWindow(bound) && windowFrame(bound) == window && owns(page, in: bound)
+                && HandsAX.node(page)?.frame == frame
+        }
+        func surface() -> AXUIElement? {
+            guard !gate.pillContains(point), menusNow(bound).isEmpty,
+                  let hit = HandsAX.hit(at: point), owns(hit, in: bound) else { return nil }
+            var current = hit
+            for _ in 0..<64 {
+                if CFEqual(current, page) { return hit }
+                guard let item = HandsAX.node(current), !item.secure, !nested(item),
+                      !["spinbutton", "slider", "combobox", "textbox", "searchbox"].contains(item.role),
+                      let parent = HandsAX.parent(current) else { return nil }
+                current = parent
+            }
+            return nil
+        }
+        // Chromium answers a hit test from its cache while asking the renderer
+        // asynchronously. After a scroll, wait for two matching reads on this
+        // same page before sampling content. No input is sent while waiting.
+        guard var hit = surface() else { return blocked }
+        let until = ProcessInfo.processInfo.systemUptime + 0.25
+        while true {
+            settle.wait(quiet: 0.035, cap: 0.06)
+            guard gate.isRunning, !gate.recentInput, gate.observe().pauses == pauses else {
+                return Outcome(status: "not_run", interrupted: true)
+            }
+            guard samePage() else { return changed }
+            guard let next = surface() else { return blocked }
+            if CFEqual(hit, next) { break }
+            guard ProcessInfo.processInfo.systemUptime < until else {
+                return Outcome(status: "failed", stop: "target_changed", detail: "The content under the scroll point did not settle.")
+            }
+            hit = next
+        }
+        func position(_ node: HandsNode) -> CGFloat? {
+            guard let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
+                  HandsAX.isInside(node.element, page) else { return nil }
+            return fresh.frame?.midY
+        }
+        let anchors = content.compactMap { item in position(item).map { (item, $0) } }
+        guard !anchors.isEmpty else {
+            return Outcome(status: "failed", stop: "not_visible", detail: "There is no readable page content to track. Try scrolling to a named item.")
+        }
+        let pixels = Int32(min(viewport.height * 0.85, 10000))
+        guard let event = synthetic.scroll(at: point, pixels: down ? -pixels : pixels),
+              samePage(), !gate.pillContains(point) else { return changed }
+        // Mouse and wheel events need window-server hit testing. A PID alone
+        // doesn't route a wheel event to the view under the point in Chrome.
+        let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        guard HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
+                                 companions: [], security: Self.protectedWindow) == .clear else { return blocked }
+        guard let current = surface(), CFEqual(current, hit), keyboardWindow(bound) else {
+            return Outcome(status: "failed", stop: "target_changed", detail: "The scroll point changed before dispatch. Nothing was sent.")
+        }
+        guard gate.isRunning, !gate.recentInput, gate.observe().pauses == pauses else {
+            return Outcome(status: "not_run", interrupted: true)
+        }
+        post(event)
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.85
+        var previous: [CGFloat?]?
+        repeat {
+            settle.wait(quiet: max(quiet, 0.06), cap: 0.2)
+            guard gate.isRunning, gate.observe().pauses == pauses else { return Outcome(status: "unknown", interrupted: true) }
+            guard samePage() else { return changed }
+            let positions = anchors.map { position($0.0) }
+            if previous == positions, zip(anchors, positions).contains(where: { anchor, position in
+                guard let position else { return false }
+                return down ? position < anchor.1 - 1 : position > anchor.1 + 1
+            }) { return Outcome.read("scroll_changed") }
+            previous = positions
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        return Outcome(status: "failed", effect: "unverified", stop: "step_failed",
+                       detail: "Could not verify page movement. Check whether the page is at its edge before continuing.")
+    }
+
     /// A named scroll promises a usable row. Scroll only the target or its
     /// enclosing row, and check the same element inside every clipping viewport.
     private func reveal(_ target: HandsNode, in bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
         struct Position {
             var visible = false
+            var web = false
+            var rect: CGRect?
             var action: AXUIElement?
             var bar: AXUIElement?
             var direction = 0
         }
-        func inspect() -> Position? {
+        func inspect(afterReveal: Bool = false) -> Position? {
             guard owns(target.element, in: bound), let item = HandsAX.node(target.element),
                   item.fingerprint == target.fingerprint, var viewport = windowFrame(bound) else { return nil }
             var current = item
@@ -4835,12 +4998,22 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             for _ in 0..<64 {
                 if CFEqual(current.element, bound.window) {
                     if let rect = item.frame, !rect.isEmpty, !hidden {
+                        position.rect = rect
                         position.visible = viewport.contains(CGPoint(x: rect.midX, y: rect.midY))
+                        if position.web {
+                            // Chromium clips offscreen bounds to the viewport, even
+                            // reporting a one-point strip for an unseen heading.
+                            // Ask the renderer to reveal edge items before trusting them.
+                            let edge = !viewport.insetBy(dx: 2, dy: 2).contains(rect)
+                            position.visible = position.visible && rect.height > 1 && rect.width > 1
+                                && (!edge || afterReveal && rect.height >= 8 && rect.width >= 8)
+                        }
                     }
                     return position
                 }
                 if HandsAX.attribute(current.element, "AXHidden") as? Bool == true { hidden = true }
-                if current.axRole == "AXScrollArea" {
+                if current.axRole == "AXWebArea" { position.web = true }
+                if current.axRole == "AXScrollArea" || current.axRole == "AXWebArea" {
                     guard let frame = current.frame, !frame.isEmpty else { return nil }
                     viewport = viewport.intersection(frame)
                     if position.direction == 0, let rect = item.frame, !rect.isEmpty,
@@ -4859,6 +5032,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let failure = Outcome(status: "failed", stop: "not_visible")
         guard var position = inspect() else { return failure }
         if position.visible { return Outcome.read("target_visible") }
+        let pauses = gate.observe().pauses
         let deadline = Date().addingTimeInterval(1.2)
         if let action = position.action, owns(action, in: bound), gate.isRunning {
             let sent = axDone(AXUIElementPerformAction(action, "AXScrollToVisible" as CFString))
@@ -4866,12 +5040,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let until = Date().addingTimeInterval(0.75)
             repeat {
                 settle.wait(quiet: max(quiet, 0.06))
-                guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
-                guard let next = inspect() else { return failure }
-                if next.visible { return Outcome.read("target_visible") }
+                guard gate.isRunning, gate.observe().pauses == pauses else { return Outcome(status: "unknown", interrupted: true) }
+                guard let next = inspect(afterReveal: sent), next.web == position.web else { return failure }
+                if next.visible, !next.web || (position.visible && next.rect == position.rect) { return Outcome.read("target_visible") }
                 position = next
             } while sent && Date() < until
         }
+
+        if position.web { return failure }
 
         // Not every list implements AXScrollToVisible. Narrow the range of its
         // own scrollbar using the item's live position. Never scroll a sibling.
