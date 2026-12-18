@@ -1738,7 +1738,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func tier(_ step: JSONObject, _ node: HandsNode?) -> String {
         if node?.secure == true, Self.typing.contains(step.string("do")) || step.string("do") == "focus" { return "blocked" }
         // The name, and everything else the control says it is (title, description, tooltip).
-        let label = node.map { $0.name + " " + $0.said } ?? HandsRules.targetLabel(step)
+        var label = node.map { $0.name + " " + $0.said } ?? HandsRules.targetLabel(step)
+        if step.string("do") == "select" { label += " " + step.string("option") }
         if HandsRules.submitWordVerbs.contains(step.string("do")), HandsRules.words(label).contains(where: HandsRules.submitWords.contains) { return "submit" }
         return HandsRules.verbTiers[step.string("do")] ?? "write"
     }
@@ -1966,6 +1967,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if pointerSubmit == "" { return "Foveo could not verify what is at this point. Check it before allowing." }
         if pointerSubmit != nil { return "This point may send, pay or delete. Check the target before allowing it." }
         if tier(step, node) == "submit" {
+            if step.string("do") == "select" {
+                return "This choice may send, pay or delete. Check the option before allowing it."
+            }
             let name = node?.name ?? HandsRules.targetLabel(step)
             return "It would press \(name.isEmpty ? "a control" : "\"\(HandsAX.clean(name, 40))\""), and sending, paying or deleting asks first."
         }
@@ -2194,9 +2198,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
                 if stop != nil { break }
             }
-            // A subsequent keyboard plan may start back in the chat. Only
+            // A keyboard or web popup plan may start back in the chat. Only
             // return from that exact window before resolving the step afresh.
-            if index == 0, let bound, ["key", "type", "menu", "focus"].contains(verb),
+            if index == 0, let bound, ["key", "type", "menu", "focus"].contains(verb)
+                || (verb == "select" && Self.webBrowsers.contains(bound.bundle)),
                gate.observe().pauses == initialPauses, gate.inputStamp == initialInput,
                let origin = stateLock.withLock({ sessionBackTo }), !origin.same(as: ReturnWindow(bound)), isFront(origin),
                !resumeWork(ReturnWindow(bound)) {
@@ -3613,6 +3618,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if let node, node.refuses, ["press", "fill", "type", "select", "toggle", "key"].contains(verb) {
             return Outcome(status: "failed", stop: "disabled")
         }
+        // An open menu can consume text as commands even when the page still
+        // reports the previous editor as focused. Keep Escape available.
+        if ["fill", "type", "key"].contains(verb), step.string("key") != "Escape",
+           Self.webBrowsers.contains(bound.bundle),
+           !HandsAX.openMenus(pid: bound.pid).isEmpty || !menuWatch.menus(pid: bound.pid).isEmpty {
+            return focusFailure(bound, "A menu is open. Dismiss it and check the field before typing.")
+        }
         if let node, ["fill", "focus", "select_text"].contains(verb) {
             guard owns(node.element, in: bound) else { return focusFailure(bound) }
             if !HandsWindows.sheetElements(of: bound.window).isEmpty { return Outcome(status: "failed", stop: "dialog") }
@@ -3765,9 +3777,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "toggle":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
             let on = step["on"] as? Bool ?? true
-            guard let before = node.checked else { return Outcome(status: "failed", stop: "not_toggle") }
-            // Already right: read, and nothing needed doing.
-            if before == on { return Outcome(effect: "confirmed", evidence: "checked_changed") }
+            guard owns(node.element, in: bound), let current = HandsAX.node(node.element),
+                  current.fingerprint == node.fingerprint, !current.refuses else { return Outcome(status: "failed", stop: "target_changed") }
+            guard let before = current.checked else { return Outcome(status: "failed", stop: "not_toggle") }
+            if before == on { return Outcome(effect: "confirmed") }
+            guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
             if node.role == "radio", !on { return Outcome(status: "failed", stop: "not_toggle", detail: "A radio button is turned off by choosing another one.") }
             guard axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString)) else { return Outcome(status: "failed", stop: "step_failed") }
             settle.wait(quiet: settleTime)
@@ -4539,9 +4553,128 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return out
     }
 
+    /// Web AXShowMenu means a context menu. AXPress opens the select's list,
+    /// which may be a child or a separate native menu in the browser process.
+    private func selectWebOption(_ option: String, in node: HandsNode, bound: Bound,
+                                 settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+        let changed = Outcome(status: "failed", stop: "target_changed",
+                              detail: "The list changed or its owner could not be verified. Check the field before continuing.")
+        let wanted = HandsAX.clean(option)
+        guard !wanted.isEmpty, wanted.count < 200, let anchor = node.frame, !anchor.isEmpty,
+              actions(node.element).contains(kAXPressAction as String) else {
+            return Outcome(status: "failed", stop: "not_supported", detail: "This page does not expose a selectable popup.")
+        }
+        let pauses = gate.observe().pauses
+        func active() -> Bool {
+            let state = gate.observe()
+            return state.state == .running && state.pauses == pauses
+        }
+        func control() -> HandsNode? {
+            guard active(), keyboardWindow(bound), owns(node.element, in: bound),
+                  let current = HandsAX.node(node.element), current.fingerprint == node.fingerprint,
+                  current.frame == anchor, !current.refuses, !current.secure else { return nil }
+            return current
+        }
+        func shown(_ menu: AXUIElement) -> Bool {
+            guard HandsAX.pid(menu) == bound.pid, let item = HandsAX.node(menu),
+                  item.axRole == "AXMenu", let rect = item.frame, !rect.isEmpty else { return false }
+            return rect.intersects(anchor.insetBy(dx: -12, dy: -16))
+        }
+        func popup(_ current: HandsNode) -> AXUIElement? {
+            let children = current.children.filter(shown)
+            if children.count == 1 { return children[0] }
+            // Detached menus need the same window, a new opening next to this control,
+            // and either a menu notification or the control's expanded state.
+            let nearby = menusNow(bound).filter { menu in
+                shown(menu) && (menuWatch.openedByStep(menu, window: bound.id)
+                    || HandsAX.attribute(node.element, kAXExpandedAttribute) as? Bool == true)
+            }
+            return nearby.count == 1 ? nearby[0] : nil
+        }
+        guard let start = control() else { return focusFailure(bound) }
+        guard menusNow(bound).isEmpty, HandsAX.openMenus(pid: bound.pid).isEmpty,
+              !start.children.contains(where: shown),
+              HandsAX.attribute(node.element, kAXExpandedAttribute) as? Bool != true else {
+            return Outcome(status: "failed", stop: "target_changed", detail: "A list or menu was already open. Dismiss it before choosing.")
+        }
+        guard active(), axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString)) else { return changed }
+        let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+        var opened: AXUIElement?
+        repeat {
+            guard let current = control() else { return changed }
+            opened = popup(current)
+            if opened == nil { Thread.sleep(forTimeInterval: 0.03) }
+        } while opened == nil && ProcessInfo.processInfo.systemUptime < deadline
+        guard let menu = opened else {
+            return Outcome(status: "failed", stop: "not_visible",
+                           detail: "The browser did not expose the list for this field. Check for an open menu before typing.")
+        }
+
+        // Cancel only the popup this step opened. Never send Escape to the
+        // application, where another field or a replacement menu could receive it.
+        func stillOpen() -> Bool {
+            guard let current = control(), let visible = popup(current) else { return false }
+            return CFEqual(menu, visible)
+        }
+        func dismiss(_ outcome: Outcome) -> Outcome {
+            guard stillOpen(), active() else { return changed }
+            _ = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+            settle.wait(quiet: max(quiet, 0.08))
+            guard let current = control(), popup(current) == nil,
+                  HandsAX.attribute(node.element, kAXExpandedAttribute) as? Bool != true, active() else {
+                return Outcome(status: "failed", stop: "target_changed", detail: "Check the open list and dismiss it before typing.")
+            }
+            return outcome
+        }
+        func matches(_ value: String) -> Bool { HandsAX.clean(value).caseInsensitiveCompare(wanted) == .orderedSame }
+        guard let children = HandsAX.attribute(menu, kAXChildrenAttribute) as? [AXUIElement],
+              !children.isEmpty, children.count <= 512 else { return dismiss(changed) }
+        var choices = [HandsNode]()
+        var previous = false
+        let readUntil = ProcessInfo.processInfo.systemUptime + 1
+        for child in children {
+            guard active(), ProcessInfo.processInfo.systemUptime < readUntil,
+                  HandsAX.pid(child) == bound.pid, let item = HandsAX.node(child) else { return dismiss(changed) }
+            guard item.axRole == "AXMenuItem" else { continue }
+            if let value = node.valueText, !value.isEmpty, item.name == value { previous = true }
+            if matches(item.name) { choices.append(item) }
+        }
+        // A native picker lists the current choice. A nearby command menu does
+        // not belong to this field just because it has the requested word.
+        guard previous || HandsAX.isInside(menu, node.element) else {
+            return dismiss(Outcome(status: "failed", stop: "target_changed",
+                                   detail: "The popup did not contain the current choice. No option was pressed."))
+        }
+        guard choices.count == 1, let item = choices.first else {
+            return dismiss(Outcome(status: "failed", stop: choices.isEmpty ? "not_found" : "ambiguous_target",
+                                   detail: choices.isEmpty ? "No option has that label." : "More than one option has that label."))
+        }
+        guard !item.refuses else { return dismiss(Outcome(status: "failed", stop: "disabled")) }
+        guard stillOpen(), let current = control(), current.valueText == node.valueText,
+              let fresh = HandsAX.node(item.element), fresh.fingerprint == item.fingerprint, !fresh.refuses,
+              HandsAX.isInside(item.element, menu), actions(item.element).contains(kAXPressAction as String),
+              HandsAX.attribute(item.element, kAXEnabledAttribute) as? Bool == true,
+              active() else { return dismiss(changed) }
+        let pressed = AXUIElementPerformAction(item.element, kAXPressAction as CFString)
+        settle.wait(quiet: max(quiet, 0.08))
+        guard !stillOpen() else { return dismiss(changed) }
+        guard axDone(pressed), let final = control(), popup(final) == nil,
+              let value = final.valueText, matches(value), value != node.valueText,
+              HandsAX.attribute(node.element, kAXExpandedAttribute) as? Bool != true else { return changed }
+        return Outcome(effect: "confirmed", evidence: "value_changed")
+    }
+
     private func select(_ option: String, in node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
         let want = HandsAX.clean(option).lowercased()
         func matches(_ text: String) -> Bool { text.lowercased() == want }
+        if node.axRole == "AXPopUpButton" || node.axRole == "AXComboBox" {
+            guard owns(node.element, in: bound), let current = HandsAX.node(node.element),
+                  current.fingerprint == node.fingerprint, !current.refuses else { return Outcome(status: "failed", stop: "target_changed") }
+            if let value = current.valueText, matches(value) { return Outcome(effect: "confirmed") }
+            if Self.inWebArea(node.element) {
+                return selectWebOption(option, in: current, bound: bound, settle: settle, quiet: quiet)
+            }
+        }
         if node.axRole == "AXComboBox", settable(node.element, kAXValueAttribute) {
             guard gate.isRunning, owns(node.element, in: bound) else { return focusFailure(bound) }
             AXUIElementSetAttributeValue(node.element, kAXValueAttribute as CFString, option as CFString)
@@ -4549,11 +4682,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return HandsAX.node(node.element)?.valueText == option ? Outcome(effect: "confirmed", evidence: "value_changed") : Outcome(effect: "noop", stop: "noop")
         }
         if node.axRole == "AXPopUpButton" {
-            if (node.valueText ?? "").lowercased() == want { return Outcome(effect: "confirmed", evidence: "value_changed") }
             // AXShowMenu (or AXPress) opens the menu without moving the pointer. A timer in every run-loop
             // mode then finds and presses the item: it fires inside the menu's own tracking loop too, which is
             // where an open menu in Foveo's own process keeps this thread.
-            let opener = actions(node.element).contains(kAXShowMenuAction as String) ? kAXShowMenuAction : kAXPressAction
+            let opener = !Self.webBrowsers.contains(bound.bundle) && actions(node.element).contains(kAXShowMenuAction as String)
+                ? kAXShowMenuAction : kAXPressAction
             var pressed = false
             let finder = Timer(timeInterval: 0.03, repeats: true) { timer in
                 var item: AXUIElement?

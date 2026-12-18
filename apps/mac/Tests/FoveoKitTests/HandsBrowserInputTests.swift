@@ -182,7 +182,7 @@ struct HandsBrowserInputTests {
     @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
                    "Real controls only in a disposable browser in Mac CI"), .timeLimit(.minutes(2)))
     func pageChoicesStayInTheirOwnPopup() async throws {
-        let initial = "small|first|0|0|0|0|closed"
+        let initial = "small|first|0|0|0|0|closed|true|0"
         try await withChrome(initial: initial, html: """
         <!doctype html><meta charset="utf-8">
         <select id="size" aria-label="Size">
@@ -198,18 +198,20 @@ struct HandsBrowserInputTests {
         size.oninput = () => inputs++;
         size.onchange = () => changes++;
         document.oncontextmenu = () => contexts++;
-        other.onchange = document.querySelector('#wrap').onchange =
-          document.querySelector('#next').onclick = () => unexpected++;
+        const wrap = document.querySelector('#wrap');
+        let toggles = 0;
+        wrap.onchange = () => toggles++;
+        other.onchange = document.querySelector('#next').onclick = () => unexpected++;
         function record() {
           const state = [size.value, other.value, inputs, changes, contexts, unexpected,
-            size.matches(':open') ? 'open' : 'closed'].join('|');
+            size.matches(':open') ? 'open' : 'closed', wrap.checked, toggles].join('|');
           if (state !== previous) document.title = 'TEST_MARKER' + (previous = state);
           requestAnimationFrame(record);
         }
         requestAnimationFrame(record);
         </script>
         """) { chrome, executor, sink, receipt, check in
-            let (_, id) = try await listedWindow(chrome, initial: initial, receipt: receipt)
+            let (window, id) = try await listedWindow(chrome, initial: initial, receipt: receipt)
             let target = "window:\(id)"
             executor.receive(["id": "controls", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
             let outline = try await sink.next().string("outline")
@@ -219,9 +221,21 @@ struct HandsBrowserInputTests {
                                   "plan": ["target": target, "intent": "Choose size", "finish": "none", "pace": "fast", "steps": steps] as JSONObject])
                 return try await sink.next()
             }
+            func controls() -> String {
+                var state = [String]()
+                HandsAX.walk(window, budget: 0.5) { node, _, _ in
+                    if ["Size", "Wrap"].contains(node.name), HandsMacExecutor.inWebArea(node.element) {
+                        let raw = HandsAX.attribute(node.element, kAXValueAttribute)
+                        state.append("\(node.name): \(node.axRole) value \(String(describing: node.value)) direct \(String(describing: raw))")
+                    }
+                    return true
+                }
+                let menus = HandsAX.openMenus(pid: chrome.processIdentifier).compactMap(HandsAX.node)
+                return "\(state) menus \(menus.map { $0.children.count })"
+            }
             let same = try await run("wrap", [["do": "toggle", "target": ["role": "checkbox", "name": "Wrap"], "on": true]])
             let already = try #require((same["steps"] as? [JSONObject])?.first)
-            #expect(already.string("effect") == "confirmed" && already["evidence"] == nil, "\(already)")
+            #expect(already.string("effect") == "confirmed" && already["evidence"] == nil, "\(already) \(controls())")
             try await check(initial)
 
             func choose(_ label: String) -> JSONObject {
@@ -230,8 +244,8 @@ struct HandsBrowserInputTests {
             let chosen = try await run("large", [choose("Large")])
             let changed = try #require((chosen["steps"] as? [JSONObject])?.first)
             try #require(chosen.string("status") == "done" && changed.string("evidence") == "value_changed",
-                         "\(receipt()) \(changed) \(chosen.string("reason")) \(chosen.string("context").prefix(300))")
-            let final = "large|first|1|1|0|0|closed"
+                         "\(receipt()) \(controls()) \(changed) \(chosen.string("reason")) \(chosen.string("context").prefix(300))")
+            let final = "large|first|1|1|0|0|closed|true|0"
             try await check(final)
             let again = try await run("again", [choose("Large")])
             let unchanged = try #require((again["steps"] as? [JSONObject])?.first)
@@ -244,6 +258,12 @@ struct HandsBrowserInputTests {
                 try await check(final)
                 try #require(HandsAX.openMenus(pid: chrome.processIdentifier).isEmpty)
             }
+            let off: JSONObject = ["do": "toggle", "target": ["role": "checkbox", "name": "Wrap"], "on": false]
+            let toggle = try await run("off", [off, off])
+            let results = try #require(toggle["steps"] as? [JSONObject])
+            try #require(toggle.string("status") == "done" && results.count == 2, "\(results) \(controls())")
+            #expect(results[0].string("evidence") == "checked_changed" && results[1]["evidence"] == nil)
+            try await check("large|first|1|1|0|0|closed|false|1")
         }
     }
 

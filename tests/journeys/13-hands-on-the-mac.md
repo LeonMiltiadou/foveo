@@ -69,6 +69,6 @@ On both the Mac path and the headless extension path, ask the formatting field t
 
 ### Web dropdowns and checkboxes
 
-In the disposable Mac CI browser, leave Wrap on and ask Hands to turn it on. Choose Large from Size twice. Another list also offers Large. Compare the page’s values, input and change counts, context menu log and popup state. Only the first size change should have change evidence, with one input and one change in Size. Ask for a missing option, a duplicate label and a disabled option, each followed by Continue in the same plan. Each attempt must report its own reason, leave both lists closed, and stop before Continue. Read each result before sending the next plan.
+In the disposable Mac CI browser, leave Wrap on and ask Hands to turn it on. Choose Large from Size twice. Another list also offers Large. Compare the page’s values, input and change counts, context menu log and popup state. Only the first size change should have change evidence, with one input and one change in Size. Ask for a missing option, a duplicate label and a disabled option, each followed by Continue in the same plan. Each attempt must report its own reason, leave both lists closed, and stop before Continue. Read each result before sending the next plan. Turn Wrap off twice and verify a single change in the page and the step evidence.
 
 Repeat the list checks through the headless extension. Change an option’s value when the list gains focus, then reset a choice on the next animation frame after its change event. Hands must stop before the next step in both cases.
