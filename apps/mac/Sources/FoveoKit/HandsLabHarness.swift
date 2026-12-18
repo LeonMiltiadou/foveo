@@ -936,6 +936,18 @@ package enum HandsLabHarness {
         out["selected"] = first.split(separator: "\n").contains { $0.contains("row \"Appearance\"") && $0.contains(" selected") }
         let found = try await look("Draft.txt")
         out["found"] = found
+        if out["selected"] as? Bool != true || !found.contains("row \"Draft.txt\"") {
+            let app = AXUIElementCreateApplication(getpid())
+            if let windows = HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement],
+               let root = windows.first(where: { HandsAX.windowID($0) == id }) {
+                var roles = [String]()
+                HandsAX.walk(root, maxNodes: 14) { node, depth, _ in
+                    roles.append("\(depth) \(node.axRole) children=\(node.children.count) named=\(!node.name.isEmpty) focused=\(node.focused)")
+                    return true
+                }
+                out["roles"] = roles.joined(separator: " | ")
+            }
+        }
         out["before"] = visible()
         executor.receive(command(window: id, plan: "missing", [
             ["do": "scroll", "target": ["role": "row", "name": "Item 55.txt", "match": "exact"]],

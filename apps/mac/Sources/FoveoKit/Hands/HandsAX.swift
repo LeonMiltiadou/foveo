@@ -27,13 +27,20 @@ struct HandsNode {
     var selected = false
     var selectedChildren: [AXUIElement] = []
 
+    /// AppKit can put a static label inside an unclassified wrapper that mirrors
+    /// its value. Follow the child for a name, never the wrapper's raw value.
+    var wrapsListLabel: Bool {
+        !secure && !focused && (role == "group" || (role.isEmpty && children.count == 1))
+    }
+
     /// Keep the row as the addressable item. Only its own repeated label is redundant.
     func repeatsListLabel(in parents: [HandsNode]) -> Bool {
-        guard ["cell", "text", "img"].contains(role), !name.isEmpty, !secure, !focused, !selected,
-              valueText == nil || valueText == name else { return false }
+        guard !secure, !focused, !selected, ["cell", "text", "img", "heading"].contains(role) || wrapsListLabel else { return false }
+        let label = name.isEmpty && wrapsListLabel ? valueText ?? "" : name
+        guard !label.isEmpty, valueText == nil || valueText == label else { return false }
         for parent in parents.reversed() {
-            if ["row", "cell"].contains(parent.role) { return parent.name == name }
-            if parent.role != "group" { break }
+            if ["row", "cell"].contains(parent.role) { return parent.name == label }
+            if !parent.wrapsListLabel { break }
         }
         return false
     }
@@ -233,13 +240,11 @@ enum HandsAX {
             for child in items {
                 guard remaining > 0 else { return nil }
                 remaining -= 1
-                guard let part = node(child, includeOffscreen: false, deriveLabel: false),
-                      !part.secure, !part.childrenFailed else { continue }
+                guard let part = node(child, includeOffscreen: false, deriveLabel: false), !part.secure else { continue }
                 if ["AXStaticText", "AXHeading"].contains(part.axRole), !part.name.isEmpty { return part.name }
-                if ["AXCell", "AXGroup", "AXLayoutItem"].contains(part.axRole) {
-                    if !part.name.isEmpty { return part.name }
-                    if let label = read(part.children, depth: depth + 1) { return label }
-                }
+                guard !part.childrenFailed, part.role == "cell" || part.wrapsListLabel else { continue }
+                if !part.role.isEmpty, !part.name.isEmpty { return part.name }
+                if let label = read(part.children, depth: depth + 1) { return label }
             }
             return nil
         }

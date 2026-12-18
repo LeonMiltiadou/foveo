@@ -843,6 +843,7 @@ struct HandsTests {
         let all = try await lab(["list-navigation"])
         let list = try #require(all["list-navigation"])
         #expect(list["error"] == nil && list["selected"] as? Bool == true, "\(list)")
+        #expect(list.string("found").contains("row \"Draft.txt\""), "\(list)")
         #expect(list.string("found").components(separatedBy: "Draft.txt").count == 2, "\(list)")
         #expect(list.string("missing") == "not_found", "\(list)")
         #expect(Set((list["near"] as? [String] ?? []).prefix(2)) == ["Item 54.txt", "Item 56.txt"], "\(list)")
