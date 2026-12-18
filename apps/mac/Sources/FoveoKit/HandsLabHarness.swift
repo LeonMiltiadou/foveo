@@ -305,7 +305,24 @@ package enum HandsLabHarness {
             out["picture"] = false
         }
         lab.password.stringValue = ""
+
+        // The visible subset reports a field, but the full list is unavailable.
+        // A picture must fail before reaching the Screen Recording check.
+        let group = IncompleteGroup(frame: NSRect(x: 12, y: 12, width: 160, height: 28))
+        group.addSubview(NSSecureTextField(frame: group.bounds))
+        lab.window.contentView?.addSubview(group)
+        defer { group.removeFromSuperview() }
+        executor.receive(["id": "l4", "kind": "look", "input": ["target": "window:\(lab.windowID)", "image": true] as JSONObject])
+        let incomplete = try await sink.next()
+        out["incomplete_refused"] = incomplete["image"] == nil && incomplete.string("outline").contains("could not read every part")
         return out
+    }
+
+    final class IncompleteGroup: NSView {
+        override func isAccessibilityElement() -> Bool { true }
+        override func accessibilityRole() -> NSAccessibility.Role? { .group }
+        override func accessibilityChildren() -> [Any]? { nil }
+        override func accessibilityVisibleChildren() -> [Any]? { subviews }
     }
 
     /// A control that counts its presses and can say it is disabled: a gallery tile as SwiftUI reports one.

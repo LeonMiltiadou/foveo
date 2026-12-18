@@ -569,6 +569,7 @@ struct HandsTests {
         #expect(run.string("send_what").contains("Enter"))
         #expect(run["send_steps"] as? [String] == ["ok", "not_run"], "\(run)")
         #expect(run["saves_after_send"] as? Int == 1)
+        #expect(run["incomplete_refused"] as? Bool == true, "\(run)")
         // The picture: with Screen Recording, the password field is black; without it, a note says what to do.
         if run["picture_screen_recording"] as? Bool == true {
             #expect(run["picture"] as? Bool == true, "\(run)")

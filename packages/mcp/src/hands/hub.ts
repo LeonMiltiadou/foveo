@@ -138,7 +138,8 @@ export function canonicalChord(key: string): string {
   if (parts.some((mod) => !MODIFIER_ORDER.includes(mod))) return key;
   if (/^[A-Za-z]$/.test(base)) {
     if (!mods.size && base !== base.toLowerCase()) mods.add('Shift');
-    base = base.toLowerCase();
+    // Older browser executors forward this token as KeyboardEvent.key verbatim.
+    base = mods.has('Shift') ? base.toUpperCase() : base.toLowerCase();
   }
   return [...MODIFIER_ORDER.filter((m) => mods.has(m)), base].join('+');
 }

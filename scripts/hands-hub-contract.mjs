@@ -121,6 +121,7 @@ class Loopback {
       await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, steps } });
     } else if (cmd.kind === 'run') {
       this.runs += 1;
+      this.lastRun = cmd.plan;
       const results = cmd.plan.steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
       for (const [index, step] of cmd.plan.steps.entries()) {
         if (this.asking && step.do === 'key') {
@@ -512,9 +513,20 @@ try {
   for (const target of ['mac', 'tab:7']) {
     const keys = ['Meta+S', 'Meta+s', 'Shift+Meta+s', 'Meta+Z', 'Meta+Shift+Z', 'Meta+Q'];
     const preview = await api('POST', '/v1/hands/plans', tokens.run, desktop(keys.map((key) => ({ do: 'key', key })), { target }));
-    assert.deepEqual(preview.body.steps.map((s) => s.key), ['Meta+s', 'Meta+s', 'Shift+Meta+s', 'Meta+z', 'Shift+Meta+z', 'Meta+q']);
+    assert.deepEqual(preview.body.steps.map((s) => s.key), ['Meta+s', 'Meta+s', 'Shift+Meta+S', 'Meta+z', 'Shift+Meta+Z', 'Meta+q']);
     assert.equal(preview.body.steps.at(-1).tier, 'submit');
   }
+  // Earlier browser executors forward the final token as KeyboardEvent.key verbatim.
+  const shortcuts = desktop(['Meta+S', 'Meta+Shift+s', 'Meta+Z', 'Shift+Meta+Z'].map((key) => ({ do: 'key', key })), { target: 'tab:7' });
+  const reviewed = await api('POST', '/v1/hands/plans', tokens.run, shortcuts);
+  assert.ok(reviewed.body.plan_hash);
+  const sent = await api('POST', '/v1/hands/plans?wait=1', tokens.run, {
+    ...shortcuts, mode: 'run', request_id: 'r-shortcuts', expected_plan_hash: reviewed.body.plan_hash,
+  });
+  assert.equal(sent.body.status, 'done', JSON.stringify(sent.body));
+  assert.deepEqual(loopback.lastRun.steps.map(({ key }) => key), reviewed.body.steps.map(({ key }) => key));
+  assert.deepEqual(loopback.lastRun.steps.map(({ key }) => [key.split('+').at(-1), key.includes('Shift+')]),
+    [['s', false], ['S', true], ['z', false], ['Z', true]]);
   const plainKeys = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'key', key: 'Meta+c' }, { do: 'key', key: 'Shift+Tab' }]));
   assert.deepEqual(plainKeys.body.steps.map((s) => s.tier), ['write', 'write'], JSON.stringify(plainKeys.body));
   // expect.value reads a field, so it needs one: the step's own target or expect.target.

@@ -273,40 +273,66 @@ test('an empty password field is masked in a crop, a full picture and a proof', 
   await page.close();
 });
 
-test('an unstable page cannot supply a window, crop or proof while a password field appears', async () => {
-  const page = await openLab(rig, 'form.html');
-  const first = await tool(rig, 'hands_look', {});
-  const ref = refFor(first.text, /textbox "Full name"/);
-  // Install the real pill before listening for its capture marker.
-  const ready = await tool(rig, 'hands_run', {
-    request_id: 'prepare-picture', intent: 'Check this sample', finish: 'none', steps: [{ do: 'wait', ms: 10 }],
-  });
-  expect(ready.json.status).toBe('done');
-  await page.evaluate(() => {
-    const input = document.createElement('input');
-    input.type = 'password';
-    input.setAttribute('aria-hidden', 'true');
-    input.style.cssText = 'position:fixed;top:10px;left:10px;background:white;width:260px;height:80px';
-    const observer = new MutationObserver(() => {
-      if (!document.querySelector('[data-hands-capture]') || input.isConnected) return;
-      document.body.append(input);
-      document.body.dataset.appearances = String(Number(document.body.dataset.appearances ?? 0) + 1);
-      requestAnimationFrame(() => input.remove());
+for (const change of ['transient password', 'shadow attachment', 'animated field', 'animated parent', 'animated frame'] as const) {
+  test('an unstable page with ' + change + ' cannot supply a window, crop or proof', async () => {
+    const page = await openLab(rig, 'form.html');
+    const first = await tool(rig, 'hands_look', {});
+    const ref = refFor(first.text, /textbox "Full name"/);
+    // Install the real pill before listening for its capture marker.
+    const ready = await tool(rig, 'hands_run', {
+      request_id: 'prepare-picture-' + change.replace(' ', '-'), intent: 'Check this sample', finish: 'none', steps: [{ do: 'wait', ms: 10 }],
     });
-    observer.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-hands-capture'] });
+    expect(ready.json.status).toBe('done');
+    await page.evaluate((change) => {
+      const hosts = Array.from({ length: 3 }, () => document.body.appendChild(document.createElement('div')));
+      const input = document.createElement('input');
+      input.type = 'password';
+      input.setAttribute('aria-hidden', 'true');
+      input.style.cssText = 'background:white;width:260px;height:80px';
+      const host = hosts[0];
+      host.style.cssText = 'position:fixed;top:10px;left:10px';
+      let motion: Animation | undefined;
+      if (change.startsWith('animated')) {
+        const child = host.appendChild(change === 'animated frame' ? document.createElement('iframe') : input);
+        // Exercise actual movement, plus a delayed animation whose rectangles always agree.
+        const target = change === 'animated parent' ? host : child;
+        motion = target.animate([{ transform: 'none' }, { transform: 'translateX(80px)' }, { transform: 'none' }],
+          { duration: 100, delay: change === 'animated parent' ? 60000 : 0, iterations: Infinity });
+        if (child instanceof HTMLIFrameElement) child.contentDocument!.body.append(input);
+      }
+      let count = 0;
+      // Keep the witness outside the DOM so the counter itself cannot invalidate a picture.
+      Object.assign(window, { captures: () => count });
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('[data-hands-capture]')) return;
+        if (motion) {
+          if (motion.playState === 'running' && input.isConnected) count++;
+          return;
+        }
+        const parent = change === 'shadow attachment' ? hosts[count].attachShadow({ mode: 'closed' }) : document.body;
+        parent.append(input);
+        requestAnimationFrame(() => {
+          if (input.isConnected && document.querySelector('[data-hands-capture]')) count++;
+          input.remove();
+        });
+      });
+      observer.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-hands-capture'] });
+    }, change);
+    const captures = () => page.evaluate(() => (window as Window & typeof globalThis & { captures(): number }).captures());
+    for (const [index, image] of ['window', { crop: ref }].entries()) {
+      const look = await tool(rig, 'hands_look', { image });
+      expect(await captures()).toBe(index + 1);
+      expect.soft(Boolean(imageOf(look.raw))).toBe(false);
+      expect.soft(look.text).toContain('No image');
+    }
+    const run = await tool(rig, 'hands_run', {
+      request_id: 'changing-field-' + change.replace(' ', '-'), intent: 'Check this sample', proof: 'final', steps: [{ do: 'wait', ms: 20 }],
+    });
+    expect(run.json.status).toBe('done');
+    expect(await captures()).toBe(3);
+    expect.soft(Boolean(imageOf(run.raw))).toBe(false);
+    expect.soft(run.json.proof_error).toBeTruthy();
+    await expect(page.locator('[data-hands-capture]')).toHaveCount(0);
+    await page.close();
   });
-  for (const image of ['window', { crop: ref }]) {
-    const look = await tool(rig, 'hands_look', { image });
-    expect.soft(Boolean(imageOf(look.raw))).toBe(false);
-    expect.soft(look.text).toContain('No image');
-  }
-  const run = await tool(rig, 'hands_run', {
-    request_id: 'changing-field', intent: 'Check this sample', proof: 'final', steps: [{ do: 'wait', ms: 20 }],
-  });
-  expect(run.json.status).toBe('done');
-  expect(Boolean(imageOf(run.raw))).toBe(false);
-  expect(run.json.proof_error).toBeTruthy();
-  await expect(page.locator('body')).toHaveAttribute('data-appearances', '3');
-  await expect(page.locator('[data-hands-capture]')).toHaveCount(0);
-  await page.close();
-});
+}

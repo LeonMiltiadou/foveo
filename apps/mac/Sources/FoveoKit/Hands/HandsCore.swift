@@ -189,7 +189,8 @@ enum HandsRules {
         guard mods.isSubset(of: modifierOrder) else { return key }
         if base.count == 1, let letter = base.unicodeScalars.first, letter.isASCII, CharacterSet.letters.contains(letter) {
             if mods.isEmpty, base != base.lowercased() { mods.insert("Shift") }
-            base = base.lowercased()
+            // Older browser executors forward this token as KeyboardEvent.key verbatim.
+            base = mods.contains("Shift") ? base.uppercased() : base.lowercased()
         }
         return (modifierOrder.filter(mods.contains) + [base]).joined(separator: "+")
     }
