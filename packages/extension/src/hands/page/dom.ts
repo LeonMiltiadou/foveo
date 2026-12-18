@@ -4,12 +4,14 @@
 import { isFoveoHost } from '../../shared/foveoRoot';
 
 /** Open and closed shadow roots. chrome.dom reaches closed ones from an extension's isolated world. */
-export function shadowOf(el: Element): ShadowRoot | null {
+export function shadowOf(el: Element, strict = false): ShadowRoot | null {
   try {
     const dom = (globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?: (e: HTMLElement) => ShadowRoot | null } } }).chrome?.dom;
     if (dom?.openOrClosedShadowRoot && el instanceof HTMLElement) return dom.openOrClosedShadowRoot(el) ?? null;
-  } catch {
-    // Fall back to open roots only.
+    if (strict && el instanceof HTMLElement) throw new Error('Shadow inspection unavailable');
+  } catch (error) {
+    if (strict) throw error;
+    // Fall back to open roots only for outlines.
   }
   return el.shadowRoot;
 }

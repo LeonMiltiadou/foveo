@@ -13,3 +13,5 @@ Act as a developer who wants their own approval tool in front of Foveo Hands. Fo
 Repeat on both hubs. Inspect `tools/list` for shared local target references, compare normal status with `include_hidden: true`, and send an overlong intent. Simulate a takeover during a plan, then try ending the session before and after the takeover event. Neither request may send Stop. Repeat with a handback after the plan finishes. Check a guarded app preview against its first-use prompt.
 
 On each hub, ask the wrapper to check a stopped plan both in the wait response and by plan ID. Require `ok: false` and preserve the stop reason. Preview a Mac Format menu path and check the full path and approval tier. Reject it on a tab. A password refusal must say `secure_field` without running the plan.
+
+Preview Save and Undo using both upper and lower case on each hub. Check the effective shortcut in each preview. Repeat with explicit Shift. Confirm both forms of Quit require approval.

@@ -81,10 +81,11 @@ export const HANDS_RULES = {
       "Control+Enter",
       "Meta+Shift+Enter",
       "Meta+Shift+D",
+      "Meta+d",
       "Meta+q",
       "Meta+Shift+q"
     ],
-    "note": "Shortcut chords that delete, send, quit or log out, on every surface and in every app. Matched in any modifier order and letter case (Shift+Meta+d is Meta+Shift+D; an upper-case letter implies Shift). Bare Enter is classified by what has focus instead."
+    "note": "Shortcut chords that delete, send, quit or log out, on every surface and in every app. Matched in any modifier order and letter case (Meta+S is Meta+s, and Shift must be explicit). The D shortcut stays guarded with or without Shift. Bare Enter is classified by what has focus instead."
   },
   "blockedUrlPrefixes": [
     "chrome://",
@@ -452,6 +453,7 @@ export type TypeStep = {
 
 export type KeyStep = {
   do: "key";
+  /** Modified letters are case-insensitive. Meta+S means Meta+s. Include Shift explicitly for Meta+Shift+s. Bare capital letters retain their case. */
   key: string;
   target?: Target;
   expect?: Expect;

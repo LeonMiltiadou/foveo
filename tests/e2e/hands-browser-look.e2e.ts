@@ -1,6 +1,7 @@
 // hands_look against real Chromium and the unpacked extension: a compact outline within its token
 // budget, stable gN:eM refs, closed shadow DOM and a cross-origin frame, and secure fields that
 // never leave the page, in text or in pixels.
+import { writeFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { openLab, refFor, startHandsRig, tool, turnHandsOn, type HandsRig } from './hands-helpers.js';
 
@@ -95,21 +96,21 @@ test('closed shadow DOM and a cross-origin frame get refs, and plans act inside 
 });
 
 /** Decodes a look's JPEG in the page and returns, for each box (page CSS pixels), its brightest sampled pixel. */
-async function brightest(page: Page, data: string, boxes: Array<{ x: number; y: number; width: number; height: number }>) {
-  return page.evaluate(async ({ data, boxes }) => {
+async function brightest(page: Page, data: string, boxes: Array<{ x: number; y: number; width: number; height: number }>, width?: number) {
+  return page.evaluate(async ({ data, boxes, width }) => {
     const img = new Image();
     img.src = `data:image/jpeg;base64,${data}`;
     await img.decode();
     const canvas = new OffscreenCanvas(img.width, img.height);
     const ctx = canvas.getContext('2d')!;
     ctx.drawImage(img, 0, 0);
-    const scale = img.width / innerWidth;
+    const scale = img.width / (width ?? innerWidth);
     const at = (x: number, y: number) => Array.from(ctx.getImageData(Math.round(x * scale), Math.round(y * scale), 1, 1).data.slice(0, 3)).reduce((a, b) => a + b, 0);
     return {
       boxes: boxes.map((b) => Math.max(...[0.1, 0.3, 0.5, 0.7, 0.9].map((fx) => at(b.x + b.width * fx, b.y + b.height / 2)))),
       page: at(8, 8),
     };
-  }, { data, boxes });
+  }, { data, boxes, width });
 }
 
 const imageOf = (raw: Record<string, unknown>) =>
@@ -249,10 +250,38 @@ test('shortcut effects distinguish Save, Duplicate, Undo and Redo without changi
   await page.close();
 });
 
+test('an empty password field is masked in a crop, a full picture and a proof', async () => {
+  const page = await openLab(rig, 'secure.html');
+  const password = page.locator('[name=password]');
+  await password.fill('');
+  const box = (await password.boundingBox())!;
+  const full = await tool(rig, 'hands_look', { image: 'window' });
+  const ref = refFor(full.text, /textbox "Password"/);
+  const crop = await tool(rig, 'hands_look', { image: { crop: ref } });
+  const proof = await tool(rig, 'hands_run', {
+    request_id: 'empty-field', intent: 'Inspect the empty field', proof: 'final', steps: [{ do: 'wait', ms: 10 }],
+  });
+  for (const reply of [full, crop, proof]) {
+    const data = imageOf(reply.raw)?.data;
+    expect(data, reply.text).toBeTruthy();
+    const rect = reply.json.image_meta.visible_rect;
+    const sampled = await brightest(page, data!, [{ ...box, x: box.x - rect.x, y: box.y - rect.y }], rect.width);
+    expect(sampled.boxes[0]).toBeLessThan(120);
+    expect(sampled.page).toBeGreaterThan(450);
+    if (reply === crop && process.env.FOVEO_MASK_PROOF) writeFileSync(process.env.FOVEO_MASK_PROOF, Buffer.from(data!, 'base64'));
+  }
+  await page.close();
+});
+
 test('an unstable page cannot supply a window, crop or proof while a password field appears', async () => {
   const page = await openLab(rig, 'form.html');
   const first = await tool(rig, 'hands_look', {});
   const ref = refFor(first.text, /textbox "Full name"/);
+  // Install the real pill before listening for its capture marker.
+  const ready = await tool(rig, 'hands_run', {
+    request_id: 'prepare-picture', intent: 'Check this sample', finish: 'none', steps: [{ do: 'wait', ms: 10 }],
+  });
+  expect(ready.json.status).toBe('done');
   await page.evaluate(() => {
     const input = document.createElement('input');
     input.type = 'password';
@@ -261,6 +290,7 @@ test('an unstable page cannot supply a window, crop or proof while a password fi
     const observer = new MutationObserver(() => {
       if (!document.querySelector('[data-hands-capture]') || input.isConnected) return;
       document.body.append(input);
+      document.body.dataset.appearances = String(Number(document.body.dataset.appearances ?? 0) + 1);
       requestAnimationFrame(() => input.remove());
     });
     observer.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-hands-capture'] });
@@ -276,6 +306,7 @@ test('an unstable page cannot supply a window, crop or proof while a password fi
   expect(run.json.status).toBe('done');
   expect(Boolean(imageOf(run.raw))).toBe(false);
   expect(run.json.proof_error).toBeTruthy();
+  await expect(page.locator('body')).toHaveAttribute('data-appearances', '3');
   await expect(page.locator('[data-hands-capture]')).toHaveCount(0);
   await page.close();
 });

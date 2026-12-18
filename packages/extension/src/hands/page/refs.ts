@@ -5,7 +5,7 @@ import type { Match, Near, Target } from '../generated';
 import { editDistance, normalizeText, sameText, textMatches } from '../match';
 import {
   CONTEXT, INTERACTIVE, checkedOf, clean, composedChildren, composedParent, fingerprint, isPainted, isSecure, isVisible,
-  nameOf, roleOf, textOf, walk,
+  nameOf, roleOf, shadowOf, textOf, walk,
 } from './dom';
 import { isFoveoHost } from '../../shared/foveoRoot';
 
@@ -363,12 +363,33 @@ export function look(args: LookArgs): LookOut {
   };
 }
 
+// Endpoint comparisons alone miss a field that appears and disappears while
+// Chrome is capturing. Watch the page and each shadow tree until the second read.
+let monitor: MutationObserver | undefined;
+let changed = false;
+const options: MutationObserverInit = { childList: true, subtree: true, attributes: true, characterData: true };
+
+export function watchCapture(on: boolean): void {
+  monitor?.disconnect();
+  monitor = undefined;
+  if (!on) return;
+  changed = false;
+  monitor = new MutationObserver((records) => {
+    if (records.some((r) => !isFoveoHost(r.target))) changed = true;
+  });
+  monitor.observe(document, options);
+  for (const el of walk(document)) {
+    const root = shadowOf(el, true);
+    if (root) monitor.observe(root, options);
+  }
+}
+
 /**
  * What a screenshot must black out, measured now: every painted secure field and every iframe in the
  * whole document, whatever a look's scope or outline pruning left out. Painted, not visible to
  * assistive tech: aria-hidden or inert content still shows in the picture.
  */
-export function masks(): { href: string; secure: Array<[number, number, number, number]>; frames: FrameRect[]; vw: number; vh: number; sx: number; sy: number } {
+export function masks(): { complete: boolean; href: string; secure: Array<[number, number, number, number]>; frames: FrameRect[]; vw: number; vh: number; sx: number; sy: number } {
   const secure: Array<[number, number, number, number]> = [];
   const frames: FrameRect[] = [];
   for (const el of walk(document)) {
@@ -378,7 +399,10 @@ export function masks(): { href: string; secure: Array<[number, number, number, 
     }
     if (isSecure(el) && isPainted(el)) secure.push(rectOf(el));
   }
-  return { href: location.href, secure, frames, vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY };
+  const viewport = window.visualViewport;
+  const complete = !!monitor && !changed && document.readyState === 'complete'
+    && (!viewport || (viewport.scale === 1 && viewport.offsetLeft === 0 && viewport.offsetTop === 0));
+  return { complete, href: location.href, secure, frames, vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY };
 }
 
 export function rectForRef(ref: string): [number, number, number, number] | undefined {

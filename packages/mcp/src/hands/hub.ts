@@ -128,15 +128,16 @@ const MODIFIER_ORDER = ['Control', 'Alt', 'Shift', 'Meta'];
 
 /**
  * A key chord in one canonical form, whatever order its modifiers come in: Shift+Meta+d and Meta+Shift+D are
- * the same chord. An upper-case letter implies Shift, as it does when the key is pressed. Same rule on the
+ * the same chord. Only a bare capital implies Shift. Shortcuts require explicit Shift. Same rule on the
  * Swift hub (HandsRules.chord).
  */
 export function canonicalChord(key: string): string {
   const parts = key.split('+');
   let base = parts.pop() ?? '';
   const mods = new Set(parts);
+  if (parts.some((mod) => !MODIFIER_ORDER.includes(mod))) return key;
   if (/^[A-Za-z]$/.test(base)) {
-    if (base !== base.toLowerCase()) mods.add('Shift');
+    if (!mods.size && base !== base.toLowerCase()) mods.add('Shift');
     base = base.toLowerCase();
   }
   return [...MODIFIER_ORDER.filter((m) => mods.has(m)), base].join('+');
@@ -307,7 +308,7 @@ interface Plan {
   expected_plan_hash?: string;
   binding?: Binding;
   generation?: number;
-  preview?: Array<{ i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean; opens?: boolean; app_approval?: string; path?: string[]; reason?: string }>;
+  preview?: Array<{ i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean; opens?: boolean; app_approval?: string; path?: string[]; key?: string; reason?: string }>;
   verdict?: Verdict;
   askAll?: boolean;
   steps: StepResult[];
@@ -975,6 +976,7 @@ export class HandsHub {
         i: index + 1,
         do: step.do,
         ...(step.do === 'menu' ? { path: step.path } : {}),
+        ...(step.do === 'key' && /(?:Meta|Control|Alt)\+/.test(step.key) ? { key: step.key } : {}),
         ...(resolved?.tier === 'blocked' && resolved.reason === 'secure_field' ? { reason: resolved.reason } : {}),
         ...('target' in step && step.target ? { target: step.target } : {}),
         resolved: resolved?.resolved ?? 'late',
@@ -1057,6 +1059,8 @@ export class HandsHub {
 
   async createPlan(body: unknown, options: { wait: boolean; agent?: string }): Promise<PlanResponse> {
     const input = parseOrThrow(RunInputSchema, body);
+    // Hash, preview, approval and dispatch all refer to the same effective shortcut.
+    for (const step of input.steps) if (step.do === 'key') step.key = canonicalChord(step.key);
     this.admitWork();
     if (options.agent) this.agent = options.agent;
     const now = new Date().toISOString();

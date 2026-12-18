@@ -794,7 +794,7 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
       result.image = image.url;
       result.image_meta = image.meta;
     }
-    else result.outline = `${composed.outline}\n(No image: bring the tab to the front and look again.)`;
+    else result.outline = `${composed.outline}\n(No image: the tab or its layout could not be verified. Bring it forward and look again when stable.)`;
   }
   return result;
 }
@@ -854,6 +854,8 @@ async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: 
       && (!proof || await documentOf(tabId, 0) === proof.document) && !changed();
   };
   if (!await stillBound()) return undefined;
+  const document = proof?.document ?? await documentOf(tabId, 0);
+  if (!document) return undefined;
   const page = stripHash(tab.url);
   let dataUrl: string | undefined;
   let measured: Array<{ frameId: number; result: Masks }> = [];
@@ -862,7 +864,8 @@ async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: 
     const prepared = await callAll(tabId, 'capture', { on: true }, 2000);
     measured = prepared.filter((r): r is { frameId: number; result: Masks } => typeof r.result === 'object');
     // Chrome allows two captures a second; one retry after that window, as Pin Mode does.
-    if (!await stillBound()) return undefined;
+    if (!prepared.some((frame) => frame.frameId === 0 && frame.documentId === document
+      && typeof frame.result === 'object' && frame.result.complete) || !await stillBound()) return undefined;
     dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' })
       .catch(async () => {
         await sleep(1050);
@@ -880,7 +883,7 @@ async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: 
   const key = (list: Array<{ frameId: number; result: Masks }>) => JSON.stringify([...list].sort((a, b) => a.frameId - b.frameId));
   if (key(measured) !== key(again)) return undefined;
   const top = measured.find((f) => f.frameId === 0)?.result;
-  if (!top) return undefined;
+  if (!top?.complete || top.href !== (proof?.url ?? tab.url) || !top.vw || !top.vh) return undefined;
 
   const masks: Rect[] = [...top.secure];
   const children = measured.filter((f) => f.frameId !== 0).map((f) => f.result);
@@ -892,7 +895,7 @@ async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: 
     const owners = children.filter((c) => c.href === frame.src);
     // A frame's own coordinates cannot be mapped onto the picture exactly (borders, padding, transforms),
     // so a frame with anything to hide, or one Foveo cannot read or tell apart, is blacked out whole.
-    if (owners.length !== 1 || offsetFor(frame.src) === undefined || owners[0].secure.length || owners[0].frames.length) {
+    if (owners.length !== 1 || !owners[0].complete || offsetFor(frame.src) === undefined || owners[0].secure.length || owners[0].frames.length) {
       masks.push(frame.rect);
     }
   }
@@ -910,7 +913,8 @@ async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: 
     cropRect = [box[0] - 24, box[1] - 24, box[2] + 48, box[3] + 48];
   }
   const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
-  const scale = bitmap.width / Math.max(1, top.vw);
+  const scale = bitmap.width / top.vw;
+  if (Math.abs(bitmap.height - scale * top.vh) > 2) return undefined;
   const source: Rect = cropRect
     ? [Math.max(0, cropRect[0] * scale), Math.max(0, cropRect[1] * scale), Math.min(bitmap.width, cropRect[2] * scale), Math.min(bitmap.height, cropRect[3] * scale)]
     : [0, 0, bitmap.width, bitmap.height];
@@ -932,7 +936,7 @@ async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: 
       // Image pixels per viewport point, and the part of the viewport the picture shows.
       const perPoint = scale * out;
       const visible = { x: source[0] / scale, y: source[1] / scale, width: source[2] / scale, height: source[3] / scale };
-      if (!await stillBound()) return undefined;
+      if (!await stillBound() || await documentOf(tabId, 0) !== document) return undefined;
       if (!proof) imageMaps.set(tabId, { page, width: top.vw, height: top.vh, x: visible.x, y: visible.y, scale: perPoint, w: canvas.width, h: canvas.height });
       const round = (n: number) => Math.round(n * 100) / 100;
       return {

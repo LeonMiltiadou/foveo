@@ -14,3 +14,5 @@ Act as a developer trying Foveo Hands for the first time with their coding agent
 On the canvas, try a pixel before any look with `proof: "on_stop"`. Check that the proof does not become a look. Request `detail: "image"`, resize the viewport and verify an old point stops before drawing. Look again, draw with `proof: "final"`, and inspect the image. Verify masking on the secure form for both picture modes. During a takeover, try session cleanup, confirm Resume stays usable, then resume yourself.
 
 In the isolated form, ask the agent to check an expectation that will fail and inspect the returned status and `ok: false`. Try the fixture password field by ref. Expect `secure_field`, no input and no value in the response.
+
+In a disposable profile on the local fixture, clear the sample password. Inspect the returned JPEG pixels for a full picture, a crop and final proof. Require a dark mask across the empty field and a light page around it. Change the password field while capturing and verify the picture is withheld. In a sample editor, compare the actual saved text, copy and edit history after Save, Undo, Redo and Duplicate.

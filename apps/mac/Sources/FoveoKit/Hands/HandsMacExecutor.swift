@@ -1204,7 +1204,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// The window (or a crop around one ref) as a JPEG data URL, password fields blacked out.
     private func picture(_ bound: Bound, _ request: HandsShot.Request) -> Result<HandsShot.Shot, HandsShot.Failure> {
-        guard CGPreflightScreenCaptureAccess() else { return .failure(.screenRecording) }
+        // Accessibility can return a complete toolbar and no page, or omit a
+        // painted aria-hidden input. Only the browser executor can check the DOM.
+        guard !Self.webBrowsers.contains(bound.bundle), !isChromium(bound.pid) else { return .failure(.webContent) }
         guard let frame = windowFrame(bound) else { return .failure(.notOnScreen) }
         var crop: CGRect?
         if case .crop(let ref) = request {
@@ -1214,41 +1216,56 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             crop = box
         }
         guard let area = HandsShot.area(window: frame, crop: crop) else { return .failure(.cropGone) }
-        // Every password field in the window and its palettes, read just before the capture. Only those
-        // windows go in the picture, so nothing in it went unchecked.
-        let (masks, windows, menuFrames, complete): ([CGRect], Set<CGWindowID>, [CGRect], Bool) = Self.onOwner(bound.pid) {
+        struct Coverage: Equatable {
             var masks = [CGRect]()
-            var unframed = false
-            var partial = false
-            let palettes = palettesNow(bound)
-            // The menus that opened over this window show in the picture too, so they are checked like it.
-            let menus = menusNow(bound)
-            let menuFrames = menus.compactMap { menu -> CGRect? in
-                guard let origin = HandsAX.point(HandsAX.attribute(menu, kAXPositionAttribute)),
-                      let size = HandsAX.size(HandsAX.attribute(menu, kAXSizeAttribute)) else { return nil }
-                return CGRect(origin: origin, size: size)
-            }
-            for root in [bound.window] + palettes.map(\.element) + menus {
-                let cut = HandsAX.walk(root, budget: 1.0, maxNodes: 20_000, strict: true) { node, _, _ in
-                    if node.secure {
-                        if let box = node.frame { masks.append(box) } else { unframed = true }
-                    }
-                    return true
-                }
-                partial = partial || cut
-            }
-            return (masks, Set([bound.id] + palettes.map(\.id)), menuFrames, !partial && !unframed)
+            var windows = Set<CGWindowID>()
+            var menuFrames = [CGRect]()
         }
-        // Any part of the window that could not be read might hold a password field: no picture.
-        guard complete else { return .failure(.unchecked) }
+        // Re-read the same roots before encoding. A late web view, changed
+        // field, incomplete walk or moved palette invalidates the entire frame.
+        func coverage() -> Result<Coverage, HandsShot.Failure> {
+            Self.onOwner(bound.pid) {
+                var found = Coverage()
+                let palettes = palettesNow(bound)
+                let menus = menusNow(bound)
+                found.windows = Set([bound.id] + palettes.map(\.id))
+                for menu in menus {
+                    guard let origin = HandsAX.point(HandsAX.attribute(menu, kAXPositionAttribute)),
+                          let size = HandsAX.size(HandsAX.attribute(menu, kAXSizeAttribute)) else { return .failure(.menuUnavailable) }
+                    found.menuFrames.append(CGRect(origin: origin, size: size))
+                }
+                for root in [bound.window] + palettes.map(\.element) + menus {
+                    var unsafe: HandsShot.Failure?
+                    let cut = HandsAX.walk(root, budget: 1, maxNodes: 20_000, strict: true, includeOffscreen: true) { node, _, _ in
+                        if ["AXWebArea", "AXWebView"].contains(node.axRole) { unsafe = .webContent }
+                        if node.secure {
+                            if let box = node.frame, !box.isEmpty { found.masks.append(box) }
+                            else { unsafe = .unchecked }
+                        }
+                        return unsafe == nil
+                    }
+                    if let unsafe { return .failure(unsafe) }
+                    if cut { return .failure(.unchecked) }
+                }
+                return .success(found)
+            }
+        }
+        let checked: Coverage
+        switch coverage() {
+        case .failure(let reason): return .failure(reason)
+        case .success(let found): checked = found
+        }
+        guard CGPreflightScreenCaptureAccess() else { return .failure(.screenRecording) }
         // The app's own open context or pop-up menus over the area are in the picture too: they show on screen.
         let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
-        let visibleMenus = menuFrames.filter { area.intersects($0) }
+        let visibleMenus = checked.menuFrames.filter { area.intersects($0) }
         let menus = HandsShot.menuWindows(rows, pid: bound.pid, area: area, menus: visibleMenus)
         guard menus.count == visibleMenus.count else { return .failure(.menuUnavailable) }
         let generation = refsLock.withLock { refs.generation }
-        return HandsShot.capture(window: bound.id, frame: frame, generation: generation, pid: bound.pid, windows: windows.union(menus),
-                                 area: area, masks: masks)
+        return HandsShot.capture(window: bound.id, frame: frame, generation: generation, pid: bound.pid, windows: checked.windows.union(menus),
+                                 area: area, masks: checked.masks) {
+            windowFrame(bound) == frame && (try? coverage().get()) == checked
+        }
     }
 
     // MARK: Resolving targets at the moment a step runs
@@ -1680,7 +1697,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "press": return "Clicking\(quoted)"
         case "fill": return "Filling\(quoted)"
         case "type": return "Typing\(quoted.isEmpty ? "" : " in\(quoted)")"
-        case "key": return "Pressing \(step.string("key"))"
+        case "key": return "Pressing \(HandsRules.chord(step.string("key")))"
         case "select": return "Choosing \"\(HandsAX.clean(step.string("option"), 40))\""
         case "toggle": return "Turning\(quoted) \((step["on"] as? Bool ?? true) ? "on" : "off")"
         case "menu": return "Choosing \(HandsApplicationMenu.title(step))"
