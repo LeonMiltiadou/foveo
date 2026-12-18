@@ -388,7 +388,7 @@ final class HandsSynthetic: @unchecked Sendable {
     }
 
     func move(to point: CGPoint) -> CGEvent? {
-        CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)
+        mouse(.mouseMoved, at: point)
     }
 
     /// A mouse event from Foveo's own source: right-button types get the right button, and `clickState`
@@ -397,6 +397,8 @@ final class HandsSynthetic: @unchecked Sendable {
         let right: Set<CGEventType> = [.rightMouseDown, .rightMouseUp, .rightMouseDragged]
         let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point,
                             mouseButton: right.contains(type) ? .right : .left)
+        // Pointer gestures never request modifiers (Control-click would open a menu).
+        event?.flags = []
         if clickState > 0 { event?.setIntegerValueField(.mouseEventClickState, value: Int64(clickState)) }
         return event
     }
@@ -414,7 +416,9 @@ final class HandsSynthetic: @unchecked Sendable {
     }
 
     func unicode(_ units: [UniChar], down: Bool) -> CGEvent? {
-        let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+        // A private source can carry a previous shortcut's flags. Use the same explicit
+        // flags path for both halves of each character, without releasing physical keys.
+        let event = key(0, down: down, flags: [])
         units.withUnsafeBufferPointer { event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
         return event
     }
