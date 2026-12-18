@@ -423,17 +423,36 @@ struct HandsBrowserInputTests {
     private func routeInput(_ chrome: Process, window: AXUIElement, executor: HandsMacExecutor,
                             pointer: Bool = false, wheel: Bool = false, receipt: @escaping () -> String) {
         let pid = chrome.processIdentifier
+        let source = executor.synthetic
+        var pressed = false
         executor.inputOverride = { event, destination in
+            // Always pair a press already delivered, including if it closed the page.
+            if event.type == .leftMouseUp, pressed {
+                pressed = false
+                source.post(event)
+                return
+            }
             let key = destination == pid && (event.type == .keyDown || event.type == .keyUp)
-            let scroll = wheel && destination == pid && event.type == .scrollWheel
-                && HandsAX.node(window)?.frame?.contains(event.location) == true
-            let click = pointer && destination == nil && [.mouseMoved, .leftMouseDown, .leftMouseUp].contains(event.type)
-                && HandsAX.node(window)?.frame?.contains(event.location) == true
+            let scroll = wheel && destination == nil && event.type == .scrollWheel
+            let click = pointer && destination == nil && [.mouseMoved, .leftMouseDown].contains(event.type)
             guard (key || click || scroll), chrome.isRunning,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                   let active = HandsAX.focusedWindow(pid: pid), CFEqual(window, active),
-                  receipt() != "no fixture" else { return }
-            event.postToPid(pid)
+                  receipt() != "no fixture" else {
+                Issue.record("Refused event outside the expected browser fixture: \(event.type.rawValue)")
+                return
+            }
+            if !key {
+                guard HandsAX.node(window)?.frame?.contains(event.location) == true,
+                      let hit = HandsAX.hit(at: event.location), HandsAX.pid(hit) == pid,
+                      HandsAX.belongs(hit, to: window), HandsMacExecutor.inWebArea(hit) || HandsAX.node(hit)?.role == "document" else {
+                    Issue.record("Refused pointer event outside the fixture page: \(event.type.rawValue)")
+                    return
+                }
+                pressed = event.type == .leftMouseDown
+            }
+            // Keep the production routing for each event after the isolation checks.
+            source.post(event, pid: destination)
         }
     }
 

@@ -34,8 +34,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     let liveInput: Bool
     /// Context and pop-up menus opening in the bound app, so one Foveo opened is always found.
     let menuWatch = HandsMenuWatch()
-    /// Where synthetic input goes instead of the system, in the lab host only: the events are built, tagged and
-    /// handed here, never posted. Nil everywhere else.
+    /// Tests can intercept tagged events. Only the isolated CI browser fixture
+    /// forwards pointer events, after checking the exact window and page.
     var inputOverride: ((CGEvent, pid_t?) -> Void)?
 
     /// Real input may go out: live input with Accessibility granted, or the lab's stand-in.
@@ -4257,6 +4257,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return node.name.isEmpty ? role : "\(role) \"\(HandsAX.clean(node.name, 40))\""
     }
 
+    private static func protectedWindow(_ pid: pid_t) -> Bool {
+        let bundle = HandsWindows.bundleID(pid)
+        return HandsGuard.systemSecurity.contains(bundle) || HandsGuard.passwordManagers.contains(bundle)
+    }
+
     /// A renderer can move or cover an item between a reveal and a press.
     /// Only accept its own hit or non-interactive content inside that control.
     private func pageHit(_ node: HandsNode, bound: Bound, system: Bool) -> Bool {
@@ -4287,7 +4292,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard HandsAX.node(node.element)?.frame == frame, !gate.pillContains(point) else { return false }
             let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
             return HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
-                                      companions: companions(bound), security: { _ in false }) == .clear
+                                      companions: companions(bound), security: Self.protectedWindow) == .clear
         }
         let front = NSWorkspace.shared.frontmostApplication
         if front?.processIdentifier != bound.pid {
@@ -4555,12 +4560,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // over it (Freeform's pen tools). Another app's window, or another document or dialog of the same
         // app, covers it: say which, and where.
         let own = self.companions(bound)
-        let security: (pid_t) -> Bool = { pid in
-            let bundle = HandsWindows.bundleID(pid)
-            return HandsGuard.systemSecurity.contains(bundle) || HandsGuard.passwordManagers.contains(bundle)
-        }
         let cover: (CGPoint, [[String: Any]]) -> HandsWindows.Cover = { point, rows in
-            HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid, companions: own, security: security)
+            HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid, companions: own, security: Self.protectedWindow)
         }
         let onScreen = { HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)) }
         // The bar moves out of the pointer's way, and the gate knows where it went, before anything is checked.
@@ -4874,6 +4875,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let viewport = window.intersection(frame)
         guard viewport.height > 8, viewport.width > 8 else { return changed }
         let point = CGPoint(x: viewport.midX, y: viewport.midY)
+        guard Self.onDisplay(point) else { return Outcome(status: "failed", stop: "off_display") }
+        clearPath(HandsPillPlacement.keepOut(target: CGRect(origin: point, size: .zero), path: [point], window: window))
         func samePage() -> Bool {
             keyboardWindow(bound) && windowFrame(bound) == window && owns(page, in: bound)
                 && HandsAX.node(page)?.frame == frame
@@ -4899,11 +4902,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         let pixels = Int32(min(viewport.height * 0.85, 10000))
         guard let event = synthetic.scroll(at: point, pixels: down ? -pixels : pixels),
-              samePage(), let current = HandsAX.hit(at: point), CFEqual(current, hit) else { return changed }
+              samePage(), !gate.pillContains(point) else { return changed }
+        // Mouse and wheel events need window-server hit testing. A PID alone
+        // doesn't route a wheel event to the view under the point in Chrome.
+        let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        guard HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
+                                 companions: [], security: Self.protectedWindow) == .clear,
+              let current = HandsAX.hit(at: point), CFEqual(current, hit), owns(current, in: bound),
+              HandsAX.isInside(current, page), keyboardWindow(bound) else { return changed }
         guard gate.isRunning, !gate.recentInput, gate.observe().pauses == pauses else {
             return Outcome(status: "not_run", interrupted: true)
         }
-        post(event, pid: bound.pid)
+        post(event)
         let deadline = ProcessInfo.processInfo.systemUptime + 0.85
         var previous: [CGFloat?]?
         repeat {
