@@ -580,6 +580,8 @@ export type SelectTextStep = {
 export type Step = PressStep | MenuStep | FillStep | TypeStep | KeyStep | SelectStep | ToggleStep | ScrollStep | HoverStep | OpenStep | FocusStep | WaitStep | AssertStep | ClickAtStep | DragStep | StrokeStep | SelectTextStep;
 
 export type StatusInput = {
+  /** Full includes plan steps, binding, evidence, context and the complete policy summary. */
+  detail?: "compact" | "full";
   /** Include off-screen and tucked Mac windows */
   include_hidden?: boolean;
 };

@@ -169,7 +169,9 @@ npx foveo hands status
 npx foveo hands token create --scopes hands:read,hands:run --ttl 12h
 ```
 
-While Hands is on and `clients` is `mcp`, agents see four tools: `hands_status`, `hands_look`, `hands_run` and `hands_stop`. There is no approve or resume tool: resuming a paused plan belongs to the person at the screen. With Hands off, or with `clients: "driver-only"`, agents see only the Eyes tools.
+While Hands is on and `clients` is `mcp`, agents can call `hands_status`, `hands_look`, `hands_run`, `hands_stop` and `hands_end_session`. Only the person at the screen can resume a plan after taking over. Agents cannot approve their own plans. With Hands off, or with `clients: "driver-only"`, agents see only the Eyes tools.
+
+`hands_status` summarizes the current or last plan, including any pending question, pause or stop reason. Call `hands_status({ detail: "full" })` for the previous detailed format with steps, context and policy. Both views support `include_hidden: true`. The HTTP endpoint and `foveo hands status --json` still return full details.
 
 ### Local driver API
 

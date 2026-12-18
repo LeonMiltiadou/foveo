@@ -92,7 +92,7 @@
     {
       "name": "hands_status",
       "title": "Foveo Hands status",
-      "description": "Check Hands, current plan, session and policy.builtin_guards. Accessibility may reach only the Space you are on. Mac windows on screen are listed by default. See surfaces.mac.desktop for counts, including borrowed windows Hands cannot tidy. Set include_hidden for other Spaces and tucked windows. Back off while person_busy is true or status is paused_by_user.",
+      "description": "Check targets, session and the current or last plan. Pending questions and pauses stay visible. Use detail full for steps, context and policy.builtin_guards. Accessibility may reach only the Space you are on. Mac windows on screen are listed by default. See surfaces.mac.desktop for counts, including borrowed windows Hands cannot tidy. Set include_hidden for other Spaces and tucked windows. Back off while person_busy is true or status is paused_by_user.",
       "input": "StatusInput",
       "scope": "hands:read"
     },
@@ -616,6 +616,7 @@
     "StatusInput": {
       "type": "object",
       "properties": {
+        "detail": { "type": "string", "enum": ["compact", "full"], "default": "compact", "description": "Full includes plan steps, binding, evidence, context and the complete policy summary." },
         "include_hidden": { "type": "boolean", "description": "Include off-screen and tucked Mac windows" }
       },
       "additionalProperties": false

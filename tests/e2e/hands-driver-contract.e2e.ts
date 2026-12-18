@@ -388,6 +388,13 @@ test('MCP sees exactly the generated tools and can read and run, never decide', 
     expect(names).toEqual(expect.arrayContaining(['get_pins', 'hands_status', 'hands_look', 'hands_run', 'hands_stop']));
     const status = JSON.parse((await stdio.callTool({ name: 'hands_status', arguments: {} }) as Json).content[0].text);
     expect(status.executors).toEqual([expect.objectContaining({ connected: true, label: 'Loopback executor' })]);
+    expect(status.plan.status).toBe('done');
+    expect(status.plan.steps).toBeUndefined();
+    expect(status.policy.builtin_guards).toBeUndefined();
+    const full = JSON.parse((await stdio.callTool({ name: 'hands_status', arguments: { detail: 'full' } }) as Json).content[0].text);
+    expect(full.plan.plan_id).toBe(status.plan.plan_id);
+    expect(full.plan.steps).toHaveLength(2);
+    expect(full.policy.builtin_guards.hard_stop_apps.password_managers).toBeGreaterThan(0);
   } finally {
     await stdio.close();
   }

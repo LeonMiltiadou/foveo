@@ -789,7 +789,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     // MARK: Status
 
-    func status(_ principal: HubPrincipal, includeHidden: Bool = false) -> JSONObject {
+    func status(_ principal: HubPrincipal, includeHidden: Bool = false, compact: Bool = false) -> JSONObject {
         let read = policy.read()
         let current = read.policy
         let list: [JSONObject] = executorOrder.compactMap { executors[$0] }.map {
@@ -812,6 +812,23 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
         if macs == 0 { mac["reason"] = "Turn on Hands in Foveo for Mac (Hands in the sidebar) and grant Accessibility." }
         let plan = active ?? planOrder.reversed().compactMap { plans[$0] }.first { $0.status != "previewed" }
+        var policySummary: JSONObject = [
+            "approval": current["approval"] ?? "builtin",
+            "decide_on": current["decide_on"] ?? "sensitive",
+            "decision_timeout_ms": current["decision_timeout_ms"] ?? 120000,
+            "desktop": current["desktop"] ?? NSNull(),
+            "idle_end_minutes": current["idle_end_minutes"] ?? 10,
+        ]
+        if !compact {
+            policySummary["clients"] = current["clients"] ?? "mcp"
+            policySummary["allow_remote"] = current["allowRemote"] ?? false
+            policySummary["extension_pinned"] = (current["pinnedExtensionId"] as? String) != nil
+            policySummary["deny_origins"] = (current["deny_origins"] as? [Any])?.count ?? 0
+            policySummary["ask_origins"] = (current["ask_origins"] as? [Any])?.count ?? 0
+            policySummary["deny_apps"] = (current["deny_apps"] as? [Any])?.count ?? 0
+            policySummary["ask_apps"] = (current["ask_apps"] as? [Any])?.count ?? 0
+            policySummary["builtin_guards"] = HandsRules.builtinGuards
+        }
         var out: JSONObject = [
             "ok": true,
             "protocol": HandsSchema.protocolVersion,
@@ -823,23 +840,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 includeHidden || $0.string("surface") != "mac" || $0["on_screen"] as? Bool != false
             },
             "person_busy": active?.status == "paused_by_user" || session?.string("state") == "paused" || macExecutors.contains { ($0.local as? HandsMacExecutor)?.personBusy ?? ($0.busyUntil > Date()) },
-            "plan": plan.map(view) ?? NSNull(),
+            "plan": plan.map { compact ? summary($0) : view($0) } ?? NSNull(),
             "session": sessionView(),
-            "policy": [
-                "clients": current["clients"] ?? "mcp",
-                "approval": current["approval"] ?? "builtin",
-                "decide_on": current["decide_on"] ?? "sensitive",
-                "decision_timeout_ms": current["decision_timeout_ms"] ?? 120000,
-                "allow_remote": current["allowRemote"] ?? false,
-                "extension_pinned": (current["pinnedExtensionId"] as? String) != nil,
-                "deny_origins": (current["deny_origins"] as? [Any])?.count ?? 0,
-                "ask_origins": (current["ask_origins"] as? [Any])?.count ?? 0,
-                "deny_apps": (current["deny_apps"] as? [Any])?.count ?? 0,
-                "ask_apps": (current["ask_apps"] as? [Any])?.count ?? 0,
-                "builtin_guards": HandsRules.builtinGuards,
-                "desktop": current["desktop"] ?? NSNull(),
-                "idle_end_minutes": current["idle_end_minutes"] ?? 10,
-            ] as JSONObject,
+            "policy": policySummary,
             "deciders": deciders(),
             "scopes": principal.scopes.filter { $0 != .eyes }.map(\.rawValue).sorted(),
             "seq": seq,
@@ -869,14 +872,21 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     // MARK: Plans
 
-    private func view(_ plan: Plan) -> JSONObject {
-        var out: JSONObject = ["plan_id": plan.planId, "status": plan.status, "intent": plan.intent, "steps": plan.steps,
-                               "created_at": plan.createdAt, "updated_at": plan.updatedAt]
+    private func summary(_ plan: Plan) -> JSONObject {
+        var out: JSONObject = ["plan_id": plan.planId, "status": plan.status, "intent": plan.intent]
         if let reason = plan.reason { out["reason"] = reason }
-        if let hash = plan.planHash { out["plan_hash"] = hash }
-        if let binding = plan.binding { out["binding"] = binding }
         if let id = plan.decisionId, plan.status == "waiting" { out["decision_id"] = id }
         if let asking = plan.asking, plan.status == "waiting" { out["asking"] = asking }
+        return out
+    }
+
+    private func view(_ plan: Plan) -> JSONObject {
+        var out = summary(plan)
+        out["steps"] = plan.steps
+        out["created_at"] = plan.createdAt
+        out["updated_at"] = plan.updatedAt
+        if let hash = plan.planHash { out["plan_hash"] = hash }
+        if let binding = plan.binding { out["binding"] = binding }
         if let context = plan.context {
             out["context"] = context
             out["note"] = HandsRules.note
@@ -1403,8 +1413,11 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 // Only an agent's hands_status wakes the bar: status reads over HTTP (an executor's health check,
                 // Settings) never start, extend or restart a session.
                 if name == "hands_status" {
+                    let input: JSONObject
+                    do { input = try HandsValidator.object("StatusInput", args) } catch { return done(failure(HandsError.invalid(error))) }
                     self.touchSession()
-                    return done(text(self.status(Self.mcpPrincipal, includeHidden: args["include_hidden"] as? Bool == true)))
+                    return done(text(self.status(Self.mcpPrincipal, includeHidden: input["include_hidden"] as? Bool == true,
+                                                 compact: input.string("detail") != "full")))
                 }
                 if name == "hands_stop" { return done(text(try self.stop(nil, args))) }
                 if name == "hands_end_session" {
