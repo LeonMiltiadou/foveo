@@ -113,6 +113,7 @@ class Loopback {
       await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, outline: 'textbox "Message" [g4:e2]\nbutton "Send" [g4:e3]' } });
     } else if (cmd.kind === 'preview') {
       this.previews.push(cmd.plan);
+      if (cmd.plan.steps.some(s => s.space === 'image')) binding.image_id = this.picture ?? 'none';
       if (this.surface === 'mac' && this.menuBundle) Object.assign(binding, { window: 77, bundle: this.menuBundle });
       const steps = cmd.plan.steps.map((step, index) => step.target?.ref
         ? { i: index + 1, resolved: 'now', tier: 'write', ref: step.target.ref, fingerprint: `v1:${step.target.ref}` }
@@ -295,6 +296,19 @@ try {
   assert.deepEqual(preview.body.missing_steps, []);
   assert.equal(loopback.runs, before);
   check('preview_hash', { plan_hash: expected });
+
+  // A different picture of the same tab changes where its pixels would land.
+  // Both hubs must retain the exact map identity in the approved binding.
+  const pixels = { intent: 'Point at the picture', steps: [{ do: 'click_at', space: 'image', x: 40, y: 50 }] };
+  loopback.picture = 'first';
+  const mapped = await api('POST', '/v1/hands/plans', tokens.run, { ...pixels, mode: 'preview' });
+  assert.equal(mapped.body.binding.image_id, 'first');
+  loopback.picture = 'second';
+  const replaced = await api('POST', '/v1/hands/plans?wait=1', tokens.run,
+    { ...pixels, request_id: 'replaced-picture', expected_plan_hash: mapped.body.plan_hash });
+  assert.equal(replaced.body.error, 'plan_hash_mismatch');
+  assert.equal(loopback.runs, before);
+  delete loopback.picture;
 
   // 8. Run bound to the hash, with live events; a replay returns the same plan and never runs again.
   const stream = events(tokens.read);

@@ -90,23 +90,90 @@ test('opening an app is for the Mac, so a tab plan that asks for one never start
   await page.close();
 });
 
-test('a point read off the look image lands where it shows, and with no image space image is refused', async () => {
+test('proof pixels work on this document and invalid later pixels prevent earlier input', async () => {
   const page = await openLab(rig, 'canvas.html');
+  const first = { do: 'click_at', x: 0.5, y: 0.6 };
   const early = await tool(rig, 'hands_run', {
-    intent: 'Click a pixel', request_id: 'canvas-image-none', proof: 'on_stop', pace: 'fast',
-    steps: [{ do: 'click_at', x: 10, y: 10, space: 'image' }],
+    intent: 'Check the picture before touching the canvas', request_id: 'missing-map', proof: 'on_stop', pace: 'fast',
+    steps: [first, { do: 'click_at', x: 10, y: 10, space: 'image' }],
   });
   expect(early.json).toMatchObject({ status: 'stopped', reason: 'not_supported' });
-  expect(early.json.image_meta).toBeTruthy();
-  // A proof is not a look. It must not silently replace the agent's coordinate system.
-  const again = await tool(rig, 'hands_run', {
-    intent: 'Use pixels without a look', request_id: 'canvas-no-look',
-    steps: [{ do: 'click_at', x: 10, y: 10, space: 'image' }],
+  expect.soft(early.json.steps.map((s: Json) => s.status)).toEqual(['not_run', 'failed']);
+  expect.soft((await sketch(page)).downs).toBe(0);
+  const { w, h } = early.json.image_meta.image_pixels;
+  const size = await page.evaluate(() => [innerWidth, innerHeight]);
+  const drag = { do: 'drag', from: [w / 4, h / 2], to: [w / 2, h / 2], space: 'image', duration_ms: 150 };
+  const draw = await tool(rig, 'hands_run', {
+    intent: 'Draw from the stop picture', request_id: 'stop-map', proof: 'final', pace: 'fast', steps: [drag],
   });
-  expect(again.json.reason).toBe('not_supported');
-  expect(early.json.steps[0]).toMatchObject({ status: 'failed', reason: 'not_supported' });
+  expect(draw.json, draw.text).toMatchObject({ status: 'done' });
+  const [line] = (await sketch(page)).strokes;
+  expect(Math.abs(line[0][0] - size[0] / 4)).toBeLessThan(3);
+  expect(Math.abs(line[0][1] - size[1] / 2)).toBeLessThan(3);
+  const pixels = draw.json.image_meta.image_pixels;
+  const bad = await tool(rig, 'hands_run', {
+    intent: 'Reject a bad middle point', request_id: 'bad-interior', pace: 'fast',
+    steps: [first, { do: 'stroke', space: 'image', points: [[20, 30], [pixels.w + 2, 40], [50, 60]] }],
+  });
+  expect(bad.json).toMatchObject({ reason: 'out_of_bounds', steps: [{ status: 'not_run' }, { status: 'failed' }] });
+  expect((await sketch(page)).downs).toBe(1);
+  const next = { do: 'click_at', x: pixels.w / 2, y: pixels.h / 2, space: 'image' };
+  const intent = 'Point using the final picture';
+  const preview = await tool(rig, 'hands_run', { intent, mode: 'preview', steps: [next] });
+  expect(preview.json.binding.image_id).not.toBe('none');
+  const other = await openLab(rig, 'canvas.html');
+  const unrelated = await tool(rig, 'hands_look');
+  expect(unrelated.json.binding.tab).not.toBe(preview.json.binding.tab);
+  await other.close();
+  await page.bringToFront();
+  const click = await tool(rig, 'hands_run', {
+    intent, request_id: 'final-map', steps: [next], expected_plan_hash: preview.json.plan_hash,
+  });
+  expect(click.json).toMatchObject({ status: 'done' });
+  expect((await sketch(page)).downs).toBe(2);
+  const old = await tool(rig, 'hands_run', { intent, mode: 'preview', steps: [next] });
+  const newer = await tool(rig, 'hands_look', { detail: 'image' });
+  expect(newer.json.image_meta).toBeTruthy();
+  const drift = await tool(rig, 'hands_run', {
+    intent, request_id: 'old-preview', steps: [next], expected_plan_hash: old.json.plan_hash,
+  });
+  expect(drift.text).toContain('plan_hash_mismatch');
+  expect((await sketch(page)).downs).toBe(2);
+  await page.reload();
+  const stale = await tool(rig, 'hands_run', {
+    intent: 'Reject a replaced document', request_id: 'same-url-reload', steps: [first, next],
+  });
+  expect(stale.json).toMatchObject({ status: 'stopped', steps: [{ status: 'not_run' }, { status: 'failed' }] });
   expect((await sketch(page)).downs).toBe(0);
+  await page.close();
+});
 
+test('a page scroll invalidates image pixels before a plan and between steps', async () => {
+  const page = await openLab(rig, 'canvas.html');
+  await page.evaluate(() => {
+    document.documentElement.style.overflow = 'auto';
+    document.body.style.height = '300vh';
+    window.addEventListener('click', () => scrollTo(0, 220), { once: true });
+  });
+  const look = await tool(rig, 'hands_look', { detail: 'image' });
+  expect(look.json.image_meta).toBeTruthy();
+  const steps = [{ do: 'click_at', x: 0.5, y: 0.5 }, { do: 'click_at', space: 'image', x: 180, y: 180 }];
+  const moved = await tool(rig, 'hands_run', {
+    intent: 'Stop if the canvas page scrolls', pace: 'fast', request_id: 'page-moves', steps,
+  });
+  expect(await page.evaluate(() => scrollY)).toBe(220);
+  expect(moved.json).toMatchObject({ status: 'stopped', reason: 'target_changed' });
+  expect((await sketch(page)).downs).toBe(1);
+  const old = await tool(rig, 'hands_run', {
+    intent: 'Check the picture before input', request_id: 'already-scrolled', steps,
+  });
+  expect(old.json).toMatchObject({ status: 'stopped', reason: 'target_changed', steps: [{ status: 'not_run' }, { status: 'failed' }] });
+  expect((await sketch(page)).downs).toBe(1);
+  await page.close();
+});
+
+test('a point read off the look image lands where it shows, and resize invalidates it', async () => {
+  const page = await openLab(rig, 'canvas.html');
   const look = await tool(rig, 'hands_look', { image: 'window' });
   const meta = look.json.image_meta;
   const size = await page.evaluate(() => [innerWidth, innerHeight]);

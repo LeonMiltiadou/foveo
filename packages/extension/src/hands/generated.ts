@@ -427,7 +427,7 @@ export type Expect = {
   within_ms?: number;
 };
 
-/** [x, y] or {x, y} in the step's space: normalized (0 to 1 across the window or tab), window (points from its top-left) or image (pixels of the latest look's image of that window). */
+/** [x, y] or {x, y} in the step's space: normalized (0 to 1 across the window or tab), window (points from its top-left) or image (pixels of the latest look or run picture of that window). */
 export type Point = number[] | {
   x: number;
   y: number;
@@ -436,7 +436,7 @@ export type Point = number[] | {
 /** Where a drag starts or ends: a point, or a control by ref, {role, name}, {role, value} or {text}. */
 export type PointTarget = Point | TargetRef | TargetRole | TargetValue | TargetText;
 
-/** normalized: 0 to 1 across the window or tab. window: points from its top-left. image: pixels of the latest hands_look image of that window (image_meta gives its size and scale), so a point read off the picture lands where it shows there. */
+/** normalized: 0 to 1 across the window or tab. window: points from its top-left. image: pixels of the latest hands_look or run proof image of that window (image_meta gives its size and scale), so a point read off the picture lands where it shows there. */
 export type Space = "normalized" | "window" | "image";
 
 export type MenuLabel = string;
@@ -616,7 +616,7 @@ export type RunInput = {
   /** calm pauses before each step so the person can follow; fast keeps pauses short. On the Mac, leave it out to follow the person's Settings (Calm there always runs calm). In a browser tab, leaving it out runs calm */
   pace?: "calm" | "fast";
   finish?: "diff" | "look" | "none";
-  /** Request a masked picture on success (final) or a safe early stop (on_stop). Check proof_error if unavailable. */
+  /** Request a masked picture on success (final) or a safe early stop (on_stop). Use its pixels in the next plan on this target. Check proof_error if unavailable. */
   proof?: "none" | "final" | "on_stop";
   /** What a plan that stops early says about the window: compact (a header, the failed control's neighbourhood or the near list, at most 1,200 characters) or full (the whole outline) */
   failure_context?: "compact" | "full";
@@ -676,6 +676,8 @@ export type Binding = {
   window?: number;
   app?: string;
   bundle?: string;
+  /** Opaque identity of the picture used by image coordinates at preview, or none when unavailable. */
+  image_id?: string;
   width?: number;
   height?: number;
 };
@@ -754,7 +756,7 @@ export type Size = {
   h: number;
 };
 
-/** How the look's image maps onto the window. window_points: the window's size; image_pixels: the picture's; scale: image pixels per window point. clipped: part of the window was off its display, and visible_rect (points from the window's top-left) is the part in the picture. Pass space image to point at pixels of this picture. */
+/** How a look or proof image maps onto the window. window_points: the window's size; image_pixels: the picture's; scale: image pixels per window point. clipped: part of the window was off its display, and visible_rect (points from the window's top-left) is the part in the picture. Pass space image to point at pixels of this picture. */
 export type ImageMeta = {
   window_points: Size;
   image_pixels: Size;

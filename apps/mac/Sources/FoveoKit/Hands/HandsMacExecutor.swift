@@ -108,9 +108,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private var chromiumWoken = [pid_t: Date]()
     /// Apps looked at this session: whether each is a Chromium shell, so each is checked once.
     private var chromiumChecked = [pid_t: Bool]()
-    /// The latest look's image of each window: how its pixels map onto the window, for space image.
-    private var imageMaps = [CGWindowID: HandsShot.ImageMap]()
-    private var observedSizes = [CGWindowID: CGSize]()
+    private struct Picture {
+        let id = UUID().uuidString
+        let map: HandsShot.ImageMap
+    }
+
+    /// Refs share a counter, but each preview is about one window. Looking at a
+    /// different document must not change this one's hash or replace its map.
+    private struct Observation {
+        let pid: pid_t
+        let window: AXUIElement
+        let size: CGSize?
+        let generation: Int
+        var picture: Picture?
+
+        func matching(_ bound: Bound) -> Observation? {
+            pid == bound.pid && CFEqual(window, bound.window) ? self : nil
+        }
+    }
+    private var observations = [CGWindowID: Observation]()
     private var pointerFrame: CGRect?
     private var pointerSignature: [String]?
 
@@ -400,7 +416,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let hidden = desktop.end(tidy: tidy)
         menuWatch.stop(forget: true)
         sleepChromium()
-        stateLock.withLock { imageMaps.removeAll(); observedSizes.removeAll() }
+        stateLock.withLock { observations.removeAll() }
         return ["state": "ended", "hidden": hidden, "returned": origin.map(isFront) ?? false]
     }
 
@@ -1387,6 +1403,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private func look(_ input: JSONObject, agent: String? = nil) throws -> JSONObject {
         report(.touch(agent: agent))
+        let session = stateLock.withLock { ends }
         let bound = try bind(input["target"] as? String, bringForward: false, reading: input["menu_path"] == nil)
         noteUse(bound, acting: false)
         report(.looking(app: bound.app, planning: false, agent: agent))
@@ -1417,7 +1434,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             result = pictureOnly ? Outline(text: "", partial: false, size: windowFrame(bound)?.size) : outline(bound, scope: scope, find: input["find"] as? String, match: HandsText.Mode(input["match"]),
                              full: input.string("detail") == "full", maxChars: maxChars)
         }
-        var out: JSONObject = ["generation": refsLock.withLock { refs.generation }, "binding": bound.binding, "outline": result.text]
+        let generation = refsLock.withLock { refs.generation }
+        var out: JSONObject = ["generation": generation, "binding": bound.binding, "outline": result.text]
         if result.partial { out["partial"] = true }
         if result.truncated { out["truncated"] = true }
         if let size = result.size {
@@ -1425,23 +1443,26 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             out["height"] = Int(size.height.rounded())
         }
         let request = HandsShot.Request(input["image"]) ?? (pictureOnly ? .window : nil)
-        var pictureMap: HandsShot.ImageMap?
+        var captured: HandsShot.Shot?
         if let request {
             switch picture(bound, request) {
             case .success(let shot):
                 out["image"] = shot.url
                 out["image_meta"] = shot.meta
-                pictureMap = shot.map
+                captured = shot
             case .failure(let failure): out["outline"] = result.text + "\n" + failure.note
             }
         }
         let afterSize = windowFrame(bound)?.size
-        stateLock.withLock {
-            if beforeSize != afterSize || observedSizes[bound.id] != afterSize || request != nil { imageMaps[bound.id] = nil }
-            observedSizes[bound.id] = beforeSize == afterSize ? afterSize : .zero
-            if beforeSize == afterSize, let pictureMap { imageMaps[bound.id] = pictureMap }
+        let stable = beforeSize == afterSize && (captured == nil || captured?.window == afterSize)
+        try stateLock.withLock {
+            guard session == ends else { throw Failure(code: "session_ended") }
+            let old = observations[bound.id]?.matching(bound)
+            let kept = request == nil && old?.size == afterSize ? old?.picture : nil
+            observations[bound.id] = Observation(pid: bound.pid, window: bound.window, size: stable ? afterSize : .zero,
+                generation: generation, picture: stable ? captured.map { Picture(map: $0.map) } ?? kept : nil)
         }
-        if beforeSize != afterSize { throw Failure(code: "window_resized") }
+        if !stable { throw Failure(code: "window_resized") }
         if let overlay = overlay(bound) { out["overlays"] = [overlay] }
         return out
     }
@@ -1821,6 +1842,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
             }
         }
+        let observed = stateLock.withLock { bound.flatMap { observations[$0.id]?.matching($0) } }
+        if steps.contains(where: { $0.string("space") == "image" }) {
+            binding["image_id"] = observed?.picture?.id ?? "none"
+        }
         // Reading the window for every step stays well inside the hub's wait: past this, later steps say late.
         let readUntil = Date().addingTimeInterval(4)
         let previews: [JSONObject] = steps.enumerated().map { index, step in
@@ -1847,7 +1872,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 guard let bound else { return ["i": index + 1, "resolved": "late", "tier": "unknown"] }
                 var entry: JSONObject = ["i": index + 1, "resolved": "now", "tier": HandsRules.verbTiers[verb] ?? "write"]
                 if Self.opensMenu(step, nil) { entry["opens"] = true }
-                if let control = submitUnder(step, bound: bound, bringForward: false) {
+                if let control = pointerRead(step, bound: bound, bringForward: false, captured: .some(observed?.picture?.map)).submit {
                     entry["tier"] = "submit"
                     if !control.isEmpty { entry["name"] = String(control.prefix(200)) }
                 }
@@ -1899,7 +1924,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 appApproval(found.name, found.bundle, opened: true, at: i)
             }
         }
-        return ["generation": refsLock.withLock { refs.generation }, "binding": binding, "steps": classified]
+        return ["generation": observed?.generation ?? 0, "binding": binding, "steps": classified]
     }
 
     /// An app Foveo may never open is blocked at preview, before anyone is asked anything.
@@ -2117,23 +2142,22 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return out
         }
 
-        let observed = stateLock.withLock { (sizes: observedSizes, maps: imageMaps) }
         // The gate first, with any Stop or Pause that arrived early, so nothing comes forward after a Stop.
         mailbox.reset()
         scopedQuestions = command["decision_timeout_ms"] != nil
         decisionTimeout = Double(command["decision_timeout_ms"] as? Int ?? 120_000) / 1000
         handoffDeadline = (command["decision_deadline_ms"] as? Int).map { Date(timeIntervalSince1970: Double($0) / 1000) }
-        let admitted = stateLock.withLock { () -> Bool in
-            guard !handingBack else { return false }
+        let admitted = stateLock.withLock { () -> [CGWindowID: Observation]? in
+            guard !handingBack else { return nil }
             gate.begin()
             if holdNext.value == 1 { gate.pauseByYou(.pill) }
             current = planId
             planEnds = ends
             decidedApps.removeAll()
             runApproval = approval
-            return true
+            return observations
         }
-        guard admitted else { return finish("stopped_by_user", "paused_by_user", context: "Wait for the person to Resume or End.") }
+        guard let observed = admitted else { return finish("stopped_by_user", "paused_by_user", context: "Wait for the person to Resume or End.") }
         defer {
             stateLock.withLock {
                 gate.end()
@@ -2203,13 +2227,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             takeover.stop()
         }
         var bound: Bound?
+        let usesPicture = steps.contains { $0.string("space") == "image" }
         if !Self.startsUnbound(plan) {
             do {
-                let found = try bind(plan["target"] as? String, bringForward: true, allowed: { [gate] in gate.isRunning })
-                bound = found
-                noteUse(found)
-                // An existing binding does not add a window. Avoid a tiler reflow during pointer work.
-                if gate.isRunning, !steps.contains(where: Self.usesCoordinates) { tidyDesktop(keep: found) }
+                // A hidden window has no current geometry to check. Never unpark
+                // or switch Spaces to investigate a stale picture.
+                bound = try bind(plan["target"] as? String, bringForward: !usesPicture, allowed: { [gate] in gate.isRunning })
             }
             catch let failure as Failure {
                 let status = ["foveo_ui", "system_security", "browser_window", "password_manager"].contains(failure.code) ? "denied" : "error"
@@ -2226,13 +2249,45 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var approvedSize: CGSize?
         if let w = approved?["width"] as? Int, let h = approved?["height"] as? Int { approvedSize = CGSize(width: w, height: h) }
         // Freeze at admission, never refresh a running plan from a later look.
-        var layout = bound.flatMap { observed.sizes[$0.id] ?? approvedSize ?? windowFrame($0)?.size }
-        var planImage = bound.flatMap { observed.maps[$0.id] }
+        let initial = bound.flatMap { observed[$0.id]?.matching($0) }
+        var layout = bound.flatMap { initial?.size ?? approvedSize ?? windowFrame($0)?.size }
+        var planImage = initial?.picture?.map
         func resized(_ window: Bound) -> Bool {
             guard let size = windowFrame(window)?.size else { return true }
             return size != layout || (approvedSize != nil && size != approvedSize)
         }
 
+        // Validate every picture point before the first edit, including stroke
+        // interiors. Recheck geometry again at dispatch and after approvals.
+        var opened = false
+        for (index, step) in steps.enumerated() {
+            if step.string("do") == "open" { opened = true }
+            guard step.string("space") == "image" else { continue }
+            let reason: String
+            let detail: String
+            if opened || planImage == nil || (approved?["image_id"] != nil && approved?.string("image_id") != initial?.picture?.id) {
+                reason = "not_supported"
+                detail = "Get a fresh look or proof picture of this window before pointing at pixels."
+            } else if let bound, !resized(bound), let frame = windowFrame(bound) {
+                if Self.imagePoints(step).allSatisfy({ x, y in
+                    mapPoint(x, y, space: "image", bound: bound, frame: frame, captured: .some(planImage)) != nil
+                }) { continue }
+                reason = "out_of_bounds"
+                detail = "A point is outside the picture."
+            } else {
+                reason = "window_resized"
+                detail = "The window size changed. Look again before pointing."
+            }
+            results[index] = ["i": index + 1, "status": "failed", "reason": reason]
+            stop = ("stopped", reason, detail + " Nothing ran.", [])
+            break
+        }
+
+        if stop == nil, let bound {
+            noteUse(bound)
+            // Avoid a tiler reflow during pointer work.
+            if gate.isRunning, !steps.contains(where: Self.usesCoordinates) { tidyDesktop(keep: bound) }
+        }
         let hotkey = liveInput
         if hotkey { DispatchQueue.main.async { HandsStopHotKey.register { [weak self] in self?.hotkeyStop() } } }
         defer {
@@ -2813,8 +2868,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     registerOpened(next, step: step, before: windowsBefore, opening: opening)
                     recordWork(next)
                     approvedSize = nil
-                    layout = observed.sizes[next.id] ?? windowFrame(next)?.size
-                    planImage = observed.maps[next.id]
+                    layout = observed[next.id]?.matching(next)?.size ?? windowFrame(next)?.size
+                    planImage = nil // A replacement window cannot inherit the original picture.
                     if gate.isRunning { tidyDesktop(keep: next) }
                 }
                 focusIntent = nil
@@ -2956,18 +3011,42 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if plan.string("proof") == (final.status == "done" ? "final" : "on_stop") {
             guard let live, !handback, gate.isRunning, !HandsGuard.secureInputOn, final.status == "done" || final.status == "stopped",
                   HandsGuard.stop(pid: live.pid, window: live.id, title: live.title, chromeHands: chromeHands) == nil else {
+                if let bound {
+                    stateLock.withLock {
+                        if ends == planEnds, observations[bound.id]?.picture?.id == observed[bound.id]?.picture?.id {
+                            observations[bound.id]?.picture = nil
+                        }
+                    }
+                }
                 reply["proof_error"] = "No safe window available for a picture."
                 return reply
             }
+            // A concurrent look or session end wins over an in-flight capture.
+            let previous = stateLock.withLock { observations[live.id]?.picture?.id }
             switch picture(live, .window) {
             case .success(let shot):
-                guard gate.isRunning, !HandsGuard.secureInputOn else {
+                let stable = windowFrame(live)?.size == shot.window && !HandsGuard.secureInputOn
+                let accepted = stateLock.withLock { () -> Bool in
+                    guard ends == planEnds, observations[live.id]?.picture?.id == previous else { return false }
+                    guard stable, gate.isRunning else {
+                        observations[live.id]?.picture = nil
+                        return false
+                    }
+                    observations[live.id] = Observation(pid: live.pid, window: live.window, size: shot.window,
+                        generation: shot.map.generation, picture: Picture(map: shot.map))
+                    return true
+                }
+                guard accepted else {
                     reply["proof_error"] = "Capture interrupted."
                     return reply
                 }
                 reply["image"] = shot.url
                 reply["image_meta"] = shot.meta
-            case .failure(let failure): reply["proof_error"] = failure.note
+            case .failure(let failure):
+                stateLock.withLock {
+                    if observations[live.id]?.picture?.id == previous { observations[live.id]?.picture = nil }
+                }
+                reply["proof_error"] = failure.note
             }
         }
         return reply
@@ -4450,18 +4529,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return Outcome.read(gone ? "element_gone" : HandsObserved.evidence(before: before, after: after), interrupted: !gate.isRunning)
     }
 
-    /// The name of a send, delete or pay control a gesture would press or release on, if any: the points where
-    /// a button goes down or up (a right click too: an app may act on it). "" when a point cannot be read,
-    /// which asks first rather than pressing something unseen. The preview and the run both call this, so a
-    /// point the run would ask about never previews as runnable. `bringForward`: the run brings an off-screen
-    /// window forward to read it; a preview never moves anything.
-    private func submitUnder(_ step: JSONObject, bound: Bound, bringForward: Bool) -> String? {
-        pointerRead(step, bound: bound, bringForward: bringForward).submit
+    private static func imagePoints(_ step: JSONObject) -> [(Double, Double)] {
+        switch step.string("do") {
+        case "click_at": return [step].compactMap(HandsPointer.coordinates)
+        case "drag": return [step["from"], step["to"]].compactMap(HandsPointer.coordinates)
+        default: return (step["points"] as? [Any] ?? []).compactMap(HandsPointer.coordinates)
+        }
     }
 
     /// What a pointer step would press on, at each point where a button goes down or up.
     struct PointerRead {
-        /// As `submitUnder` says it: nil nothing sends, a name, or "" unreadable.
+        /// A name for a consequential action, "" if unreadable, nil otherwise.
         var submit: String?
         var hits: [HitReport] = []
         /// The window's frame when read, so a re-check after an approval sees a window that moved.
@@ -4476,16 +4554,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// even when that was none, so a look that lands mid-step never moves the point); with none passed (a
     /// preview), this window's latest look's.
     private func imageMap(_ bound: Bound, captured: HandsShot.ImageMap??) -> HandsShot.ImageMap? {
-        stateLock.withLock { Self.imageMap(captured: captured, latest: imageMaps[bound.id]) }
+        Self.imageMap(captured: captured, latest: stateLock.withLock { observations[bound.id]?.matching(bound)?.picture?.map })
     }
 
-    static func imageMap(captured: HandsShot.ImageMap??, latest: HandsShot.ImageMap?) -> HandsShot.ImageMap? {
+    static func imageMap(captured: HandsShot.ImageMap??, latest: @autoclosure () -> HandsShot.ImageMap?) -> HandsShot.ImageMap? {
         if let captured { return captured }
-        return latest
+        return latest()
     }
 
     /// A point in the step's space as global display points, or nil outside the window (or, in space image,
-    /// outside the latest look's picture of it, or with none).
+    /// outside its latest picture, or with none).
     private func mapPoint(_ x: Double, _ y: Double, space: String, bound: Bound, frame: CGRect, captured: HandsShot.ImageMap??) -> CGPoint? {
         guard space == "image" else { return HandsPointer.map(x, y, space: space, in: frame) }
         guard let map = imageMap(bound, captured: captured), let local = map.point(x, y) else { return nil }
@@ -4651,7 +4729,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let captured = stateLock.withLock { stepImageMap }
         if space == "image", imageMap(bound, captured: captured) == nil {
             return Outcome(status: "failed", stop: "not_supported",
-                           detail: "space image reads pixels of the latest look's picture of this window, and there is none. Look with image true first.")
+                           detail: "Get a fresh look or proof picture of this window before pointing at pixels.")
         }
 
         func mapped(_ value: Any?) -> CGPoint? {
