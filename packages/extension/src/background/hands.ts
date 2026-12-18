@@ -813,7 +813,19 @@ const capturing = new Map<number, Promise<unknown>>();
 /** One capture at a time per tab, so one capture's clean-up never shows Foveo's UI in another's picture. */
 function captureImage(tab: chrome.tabs.Tab, crop?: string, proof?: { url: string; document: string }): Promise<Captured | 'no_crop' | undefined> {
   const tabId = tab.id!;
-  const take = () => captureOnce(tab, crop, proof);
+  const take = async () => {
+    // Chrome captures the active tab of a window. A switch away and back defeats endpoint checks.
+    let changed = false;
+    const activated = (info: chrome.tabs.TabActiveInfo) => {
+      if (info.windowId === tab.windowId) changed = true;
+    };
+    chrome.tabs.onActivated.addListener(activated);
+    try {
+      return await captureOnce(tab, () => changed, crop, proof);
+    } finally {
+      chrome.tabs.onActivated.removeListener(activated);
+    }
+  };
   const next = (capturing.get(tabId) ?? Promise.resolve()).then(take, take);
   const settled = next.catch(() => undefined);
   capturing.set(tabId, settled);
@@ -832,14 +844,14 @@ type Captured = { url: string; meta: ImageMeta };
 type Viewport = { width: number; height: number };
 const imageMaps = new Map<number, Viewport & { page: string; x: number; y: number; scale: number; w: number; h: number }>();
 
-async function captureOnce(tab: chrome.tabs.Tab, crop?: string, proof?: { url: string; document: string }): Promise<Captured | 'no_crop' | undefined> {
+async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: string, proof?: { url: string; document: string }): Promise<Captured | 'no_crop' | undefined> {
   const tabId = tab.id!;
   const front = async () => (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0];
   // A queued capture may start after a same-tab navigation. Never adopt the replacement page.
   const stillBound = async () => {
     const current = await front();
     return current?.id === tabId && current.url === (proof?.url ?? tab.url)
-      && (!proof || await documentOf(tabId, 0) === proof.document);
+      && (!proof || await documentOf(tabId, 0) === proof.document) && !changed();
   };
   if (!await stillBound()) return undefined;
   const page = stripHash(tab.url);
@@ -850,9 +862,11 @@ async function captureOnce(tab: chrome.tabs.Tab, crop?: string, proof?: { url: s
     const prepared = await callAll(tabId, 'capture', { on: true }, 2000);
     measured = prepared.filter((r): r is { frameId: number; result: Masks } => typeof r.result === 'object');
     // Chrome allows two captures a second; one retry after that window, as Pin Mode does.
+    if (!await stillBound()) return undefined;
     dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' })
       .catch(async () => {
         await sleep(1050);
+        if (!await stillBound()) return undefined;
         return chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
       });
     again = await callAll(tabId, 'masks', undefined as never, 2000);
