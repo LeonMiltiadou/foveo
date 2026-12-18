@@ -23,6 +23,7 @@ struct HandsNode {
     var said: String = ""
     /// Its children could not be read (an error, not an empty list): a walk that must be complete is not.
     var childrenFailed = false
+    var visibleSubset = false
     /// Selection is independent of keyboard focus and checkbox state.
     var selected = false
     var selectedChildren: [AXUIElement] = []
@@ -293,6 +294,7 @@ enum HandsAX {
             name: name, value: secure ? nil : at(4), enabled: (at(6) as? Bool) ?? true,
             focused: (at(7) as? Bool) ?? false, frame: frame, identifier: at(10) as? String ?? "",
             children: children, titleElement: titleElement, said: said)
+        node.visibleSubset = useVisible && (at(12) as? [AXUIElement])?.count != children.count
         node.selected = at(16) as? Bool == true || (node.role == "tab" && (node.value as? NSNumber)?.intValue == 1)
         node.selectedChildren = (at(17) as? [AXUIElement] ?? []) + (at(18) as? [AXUIElement] ?? [])
         // A missing subrole on an unreadable text field can hide AXSecureTextField.

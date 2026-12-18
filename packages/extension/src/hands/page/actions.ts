@@ -342,6 +342,18 @@ function canEdit(el: Element): boolean {
     && !((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.readOnly);
 }
 
+// The same value must qualify both when notifying the page and on final readback.
+// A formatter needs an explicit exact result in this editor, never a partial match
+// or a check against a different field.
+function matchesEdit(target: HTMLElement, expected: string, initial: string, date: boolean, check?: Expect): boolean {
+  const value = currentValue(target);
+  if (value === expected) return true;
+  if (date || initial === value || !check?.value || check.match === 'regex' || value !== check.value) return false;
+  if (!check.target) return true;
+  const named = resolveTarget(check.target);
+  return named.ok && named.el === target;
+}
+
 const KEY_CODES: Record<string, string> = { Enter: 'Enter', Tab: 'Tab', Escape: 'Escape', Backspace: 'Backspace', Delete: 'Delete', Space: 'Space', ' ': 'Space' };
 
 function focusables(): HTMLElement[] {
@@ -575,7 +587,9 @@ export async function act(args: ActArgs): Promise<ActOut> {
   let acted = false;
   let effect: ActOut['effect'] = 'unverified';
   let evidence: Evidence | undefined;
-  let edit: { target: HTMLElement; expected: string; date: boolean; identity: string } | undefined;
+  let edit: { target: HTMLElement; initial: string; expected: string; date: boolean; identity: string } | undefined;
+  let changeValue: string | undefined;
+  let stopObservingChange: (() => void) | undefined;
   let stop: string | undefined;
   let detail: string | undefined;
   try {
@@ -631,7 +645,14 @@ export async function act(args: ActArgs): Promise<ActOut> {
         // Focus handlers can redirect input, replace the editor or disable a whole fieldset.
         if (humanSeq !== seq) return { status: 'not_run', acted: false, interrupted: true };
         if (!ready() || currentValue(target) !== initial) return { status: 'failed', stop: 'focus_elsewhere', acted: false };
-        edit = { target, expected, date, identity };
+        edit = { target, initial, expected, date, identity };
+        const field = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+        if (field) {
+          // Some formatters dispatch change themselves. Never notify the page twice.
+          const observe = () => { if (canEdit(target)) changeValue = target.value; };
+          target.addEventListener('change', observe, true);
+          stopObservingChange = () => target.removeEventListener('change', observe, true);
+        }
         if (date) {
           if (initial !== expected) {
             target.value = expected;
@@ -652,8 +673,10 @@ export async function act(args: ActArgs): Promise<ActOut> {
             if (pace === 'calm' && chars.length > 20) await sleep(16);
           }
         }
-        if (acted && humanSeq === seq && ready() && currentValue(target) === expected
-            && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
+        // Let a deferred formatter finish before a change handler sees the raw text.
+        if (field && !date && step.expect?.value && step.expect.value !== expected) await watch.settle(pace);
+        if (acted && field && changeValue === undefined && humanSeq === seq && ready() && !watch.newModal()
+            && matchesEdit(target, expected, initial, date, step.expect)) {
           target.dispatchEvent(new Event('change', { bubbles: true }));
         }
         break;
@@ -862,6 +885,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
     }
     if (acted || edit) await watch.settle(pace);
   } finally {
+    stopObservingChange?.();
     watch.stop();
   }
 
@@ -874,15 +898,20 @@ export async function act(args: ActArgs): Promise<ActOut> {
     if (effect === 'confirmed') evidence = watch.evidence(before);
   }
   if (effect !== 'confirmed') evidence = undefined;
-  const failedExpect = 'expect' in step ? await pollExpect(step.expect, el, seq) : undefined;
+  const failedExpect = 'expect' in step ? await pollExpect(step.expect, edit?.target ?? el, seq) : undefined;
   // Read again after the check's wait: the person may have taken over meanwhile, which is a pause, not a failure.
   if (humanSeq !== seq) return { status: 'ok', effect, acted, interrupted: true };
   if (failedExpect) return { status: 'failed', effect, stop: 'expect_failed', detail: failedExpect, acted, interrupted };
   // Only the settled editor itself can verify an edit. A changed status line is unrelated.
   let editor: EditorIdentity | undefined;
   if (edit && !modal) {
-    const { target, expected, date } = edit;
-    if (!canEdit(target) || currentValue(target) !== expected || (date && target instanceof HTMLInputElement && !target.validity.valid)) {
+    const { target, initial, expected, date } = edit;
+    if (!canEdit(target)) return { status: 'failed', stop: 'fill_unverified', effect: 'unverified', acted };
+    const value = currentValue(target);
+    const field = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+    if (!matchesEdit(target, expected, initial, date, 'expect' in step ? step.expect : undefined)
+        || (acted && field && changeValue !== value)
+        || (date && target instanceof HTMLInputElement && !target.validity.valid)) {
       return { status: 'failed', stop: 'fill_unverified', effect: 'unverified', acted };
     }
     if (deepActive() !== target || fingerprint(target) !== edit.identity) {
@@ -890,7 +919,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
     }
     editor = { ref: refText(register(target)), fingerprint: edit.identity };
     effect = 'confirmed';
-    if (before.value !== expected) evidence = 'value_changed';
+    if (before.value !== value) evidence = 'value_changed';
   }
   if (modal && !('expect' in step && step.expect)) {
     stop = 'dialog';

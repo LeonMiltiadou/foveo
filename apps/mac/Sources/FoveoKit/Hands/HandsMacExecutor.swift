@@ -722,14 +722,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             throw Failure(code: "window_parked")
         }
         // A preview changes nothing, so it never switches an app's page accessibility on.
-        let woke = (bringForward || (reading && info.onScreen)) && allowed() && wake(info.pid)
+        let readingPage = (bringForward || (reading && info.onScreen)) && allowed()
+        if readingPage { wake(info.pid) }
         let found: (AXUIElement, String)? = Self.onOwner(info.pid) {
             guard let element = HandsWindows.element(for: info.id, pid: info.pid) else { return nil }
             HandsAX.setTimeout(element)
             return (element, HandsAX.string(element, kAXTitleAttribute) ?? info.title)
         }
-        // Just switched on: the page builds its accessibility in a moment.
-        if woke, let (element, _) = found { waitForWebArea(element, pid: info.pid) }
+        // The app may already be awake while a new tab or window still has no renderer tree.
+        if readingPage, let (element, _) = found,
+           isChromium(info.pid) || Self.webBrowsers.contains(HandsWindows.bundleID(info.pid)) {
+            waitForWebArea(element, pid: info.pid, allowed: allowed)
+        }
         guard let (element, title) = found else {
             if HandsWindows.presence(info.id, pid: info.pid) == false {
                 desktop.tombstone(info.id)
@@ -856,10 +860,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             chromiumChecked[pid] = false
             return true
         }) else { return false }
-        guard let url = NSRunningApplication(processIdentifier: pid)?.bundleURL, Self.isChromiumShell(url) else { return false }
+        guard let appInfo = NSRunningApplication(processIdentifier: pid),
+              HandsWindows.browsers.contains(appInfo.bundleIdentifier ?? "") ||
+              appInfo.bundleURL.map({ Self.isChromiumShell($0) }) == true else { return false }
         stateLock.withLock { chromiumChecked[pid] = true }
         let app = AXUIElementCreateApplication(pid)
         HandsAX.setTimeout(app, HandsAX.wakeTimeout)
+        // Stock Chromium requests native AX when a reader asks for the application's role.
+        _ = HandsAX.string(app, kAXRoleAttribute)
         if (HandsAX.attribute(app, Self.manualAccessibility) as? Bool) == true { return false }
         guard AXUIElementSetAttributeValue(app, Self.manualAccessibility as CFString, kCFBooleanTrue) == .success else { return false }
         stateLock.withLock { chromiumWoken[pid] = Date() }
@@ -870,23 +878,32 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// This session found the app to be a Chromium browser or an Electron app.
     private func isChromium(_ pid: pid_t) -> Bool { stateLock.withLock { chromiumChecked[pid] == true } }
 
-    /// After switching it on: up to 800 ms for the page to show under the window.
-    private func waitForWebArea(_ window: AXUIElement, pid: pid_t) {
-        let end = Date().addingTimeInterval(0.8)
-        while Date() < end {
-            if Self.onOwner(pid, { Self.hasWebArea(window) }) { return }
-            Thread.sleep(forTimeInterval: 0.05)
+    /// Chromium enables basic web accessibility when its contents view's role
+    /// is read. Ask explicitly, then read fresh descendants in the bound window.
+    /// A bare AXWebArea can appear before the page it represents.
+    private func waitForWebArea(_ window: AXUIElement, pid: pid_t, allowed: () -> Bool) {
+        let until = ProcessInfo.processInfo.systemUptime + 1.2
+        let chromium = isChromium(pid)
+        if chromium {
+            let app = AXUIElementCreateApplication(pid)
+            HandsAX.setTimeout(app)
+            _ = HandsAX.string(app, kAXRoleAttribute)
         }
-    }
-
-    /// A page (AXWebArea) somewhere under the window.
-    static func hasWebArea(_ window: AXUIElement) -> Bool {
-        var found = false
-        HandsAX.walk(window, budget: 0.1, maxNodes: 800) { node, _, _ in
-            if node.axRole == "AXWebArea" { found = true }
-            return !found
+        while allowed() {
+            var ready = false
+            HandsAX.walk(window, budget: 0.14, maxNodes: 1000, includeOffscreen: true) { node, _, _ in
+                if ready { return false }
+                if chromium, node.axRole == "AXScrollArea" { _ = HandsAX.string(node.element, kAXRoleAttribute) }
+                if node.axRole == "AXWebArea" {
+                    ready = !node.children.isEmpty && HandsAX.attribute(node.element, "AXLoaded") as? Bool != false
+                    return false
+                }
+                // A large toolbar or tab strip cannot contain the active page.
+                return node.axRole != "AXToolbar"
+            }
+            if ready || ProcessInfo.processInfo.systemUptime >= until { return }
+            Thread.sleep(forTimeInterval: 0.04)
         }
-        return found
     }
 
     /// The session ended: AXManualAccessibility off again in every app Foveo switched it on in (an app that
@@ -971,6 +988,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private final class OutlineState {
         let focused: AXUIElement?
         var listedFocus = false
+        var pageReady = false
+        var visibleSubset = false
+        var windowOrigin: CGPoint?
         /// A web browser's window: its tab strip folds sooner.
         let browser: Bool
         let match: HandsText.Mode
@@ -1040,8 +1060,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var namedBelow = Set<HandsRefs.AXElementKey>()
         let compact = want == nil && !full
         var seen = Set<HandsRefs.AXElementKey>()
-        let partial = HandsAX.walk(root, budget: budget, searchRows: want != nil) { node, depth, parents in
+        let expand = state.browser && (full || want != nil)
+        let partial = HandsAX.walk(root, budget: budget, includeOffscreen: expand, searchRows: want != nil) { node, depth, parents in
             if skip(node, depth) || !seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted { return false }
+            if node.axRole == "AXWebArea", !node.children.isEmpty,
+               HandsAX.attribute(node.element, "AXLoaded") as? Bool != false { state.pageReady = true }
+            if state.browser, node.visibleSubset { state.visibleSubset = true }
             if node.repeatsListLabel(in: parents), !node.secure { return true }
             if compact, !node.name.isEmpty || !(node.valueText ?? "").isEmpty {
                 for parent in parents { namedBelow.insert(HandsRefs.AXElementKey(element: parent.element)) }
@@ -1056,6 +1080,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 entries.append(Entry(text: text, key: HandsRefs.AXElementKey(element: node.element), droppable: false))
                 return false
             }
+            // Chromium exposes a canvas as an image. Keep a usable unnamed
+            // surface in the outline without guessing its contents or taking pixels.
+            let surface = node.role == "img" && parents.contains { $0.axRole == "AXWebArea" }
+                && (node.frame.map { $0.width >= 48 && $0.height >= 48 } ?? false)
             let interactive = HandsAX.interactive.contains(node.role)
             let focused = state.focused.map { CFEqual($0, node.element) } ?? false
             var include: Bool
@@ -1063,7 +1091,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 include = !want.isEmpty && (HandsText.matches(node.name, want, mode: state.match)
                                             || HandsText.matches(node.valueText ?? "", want, mode: state.match))
             } else {
-                include = interactive || node.secure || (HandsAX.context.contains(node.role) && !node.name.isEmpty && node.role != "window")
+                include = interactive || surface || node.secure || (HandsAX.context.contains(node.role) && !node.name.isEmpty && node.role != "window")
                 if full, !include { include = !node.name.isEmpty && ["text", "img", "heading"].contains(node.role) }
                 // Live static text (a calculator's display, a status line) in a compact look too, unless it only
                 // labels the control it sits in, and only so much of it.
@@ -1082,11 +1110,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let place = node.name.isEmpty && ["textbox", "searchbox", "combobox"].contains(node.role) ? Self.place(parents) : nil
             var text = String(repeating: "  ", count: min(level, 8) + 1)
                 + line(node, ref: refs.register(node, parent: parents.last?.element), focused: focused, full: full, place: place, truncated: &state.truncated)
-            if want != nil, let frame = node.frame,
+            if surface, let frame = node.frame, let origin = state.windowOrigin {
+                let values = [frame.minX - origin.x, frame.minY - origin.y, frame.width, frame.height]
+                if values.allSatisfy({ $0.isFinite && abs($0) < 1_000_000 }) {
+                    text += " window_pt=[" + values.map { String(Int($0.rounded())) }.joined(separator: ",") + "]"
+                }
+            }
+            if want != nil || surface, let frame = node.frame,
                parents.contains(where: { $0.axRole == "AXScrollArea" && $0.frame?.intersects(frame) == false }) {
                 text += " offscreen"
             }
-            let droppable = compact && !node.selected && HandsLookNoise.dropped(role: node.role, name: node.name, value: node.valueText, focused: focused, checked: node.checked,
+            let droppable = compact && !surface && !node.selected && HandsLookNoise.dropped(role: node.role, name: node.name, value: node.valueText, focused: focused, checked: node.checked,
                                                               secure: node.secure, namedBelow: false, inSidebar: parents.contains(where: Self.isSidebar))
             entries.append(Entry(text: text, key: key, droppable: droppable))
             if interactive { state.controls += 1 }
@@ -1110,6 +1144,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let owner = HandsAX.focusedElement(pid: bound.pid)
         let focus = owner.flatMap { owns($0, in: bound) ? (Self.inlineEditor($0) ?? $0) : nil }
         let state = OutlineState(focused: focus, browser: Self.webBrowsers.contains(bound.bundle), match: match)
+        if state.browser { state.windowOrigin = HandsAX.point(HandsAX.attribute(bound.window, kAXPositionAttribute)) }
         var overlays = [AXUIElement]()
         let menus = scope == nil ? Array(menusNow(bound).prefix(2)) : []
         let main = lines(scope ?? bound.window, want: want, full: full, budget: 0.25, state: state) { node, depth in
@@ -1172,10 +1207,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if main.lines.isEmpty, sections.allSatisfy(\.lines.isEmpty) {
             out.append(want != nil ? "  (nothing matches)" : "  (no controls Foveo can see in this window)")
         }
-        // A Chromium browser or Electron app that still shows no page after being asked: say so, never leave the
-        // agent guessing at an empty window.
-        if scope == nil, want == nil, isChromium(bound.pid), !Self.hasWebArea(bound.window) {
-            out.append("(This browser did not expose its page content to Accessibility; use Foveo for Chrome, or ask the person.)")
+        if scope == nil, (state.browser || isChromium(bound.pid)), !state.pageReady {
+            partial = true
+            out.append("(Page content is not ready or unavailable to Accessibility. Check again before acting on this page.)")
+        } else if state.visibleSubset {
+            partial = true
+            out.append("(Visible controls only. Offscreen content may be missing. Try find or a full look.)")
         }
         return Outline(text: out.joined(separator: "\n"), partial: partial || more > 0, size: sizeNow(bound), truncated: state.truncated)
     }
@@ -1464,6 +1501,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case failed(String, candidates: [String])
     }
 
+    private func searchesOffscreen(_ step: JSONObject, in bound: Bound) -> Bool {
+        let verb = step.string("do")
+        if verb == "scroll" { return step["by"] == nil }
+        return Self.webBrowsers.contains(bound.bundle) && ["fill", "type", "select_text", "focus"].contains(verb)
+    }
+
     private func resolve(_ target: JSONObject, in bound: Bound, includeOffscreen: Bool = false) -> Resolved {
         Self.onOwner(bound.pid) { resolveNow(target, in: bound, includeOffscreen: includeOffscreen) }
     }
@@ -1745,7 +1788,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard let bound, let target = step["target"] as? JSONObject else {
                 return ["i": index + 1, "resolved": "late", "tier": "unknown"]
             }
-            switch resolve(target, in: bound, includeOffscreen: verb == "scroll" && step["by"] == nil) {
+            switch resolve(target, in: bound, includeOffscreen: searchesOffscreen(step, in: bound)) {
             case .node(let node, _):
                 var entry: JSONObject = ["i": index + 1, "resolved": "late", "tier": tier(step, node)]
                 if node.secure, entry.string("tier") == "blocked" { entry["reason"] = "secure_field" }
@@ -2230,7 +2273,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if stop != nil { break }
             }
             if let bound, let target = step["target"] as? JSONObject {
-                switch resolve(target, in: bound, includeOffscreen: verb == "scroll" && step["by"] == nil) {
+                switch resolve(target, in: bound, includeOffscreen: searchesOffscreen(step, in: bound)) {
                 case .failed(let reason, let candidates):
                     var entry: JSONObject = ["i": n, "status": "failed", "reason": reason]
                     var detail: String?
@@ -2467,7 +2510,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     changed = pointerRead(step, bound: bound, bringForward: false, captured: stateLock.withLock { stepImageMap }).signature
                         != pointerAt?.signature
                 } else if let target = step["target"] as? JSONObject {
-                    switch resolve(target, in: bound, includeOffscreen: verb == "scroll" && step["by"] == nil) {
+                    switch resolve(target, in: bound, includeOffscreen: searchesOffscreen(step, in: bound)) {
                     case .node(let found, _):
                         changed = found.fingerprint != node?.fingerprint || node.map { !CFEqual($0.element, found.element) } == true
                         if !changed { node = found }
@@ -2696,7 +2739,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 break
             }
             if let expect = step["expect"] as? JSONObject, !windowClosed {
-                var checked = bound.map { checking(expect, node: node, bound: $0) } ?? ("There is no window to check.", false)
+                let checkNode = node ?? (verb == "type" ? outcome.focus.flatMap { focus in
+                    bound.flatMap { current in Self.onOwner(current.pid) { owns(focus, in: current) ? HandsAX.node(focus) : nil } }
+                } : nil)
+                var checked = bound.map { checking(expect, node: checkNode, bound: $0) } ?? ("There is no window to check.", false)
                 // A pause while the check was still false is not its answer: wait for Resume and check again (the
                 // step is not repeated). A Stop ends the plan as stopped, never as a failed check.
                 while checked.failed != nil, checked.interrupted, let current = bound {
@@ -2704,7 +2750,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     guard holdWhilePaused() else { break }
                     // Only a running plan reads again: stopped (or anything else) ends here.
                     guard gate.isRunning else { break }
-                    checked = checking(expect, node: node, bound: current)
+                    checked = checking(expect, node: checkNode, bound: current)
                 }
                 if gate.isStopped || stop != nil { break }
                 let failed = checked.failed
@@ -3571,6 +3617,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard owns(node.element, in: bound) else { return focusFailure(bound) }
             if !HandsWindows.sheetElements(of: bound.window).isEmpty { return Outcome(status: "failed", stop: "dialog") }
         }
+        if let node, ["fill", "select_text", "focus", "type"].contains(verb), Self.inWebArea(node.element) {
+            let shown = reveal(node, in: bound, settle: settle, quiet: settleTime)
+            guard shown.status == "ok" else { return shown }
+            guard gate.isRunning, let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
+                  !fresh.secure, !fresh.refuses else { return Outcome(status: "failed", stop: "target_changed") }
+        }
         switch verb {
         case "menu":
             guard let destination, case .success(let current) = HandsApplicationMenu.item(pid: bound.pid, step: step),
@@ -3610,7 +3662,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return click(node, bound: bound, settle: settle, quiet: settleTime)
         case "fill":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
-            let filled = fill(step.string("text"), into: node, bound: bound, settle: settle, quiet: settleTime)
+            let filled = fill(step.string("text"), into: node, bound: bound, settle: settle, quiet: settleTime,
+                              formatted: expectedEdit(step, editor: node.element, bound: bound))
             return editorResult(filled, field: node, in: bound)
         case "type", "key":
             guard let destination, let current = keyboardFocus(bound), CFEqual(current, destination.focused),
@@ -3621,7 +3674,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
                 AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             }
-            guard let focusedBefore = keyboardFocus(bound, matching: element), let field = HandsAX.node(focusedBefore) else {
+            guard let focusedBefore = awaitFocus(element, bound: bound, settle: settle), let field = HandsAX.node(focusedBefore) else {
                 return focusFailure(bound)
             }
             if field.secure || node?.secure == true { return Outcome(status: "not_run", stop: "secure_field") }
@@ -3631,7 +3684,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             if verb == "type" {
                 if let blocked = Self.componentGuard(node ?? field) { return blocked }
-                var typed = insert(step.string("text"), into: focusedBefore, bound: bound, settle: settle, quiet: settleTime)
+                var typed = insert(step.string("text"), into: focusedBefore, bound: bound, settle: settle, quiet: settleTime,
+                                   formatted: expectedEdit(step, editor: focusedBefore, bound: bound))
                 typed.focus = focusedBefore
                 return editorResult(typed, field: field, in: bound)
             }
@@ -3786,6 +3840,49 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return nil
     }
 
+    /// A formatter can turn "abc" into "ABC". Only a complete, explicit value
+    /// for this editor can verify that result. General checks still run afterwards.
+    private func expectedEdit(_ step: JSONObject, editor: AXUIElement, bound: Bound) -> String? {
+        guard let check = step["expect"] as? JSONObject, check.string("match") != "regex",
+              let value = check["value"] as? String, !value.isEmpty else { return nil }
+        if let target = check["target"] as? JSONObject {
+            guard case .node(let named, _) = resolveNow(target, in: bound), CFEqual(named.element, editor) else { return nil }
+        }
+        return value
+    }
+
+    private func verifiedEdit(_ after: String?, expected: String, before: String?, formatted: String?) -> Bool {
+        if HandsText.exact(after, expected) { return true }
+        guard let before, let after, let formatted else { return false }
+        return after != before && after == formatted
+    }
+
+    /// AX focus and selection changes can arrive in a later renderer update.
+    /// Only observe during this wait. Never refocus or reselect after takeover.
+    private func awaitFocus(_ element: AXUIElement, bound: Bound, settle: HandsSettle) -> AXUIElement? {
+        let pauses = gate.observe().pauses
+        let end = ProcessInfo.processInfo.systemUptime + 0.4
+        while gate.isRunning, gate.observe().pauses == pauses {
+            if let focused = keyboardFocus(bound, matching: element) { return focused }
+            guard ProcessInfo.processInfo.systemUptime < end, keyboardWindow(bound),
+                  owns(element, in: bound), Self.inWebArea(element) else { return nil }
+            settle.wait(quiet: 0.02, cap: 0.04)
+        }
+        return nil
+    }
+
+    private func selectionSettled(_ wanted: String, in element: AXUIElement, editor: AXUIElement,
+                                  bound: Bound, settle: HandsSettle) -> Bool {
+        let pauses = gate.observe().pauses
+        let end = ProcessInfo.processInfo.systemUptime + 0.45
+        while gate.isRunning, gate.observe().pauses == pauses, readyForInput(editor, bound), owns(element, in: bound) {
+            if Self.selectedRange(element) == wanted { return true }
+            guard ProcessInfo.processInfo.systemUptime < end else { break }
+            settle.wait(quiet: 0.02, cap: 0.04)
+        }
+        return false
+    }
+
     /// Selects text in a field through Accessibility: AXSelectedTextRange, confirmed by reading AXSelectedText back.
     /// A web field whose value Accessibility cannot read is not_supported: a pointer drag selects there.
     private func selectText(_ step: JSONObject, in node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
@@ -3794,7 +3891,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                                   detail: "Foveo cannot read or select the text of \(Self.describe(node)) through Accessibility. Use click_at and drag over the text instead.")
         // A one-line field takes a selection only while it is being edited: focus first.
         AXUIElementSetAttributeValue(node.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        guard let value = HandsAX.string(node.element, kAXValueAttribute), !value.isEmpty || step["range"] != nil,
+        guard awaitFocus(node.element, bound: bound, settle: settle) != nil else { return focusFailure(bound) }
+        guard let value = Self.readBack(node.element), !value.isEmpty || step["range"] != nil,
               settable(node.element, kAXSelectedTextRangeAttribute) else { return unsupported }
         let range: NSRange
         if let wanted = step["range"] as? JSONObject, let start = wanted["start"] as? Int, let length = wanted["length"] as? Int {
@@ -3818,7 +3916,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         settle.wait(quiet: quiet)
         let expected = (value as NSString).substring(with: range)
         // The range asked for, holding the text asked for: an earlier selection of the same words is not it.
-        let kept = Self.selectedRange(node.element) == "\(range.location):\(range.length)"
+        let kept = selectionSettled("\(range.location):\(range.length)", in: node.element, editor: node.element,
+                                    bound: bound, settle: settle) && Self.readBack(node.element) == value
         var out = kept && HandsAX.string(node.element, kAXSelectedTextAttribute) == expected
             ? Outcome(effect: "confirmed", evidence: "selection_changed")
             : (kept ? Outcome(effect: "unverified")
@@ -3830,7 +3929,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Fall back to keys only when the editor cannot accept a native replacement.
     /// A partially delivered string must never be replayed.
     private func postText(_ text: String, editor: AXUIElement, bound: Bound) -> Outcome? {
-        for units in HandsSynthetic.chunks(text) {
+        // Chromium handles a lone LF as a keypress and can drop it. A CRLF is one
+        // grapheme but two UTF-16 units, so it takes the text composition path.
+        // Never send a Return shortcut or replace the surrounding rich text.
+        let multiline = text.utf8.contains(10) || text.utf8.contains(13)
+        let chromiumText = multiline && isChromium(bound.pid) && Self.inWebArea(editor)
+        if chromiumText, HandsAX.string(editor, kAXRoleAttribute) != "AXTextArea" {
+            return Outcome(status: "failed", stop: "not_supported",
+                           detail: "This field does not expose a multiline editor. No text was sent.")
+        }
+        for chunk in HandsSynthetic.chunks(text) {
+            let units: [UniChar] = chromiumText && (chunk == [10] || chunk == [13]) ? [13, 10] : chunk
             guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
             guard let down = synthetic.unicode(units, down: true), let up = synthetic.unicode(units, down: false) else {
                 return Outcome(status: "failed", stop: "fill_unverified")
@@ -3846,7 +3955,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return nil
     }
 
-    private func insert(_ text: String, into element: AXUIElement, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+    private func insert(_ text: String, into element: AXUIElement, bound: Bound, settle: HandsSettle, quiet: TimeInterval,
+                        formatted: String?) -> Outcome {
         // One selection replacement, in the app's own undo history. Never repeat a write the app accepted.
         let before = Self.readBack(element)
         let initialRange = Self.selectedRange(element)
@@ -3855,13 +3965,19 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
            range.location <= before.utf16.count, range.length <= before.utf16.count - range.location {
             expected = (before as NSString).replacingCharacters(in: NSRange(location: range.location, length: range.length), with: text)
         }
-        if settable(element, kAXSelectedTextAttribute) {
+        // Web renderers can acknowledge AXSelectedText without implementing the edit.
+        // Choose keyboard insertion up front to preserve rich text and input handlers.
+        let web = Self.inWebArea(element)
+        if web, expected == nil {
+            return Outcome(status: "failed", stop: "fill_unverified", detail: "The insertion point is unreadable. No text was sent.")
+        }
+        if !web, settable(element, kAXSelectedTextAttribute) {
             guard Self.selectedRange(element) == initialRange, readyForInput(element, bound) else { return focusFailure(bound) }
             let write = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
             settle.wait(quiet: quiet)
             let after = Self.readBack(element)
             guard readyForInput(element, bound) else { return focusFailure(bound, "Focus changed during the edit. Check the result.") }
-            if let expected, after == expected { return Outcome.read(after != before ? "value_changed" : nil) }
+            if let expected, verifiedEdit(after, expected: expected, before: before, formatted: formatted) { return Outcome.read(after != before ? "value_changed" : nil) }
             if write != .attributeUnsupported || after != before {
                 if expected == nil, let before, after == before + text { return Outcome.read("value_changed") }
                 return Outcome(status: "failed", stop: "fill_unverified", detail: "Check the edit before continuing. Foveo did not type it a second time.")
@@ -3870,12 +3986,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         guard canPost else { return Outcome(status: "failed", stop: "not_editable") }
         if HandsGuard.secureInputOn { return Outcome(status: "not_run", stop: "secure_input") }
         guard Self.selectedRange(element) == initialRange else { return focusFailure(bound, "The selection changed before typing.") }
+        if web, Self.readBack(element) != before { return focusFailure(bound, "The editor changed before typing.") }
         if let stopped = postText(text, editor: element, bound: bound) { return stopped }
         settle.wait(quiet: quiet)
         guard readyForInput(element, bound) else { return focusFailure(bound, "Focus changed during typing. Check the result.") }
         let after = Self.readBack(element)
         if let expected {
-            guard after == expected else { return Outcome(status: "failed", stop: "fill_unverified") }
+            guard verifiedEdit(after, expected: expected, before: before, formatted: formatted) else {
+                return Outcome(status: "failed", stop: "fill_unverified")
+            }
             return Outcome.read(after != before ? "value_changed" : nil)
         }
         // No selection range on a display. An unreadable receiver proves only dispatch.
@@ -3888,7 +4007,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// Check the exact editor again at each dispatch, including every fallback chunk.
     private func readyForInput(_ element: AXUIElement, _ bound: Bound) -> Bool {
-        guard let node = HandsAX.node(element), !node.secure,
+        guard let node = HandsAX.node(element), !node.secure, !node.refuses,
               let now = keyboardFocus(bound), CFEqual(element, now) else { return false }
         return !HandsGuard.secureInputOn && gate.isRunning
     }
@@ -3946,7 +4065,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// Choose a single write path, then read the complete field back. An uncertain write
     /// stops the plan without retrying. This verifies the editor, never a committed file.
-    private func fill(_ text: String, into node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+    private func fill(_ text: String, into node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval,
+                      formatted: String?) -> Outcome {
         let element = node.element
         let web = Self.inWebArea(element)
         if let blocked = Self.componentGuard(node, web: web) { return blocked }
@@ -3969,9 +4089,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             guard owns(element, in: bound), HandsWindows.sheetElements(of: bound.window).isEmpty,
                   HandsAX.node(element)?.secure == false, gate.isRunning else { return focusFailure(bound) }
+            let before = Self.readBack(element)
+            guard gate.isRunning, owns(element, in: bound), HandsAX.node(element)?.secure == false,
+                  HandsWindows.sheetElements(of: bound.window).isEmpty else { return focusFailure(bound) }
             _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
             settle.wait(quiet: quiet)
-            guard owns(element, in: bound), HandsText.exact(Self.readBack(element), text) else { return unverified }
+            guard owns(element, in: bound),
+                  verifiedEdit(Self.readBack(element), expected: text, before: before, formatted: formatted) else { return unverified }
             var done = Outcome(effect: "confirmed", evidence: "value_changed")
             done.focus = element
             return done
@@ -3981,18 +4105,24 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         guard keyboardWindow(bound), gate.isRunning, owns(element, in: bound) else { return focusFailure(bound) }
         AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         settle.wait(quiet: quiet)
-        guard let editor = keyboardFocus(bound, matching: element), readyForInput(editor, bound) else { return focusFailure(bound) }
+        guard let editor = awaitFocus(element, bound: bound, settle: settle), readyForInput(editor, bound) else { return focusFailure(bound) }
         let readable = Self.readBack(element)
         let current = readable ?? ""
-        var selected = false
+        if web, readable == nil {
+            return Outcome(status: "failed", stop: "fill_unverified", detail: "The field value is unreadable. No text was sent.")
+        }
+        if readable == text { return Outcome(effect: "noop", focus: editor) }
+        var selected = web && readable == ""
         // Selecting by range needs the text length. An unreadable field needs keyboard selection.
-        if readable != nil, settable(element, kAXSelectedTextRangeAttribute) {
+        if !selected, readable != nil, settable(element, kAXSelectedTextRangeAttribute) {
             var range = CFRange(location: 0, length: current.utf16.count)
             if let value = AXValueCreate(.cfRange, &range) {
                 guard readyForInput(editor, bound), owns(element, in: bound) else { return focusFailure(bound) }
                 let result = AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value)
-                selected = Self.selectedRange(element) == "0:\(current.utf16.count)"
-                if !selected && axDone(result) { return unverified }
+                selected = selectionSettled("0:\(current.utf16.count)", in: element, editor: editor, bound: bound, settle: settle)
+                if !selected && axDone(result) {
+                    return Outcome(status: "failed", stop: "fill_unverified", detail: "The selection could not be verified. No text was sent.")
+                }
             }
         }
         if !web, !chrome, selected, settable(element, kAXSelectedTextAttribute) {
@@ -4021,7 +4151,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             Thread.sleep(forTimeInterval: 0.03)
         }
         if let lost = lostFocus() { return lost }
-        if let readable, !readable.isEmpty, Self.selectedRange(element) != "0:\(readable.utf16.count)" { return unverified }
+        if let readable, !readable.isEmpty,
+           !selectionSettled("0:\(readable.utf16.count)", in: element, editor: editor, bound: bound, settle: settle) {
+            return Outcome(status: "failed", stop: "fill_unverified", detail: "The complete selection could not be verified. No text was sent.")
+        }
+        if web, Self.readBack(element) != readable { return unverified }
         if text.isEmpty {
             guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
             if let (code, flags) = HandsSynthetic.parse("Backspace") {
@@ -4034,7 +4168,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         settle.wait(quiet: quiet)
         if let lost = lostFocus() { return lost }
         // Read back what the field now holds, every character of it.
-        guard HandsText.exact(Self.readBack(element), text) else { return unverified }
+        guard verifiedEdit(Self.readBack(element), expected: text, before: readable, formatted: formatted) else { return unverified }
         var done = Outcome(effect: "confirmed", evidence: "value_changed")
         done.focus = element
         return done
