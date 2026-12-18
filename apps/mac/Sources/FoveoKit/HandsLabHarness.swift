@@ -1380,9 +1380,13 @@ package enum HandsLabHarness {
                 let row = live.first { $0.id == id && $0.pid == getpid() }
                 let visible = row.map { $0.onScreen ? "visible" : "off" } ?? "missing"
                 let busy = executor.desktop.system.busy(entry) ? "busy" : "free"
-                return "\(entry.origin.rawValue)/\(entry.parked?.rawValue ?? "-")/\(visible)/\(busy)"
+                let saved = entry.minimizedElement.flatMap { HandsAX.attribute($0, kAXMinimizedAttribute) as? Bool }
+                let state = saved.map { $0 ? "min" : "up" } ?? "unknown"
+                let listed = HandsWindows.element(for: id, pid: getpid()) != nil ? "ax" : "unlisted"
+                return "\(entry.origin.rawValue)/\(entry.parked?.rawValue ?? "-")/\(visible)/\(busy)/\(listed)/\(state)"
             }.joined(separator: " ")
         }
+        out["before_swap"] = inventory()
         // Naming the tucked-away window swaps cleanly: it comes back and the next least recent goes.
         executor.receive(command(window: ids[0], plan: "p_desk2", [["do": "wait", "ms": 1]]))
         let second = try await sink.next()

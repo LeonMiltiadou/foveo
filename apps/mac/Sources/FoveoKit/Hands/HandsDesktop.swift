@@ -15,6 +15,9 @@ struct HandsAgentWindow: Equatable {
     /// Monotonic seconds: the least recently used window is tucked away first.
     var lastUsed: TimeInterval
     var parked: Parked?
+    /// Some apps stop enumerating a minimized window. Keep its exact AX object
+    /// only until it is restored, adopted, closed or the session ends.
+    var minimizedElement: AXUIElement?
     var display: CGDirectDisplayID?
 
     var tidy: Bool { origin != .borrowed }
@@ -67,7 +70,8 @@ protocol HandsDesktopSystem: AnyObject {
     func busy(_ window: HandsAgentWindow) -> Bool
     func hide(pid: pid_t) -> Bool
     func unhide(pid: pid_t) -> Bool
-    func minimize(_ window: HandsAgentWindow, _ on: Bool) -> Bool
+    func minimize(_ window: inout HandsAgentWindow) -> Bool
+    func restore(_ window: HandsAgentWindow) -> Bool
 }
 
 /// Tidy desktop: the windows this session opened, so at most N of them show on each display at once. The
@@ -127,7 +131,11 @@ final class HandsDesktop: @unchecked Sendable {
 
     /// The person clicked in this window while a plan ran: it is theirs now.
     func adopt(window id: CGWindowID) {
-        lock.withLock { registry[id]?.origin = .borrowed; registry[id]?.parked = nil }
+        lock.withLock {
+            registry[id]?.origin = .borrowed
+            registry[id]?.parked = nil
+            registry[id]?.minimizedElement = nil
+        }
     }
 
     /// A stale window number must never transfer ownership to a different process.
@@ -240,6 +248,10 @@ final class HandsDesktop: @unchecked Sendable {
                 if let how = park(window, mode: settings.park, manager: manager, limit: settings.maxVisible, allowed: allowed) {
                     out.append((window.id, how))
                     windows.removeAll { $0.id == window.id }
+                } else if !system.windows().contains(where: { $0.id == window.id && $0.pid == window.pid && $0.onScreen }) {
+                    // A late or ambiguous result may already have freed a slot.
+                    // Never choose a second window based on the stale count.
+                    windows.removeAll { $0.id == window.id }
                 }
             }
         }
@@ -257,6 +269,7 @@ final class HandsDesktop: @unchecked Sendable {
         }
         guard eligible() else { return nil }
         let how: HandsAgentWindow.Parked
+        var parked = candidate
         if let manager, manager.move(candidate, away: true, owned: Set(all.filter(\.tidy).map(\.id)), limit: limit, allowed: eligible) {
             how = .space
         } else {
@@ -266,13 +279,14 @@ final class HandsDesktop: @unchecked Sendable {
                system.hide(pid: candidate.pid) {
                 how = .hidden
             } else {
-                guard eligible(), system.minimize(candidate, true) else { return nil }
+                guard eligible(), system.minimize(&parked) else { return nil }
                 how = .minimized
             }
         }
         let recorded = lock.withLock {
             guard registry[candidate.id]?.pid == candidate.pid, registry[candidate.id]?.tidy == true else { return false }
             registry[candidate.id]?.parked = how
+            registry[candidate.id]?.minimizedElement = parked.minimizedElement
             return true
         }
         guard recorded else { return nil }
@@ -288,15 +302,23 @@ final class HandsDesktop: @unchecked Sendable {
             enforce(keep: [id], reserving: id)
             let settings = settings()
             if settings.tidy, settings.maxVisible > 0 {
-                let live = system.windows(), displays = system.displays()
-                if let target = live.first(where: { $0.id == id && $0.pid == window.pid }),
-                   let display = Self.display(of: target.bounds, in: displays) {
-                    let others = live.filter { row in
+                // AX may have acknowledged minimization while the animation is
+                // still running. Count actual visible siblings, even parked ones.
+                let deadline = Date().addingTimeInterval(1.5)
+                let displays = system.displays()
+                while true {
+                    guard allowed() else { return false }
+                    let live = system.windows()
+                    guard let target = live.first(where: { $0.id == id && $0.pid == window.pid }) else { return false }
+                    guard let display = Self.display(of: target.bounds, in: displays) else { break }
+                    let others = live.compactMap { row -> HandsAgentWindow? in
                         guard row.id != id, row.onScreen, Self.display(of: row.bounds, in: displays) == display,
-                              let entry = self.window(row.id), entry.pid == row.pid else { return false }
-                        return entry.tidy && entry.parked == nil
+                              let entry = self.window(row.id), entry.pid == row.pid, entry.tidy else { return nil }
+                        return entry
                     }
-                    guard others.count < settings.maxVisible else { return false }
+                    if others.count < settings.maxVisible { break }
+                    guard others.contains(where: { $0.parked != nil }), Date() < deadline else { return false }
+                    Thread.sleep(forTimeInterval: 0.025)
                 }
             }
         }
@@ -308,7 +330,7 @@ final class HandsDesktop: @unchecked Sendable {
         case .hidden:
             guard system.unhide(pid: window.pid) else { return false }
         case .minimized:
-            guard system.minimize(window, false) else { return false }
+            guard system.restore(window) else { return false }
         case .space:
             guard system.windows().contains(where: { $0.id == id && $0.onScreen })
                     || spaces()?.move(window, away: false, owned: [], limit: 0, allowed: eligible) == true else { return false }
@@ -321,6 +343,7 @@ final class HandsDesktop: @unchecked Sendable {
         let changed = lock.withLock {
             guard registry[id]?.parked != nil else { return false }
             registry[id]?.parked = nil
+            registry[id]?.minimizedElement = nil
             return true
         }
         if changed { used(id); onParked(id, "shown") }
@@ -412,22 +435,38 @@ final class HandsDesktopMac: HandsDesktopSystem {
         return false
     }
 
-    func minimize(_ window: HandsAgentWindow, _ on: Bool) -> Bool {
-        let sent = HandsMacExecutor.onOwner(window.pid) { () -> AXUIElement? in
-            guard let element = HandsWindows.element(for: window.id, pid: window.pid),
-                  AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString,
-                                               on ? kCFBooleanTrue : kCFBooleanFalse) == .success else { return nil }
-            return element
+    func minimize(_ window: inout HandsAgentWindow) -> Bool {
+        let id = window.id, pid = window.pid
+        guard let element = HandsMacExecutor.onOwner(pid, { HandsWindows.element(for: id, pid: pid) }) else { return false }
+        let accepted = HandsMacExecutor.onOwner(pid) {
+            HandsAX.windowID(element) == id &&
+                AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success
         }
-        guard let sent else { return false }
-        // AX can report the requested state before the window server finishes
-        // minimizing. Wait for the slot to be free before restoring its replacement.
-        return waitForChange {
-            guard HandsWindows.presence(window.id, pid: window.pid) == true,
-                  !on || !windows().contains(where: { $0.id == window.id && $0.onScreen }) else { return false }
-            return HandsMacExecutor.onOwner(window.pid) {
-                HandsAX.attribute(sent, kAXMinimizedAttribute) as? Bool == on
+        guard accepted else { return false }
+        // Check the receipt immediately. By the time the window is off screen
+        // the app may no longer expose its minimized state through AX.
+        guard waitForChange({
+            if let minimized = HandsMacExecutor.onOwner(pid, { HandsAX.attribute(element, kAXMinimizedAttribute) as? Bool }) {
+                return minimized
             }
+            return windows().contains { $0.id == id && $0.pid == pid && !$0.onScreen }
+        }) else { return false }
+        window.minimizedElement = element
+        return true
+    }
+
+    func restore(_ window: HandsAgentWindow) -> Bool {
+        let pid = window.pid, id = window.id
+        guard let original = window.minimizedElement else { return false }
+        let accepted = HandsMacExecutor.onOwner(pid) {
+            // Never substitute a sibling or a new window reusing the same number.
+            if let current = HandsWindows.element(for: id, pid: pid), !CFEqual(original, current) { return false }
+            if let number = HandsAX.windowID(original), number != id { return false }
+            guard HandsAX.attribute(original, kAXMinimizedAttribute) as? Bool != false else { return true }
+            return AXUIElementSetAttributeValue(original, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
+        }
+        return accepted && waitForChange {
+            self.windows().contains { $0.id == id && $0.pid == pid && $0.onScreen }
         }
     }
 }

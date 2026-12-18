@@ -226,21 +226,38 @@ import Testing
         var minimized = [CGWindowID]()
         var shown = [CGWindowID]()
 
-        func windows() -> [HandsDesktopWindow] { live }
+        var hideDelay = 0
+        private var hiding: pid_t?
+        func windows() -> [HandsDesktopWindow] {
+            if let pid = hiding {
+                if hideDelay == 0 { finishHide(pid) }
+                else { hideDelay -= 1 }
+            }
+            return live
+        }
         func displays() -> [HandsDesktopDisplay] { screens }
         func busy(_ window: HandsAgentWindow) -> Bool { sheets.contains(window.id) }
         func hide(pid: pid_t) -> Bool {
             hidden.append(pid)
-            live = live.map { $0.pid == pid ? HandsDesktopWindow(id: $0.id, pid: $0.pid, bounds: $0.bounds, onScreen: false) : $0 }
+            if hideDelay > 0 { hiding = pid } else { finishHide(pid) }
             return true
+        }
+        private func finishHide(_ pid: pid_t) {
+            hiding = nil
+            live = live.map { $0.pid == pid ? HandsDesktopWindow(id: $0.id, pid: $0.pid, bounds: $0.bounds, onScreen: false) : $0 }
         }
         func unhide(pid: pid_t) -> Bool {
             live = live.map { $0.pid == pid ? HandsDesktopWindow(id: $0.id, pid: $0.pid, bounds: $0.bounds, onScreen: true) : $0 }
             return true
         }
-        func minimize(_ window: HandsAgentWindow, _ on: Bool) -> Bool {
-            if on { minimized.append(window.id) } else { shown.append(window.id) }
-            live = live.map { $0.id == window.id ? HandsDesktopWindow(id: $0.id, pid: $0.pid, bounds: $0.bounds, onScreen: !on) : $0 }
+        func minimize(_ window: inout HandsAgentWindow) -> Bool {
+            minimized.append(window.id)
+            live = live.map { $0.id == window.id ? HandsDesktopWindow(id: $0.id, pid: $0.pid, bounds: $0.bounds, onScreen: false) : $0 }
+            return true
+        }
+        func restore(_ window: HandsAgentWindow) -> Bool {
+            shown.append(window.id)
+            live = live.map { $0.id == window.id ? HandsDesktopWindow(id: $0.id, pid: $0.pid, bounds: $0.bounds, onScreen: true) : $0 }
             return true
         }
 
@@ -409,6 +426,9 @@ import Testing
         #expect(!desktop.unpark(1, reserve: true))
         #expect(moves == [1, 2] && desktop.tuckedCount == 3)
         system.sheets = []
+        // The app acknowledges the hide before the desktop frees its slot.
+        // A premature move back would briefly show three managed windows.
+        system.hideDelay = 8
         #expect(desktop.unpark(1, reserve: true))
         #expect(system.hidden == [804] && peak == 2)
         #expect(moves == [1, 2, 1])
