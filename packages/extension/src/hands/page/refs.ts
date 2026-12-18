@@ -104,6 +104,15 @@ function onTop(el: Element): boolean {
   return false;
 }
 
+// A numbered sibling is a suggestion only. Never resolve a target by proximity.
+function neighbourGap(want: string, have: string): number {
+  const a = /\d+/.exec(want), b = /\d+/.exec(have);
+  if (!a || !b || a.index !== b.index || want.slice(0, a.index) !== have.slice(0, b.index)
+      || want.slice(a.index + a[0].length) !== have.slice(b.index + b[0].length)
+      || !Number.isSafeInteger(+a[0]) || !Number.isSafeInteger(+b[0])) return Infinity;
+  return Math.abs(+a[0] - +b[0]);
+}
+
 /**
  * Up to five controls close to what a target wanted, with fresh refs: a name containing or contained in the
  * wanted one, one a typo or two away, then the same role with another name. Open menus and dialogs first.
@@ -112,7 +121,7 @@ function nearOf(target: Target, scope: Element | Document): Near[] {
   if ('ref' in target) return [];
   const want = normalizeText('text' in target ? target.text : 'value' in target ? target.value : target.name);
   const roles = 'role' in target ? ROLE_ALIASES[target.role] ?? [target.role] : undefined;
-  const scored: Array<{ el: Element; score: number }> = [];
+  const scored: Array<{ el: Element; score: number; gap: number }> = [];
   let scanned = 0;
   for (const el of visibleElements(scope)) {
     if (++scanned > 6000 || scored.length > 200) break;
@@ -128,9 +137,9 @@ function nearOf(target: Target, scope: Element | Document): Near[] {
     if (!score) continue;
     if (roles && !sameRole) score -= 0.5;
     if (onTop(el)) score += 10;
-    scored.push({ el, score });
+    scored.push({ el, score, gap: neighbourGap(want, have) });
   }
-  scored.sort((a, b) => b.score - a.score);
+  scored.sort((a, b) => b.score - a.score || a.gap - b.gap);
   return scored.slice(0, 5).map(({ el }) => ({ ref: refText(register(el)), role: roleOf(el).slice(0, 64) || undefined, name: nameOf(el, 200) || undefined }));
 }
 

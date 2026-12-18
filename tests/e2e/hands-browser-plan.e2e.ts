@@ -214,3 +214,25 @@ test('a step whose control is not there stops with what it wanted and the contro
   expect(String(run.json.context)).toMatch(/button "Save draft" \[g\d+:e\d+\]/);
   await page.close();
 });
+
+test('a missing file suggests its numbered neighbours without pressing any of them', async () => {
+  const page = await openLab(rig, 'form.html');
+  await page.evaluate(() => {
+    for (let index = 1; index <= 60; index++) {
+      if (index === 55) continue;
+      const button = document.createElement('button');
+      button.textContent = 'Item ' + index + '.txt';
+      button.onclick = () => { document.body.dataset.pressed = button.textContent!; };
+      document.body.append(button);
+    }
+  });
+  const result = await tool(rig, 'hands_run', {
+    intent: 'Locate a missing sample', request_id: 'plan-neighbours', pace: 'fast',
+    steps: [{ do: 'press', target: { role: 'button', name: 'Item 55.txt', match: 'exact' } }],
+  });
+  expect(result.json.reason).toBe('not_found');
+  const names = result.json.steps[0].near.map((entry: { name: string }) => entry.name);
+  expect(names.slice(0, 2).sort()).toEqual(['Item 54.txt', 'Item 56.txt']);
+  expect(await page.locator('body').getAttribute('data-pressed')).toBeNull();
+  await page.close();
+});

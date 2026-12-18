@@ -39,6 +39,10 @@ Use the disposable lab host and its web helper. Never use a personal document.
 3. “Show me Format and ask before choosing Mark Sample.” Discovery and preview must leave the counter unchanged. Refuse disabled or ambiguous choices. Skip must do nothing. Allow once, then change the command during a fresh approval and verify the count stays at one.
 4. “Scroll to Last item before pressing it.” An item outside its viewport must stop the plan with `not_visible` and no click or approval claim. Repeat with the item in view and confirm `target_visible`.
 
+### Navigating a list
+
+In the disposable Mac CI lab ask the agent to find Draft.txt, reveal it, select its name, type Updated.txt and cancel the edit. Compare the row position to the scroll view’s own visible rectangle before and after the reveal. Check the draft appears once, the selected sidebar row is named, the editor receives the intended keys and Escape ends editing. Check that a missing item 55 suggests items 54 and 56 without taking action. Repeat the missing-item check through MCP in an isolated browser with numbered buttons. Never use personal files.
+
 ### Session bar reference
 
 These offscreen Mac renders use sample data. The long goal exercises older clients. New plans accept up to 60 characters.

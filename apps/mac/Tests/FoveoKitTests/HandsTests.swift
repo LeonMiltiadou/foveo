@@ -839,6 +839,22 @@ struct HandsTests {
     }
 
     @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2)))
+    func namedRowsRevealTheRequestedItemAndKeepEditsInsideItsField() async throws {
+        let all = try await lab(["list-navigation"])
+        let list = try #require(all["list-navigation"])
+        #expect(list["error"] == nil && list["selected"] as? Bool == true, "\(list)")
+        #expect(list.string("found").components(separatedBy: "Draft.txt").count == 2, "\(list)")
+        #expect(list.string("missing") == "not_found", "\(list)")
+        #expect(Set((list["near"] as? [String] ?? []).prefix(2)) == ["Item 54.txt", "Item 56.txt"], "\(list)")
+        #expect(list["before"] as? Bool == false && list["after"] as? Bool == true, "\(list)")
+        #expect(list.string("evidence") == "target_visible", "\(list)")
+        #expect(list.string("editing").contains("textbox") && list.string("editing").contains("Draft.txt"), "\(list)")
+        #expect(list.string("edit") == "done" && list.string("editor_value") == "Updated.txt", "\(list)")
+        #expect(list.string("escape") == "done" && list["closed"] as? Bool == true, "\(list)")
+        #expect((list["keys"] as? [Int])?.first == 0 && (list["keys"] as? [Int])?.last == 53, "\(list)")
+    }
+
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2)))
     func nativeControlsReportWhatTheyActuallyReceived() async throws {
         let all = try await lab(["controls"])
         let result = try #require(all["controls"])

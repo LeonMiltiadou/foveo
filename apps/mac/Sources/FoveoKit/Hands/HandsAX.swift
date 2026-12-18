@@ -23,6 +23,20 @@ struct HandsNode {
     var said: String = ""
     /// Its children could not be read (an error, not an empty list): a walk that must be complete is not.
     var childrenFailed = false
+    /// Selection is independent of keyboard focus and checkbox state.
+    var selected = false
+    var selectedChildren: [AXUIElement] = []
+
+    /// Keep the row as the addressable item. Only its own repeated label is redundant.
+    func repeatsListLabel(in parents: [HandsNode]) -> Bool {
+        guard ["cell", "text", "img"].contains(role), !name.isEmpty, !secure, !focused, !selected,
+              valueText == nil || valueText == name else { return false }
+        for parent in parents.reversed() {
+            if ["row", "cell"].contains(parent.role) { return parent.name == name }
+            if parent.role != "group" { break }
+        }
+        return false
+    }
 
     var secure: Bool { subrole == "AXSecureTextField" || axRole == "AXSecureTextField" }
 
@@ -68,7 +82,7 @@ enum HandsAX {
         kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
         kAXPlaceholderValueAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXPositionAttribute,
         kAXSizeAttribute, kAXIdentifierAttribute, "AXVisibleChildren", kAXChildrenAttribute, kAXTitleUIElementAttribute,
-        kAXHelpAttribute, kAXRoleDescriptionAttribute,
+        kAXHelpAttribute, kAXRoleDescriptionAttribute, kAXSelectedAttribute, kAXSelectedChildrenAttribute, kAXSelectedRowsAttribute,
     ] as [CFString]
 
     /// Names for the window buttons and other controls that carry only a subrole.
@@ -210,7 +224,29 @@ enum HandsAX {
         node(element, includeOffscreen: false)
     }
 
-    private static func node(_ element: AXUIElement, includeOffscreen: Bool) -> HandsNode? {
+    /// A row's first descriptive cell often contains the only name macOS exposes.
+    /// Follow only a short chain of passive labels. Never lift an editor value into a name.
+    private static func listLabel(_ children: [AXUIElement]) -> String? {
+        var remaining = 10
+        func read(_ items: [AXUIElement], depth: Int) -> String? {
+            guard depth < 4 else { return nil }
+            for child in items {
+                guard remaining > 0 else { return nil }
+                remaining -= 1
+                guard let part = node(child, includeOffscreen: false, deriveLabel: false),
+                      !part.secure, !part.childrenFailed else { continue }
+                if ["AXStaticText", "AXHeading"].contains(part.axRole), !part.name.isEmpty { return part.name }
+                if ["AXCell", "AXGroup", "AXLayoutItem"].contains(part.axRole) {
+                    if !part.name.isEmpty { return part.name }
+                    if let label = read(part.children, depth: depth + 1) { return label }
+                }
+            }
+            return nil
+        }
+        return read(children, depth: 0)
+    }
+
+    private static func node(_ element: AXUIElement, includeOffscreen: Bool, deriveLabel: Bool = true) -> HandsNode? {
         var values: CFArray?
         let result = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &values)
         guard result == .success, let array = values as? [Any], array.count == attributes.count else { return nil }
@@ -223,9 +259,12 @@ enum HandsAX {
         let titleElement = at(13).flatMap { CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
         let titled = [at(2) as? String, at(3) as? String].contains { !($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         let titleText = titled ? nil : titleElement.flatMap { string($0, kAXValueAttribute) ?? string($0, kAXTitleAttribute) }
-        let name = label(title: at(2) as? String, description: at(3) as? String, titleText: titleText, value: at(4),
+        var name = label(title: at(2) as? String, description: at(3) as? String, titleText: titleText, value: at(4),
                          placeholder: at(5) as? String, help: at(14) as? String, axRole: axRole, subrole: subrole,
                          identifier: at(10) as? String ?? "", roleDescription: at(15) as? String)
+        if deriveLabel, name.isEmpty, ["AXRow", "AXCell", "AXLayoutItem"].contains(axRole) {
+            name = listLabel(children) ?? ""
+        }
         let frame: CGRect? = {
             guard let origin = point(at(8)), let size = size(at(9)) else { return nil }
             return CGRect(origin: origin, size: size)
@@ -249,6 +288,8 @@ enum HandsAX {
             name: name, value: secure ? nil : at(4), enabled: (at(6) as? Bool) ?? true,
             focused: (at(7) as? Bool) ?? false, frame: frame, identifier: at(10) as? String ?? "",
             children: children, titleElement: titleElement, said: said)
+        node.selected = at(16) as? Bool == true || (node.role == "tab" && (node.value as? NSNumber)?.intValue == 1)
+        node.selectedChildren = (at(17) as? [AXUIElement] ?? []) + (at(18) as? [AXUIElement] ?? [])
         // A missing subrole on an unreadable text field can hide AXSecureTextField.
         node.childrenFailed = childrenFailed || (axRole == "AXTextField" && readFailed(1))
         return node
@@ -399,7 +440,7 @@ enum HandsAX {
     /// cannot be read (its subtree is skipped) or a subtree cut off by depth also makes it partial, for walks
     /// that must see everything (the password fields to black out).
     @discardableResult
-    static func walk(_ root: AXUIElement, budget: TimeInterval = 0.25, maxNodes: Int = 4000, strict: Bool = false, includeOffscreen: Bool = false,
+    static func walk(_ root: AXUIElement, budget: TimeInterval = 0.25, maxNodes: Int = 4000, strict: Bool = false, includeOffscreen: Bool = false, searchRows: Bool = false,
                      visit: (HandsNode, _ depth: Int, _ parents: [HandsNode]) -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(budget)
         var stack: [(AXUIElement, Int, [HandsNode])] = [(root, 0, [])]
@@ -408,12 +449,24 @@ enum HandsAX {
         while let (element, depth, parents) = stack.popLast() {
             if Date() > deadline || count >= maxNodes { return true }
             count += 1
-            guard let node = node(element, includeOffscreen: includeOffscreen) else { missed = missed || strict; continue }
+            guard var node = node(element, includeOffscreen: includeOffscreen) else { missed = missed || strict; continue }
+            if !node.selected, let parent = parents.last {
+                node.selected = parent.selectedChildren.contains { CFEqual($0, element) }
+            }
             if strict, node.childrenFailed { missed = true }
             guard visit(node, depth, parents) else { continue }
             guard depth < 60 else { missed = missed || (strict && !node.children.isEmpty); continue }
             let chain = parents + [node]
-            for child in node.children.reversed() { stack.append((child, depth + 1, chain)) }
+            var children = node.children
+            // A table can expose a visible subset through AXChildren and its full
+            // set through AXRows. Only explicit searches may expand this scope.
+            if searchRows, ["AXTable", "AXOutline"].contains(node.axRole),
+               let rows = attribute(element, kAXRowsAttribute) as? [AXUIElement], !rows.isEmpty {
+                var seen = Set(children.prefix(maxNodes).map { HandsRefs.AXElementKey(element: $0) })
+                children += rows.prefix(maxNodes).filter { seen.insert(HandsRefs.AXElementKey(element: $0)).inserted }
+                if rows.count > maxNodes { missed = true }
+            }
+            for child in children.reversed() { stack.append((child, depth + 1, chain)) }
         }
         return missed
     }
