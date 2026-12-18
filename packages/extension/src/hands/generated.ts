@@ -306,11 +306,14 @@ export type FinalStatus = "done" | "stopped" | "stopped_by_user" | "denied" | "e
 
 export type StepStatus = "ok" | "failed" | "unknown" | "not_run";
 
-/** confirmed: a change Foveo can read followed the step, and evidence says which. unverified: an Accessibility action went through but nothing readable changed. sent: real pointer or key input was posted and nothing readable changed, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. removed_text: the step shrank text or removed an element it did not target, so the plan stopped. */
+/** confirmed: a change Foveo can read followed the step, and evidence says which. unverified: an action was attempted but its intended effect is unproven. sent: real pointer or key input was posted without proof of the requested outcome, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. removed_text: the step shrank text or removed an element it did not target, so the plan stopped. */
 export type Effect = "confirmed" | "unverified" | "sent" | "noop" | "removed_text";
 
-/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: select_text read back the text it selected. target_visible: a named Mac scroll verified the item inside its viewport. */
-export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "sheet_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "target_visible";
+/** Limit of a step's evidence. editor_only verifies only the value in an editor, never a committed rename or submission. component_only means a part of a composite field cannot verify the whole value. dispatch_only means a shortcut was sent without checking persistence. focus_moved means input was sent and then focus moved. Inspect the result before continuing. Never replay an uncertain edit. */
+export type Verification = "editor_only" | "component_only" | "dispatch_only" | "focus_moved";
+
+/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named Mac scroll verified the item inside its viewport. */
+export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "sheet_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "display_changed" | "target_visible";
 
 /** What a pointer step landed on, read just before it pressed. */
 export type Hit = {
@@ -718,6 +721,7 @@ export type StepResult = {
   /** The window the plan acts in from this step on: the window an open brought forward, or the new window of the same app that replaced a dialog the step closed (TextEdit's New Document). Later steps in the plan act there */
   target?: TargetId;
   evidence?: Evidence;
+  verification?: Verification;
   hit?: Hit;
   /** true: the step closed the plan's window and it went away cleanly. Later steps need an open or another target */
   closed?: boolean;
@@ -871,6 +875,7 @@ export type ExecutorEvent = {
   /** step.asking: earlier steps of this plan whose effect Foveo could not confirm (unverified or sent), shown on the approval card */
   unverified_before?: number[];
   evidence?: Evidence;
+  verification?: Verification;
   hit?: Hit;
   ref_now?: Ref;
   target?: TargetId;

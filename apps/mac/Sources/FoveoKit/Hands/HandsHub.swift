@@ -620,6 +620,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if let ms = input["ms"] { entry["ms"] = ms }
             if let target = input["target"] { entry["target"] = target }
             if let evidence = input["evidence"] { entry["evidence"] = evidence }
+            if let verification = input["verification"] { entry["verification"] = verification }
             if let hit = input["hit"] { entry["hit"] = hit }
             if let refNow = input["ref_now"] { entry["ref_now"] = refNow }
             if input["closed"] as? Bool == true { entry["closed"] = true }

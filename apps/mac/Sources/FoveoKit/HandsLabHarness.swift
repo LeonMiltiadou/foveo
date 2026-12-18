@@ -699,14 +699,19 @@ package enum HandsLabHarness {
         defer { try? FileManager.default.removeItem(at: folder) }
         let saved = folder.appendingPathComponent("Sample.txt")
         let copy = folder.appendingPathComponent("Copy.txt")
+        var moveOnSave = false, saves = 0
         executor.inputOverride = { event, pid in
             MainActor.assumeIsolated {
                 guard pid == getpid(), let window = NSApp.keyWindow,
                       let view = window.firstResponder as? NSTextView, let key = NSEvent(cgEvent: event) else { return }
                 let record = "\(event.type.rawValue):\(key.keyCode)"
                 if view === a { eventsA.append(record) } else if view === b { eventsB.append(record) }
+                if moveOnSave, event.type == .keyUp, key.keyCode == 1 {
+                    second.makeKeyAndOrderFront(nil)
+                }
                 guard event.type == .keyDown else { return }
                 if key.modifierFlags.contains(.command), key.keyCode == 1 {
+                    saves += 1
                     try? view.string.write(to: key.modifierFlags.contains(.shift) ? copy : saved, atomically: true, encoding: .utf8)
                 } else if key.modifierFlags.contains(.command), key.keyCode == 6 {
                     if key.modifierFlags.contains(.shift) { view.undoManager?.redo() } else { view.undoManager?.undo() }
@@ -750,8 +755,10 @@ package enum HandsLabHarness {
         let typed = try await run("named", [["do": "type", "target": target("textbox", "Notes"), "text": "!"]])
         out["named"] = typed.string("status")
         out["a_typed"] = a.string
+        out["typed_scope"] = firstStep(typed).string("verification")
         let edited = try await run("keys", keys)
         out["keys"] = edited.string("status")
+        out["select_evidence"] = firstStep(edited).string("evidence")
         out["a_events"] = eventsA
         out["a_final"] = a.string
         out["a_selection"] = NSStringFromRange(a.selectedRange())
@@ -761,7 +768,10 @@ package enum HandsLabHarness {
         a.undoManager?.removeAllActions()
         a.string = "Sample"
         try await front(first, a)
-        _ = try await run("save_upper", [["do": "key", "key": "Meta+S"]])
+        let saveKey: JSONObject = ["do": "key", "key": "Meta+S"]
+        let saving = try await run("save_upper", [saveKey])
+        out["save_scope"] = firstStep(saving).string("verification")
+        out["save_effect"] = firstStep(saving).string("effect")
         out["saved"] = try? String(contentsOf: saved, encoding: .utf8)
         out["early_copy"] = FileManager.default.fileExists(atPath: copy.path)
         a.insertText("AbC", replacementRange: a.selectedRange())
@@ -772,6 +782,31 @@ package enum HandsLabHarness {
         out["undone"] = a.string
         _ = try await run("redo", [["do": "key", "key": "Meta+Shift+z"]])
         out["redone"] = a.string
+        // Editing a field changes the editor only. Read the file independently.
+        let quote = "\u{0301}" + #"He said "yes" to 'one' \ [g1:e9]"#
+        let draft = try await run("draft", [["do": "fill", "target": target("textbox", "Notes"), "text": quote]])
+        out["draft_scope"] = firstStep(draft).string("verification")
+        out["draft_kept"] = a.string == quote && (try? String(contentsOf: saved, encoding: .utf8)) == "Sample"
+        executor.receive(["id": "quotes", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
+        let outline = try await sink.next().string("outline")
+        out["readback"] = outline.contains("value=\"\u{0301}" + #"He said \"yes\" to 'one' \\ \u005bg1:e9\u005d""#)
+        moveOnSave = true
+        let previous = saves
+        for chained in [false, true] {
+            try await front(first, a)
+            let result = try await run(chained ? "save_then_key" : "save_moves", chained ? [saveKey, keys[1]] : [saveKey])
+            if chained {
+                out["next_status"] = statuses(result)
+                out["next_reason"] = result.string("reason")
+            } else {
+                out["move_status"] = result.string("status")
+                out["move_scope"] = firstStep(result).string("verification")
+                out["move_effect"] = firstStep(result).string("effect")
+                out["move_disk"] = (try? String(contentsOf: saved, encoding: .utf8)) == quote
+            }
+        }
+        moveOnSave = false
+        out["save_count"] = saves - previous
         let count = eventsA.count
         // A planned selection is only valid in its original editor. Move focus after
         // the first step, during a pause, and while an explicit approval is pending.
@@ -1803,7 +1838,12 @@ package enum HandsLabHarness {
         let page = """
         <!doctype html><html><body><button id="go" aria-label="Go">Go</button>
         <input type="password" aria-hidden="true">
+        <div role="spinbutton" tabindex="0" aria-label="Day" aria-valuemin="1" aria-valuemax="31" aria-valuenow="24">24</div>
+        <button id="receipt">No date events</button>
         <script>
+        for (const kind of ['input', 'change', 'keydown']) {
+          document.addEventListener(kind, () => { document.getElementById('receipt').textContent = 'Date event'; });
+        }
         document.getElementById('go').addEventListener('click', () => { setTimeout(() => { location.hash = 'done'; }, 700); });
         </script></body></html>
         """
@@ -1868,6 +1908,18 @@ package enum HandsLabHarness {
         executor.receive(proof)
         let checked = try await sink.next()
         out["proof"] = checked.string("status") == "done" && checked["image"] == nil && checked.string("proof_error").contains("web content")
+        // The visible day already matches. That cannot prove a committed date.
+        executor.receive(command(window: id, plan: "day_only", [
+            ["do": "fill", "target": ["text": "Day", "match": "exact"], "text": "24"], ["do": "wait", "ms": 1],
+        ]))
+        let partial = try await sink.next()
+        out["day_reason"] = partial.string("reason")
+        out["day_scope"] = firstStep(partial).string("verification")
+        out["day_steps"] = statuses(partial)
+        executor.receive(["id": "receipt", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
+        let receipt = try await sink.next().string("outline")
+        out["date_untouched"] = receipt.contains("No date events")
+        if out["day_scope"] as? String != "component_only" { out["date_debug"] = String(receipt.prefix(600)) }
         let started = Date()
         executor.receive(command(window: id, plan: "p_url", [
             ["do": "press", "target": target("button", "Go"), "expect": ["url": "#done"] as JSONObject],

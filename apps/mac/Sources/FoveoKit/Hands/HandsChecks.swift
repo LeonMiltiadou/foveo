@@ -108,6 +108,7 @@ struct HandsObserved: Equatable {
     /// nil: that read failed (the app did not answer), which is never taken for a change.
     var focus: String? = ""
     var value: String? = ""
+    var selection: String?
     var title: String? = ""
     var sheets: Int? = 0
     var windows: Int? = 0
@@ -141,8 +142,8 @@ struct HandsObserved: Equatable {
             if HandsAX.belongs(focused as! AXUIElement, to: window), let node = HandsAX.node(focused as! AXUIElement) {
                 out.focus = node.fingerprint + "#\(CFHash(node.element))"
                 // Long documents are compared by length and both ends, never kept whole.
-                let value = node.valueText ?? ""
-                out.value = "\(value.count):\(value.prefix(200)):\(value.suffix(200))"
+                // An absent or unreadable value is not evidence of an empty document.
+                out.value = node.valueText.map { "\($0.count):\($0.prefix(200)):\($0.suffix(200))" }
                 // UTF-16 units, as a selection's range counts them.
                 out.valueCount = node.valueText.map(\.utf16.count)
                 out.focusRole = node.role
@@ -199,8 +200,13 @@ struct HandsObserved: Equatable {
         if let a = before.windows, let b = after.windows, a != b { return b > a ? "window_opened" : "element_gone" }
         if let a = before.sheets, let b = after.sheets, a != b { return b > a ? "sheet_opened" : "element_gone" }
         if changed(before.title, after.title) { return "title_changed" }
-        if changed(before.value, after.value) || changed(before.texts, after.texts) { return "value_changed" }
         if changed(before.focus, after.focus) { return "focus_changed" }
+        if let focus = before.focus, focus == after.focus {
+            if changed(before.value, after.value) { return "value_changed" }
+            if changed(before.selection, after.selection) { return "selection_changed" }
+        }
+        // Status lines (including line and column numbers) are not document contents.
+        if changed(before.texts, after.texts) { return "display_changed" }
         return nil
     }
 

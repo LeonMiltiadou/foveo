@@ -1389,6 +1389,8 @@ const REASON_TEXT: Record<string, string> = {
   noop: 'Nothing changed after that step. Fresh refs:',
   disabled: 'The control is disabled. Fresh refs:',
   not_editable: 'That target does not take text. Fresh refs:',
+  fill_unverified: 'Check the complete field value before continuing. Do not repeat an uncertain edit. Fresh refs:',
+  focus_elsewhere: 'The editor or its focus changed. Check the value and target before continuing. Fresh refs:',
   not_toggle: 'That target is not a checkbox or switch. Fresh refs:',
   tab_closed: 'The tab was closed.',
   step_failed: 'The step did not work. Fresh refs:',
@@ -1471,6 +1473,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
   let origin = originOf(tab.url);
   let stop: { status: FinalStatus; reason: string; detail?: string; candidates?: string[]; near?: Near[]; find?: string } | undefined;
   let handback: { frameId: number; ref: string } | undefined;
+  let lastEdit: { documentId: string; editor: NonNullable<ActOut['editor']> } | undefined;
   const before = command.plan.finish === 'diff' ? await freshLook(active, undefined, 6000) : '';
   try {
     if (!(await arm(active))) {
@@ -1660,6 +1663,11 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         break;
       }
 
+      const follow = !target && (actsOnFocus || step.do === 'fill') ? lastEdit : undefined;
+      if (follow && follow.documentId !== actDoc) {
+        stop = { status: 'stopped', reason: 'focus_elsewhere' };
+        break;
+      }
       await active.post({ kind: 'step.started', step: n, do: step.do });
       // A Stop or Pause may have landed while that was in flight: nothing is dispatched after it.
       if (!active.is('running')) continue;
@@ -1703,7 +1711,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         // A check after the step may keep reading for its within_ms.
         const deadline = base + ('expect' in step && step.expect ? withinOf(step.expect) : 0);
         const dialogSeen = active.changed(deadline + 500).then(() => 'signal' as const);
-        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, ref: localRef, fingerprint, pace: active.pace, since, viewport }, deadline, actDoc);
+        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, ref: localRef, fingerprint, expectedEditor: follow?.editor, pace: active.pace, since, viewport }, deadline, actDoc);
         let raced = await Promise.race([acting, dialogSeen]);
         if (raced === 'signal' && !active.dialog) raced = await withTimeout(acting, active.is('stopped') ? 1500 : deadline) as typeof raced;
         if (raced === 'replaced') {
@@ -1763,9 +1771,14 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         results[index] = { i: n, status: 'not_run' };
         break;
       }
+      if (out.editor && actDoc) lastEdit = { documentId: actDoc, editor: out.editor };
+      else if (!['wait', 'assert', 'scroll', 'hover'].includes(step.do)) lastEdit = undefined;
       // Evidence only with a confirmed effect: what Foveo read that changed, never a guess.
-      const evidence = out.effect === 'confirmed' && out.evidence ? { evidence: out.evidence } : {};
-      const reason = out.stop === 'not_found' || out.stop === 'not_supported' ? { reason: out.stop } : {};
+      const evidence = {
+        ...(out.effect === 'confirmed' && out.evidence ? { evidence: out.evidence } : {}),
+        ...(out.effect === 'confirmed' && out.editor ? { verification: 'editor_only' as const } : {}),
+      };
+      const reason = out.stop === 'not_found' || out.stop === 'not_supported' || out.stop === 'fill_unverified' || out.stop === 'focus_elsewhere' ? { reason: out.stop } : {};
       results[index] = {
         i: n, status: out.status, ...(out.effect ? { effect: out.effect } : {}), ...evidence, ms, ...reason,
         ...(out.stop === 'not_found' && out.near?.length ? { near: out.near.map((c) => ({ ...c, ref: frameRef(c.ref, frameId) })) } : {}),

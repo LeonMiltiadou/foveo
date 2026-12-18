@@ -63,6 +63,11 @@ const INPUT_ROLES: Record<string, string> = {
   checkbox: 'checkbox', radio: 'radio', range: 'slider', number: 'spinbutton', search: 'searchbox',
 };
 
+// :disabled accounts for fieldset inheritance and the first legend exception.
+export function isDisabled(el: Element): boolean {
+  return el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true';
+}
+
 export function roleOf(el: Element): string {
   const explicit = el.getAttribute('role')?.trim().split(/\s+/)[0];
   if (explicit && explicit !== 'presentation' && explicit !== 'none') return explicit.toLowerCase();

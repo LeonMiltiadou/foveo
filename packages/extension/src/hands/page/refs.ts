@@ -4,7 +4,7 @@
 import type { Match, Near, Target } from '../generated';
 import { editDistance, normalizeText, sameText, textMatches } from '../match';
 import {
-  CONTEXT, INTERACTIVE, checkedOf, clean, composedChildren, composedParent, fingerprint, isPainted, isSecure, isVisible,
+  CONTEXT, INTERACTIVE, checkedOf, clean, composedChildren, composedParent, fingerprint, isDisabled, isPainted, isSecure, isVisible,
   nameOf, roleOf, textOf, walk,
 } from './dom';
 import { isFoveoHost } from '../../shared/foveoRoot';
@@ -203,7 +203,8 @@ export function resolveTarget(target: Target): Resolved {
   return { ok: false, error: 'ambiguous_target', candidates: candidatesOut(lifted) };
 }
 
-const safe = (text: string) => text.replace(/\[/g, '(').replace(/\]/g, ')').replace(/"/g, "'");
+// Keep quoted values reversible, without letting page text masquerade as a ref.
+const safe = (text: string) => JSON.stringify(text).slice(1, -1).replace(/\[/g, '\\u005b').replace(/\]/g, '\\u005d');
 
 export function valueOf(el: Element, max = 80): string | undefined {
   if (isSecure(el)) return undefined;
@@ -240,7 +241,7 @@ export function describe(el: Element, role: string, withRef = true): string {
   if (checked !== undefined && ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio', 'button'].includes(role)) {
     if (role !== 'button' || el.hasAttribute('aria-pressed')) line += checked ? ' checked' : ' unchecked';
   }
-  if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') line += ' disabled';
+  if (isDisabled(el)) line += ' disabled';
   if (el.getAttribute('aria-expanded')) line += el.getAttribute('aria-expanded') === 'true' ? ' expanded' : ' collapsed';
   if ((el as HTMLInputElement).required) line += ' required';
   if (role === 'link') {

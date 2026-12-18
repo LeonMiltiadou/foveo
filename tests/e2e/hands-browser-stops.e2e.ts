@@ -195,3 +195,114 @@ test('a ref whose control changed is never taken as gone', async () => {
   expect(statuses(unknown.json)).not.toEqual(['ok']);
   await page.close();
 });
+
+test('a day alone cannot clear or commit a date, and a full edit fires one change', async () => {
+  const page = await openLab(rig, 'form.html');
+  await page.evaluate(() => {
+    const date = document.createElement('input');
+    date.type = 'date';
+    date.setAttribute('aria-label', 'Visit date');
+    date.value = '2025-08-01';
+    date.dataset.log = '';
+    for (const kind of ['input', 'change']) date.addEventListener(kind, () => { date.dataset.log += kind + ' ' + date.value + '|'; });
+    document.body.prepend(date);
+  });
+  const date = page.getByLabel('Visit date');
+  const fill = (text: string) => tool(rig, 'hands_run', {
+    intent: 'Set a visit date', request_id: 'date-' + text, pace: 'fast',
+    steps: [{ do: 'fill', target: { role: 'textbox', name: 'Visit date' }, text }, { do: 'wait', ms: 1 }],
+  });
+  const partial = await fill('24');
+  expect(partial.json.reason).toBe('fill_unverified');
+  expect(statuses(partial.json)).toEqual(['failed', 'not_run']);
+  await expect(date).toHaveValue('2025-08-01');
+  await expect(date).toHaveAttribute('data-log', '');
+  const whole = await fill('2025-08-24');
+  expect(whole.json.status).toBe('done');
+  expect(whole.json.steps[0].verification).toBe('editor_only');
+  await expect(date).toHaveValue('2025-08-24');
+  await expect(date).toHaveAttribute('data-log', 'input 2025-08-24|change 2025-08-24|');
+});
+
+test('date edits keep following keys in the right form and respect effective disablement', async () => {
+  const page = await openLab(rig, 'form.html');
+  await page.evaluate(() => {
+    const fixture = document.createElement('section');
+    fixture.innerHTML = '<form><input id="other"></form><form><fieldset><input type="date" aria-label="Appointment"></fieldset></form>';
+    document.body.prepend(fixture);
+    const other = fixture.querySelector('input')!;
+    const date = fixture.querySelector('input[type=date]') as HTMLInputElement;
+    const group = fixture.querySelector('fieldset')!;
+    for (const event of ['input', 'change', 'keydown']) {
+      fixture.addEventListener(event, (e) => { fixture.dataset.log += (e.target === date ? 'date-' : 'other-') + event + '|'; });
+    }
+    date.onfocus = () => {
+      if (group.dataset.mode === 'lock') group.disabled = true;
+      if (group.dataset.mode === 'redirect') other.focus();
+    };
+    date.onchange = () => {
+      if (group.dataset.mode === 'blur') other.focus();
+      if (group.dataset.mode === 'later') setTimeout(() => other.focus(), 300);
+    };
+  });
+  const field = page.getByLabel('Appointment');
+  for (const mode of ['normal', 'disabled', 'lock', 'redirect', 'blur', 'later']) {
+    await field.evaluate((date: HTMLInputElement, scenario) => {
+      const group = date.closest('fieldset')!;
+      group.dataset.mode = scenario;
+      group.disabled = scenario === 'disabled';
+      date.value = '2025-01-01';
+      document.getElementById('other')!.focus();
+      date.closest('section')!.dataset.log = '';
+    }, mode);
+    const run = await tool(rig, 'hands_run', {
+      intent: 'Set appointment and check key routing', request_id: 'date-form-' + mode, pace: 'fast',
+      steps: [
+        { do: 'fill', target: { role: 'textbox', name: 'Appointment' }, text: '2025-02-02' },
+        ...(mode === 'later' ? [{ do: 'wait', ms: 600 }] : []),
+        { do: 'key', key: 'ArrowRight' },
+      ],
+    });
+    const receipt = await field.evaluate((date: HTMLInputElement) => [date.value, date.closest('section')!.dataset.log]);
+    if (mode === 'normal') {
+      expect.soft(receipt, mode).toEqual(['2025-02-02', 'date-input|date-change|date-keydown|']);
+    } else {
+      expect.soft(statuses(run.json).at(-1), mode).toBe(mode === 'later' ? 'failed' : 'not_run');
+      if (mode === 'later') expect(run.json.reason).toBe('focus_elsewhere');
+      expect.soft(receipt, mode).toEqual(['blur', 'later'].includes(mode) ? ['2025-02-02', 'date-input|date-change|'] : ['2025-01-01', '']);
+    }
+  }
+  await page.close();
+});
+
+test('editor readback cannot come from a status message or a partial edit', async () => {
+  const page = await openLab(rig, 'form.html');
+  const field = page.locator('[name=name]');
+  for (const mode of ['reset', 'late', 'partial']) {
+    await field.evaluate((input: HTMLInputElement, scenario) => {
+      input.value = '';
+      input.dataset.events = '';
+      const message = document.createElement('output');
+      input.after(message);
+      input.oninput = () => {
+        input.dataset.events += 'input|';
+        const edit = () => {
+          input.value = scenario === 'partial' ? 'A' : '';
+          message.textContent = 'Try again';
+        };
+        if (scenario === 'late') requestAnimationFrame(edit);
+        else edit();
+      };
+    }, mode);
+    const run = await tool(rig, 'hands_run', {
+      intent: 'Check the form accepted the edit', request_id: 'readback-' + mode, pace: 'fast',
+      steps: [{ do: mode === 'partial' ? 'type' : 'fill', target: { role: 'textbox', name: 'Full name' }, text: 'Abc' }, { do: 'wait', ms: 1 }],
+    });
+    expect.soft(run.json.reason, mode).toBe('fill_unverified');
+    expect.soft(run.json.steps[0].verification, mode).toBeUndefined();
+    expect.soft(run.json.steps[0].effect, mode).not.toBe('confirmed');
+    expect.soft(statuses(run.json), mode).toEqual(['failed', 'not_run']);
+    expect.soft(await field.getAttribute('data-events'), mode).toBe('input|');
+  }
+  await page.close();
+});

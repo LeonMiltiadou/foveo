@@ -363,6 +363,13 @@ enum HandsAX {
         return collapsed.count > limit ? (String(collapsed.prefix(limit - 1)) + "…", true) : (collapsed, false)
     }
 
+    /// JSON string contents, without delimiters. Brackets in app text cannot introduce refs.
+    static func escaped(_ text: String) -> String {
+        // A leading combining mark can join the opening quote into a single Character.
+        String(HandsCanonical.string(text).unicodeScalars.dropFirst().dropLast())
+            .replacingOccurrences(of: "[", with: "\\u005b").replacingOccurrences(of: "]", with: "\\u005d")
+    }
+
     /// Like `cut`, but line breaks kept as a literal \\n, so a multi-line value shows its lines in one outline
     /// line. Spaces are collapsed within each line only.
     static func cutLines(_ text: String, _ limit: Int) -> (text: String, cut: Bool) {
@@ -370,8 +377,16 @@ enum HandsAX {
         // Direction overrides still have no place in an outline read by an agent.
         let visible = String(text.unicodeScalars.filter { !HandsText.marks.contains($0.value) && $0.value != 0x200B && $0.value != 0xFEFF })
         let lines = visible.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        let joined = lines.map { $0.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }.joined(separator: "\\n")
-        return joined.count > limit ? (String(joined.prefix(limit - 1)) + "…", true) : (joined, false)
+        let joined = lines.map { $0.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }.joined(separator: "\n")
+        // Count a line break as two display characters, and escape only after cutting.
+        if joined.utf8.count + lines.count - 1 <= limit { return (escaped(joined), false) }
+        guard joined.count + lines.count - 1 > limit else { return (escaped(joined), false) }
+        var remaining = limit - 1
+        let prefix = joined.prefix { character in
+            remaining -= character == "\n" ? 2 : 1
+            return remaining >= 0
+        }
+        return (escaped(String(prefix)) + "…", true)
     }
 
     static func clean(_ text: String, _ limit: Int = 200) -> String {

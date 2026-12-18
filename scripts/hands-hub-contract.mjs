@@ -139,8 +139,9 @@ class Loopback {
         }
         // An open on the Mac reports the window it brought forward; later steps act there.
         const target = this.surface === 'mac' && step.do === 'open' ? { target: 'window:77' } : {};
-        results[index] = { i: index + 1, status: 'ok', effect: 'confirmed', ms: 3, ...target };
-        await this.post('event', { kind: 'step.finished', plan_id: cmd.plan_id, step: index + 1, do: step.do, status: 'ok', effect: 'confirmed', ms: 3, ...target });
+        const observed = step.do === 'fill' ? { verification: 'editor_only' } : {};
+        results[index] = { i: index + 1, status: 'ok', effect: 'confirmed', ms: 3, ...target, ...observed };
+        await this.post('event', { kind: 'step.finished', plan_id: cmd.plan_id, step: index + 1, do: step.do, status: 'ok', effect: 'confirmed', ms: 3, ...target, ...observed });
       }
       await this.post('result', { command_id: cmd.id, ok: true, result: { status: 'done', steps: results } });
     } else if (cmd.kind === 'stop') {
@@ -291,6 +292,7 @@ try {
   assert.equal(run.status, 200, JSON.stringify(run.body));
   assert.equal(run.body.status, 'done');
   assert.equal(run.body.plan_hash, expected);
+  assert.equal(run.body.steps[0].verification, 'editor_only');
   assert.deepEqual(run.body.steps.map((s) => s.status), ['ok', 'ok']);
   const replay = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-run', { expected_plan_hash: expected }));
   assert.equal(replay.body.plan_id, run.body.plan_id);
@@ -315,6 +317,7 @@ try {
   await until(() => stream.seen.some((e) => e.kind === 'plan.finished' && e.plan_id === run.body.plan_id), 'plan.finished event');
   const kinds = stream.seen.filter((e) => e.plan_id === run.body.plan_id).map((e) => e.kind);
   for (const kind of ['plan.received', 'plan.started', 'step.started', 'step.finished', 'plan.finished']) assert(kinds.includes(kind), kind);
+  assert.equal(stream.seen.find((e) => e.kind === 'step.finished' && e.plan_id === run.body.plan_id && e.step === 1)?.verification, 'editor_only');
   // Typed text appears only as its length, in events and in the log.
   assert(!stream.raw().includes(CANARY), 'typed text leaked into events');
   const received = stream.seen.find((e) => e.kind === 'plan.received' && e.plan_id === run.body.plan_id);
