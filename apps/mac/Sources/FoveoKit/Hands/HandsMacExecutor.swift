@@ -3779,7 +3779,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let on = step["on"] as? Bool ?? true
             guard owns(node.element, in: bound), let current = HandsAX.node(node.element),
                   current.fingerprint == node.fingerprint, !current.refuses else { return Outcome(status: "failed", stop: "target_changed") }
-            guard let before = current.checked else { return Outcome(status: "failed", stop: "not_toggle") }
+            guard let before = current.checked else {
+                if ["checkbox", "radio", "switch"].contains(current.role) {
+                    return Outcome(status: "failed", stop: "not_supported",
+                                   detail: "The control did not expose an on or off state. Nothing was pressed.")
+                }
+                return Outcome(status: "failed", stop: "not_toggle")
+            }
             if before == on { return Outcome(effect: "confirmed") }
             guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
             if node.role == "radio", !on { return Outcome(status: "failed", stop: "not_toggle", detail: "A radio button is turned off by choosing another one.") }
@@ -3869,6 +3875,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if HandsText.exact(after, expected) { return true }
         guard let before, let after, let formatted else { return false }
         return after != before && after == formatted
+    }
+
+    /// The renderer may publish the full text after its last input notification.
+    /// Observe only the original field and editor, without replaying any input.
+    private func settledWebEdit(_ field: AXUIElement, editor: AXUIElement, bound: Bound, settle: HandsSettle,
+                                expected: String, before: String?, formatted: String?) -> String? {
+        let pauses = gate.observe().pauses
+        let end = ProcessInfo.processInfo.systemUptime + 0.5
+        repeat {
+            guard gate.observe().pauses == pauses, owns(field, in: bound), readyForInput(editor, bound),
+                  let current = HandsAX.node(field), !current.secure, !current.refuses else { return nil }
+            let value = Self.readBack(field)
+            if verifiedEdit(value, expected: expected, before: before, formatted: formatted) {
+                guard readyForInput(editor, bound), gate.observe().pauses == pauses else { return nil }
+                return value
+            }
+            settle.wait(quiet: 0.02, cap: 0.04)
+        } while ProcessInfo.processInfo.systemUptime < end
+        return nil
     }
 
     /// AX focus and selection changes can arrive in a later renderer update.
@@ -4004,15 +4029,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if let stopped = postText(text, editor: element, bound: bound) { return stopped }
         settle.wait(quiet: quiet)
         guard readyForInput(element, bound) else { return focusFailure(bound, "Focus changed during typing. Check the result.") }
-        let after = Self.readBack(element)
         if let expected {
+            let after = web ? settledWebEdit(element, editor: element, bound: bound, settle: settle,
+                                            expected: expected, before: before, formatted: formatted) : Self.readBack(element)
             guard verifiedEdit(after, expected: expected, before: before, formatted: formatted) else {
                 return Outcome(status: "failed", stop: "fill_unverified")
             }
             return Outcome.read(after != before ? "value_changed" : nil)
         }
         // No selection range on a display. An unreadable receiver proves only dispatch.
-        guard let after else { return before == nil ? Outcome(effect: "sent") : Outcome(status: "failed", stop: "fill_unverified") }
+        guard let after = Self.readBack(element) else { return before == nil ? Outcome(effect: "sent") : Outcome(status: "failed", stop: "fill_unverified") }
         guard after == text || after == (before ?? "") + text, after != before else {
             return Outcome(status: "failed", stop: "fill_unverified", detail: "The field did not confirm the complete text. Check for a partial edit before continuing.")
         }
@@ -4182,7 +4208,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         settle.wait(quiet: quiet)
         if let lost = lostFocus() { return lost }
         // Read back what the field now holds, every character of it.
-        guard verifiedEdit(Self.readBack(element), expected: text, before: readable, formatted: formatted) else { return unverified }
+        let after = web ? settledWebEdit(element, editor: editor, bound: bound, settle: settle,
+                                         expected: text, before: readable, formatted: formatted) : Self.readBack(element)
+        guard verifiedEdit(after, expected: text, before: readable, formatted: formatted) else { return unverified }
         var done = Outcome(effect: "confirmed", evidence: "value_changed")
         done.focus = element
         return done
@@ -4560,8 +4588,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let changed = Outcome(status: "failed", stop: "target_changed",
                               detail: "The list changed or its owner could not be verified. Check the field before continuing.")
         let wanted = HandsAX.clean(option)
-        guard !wanted.isEmpty, wanted.count < 200, let anchor = node.frame, !anchor.isEmpty,
-              actions(node.element).contains(kAXPressAction as String) else {
+        guard !wanted.isEmpty, wanted.count < 200, let anchor = node.frame, !anchor.isEmpty else {
             return Outcome(status: "failed", stop: "not_supported", detail: "This page does not expose a selectable popup.")
         }
         let pauses = gate.observe().pauses
@@ -4597,7 +4624,29 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
               HandsAX.attribute(node.element, kAXExpandedAttribute) as? Bool != true else {
             return Outcome(status: "failed", stop: "target_changed", detail: "A list or menu was already open. Dismiss it before choosing.")
         }
-        guard active(), axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString)) else { return changed }
+        // Basic Chromium accessibility can expose a popup's value without
+        // advertising AXPress. Pick one route up front, never retry a press.
+        if actions(node.element).contains(kAXPressAction as String) {
+            guard active(), axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString)) else { return changed }
+        } else {
+            guard node.axRole == "AXPopUpButton", isChromium(bound.pid), canPost,
+                  !HandsGuard.secureInputOn, let (code, flags) = HandsSynthetic.parse("Space"),
+                  let down = synthetic.key(code, down: true, flags: flags),
+                  let up = synthetic.key(code, down: false, flags: flags) else {
+                return Outcome(status: "failed", stop: "not_supported", detail: "This field does not expose a popup action.")
+            }
+            guard active(), !gate.recentInput else { return focusFailure(bound) }
+            if !start.focused {
+                _ = AXUIElementSetAttributeValue(node.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            }
+            guard let focused = awaitFocus(node.element, bound: bound, settle: settle), CFEqual(focused, node.element),
+                  let current = control(), current.valueText == start.valueText, current.focused,
+                  HandsAX.attribute(node.element, kAXExpandedAttribute) as? Bool != true,
+                  HandsAX.openMenus(pid: bound.pid).isEmpty, menusNow(bound).isEmpty,
+                  readyForInput(node.element, bound), active(), !gate.recentInput else { return focusFailure(bound) }
+            post(down, pid: bound.pid)
+            post(up, pid: bound.pid)
+        }
         let deadline = ProcessInfo.processInfo.systemUptime + 1.5
         var opened: AXUIElement?
         repeat {

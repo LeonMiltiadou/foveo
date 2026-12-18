@@ -125,7 +125,6 @@ struct HandsBrowserInputTests {
         requestAnimationFrame(() => { draft.focus(); record() });
         </script>
         """) { chrome, executor, sink, receipt, check in
-            let pid = chrome.processIdentifier
             let (window, id) = try await listedWindow(chrome, initial: "old|0||0", receipt: receipt)
             let target = "window:\(id)"
             executor.receive(["id": "page", "kind": "look", "input": ["target": target, "detail": "full", "max_tokens": 6000] as JSONObject])
@@ -133,13 +132,7 @@ struct HandsBrowserInputTests {
             let outline = look.string("outline")
             try #require(outline.contains("textbox \"Draft\""), "\(look.string("error")) \(outline.suffix(750))")
             #expect(outline.contains("img \"Sketch\"") && outline.contains("window_pt="), "\(outline.suffix(500))")
-            executor.inputOverride = { event, destination in
-                guard destination == pid, chrome.isRunning, event.type == .keyDown || event.type == .keyUp,
-                      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-                      let active = HandsAX.focusedWindow(pid: pid), CFEqual(window, active),
-                      receipt() != "no fixture" else { return }
-                event.postToPid(pid)
-            }
+            routeKeyboard(chrome, window: window, executor: executor, receipt: receipt)
             defer { executor.inputOverride = nil }
             func plan(_ label: String, _ steps: [JSONObject]) async throws {
                 executor.receive(["id": label, "kind": "run", "plan_id": label, "approval": "builtin", "ask": [Int](),
@@ -212,6 +205,8 @@ struct HandsBrowserInputTests {
         </script>
         """) { chrome, executor, sink, receipt, check in
             let (window, id) = try await listedWindow(chrome, initial: initial, receipt: receipt)
+            routeKeyboard(chrome, window: window, executor: executor, receipt: receipt)
+            defer { executor.inputOverride = nil }
             let target = "window:\(id)"
             executor.receive(["id": "controls", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
             let outline = try await sink.next().string("outline")
@@ -233,9 +228,22 @@ struct HandsBrowserInputTests {
                 let menus = HandsAX.openMenus(pid: chrome.processIdentifier).compactMap(HandsAX.node)
                 return "\(state) menus \(menus.map { $0.children.count })"
             }
+            // Stock Chrome may expose a real checkbox with an empty AXValue.
+            // Observe that independently. No input is safe on an unknown state.
+            var emptyValue = false
+            HandsAX.walk(window, budget: 0.5) { node, _, _ in
+                if node.axRole == "AXCheckBox", node.name == "Wrap", HandsMacExecutor.inWebArea(node.element) {
+                    emptyValue = HandsAX.string(node.element, kAXValueAttribute) == ""
+                }
+                return true
+            }
             let same = try await run("wrap", [["do": "toggle", "target": ["role": "checkbox", "name": "Wrap"], "on": true]])
             let already = try #require((same["steps"] as? [JSONObject])?.first)
-            #expect(already.string("effect") == "confirmed" && already["evidence"] == nil, "\(already) \(controls())")
+            if emptyValue {
+                try #require(already.string("status") == "failed" && already.string("reason") == "not_supported", "\(already) \(controls())")
+            } else {
+                #expect(already.string("effect") == "confirmed" && already["evidence"] == nil, "\(already) \(controls())")
+            }
             try await check(initial)
 
             func choose(_ label: String) -> JSONObject {
@@ -258,12 +266,54 @@ struct HandsBrowserInputTests {
                 try await check(final)
                 try #require(HandsAX.openMenus(pid: chrome.processIdentifier).isEmpty)
             }
-            let off: JSONObject = ["do": "toggle", "target": ["role": "checkbox", "name": "Wrap"], "on": false]
-            let toggle = try await run("off", [off, off])
+        }
+    }
+
+    // This separate fixture requires readable state so a refusal can never
+    // stand in for proving both the unchanged and the changed result.
+    @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+                   "Real controls only in a disposable browser in Mac CI"), .timeLimit(.minutes(1)))
+    func checkedStateReflectsActualPageChanges() async throws {
+        try await withChrome(initial: "true|0", fullTree: true, html: """
+        <!doctype html><meta charset="utf-8"><input aria-label="Wrap" type="checkbox" checked>
+        <script>
+        const wrap = document.querySelector('input');
+        let changes = 0;
+        function record() { document.title = 'TEST_MARKER' + wrap.checked + '|' + changes; }
+        wrap.onchange = () => { changes++; record(); };
+        requestAnimationFrame(record);
+        </script>
+        """) { chrome, executor, sink, receipt, check in
+            let (_, id) = try await listedWindow(chrome, initial: "true|0", receipt: receipt)
+            let target = "window:\(id)"
+            executor.receive(["id": "look", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
+            let outline = try await sink.next().string("outline")
+            let wrapLine = outline.split(separator: "\n").first { $0.contains("checkbox \"Wrap\"") }
+            try #require(wrapLine?.contains(" checked") == true, "\(outline.suffix(400))")
+            let steps: [JSONObject] = [true, false, false].map { on in
+                ["do": "toggle", "target": ["role": "checkbox", "name": "Wrap"], "on": on]
+            }
+            executor.receive(["id": "wrap", "kind": "run", "plan_id": "wrap", "approval": "builtin", "ask": [Int](),
+                              "plan": ["target": target, "intent": "Set wrap", "finish": "none", "pace": "fast", "steps": steps] as JSONObject])
+            let toggle = try await sink.next()
             let results = try #require(toggle["steps"] as? [JSONObject])
-            try #require(toggle.string("status") == "done" && results.count == 2, "\(results) \(controls())")
-            #expect(results[0].string("evidence") == "checked_changed" && results[1]["evidence"] == nil)
-            try await check("large|first|1|1|0|0|closed|false|1")
+            try #require(toggle.string("status") == "done" && results.count == 3, "\(results) \(receipt())")
+            #expect(results.allSatisfy { $0.string("effect") == "confirmed" })
+            #expect(results[0]["evidence"] == nil && results[1].string("evidence") == "checked_changed" && results[2]["evidence"] == nil)
+            try await check("false|1")
+        }
+    }
+
+    /// Restrict native test input to this exact disposable browser and page.
+    private func routeKeyboard(_ chrome: Process, window: AXUIElement, executor: HandsMacExecutor,
+                               receipt: @escaping () -> String) {
+        let pid = chrome.processIdentifier
+        executor.inputOverride = { event, destination in
+            guard destination == pid, chrome.isRunning, event.type == .keyDown || event.type == .keyUp,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  let active = HandsAX.focusedWindow(pid: pid), CFEqual(window, active),
+                  receipt() != "no fixture" else { return }
+            event.postToPid(pid)
         }
     }
 
@@ -295,7 +345,7 @@ struct HandsBrowserInputTests {
         return listed
     }
 
-    private func withChrome(initial: String, html: String, run: @MainActor (
+    private func withChrome(initial: String, fullTree: Bool = false, html: String, run: @MainActor (
         Process, HandsMacExecutor, HandsLabHarness.Sink, @escaping () -> String, (String) async throws -> Void
     ) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -308,7 +358,8 @@ struct HandsBrowserInputTests {
         chrome.executableURL = URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
         chrome.arguments = ["--user-data-dir=\(folder.appendingPathComponent("profile").path)", "--no-first-run",
                             "--no-default-browser-check", "--disable-background-networking", "--disable-sync",
-                            "--disable-extensions", "--use-mock-keychain", page.absoluteString]
+                            "--disable-extensions", "--use-mock-keychain"]
+            + (fullTree ? ["--force-renderer-accessibility"] : []) + [page.absoluteString]
         chrome.standardOutput = FileHandle.nullDevice
         chrome.standardError = FileHandle.nullDevice
         try chrome.run()
