@@ -449,3 +449,61 @@ test('scroll checks the requested viewport and stops before a covered or unreach
   expect.soft(statuses(limit)).toEqual(['failed', 'not_run']);
   await page.close();
 });
+
+test('covered lists stop before scrolling or continuing, even when a panel appears during motion', async () => {
+  const page = await openLab(rig, 'form.html');
+  await page.evaluate(() => {
+    document.body.innerHTML = `
+      <section role="region" aria-label="Stock" style="height:140px;overflow:auto">
+        <div style="height:900px"></div>
+      </section>
+      <button>Continue</button>
+      <div id="cover" style="position:fixed;inset:0;z-index:10;background:white"></div>`;
+    document.querySelector('button')!.onclick = () => { document.body.dataset.clicked = 'yes'; };
+  });
+  const list = page.getByRole('region', { name: 'Stock' });
+  for (const when of ['before', 'during']) {
+    if (when === 'during') await list.evaluate(el => {
+      const cover = document.getElementById('cover')!;
+      cover.hidden = true;
+      el.addEventListener('scroll', () => { cover.hidden = false; }, { once: true });
+    });
+    const { json } = await tool(rig, 'hands_run', {
+      intent: 'Read stock', request_id: 'scroll-cover-' + when, pace: 'fast',
+      steps: [{ do: 'scroll', target: { role: 'region', name: 'Stock' }, by: 'page_down' },
+        { do: 'press', target: { role: 'button', name: 'Continue' } }],
+    });
+    expect.soft(json.reason, when).toBe('occluded');
+    expect.soft(statuses(json), when).toEqual(['failed', 'not_run']);
+    expect.soft(json.steps[0].evidence).toBeUndefined();
+    expect.soft(await list.evaluate(el => el.scrollTop > 0)).toBe(when === 'during');
+    expect.soft(await page.evaluate(() => document.body.dataset.clicked)).toBeUndefined();
+  }
+  await page.close();
+});
+
+test('a scroll waits until offsets settle even without DOM mutations', async () => {
+  const page = await openLab(rig, 'form.html');
+  await page.evaluate(() => {
+    document.body.innerHTML = '<button>Continue</button><div style="height:300vh"></div>';
+    document.querySelector('button')!.onclick = () => { document.body.dataset.clicked = 'yes'; };
+    addEventListener('scroll', () => {
+      const start = performance.now();
+      const y = scrollY;
+      const animate = () => {
+        const fraction = Math.max(0, 1 - (performance.now() - start) / 500);
+        scrollTo({ top: y * fraction, behavior: 'instant' });
+        if (fraction) requestAnimationFrame(animate);
+      };
+      requestAnimationFrame(animate);
+    }, { once: true });
+  });
+  const { json } = await tool(rig, 'hands_run', {
+    intent: 'Check progress', request_id: 'scroll-return', pace: 'fast',
+    steps: [{ do: 'scroll', by: 'page_down' }, { do: 'press', target: { role: 'button', name: 'Continue' } }],
+  });
+  expect.soft(json.reason).toBe('noop');
+  expect.soft(statuses(json)).toEqual(['failed', 'not_run']);
+  expect.soft(await page.evaluate(() => [scrollY, document.body.dataset.clicked])).toEqual([0, undefined]);
+  await page.close();
+});
