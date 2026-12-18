@@ -874,7 +874,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
     if (effect === 'confirmed') evidence = watch.evidence(before);
   }
   if (effect !== 'confirmed') evidence = undefined;
-  const failedExpect = 'expect' in step ? await pollExpect(step.expect, el, seq) : undefined;
+  const failedExpect = 'expect' in step ? await pollExpect(step.expect, edit?.target ?? el, seq) : undefined;
   // Read again after the check's wait: the person may have taken over meanwhile, which is a pause, not a failure.
   if (humanSeq !== seq) return { status: 'ok', effect, acted, interrupted: true };
   if (failedExpect) return { status: 'failed', effect, stop: 'expect_failed', detail: failedExpect, acted, interrupted };
@@ -882,7 +882,16 @@ export async function act(args: ActArgs): Promise<ActOut> {
   let editor: EditorIdentity | undefined;
   if (edit && !modal) {
     const { target, expected, date } = edit;
-    if (!canEdit(target) || currentValue(target) !== expected || (date && target instanceof HTMLInputElement && !target.validity.valid)) {
+    if (!canEdit(target)) return { status: 'failed', stop: 'fill_unverified', effect: 'unverified', acted };
+    const value = currentValue(target);
+    // A formatter may have changed the text. A partial match, another field or an
+    // unchanged old value cannot confirm the edit, even when the general check passed.
+    const check = 'expect' in step ? step.expect : undefined;
+    const named = check?.target ? resolveTarget(check.target) : undefined;
+    const transformed = !date && acted && before.value !== undefined && value !== before.value &&
+      !!check?.value && check.match !== 'regex' && value === check.value &&
+      (!named || (named.ok && named.el === target));
+    if ((value !== expected && !transformed) || (date && target instanceof HTMLInputElement && !target.validity.valid)) {
       return { status: 'failed', stop: 'fill_unverified', effect: 'unverified', acted };
     }
     if (deepActive() !== target || fingerprint(target) !== edit.identity) {
@@ -890,7 +899,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
     }
     editor = { ref: refText(register(target)), fingerprint: edit.identity };
     effect = 'confirmed';
-    if (before.value !== expected) evidence = 'value_changed';
+    if (before.value !== value) evidence = 'value_changed';
   }
   if (modal && !('expect' in step && step.expect)) {
     stop = 'dialog';

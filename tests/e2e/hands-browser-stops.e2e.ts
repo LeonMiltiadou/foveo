@@ -306,3 +306,37 @@ test('editor readback cannot come from a status message or a partial edit', asyn
   }
   await page.close();
 });
+
+test('transformed text needs an exact expected value in the same editor after one write', async () => {
+  const page = await openLab(rig, 'form.html');
+  const field = page.locator('[name=name]');
+  for (const mode of ['upper', 'partial', 'unchanged', 'other']) {
+    await field.evaluate((input: HTMLInputElement, mode) => {
+      input.value = mode === 'unchanged' ? 'ABC' : '';
+      input.dataset.events = '';
+      input.oninput = () => {
+        input.dataset.events += 'input|';
+        input.value = mode === 'partial' ? 'ABC!' : input.value.toUpperCase();
+      };
+      (document.querySelector('[name=email]') as HTMLInputElement).value = 'ABC';
+    }, mode);
+    const run = await tool(rig, 'hands_run', {
+      intent: 'Check uppercase field', request_id: 'uppercase-' + mode, pace: 'fast',
+      steps: [
+        { do: 'fill', target: { role: 'textbox', name: 'Full name' }, text: 'abc',
+          expect: { value: 'ABC', ...(mode === 'other' ? { target: { role: 'textbox', name: 'Email' } } : {}) } },
+        { do: 'wait', ms: 1 },
+      ],
+    });
+    expect.soft(await field.inputValue(), mode).toBe(mode === 'partial' ? 'ABC!' : 'ABC');
+    expect.soft(await field.getAttribute('data-events'), mode).toBe('input|');
+    if (mode === 'upper') {
+      expect.soft(run.json.status, mode).toBe('done');
+      expect.soft(run.json.steps[0].verification).toBe('editor_only');
+    } else {
+      expect.soft(statuses(run.json), mode).toEqual(['failed', 'not_run']);
+      expect.soft(run.json.steps[0].effect).not.toBe('confirmed');
+    }
+  }
+  await page.close();
+});
