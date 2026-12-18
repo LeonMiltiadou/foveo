@@ -19,25 +19,41 @@ struct HandsBrowserInputTests {
         <!doctype html><meta charset="utf-8"><input autofocus aria-label="Note" value="old">
         <script>
         const field = document.querySelector('input');
-        let events = '';
+        let events = '', painted = false, selected = false, last = '';
         function receipt() {
+          const ready = painted && document.hasFocus() && document.activeElement === field;
+          const range = field.selectionStart + ':' + field.selectionEnd;
+          // macOS can handle Select All as a menu command without a DOM keydown.
+          // Require the actual range change from the initial collapsed caret.
+          if (ready && field.value === 'old' && range === '0:3') selected = true;
           document.title = '\(marker)' + events + '|' + encodeURIComponent(field.value) + '|' +
-            (document.hasFocus() && document.activeElement === field ? 'ready' : 'away');
+            (ready ? 'ready' : 'away') + '|' + range + '|' + last;
         }
         for (const kind of ['keydown', 'keyup']) field.addEventListener(kind, e => {
           const key = e.key.toLowerCase();
           const modified = e.metaKey || e.ctrlKey || e.altKey || e.shiftKey;
-          if (e.metaKey && key === 'a' && !events) events += 'A';
-          else if (e.ctrlKey && key === 'k' && e.type === 'keydown') { events += 'K'; e.preventDefault(); }
-          else if (e.type === 'keyup' && (events.endsWith('A') || events.endsWith('K')) && modified) return;
-          else events += modified ? '!' : e.type === 'keydown' ? 'd' : 'u';
+          last = kind + ':' + e.code + ':' + [e.metaKey, e.ctrlKey, e.altKey, e.shiftKey].map(Number).join('');
+          if (e.metaKey && (key === 'a' || e.code === 'KeyA') && !events &&
+              (!selected || kind === 'keyup')) {
+            // The selection itself is the receipt.
+          } else if (e.ctrlKey && (key === 'k' || e.code === 'KeyK') && kind === 'keydown' && events === 'dududu') {
+            events += 'K';
+            e.preventDefault();
+          } else if (!(kind === 'keyup' && e.ctrlKey && events.endsWith('K'))) {
+            events += modified ? '!' : kind === 'keydown' ? 'd' : 'u';
+          }
           receipt();
         });
         field.addEventListener('input', receipt);
+        document.addEventListener('selectionchange', receipt);
         window.addEventListener('focus', receipt, true);
         window.addEventListener('blur', receipt, true);
-        field.focus();
-        receipt();
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          field.focus();
+          field.setSelectionRange(3, 3);
+          painted = true;
+          receipt();
+        }));
         </script>
         """.write(to: page, atomically: true, encoding: .utf8)
         let chrome = Process()
@@ -64,9 +80,10 @@ struct HandsBrowserInputTests {
                 try await Task.sleep(for: .milliseconds(40))
             }
             let observed = receipt()
-            try #require(observed.hasPrefix(expected), "Expected \(expected), page reported \(observed)")
+            let access = "AX=\(AXIsProcessTrusted()) post=\(CGPreflightPostEventAccess())"
+            try #require(observed.hasPrefix(expected), "Expected \(expected), page reported \(observed), \(access)")
         }
-        try await check("|old|ready", seconds: 15)
+        try await check("|old|ready|3:3|", seconds: 15)
         let executor = HandsMacExecutor(liveInput: false)
         let bar = HandsSession()
         executor.session = bar
@@ -99,15 +116,15 @@ struct HandsBrowserInputTests {
         }
         try await session("touch")
         try shortcut("Meta+a")
-        try await check("A|old|ready")
+        try await check("|old|ready|0:3|")
         try type("tea")
-        try await check("Adududu|tea|ready")
+        try await check("dududu|tea|ready|3:3|")
         try shortcut("Control+k")
-        try await check("AdududuK|tea|ready")
+        try await check("dududuK|tea|ready|3:3|")
         try await session("end")
         try await session("touch")
         try type("xt")
-        try await check("AdududuKdudu|teaxt|ready")
+        try await check("dududuKdudu|teaxt|ready|5:5|")
         try await session("end")
     }
 }
