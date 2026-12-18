@@ -804,6 +804,9 @@ export type RunCommand = {
   plan_hash: PlanHash;
   plan: RunInput;
   approval: "builtin" | "external";
+  decision_timeout_ms?: number;
+  /** Absolute Unix deadline in milliseconds on a question handed between the hub and executor. */
+  decision_deadline_ms?: number;
   /** Steps the executor must confirm in its own pill first */
   ask: number[];
   /** The target the hub previewed and approved. The executor refuses to run anywhere else. */
@@ -824,6 +827,8 @@ export type DecideCommand = {
   kind: "decide";
   plan_id: string;
   step: number;
+  /** Return on decide so a delayed reply cannot answer a new question about the same step. */
+  question_id?: string;
   decision: Decision;
 };
 
@@ -859,7 +864,12 @@ export type ExecutorResult = {
 
 /** Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step (what, and why it asks), so the plan reads waiting, with that as its asking, until the next step starts. On the Mac a submit key such as Enter is classified when the step runs, by what has focus, so a decision.request can come for a key step too. session.state says what the session bar shows (state, started_at, agent_windows, and by: who ended it); desktop.parked says Foveo tucked a window the session opened away, or brought it back (window, how). */
 export type ExecutorEvent = {
-  kind: "step.started" | "step.finished" | "plan.paused" | "plan.resumed" | "step.asking" | "human.took_over" | "decision.request" | "targets" | "session.state" | "desktop.parked";
+  kind: "step.started" | "step.finished" | "plan.paused" | "plan.resumed" | "step.asking" | "human.took_over" | "decision.request" | "step.answered" | "targets" | "session.state" | "desktop.parked";
+  /** Return on decide so a delayed reply cannot answer a new question about the same step. */
+  question_id?: string;
+  /** Absolute Unix milliseconds remaining on a question handed between the hub and executor. */
+  decision_deadline_ms?: number;
+  outcome?: "allow" | "skip" | "stop" | "paused" | "timeout" | "unavailable" | "cancelled";
   plan_id?: string;
   step?: number;
   do?: Verb;

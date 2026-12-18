@@ -868,6 +868,8 @@ export const RunCommandSchema = z.strictObject({
   plan_hash: PlanHashSchema,
   plan: RunInputSchema,
   approval: z.enum(["builtin","external"]),
+  decision_timeout_ms: z.number().int().min(1000).max(600000).optional(),
+  decision_deadline_ms: z.number().int().min(1).max(9007199254740991).optional().describe("Absolute Unix deadline in milliseconds on a question handed between the hub and executor."),
   ask: z.array(z.number().int().min(1).max(15)).describe("Steps the executor must confirm in its own pill first"),
   binding: BindingSchema.optional().describe("The target the hub previewed and approved. The executor refuses to run anywhere else."),
   agent: z.string().max(100).optional().describe("The MCP client's name, for the session bar"),
@@ -887,6 +889,7 @@ export const DecideCommandSchema = z.strictObject({
   kind: z.literal("decide"),
   plan_id: z.string(),
   step: z.number().int().min(1).max(15),
+  question_id: z.string().max(64).optional().describe("Return on decide so a delayed reply cannot answer a new question about the same step."),
   decision: DecisionSchema,
 });
 export type DecideCommand = z.output<typeof DecideCommandSchema>;
@@ -932,7 +935,10 @@ export type ExecutorResult = z.output<typeof ExecutorResultSchema>;
 
 /** Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step (what, and why it asks), so the plan reads waiting, with that as its asking, until the next step starts. On the Mac a submit key such as Enter is classified when the step runs, by what has focus, so a decision.request can come for a key step too. session.state says what the session bar shows (state, started_at, agent_windows, and by: who ended it); desktop.parked says Foveo tucked a window the session opened away, or brought it back (window, how). */
 export const ExecutorEventSchema = z.strictObject({
-  kind: z.enum(["step.started","step.finished","plan.paused","plan.resumed","step.asking","human.took_over","decision.request","targets","session.state","desktop.parked"]),
+  kind: z.enum(["step.started","step.finished","plan.paused","plan.resumed","step.asking","human.took_over","decision.request","step.answered","targets","session.state","desktop.parked"]),
+  question_id: z.string().max(64).optional().describe("Return on decide so a delayed reply cannot answer a new question about the same step."),
+  decision_deadline_ms: z.number().int().min(1).max(9007199254740991).optional().describe("Absolute Unix milliseconds remaining on a question handed between the hub and executor."),
+  outcome: z.enum(["allow","skip","stop","paused","timeout","unavailable","cancelled"]).optional(),
   plan_id: z.string().max(64).optional(),
   step: z.number().int().min(1).max(15).optional(),
   do: VerbSchema.optional(),

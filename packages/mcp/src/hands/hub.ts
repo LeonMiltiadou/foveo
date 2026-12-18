@@ -330,7 +330,8 @@ interface DecisionRecord {
   plan_hash: string;
   step?: number;
   done: boolean;
-  timer: ReturnType<typeof setTimeout>;
+  deadline: number;
+  timer?: ReturnType<typeof setTimeout>;
   resolve: (outcome: { decision: Decision; reason: string }) => void;
 }
 
@@ -728,7 +729,12 @@ export class HandsHub {
     if (input.kind === 'decision.request') {
       if (!input.step) throw new HandsError(400, 'invalid_request', 'step is required');
       plan.asking = askingOf(input);
-      void this.decideLateStep(plan, input.step, ex);
+      void this.decideLateStep(plan, input.step, ex, input.question_id, input.decision_deadline_ms);
+      return;
+    }
+    if (input.kind === 'step.answered') {
+      if (!input.step || !input.outcome) throw new HandsError(400, 'invalid_request');
+      this.emit('decision.made', { plan_id: plan.plan_id, step: input.step, source: `${ex.surface}_pill`, outcome: input.outcome });
       return;
     }
     // Only the person's Resume ends a pause. A step.started sent before the pause landed must not.
@@ -1155,6 +1161,7 @@ export class HandsHub {
     try {
       let policy = this.policy();
       let decided: Decision | undefined;
+      let handoff: number | undefined;
       // Classify again against the current policy before dispatch: a deny entry or a new approval
       // rule added while the preview or a decision was pending still applies.
       for (let round = 0; round < 2; round += 1) {
@@ -1164,7 +1171,9 @@ export class HandsHub {
         this.classify(plan, policy);
         if (plan.verdict === 'blocked') return this.finish(plan, 'denied', plan.reason ?? 'blocked');
         if (decided || policy.approval !== 'external' || plan.verdict !== 'needs_decision') break;
-        const outcome = await this.decide(plan);
+        const deadline = Date.now() + policy.decision_timeout_ms;
+        const outcome = await this.decide(plan, deadline);
+        if (outcome.decision === 'ask_human') handoff = deadline;
         if (plan.stopping) return stopped();
         if (outcome.decision === 'deny') return this.finish(plan, 'denied', outcome.reason);
         decided = outcome.decision;
@@ -1180,6 +1189,7 @@ export class HandsHub {
       this.emit('plan.started', { plan_id: plan.plan_id, plan_hash: plan.plan_hash, origin: plan.binding?.origin });
       const result = await this.send(ex, {
         id: newId('c'), kind: 'run', plan_id: plan.plan_id, plan_hash: plan.plan_hash!, plan: plan.input,
+        decision_timeout_ms: policy.decision_timeout_ms, ...(handoff ? { decision_deadline_ms: handoff } : {}),
         approval: policy.approval, ask, ...(plan.binding ? { binding: plan.binding } : {}), ...this.agentField(ex),
       }, RUN_TIMEOUT_MS) as z.output<typeof RunResultSchema>;
       for (const step of result.steps) plan.steps[step.i - 1] = step;
@@ -1198,10 +1208,9 @@ export class HandsHub {
     }
   }
 
-  private decide(plan: Plan, step?: number): Promise<{ decision: Decision; reason: string }> {
-    const policy = this.policy();
+  private decide(plan: Plan, deadline: number, step?: number): Promise<{ decision: Decision; reason: string }> {
     if (this.deciders() === 0) {
-      this.emit('decision.made', { plan_id: plan.plan_id, step, decision: 'deny', reason: 'no_decider' });
+      this.emit('decision.made', { plan_id: plan.plan_id, step, source: 'external', decision: 'deny', reason: 'no_decider' });
       return Promise.resolve({ decision: 'deny', reason: 'no_decider' });
     }
     const id = newId('d');
@@ -1210,20 +1219,30 @@ export class HandsHub {
     return new Promise((resolve) => {
       const record: DecisionRecord = {
         id, plan_id: plan.plan_id, plan_hash: plan.plan_hash!, step, done: false,
-        timer: setTimeout(() => settle({ decision: 'deny', reason: 'timeout' }), policy.decision_timeout_ms),
+        deadline,
         resolve: (outcome) => settle(outcome),
       };
       const settle = (outcome: { decision: Decision; reason: string }) => {
         if (record.done) return;
         record.done = true;
+        if (plan.decision_id === id) plan.decision_id = undefined;
         clearTimeout(record.timer);
-        this.emit('decision.made', { decision_id: id, plan_id: plan.plan_id, step, decision: outcome.decision, reason: outcome.reason });
+        this.emit('decision.made', { decision_id: id, plan_id: plan.plan_id, step, source: 'external', decision: outcome.decision, reason: outcome.reason });
         if (plan.status === 'waiting') this.setStatus(plan, 'running');
         setTimeout(() => this.decisions.delete(id), 60_000).unref?.();
         resolve(outcome);
       };
-      record.timer.unref?.();
       this.decisions.set(id, record);
+      // Recheck wall time on wake, even on platforms where timers exclude sleep.
+      const expire = () => {
+        if (record.done) return;
+        const left = deadline - Date.now();
+        if (left <= 0) return settle({ decision: 'deny', reason: 'timeout' });
+        record.timer = setTimeout(expire, Math.min(left, 500));
+        record.timer.unref?.();
+      };
+      expire();
+      if (record.done) return;
       this.emit('decision.needed', {
         decision_id: id,
         plan_id: plan.plan_id,
@@ -1233,27 +1252,28 @@ export class HandsHub {
         step,
         steps: step ? [plan.input.steps[step - 1]] : plan.input.steps,
         tiers: plan.preview?.map((s) => ({ i: s.i, tier: s.tier })),
-        timeout_ms: policy.decision_timeout_ms,
+        timeout_ms: Math.max(0, deadline - Date.now()),
       });
     });
   }
 
-  private async decideLateStep(plan: Plan, step: number, ex: Executor): Promise<void> {
+  private async decideLateStep(plan: Plan, step: number, ex: Executor, questionId?: string, deadline?: number): Promise<void> {
     const policy = this.policy();
     // Built-in approval asks in the executor's own pill; the hub only decides under external approval.
     // While the pill asks, the plan reads "waiting" so hands_run returns instead of holding the call.
     if (policy.approval !== 'external' && !plan.stopping) this.setStatus(plan, 'waiting', 'asking_in_pill');
     const outcome: { decision: Decision; reason: string } = policy.approval === 'external'
-      ? await this.decide(plan, step)
+      ? await this.decide(plan, Math.min(deadline ?? Infinity, Date.now() + policy.decision_timeout_ms), step)
       : { decision: 'ask_human', reason: 'builtin' };
     if (this.active !== plan) return;
-    this.deliver(ex, { id: newId('c'), kind: 'decide', plan_id: plan.plan_id, step, decision: plan.stopping ? 'deny' : outcome.decision }, true);
+    this.deliver(ex, { id: newId('c'), kind: 'decide', plan_id: plan.plan_id, step, question_id: questionId, decision: plan.stopping ? 'deny' : outcome.decision }, true);
   }
 
   postDecision(id: string, body: unknown): Record<string, unknown> {
     const input = parseOrThrow(DecisionInputSchema, body);
     const record = this.decisions.get(id);
     if (!record) throw new HandsError(404, 'unknown_decision');
+    if (!record.done && Date.now() >= record.deadline) record.resolve({ decision: 'deny', reason: 'timeout' });
     if (record.done) throw new HandsError(409, 'already_decided');
     if (record.plan_hash !== input.plan_hash) throw new HandsError(409, 'plan_hash_mismatch', 'The plan changed since this decision was asked.');
     record.resolve({ decision: input.decision, reason: input.reason?.trim() || `decider_${input.decision}` });

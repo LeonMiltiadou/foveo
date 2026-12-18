@@ -15,3 +15,7 @@ Repeat on both hubs. Inspect `tools/list` for shared local target references, co
 On each hub, ask the wrapper to check a stopped plan both in the wait response and by plan ID. Require `ok: false` and preserve the stop reason. Preview a Mac Format menu path and check the full path and approval tier. Reject it on a tab. A password refusal must say `secure_field` without running the plan.
 
 Preview Save and Undo using both upper and lower case on each hub. Check the effective shortcut in each preview. Repeat with explicit Shift. Confirm both forms of Quit require approval.
+
+## Approval deadlines
+
+Use a disposable hub with an external approver and a short decision limit. Leave one request unanswered and stop another. After each, try the old decision again. Check that both late replies are rejected, the executor ran neither action and the next plan can start. Check the recorded route and outcome.

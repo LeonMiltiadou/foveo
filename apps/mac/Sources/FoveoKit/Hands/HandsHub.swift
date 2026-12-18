@@ -225,6 +225,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         var steps: [JSONObject]
         var context: String?
         var decisionId: String?
+        var handoffDeadline: Int?
         /// While the pill asks: which step, what it would do and why it asks first.
         var asking: JSONObject?
         var executor: String?
@@ -247,7 +248,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         var inputSteps: [JSONObject] { input["steps"] as? [JSONObject] ?? [] }
     }
 
+    private static var wallMs: Int { Int(Date().timeIntervalSince1970 * 1000) }
+
     final class DecisionRecord {
+        var deadline = 0
         let id: String
         let planId: String
         let planHash: String
@@ -600,7 +604,12 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if kind == "decision.request" {
             guard let step = input["step"] as? Int else { throw HandsError(400, "invalid_request", "step is required") }
             plan.asking = Self.asking(input)
-            decideLateStep(plan, step: step, ex: ex)
+            decideLateStep(plan, step: step, ex: ex, questionId: input["question_id"] as? String, deadline: input["decision_deadline_ms"] as? Int)
+            return
+        }
+        if kind == "step.answered" {
+            guard let step = input["step"] as? Int, let outcome = input["outcome"] as? String else { throw HandsError(400, "invalid_request") }
+            emit("decision.made", ["plan_id": plan.planId, "step": step, "source": "\(ex.surface)_pill", "outcome": outcome])
             return
         }
         // Only the person's Resume ends a pause. A step.started sent before the pause landed must not.
@@ -1153,10 +1162,12 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         classify(plan, policy)
         if plan.verdict == "blocked" { return finish(plan, "denied", plan.reason ?? "blocked") }
         if round < 2, decided == nil, policy.string("approval") == "external", plan.verdict == "needs_decision" {
-            decide(plan, step: nil) { [weak self] decision, reason in
+            let deadline = Self.wallMs + (policy["decision_timeout_ms"] as? Int ?? 120_000)
+            decide(plan, step: nil, deadline: deadline) { [weak self] decision, reason in
                 guard let self else { return }
                 if plan.stopping != nil { return stopped() }
                 if decision == "deny" { return self.finish(plan, "denied", reason) }
+                if decision == "ask_human" { plan.handoffDeadline = deadline }
                 self.drive(plan, round: round + 1, decided: decision)
             }
             return
@@ -1173,6 +1184,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         emit("plan.started", started)
         var command: JSONObject = ["id": Self.newId("c"), "kind": "run", "plan_id": plan.planId, "plan_hash": plan.planHash ?? "",
                                    "plan": plan.input, "approval": policy.string("approval"), "ask": ask]
+        command["decision_timeout_ms"] = policy["decision_timeout_ms"] ?? 120_000
+        command["decision_deadline_ms"] = plan.handoffDeadline
         // The executor refuses to run anywhere but the target the hub previewed and approved.
         if HandsValidator.defs["RunCommand"].flatMap({ ($0 as? JSONObject)?["properties"] as? JSONObject })?["binding"] != nil,
            let binding = plan.binding { command["binding"] = binding }
@@ -1199,10 +1212,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
     }
 
-    private func decide(_ plan: Plan, step: Int?, _ done: @escaping (String, String) -> Void) {
-        let policy = self.policy.policy
+    private func decide(_ plan: Plan, step: Int?, deadline: Int, _ done: @escaping (String, String) -> Void) {
         if deciders() == 0 {
-            var event: JSONObject = ["plan_id": plan.planId, "decision": "deny", "reason": "no_decider"]
+            var event: JSONObject = ["plan_id": plan.planId, "source": "external", "decision": "deny", "reason": "no_decider"]
             if let step { event["step"] = step }
             emit("decision.made", event)
             return done("deny", "no_decider")
@@ -1211,36 +1223,44 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         plan.decisionId = id
         setStatus(plan, "waiting")
         let record = DecisionRecord(id: id, planId: plan.planId, planHash: plan.planHash ?? "", step: step)
+        record.deadline = deadline
         record.resolve = { [weak self, weak record] decision, reason in
             guard let self, let record, !record.done else { return }
             record.done = true
+            if plan.decisionId == id { plan.decisionId = nil }
             record.timer?.cancel()
-            var event: JSONObject = ["decision_id": id, "plan_id": plan.planId, "decision": decision, "reason": reason]
+            var event: JSONObject = ["decision_id": id, "plan_id": plan.planId, "source": "external", "decision": decision, "reason": reason]
             if let step { event["step"] = step }
             self.emit("decision.made", event)
             if plan.status == "waiting" { self.setStatus(plan, "running") }
             _ = self.after(60_000) { [weak self] in self?.decisions[id] = nil }
             done(decision, reason)
         }
-        record.timer = after(policy["decision_timeout_ms"] as? Int ?? 120_000) { [weak record] in record?.resolve?("deny", "timeout") }
         decisions[id] = record
+        let left = deadline - Self.wallMs
+        guard left > 0 else { record.resolve?("deny", "timeout"); return }
+        let timer = DispatchWorkItem { [weak record] in record?.resolve?("deny", "timeout") }
+        record.timer = timer
+        queue.asyncAfter(wallDeadline: .now() + .milliseconds(left), execute: timer)
         var event: JSONObject = [
             "decision_id": id, "plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull(), "intent": plan.intent,
             "binding": plan.binding ?? NSNull(),
             "steps": step.map { [plan.inputSteps[$0 - 1]] } ?? plan.inputSteps,
             "tiers": (plan.preview ?? []).map { ["i": $0["i"] ?? 0, "tier": $0["tier"] ?? "unknown"] as JSONObject },
-            "timeout_ms": policy["decision_timeout_ms"] ?? 120_000,
+            "timeout_ms": left,
         ]
         if let step { event["step"] = step }
         emit("decision.needed", event)
     }
 
-    private func decideLateStep(_ plan: Plan, step: Int, ex: Executor) {
+    private func decideLateStep(_ plan: Plan, step: Int, ex: Executor, questionId: String?, deadline: Int?) {
         let policy = self.policy.policy
         let deliverDecision: (String) -> Void = { [weak self] decision in
             guard let self, self.active === plan else { return }
-            self.deliver(ex, ["id": Self.newId("c"), "kind": "decide", "plan_id": plan.planId, "step": step,
-                              "decision": plan.stopping != nil ? "deny" : decision], front: true)
+            var reply: JSONObject = ["id": Self.newId("c"), "kind": "decide", "plan_id": plan.planId, "step": step,
+                                     "decision": plan.stopping != nil ? "deny" : decision]
+            reply["question_id"] = questionId
+            self.deliver(ex, reply, front: true)
         }
         // Built-in approval asks in the executor's own pill; the hub only decides under external approval.
         guard policy.string("approval") == "external" else {
@@ -1249,13 +1269,15 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             return deliverDecision("ask_human")
         }
         guard step >= 1, step <= plan.inputSteps.count else { return deliverDecision("deny") }
-        decide(plan, step: step) { decision, _ in deliverDecision(decision) }
+        let limit = Self.wallMs + (policy["decision_timeout_ms"] as? Int ?? 120_000)
+        decide(plan, step: step, deadline: min(deadline ?? limit, limit)) { decision, _ in deliverDecision(decision) }
     }
 
     func postDecision(_ id: String, _ body: Any) throws -> JSONObject {
         let input: JSONObject
         do { input = try HandsValidator.object("DecisionInput", body) } catch { throw HandsError.invalid(error) }
         guard let record = decisions[id] else { throw HandsError(404, "unknown_decision") }
+        if !record.done, Self.wallMs >= record.deadline { record.resolve?("deny", "timeout") }
         if record.done { throw HandsError(409, "already_decided") }
         guard record.planHash == input.string("plan_hash") else {
             throw HandsError(409, "plan_hash_mismatch", "The plan changed since this decision was asked.")
@@ -1281,6 +1303,13 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         plan.stopping = action
         if let decisionId = plan.decisionId, let decision = decisions[decisionId], !decision.done {
             decision.resolve?("deny", action == "stop" ? "stopped" : "paused")
+            // Resolving a pre-dispatch question finishes the plan synchronously.
+            // Don't overwrite that result or send a stop for a run that never started.
+            if Self.terminal.contains(plan.status) {
+                reply = view(plan)
+                reply["ok"] = true
+                return reply
+            }
         }
         if let ex = plan.executor.flatMap({ executors[$0] }) {
             deliver(ex, ["id": Self.newId("c"), "kind": "stop", "plan_id": plan.planId, "action": action], front: true)

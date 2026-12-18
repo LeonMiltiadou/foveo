@@ -917,6 +917,8 @@
         "plan_hash": { "$ref": "#/$defs/PlanHash" },
         "plan": { "$ref": "#/$defs/RunInput" },
         "approval": { "type": "string", "enum": ["builtin", "external"] },
+        "decision_timeout_ms": { "type": "integer", "minimum": 1000, "maximum": 600000 },
+        "decision_deadline_ms": { "type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Absolute Unix deadline in milliseconds on a question handed between the hub and executor." },
         "ask": { "description": "Steps the executor must confirm in its own pill first", "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 15 } },
         "binding": { "description": "The target the hub previewed and approved. The executor refuses to run anywhere else.", "$ref": "#/$defs/Binding" },
         "agent": { "type": "string", "maxLength": 100, "description": "The MCP client's name, for the session bar" }
@@ -942,6 +944,7 @@
         "kind": { "const": "decide" },
         "plan_id": { "type": "string" },
         "step": { "type": "integer", "minimum": 1, "maximum": 15 },
+        "question_id": { "type": "string", "maxLength": 64, "description": "Return on decide so a delayed reply cannot answer a new question about the same step." },
         "decision": { "$ref": "#/$defs/Decision" }
       },
       "required": ["id", "kind", "plan_id", "step", "decision"],
@@ -1000,7 +1003,10 @@
       "description": "Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step (what, and why it asks), so the plan reads waiting, with that as its asking, until the next step starts. On the Mac a submit key such as Enter is classified when the step runs, by what has focus, so a decision.request can come for a key step too. session.state says what the session bar shows (state, started_at, agent_windows, and by: who ended it); desktop.parked says Foveo tucked a window the session opened away, or brought it back (window, how).",
       "type": "object",
       "properties": {
-        "kind": { "type": "string", "enum": ["step.started", "step.finished", "plan.paused", "plan.resumed", "step.asking", "human.took_over", "decision.request", "targets", "session.state", "desktop.parked"] },
+        "kind": { "type": "string", "enum": ["step.started", "step.finished", "plan.paused", "plan.resumed", "step.asking", "human.took_over", "decision.request", "step.answered", "targets", "session.state", "desktop.parked"] },
+        "question_id": { "type": "string", "maxLength": 64, "description": "Return on decide so a delayed reply cannot answer a new question about the same step." },
+        "decision_deadline_ms": { "type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Absolute Unix milliseconds remaining on a question handed between the hub and executor." },
+        "outcome": { "type": "string", "enum": ["allow", "skip", "stop", "paused", "timeout", "unavailable", "cancelled"] },
         "plan_id": { "type": "string", "maxLength": 64 },
         "step": { "type": "integer", "minimum": 1, "maximum": 15 },
         "do": { "$ref": "#/$defs/Verb" },

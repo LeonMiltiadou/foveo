@@ -501,7 +501,7 @@ async function handle(command: ExecutorCommand, loop: number): Promise<void> {
         starting.early = command.action === 'stop' ? 'stop' : starting.early ?? 'pause';
       }
     } else if (command.kind === 'decide') {
-      if (plan?.planId === command.plan_id) plan.decided(command.step, command.decision);
+      if (plan?.planId === command.plan_id) plan.decided(command.step, command.decision, command.question_id);
     }
   } catch (error) {
     if (command.kind === 'look' || command.kind === 'preview') await reply(command, null, error instanceof Error ? error.message : 'executor_error');
@@ -1058,6 +1058,26 @@ async function preview(command: PreviewCommand): Promise<Record<string, unknown>
 
 type Gate = 'running' | 'paused' | 'asking' | 'stopped';
 
+type PillAnswer = 'allow' | 'skip' | 'stop' | 'paused' | 'timeout' | 'unavailable';
+
+// Short wall-clock checks cover sleep. Also check the deadline in the answer
+// handler, since a click or hub reply can run before an overdue timer.
+function untilDeadline<T>(deadline: number, listen: (answer: (value: T) => void) => void): Promise<T | 'timeout'> {
+  return new Promise((resolve) => {
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const left = deadline - Date.now();
+      if (left <= 0) return resolve('timeout');
+      timer = setTimeout(check, Math.min(left, 500));
+    };
+    check();
+    listen((value) => {
+      clearTimeout(timer);
+      resolve(Date.now() >= deadline ? 'timeout' : value);
+    });
+  });
+}
+
 class ActivePlan {
   readonly planId: string;
   readonly intent: string;
@@ -1071,13 +1091,12 @@ class ActivePlan {
   final?: { status: FinalStatus; reason: string };
   dialog?: { kind: string; message: string };
   private wakers = new Set<() => void>();
-  private decisions = new Map<number, (d: Decision) => void>();
-  private answer?: (a: 'allow' | 'skip' | 'stop') => void;
+  private pending?: { step: number; id?: string; answer: (d: Decision) => void };
+  private answer?: (a: PillAnswer) => void;
+  private handoff?: number;
   pausedAt = 0;
   /** Numbers each pill question; an answer counts only for the question on screen. */
-  askSeq = 0;
-  /** Why a question ended without a person's answer. */
-  askFailure?: 'page_unresponsive' | 'pause_timeout';
+  askSeq = crypto.getRandomValues(new Uint32Array(1))[0];
   private lastEsc?: number;
   /** Frames whose input guard acknowledged arming. */
   /** The hub has heard the person's Resume before the plan sends anything else. */
@@ -1114,6 +1133,7 @@ class ActivePlan {
     this.intent = command.plan.intent;
     this.steps = command.plan.steps;
     this.ask = new Set(command.ask);
+    this.handoff = command.decision_deadline_ms;
     this.approval = command.approval;
     this.pace = command.plan.pace ?? 'calm';
   }
@@ -1144,8 +1164,7 @@ class ActivePlan {
     if (this.gate === 'stopped') return;
     this.final = { status, reason };
     this.gate = 'stopped';
-    for (const resolve of this.decisions.values()) resolve('deny');
-    this.decisions.clear();
+    this.pending?.answer('deny');
     this.answer?.('stop');
     void callAll(this.tabId, 'interrupt', undefined as never, 1500);
     this.wake();
@@ -1153,7 +1172,7 @@ class ActivePlan {
 
   pause(by: 'you' | 'agent', kind?: string): void {
     if (this.gate !== 'running' && !(this.gate === 'asking' && by === 'agent')) return;
-    if (this.gate === 'asking') this.answer?.('skip');
+    if (this.gate === 'asking') this.answer?.('paused');
     this.gate = 'paused';
     this.pausedBy = by;
     this.pausedAt = Date.now();
@@ -1190,46 +1209,40 @@ class ActivePlan {
     this.wake();
   }
 
-  decided(step: number, decision: Decision): void {
-    this.decisions.get(step)?.(decision);
-    this.decisions.delete(step);
+  nextDeadline(): number {
+    const limit = Math.min(this.handoff ?? Infinity, Date.now() + (this.command.decision_timeout_ms ?? 120_000));
+    this.handoff = undefined;
+    return limit;
   }
 
-  waitDecision(step: number, ms: number): Promise<Decision | 'timeout'> {
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.decisions.delete(step);
-        resolve('timeout');
-      }, ms);
-      this.decisions.set(step, (d) => {
-        clearTimeout(timer);
-        resolve(d);
-      });
+  decided(step: number, decision: Decision, id?: string): void {
+    if (this.pending?.step === step && this.pending.id === id) this.pending.answer(decision);
+  }
+
+  async waitDecision(step: number, verb: Step['do'], deadline: number): Promise<Decision | 'timeout'> {
+    const id = this.command.decision_timeout_ms ? crypto.randomUUID() : undefined;
+    const limit = this.approval === 'builtin' ? Math.min(deadline, Date.now() + 15_000) : deadline;
+    const decision = await untilDeadline<Decision>(limit, (answer) => {
+      this.pending = { step, id, answer };
+      void this.post({ kind: 'decision.request', step, do: verb, tier: 'submit',
+        ...(id ? { question_id: id, decision_deadline_ms: deadline } : {}) });
     });
+    this.pending = undefined;
+    return decision === 'timeout' && this.approval === 'builtin' && Date.now() < deadline ? 'ask_human' : decision;
   }
 
-  async askPill(text: string): Promise<'allow' | 'skip' | 'stop'> {
-    if (this.gate !== 'running') return this.gate === 'stopped' ? 'stop' : 'skip';
+  async askPill(text: string, deadline: number): Promise<PillAnswer> {
+    if (this.gate !== 'running') return this.gate === 'stopped' ? 'stop' : 'paused';
+    if (Date.now() >= deadline) return 'timeout';
     this.gate = 'asking';
-    this.askFailure = undefined;
     const seq = ++this.askSeq;
     // The waiter exists before the pill shows, so a Stop or Pause in between always settles it.
-    const answered = new Promise<'allow' | 'skip' | 'stop'>((resolve) => {
-      const timer = setTimeout(() => {
-        this.askFailure = 'pause_timeout';
-        resolve('stop');
-      }, 9 * 60_000);
-      this.answer = (a) => {
-        clearTimeout(timer);
-        resolve(a);
-      };
-    });
+    const answered = untilDeadline<PillAnswer>(deadline, (answer) => { this.answer = answer; });
     void call(this.tabId, 0, 'pointer', { on: false }, 1500);
     const shown = await call(this.tabId, 0, 'pill', { mode: 'asking', intent: this.intent, step: text, seq }, 1500);
     if (shown !== true && this.gate === 'asking') {
       // Nobody can answer a question that is not on screen: stop rather than wait.
-      this.askFailure = 'page_unresponsive';
-      this.answer?.('stop');
+      this.answer?.('unavailable');
     }
     const answer = await answered;
     this.answer = undefined;
@@ -1395,6 +1408,7 @@ const REASON_TEXT: Record<string, string> = {
   tab_closed: 'The tab was closed.',
   step_failed: 'The step did not work. Fresh refs:',
   denied: 'The step was not allowed.',
+  timeout: 'Approval expired. The requested action did not run.',
   pause_timeout: 'The plan stayed paused too long and was stopped.',
 };
 
@@ -1603,30 +1617,33 @@ async function run(command: RunCommand, loop: number): Promise<void> {
 
       // Send, delete, pay: ask first.
       if (active.ask.has(n) || lateSubmit) {
+        const deadline = active.nextDeadline();
         let decision: Decision | 'timeout' = 'ask_human';
         if (active.approval === 'builtin' || lateSubmit) {
-          void active.post({ kind: 'decision.request', step: n, do: step.do, tier: 'submit' });
-          decision = await active.waitDecision(n, active.approval === 'builtin' ? 15_000 : 9 * 60_000);
-          if (decision === 'timeout') decision = active.approval === 'builtin' ? 'ask_human' : 'deny';
+          decision = await active.waitDecision(n, step.do, deadline);
         }
         if (active.is('stopped')) break;
-        if (decision === 'deny') {
-          stop = { status: 'denied', reason: 'denied' };
+        if (decision === 'deny' || decision === 'timeout') {
+          stop = { status: 'denied', reason: decision === 'timeout' ? 'timeout' : 'denied' };
           break;
         }
         if (decision === 'ask_human') {
           if (localRef) void call(active.tabId, frameId, 'mark', { ref: localRef }, 1500).catch(() => undefined);
           // The plan now waits on the person, whichever approval mode sent the step here.
           void active.post({ kind: 'step.asking', step: n, do: step.do });
-          const answer = await active.askPill(askText(step, name));
-          if (answer === 'stop' || active.is('stopped')) {
-            if (!active.is('stopped')) {
-              const failure = active.askFailure;
-              active.halt(failure ? 'stopped' : 'stopped_by_user', failure ?? 'stopped_by_user');
-            }
+          const answer = await active.askPill(askText(step, name), deadline);
+          if (command.decision_timeout_ms) {
+            const outcome = active.is('stopped') && active.final?.status !== 'stopped_by_user' ? 'cancelled' : answer;
+            void active.post({ kind: 'step.answered', step: n, outcome });
+          }
+          if (active.is('stopped')) break;
+          if (answer === 'timeout' || answer === 'unavailable' || answer === 'stop') {
+            if (answer === 'timeout') active.halt('denied', 'timeout');
+            else if (answer === 'unavailable') active.halt('stopped', 'page_unresponsive');
+            else active.halt('stopped_by_user', 'stopped_by_user');
             break;
           }
-          if (active.is('paused')) continue;
+          if (answer === 'paused' || active.is('paused')) continue;
           if (answer === 'skip') {
             results[index] = { i: n, status: 'not_run' };
             active.cursor += 1;
@@ -1855,7 +1872,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
     } else if (stop) {
       context = await compactContext(active, stop);
     } else if (active.final) {
-      context = active.final.status === 'stopped_by_user' ? 'The person stopped the plan. Nothing after that step ran.' : 'Stopped. Nothing after that step ran.';
+      context = active.final.reason === 'timeout' ? REASON_TEXT.timeout : active.final.status === 'stopped_by_user' ? 'The person stopped the plan. Nothing after that step ran.' : 'Stopped. Nothing after that step ran.';
     } else if (command.plan.finish === 'look') {
       context = await freshLook(active, undefined, 4800);
     } else if (command.plan.finish === 'diff') {
@@ -1869,7 +1886,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
     if (handback) await call(active.tabId, handback.frameId, 'mark', { ref: handback.ref }, 1500).catch(() => undefined);
     if (final.status === 'done') await pill(active, { mode: 'done', intent: 'Done', step: `${active.steps.length} step${active.steps.length === 1 ? '' : 's'}` });
     else if (stop?.reason !== 'secure_field') {
-      await pill(active, { mode: 'stopped', intent: final.status === 'stopped_by_user' ? 'Stopped' : 'Stopped · Your turn', step: REASON_TEXT[final.reason]?.replace(/ Fresh refs:$/, '').replace(/ Use one of these refs:$/, '') ?? '' });
+      await pill(active, { mode: 'stopped', intent: final.status === 'stopped_by_user' || final.reason === 'timeout' ? 'Stopped' : 'Stopped · Your turn', step: REASON_TEXT[final.reason]?.replace(/ Fresh refs:$/, '').replace(/ Use one of these refs:$/, '') ?? '' });
     }
     await active.flushed();
     if (command.plan.proof === (final.status === 'done' ? 'final' : 'on_stop')) {

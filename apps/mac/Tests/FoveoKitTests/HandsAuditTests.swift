@@ -75,6 +75,15 @@ struct HandsAuditTests {
         #expect(declined.string("reason") == "app_declined", "\(declined)")
         #expect(asking.string("why").contains("send messages or mail"), "\(asking)")
         #expect(opens.value == 0)
+
+        // A built-in app question obeys the same limit as an individual step.
+        sink.onEvent = nil
+        var pending = onMac("messages-pending", [["do": "open", "app": "Messages"]])
+        pending["decision_timeout_ms"] = 1000
+        executor.receive(pending)
+        let denied = try await sink.next(timeout: 4)
+        #expect(denied.string("status") == "denied" && denied.string("reason") == "timeout", "\(denied)")
+        #expect(opens.value == 0)
     }
 
     @Test(.timeLimit(.minutes(1))) func statusReportsTheBuiltInGuardsApartFromThePersonsLists() async throws {

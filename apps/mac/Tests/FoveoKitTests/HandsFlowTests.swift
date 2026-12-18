@@ -229,13 +229,56 @@ struct HandsFlowTests {
         #expect(Date().timeIntervalSince(started) >= 3 * HandsMacExecutor.dwell(pace: "calm"))
     }
 
+    @Test(.timeLimit(.minutes(1))) func expiredApprovalRejectsLateAllowAndReleasesTheNextPlan() async throws {
+        let executor = HandsMacExecutor(liveInput: false)
+        executor.personPace = { "fast" }
+        let sink = HandsLabHarness.Sink()
+        executor.sink = sink
+        sink.onEvent = Self.pillDecides(executor, "p_expired")
+        var command = Self.plan("p_expired", [["do": "wait", "ms": 1]], ask: [1])
+        command["decision_timeout_ms"] = 1000
+        executor.receive(command)
+        try await waitFor(sink, "step.asking")
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        executor.answerPressed("allow")
+        let result = try await sink.next()
+        #expect(result.string("status") == "denied" && result.string("reason") == "timeout", "\(result)")
+        #expect(!sink.kinds.contains("step.started"))
+        #expect(sink.kinds.contains("step.answered"))
+        executor.receive(Self.plan("p_after", [["do": "wait", "ms": 1]]))
+        let after = try await sink.next()
+        #expect(after.string("status") == "done")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func handoffKeepsTheOriginalDeadlineAndIgnoresAnUnrelatedAnswer() async throws {
+        let executor = HandsMacExecutor(liveInput: false)
+        let sink = HandsLabHarness.Sink()
+        executor.sink = sink
+        sink.onEvent = { event in
+            guard event.string("kind") == "decision.request" else { return }
+            executor.receive(["kind": "decide", "plan_id": "p_bound", "step": 1, "question_id": "older", "decision": "allow"])
+            Self.pillDecides(executor, "p_bound")(event)
+        }
+        var pending = Self.plan("p_bound", [["do": "wait", "ms": 1]], ask: [1])
+        pending["decision_timeout_ms"] = 15_000
+        pending["decision_deadline_ms"] = Int(Date().addingTimeInterval(1).timeIntervalSince1970 * 1000)
+        executor.receive(pending)
+        try await waitFor(sink, "step.asking")
+        executor.answerPressed("allow", question: UUID())
+        let result = try await sink.next(timeout: 4)
+        #expect(result.string("reason") == "timeout", "\(result)")
+        #expect(!sink.kinds.contains("step.started"))
+    }
+
     // MARK: Helpers
 
     /// The hub's answer to a step it asked about: the person decides, in the pill.
     static func pillDecides(_ executor: HandsMacExecutor, _ plan: String) -> (JSONObject) -> Void {
         { event in
             guard event.string("kind") == "decision.request" else { return }
-            executor.receive(["kind": "decide", "plan_id": plan, "step": event["step"] as? Int ?? 0, "decision": "ask_human"])
+            var reply: JSONObject = ["kind": "decide", "plan_id": plan, "step": event["step"] as? Int ?? 0, "decision": "ask_human"]
+            reply["question_id"] = event["question_id"]
+            executor.receive(reply)
         }
     }
 

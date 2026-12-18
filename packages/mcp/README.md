@@ -196,6 +196,7 @@ A wrapper can drive Hands itself over `http://127.0.0.1:47832/v1/hands/` with a 
 | `enabled` | `false` | Hands is off until you turn it on |
 | `clients` | `"mcp"` | `"driver-only"` hides the tools from every MCP client |
 | `approval` | `"builtin"` | `"external"`: emit `decision.needed` and wait for a `hands:decide` holder. No decider listening, or no answer within `decision_timeout_ms`, means deny |
+| `decision_timeout_ms` | `120000` | Each approval has one deadline. Time spent waiting for an external decision counts toward the pill's limit when the decider asks the person. Expiry denies the action. Pause has its own limit. |
 | `decide_on` | `"sensitive"` | `"every_plan"` asks for every plan under external approval |
 | `deny_origins`, `ask_origins` | `[]` | Sites Hands refuses, or always asks about |
 | `allowRemote` | `false` | Allow Hands from paired devices and public bridge URLs |
