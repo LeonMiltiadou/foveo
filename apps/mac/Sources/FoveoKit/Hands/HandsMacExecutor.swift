@@ -1774,6 +1774,27 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return "write"
     }
 
+    /// TextEdit can accept AXPress before it updates the Format menu. Read the
+    /// same document's menu again, never press again to find out what happened.
+    private func layoutResult(_ step: JSONObject, in bound: Bound) -> Outcome {
+        guard let path = step["path"] as? [String], let original = path.last else { return Outcome(effect: "sent") }
+        let parent = Array(path.dropLast())
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(1)
+        while clock.now < deadline, gate.isRunning, keyboardWindow(bound) {
+            guard case .success(let choices) = HandsApplicationMenu.choices(pid: bound.pid, path: parent) else { break }
+            let layouts = choices.filter { item in
+                HandsRules.layoutMenu(["do": "menu", "path": parent + [item.name]], in: bound.bundle)
+            }
+            if layouts.count == 1, let next = layouts.first, next.name != original, next.enabled,
+               next.children.isEmpty, !next.childrenFailed, keyboardWindow(bound), gate.isRunning {
+                return Outcome(effect: "confirmed", evidence: "title_changed")
+            }
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+        return Outcome(effect: "sent")
+    }
+
     private func tier(_ step: JSONObject, _ node: HandsNode?) -> String {
         if node?.secure == true, Self.typing.contains(step.string("do")) || step.string("do") == "focus" { return "blocked" }
         // The name, and everything else the control says it is (title, description, tooltip).
@@ -3776,6 +3797,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return Outcome(status: "failed", stop: result == .cannotComplete ? "app_not_responding" : "target_changed",
                                detail: "Check the command's effect before trying it again.")
             }
+            if menuTier(step, in: bound) == "write" { return layoutResult(step, in: bound) }
             return Outcome(effect: "sent")
         case "press":
             guard var node else { return Outcome(status: "failed", stop: "not_found") }

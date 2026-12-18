@@ -569,7 +569,10 @@ struct HandsBrowserInputTests {
             let result = try await sink.next()
             try #require(result.string("status") == "done", "\(result)")
             let after = try await menu(executor)
-            try #require(after.contains(pair[1 - index]) && !after.contains(pair[index]), "\(after)")
+            let receipt = try #require((result["steps"] as? [JSONObject])?.first)
+            let detail = "Requested \(pair[index]), received \(receipt), Format menu now shows \(after)"
+            try #require(after.contains(pair[1 - index]) && !after.contains(pair[index]), "\(detail)")
+            try #require(receipt.string("effect") == "confirmed" && receipt.string("evidence") == "title_changed", "\(detail)")
         }
         #expect(!sink.kinds.contains("decision.request") && !sink.kinds.contains("step.asking"))
         #expect(try String(contentsOf: file, encoding: .utf8) == original)
