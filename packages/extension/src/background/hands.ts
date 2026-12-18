@@ -777,6 +777,7 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
   // true is the whole window, like "window"; false is none.
   const pictureOnly = input.detail === 'image';
   const wantImage = pictureOnly || input.image !== undefined && input.image !== 'none' && input.image !== false;
+  if (pictureOnly) await inject(tab.id!);
   const composed = input.detail === 'image' ? { gen: tabGen.get(tab.id!) ?? 0, outline: '', partial: false } : await compose(tab, {
     scope: input.scope, find: input.find, match: input.match, detail: input.detail, maxChars: (input.max_tokens ?? 1200) * 4,
   });
@@ -810,9 +811,10 @@ type Masks = ReturnType<typeof pageMasks>;
 const capturing = new Map<number, Promise<unknown>>();
 
 /** One capture at a time per tab, so one capture's clean-up never shows Foveo's UI in another's picture. */
-function captureImage(tab: chrome.tabs.Tab, crop?: string, remember = true): Promise<Captured | 'no_crop' | undefined> {
+function captureImage(tab: chrome.tabs.Tab, crop?: string, proof?: { url: string; document: string }): Promise<Captured | 'no_crop' | undefined> {
   const tabId = tab.id!;
-  const next = (capturing.get(tabId) ?? Promise.resolve()).then(() => captureOnce(tab, crop, remember), () => captureOnce(tab, crop, remember));
+  const take = () => captureOnce(tab, crop, proof);
+  const next = (capturing.get(tabId) ?? Promise.resolve()).then(take, take);
   const settled = next.catch(() => undefined);
   capturing.set(tabId, settled);
   void settled.then(() => {
@@ -830,12 +832,17 @@ type Captured = { url: string; meta: ImageMeta };
 type Viewport = { width: number; height: number };
 const imageMaps = new Map<number, Viewport & { page: string; x: number; y: number; scale: number; w: number; h: number }>();
 
-async function captureOnce(tab: chrome.tabs.Tab, crop?: string, remember = true): Promise<Captured | 'no_crop' | undefined> {
+async function captureOnce(tab: chrome.tabs.Tab, crop?: string, proof?: { url: string; document: string }): Promise<Captured | 'no_crop' | undefined> {
   const tabId = tab.id!;
   const front = async () => (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0];
-  const before = await front();
-  if (before?.id !== tabId) return undefined;
-  const page = stripHash(before.url);
+  // A queued capture may start after a same-tab navigation. Never adopt the replacement page.
+  const stillBound = async () => {
+    const current = await front();
+    return current?.id === tabId && current.url === (proof?.url ?? tab.url)
+      && (!proof || await documentOf(tabId, 0) === proof.document);
+  };
+  if (!await stillBound()) return undefined;
+  const page = stripHash(tab.url);
   let dataUrl: string | undefined;
   let measured: Array<{ frameId: number; result: Masks }> = [];
   let again: Array<{ frameId: number; result: Masks }> = [];
@@ -855,8 +862,7 @@ async function captureOnce(tab: chrome.tabs.Tab, crop?: string, remember = true)
     await callAll(tabId, 'capture', { on: false }, 2000);
   }
   if (!dataUrl) return undefined;
-  const after = await front();
-  if (after?.id !== tabId || stripHash(after.url) !== page) return undefined;
+  if (!await stillBound()) return undefined;
   const key = (list: Array<{ frameId: number; result: Masks }>) => JSON.stringify([...list].sort((a, b) => a.frameId - b.frameId));
   if (key(measured) !== key(again)) return undefined;
   const top = measured.find((f) => f.frameId === 0)?.result;
@@ -912,7 +918,8 @@ async function captureOnce(tab: chrome.tabs.Tab, crop?: string, remember = true)
       // Image pixels per viewport point, and the part of the viewport the picture shows.
       const perPoint = scale * out;
       const visible = { x: source[0] / scale, y: source[1] / scale, width: source[2] / scale, height: source[3] / scale };
-      if (remember) imageMaps.set(tabId, { page, width: top.vw, height: top.vh, x: visible.x, y: visible.y, scale: perPoint, w: canvas.width, h: canvas.height });
+      if (!await stillBound()) return undefined;
+      if (!proof) imageMaps.set(tabId, { page, width: top.vw, height: top.vh, x: visible.x, y: visible.y, scale: perPoint, w: canvas.width, h: canvas.height });
       const round = (n: number) => Math.round(n * 100) / 100;
       return {
         url,
@@ -1439,6 +1446,8 @@ async function run(command: RunCommand, loop: number): Promise<void> {
   plan = active;
   if (pending.early === 'pause') active.pause('agent');
   let url = stripHash(tab.url);
+  let proofUrl = tab.url;
+  let proofDocument = command.plan.proof ? await documentOf(active.tabId, 0) : undefined;
   let origin = originOf(tab.url);
   let stop: { status: FinalStatus; reason: string; detail?: string; candidates?: string[]; near?: Near[]; find?: string } | undefined;
   let handback: { frameId: number; ref: string } | undefined;
@@ -1493,6 +1502,8 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         break;
       }
 
+      proofDocument = topDoc;
+      proofUrl = current.url;
       // Resolve the target now, at the moment the step runs.
       let frameId = 0;
       let localRef: string | undefined;
@@ -1754,6 +1765,8 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         }
         url = stripHash(after?.url);
         origin = nextOrigin;
+        proofUrl = after.url;
+        proofDocument = command.plan.proof ? await documentOf(active.tabId, 0) : undefined;
         if (after && blocked(after.url)) {
           stop = { status: 'stopped', reason: 'browser_page' };
           break;
@@ -1830,9 +1843,10 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       proof = { proof_error: 'No safe picture of the plan tab was available.' };
       if (!handback && !active.final && (final.status === 'done' || final.status === 'stopped') && state.loop === loop) {
         const current = await chrome.tabs.get(active.tabId).catch(() => undefined);
-        if (current && !blocked(current.url) && stripHash(current.url) === url && originOf(current.url) === origin) {
-          const shot = await captureImage(current, undefined, false).catch(() => undefined);
-          if (shot && shot !== 'no_crop') proof = { image: shot.url, image_meta: shot.meta };
+        if (proofUrl && proofDocument && current && current.url === proofUrl && !blocked(current.url)
+            && stripHash(current.url) === url && originOf(current.url) === origin) {
+          const shot = await captureImage(current, undefined, { url: proofUrl, document: proofDocument }).catch(() => undefined);
+          if (shot && shot !== 'no_crop' && !active.final && state.loop === loop) proof = { image: shot.url, image_meta: shot.meta };
         }
       }
     }

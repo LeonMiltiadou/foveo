@@ -794,9 +794,11 @@ export async function act(args: ActArgs): Promise<ActOut> {
       }
       case 'drag':
       case 'stroke': {
-        if (resized()) return { status: 'failed', stop: 'window_resized', acted: false };
         const space = step.space ?? 'normalized';
         const anchors: Point[] | PointTarget[] = step.do === 'drag' ? [step.from, step.to] : step.points;
+        if (anchors.some(p => Array.isArray(p) || 'x' in p) && resized()) {
+          return { status: 'failed', stop: 'window_resized', acted: false };
+        }
         const points: Array<{ x: number; y: number }> = [];
         for (const anchor of anchors) {
           const at = toViewport(anchor, space);
@@ -810,7 +812,8 @@ export async function act(args: ActArgs): Promise<ActOut> {
         // Every point on the way, not only the ends: Foveo's pill between two of them stops it before the press.
         if (path.some((p) => !elementAt(p.x, p.y))) return { status: 'failed', stop: 'occluded', acted: false };
         acted = true;
-        const result = await pressAlong(path, duration, seq, resized);
+        const width = innerWidth, height = innerHeight;
+        const result = await pressAlong(path, duration, seq, () => innerWidth !== width || innerHeight !== height);
         if (result === 'window_resized') return { status: 'failed', stop: result, acted };
         if (result === 'interrupted') return { status: 'unknown', acted, interrupted: true };
         break;

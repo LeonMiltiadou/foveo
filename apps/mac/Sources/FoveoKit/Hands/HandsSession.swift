@@ -239,6 +239,10 @@ struct HandsSessionMachine: Equatable {
         case .otherSpace(let app):
             snapshot.otherSpace = app
         case .holdNewPlans(let on):
+            if snapshot.holdNewPlans && !on {
+                lastActivity = now
+                if snapshot.state == .idle { move(.thinking, now: now, wall: wall) }
+            }
             snapshot.holdNewPlans = on
         case .hover(let on):
             if snapshot.state == .idle { snapshot.expanded = on }

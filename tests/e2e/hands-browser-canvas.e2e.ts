@@ -2,7 +2,7 @@
 // Chromium: points map into the tab, a held button is always released, nothing lands outside the tab,
 // and opening an app is refused in a tab before anything runs.
 import { expect, test } from '@playwright/test';
-import { openLab, startHandsRig, tool, turnHandsOn, type HandsRig, type Json } from './hands-helpers.js';
+import { openLab, pill, startHandsRig, tool, turnHandsOn, type HandsRig, type Json } from './hands-helpers.js';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -132,5 +132,41 @@ test('a point read off the look image lands where it shows, and with no image sp
   expect(Math.abs(stroke[0][0] - 0.25 * size[0])).toBeLessThan(3);
   expect(Math.abs(stroke[0][1] - 0.4 * size[1])).toBeLessThan(3);
   expect(Math.abs(stroke.at(-1)![0] - 0.75 * size[0])).toBeLessThan(3);
+  await page.close();
+});
+
+test('a resize keeps a drag between freshly resolved controls usable and invalidates a proof of a different route', async () => {
+  const page = await openLab(rig, 'canvas.html');
+  await page.evaluate(() => {
+    for (const [name, left] of [['Start here', '20%'], ['End here', '70%']]) {
+      const button = document.createElement('button');
+      button.textContent = name;
+      button.style.cssText = 'position:fixed;top:50%;z-index:10;left:' + left;
+      button.onpointerdown = () => { document.body.dataset.pressed = name; };
+      document.body.append(button);
+    }
+  });
+  const drag = tool(rig, 'hands_run', {
+    intent: 'Move between the buttons', request_id: 'drag-by-name', pace: 'fast',
+    steps: [{ do: 'wait', ms: 1000 }, {
+      do: 'drag', from: { role: 'button', name: 'Start here' }, to: { role: 'button', name: 'End here' }, duration_ms: 150,
+    }],
+  });
+  await expect(pill(page)).toContainText('Step 1/2');
+  await page.setViewportSize({ width: 920, height: 680 });
+  const moved = await drag;
+  expect(moved.json.status, moved.text).toBe('done');
+  expect(await page.evaluate(() => document.body.dataset.pressed)).toBe('Start here');
+
+  const proof = tool(rig, 'hands_run', {
+    intent: 'Wait on the original route', request_id: 'proof-route', pace: 'fast', proof: 'final',
+    steps: [{ do: 'wait', ms: 1000 }], finish: 'none',
+  });
+  await expect(pill(page)).toContainText('Step 1/1');
+  await page.evaluate(() => history.pushState({}, '', '#another-view'));
+  const result = await proof;
+  expect(result.json.status).toBe('done');
+  expect(result.json.proof_error).toBeTruthy();
+  expect(result.json.image_meta).toBeUndefined();
   await page.close();
 });

@@ -119,6 +119,10 @@ test('secure fields carry no value in the outline and are blacked out in the ima
   const page = await openLab(rig, 'secure.html');
   // Tall enough that every field is on screen in the picture.
   await page.setViewportSize({ width: page.viewportSize()!.width, height: 1100 });
+  // First call on this tab, before any outline has installed the page helpers.
+  const only = await tool(rig, 'hands_look', { detail: 'image' });
+  expect(only.text).not.toContain('secure field');
+  expect(only.json.image_meta).toBeTruthy();
   const look = await tool(rig, 'hands_look', { image: 'window' });
   expect(JSON.stringify(look.raw)).not.toContain(rig.canary);
   // Password, one-time code, a code labelled through aria-labelledby, card number, CVC and gift card.
@@ -140,9 +144,6 @@ test('secure fields carry no value in the outline and are blacked out in the ima
   expect(await page.evaluate(() => document.querySelectorAll('[data-hands-capture], [data-capture]').length)).toBe(0);
   expect(await page.evaluate(() => document.querySelectorAll('#foveo-root').length)).toBe(1);
 
-  const only = await tool(rig, 'hands_look', { detail: 'image' });
-  expect(only.text).not.toContain('secure field');
-  expect(only.json.image_meta).toBeTruthy();
   const final = await tool(rig, 'hands_run', {
     request_id: 'masked-final', intent: 'Check the form', steps: [{ do: 'wait', ms: 10 }], finish: 'none', proof: 'final',
   });

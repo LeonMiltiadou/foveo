@@ -1436,6 +1436,12 @@ package enum HandsLabHarness {
         case "guards":
             executor.receive(command(lab, [["do": "fill", "target": target("textbox", "Password"), "text": "hunter2"]]))
             let secure = try await sink.next()
+            // A password handback outlives its plan. Cleanup and a new plan must both wait.
+            executor.receive(["id": "cleanup", "kind": "session", "op": "end"])
+            let cleanup = try await sink.next()
+            executor.receive(command(lab, [["do": "press", "target": target("button", "Save")]]))
+            let held = try await sink.next()
+            executor.resumePressed()
             executor.receive(command(lab, [["do": "press", "target": target("textbox", "a")]]))
             let ambiguous = try await sink.next()
             HandsGuard.allowOwn(lab.windowID, false)
@@ -1443,6 +1449,7 @@ package enum HandsLabHarness {
             executor.receive(command(lab, [["do": "press", "target": target("button", "Save")]]))
             let own = try await sink.next()
             return ["secure_reason": secure.string("reason"), "password_empty": lab.password.stringValue.isEmpty,
+                    "cleanup_state": cleanup.string("state"), "held_reason": held.string("reason"),
                     "ambiguous_reason": ambiguous.string("reason"), "ambiguous_context": ambiguous.string("context"),
                     "own_listed": listed, "own_status": own.string("status"), "own_reason": own.string("reason"), "saves": lab.saves]
 

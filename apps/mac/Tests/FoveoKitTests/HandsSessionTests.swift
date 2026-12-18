@@ -101,6 +101,15 @@ import Testing
         #expect(machine.nextDeadline(idleEndMinutes: 10) == 600)
         machine.tick(now: 600, idleEndMinutes: 10)
         #expect(machine.state == .ended && machine.snapshot.endedBy == .idle)
+        // Releasing a hold after the normal idle deadline starts a fresh countdown.
+        var held = self.machine([(0, .touch(agent: nil)), (1, .holdNewPlans(true))])
+        held.tick(now: 700, idleEndMinutes: 10)
+        #expect(held.state == .idle && held.nextDeadline(idleEndMinutes: 10) == nil)
+        held.apply(.holdNewPlans(false), now: 710)
+        held.tick(now: 711, idleEndMinutes: 10)
+        #expect(held.state == .thinking)
+        held.tick(now: 1310, idleEndMinutes: 10)
+        #expect(held.state == .ended)
         // Never, when the setting says so.
         var never = self.machine([(0, .touch(agent: nil))])
         never.tick(now: 90, idleEndMinutes: 0)

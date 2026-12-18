@@ -458,6 +458,8 @@ struct HandsTests {
         let guards = try #require(results["guards"])
         #expect(guards.string("secure_reason") == "secure_field")
         #expect(guards["password_empty"] as? Bool == true)
+        #expect(guards.string("cleanup_state") == "paused")
+        #expect(guards.string("held_reason") == "paused_by_user")
         #expect(guards.string("ambiguous_reason") == "ambiguous_target")
         #expect(guards.string("ambiguous_context").contains("[g"))
         #expect(guards["own_listed"] as? Bool == false)
