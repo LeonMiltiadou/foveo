@@ -90,3 +90,7 @@ On the Mac CI runner open a temporary TextEdit document. Preview and switch both
 ## Picture coordinates and preview scope
 
 In the Mac CI lab, preview a button in one document. Look at a second window and repeat the first preview. Require the same binding, generation and step details. Refresh the original and verify that its generation advances. Put an edit before an image click without a picture and require the unchanged editor and no dispatch. When capture is available, use the stop picture to point at the labeled button. Check the hit, then try a stroke with an invalid middle point after an edit. Verify that neither step ran.
+
+## Calculator without a text field
+
+On the Mac CI runner only, start a fresh system Calculator. Target its exact window. Send the digit 1 as a key, type 23+4, then send Enter. Read the actual display separately and require 127. Try typing 45w and verify that the rejected expression leaves the display untouched. Never retry an uncertain press.
