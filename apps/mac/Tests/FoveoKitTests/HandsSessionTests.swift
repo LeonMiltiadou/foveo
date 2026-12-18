@@ -234,8 +234,9 @@ import Testing
             live = live.map { $0.pid == pid ? HandsDesktopWindow(id: $0.id, pid: $0.pid, bounds: $0.bounds, onScreen: false) : $0 }
             return true
         }
-        func unhide(pid: pid_t) {
+        func unhide(pid: pid_t) -> Bool {
             live = live.map { $0.pid == pid ? HandsDesktopWindow(id: $0.id, pid: $0.pid, bounds: $0.bounds, onScreen: true) : $0 }
+            return true
         }
         func minimize(_ window: HandsAgentWindow, _ on: Bool) -> Bool {
             if on { minimized.append(window.id) } else { shown.append(window.id) }
@@ -352,6 +353,73 @@ import Testing
         // Foveo never hides itself.
         let own = HandsAgentWindow(id: 9, pid: getpid(), bundle: "foveo", origin: .opened, lastUsed: 0)
         #expect(HandsDesktop.how(own, mode: "auto", registry: [own], live: []) == .minimized)
+    }
+
+    /// Exercise the executor's registry, window manager messages and end-session command
+    /// together, without requiring a local window manager or moving a real window.
+    @Test func fiveManagedWindowsShareExistingDesktopsAndLeavePersonalWindowsAlone() async throws {
+        let system = FakeDesktop()
+        let executor = HandsMacExecutor(liveInput: false, desktop: system)
+        let sink = HandsLabHarness.Sink()
+        executor.sink = sink
+        executor.gate.begin()
+        let desktop = executor.desktop
+        var placements = [CGWindowID: Int]()
+        var moves = [CGWindowID]()
+        var peak = 0
+        func space(_ number: Int, _ ids: [CGWindowID], display: Int = 1, full: Bool = false) -> JSONObject {
+            ["id": number + 100, "index": number, "windows": ids, "display": display,
+             "is-visible": number == 1, "is-native-fullscreen": full]
+        }
+        let manager = HandsSpaces { args in
+            if args[0] == "query" && args[1] == "--spaces" {
+                return try? JSONSerialization.data(withJSONObject: [
+                    space(1, placements.filter { $0.value == 1 }.map(\.key)),
+                    space(2, [99]), space(3, [], display: 2), space(4, [], full: true),
+                    space(5, placements.filter { $0.value == 5 }.map(\.key))
+                ])
+            }
+            if args[0] == "query", args[1] == "--windows", let id = UInt32(args.last!), let index = placements[id] {
+                return try? JSONSerialization.data(withJSONObject: [
+                    "id": id, "pid": 800 + id, "space": index, "is-sticky": false, "is-minimized": false,
+                    "is-hidden": false, "is-native-fullscreen": false
+                ] as JSONObject)
+            }
+            guard args.count == 4, args[0] == "window", let id = UInt32(args[1]), args[2] == "--space",
+                  let destination = Int(args[3]), [1, 5].contains(destination) else { return nil }
+            moves.append(id)
+            placements[id] = destination
+            system.live = system.live.map { $0.id == id ? HandsDesktopWindow(id: id, pid: $0.pid, bounds: $0.bounds, onScreen: destination == 1) : $0 }
+            peak = max(peak, system.live.filter { $0.onScreen && $0.id < 10 }.count)
+            return Data()
+        }
+        desktop.spaces = { manager }
+        system.add(90, pid: 803)
+        desktop.register(90, pid: 803, bundle: "sample", origin: .borrowed)
+        for id in 1...5 as ClosedRange<CGWindowID> {
+            system.add(id, pid: 800 + pid_t(id))
+            placements[id] = 1
+            desktop.register(id, pid: 800 + pid_t(id), bundle: "sample", origin: .opened)
+            desktop.enforce(keep: [id])
+        }
+        #expect(moves == [1, 2] && desktop.tuckedCount == 3)
+        // The only suitable Space is full. A personal sibling prevents hiding the app.
+        #expect(system.minimized == [3] && system.hidden.isEmpty)
+        system.sheets = [4, 5]
+        #expect(!desktop.unpark(1, reserve: true))
+        #expect(moves == [1, 2] && desktop.tuckedCount == 3)
+        system.sheets = []
+        #expect(desktop.unpark(1, reserve: true))
+        #expect(system.hidden == [804] && peak == 2)
+        #expect(moves == [1, 2, 1])
+        desktop.adopt(window: 5)
+        executor.gate.end()
+        executor.receive(["id": "end", "kind": "session", "op": "end", "tidy": "hide"])
+        let end = try await sink.next()
+        #expect(end.string("state") == "ended" && end["hidden"] as? Int == 1)
+        #expect(system.hidden == [804, 801] && desktop.all.isEmpty)
+        #expect(system.live.filter(\.onScreen).map(\.id).sorted() == [5, 90])
+        withExtendedLifetime(sink) {}
     }
 
     @Test func aSessionEndLeavesOrHidesItsWindows() {

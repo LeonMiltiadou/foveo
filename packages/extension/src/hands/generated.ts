@@ -337,8 +337,8 @@ export type Tidy = "leave" | "hide";
 /** Who a Mac window belongs to in this session. launched: its app was not running before the session opened it. opened: the session opened it in an app already running. borrowed: it was there before (the person's own), so Foveo never tucks it away or closes it. */
 export type AgentOrigin = "opened" | "launched" | "borrowed" | null;
 
-/** How Foveo tucked a window the session opened away, to keep the desktop tidy: its app hidden, or the window minimized. Null while it shows. */
-export type Parked = "hidden" | "minimized" | null;
+/** How Hands tucked away a window it opened. Space means an existing desktop on the same display. Null while it shows. */
+export type Parked = "hidden" | "minimized" | "space" | null;
 
 export type Rect = {
   x: number;
@@ -880,5 +880,5 @@ export type ExecutorEvent = {
   agent_windows?: number;
   by?: "person" | "agent" | "idle" | "hands_off";
   window?: number;
-  how?: "hidden" | "minimized" | "shown";
+  how?: "hidden" | "minimized" | "space" | "shown";
 };

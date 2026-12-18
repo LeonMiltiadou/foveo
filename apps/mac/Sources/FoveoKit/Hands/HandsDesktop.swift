@@ -6,7 +6,7 @@ import ApplicationServices
 /// own window the agent worked in, or one the person took back. Borrowed windows are never tucked away.
 struct HandsAgentWindow: Equatable {
     enum Origin: String, Equatable { case opened, launched, borrowed }
-    enum Parked: String, Equatable { case hidden, minimized }
+    enum Parked: String, Equatable { case hidden, minimized, space }
 
     let id: CGWindowID
     let pid: pid_t
@@ -40,7 +40,7 @@ struct HandsDesktopSettings: Equatable {
     var tidy = true
     /// Agent windows on screen per display; 0 is no limit.
     var maxVisible = 2
-    /// "auto": hide the app when every window of it showing is the agent's, else minimize. "minimize": always.
+    /// "auto": use a spare desktop when available, then hide or minimize. "minimize": always minimize.
     var park = "auto"
     /// "leave" or "hide": what a session's end does with its windows.
     var onEnd = "leave"
@@ -66,19 +66,21 @@ protocol HandsDesktopSystem: AnyObject {
     /// A sheet or dialog is open on it: never tucked away mid-question.
     func busy(_ window: HandsAgentWindow) -> Bool
     func hide(pid: pid_t) -> Bool
-    func unhide(pid: pid_t)
+    func unhide(pid: pid_t) -> Bool
     func minimize(_ window: HandsAgentWindow, _ on: Bool) -> Bool
 }
 
 /// Tidy desktop: the windows this session opened, so at most N of them show on each display at once. The
-/// least recently used ones are tucked away (the app hidden, or the window minimized), never closed, never
-/// moved to another Space, and never one the person had open. In memory only: a session's registry ends with it.
+/// least recently used ones go to an available desktop or are hidden or minimized. Only windows the
+/// session opened are eligible. The registry lasts for one session.
 final class HandsDesktop: @unchecked Sendable {
     private let lock = NSLock()
     private var registry = [CGWindowID: HandsAgentWindow]()
-    /// Windows Foveo saw close, or that Accessibility lost while their app was in front: never offered again.
+    /// Windows confirmed closed during this session are no longer offered.
     private var tombstones = Set<CGWindowID>()
     let system: HandsDesktopSystem
+    var spaces: () -> HandsSpaces? = { nil }
+    var allowed: () -> Bool = { true }
     var settings: () -> HandsDesktopSettings = { HandsDesktopSettings() }
     /// desktop.parked events: window, how.
     var onParked: (CGWindowID, String) -> Void = { _, _ in }
@@ -93,9 +95,9 @@ final class HandsDesktop: @unchecked Sendable {
         let now = clock()
         lock.withLock {
             tombstones.remove(id)
-            if var known = registry[id] {
+            if var known = registry[id], known.pid == pid {
+                // A second open observes an existing window. Only a human adoption transfers it.
                 known.lastUsed = now
-                if origin == .borrowed { known.origin = .borrowed }
                 registry[id] = known
             } else {
                 registry[id] = HandsAgentWindow(id: id, pid: pid, bundle: bundle, origin: origin, lastUsed: now)
@@ -116,12 +118,28 @@ final class HandsDesktop: @unchecked Sendable {
     /// The person brought this app forward themselves: its windows are theirs now.
     func adopt(pid: pid_t) {
         lock.withLock {
-            for (id, window) in registry where window.pid == pid && window.parked == nil { registry[id]?.origin = .borrowed }
+            for (id, window) in registry where window.pid == pid && window.parked != .minimized {
+                registry[id]?.origin = .borrowed
+                registry[id]?.parked = nil
+            }
         }
     }
 
     /// The person clicked in this window while a plan ran: it is theirs now.
-    func adopt(window id: CGWindowID) { lock.withLock { registry[id]?.origin = .borrowed } }
+    func adopt(window id: CGWindowID) {
+        lock.withLock { registry[id]?.origin = .borrowed; registry[id]?.parked = nil }
+    }
+
+    /// A stale window number must never transfer ownership to a different process.
+    func reconcile(_ live: [HandsDesktopWindow]) {
+        guard !live.isEmpty else { return }
+        let owners = Dictionary(live.map { ($0.id, $0.pid) }, uniquingKeysWith: { a, _ in a })
+        lock.withLock {
+            registry = registry.filter { owners[$0.key] == $0.value.pid }
+            // A manual Space switch can reveal an entire desktop at once.
+            for row in live where row.onScreen && registry[row.id]?.parked == .space { registry[row.id]?.parked = nil }
+        }
+    }
 
     /// The front on-screen window under a point, if it is the session's.
     func adopt(at point: CGPoint) {
@@ -160,7 +178,7 @@ final class HandsDesktop: @unchecked Sendable {
         let byId = Dictionary(live.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var perDisplay = [CGDirectDisplayID: [HandsAgentWindow]]()
         for window in windows where window.tidy && window.parked == nil {
-            guard let now = byId[window.id], now.onScreen, let display = display(of: now.bounds, in: displays) else { continue }
+            guard let now = byId[window.id], now.pid == window.pid, now.onScreen, let display = display(of: now.bounds, in: displays) else { continue }
             var placed = window
             placed.display = display
             perDisplay[display, default: []].append(placed)
@@ -177,84 +195,142 @@ final class HandsDesktop: @unchecked Sendable {
         return out
     }
 
-    /// Hide the app when every window of it on screen is the session's (and the setting allows it); otherwise
-    /// minimize just this window. Foveo itself is never hidden.
+    /// App-wide hiding is safe only for a single managed window. Foveo itself is never hidden.
     static func how(_ window: HandsAgentWindow, mode: String, registry: [HandsAgentWindow], live: [HandsDesktopWindow]) -> HandsAgentWindow.Parked {
         guard mode == "auto", window.pid != getpid() else { return .minimized }
-        let ours = Set(registry.filter { $0.pid == window.pid && $0.tidy }.map(\.id))
-        let showing = live.filter { $0.pid == window.pid && $0.onScreen }
-        return showing.allSatisfy { ours.contains($0.id) } ? .hidden : .minimized
+        // Hide affects the whole process, including windows on other desktops. With siblings,
+        // minimize individually so restoring one cannot bring back more than the budget.
+        guard registry.contains(where: { $0.id == window.id && $0.pid == window.pid && $0.tidy }),
+              live.contains(where: { $0.id == window.id && $0.pid == window.pid && $0.onScreen }),
+              !live.contains(where: { $0.pid == window.pid && $0.id != window.id }) else { return .minimized }
+        return .hidden
     }
 
     // MARK: Tidying
 
     /// After an open, a rebind or an unpark: tucks away what is over the budget. Returns what it tucked.
     @discardableResult
-    func enforce(keep: Set<CGWindowID>) -> [(CGWindowID, HandsAgentWindow.Parked)] {
+    func enforce(keep: Set<CGWindowID>, reserving: CGWindowID? = nil) -> [(CGWindowID, HandsAgentWindow.Parked)] {
         let settings = settings()
-        guard settings.tidy else { return [] }
-        let live = system.windows()
-        let windows = all
-        let chosen = Self.toPark(windows, live: live, displays: system.displays(), maxVisible: settings.maxVisible, keep: keep,
-                                 busy: { [system] in system.busy($0) })
+        guard settings.tidy, settings.maxVisible > 0, allowed() else { return [] }
+        var live = system.windows()
+        reconcile(live)
+        var windows = all
+        // Account for the returning window before it enters the tiling layout.
+        if let id = reserving, let index = windows.firstIndex(where: { $0.id == id }),
+           let at = live.firstIndex(where: { $0.id == id && $0.pid == windows[index].pid }) {
+            windows[index].parked = nil
+            let row = live[at]
+            live[at] = HandsDesktopWindow(id: id, pid: row.pid, bounds: row.bounds, onScreen: true)
+        }
+        let displays = system.displays()
         var out = [(CGWindowID, HandsAgentWindow.Parked)]()
-        var hiddenApps = Set<pid_t>()
-        for window in chosen {
-            if hiddenApps.contains(window.pid) { continue }
-            if let how = park(window, mode: settings.park, live: live, keep: keep) {
-                out.append((window.id, how))
-                if how == .hidden { hiddenApps.insert(window.pid) }
+        var tried = keep
+        // A non-minimizable window must not exempt all later candidates. Try each
+        // at most once and debit only moves that the desktop actually confirmed.
+        var manager: HandsSpaces?
+        while allowed() {
+            let chosen = Self.toPark(windows, live: live, displays: displays, maxVisible: settings.maxVisible,
+                                     keep: tried, busy: { [system] in system.busy($0) })
+            guard !chosen.isEmpty else { break }
+            if tried == keep && settings.park == "auto" { manager = spaces() }
+            for window in chosen {
+                guard allowed() else { return out }
+                tried.insert(window.id)
+                if let how = park(window, mode: settings.park, manager: manager, limit: settings.maxVisible, allowed: allowed) {
+                    out.append((window.id, how))
+                    windows.removeAll { $0.id == window.id }
+                }
             }
         }
         return out
     }
 
-    private func park(_ window: HandsAgentWindow, mode: String, live: [HandsDesktopWindow], keep: Set<CGWindowID>) -> HandsAgentWindow.Parked? {
-        var how = Self.how(window, mode: mode, registry: all, live: live)
-        // Hiding the app would take a window the plan keeps with it.
-        if how == .hidden, all.contains(where: { $0.pid == window.pid && keep.contains($0.id) }) { how = .minimized }
-        switch how {
-        case .hidden:
-            guard system.hide(pid: window.pid) else { return nil }
-            let showing = Set(live.filter { $0.pid == window.pid && $0.onScreen }.map(\.id))
-            lock.withLock { for id in showing { registry[id]?.parked = .hidden } }
-            for id in showing { onParked(id, "hidden") }
-        case .minimized:
-            guard system.minimize(window, true) else { return nil }
-            lock.withLock { registry[window.id]?.parked = .minimized }
-            onParked(window.id, "minimized")
+    private func park(_ candidate: HandsAgentWindow, mode: String, manager: HandsSpaces? = nil, limit: Int = 0,
+                      allowed: () -> Bool) -> HandsAgentWindow.Parked? {
+        func eligible() -> Bool {
+            guard allowed(), !system.busy(candidate),
+                  system.windows().contains(where: { $0.id == candidate.id && $0.pid == candidate.pid && $0.onScreen }),
+                  let current = window(candidate.id), current.pid == candidate.pid, current.tidy, current.parked == nil,
+                  current.lastUsed == candidate.lastUsed else { return false }
+            return allowed()
         }
+        guard eligible() else { return nil }
+        let how: HandsAgentWindow.Parked
+        if let manager, manager.move(candidate, away: true, owned: Set(all.filter(\.tidy).map(\.id)), limit: limit, allowed: eligible) {
+            how = .space
+        } else {
+            // Recheck after any manager call. Never follow an ambiguous move with a second action.
+            guard eligible() else { return nil }
+            if Self.how(candidate, mode: mode, registry: all, live: system.windows()) == .hidden,
+               system.hide(pid: candidate.pid) {
+                how = .hidden
+            } else {
+                guard eligible(), system.minimize(candidate, true) else { return nil }
+                how = .minimized
+            }
+        }
+        let recorded = lock.withLock {
+            guard registry[candidate.id]?.pid == candidate.pid, registry[candidate.id]?.tidy == true else { return false }
+            registry[candidate.id]?.parked = how
+            return true
+        }
+        guard recorded else { return nil }
+        onParked(candidate.id, how.rawValue)
         return how
     }
 
-    /// Brings a tucked-away window back (before a plan uses it). True when it was tucked away.
+    /// A named target reserves its slot first. The person's Show action explicitly lifts the limit.
     @discardableResult
-    func unpark(_ id: CGWindowID) -> Bool {
-        guard let window = window(id), let parked = window.parked else { return false }
+    func unpark(_ id: CGWindowID, reserve: Bool = false) -> Bool {
+        guard let window = window(id), window.tidy, let parked = window.parked else { return false }
+        if reserve {
+            enforce(keep: [id], reserving: id)
+            let settings = settings()
+            if settings.tidy, settings.maxVisible > 0 {
+                let live = system.windows(), displays = system.displays()
+                if let target = live.first(where: { $0.id == id && $0.pid == window.pid }),
+                   let display = Self.display(of: target.bounds, in: displays) {
+                    let others = live.filter { row in
+                        guard row.id != id, row.onScreen, Self.display(of: row.bounds, in: displays) == display,
+                              let entry = self.window(row.id), entry.pid == row.pid else { return false }
+                        return entry.tidy && entry.parked == nil
+                    }
+                    guard others.count < settings.maxVisible else { return false }
+                }
+            }
+        }
+        func eligible() -> Bool {
+            (!reserve || allowed()) && self.window(id) == window && system.windows().contains { $0.id == id && $0.pid == window.pid }
+        }
+        guard eligible() else { return false }
         switch parked {
         case .hidden:
-            system.unhide(pid: window.pid)
-            let back = lock.withLock { () -> [CGWindowID] in
-                let ids = registry.values.filter { $0.pid == window.pid && $0.parked == .hidden }.map(\.id)
-                for id in ids { registry[id]?.parked = nil }
-                return ids
-            }
-            for id in back { onParked(id, "shown") }
+            guard system.unhide(pid: window.pid) else { return false }
         case .minimized:
-            _ = system.minimize(window, false)
-            lock.withLock { registry[id]?.parked = nil }
-            onParked(id, "shown")
+            guard system.minimize(window, false) else { return false }
+        case .space:
+            guard system.windows().contains(where: { $0.id == id && $0.onScreen })
+                    || spaces()?.move(window, away: false, owned: [], limit: 0, allowed: eligible) == true else { return false }
         }
-        used(id)
+        shown(id)
         return true
+    }
+
+    func shown(_ id: CGWindowID) {
+        let changed = lock.withLock {
+            guard registry[id]?.parked != nil else { return false }
+            registry[id]?.parked = nil
+            return true
+        }
+        if changed { used(id); onParked(id, "shown") }
     }
 
     /// The bar's Show: every tucked-away window comes back.
     @discardableResult
     func showAll() -> Int {
         let tucked = parked
-        for window in tucked { unpark(window.id) }
-        return tucked.count
+        return tucked.filter { unpark($0.id) }.count
     }
 
     /// The session ended: "hide" tucks away every window it opened (overriding the setting when the agent
@@ -266,13 +342,8 @@ final class HandsDesktop: @unchecked Sendable {
         if (tidy ?? settings.onEnd) == "hide" {
             let live = system.windows()
             let showing = Set(live.filter(\.onScreen).map(\.id))
-            var hiddenApps = Set<pid_t>()
-            for window in all where window.tidy && window.parked == nil && showing.contains(window.id) && !system.busy(window) {
-                if hiddenApps.contains(window.pid) { hidden += 1; continue }
-                if let how = park(window, mode: settings.park, live: live, keep: []) {
-                    hidden += 1
-                    if how == .hidden { hiddenApps.insert(window.pid) }
-                }
+            for window in all where window.tidy && window.parked == nil && showing.contains(window.id) {
+                if park(window, mode: settings.park, allowed: { true }) != nil { hidden += 1 }
             }
         }
         lock.withLock {
@@ -284,7 +355,7 @@ final class HandsDesktop: @unchecked Sendable {
 }
 
 /// The real desktop: the window server's list, Accessibility for minimizing, and NSRunningApplication for hiding.
-/// Public APIs only; nothing here moves a window to another Space or closes one.
+/// Optional Space placement is handled separately by HandsSpaces. Nothing here closes a window.
 final class HandsDesktopMac: HandsDesktopSystem {
     func windows() -> [HandsDesktopWindow] {
         HandsWindows.rows(CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)).compactMap { row in
@@ -306,26 +377,44 @@ final class HandsDesktopMac: HandsDesktopSystem {
 
     func busy(_ window: HandsAgentWindow) -> Bool {
         HandsMacExecutor.onOwner(window.pid) {
-            guard let element = HandsWindows.element(for: window.id, pid: window.pid) else { return false }
+            guard let element = HandsWindows.element(for: window.id, pid: window.pid) else { return true }
             if let sheets = HandsAX.attribute(element, "AXSheets") as? [AXUIElement], !sheets.isEmpty { return true }
             let app = AXUIElementCreateApplication(window.pid)
             HandsAX.setTimeout(app)
-            let windows = HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-            return windows.contains { HandsAX.string($0, kAXSubroleAttribute) == "AXDialog" || HandsAX.attribute($0, kAXModalAttribute) as? Bool == true }
+            guard let windows = HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return true }
+            return windows.contains {
+                ["AXDialog", "AXSystemDialog"].contains(HandsAX.string($0, kAXSubroleAttribute) ?? "")
+                    || HandsAX.attribute($0, kAXModalAttribute) as? Bool == true
+            }
         }
     }
 
     func hide(pid: pid_t) -> Bool {
         guard pid != getpid(), let app = NSRunningApplication(processIdentifier: pid) else { return false }
-        return app.hide()
+        return app.hide() && waitForChange { app.isHidden }
     }
 
-    func unhide(pid: pid_t) { NSRunningApplication(processIdentifier: pid)?.unhide() }
+    func unhide(pid: pid_t) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+        return !app.isHidden || (app.unhide() && waitForChange { !app.isHidden })
+    }
+
+    private func waitForChange(_ check: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(0.45)
+        repeat {
+            if check() { return true }
+            Thread.sleep(forTimeInterval: 0.025)
+        } while Date() < deadline
+        return false
+    }
 
     func minimize(_ window: HandsAgentWindow, _ on: Bool) -> Bool {
-        HandsMacExecutor.onOwner(window.pid) {
-            guard let element = HandsWindows.element(for: window.id, pid: window.pid) else { return false }
-            return AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, on ? kCFBooleanTrue : kCFBooleanFalse) == .success
+        guard let element = HandsMacExecutor.onOwner(window.pid, { HandsWindows.element(for: window.id, pid: window.pid) }),
+              HandsMacExecutor.onOwner(window.pid, {
+                  AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, on ? kCFBooleanTrue : kCFBooleanFalse) == .success
+              }) else { return false }
+        return waitForChange {
+            HandsMacExecutor.onOwner(window.pid) { HandsAX.attribute(element, kAXMinimizedAttribute) as? Bool == on }
         }
     }
 }

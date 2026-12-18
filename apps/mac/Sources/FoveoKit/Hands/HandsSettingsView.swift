@@ -363,9 +363,9 @@ struct HandsSettingsView: View {
         let desktop = model.snapshot.desktop
         SettingsGroup("Tidy desktop") {
             SettingsToggle("Keep agent windows tidy",
-                           detail: "Windows an agent opens are tucked away when there are too many. Your own windows are never touched.",
+                           detail: "Only windows opened through Hands count. Windows opened elsewhere stay where they are.",
                            isOn: Binding(get: { desktop.tidy }, set: { on in model.setDesktop { $0.tidy = on } }))
-            SettingsRow("Agent windows on screen", detail: "On each display, at once") {
+            SettingsRow("Agent windows on screen", detail: "Per display on each desktop") {
                 Picker("Agent windows on screen", selection: Binding(get: { desktop.maxVisible }, set: { value in model.setDesktop { $0.maxVisible = value } })) {
                     Text("1").tag(1)
                     Text("2").tag(2)
@@ -376,7 +376,7 @@ struct HandsSettingsView: View {
             }
             .disabled(!desktop.tidy)
             SettingsRow("Tuck extra windows away by", detail: desktop.park == "auto"
-                        ? "Hiding the app when all its windows are the agent's, otherwise minimizing"
+                        ? "An available desktop with yabai, otherwise hide or minimize"
                         : "Minimizing them to the Dock") {
                 Picker("Tuck extra windows away by", selection: Binding(get: { desktop.park }, set: { value in model.setDesktop { $0.park = value } })) {
                     Text("Automatic").tag("auto")

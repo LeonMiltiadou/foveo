@@ -788,7 +788,18 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let enabled = current["enabled"] as? Bool ?? false
         let browsers = list.filter { $0.string("surface") == "browser" && $0["connected"] as? Bool == true }.count
         let macs = list.filter { $0.string("surface") == "mac" && $0["connected"] as? Bool == true }.count
+        let inventory = executorOrder.compactMap { executors[$0] }.filter(\.connected).flatMap(\.liveTargets)
+        let windows = inventory.filter { $0.string("surface") == "mac" }
+        let managed = windows.filter { ["launched", "opened"].contains($0.string("agent")) }
         var mac: JSONObject = ["available": enabled && macs > 0, "executors": macs]
+        if macs > 0 {
+            mac["desktop"] = [
+                "visible": managed.filter { $0["on_screen"] as? Bool == true }.count,
+                "borrowed": windows.filter { $0.string("agent") == "borrowed" }.count,
+                "tucked": managed.filter { !$0.string("parked").isEmpty }.count,
+                "other_space": managed.filter { $0.string("parked") == "space" }.count,
+            ]
+        }
         if macs == 0 { mac["reason"] = "Turn on Hands in Foveo for Mac (Hands in the sidebar) and grant Accessibility." }
         let plan = active ?? planOrder.reversed().compactMap { plans[$0] }.first { $0.status != "previewed" }
         var out: JSONObject = [
@@ -798,7 +809,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             "enabled": enabled,
             "surfaces": ["browser": ["available": enabled && browsers > 0, "executors": browsers], "mac": mac] as JSONObject,
             "executors": list,
-            "targets": executorOrder.compactMap { executors[$0] }.filter(\.connected).flatMap(\.liveTargets).filter {
+            "targets": inventory.filter {
                 includeHidden || $0.string("surface") != "mac" || $0["on_screen"] as? Bool != false
             },
             "person_busy": active?.status == "paused_by_user" || session?.string("state") == "paused" || macExecutors.contains { ($0.local as? HandsMacExecutor)?.personBusy ?? ($0.busyUntil > Date()) },
