@@ -716,6 +716,8 @@ struct HandsTests {
         let web = try #require(results["web-url"])
         #expect(web["error"] == nil, "\(web)")
         #expect(web["web_found"] as? Bool == true, "\(web)")
+        #expect(web["frozen"] as? Int == 1 && web.string("stall") == "app_not_responding", "\(web)")
+        #expect(web["thawed"] as? Bool == true && web.string("resume") == "done", "\(web)")
         // The address changed 0.7 s after the press: the check waited for it.
         #expect(web.string("url_status") == "done", "\(web)")
         #expect((web["url_ms"] as? Int ?? 0) >= 600, "\(web)")
@@ -799,6 +801,21 @@ struct HandsTests {
         }
         #expect(docs.string("sheet") == "focus_elsewhere" && docs.string("sheet_value") == "sheet", "\(docs)")
         #expect(docs["a_extra"] as? Int == 0 && docs["b_extra"] as? [String] == [] && docs["b_kept"] as? Bool == true, "\(docs)")
+    }
+
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2)))
+    func nativeControlsReportWhatTheyActuallyReceived() async throws {
+        let all = try await lab(["controls"])
+        let result = try #require(all["controls"])
+        #expect(result["long"] as? Bool == true, "\(result)")
+        #expect(result.string("received0") == "1234👩‍💻" && result.string("status0") == "done", "\(result)")
+        #expect(result.string("received1") == "124👩‍💻" && result.string("reason1") == "fill_unverified", "\(result)")
+        for pass in 0...1 { #expect(result["packets\(pass)"] as? [String] == ["1", "2", "3", "4", "👩‍💻"], "\(result)") }
+        #expect(result["discover"] as? Bool == true && result["preview_count"] as? Int == 0, "\(result)")
+        #expect(result["skip_asked"] as? Int == 1 && result["skip_count"] as? Int == 0, "\(result)")
+        #expect(result["allow_asked"] as? Int == 1 && result["allow_count"] as? Int == 1, "\(result)")
+        #expect(result.string("changed") == "target_changed" && result["changed_count"] as? Int == 1, "\(result)")
+        #expect(result.string("outside") == "not_visible" && result.string("visible") == "done", "\(result)")
     }
 
     @Test func rehearsalNeverEndsWithABareCode() {

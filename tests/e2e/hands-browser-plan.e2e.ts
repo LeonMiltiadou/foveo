@@ -122,7 +122,7 @@ test('open goes to another page on the same site and its check runs on the page 
     intent: 'Go back to the order form', request_id: 'plan-open-fail', pace: 'fast',
     steps: [{ do: 'open', url: rig.lab.url('form.html'), expect: { text: 'This text is on no page' } }],
   });
-  expect(failed.json).toMatchObject({ status: 'stopped', reason: 'expect_failed' });
+  expect(failed.json).toMatchObject({ ok: false, status: 'stopped', reason: 'expect_failed' });
   await expect(page).toHaveURL(rig.lab.url('form.html'));
   await page.close();
 });

@@ -29,7 +29,17 @@ if arguments.first == "--serve-web", arguments.count == 2 {
         }
     }
     DispatchQueue.global().async {
-        _ = FileHandle.standardInput.readDataToEndOfFile()
+        // A test can stall only this helper's main thread. Signal exactly when AX
+        // stops responding and when the same window is ready again.
+        while let byte = FileHandle.standardInput.readData(ofLength: 1).first {
+            if byte == 1 {
+                DispatchQueue.main.sync {
+                    FileHandle.standardOutput.write(Data([1]))
+                    Thread.sleep(forTimeInterval: 6)
+                    FileHandle.standardOutput.write(Data([2]))
+                }
+            }
+        }
         exit(0)
     }
     app.run()

@@ -813,6 +813,105 @@ package enum HandsLabHarness {
         return out
     }
 
+    private final class Readout: NSView {
+        override var acceptsFirstResponder: Bool { true }
+    }
+
+    @MainActor
+    private static func controls(_ lab: HandsLab, _ executor: HandsMacExecutor, _ sink: Sink) async throws -> JSONObject {
+        var out = JSONObject()
+        let long = String(repeating: "x", count: 739)
+        executor.receive(command(lab, [["do": "fill", "target": target("textbox", "Name"), "text": long]]))
+        let fill = try await sink.next()
+        out["long"] = fill.string("status") == "done" && lab.name.stringValue == long
+        let display = Readout(frame: CGRect(x: 0, y: 0, width: 350, height: 150))
+        display.setAccessibilityElement(true)
+        display.setAccessibilityRole(.staticText)
+        display.setAccessibilityLabel("Display")
+        display.setAccessibilityValue("")
+        let panel = NSView(frame: display.frame)
+        panel.addSubview(display)
+        let host = try await window("Display", panel, size: panel.frame.size)
+        defer { dismiss(host) }
+        host.makeFirstResponder(display)
+        let id = CGWindowID(host.windowNumber)
+        var received = "", packets = [String]()
+        var drop = false
+        executor.inputOverride = { event, _ in
+            guard event.type == .keyDown else { return }
+            MainActor.assumeIsolated {
+                var chars = [UniChar](repeating: 0, count: 64), length = 0
+                event.keyboardGetUnicodeString(maxStringLength: chars.count, actualStringLength: &length, unicodeString: &chars)
+                let packet = String(decoding: chars.prefix(length), as: UTF16.self)
+                packets.append(packet)
+                if let first = packet.first, !drop || first != "3" { received.append(first) }
+                display.setAccessibilityValue(received)
+            }
+        }
+        defer { executor.inputOverride = nil; sink.onEvent = nil }
+        for pass in 0...1 {
+            drop = pass == 1
+            received = ""
+            display.setAccessibilityValue(received)
+            packets = []
+            executor.receive(command(window: id, plan: "digits\(pass)", [["do": "type", "text": "1234👩‍💻"]]))
+            let result = try await sink.next()
+            out["received\(pass)"] = received
+            out["packets\(pass)"] = packets
+            out["status\(pass)"] = result.string("status")
+            out["reason\(pass)"] = result.string("reason")
+        }
+
+        let bar = NSApp.mainMenu ?? NSMenu()
+        NSApp.mainMenu = bar
+        if bar.items.isEmpty { bar.addItem(withTitle: "Lab", action: nil, keyEquivalent: "").submenu = NSMenu() }
+        let root = bar.addItem(withTitle: "Format", action: nil, keyEquivalent: "")
+        let format = NSMenu(title: "Format")
+        format.autoenablesItems = false
+        root.submenu = format
+        let counter = MenuCounter()
+        let choice = format.addItem(withTitle: "Mark Sample", action: #selector(MenuCounter.copyItem), keyEquivalent: "")
+        choice.target = counter
+        defer { bar.removeItem(root) }
+        let menuStep: JSONObject = ["do": "menu", "path": ["Format", "Mark Sample"]]
+        executor.receive(["id": "inspect", "kind": "look", "input": ["target": "window:\(id)", "menu_path": ["Format"]] as JSONObject])
+        out["discover"] = try await sink.next().string("outline").contains("Mark Sample")
+        out["preview_count"] = counter.copies
+        for phase in ["skip", "allow", "changed"] {
+            let asking = HandsAtomic(0)
+            sink.onEvent = { event in
+                if event.string("kind") == "decision.request" {
+                    executor.receive(["id": "d", "kind": "decide", "step": 1, "decision": "ask_human"])
+                }
+                if event.string("kind") == "step.asking" { asking.value = 1 }
+            }
+            var plan = command(window: id, plan: "menu_\(phase)", [menuStep])
+            plan["ask"] = [1]
+            executor.receive(plan)
+            try await waitFor(1) { asking.value == 1 }
+            if phase == "changed" { choice.title = "New Command" }
+            executor.answerPressed(phase == "skip" ? "skip" : "allow")
+            let result = try await sink.next()
+            out[phase] = result.string("reason")
+            out[phase + "_count"] = counter.copies
+            out[phase + "_asked"] = asking.value
+            sink.onEvent = nil
+        }
+        // An unreachable button with a real AX frame outside its window. A second
+        // visible button proves a named scroll can succeed without moving anything.
+        let item = NSButton(title: "Last item", target: nil, action: nil)
+        item.frame = CGRect(x: 12, y: 600, width: 130, height: 32)
+        panel.addSubview(item)
+        let scroll: JSONObject = ["do": "scroll", "target": target("button", "Last item")]
+        for here in [false, true] {
+            if here { item.setFrameOrigin(CGPoint(x: 12, y: 30)) }
+            executor.receive(command(window: id, plan: "row\(here)", [scroll]))
+            let result = try await sink.next()
+            out[here ? "visible" : "outside"] = here ? result.string("status") : result.string("reason")
+        }
+        return out
+    }
+
     // MARK: Safety and data integrity
 
     /// A web view for the safety-fill page, made by the lab host (which links WebKit; FoveoKit does not).
@@ -1539,6 +1638,22 @@ package enum HandsLabHarness {
         let never = try await sink.next()
         out["never_status"] = never.string("status")
         out["never_reason"] = never.string("reason")
+        let frozen = HandsAtomic(0)
+        sink.onEvent = { event in
+            guard event.string("kind") == "step.finished", event["step"] as? Int == 1 else { return }
+            input.fileHandleForWriting.write(Data([1]))
+            if reader.readData(ofLength: 1) == Data([1]) { frozen.value = 1 }
+        }
+        executor.receive(command(window: id, plan: "p_freeze", [["do": "wait", "ms": 1], ["do": "wait", "ms": 1]]))
+        let stalled = try await sink.next()
+        sink.onEvent = nil
+        out["frozen"] = frozen.value
+        out["stall"] = stalled.string("reason")
+        if frozen.value == 1 {
+            out["thawed"] = reader.readData(ofLength: 1) == Data([2])
+            executor.receive(command(window: id, plan: "p_resume", [["do": "assert", "expect": ["url": "#done"] as JSONObject]]))
+            out["resume"] = try await sink.next().string("status")
+        }
         return out
     }
 
@@ -1548,7 +1663,7 @@ package enum HandsLabHarness {
         if scenario == "rehearsal-untrusted" { return try await rehearsal(trusted: false) }
         let lab = try await lab()
         defer { lab.close() }
-        if ["reliability", "close", "look-quality", "safety-keys", "safety-fill"].contains(scenario) {
+        if ["reliability", "close", "look-quality", "safety-keys", "safety-fill", "controls"].contains(scenario) {
             NSApp.activate(ignoringOtherApps: true)
             lab.window.makeKeyAndOrderFront(nil)
             try await waitFor { NSApp.isActive && lab.window.isKeyWindow }
@@ -1722,6 +1837,7 @@ package enum HandsLabHarness {
         case "safety-menu":
             return try await safetyMenu(lab, executor, sink)
 
+        case "controls": return try await controls(lab, executor, sink)
         case "documents": return try await documents(executor, sink)
         case "safety-keys":
             return try await safetyKeys(lab, executor, sink)

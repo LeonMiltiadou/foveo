@@ -46,6 +46,7 @@ test('password, one-time code and card fields are a hard stop handed back to the
       ],
     });
     // A ref to a secure field is refused before the plan starts; a late-bound one stops on arrival.
+    expect(result.json).toMatchObject({ ok: false, reason: 'secure_field' });
     if (result.json.status === 'denied') {
       expect(result.json.steps.map((s: { status: string }) => s.status)).toEqual(['not_run', 'not_run', 'not_run']);
     } else {
