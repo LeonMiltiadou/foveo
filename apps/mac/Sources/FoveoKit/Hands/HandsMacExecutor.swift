@@ -24,7 +24,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     weak var sink: HandsExecutorSink?
     let gate = HandsGate()
     let takeover: HandsTakeover
-    private let synthetic = HandsSynthetic()
+    let synthetic = HandsSynthetic()
     private let refs = HandsRefs()
     private let refsLock = NSLock()
     private let lookQueue = DispatchQueue(label: "foveo.hands.mac.look", qos: .userInitiated)

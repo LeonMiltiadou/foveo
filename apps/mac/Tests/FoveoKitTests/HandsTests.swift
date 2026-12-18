@@ -382,7 +382,7 @@ struct HandsTests {
         #expect(line["dist"] as? Double == 9)
     }
 
-    @Test func typingChunksNeverSplitACharacter() {
+    @Test func typingChunksNeverSplitACharacter() throws {
         let text = "Hello 👋🏽 wörld " + String(repeating: "😀", count: 15) + " 🇬🇧 done"
         let chunks = HandsSynthetic.chunks(text)
         #expect(chunks.count == text.count && chunks.allSatisfy { !$0.isEmpty })
@@ -394,6 +394,21 @@ struct HandsTests {
         #expect(HandsSynthetic.parse("Meta+Shift+K")?.1 == [.maskCommand, .maskShift])
         #expect(HandsSynthetic.parse("Enter")?.0 == CGKeyCode(kVK_Return))
         #expect(HandsSynthetic.parse("Hyper+K") == nil)
+        // Inspect both halves even on systems where the browser consumes a shortcut's key-up.
+        let source = HandsSynthetic()
+        for chord in ["Meta+a", "Control+k"] {
+            let (code, flags) = try #require(HandsSynthetic.parse(chord))
+            for down in [true, false] {
+                let shortcut = try #require(source.key(code, down: down, flags: flags))
+                #expect(shortcut.flags == flags)
+            }
+            let pointer = try #require(source.mouse(.leftMouseDown, at: .zero))
+            #expect(pointer.flags.isEmpty)
+            for down in [true, false] {
+                let plain = try #require(source.unicode(Array("👩‍💻".utf16), down: down))
+                #expect(plain.flags.isEmpty)
+            }
+        }
     }
 
     // MARK: Real Accessibility on a real native window

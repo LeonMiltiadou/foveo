@@ -56,3 +56,7 @@ These offscreen Mac renders use sample data. The long goal exercises older clien
 ![Approval with the menu notice and countdown](images/hands-asking.png)
 
 In Mac CI only, ask the disposable editor to save with `Meta+S` and make a copy with `Shift+Meta+s`. Read both temporary files independently. Compare text after Undo and Redo, including letter case. In the WebKit helper with a painted password field hidden from Accessibility, ask for a window, a crop and a final proof. Expect the outline to work and each picture to be refused with a privacy explanation.
+
+### Typing after shortcuts (isolated Mac CI only)
+
+Start a disposable browser profile with extensions disabled and a local page that logs keydown, keyup and its input value. Use the Mac input path to select all with `Meta+a` and immediately type `tea`. Expect exactly `tea` in the page, with no modifiers on any of the six text events. Press `Control+k`, end the session, start another and type `xt` with no intervening key. Verify `teaxt` on the original page, with plain down and up events and no browser command. Close only the browser process started for the test and remove its temporary profile. Never use an existing profile or send a key to clear modifiers.
