@@ -509,6 +509,12 @@ try {
   const chordMac = await api('POST', '/v1/hands/plans', tokens.run, desktop(chords.map((key) => ({ do: 'key', key }))));
   assert.deepEqual(chordMac.body.steps.map((s) => s.tier), chords.map(() => 'submit'), JSON.stringify(chordMac.body));
   assert.equal(chordMac.body.verdict, 'needs_decision');
+  for (const target of ['mac', 'tab:7']) {
+    const keys = ['Meta+S', 'Meta+s', 'Shift+Meta+s', 'Meta+Z', 'Meta+Shift+Z', 'Meta+Q'];
+    const preview = await api('POST', '/v1/hands/plans', tokens.run, desktop(keys.map((key) => ({ do: 'key', key })), { target }));
+    assert.deepEqual(preview.body.steps.map((s) => s.key), ['Meta+s', 'Meta+s', 'Shift+Meta+s', 'Meta+z', 'Shift+Meta+z', 'Meta+q']);
+    assert.equal(preview.body.steps.at(-1).tier, 'submit');
+  }
   const plainKeys = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'key', key: 'Meta+c' }, { do: 'key', key: 'Shift+Tab' }]));
   assert.deepEqual(plainKeys.body.steps.map((s) => s.tier), ['write', 'write'], JSON.stringify(plainKeys.body));
   // expect.value reads a field, so it needs one: the step's own target or expect.target.

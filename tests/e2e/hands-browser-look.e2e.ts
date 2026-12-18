@@ -215,3 +215,67 @@ test('switching tabs and back during a proof discards it and releases the captur
   await page.close();
   await other.close();
 });
+
+test('shortcut effects distinguish Save, Duplicate, Undo and Redo without changing text case', async () => {
+  const page = await openLab(rig, 'form.html');
+  const field = page.getByRole('textbox', { name: 'Full name' });
+  await field.focus();
+  await page.evaluate(() => {
+    const input = document.activeElement as HTMLInputElement;
+    const log = document.createElement('output');
+    log.id = 'edits';
+    document.body.append(log);
+    const effects: string[] = [];
+    let undone = '';
+    input.addEventListener('keydown', (event) => {
+      if (!event.metaKey) return;
+      event.preventDefault();
+      if (event.key === 's' && !event.shiftKey) localStorage.setItem('saved', input.value);
+      if (event.key === 'S' && event.shiftKey) localStorage.setItem('copy', input.value);
+      if (event.key === 'z' && !event.shiftKey) { undone = input.value; input.value = ''; }
+      if (event.key === 'Z' && event.shiftKey) input.value = undone;
+      effects.push([event.key, input.value, localStorage.getItem('saved'), localStorage.getItem('copy')].join('/'));
+      log.textContent = effects.join(',');
+    });
+  });
+  const result = await tool(rig, 'hands_run', {
+    request_id: 'shortcut-effects', intent: 'Check the sample editor', pace: 'fast',
+    steps: [{ do: 'fill', target: { role: 'textbox', name: 'Full name' }, text: 'AbC' },
+      ...['Meta+S', 'Meta+Z', 'Shift+Meta+z', 'Meta+Shift+s'].map((key) => ({ do: 'key', key }))],
+  });
+  expect(result.json.status, result.text).toBe('done');
+  await expect(field).toHaveValue('AbC');
+  expect(await page.locator('#edits').textContent()).toBe('s/AbC/AbC/,z//AbC/,Z/AbC/AbC/,S/AbC/AbC/AbC');
+  await page.close();
+});
+
+test('an unstable page cannot supply a window, crop or proof while a password field appears', async () => {
+  const page = await openLab(rig, 'form.html');
+  const first = await tool(rig, 'hands_look', {});
+  const ref = refFor(first.text, /textbox "Full name"/);
+  await page.evaluate(() => {
+    const input = document.createElement('input');
+    input.type = 'password';
+    input.setAttribute('aria-hidden', 'true');
+    input.style.cssText = 'position:fixed;top:10px;left:10px;background:white;width:260px;height:80px';
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('[data-hands-capture]') || input.isConnected) return;
+      document.body.append(input);
+      requestAnimationFrame(() => input.remove());
+    });
+    observer.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-hands-capture'] });
+  });
+  for (const image of ['window', { crop: ref }]) {
+    const look = await tool(rig, 'hands_look', { image });
+    expect.soft(Boolean(imageOf(look.raw))).toBe(false);
+    expect.soft(look.text).toContain('No image');
+  }
+  const run = await tool(rig, 'hands_run', {
+    request_id: 'changing-field', intent: 'Check this sample', proof: 'final', steps: [{ do: 'wait', ms: 20 }],
+  });
+  expect(run.json.status).toBe('done');
+  expect(Boolean(imageOf(run.raw))).toBe(false);
+  expect(run.json.proof_error).toBeTruthy();
+  await expect(page.locator('[data-hands-capture]')).toHaveCount(0);
+  await page.close();
+});
