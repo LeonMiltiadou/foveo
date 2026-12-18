@@ -841,6 +841,8 @@ export type SessionResult = {
   agent_windows?: number;
   /** Windows of the session the end tucked away */
   hidden?: number;
+  /** True only if the exact window active before Mac work is frontmost at session end */
+  returned?: boolean;
 };
 
 /** The executor's answer to one command. result is checked against LookResult, PreviewResult, RunResult or SessionResult by command kind. */

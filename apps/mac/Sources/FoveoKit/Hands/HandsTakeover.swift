@@ -42,6 +42,7 @@ final class HandsGate: @unchecked Sendable {
     let acting = HandsAtomic(0)
     let lastEsc = HandsAtomic(0)
     private let lastInput = HandsAtomic(0)
+    var inputStamp: Int64 { lastInput.value }
     var recentInput: Bool {
         let last = lastInput.value
         return last > 0 && HandsClockNs.now() - last < 2_000_000_000

@@ -1421,6 +1421,140 @@ package enum HandsLabHarness {
         return out
     }
 
+    /// Same-named windows in one process. Inspect AppKit's actual key window
+    /// independently of the Accessibility focus and of the executor's report.
+    @MainActor
+    private static func handback(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> JSONObject {
+        let other = try await agentWindow("Chat", at: -80)
+        let editor = NSTextView(frame: CGRect(x: 0, y: 0, width: 400, height: 200))
+        editor.string = "work"
+        let work = try await window("Work", editor, size: editor.frame.size)
+        let home = try await agentWindow("Chat", at: 80)
+        let panel = NSPanel(contentRect: CGRect(x: 200, y: 80, width: 210, height: 100),
+                            styleMask: [.titled, .utilityWindow, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isFloatingPanel = true
+        panel.title = "Accessory"
+        panel.level = .normal
+        panel.isReleasedWhenClosed = false
+        HandsGuard.allowOwn(CGWindowID(panel.windowNumber), true)
+        defer { for item in [other, work, home, panel] { dismiss(item) } }
+        NSApp.activate(ignoringOtherApps: true)
+        home.makeKeyAndOrderFront(nil)
+        try await waitFor { NSApp.isActive && home.isKeyWindow }
+        executor.labWindowFocus = true
+        let workID = work.windowNumber
+        let panelID = panel.windowNumber
+        let withPanel = HandsAtomic(0)
+        let panelInFront = HandsAtomic(0)
+        let openDocument: @MainActor @Sendable () -> Void = {
+            guard work.attachedSheet == nil else { return }
+            work.makeKeyAndOrderFront(nil)
+            work.makeFirstResponder(editor)
+            if withPanel.value == 1 { panel.order(.above, relativeTo: workID) }
+        }
+        func focused(_ window: NSWindow) -> Bool {
+            guard window.isKeyWindow, NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid(),
+                  let current = HandsAX.focusedWindow(pid: getpid()) else { return false }
+            return HandsAX.windowID(current) == CGWindowID(window.windowNumber)
+        }
+        executor.opener = HandsOpener(
+            find: { _ in HandsApps.Found(url: Bundle.main.bundleURL, bundle: "local.foveo.sample", name: "Sample") },
+            app: { _ in
+                DispatchQueue.main.sync { openDocument() }
+                if withPanel.value == 1 {
+                    // AppKit's orderedWindows can omit panels. Require the
+                    // actual front-to-back list used for document discovery.
+                    let deadline = Date().addingTimeInterval(2)
+                    repeat {
+                        let shown = HandsWindows.list().filter { $0.pid == getpid() && $0.onScreen }
+                        let order = shown.map { Int($0.id) }.filter { $0 == workID || $0 == panelID }
+                        if order == [panelID, workID] { panelInFront.value = 1; break }
+                        Thread.sleep(forTimeInterval: 0.02)
+                    } while Date() < deadline
+                }
+                return .success([getpid()])
+            }, url: { _ in .failure(.init(code: "live_input_off")) }, running: { _ in true })
+        var keys = [Int]()
+        executor.inputOverride = { event, _ in
+            MainActor.assumeIsolated {
+                guard event.type == .keyDown else { return }
+                keys.append(NSApp.keyWindow?.windowNumber ?? -1)
+                if let view = NSApp.keyWindow?.firstResponder as? NSTextView { view.selectAll(nil) }
+            }
+        }
+        defer { executor.inputOverride = nil; sink.onEvent = nil }
+        var out: JSONObject = [:]
+        func end() async throws -> Bool {
+            executor.receive(["id": "end", "kind": "session", "op": "end"])
+            return try await sink.next()["returned"] as? Bool == true
+        }
+        func run(_ name: String, ask: Bool) {
+            var steps: [JSONObject] = [["do": "open", "app": "Sample"]]
+            if ask { steps.append(["do": "key", "key": "Meta+a"]) }
+            executor.receive(["id": name, "kind": "run", "plan_id": name, "approval": "builtin", "ask": ask ? [2] : [],
+                              "plan": ["target": "mac", "intent": "Select sample text", "pace": "fast",
+                                       "finish": "none", "steps": steps] as JSONObject])
+        }
+        for phase in ["allow", "switch"] {
+            home.makeKeyAndOrderFront(nil)
+            try await waitFor { focused(home) }
+            out[phase + "_ready"] = focused(home)
+            editor.setSelectedRange(NSRange(location: 0, length: 0))
+            let asking = HandsAtomic(0)
+            sink.onEvent = { event in
+                if event.string("kind") == "decision.request" {
+                    executor.receive(["id": "d", "kind": "decide", "step": 2, "decision": "ask_human"])
+                }
+                if event.string("kind") == "step.asking" { asking.value = 1 }
+            }
+            run(phase, ask: true)
+            try await waitFor { asking.value == 1 }
+            out[phase + "_asked"] = asking.value == 1
+            out[phase + "_ask"] = asking.value == 1 && home.isKeyWindow
+            if phase == "switch" {
+                other.makeKeyAndOrderFront(nil)
+                try await waitFor { other.isKeyWindow }
+            }
+            executor.answerPressed("allow")
+            let reply = try await sink.next()
+            out[phase + "_work"] = firstStep(reply).string("target") == "window:\(workID)"
+            out[phase + "_status"] = reply.string("status")
+            out[phase + "_reason"] = reply.string("reason")
+            if reply.string("reason") == "focus_elsewhere" {
+                out[phase + "_detail"] = String(reply.string("context").prefix(130))
+            }
+            out[phase + "_selection"] = editor.selectedRange().length
+            out[phase + "_front"] = phase == "allow" ? home.isKeyWindow : other.isKeyWindow
+            out[phase + "_returned"] = try await end()
+        }
+        out["work_only"] = keys == [workID]
+        sink.onEvent = nil
+        home.makeKeyAndOrderFront(nil)
+        try await waitFor { focused(home) }
+        withPanel.value = 1
+        run("panel", ask: false)
+        let opened = try await sink.next()
+        out["panel_reason"] = opened.string("reason")
+        out["panel_in_front"] = panelInFront.value == 1
+        out["document"] = firstStep(opened).string("target") == "window:\(workID)"
+        out["after_open"] = home.isKeyWindow
+        panel.orderOut(nil)
+        home.orderOut(nil)
+        work.makeKeyAndOrderFront(nil)
+        out["lost"] = try await end()
+        out["no_substitute"] = work.isKeyWindow
+        withPanel.value = 0
+        let sheet = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 80),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        work.beginSheet(sheet, completionHandler: nil)
+        defer { work.endSheet(sheet); sheet.orderOut(nil) }
+        try await waitFor { work.attachedSheet === sheet && sheet.isVisible }
+        run("modal", ask: false)
+        out["modal"] = try await sink.next().string("reason")
+        return out
+    }
+
     /// Meta+w and the Close button close the plan's window cleanly: ok, confirmed, closed, and the plan has no
     /// window after it.
     @MainActor
@@ -1951,6 +2085,9 @@ package enum HandsLabHarness {
         case "documents": return try await documents(executor, sink)
         case "safety-keys":
             return try await safetyKeys(lab, executor, sink)
+
+        case "handback":
+            return try await handback(executor, sink)
 
         case "desktop":
             return try await desktop(executor, sink)

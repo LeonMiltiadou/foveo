@@ -9,7 +9,7 @@ struct HandsPillActions {
     var stop: () -> Void = {}
     var end: () -> Void = {}
     var answer: (String) -> Void = { _ in }
-    var back: (String) -> Void = { _ in }
+    var back: () -> Void = {}
     var holdNewPlans: (Bool) -> Void = { _ in }
     var showTucked: () -> Void = {}
     var switchSpace: () -> Void = {}
@@ -110,7 +110,7 @@ struct HandsBarView: View {
                         .buttonStyle(.plain).help("Switch to \(app) on another desktop")
                 }
                 if let back = snapshot.backTo {
-                    Button { actions.back(back) } label: { Image(systemName: "arrow.uturn.backward") }
+                    Button(action: actions.back) { Image(systemName: "arrow.uturn.backward") }
                         .buttonStyle(.plain).help("Back to \(back)")
                 }
             }
