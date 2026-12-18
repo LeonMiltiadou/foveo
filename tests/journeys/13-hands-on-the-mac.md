@@ -82,3 +82,7 @@ In the isolated Mac CI browser with default accessibility settings and extension
 ## Approval deadlines
 
 In the silent Mac lab, let an action and an ask-first app request expire. Send a late Allow, then answer a different question with a stale identifier. Verify neither action ran. Check that Pause still waits for Resume and does not answer the question.
+
+## Application menus and pending decisions
+
+On the Mac CI runner open a temporary TextEdit document. Preview and switch both ways between Wrap to Page and Wrap to Window. Send each command once. Require title_changed and check the opposite choice with a fresh menu read after each switch, with no approval and unchanged file contents. With a disposable browser in front, inspect that document’s Format menu and verify the browser stays in front. In the lab app check that a matching label still asks, and skip Quit after checking that the card describes all windows and unsaved work. In the input-isolated lab, also skip the logout shortcut and verify its distinct warning. Neither shortcut should be sent.

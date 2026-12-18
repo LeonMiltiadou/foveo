@@ -1387,7 +1387,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private func look(_ input: JSONObject, agent: String? = nil) throws -> JSONObject {
         report(.touch(agent: agent))
-        let bound = try bind(input["target"] as? String, bringForward: false, reading: true)
+        let bound = try bind(input["target"] as? String, bringForward: false, reading: input["menu_path"] == nil)
         noteUse(bound, acting: false)
         report(.looking(app: bound.app, planning: false, agent: agent))
         defer { report(.lookDone) }
@@ -1405,8 +1405,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if let path = input["menu_path"] as? [String] {
             guard scope == nil, input["find"] == nil, !pictureOnly else { throw Failure(code: "invalid_input") }
             let items = try Self.onOwner(bound.pid) { () -> HandsApplicationMenu.Items in
-                guard keyboardWindow(bound) else { return .failure(Failure(code: "focus_elsewhere")) }
-                return HandsApplicationMenu.choices(pid: bound.pid, path: path)
+                guard menuWindow(bound) else { return .failure(Failure(code: "focus_elsewhere")) }
+                let choices = HandsApplicationMenu.choices(pid: bound.pid, path: path)
+                guard menuWindow(bound) else { return .failure(Failure(code: "focus_elsewhere")) }
+                return choices
             }.get()
             let lines = items.map { $0.name + ($0.children.isEmpty ? "" : " ›") + ($0.enabled ? "" : " (disabled)") }
             let text = lines.joined(separator: "\n")
@@ -1763,6 +1765,36 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private static let typing: Set<String> = ["fill", "type", "key", "select", "select_text"]
 
+    /// A matching label in a different app, including a lookalike bundle,
+    /// never earns the document layout exception. Keep ask-first policy intact.
+    private func menuTier(_ step: JSONObject, in bound: Bound) -> String {
+        guard HandsRules.layoutMenu(step, in: bound.bundle),
+              let app = NSRunningApplication(processIdentifier: bound.pid),
+              app.bundleIdentifier == bound.bundle, app.bundleURL?.path == "/System/Applications/TextEdit.app" else { return "submit" }
+        return "write"
+    }
+
+    /// TextEdit can accept AXPress before it updates the Format menu. Read the
+    /// same document's menu again, never press again to find out what happened.
+    private func layoutResult(_ step: JSONObject, in bound: Bound) -> Outcome {
+        guard let path = step["path"] as? [String], let original = path.last else { return Outcome(effect: "sent") }
+        let parent = Array(path.dropLast())
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(1)
+        while clock.now < deadline, gate.isRunning, keyboardWindow(bound) {
+            guard case .success(let choices) = HandsApplicationMenu.choices(pid: bound.pid, path: parent) else { break }
+            let layouts = choices.filter { item in
+                HandsRules.layoutMenu(["do": "menu", "path": parent + [item.name]], in: bound.bundle)
+            }
+            if layouts.count == 1, let next = layouts.first, next.name != original, next.enabled,
+               next.children.isEmpty, !next.childrenFailed, keyboardWindow(bound), gate.isRunning {
+                return Outcome(effect: "confirmed", evidence: "title_changed")
+            }
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+        return Outcome(effect: "sent")
+    }
+
     private func tier(_ step: JSONObject, _ node: HandsNode?) -> String {
         if node?.secure == true, Self.typing.contains(step.string("do")) || step.string("do") == "focus" { return "blocked" }
         // The name, and everything else the control says it is (title, description, tooltip).
@@ -1798,8 +1830,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if verb == "menu" {
                 var entry: JSONObject = ["i": index + 1, "resolved": "late", "tier": "submit",
                                          "name": HandsAX.cap(HandsApplicationMenu.title(step))]
-                if let bound, case .failure(let failure) = Self.onOwner(bound.pid, { HandsApplicationMenu.item(pid: bound.pid, step: step) }),
-                   failure.code == "not_found" { entry["missing"] = true }
+                if let bound, !steps.prefix(index).contains(where: { $0.string("do") == "open" }) {
+                    switch Self.onOwner(bound.pid, { HandsApplicationMenu.item(pid: bound.pid, step: step) }) {
+                    case .success:
+                        entry["resolved"] = "now"
+                        entry["tier"] = menuTier(step, in: bound)
+                    case .failure(let failure):
+                        if failure.code == "not_found" { entry["missing"] = true }
+                    }
+                }
                 return entry
             }
             if Self.pointerVerbs.contains(verb) {
@@ -1978,12 +2017,21 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
     }
 
+    static let quitReason = "Quitting closes all windows in this app. Check for unsaved work in other windows first."
+
+    private static func quitsApp(_ step: JSONObject) -> Bool {
+        if step.string("do") == "key" { return HandsRules.chord(step.string("key")) == "Meta+q" }
+        guard step.string("do") == "menu", let path = step["path"] as? [String], path.count == 2 else { return false }
+        return path[1] == "Quit " + path[0]
+    }
+
     /// What a question in the pill is about, as a short phrase: "press Enter in Notes".
     private func askWhat(_ step: JSONObject, _ name: String?, app: String) -> String {
         if Self.pointerVerbs.contains(step.string("do")) {
             let what = (name ?? "").isEmpty ? "a control" : "\"\(HandsAX.clean(name ?? "", 40))\""
             return "press \(what) in \(app)"
         }
+        if Self.quitsApp(step) { return "quit \(HandsAX.clean(app, 60))" }
         if step.string("do") == "menu" { return "choose \(HandsApplicationMenu.title(step)) in \(HandsAX.clean(app, 60))" }
         let what = label(step, name).replacingOccurrences(of: "Clicking", with: "press").replacingOccurrences(of: "Pressing", with: "press")
         return "\(what.prefix(1).lowercased() + what.dropFirst()) in \(app)"
@@ -1991,8 +2039,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// Why a step asks first, in one sentence. `returnWhy`: what a Return key would do here, if it sends.
     private func askWhy(_ step: JSONObject, _ node: HandsNode?, pointerSubmit: String?, returnWhy: String?, hubAsked: Bool) -> String {
+        if Self.quitsApp(step) { return Self.quitReason }
         if step.string("do") == "menu" { return "Menu commands can change this document or the whole app. Check the command before allowing it." }
         if let returnWhy { return returnWhy }
+        if step.string("do") == "key" {
+            let chord = HandsRules.chord(step.string("key"))
+            if chord == HandsRules.chord("Meta+Shift+q") { return "This shortcut can log you out and close all your apps." }
+            if chord.hasSuffix("+Delete") || chord.hasSuffix("+Backspace") { return "This shortcut can delete selected items. Check the selection first." }
+            if chord.hasSuffix("+Enter") && HandsRules.isSubmitChord(chord) { return "This shortcut can send or submit work. Check the destination first." }
+        }
         if pointerSubmit == "" { return "Foveo could not verify what is at this point. Check it before allowing." }
         if pointerSubmit != nil { return "This point may send, pay or delete. Check the target before allowing it." }
         if tier(step, node) == "submit" {
@@ -2469,7 +2524,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                HandsText.key(node.name).contains(HandsText.key(expected)), let menu = menuOpenedBy[n - 1] {
                 preApproved = Self.onOwner(bound.pid) { HandsAX.isInside(node.element, menu) }
             }
-            let lateSubmit = (node != nil && tier(step, node) == "submit" || pointerAt?.submit != nil || returnWhy != nil) && !ask.contains(n) && !preApproved
+            let resolvedTier = verb == "menu" ? bound.map { menuTier(step, in: $0) } ?? "submit" : tier(step, node)
+            let lateSubmit = (node != nil && resolvedTier == "submit" || pointerAt?.submit != nil || returnWhy != nil) && !ask.contains(n) && !preApproved
 
             // Send, delete, pay: ask first, saying which step, what it would do and why.
             let asks = (ask.contains(n) || lateSubmit || menuChoice != nil) && !preApproved
@@ -3025,6 +3081,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         guard let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
               !fresh.refuses, !fresh.secure else { return nil }
         return fresh
+    }
+
+    /// An inactive application's menu describes its current document, not every
+    /// window of that process. Reading never raises it or changes keyboard focus.
+    private func menuWindow(_ bound: Bound) -> Bool {
+        guard HandsWindows.sheetElements(of: bound.window).isEmpty else { return false }
+        let app = AXUIElementCreateApplication(bound.pid)
+        HandsAX.setTimeout(app)
+        guard let current = HandsAX.related(app, kAXFocusedWindowAttribute) ?? HandsAX.related(app, kAXMainWindowAttribute) else { return false }
+        return CFEqual(current, bound.window) && HandsAX.windowID(current) == bound.id
     }
 
     private func keyboardWindow(_ bound: Bound) -> Bool {
@@ -3731,6 +3797,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return Outcome(status: "failed", stop: result == .cannotComplete ? "app_not_responding" : "target_changed",
                                detail: "Check the command's effect before trying it again.")
             }
+            if menuTier(step, in: bound) == "write" { return layoutResult(step, in: bound) }
             return Outcome(effect: "sent")
         case "press":
             guard var node else { return Outcome(status: "failed", stop: "not_found") }

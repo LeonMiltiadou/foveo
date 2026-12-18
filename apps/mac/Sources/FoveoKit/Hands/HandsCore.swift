@@ -109,6 +109,13 @@ enum HandsCanonical {
 enum HandsRules {
     static let tierOrder = HandsValidator.rules["tierOrder"] as? [String] ?? []
     static let verbTiers = HandsValidator.rules["verbTiers"] as? [String: String] ?? [:]
+    private static let layoutMenus = HandsValidator.rules["layoutMenus"] as? [JSONObject] ?? []
+
+    static func layoutMenu(_ step: JSONObject, in bundle: String) -> Bool {
+        guard step.string("do") == "menu", let path = step["path"] as? [String] else { return false }
+        return layoutMenus.contains { $0.string("bundle") == bundle && $0["path"] as? [String] == path }
+    }
+
     static let submitWords = Set(HandsValidator.rules["submitWords"] as? [String] ?? [])
     static let submitWordVerbs = Set(HandsValidator.rules["submitWordVerbs"] as? [String] ?? [])
     static let submitKeys = Set(HandsValidator.rules["submitKeys"] as? [String] ?? [])
@@ -151,9 +158,10 @@ enum HandsRules {
 
     /// The tier the rules give a step before any executor looks at the page or window. `surface` is the
     /// plan's binding surface; unknown, a submit key counts as submit.
-    static func ruleTier(_ step: JSONObject, policy: JSONObject, surface: String? = nil) -> String {
+    static func ruleTier(_ step: JSONObject, policy: JSONObject, surface: String? = nil, menuBundle: String? = nil) -> String {
         let verb = step.string("do")
         if verb == "menu", surface != "mac" { return "blocked" }
+        if let menuBundle, layoutMenu(step, in: menuBundle) { return "write" }
         var tier = verbTiers[verb] ?? "write"
         if submitWordVerbs.contains(verb), words(targetLabel(step)).contains(where: submitWords.contains) {
             tier = maxTier(tier, "submit")

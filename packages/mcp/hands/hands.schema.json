@@ -32,6 +32,10 @@
       "stroke": "write",
       "select_text": "write"
     },
+    "layoutMenus": [
+      { "bundle": "com.apple.TextEdit", "path": ["Format", "Wrap to Page"] },
+      { "bundle": "com.apple.TextEdit", "path": ["Format", "Wrap to Window"] }
+    ],
     "submitWords": ["send", "submit", "pay", "buy", "purchase", "order", "checkout", "delete", "remove", "trash", "erase", "discard", "publish", "post", "transfer", "confirm", "approve"],
     "submitWordVerbs": ["press", "key", "toggle", "select"],
     "submitKeys": ["Enter"],
@@ -102,7 +106,7 @@
     {
       "name": "hands_run",
       "title": "Run a short plan",
-      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Open Mac apps with an open step so Hands can tidy new windows. Reuse targets. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. For drawing, look first and set proof \"final\". An effect of \"sent\" means real pointer or key input went out without confirmation. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. On waiting or paused_by_user check status and wait for the person.",
+      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Open Mac apps with an open step so Hands can tidy new windows. Reuse targets. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. For drawing, look first and set proof \"final\". An effect of \"sent\" means real pointer or key input went out without confirmation. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. While waiting, use hands_look or preview for independent work. Check status before another run. On paused_by_user wait for the person.",
       "input": "RunInput",
       "scope": "hands:run"
     },
@@ -372,7 +376,7 @@
     },
     "MenuLabel": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]+$" },
     "MenuStep": {
-      "description": "Mac only. Choose an exact application menu path in the focused window. Requires approval.",
+      "description": "Mac only. Choose an exact application menu path in the focused window. Asks except for verified TextEdit wrapping commands when policy allows.",
       "type": "object",
       "properties": {
         "do": { "const": "menu" },
@@ -629,7 +633,7 @@
       "properties": {
         "target": { "$ref": "#/$defs/TargetId" },
         "scope": { "$ref": "#/$defs/Ref" },
-        "menu_path": { "type": "array", "items": { "$ref": "#/$defs/MenuLabel" }, "maxItems": 4, "description": "Mac only. List choices in the focused app menu without opening it. Use [] for menu bar labels." },
+        "menu_path": { "type": "array", "items": { "$ref": "#/$defs/MenuLabel" }, "maxItems": 4, "description": "Mac only. Read an app menu without activating it. The target must be that app's current window. Use [] for menu bar labels." },
         "find": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Only show elements whose name or text matches this (by match)" },
         "match": { "$ref": "#/$defs/Match" },
         "detail": { "type": "string", "enum": ["compact", "full", "image"], "default": "compact" },

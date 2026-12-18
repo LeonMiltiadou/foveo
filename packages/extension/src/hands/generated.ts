@@ -39,6 +39,22 @@ export const HANDS_RULES = {
     "stroke": "write",
     "select_text": "write"
   },
+  "layoutMenus": [
+    {
+      "bundle": "com.apple.TextEdit",
+      "path": [
+        "Format",
+        "Wrap to Page"
+      ]
+    },
+    {
+      "bundle": "com.apple.TextEdit",
+      "path": [
+        "Format",
+        "Wrap to Window"
+      ]
+    }
+  ],
   "submitWords": [
     "send",
     "submit",
@@ -425,7 +441,7 @@ export type Space = "normalized" | "window" | "image";
 
 export type MenuLabel = string;
 
-/** Mac only. Choose an exact application menu path in the focused window. Requires approval. */
+/** Mac only. Choose an exact application menu path in the focused window. Asks except for verified TextEdit wrapping commands when policy allows. */
 export type MenuStep = {
   do: "menu";
   path: MenuLabel[];
@@ -575,7 +591,7 @@ export type LookCrop = {
 export type LookInput = {
   target?: TargetId;
   scope?: Ref;
-  /** Mac only. List choices in the focused app menu without opening it. Use [] for menu bar labels. */
+  /** Mac only. Read an app menu without activating it. The target must be that app's current window. Use [] for menu bar labels. */
   menu_path?: MenuLabel[];
   /** Only show elements whose name or text matches this (by match) */
   find?: string;

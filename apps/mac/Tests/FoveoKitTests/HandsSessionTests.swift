@@ -611,6 +611,11 @@ enum HandsBarProofs {
                                         headsUp: "Heads-up: steps 2–3 couldn't be confirmed", progress: "4/5",
                                         deadline: Date().addingTimeInterval(9 * 60))
             }, false),
+            ("narrow-quit", with {
+                $0.state = .asking
+                $0.asking = HandsAsking(intent: "Finish reviewing the sample document", what: "quit TextEdit",
+                                        why: HandsMacExecutor.quitReason, progress: "3/3", deadline: Date().addingTimeInterval(45))
+            }, false),
             ("narrow-application-menu", with {
                 $0.state = .asking
                 $0.asking = HandsAsking(intent: "Change the format of the sample",

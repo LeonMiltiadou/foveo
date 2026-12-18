@@ -62,6 +62,7 @@ package enum HandsLabHarness {
             return true
         }
 
+        var lastQuestion: JSONObject { lock.withLock { events.last { $0.string("kind") == "step.asking" } ?? [:] } }
         var kinds: [String] { lock.withLock { events.map { $0.string("kind") } } }
 
         /// The next result, waited for on a plain thread (never the main one): for work done while a menu of
@@ -1095,6 +1096,31 @@ package enum HandsLabHarness {
         let preview = try await sink.next()
         out["tier"] = (preview["steps"] as? [JSONObject])?.first?.string("tier")
         out["preview_count"] = counter.copies
+        // This app is not TextEdit. Even an identical menu path must still ask.
+        let imitation = format.addItem(withTitle: "Wrap to Page", action: choice.action, keyEquivalent: "")
+        imitation.target = counter
+        let wrap: JSONObject = ["do": "menu", "path": ["Format", imitation.title]]
+        executor.receive(["id": "preview_wrap", "kind": "preview", "plan": ["target": "window:\(id)", "steps": [wrap]] as JSONObject])
+        out["untrusted_wrap"] = (try await sink.next()["steps"] as? [JSONObject])?.first?.string("tier")
+        format.removeItem(imitation)
+        sink.onEvent = { event in
+            if event.string("kind") == "decision.request" {
+                executor.receive(["kind": "decide", "step": 1, "decision": "ask_human"])
+            } else if event.string("kind") == "step.asking" {
+                executor.answerPressed("skip")
+            }
+        }
+        for (action, key) in [("quit", "Meta+q"), ("logout", "Meta+Shift+q")] {
+            var question = command(window: id, plan: action, [["do": "key", "key": HandsRules.chord(key)]])
+            question["ask"] = [1]
+            executor.receive(question)
+            let result = try await sink.next()
+            out[action + "_result"] = result.string("status")
+            out[action + "_step"] = firstStep(result).string("status")
+            out[action + "_why"] = sink.lastQuestion.string("why")
+            out[action + "_what"] = sink.lastQuestion.string("what")
+        }
+        sink.onEvent = nil
         choice.isEnabled = false
         executor.receive(command(window: id, plan: "disabled", [menuStep]))
         out["disabled"] = try await sink.next().string("reason")

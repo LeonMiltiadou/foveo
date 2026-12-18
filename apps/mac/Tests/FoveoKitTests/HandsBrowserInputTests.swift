@@ -512,6 +512,82 @@ struct HandsBrowserInputTests {
         }
     }
 
+    @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+                   "Temporary TextEdit document and disposable browser on the Mac runner only"), .timeLimit(.minutes(1)))
+    func wrappingAStandaloneDocumentAndReadingItsMenuInTheBackground() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Layout-\(UUID().uuidString).txt")
+        let original = String(repeating: "A line of sample text. ", count: 80)
+        try original.write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.addsToRecentItems = false
+        let existing = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").map(\.processIdentifier)
+        let editor = try await NSWorkspace.shared.open([file], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+                                                       configuration: configuration)
+        let pid = editor.processIdentifier
+        try #require(!existing.contains(pid) && editor.bundleIdentifier == "com.apple.TextEdit")
+        defer { if !editor.isTerminated { editor.terminate() } }
+        let ready = Date().addingTimeInterval(10)
+        var document: CGWindowID?
+        while Date() < ready, document == nil {
+            if editor.isActive, let focus = HandsAX.focusedWindow(pid: pid),
+               HandsAX.string(focus, kAXTitleAttribute)?.hasPrefix(file.deletingPathExtension().lastPathComponent) == true,
+               let number = HandsAX.windowID(focus),
+               HandsWindows.list().contains(where: { $0.pid == pid && $0.id == number && $0.onScreen }) {
+                document = number
+            } else { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        let id = try #require(document)
+        let target = "window:\(id)"
+        let executor = HandsMacExecutor(liveInput: false)
+        let sink = HandsLabHarness.Sink()
+        executor.sink = sink
+        sink.onEvent = { event in
+            // A regression must never hang this test or grant permission.
+            if event.string("kind") == "decision.request" {
+                executor.receive(["kind": "decide", "step": 1, "decision": "deny"])
+            }
+        }
+        func menu(_ reader: HandsMacExecutor) async throws -> String {
+            reader.receive(["id": "discover", "kind": "look", "input": ["target": target, "menu_path": ["Format"]] as JSONObject])
+            let result = try await sink.next()
+            try #require(result["error"] == nil, "\(result)")
+            return result.string("outline")
+        }
+        let choices = try await menu(executor)
+        let pair = ["Wrap to Page", "Wrap to Window"]
+        let first = try #require(pair.firstIndex(where: { choices.contains($0) }), "\(choices)")
+        for index in [first, 1 - first] {
+            let step: JSONObject = ["do": "menu", "path": ["Format", pair[index]]]
+            let plan: JSONObject = ["target": target, "intent": "Toggle page wrapping", "pace": "fast", "steps": [step]]
+            executor.receive(["id": "inspect", "kind": "preview", "plan": plan])
+            let preview = try await sink.next()
+            try #require((preview["steps"] as? [JSONObject])?.first?.string("tier") == "write", "\(preview)")
+            try #require(editor.isActive && HandsAX.focusedWindow(pid: pid).flatMap(HandsAX.windowID) == id)
+            executor.receive(["id": "wrap", "kind": "run", "plan_id": "wrap\(index)", "approval": "builtin", "ask": [Int](), "plan": plan])
+            let result = try await sink.next()
+            try #require(result.string("status") == "done", "\(result)")
+            let after = try await menu(executor)
+            let receipt = try #require((result["steps"] as? [JSONObject])?.first)
+            let detail = "Requested \(pair[index]), received \(receipt), Format menu now shows \(after)"
+            try #require(after.contains(pair[1 - index]) && !after.contains(pair[index]), "\(detail)")
+            try #require(receipt.string("effect") == "confirmed" && receipt.string("evidence") == "title_changed", "\(detail)")
+        }
+        #expect(!sink.kinds.contains("decision.request") && !sink.kinds.contains("step.asking"))
+        #expect(try String(contentsOf: file, encoding: .utf8) == original)
+
+        try await withChrome(initial: "ready", html: "<title>TEST_MARKERready</title>") { chrome, _, _, _, _ in
+            let reader = HandsMacExecutor(liveInput: true)
+            reader.sink = sink
+            let front = chrome.processIdentifier
+            try #require(NSWorkspace.shared.frontmostApplication?.processIdentifier == front)
+            let background = try await menu(reader)
+            #expect(background.contains(pair[first]), "\(background)")
+            #expect(NSWorkspace.shared.frontmostApplication?.processIdentifier == front)
+        }
+    }
+
     private struct BrowserNotReady: Error { let details: String }
 
     private func listedWindow(_ chrome: Process, initial: String, receipt: () -> String) async throws -> (AXUIElement, CGWindowID) {

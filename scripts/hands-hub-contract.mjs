@@ -113,9 +113,12 @@ class Loopback {
       await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, outline: 'textbox "Message" [g4:e2]\nbutton "Send" [g4:e3]' } });
     } else if (cmd.kind === 'preview') {
       this.previews.push(cmd.plan);
+      if (this.surface === 'mac' && this.menuBundle) Object.assign(binding, { window: 77, bundle: this.menuBundle });
       const steps = cmd.plan.steps.map((step, index) => step.target?.ref
         ? { i: index + 1, resolved: 'now', tier: 'write', ref: step.target.ref, fingerprint: `v1:${step.target.ref}` }
         : { i: index + 1, resolved: 'late', tier: 'unknown', ...(step.target?.name === 'Nowhere' ? { missing: true } : {}) });
+      // A low executor tier alone cannot make an arbitrary menu path safe.
+      if (this.menuBundle && cmd.plan.steps[0].do === 'menu') steps[0] = { i: 1, resolved: 'now', tier: this.menuTier ?? 'write' };
       if (cmd.plan.steps[0].target?.name === 'Password') steps[0] = { i: 1, tier: 'blocked', resolved: 'now', reason: 'secure_field' };
       if (cmd.plan.steps[0].app === 'Terminal') steps[0].app_approval = 'Terminal asks before first use in this session.';
       await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, steps } });
@@ -123,6 +126,12 @@ class Loopback {
       this.runs += 1;
       this.lastRun = cmd.plan;
       const results = cmd.plan.steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
+      if (this.inspectHandoff) {
+        // Observe the actual run command without executing either action.
+        this.inspectHandoff(cmd);
+        await this.post('result', { command_id: cmd.id, ok: true, result: { status: 'denied', reason: 'denied', steps: results } });
+        return;
+      }
       for (const [index, step] of cmd.plan.steps.entries()) {
         if (this.asking && step.do === 'key') {
           assert.equal(cmd.decision_timeout_ms, 3200);
@@ -470,6 +479,55 @@ try {
   assert.equal(menuPreview.body.verdict, 'needs_decision', JSON.stringify(menuPreview.body));
   assert.equal(menuPreview.body.steps[0].tier, 'submit');
   assert.deepEqual(menuPreview.body.steps[0].path, menu[0].path);
+  const wrap = [{ do: 'menu', path: ['Format', 'Wrap to Page'] }];
+  const inspectMenu = async (steps) => (await api('POST', '/v1/hands/plans', tokens.run, desktop(steps))).body;
+  assert.equal((await inspectMenu(wrap)).verdict, 'needs_decision');
+  mac.menuBundle = 'example.editor';
+  assert.equal((await inspectMenu(wrap)).verdict, 'needs_decision');
+  mac.menuBundle = 'com.apple.TextEdit';
+  for (const title of ['Wrap to Page', 'Wrap to Window']) {
+    const layout = await inspectMenu([{ do: 'menu', path: ['Format', title] }]);
+    assert.equal(layout.verdict, 'runnable', JSON.stringify(layout));
+    assert.equal(layout.steps[0].tier, 'write');
+  }
+  for (const path of [['File', 'Wrap to Page'], ['Format', 'Wrap to Page…'], ['Format', 'Make Plain Text'], ['File', 'Delete']]) {
+    assert.equal((await inspectMenu([{ do: 'menu', path }])).verdict, 'needs_decision');
+  }
+  mac.menuTier = 'submit';
+  assert.equal((await inspectMenu(wrap)).verdict, 'needs_decision');
+  mac.menuTier = 'unknown';
+  assert.equal((await inspectMenu(wrap)).verdict, 'needs_decision');
+  mac.menuTier = 'write';
+  writePolicy({ enabled: true, ask_apps: ['com.apple.TextEdit'] });
+  assert.equal((await inspectMenu(wrap)).verdict, 'needs_decision');
+  // A mixed plan handed to the person keeps every explicit app question.
+  const handoff = events(decide);
+  try {
+    assert.equal(await handoff.ready, 200);
+    for (const askAll of [true, false]) {
+      writePolicy({ enabled: true, approval: 'external', ask_apps: askAll ? ['com.apple.TextEdit'] : [] });
+      const pending = await api('POST', '/v1/hands/plans?wait=1', tokens.run,
+        desktop([...wrap, { do: 'key', key: 'Meta+q' }], { mode: 'run', request_id: 'r-wrap-quit-' + askAll }));
+      assert.equal(pending.body.status, 'waiting', JSON.stringify(pending.body));
+      const { plan_id, plan_hash, decision_id } = pending.body;
+      const question = await until(async () => handoff.seen.find(e => e.kind === 'decision.needed' && e.decision_id === decision_id), 'mixed plan');
+      assert.deepEqual(question.tiers.map(s => s.tier), ['write', 'submit']);
+      let command;
+      mac.inspectHandoff = cmd => { command = cmd; };
+      const delegated = await api('POST', '/v1/hands/decisions/' + decision_id, decide, { decision: 'ask_human', plan_hash });
+      assert.equal(delegated.status, 200, JSON.stringify(delegated.body));
+      await until(async () => (await api('GET', '/v1/hands/plans/' + plan_id, tokens.read)).body.status === 'denied', 'handoff declined');
+      assert.equal(command.plan_id, plan_id);
+      assert.deepEqual(command.ask, askAll ? [1, 2] : [2]);
+    }
+  } finally {
+    delete mac.inspectHandoff;
+    handoff.close();
+  }
+  writePolicy({ enabled: true, deny_apps: ['com.apple.TextEdit'] });
+  assert.equal((await inspectMenu(wrap)).verdict, 'blocked');
+  writePolicy({ enabled: true });
+  delete mac.menuBundle;
   const tabMenu = await api('POST', '/v1/hands/look', tokens.read, { target: 'tab:7', menu_path: [] });
   assert.equal(tabMenu.status, 400, JSON.stringify(tabMenu.body));
   const badMenu = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'menu', path: ['Format'] }]));
@@ -583,6 +641,20 @@ try {
     : await until(async () => { const p = (await api('GET', `/v1/hands/plans/${asked.body.plan_id}`, tokens.read)).body; return p.status === 'waiting' ? p : null; }, 'waiting');
   assert.deepEqual(waiting.asking, asking, JSON.stringify(waiting));
   await until(async () => jcs((await api('GET', '/v1/hands/status', tokens.read)).body.plan?.asking ?? null) === jcs(asking), 'asking in status');
+  // A decision holds the writer only. Reading and previewing on a different
+  // surface must leave the original question pending with the same plan.
+  const during = loopback.runs;
+  const other = await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-wait-other'));
+  assert.equal(other.status, 409);
+  assert.equal(other.body.plan_status, 'waiting');
+  assert.match(other.body.message, /hands_look.*preview/);
+  assert.equal((await api('POST', '/v1/hands/look', tokens.read, { target: 'tab:7' })).status, 200);
+  const independent = await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-preview-while-asking', { mode: 'preview' }));
+  assert.ok(independent.body.verdict && independent.body.plan_hash, JSON.stringify(independent.body));
+  assert.equal(loopback.runs, during);
+  const original = (await api('GET', '/v1/hands/status', tokens.read)).body.plan;
+  assert.equal(original.plan_id, waiting.plan_id);
+  assert.deepEqual(original.asking, asking);
   answer();
   mac.asking = null;
   const answered = await until(async () => { const p = (await api('GET', `/v1/hands/plans/${asked.body.plan_id}`, tokens.read)).body; return p.status === 'done' ? p : null; }, 'answered');
