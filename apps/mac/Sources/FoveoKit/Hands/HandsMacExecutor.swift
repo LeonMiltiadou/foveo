@@ -4881,6 +4881,39 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             keyboardWindow(bound) && windowFrame(bound) == window && owns(page, in: bound)
                 && HandsAX.node(page)?.frame == frame
         }
+        func surface() -> AXUIElement? {
+            guard !gate.pillContains(point), menusNow(bound).isEmpty,
+                  let hit = HandsAX.hit(at: point), owns(hit, in: bound) else { return nil }
+            var current = hit
+            for _ in 0..<64 {
+                if CFEqual(current, page) { return hit }
+                guard let item = HandsAX.node(current), !item.secure, item.axRole != "AXWebArea",
+                      !["spinbutton", "slider", "combobox", "textbox", "searchbox"].contains(item.role),
+                      let parent = HandsAX.parent(current) else { return nil }
+                current = parent
+            }
+            return nil
+        }
+        // Chromium answers a hit test from its cache while asking the renderer
+        // asynchronously. After a scroll, wait for two matching reads on this
+        // same page before sampling content. No input is sent while waiting.
+        let blocked = Outcome(status: "failed", stop: "occluded",
+                              detail: "The middle of the page is not clear to scroll. Try scrolling to a named item.")
+        guard var hit = surface() else { return blocked }
+        let until = ProcessInfo.processInfo.systemUptime + 0.25
+        while true {
+            settle.wait(quiet: 0.035, cap: 0.06)
+            guard gate.isRunning, !gate.recentInput, gate.observe().pauses == pauses else {
+                return Outcome(status: "not_run", interrupted: true)
+            }
+            guard samePage() else { return changed }
+            guard let next = surface() else { return blocked }
+            if CFEqual(hit, next) { break }
+            guard ProcessInfo.processInfo.systemUptime < until else {
+                return Outcome(status: "failed", stop: "target_changed", detail: "The content under the scroll point did not settle.")
+            }
+            hit = next
+        }
         var anchors = [(HandsNode, CGFloat)]()
         HandsAX.walk(page, budget: 0.15, maxNodes: 300) { item, _, _ in
             guard anchors.count < 12 else { return false }
@@ -4894,12 +4927,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         guard !anchors.isEmpty else {
             return Outcome(status: "failed", stop: "not_visible", detail: "There is no readable page content to track. Try scrolling to a named item.")
         }
-        guard !gate.pillContains(point), menusNow(bound).isEmpty,
-              let hit = HandsAX.hit(at: point), HandsAX.isInside(hit, page), owns(hit, in: bound),
-              let item = HandsAX.node(hit), !item.secure,
-              !["spinbutton", "slider", "combobox", "textbox", "searchbox"].contains(item.role) else {
-            return Outcome(status: "failed", stop: "occluded", detail: "The middle of the page is not clear to scroll. Try scrolling to a named item.")
-        }
         let pixels = Int32(min(viewport.height * 0.85, 10000))
         guard let event = synthetic.scroll(at: point, pixels: down ? -pixels : pixels),
               samePage(), !gate.pillContains(point) else { return changed }
@@ -4907,9 +4934,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // doesn't route a wheel event to the view under the point in Chrome.
         let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
         guard HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
-                                 companions: [], security: Self.protectedWindow) == .clear,
-              let current = HandsAX.hit(at: point), CFEqual(current, hit), owns(current, in: bound),
-              HandsAX.isInside(current, page), keyboardWindow(bound) else { return changed }
+                                 companions: [], security: Self.protectedWindow) == .clear else { return blocked }
+        guard let current = surface(), CFEqual(current, hit), keyboardWindow(bound) else {
+            return Outcome(status: "failed", stop: "target_changed", detail: "The scroll point changed before dispatch. Nothing was sent.")
+        }
         guard gate.isRunning, !gate.recentInput, gate.observe().pauses == pauses else {
             return Outcome(status: "not_run", interrupted: true)
         }

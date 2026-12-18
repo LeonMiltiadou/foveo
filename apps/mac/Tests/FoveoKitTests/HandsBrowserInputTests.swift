@@ -331,7 +331,7 @@ struct HandsBrowserInputTests {
         <script>
         let clicks = 0, wheels = 0;
         addEventListener('wheel', event => {
-          if (++wheels > 1) event.preventDefault();
+          if (++wheels === 2) event.preventDefault();
           record();
         }, { passive: false });
         function record() {
@@ -370,11 +370,14 @@ struct HandsBrowserInputTests {
                                   "plan": ["target": target, "intent": "Check page progress", "finish": "none", "pace": "fast", "steps": steps] as JSONObject])
                 let blocked = try await sink.next()
                 let results = try #require(blocked["steps"] as? [JSONObject])
-                #expect(blocked.string("reason") == "step_failed" && results.map { $0.string("status") } == ["failed", "not_run"], "\(results)")
-                #expect(receipt().hasPrefix("page|outside|0|2"), "\(receipt())")
+                #expect(blocked.string("reason") == "step_failed" && results.map { $0.string("status") } == ["failed", "not_run"],
+                        "\(blocked.string("context").prefix(200)) \(results)")
+                try await check("page|outside|0|2")
+                try await scroll("up", ["do": "scroll", "by": "page_up"], evidence: "scroll_changed")
+                try await check("start|outside|0|3")
             }
             try await scroll("heading", ["do": "scroll", "target": ["role": "heading", "name": "Details"]], evidence: "target_visible")
-            try await check("far|inside|0")
+            try await check("far|inside|0|3")
         }
     }
 
