@@ -974,8 +974,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         plan.preview = plan.preview?.enumerated().map { index, entry in
             var entry = entry
             let tier = entry.string("tier")
-            entry["tier"] = tier == "blocked" ? "blocked" : HandsRules.combine(rule: HandsRules.ruleTier(steps[index], policy: policy, surface: plan.binding?["surface"] as? String), executor: tier,
-                                                                                verb: steps[index].string("do"))
+            let resolved = tier == "write" && entry.string("resolved") == "now" && plan.binding?["window"] != nil
+            let rule = HandsRules.ruleTier(steps[index], policy: policy, surface: plan.binding?["surface"] as? String,
+                                           menuBundle: resolved ? plan.binding?["bundle"] as? String : nil)
+            entry["tier"] = HandsRules.combine(rule: rule, executor: tier, verb: steps[index].string("do"))
             return entry
         }
         let origin = plan.binding?["origin"] as? String
@@ -1091,7 +1093,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             return
         }
         if let active {
-            return done(.failure(HandsError(409, "busy", "Another plan is running or paused.",
+            let message = active.status == "waiting"
+                ? "A decision is pending. Use hands_look or preview for independent work. Check hands_status before another run, or cancel with hands_stop."
+                : "Another plan is running or paused."
+            return done(.failure(HandsError(409, "busy", message,
                                             extra: ["plan_id": active.planId, "plan_status": active.status])))
         }
 

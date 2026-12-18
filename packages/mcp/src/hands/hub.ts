@@ -180,8 +180,12 @@ function originMatches(origin: string | undefined, entries: readonly string[]): 
  * The tier the schema's rules give a step before any executor looks at the page. `surface` is the plan's
  * binding surface; unknown, a submit key counts as submit.
  */
-export function ruleTier(step: Step, policy: Policy, surface?: string): Tier {
-  if (step.do === 'menu' && surface !== 'mac') return 'blocked';
+export function ruleTier(step: Step, policy: Policy, surface?: string, menuBundle?: string): Tier {
+  if (step.do === 'menu') {
+    if (surface !== 'mac') return 'blocked';
+    if (HANDS_RULES.layoutMenus.some(({ bundle, path }) => bundle === menuBundle &&
+      path.length === step.path.length && path.every((part, i) => part === step.path[i]))) return 'write';
+  }
   let tier = HANDS_RULES.verbTiers[step.do] as Tier;
   if (SUBMIT_WORD_VERBS.has(step.do) && targetWords(step).some((w) => SUBMIT_WORDS.has(w))) tier = maxTier(tier, 'submit');
   if (step.do === 'key') {
@@ -1018,7 +1022,11 @@ export class HandsHub {
   /** Tiers and verdict against the policy in force now. Run again right before dispatch. */
   private classify(plan: Plan, policy: Policy): void {
     const binding = plan.binding;
-    plan.preview = plan.preview?.map((step, index) => ({ ...step, tier: step.tier === 'blocked' ? 'blocked' : combineTier(ruleTier(plan.input.steps[index], policy, plan.binding?.surface), step.tier, step.do) }));
+    plan.preview = plan.preview?.map((step, index) => {
+      const resolved = step.tier === 'write' && step.resolved === 'now' && binding?.window !== undefined;
+      const rule = ruleTier(plan.input.steps[index], policy, binding?.surface, resolved ? binding?.bundle : undefined);
+      return { ...step, tier: combineTier(rule, step.tier, step.do) };
+    });
     const names = [binding?.app, binding?.bundle];
     const deniedOrigin = originMatches(binding?.origin, policy.deny_origins);
     const denied = deniedOrigin || names.some(name => appMatches(name, policy.deny_apps));
@@ -1113,7 +1121,12 @@ export class HandsHub {
       const ignored = OUTPUT_ONLY_KEYS.some((key) => canonicalJson(earlier.input[key] ?? null) !== canonicalJson(input[key] ?? null));
       return ignored ? { status: reply.status, body: { ...reply.body, note: 'finish_ignored_on_replay' } } : reply;
     }
-    if (this.active) throw new HandsError(409, 'busy', 'Another plan is running or paused.', { plan_id: this.active.plan_id, plan_status: this.active.status });
+    if (this.active) {
+      const message = this.active.status === 'waiting'
+        ? 'A decision is pending. Use hands_look or preview for independent work. Check hands_status before another run, or cancel with hands_stop.'
+        : 'Another plan is running or paused.';
+      throw new HandsError(409, 'busy', message, { plan_id: this.active.plan_id, plan_status: this.active.status });
+    }
 
     if (this.session?.state === 'paused' && this.macExecutors().length) {
       throw new HandsError(409, 'paused_by_user', 'Wait for the person to Resume or End.');

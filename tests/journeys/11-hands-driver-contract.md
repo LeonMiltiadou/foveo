@@ -19,3 +19,7 @@ Preview Save and Undo using both upper and lower case on each hub. Check the eff
 ## Approval deadlines
 
 Use a disposable hub with an external approver and a short decision limit. Leave one request unanswered and stop another. After each, try the old decision again. Check that both late replies are rejected, the executor ran neither action and the next plan can start. Check the recorded route and outcome.
+
+## Application menus and pending decisions
+
+While the Mac is waiting for a decision, inspect a separate tab and preview a plan for it. Verify both reads work and the same decision remains pending. A second run must return the waiting plan ID and explain the available read operations. Exercise both hubs. Check a TextEdit wrap preview against an unresolved path, a different app and explicit ask and deny lists.

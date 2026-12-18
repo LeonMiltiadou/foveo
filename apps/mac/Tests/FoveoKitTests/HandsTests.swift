@@ -882,6 +882,9 @@ struct HandsTests {
         #expect(result.string("received1") == "124👩‍💻" && result.string("reason1") == "fill_unverified", "\(result)")
         for pass in 0...1 { #expect(result["packets\(pass)"] as? [String] == ["1", "2", "3", "4", "👩‍💻"], "\(result)") }
         #expect(result["discover"] as? Bool == true && result["preview_count"] as? Int == 0 && result.string("tier") == "submit", "\(result)")
+        #expect(result.string("untrusted_wrap") == "submit", "\(result)")
+        #expect(result.string("quit_result") == "done" && result.string("quit_what").hasPrefix("quit "), "\(result)")
+        #expect(result.string("quit_why").contains("all windows") && result.string("quit_why").contains("unsaved work"), "\(result)")
         #expect(result.string("disabled") == "disabled" && result.string("duplicate") == "ambiguous_target", "\(result)")
         #expect(result["skip_asked"] as? Int == 1 && result["skip_count"] as? Int == 0, "\(result)")
         #expect(result["allow_asked"] as? Int == 1 && result["allow_count"] as? Int == 1, "\(result)")
