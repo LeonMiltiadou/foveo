@@ -70,15 +70,19 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// The person's "Pause new plans" in the bar: the next plan starts paused.
     let holdNext = HandsAtomic(0)
     private var handingBack = false
-    private var sessionLastPid: pid_t?
+    private var sessionWork: ReturnWindow?
     /// Sessions ended so far, and that count when the running plan began (both under `stateLock`, with
     /// `current`, so an End and a plan starting are always one before the other): see `report`.
     private var ends = 0
     private var planEnds = 0
     private let sessionQueue = DispatchQueue(label: "foveo.hands.mac.session", qos: .userInitiated)
-    /// The app the person was in before Foveo first brought another forward this session: focus goes back there
-    /// when the session ends.
-    private var sessionBackTo: String?
+    /// Taken before the first bind, even if that bind switches Spaces. Never
+    /// substitute another window of the same app, or a matching title.
+    private var sessionBackTo: ReturnWindow?
+    private var capturedOrigin = false
+    private var mayReturn = false
+    /// The lab can exercise focus between its own allowlisted windows only.
+    var labWindowFocus = false
     /// What the bar last said, for the hub's session commands.
     private var sessionMirror: JSONObject = ["state": "off"]
     /// The app whose window stayed on another desktop, for the bar's "Switch to it".
@@ -334,13 +338,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// Only the person can end a running or paused plan. Nil means cleanup was refused.
     @discardableResult
-    func endSession(by: HandsSessionEndedBy, tidy: String? = nil) -> Int? {
+    func endSession(by: HandsSessionEndedBy, tidy: String? = nil) -> JSONObject? {
         // One locked step, against a plan registering (`run`): a plan registered before it is stopped; one that
         // registers after it is new work, and everything it reports reaches the bar after this end. The
         // person's yes to an ask-first app lasts for this session only.
-        let accepted = stateLock.withLock { () -> Bool in
+        let closing = stateLock.withLock { () -> (ReturnWindow?, ReturnWindow?, Bool, Int)? in
             if by == .agent || by == .idle {
-                guard current == nil, holdNext.value == 0, !handingBack else { return false }
+                guard current == nil, holdNext.value == 0, !handingBack else { return nil }
             }
             if current != nil {
                 gate.stop(byYou: true, .pill)
@@ -352,34 +356,160 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             sessionMirror = ["state": "ended"]
             allowedApps.removeAll()
             DispatchQueue.main.async { [weak self] in self?.session?.report(.end(by: by)) }
-            return true
+            let saved = (sessionBackTo, sessionWork, mayReturn && !gate.isPaused && !gate.isStopped, ends)
+            sessionBackTo = nil
+            capturedOrigin = false
+            sessionWork = nil
+            otherSpacePid = nil
+            mayReturn = false
+            return saved
         }
-        guard accepted else { return nil }
-        let lastWorkedPid = stateLock.withLock { () -> pid_t? in
-            defer { sessionLastPid = nil }
-            return sessionLastPid
+        guard let (origin, work, permitted, generation) = closing else { return nil }
+        if by != .handsOff, permitted, let origin, let work {
+            _ = transfer(from: work, to: origin) {
+                self.stateLock.withLock { self.ends == generation && self.current == nil } && !self.gate.recentInput
+            }
         }
         let hidden = desktop.end(tidy: tidy)
         menuWatch.stop(forget: true)
         sleepChromium()
         stateLock.withLock { imageMaps.removeAll(); observedSizes.removeAll() }
-        let back = stateLock.withLock { () -> String? in
-            defer { sessionBackTo = nil; otherSpacePid = nil }
+        return ["state": "ended", "hidden": hidden, "returned": origin.map(isFront) ?? false]
+    }
+
+    // MARK: Returning focus
+
+    private struct ReturnWindow {
+        let id: CGWindowID
+        let pid: pid_t
+        let element: AXUIElement
+        let app: String
+
+        init(_ bound: Bound) {
+            id = bound.id
+            pid = bound.pid
+            element = bound.window
+            app = bound.app
+        }
+
+        func same(as other: ReturnWindow) -> Bool {
+            pid == other.pid && id == other.id && CFEqual(element, other.element)
+        }
+    }
+
+    private func canFocus(_ pid: pid_t, _ id: CGWindowID) -> Bool {
+        liveInput || (labWindowFocus && pid == getpid() && HandsGuard.isOwnAllowed(id))
+    }
+
+    private func captureOrigin() {
+        guard liveInput || labWindowFocus, stateLock.withLock({
+            guard !capturedOrigin, ends == planEnds else { return false }
+            capturedOrigin = true
+            return true
+        }), let app = NSWorkspace.shared.frontmostApplication else { return }
+        let pid = app.processIdentifier
+        guard liveInput || pid == getpid(), !HandsGuard.secureInputOn else { return }
+        let origin: ReturnWindow? = Self.onOwner(pid) {
+            guard let element = HandsAX.focusedWindow(pid: pid), let id = HandsAX.windowID(element),
+                  canFocus(pid, id), HandsAX.string(element, kAXSubroleAttribute) == "AXStandardWindow",
+                  HandsGuard.stop(pid: pid, window: id, title: HandsAX.string(element, kAXTitleAttribute) ?? "", chromeHands: false) == nil
+            else { return nil }
+            return ReturnWindow(Bound(id: id, pid: pid, window: element, app: app.localizedName ?? "previous window",
+                                      bundle: app.bundleIdentifier ?? "", title: ""))
+        }
+        guard let origin, isFront(origin) else { return }
+        stateLock.withLock { if ends == planEnds { sessionBackTo = origin } }
+    }
+
+    private func isFront(_ target: ReturnWindow) -> Bool {
+        guard canFocus(target.pid, target.id),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
+              windowIsVisible(target.id, pid: target.pid) else { return false }
+        return Self.onOwner(target.pid) {
+            guard let current = HandsAX.focusedWindow(pid: target.pid) else { return false }
+            return HandsAX.windowID(current) == target.id && CFEqual(current, target.element)
+        }
+    }
+
+    private func recordWork(_ bound: Bound) {
+        let work = ReturnWindow(bound)
+        let origin = stateLock.withLock { () -> ReturnWindow? in
+            guard ends == planEnds else { return nil }
+            sessionWork = work
             return sessionBackTo
         }
-        if liveInput, by != .handsOff, !gate.recentInput, let back,
-           let front = NSWorkspace.shared.frontmostApplication, front.localizedName != back,
-           front.processIdentifier == lastWorkedPid,
-           let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == back && $0.activationPolicy == .regular }) {
-            HandsSynthetic.lastActivation.value = HandsClockNs.now()
-            app.activate()
+        if let origin { report(.backTo(work.same(as: origin) ? nil : origin.app)) }
+    }
+
+    /// No title lookup, relaunch, unhide or deminiaturization. Verify both
+    /// endpoints and leave a different foreground window alone.
+    private func transfer(from source: ReturnWindow, to target: ReturnWindow, allowed: () -> Bool) -> Bool {
+        guard !source.same(as: target), allowed(), !HandsGuard.secureInputOn, isFront(source),
+              canFocus(target.pid, target.id),
+              let app = NSRunningApplication(processIdentifier: target.pid), !app.isHidden,
+              HandsWindows.presence(target.id, pid: target.pid) == true,
+              Self.onOwner(source.pid, { HandsWindows.sheetElements(of: source.element).isEmpty }),
+              Self.onOwner(target.pid, {
+                  guard HandsAX.windowID(target.element) == target.id,
+                        HandsAX.attribute(target.element, kAXMinimizedAttribute) as? Bool != true,
+                        HandsWindows.sheetElements(of: target.element).isEmpty,
+                        HandsGuard.stop(pid: target.pid, window: target.id,
+                                        title: HandsAX.string(target.element, kAXTitleAttribute) ?? "", chromeHands: false) == nil
+                  else { return false }
+                  if let current = HandsWindows.element(for: target.id, pid: target.pid) {
+                      return CFEqual(current, target.element)
+                  }
+                  return !HandsAX.isGone(target.element)
+              }), isFront(source), allowed() else { return false }
+        // A Space switch can finish later than the app activation. Visibility
+        // alone cannot distinguish two documents of the same app.
+        guard bringForward(pid: target.pid, window: target.id, element: target.element, restoreMinimized: false, allowed: allowed)
+        else { return false }
+        let deadline = Date().addingTimeInterval(0.45)
+        while allowed() {
+            if isFront(target) { return true }
+            if Date() >= deadline { break }
+            Thread.sleep(forTimeInterval: 0.025)
         }
-        return hidden
+        return false
+    }
+
+    private func returnForReading() -> Bool {
+        let (origin, work) = stateLock.withLock { (sessionBackTo, sessionWork) }
+        guard let origin, let work else { return false }
+        let pauses = gate.observe().pauses
+        return transfer(from: work, to: origin) {
+            let now = self.gate.observe()
+            return (now.state == .running || now.state == .asking) && now.pauses == pauses &&
+                !self.gate.recentInput && self.stateLock.withLock { self.planEnds == self.ends && self.mayReturn }
+        }
+    }
+
+    /// Only an intentional transition from the starting window can reacquire
+    /// the work window. A human switch or takeover instead stops the step.
+    private func resumeWork(_ work: ReturnWindow) -> Bool {
+        guard let origin = stateLock.withLock({ sessionBackTo }) else { return false }
+        let pauses = gate.observe().pauses
+        return transfer(from: origin, to: work) {
+            self.gate.isRunning && self.gate.observe().pauses == pauses && !self.gate.recentInput &&
+                self.stateLock.withLock { self.planEnds == self.ends && self.mayReturn }
+        }
+    }
+
+    func backPressed() {
+        if gate.isRunning { pausePressed() }
+        sessionQueue.async { [self] in
+            let (origin, work, generation) = stateLock.withLock { (sessionBackTo, sessionWork, ends) }
+            guard let origin, let work else { return }
+            _ = transfer(from: work, to: origin) {
+                !self.gate.isRunning && self.stateLock.withLock { self.ends == generation }
+            }
+        }
     }
 
     /// A window the session works in: one it did not open is the person's (borrowed), and stays theirs.
     private func noteUse(_ bound: Bound, acting: Bool = true) {
-        if acting { stateLock.withLock { sessionLastPid = bound.pid } }
+        if acting { recordWork(bound) }
         if desktop.window(bound.id)?.pid != bound.pid { desktop.register(bound.id, pid: bound.pid, bundle: bound.bundle, origin: .borrowed) }
         else { desktop.used(bound.id) }
     }
@@ -435,11 +565,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "session":
             if command.string("op") == "end" {
                 sessionQueue.async { [self] in
-                    guard let hidden = endSession(by: .agent, tidy: command["tidy"] as? String) else {
+                    guard let result = endSession(by: .agent, tidy: command["tidy"] as? String) else {
                         sink?.result(["command_id": id, "ok": true, "result": ["state": "paused"]])
                         return
                     }
-                    sink?.result(["command_id": id, "ok": true, "result": ["state": "ended", "hidden": hidden] as JSONObject])
+                    sink?.result(["command_id": id, "ok": true, "result": result])
                 }
             } else {
                 report(.touch(agent: command["agent"] as? String))
@@ -653,20 +783,33 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return liveInput && bringForward(pid: pid, window: window, element: element, allowed: allowed)
     }
 
-    private func bringForward(pid: pid_t, window: CGWindowID, element: AXUIElement?, allowed: () -> Bool) -> Bool {
+    private func bringForward(pid: pid_t, window: CGWindowID, element: AXUIElement?, restoreMinimized: Bool = true, allowed: () -> Bool) -> Bool {
         guard allowed() else { return false }
         if liveInput, pid != getpid() {
             HandsSynthetic.lastActivation.value = HandsClockNs.now()
+            if !restoreMinimized, let element {
+                // Select the exact document before activating a multi-window
+                // app. If that fails, only an exact window-manager focus is safe.
+                let selected = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue) == .success
+                    || HandsAX.focusedWindow(pid: pid).map { CFEqual($0, element) } == true
+                guard allowed() else { return false }
+                if !selected {
+                    guard desktop.spaces()?.focus(window, pid: pid, allowed: allowed) == true else { return false }
+                }
+            }
+            guard allowed() else { return false }
             NSRunningApplication(processIdentifier: pid)?.activate(options: [])
         }
-        if liveInput, let element, allowed() {
+        if canFocus(pid, window), let element, allowed() {
             Self.onOwner(pid) {
                 guard allowed(), HandsAX.windowID(element) == window else { return }
                 // A minimized window comes back first; activating its app never does that by itself.
-                if HandsAX.attribute(element, kAXMinimizedAttribute) as? Bool == true {
+                if restoreMinimized, HandsAX.attribute(element, kAXMinimizedAttribute) as? Bool == true {
                     AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
                 }
+                guard allowed() else { return }
                 _ = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+                guard allowed() else { return }
                 AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
             }
         }
@@ -1717,8 +1860,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// A step under way, for the bar: "Filling "Name" · 3/7", with brackets on the control.
     private func acting(_ intent: String, _ step: String, _ n: Int?, of count: Int, target: CGRect? = nil, ripple: Bool = false,
-                        backTo: String? = nil, note: String? = nil, change: String? = nil) {
-        if let backTo { report(.backTo(backTo)) }
+                        note: String? = nil, change: String? = nil) {
         report(.acting(HandsActing(intent: intent, step: step, progress: n.map { "\($0)/\(count)" }, target: target, ripple: ripple, note: note, change: change),
                        agent: nil))
     }
@@ -1856,6 +1998,28 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
         // A plan on "mac" starts with no window; its open binds one. Any other plan binds now, bringing a
         // window on another Space forward first (never once a Stop or Pause has landed).
+        let tapOn = liveInput && takeover.start()
+        if liveInput, !tapOn { Log.app.notice("hands.tap.unavailable") }
+        let initialInput = gate.inputStamp
+        captureOrigin()
+        var handback = false
+        stateLock.withLock {
+            if ends == planEnds {
+                sessionWork = nil
+                mayReturn = (tapOn || labWindowFocus) && !gate.recentInput && gate.inputStamp == initialInput
+            }
+        }
+        defer {
+            let safe = !handback && gate.isRunning && gate.observe().pauses == initialPauses &&
+                gate.inputStamp == initialInput && !gate.recentInput
+            stateLock.withLock { if ends == planEnds { mayReturn = mayReturn && safe } }
+            if safe, returnForReading() {
+                // A later session end must not pull the person away if they
+                // deliberately switch back to the work window after the reply.
+                stateLock.withLock { if ends == planEnds { mayReturn = false } }
+            }
+            takeover.stop()
+        }
         var bound: Bound?
         if !Self.startsUnbound(plan) {
             do {
@@ -1887,8 +2051,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return size != layout || (approvedSize != nil && size != approvedSize)
         }
 
-        let tapOn = liveInput && takeover.start()
-        if liveInput, !tapOn { Log.app.notice("hands.tap.unavailable") }
         let hotkey = liveInput
         if hotkey { DispatchQueue.main.async { HandsStopHotKey.register { [weak self] in self?.hotkeyStop() } } }
         defer {
@@ -1902,8 +2064,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var stopNode: HandsNode?
         var stopRef: String?
         var stopNear = [JSONObject]()
-        var backTo: String?
-        var handback = false
         /// What the person (or the decider) already allowed, by step: a Pause before that step ran never asks
         /// again about the same action, but a step that now resolves to something else asks afresh.
         var allowed = [Int: String]()
@@ -1972,6 +2132,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     stop = (status, reason, nil, [])
                 }
                 if stop != nil { break }
+            }
+            // A subsequent keyboard plan may start back in the chat. Only
+            // return from that exact window before resolving the step afresh.
+            if index == 0, let bound, ["key", "type", "menu", "focus"].contains(verb),
+               gate.observe().pauses == initialPauses, gate.inputStamp == initialInput,
+               let origin = stateLock.withLock({ sessionBackTo }), !origin.same(as: ReturnWindow(bound)), isFront(origin),
+               !resumeWork(ReturnWindow(bound)) {
+                stop = ("stopped", "focus_elsewhere", "Could not verify the requested window.", [])
+                break
             }
             if Self.typing.contains(verb) || verb == "fill" || verb == "menu", HandsGuard.secureInputOn {
                 stop = ("stopped", "secure_input", nil, [])
@@ -2213,7 +2382,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         note = "Foveo closed the menu to ask you. " + why
                     }
                     // Listening for the answer before anyone hears the question, so none is ever lost.
-                    gate.ask()
+                    guard gate.ask() else { continue }
+                    let switched = returnForReading()
+                    let beforeDecision = gate.inputStamp
                     mailbox.beginAsk()
                     var asking: JSONObject = ["kind": "step.asking", "plan_id": planId, "step": n, "do": verb]
                     if closedMenuItem != nil { asking["why"] = HandsAX.cap(note) }
@@ -2240,6 +2411,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         askedNow = true
                     }
                     if answer == "paused" || gate.isPaused { continue }
+                    if answer == "allow", switched, let bound,
+                       (gate.inputStamp != beforeDecision || !resumeWork(ReturnWindow(bound))) {
+                        results[index] = ["i": n, "status": "failed", "reason": "focus_elsewhere"]
+                        stop = ("stopped", "focus_elsewhere", "The window changed while waiting. Nothing was sent.", [])
+                        break
+                    }
                     if answer == "skip" {
                         results[index] = ["i": n, "status": "not_run"]
                         cursor += 1
@@ -2302,7 +2479,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let description = label(step, name ?? opening?.name)
             let change = ["fill", "type", "open", "press", "toggle", "select", "menu"].contains(verb)
                 || (verb == "key" && !["escape", "esc"].contains(step.string("key").lowercased()))
-            acting(intent, description, n, of: steps.count, target: frame, backTo: backTo,
+            acting(intent, description, n, of: steps.count, target: frame,
                    note: pointer ? "Foveo is using the pointer" : nil, change: change ? description : nil)
             guard dwell(Self.dwell(pace: pace)) else { continue }
             if let bound, Self.usesCoordinates(step), resized(bound) {
@@ -2329,7 +2506,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             var outcome: Outcome
             var rebound: Bound??
             if verb == "open" {
-                let opened = open(step, app: step["app"] != nil ? opening : nil, backTo: &backTo)
+                let opened = open(step, app: step["app"] != nil ? opening : nil)
                 outcome = opened.outcome
                 rebound = opened.window
                 if rebound == nil, outcome.interrupted {
@@ -2340,13 +2517,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     continue
                 }
             } else if let item = closedMenuItem, let current = bound, let settle, let opener = menuOpener {
-                outcome = reopenAndChoose(item, bound: current, opener: opener, pace: pace, settle: settle, backTo: &backTo)
+                outcome = reopenAndChoose(item, bound: current, opener: opener, pace: pace, settle: settle)
             } else if let current = bound, let settle {
                 // A wait and the pointer gestures keep their own thread (they reach the owner as needed), so
                 // the pill stays live while they run.
                 outcome = verb == "wait" || verb == "assert" || pointer
-                    ? perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle, backTo: &backTo)
-                    : Self.onOwner(current.pid) { perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle, backTo: &backTo) }
+                    ? perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle)
+                    : Self.onOwner(current.pid) { perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle) }
             } else {
                 outcome = pause(ms: step["ms"] as? Int ?? 0)
             }
@@ -2446,7 +2623,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if let next = rebound {
                     menuWatch.watch(next.pid)
                     registerOpened(next, step: step, before: windowsBefore, opening: opening)
-                    stateLock.withLock { sessionLastPid = next.pid }
+                    recordWork(next)
                     approvedSize = nil
                     layout = observed.sizes[next.id] ?? windowFrame(next)?.size
                     planImage = observed.maps[next.id]
@@ -2468,7 +2645,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             for (key, value) in entry where key != "i" { finished[key] = value }
             sink?.event(finished)
             if outcome.status == "ok", outcome.effect == "confirmed", let frame {
-                acting(intent, description, n, of: steps.count, target: frame, ripple: verb == "press", backTo: backTo,
+                acting(intent, description, n, of: steps.count, target: frame, ripple: verb == "press",
                        change: change ? description : nil)
             }
             if outcome.status == "unknown" {
@@ -2519,7 +2696,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
         // No more input will be dispatched. Finish a pending takeover before the passive readback.
         if gate.isPaused { _ = holdWhilePaused() }
-        takeover.stop()
         // Finish: the honest result, with fresh refs where the agent needs them.
         let final: (status: String, reason: String)
         if gate.isStopped, stop == nil || stop?.reason == "stopped_by_user" {
@@ -2570,10 +2746,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         if let bound, let settle { Self.onOwner(bound.pid) { settle.end() } }
         // The bar stays for the session: the agent thinks about its next plan, or the person has a turn.
-        if let backTo {
-            stateLock.withLock { if sessionBackTo == nil { sessionBackTo = backTo } }
-            report(.backTo(backTo))
-        }
         let text: String
         if final.status == "done" {
             text = "Finished: \(HandsAX.clean(intent, 60))"
@@ -2816,8 +2988,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// After an Allow for an item of a menu Foveo closed to ask: opens the menu again exactly as the plan did,
     /// finds the one item with that name in it, and presses it through Accessibility, never by a point that
     /// may now hold something else. Anything different stops the step with target_changed.
-    private func reopenAndChoose(_ item: String, bound: Bound, opener: MenuOpener, pace: String, settle: HandsSettle,
-                                 backTo: inout String?) -> Outcome {
+    private func reopenAndChoose(_ item: String, bound: Bound, opener: MenuOpener, pace: String, settle: HandsSettle) -> Outcome {
         let changed = { (detail: String) in Outcome(status: "failed", stop: "target_changed", detail: detail) }
         let menusBefore = Self.onOwner(bound.pid) { menusNow(bound) }
         let quiet = Self.settleQuiet(pace: pace)
@@ -2836,7 +3007,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard let pointer = opener.pointer else { return changed("The menu opener is no longer available.") }
             pointerFrame = pointer.frame
             pointerSignature = pointer.signature
-            reopened = gesture(opener.step, bound: bound, settle: settle, quiet: quiet, backTo: &backTo)
+            reopened = gesture(opener.step, bound: bound, settle: settle, quiet: quiet)
         }
         if reopened.stop == "window_resized" { return reopened }
         guard reopened.status == "ok", gate.isRunning else {
@@ -2904,7 +3075,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
         }
         // Listening for the answer before anyone hears the question, so none is ever lost.
-        gate.ask()
+        guard gate.ask() else { return .paused }
+        let switched = returnForReading()
+        let beforeDecision = gate.inputStamp
         mailbox.beginAsk()
         let why = HandsGuard.askFirst(bundle: bundle)
             ? HandsGuard.askFirstWhy(app: app, bundle: bundle)
@@ -2921,6 +3094,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if answer == "paused" { return .paused }
         switch answer {
         case "allow":
+            if switched {
+                guard gate.inputStamp == beforeDecision else { return .refused(status: "stopped", reason: "focus_elsewhere") }
+                if verb != "open", let work = stateLock.withLock({ sessionWork }),
+                   !resumeWork(work) {
+                    return .refused(status: "stopped", reason: "focus_elsewhere")
+                }
+            }
             stateLock.withLock {
                 guard ends == planEnds else { return }
                 // The person's Allow for a decider's ask_human lasts for this plan only, like the decider's own.
@@ -2953,9 +3133,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// forward for the rest of the plan (none, if no window Foveo may use came).
     /// `window`: nil when nothing was dispatched (the plan keeps its window), .some(nil) when the open went
     /// out but no window Foveo may use came forward.
-    private func open(_ step: JSONObject, app: HandsApps.Found?, backTo: inout String?) -> (outcome: Outcome, window: Bound??) {
+    private func open(_ step: JSONObject, app: HandsApps.Found?) -> (outcome: Outcome, window: Bound??) {
         guard gate.isRunning else { return (Outcome(status: "not_run", interrupted: true), nil) }
-        let front = NSWorkspace.shared.frontmostApplication
         // Running already: a window that does not come is asked for (Finder with none open). Never during a
         // cold launch, where an app may still be putting up its first window.
         let wasRunning = app.map(opener.running) ?? false
@@ -2982,15 +3161,26 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return (Outcome(status: "failed", stop: failure.code, detail: detail), nil)
         case .success(let found): pids = found
         }
-        var found = frontWindow(of: pids, before: before, timeout: wasRunning ? 1.5 : 6)
-        if found == nil, wasRunning, let app, gate.isRunning {
-            // Running with no window on this Space (Finder after its last window closed): ask it for one, the
-            // way clicking its Dock icon does, then wait for it.
-            if case .success(let more) = opener.reopen(app) {
-                found = frontWindow(of: pids.union(more), before: before, timeout: 4.5)
+        var found: (bound: Bound, confirmed: Bool)?
+        do {
+            found = try frontWindow(of: pids, before: before, timeout: wasRunning ? 1.5 : 6)
+            if found == nil, wasRunning, let app, gate.isRunning, !gate.recentInput {
+                // Prefer an existing document on a different desktop to creating
+                // another one. Do not guess between multiple hidden documents.
+                let existing = allWindows().filter { pids.contains($0.pid) }
+                if existing.count == 1, let only = existing.first, !only.onScreen {
+                    let target = try bind("window:\(only.id)", bringForward: true, allowed: { [gate] in gate.isRunning && !gate.recentInput })
+                    guard isFront(ReturnWindow(target)) else { throw Failure(code: "other_space") }
+                    found = (target, true)
+                } else if existing.isEmpty, case .success(let more) = opener.reopen(app) {
+                    found = try frontWindow(of: pids.union(more), before: before, timeout: 4.5)
+                } else if !existing.isEmpty {
+                    throw Failure(code: existing.contains(where: \.onScreen) ? "no_window" : "other_space")
+                }
             }
+        } catch {
+            return (Outcome(status: "failed", stop: (error as? Failure)?.code ?? "step_failed"), .some(nil))
         }
-        if let window = found?.bound, front?.processIdentifier != window.pid { backTo = backTo ?? front?.localizedName }
         if let window = found?.bound {
             stateLock.withLock {
                 openedFresh[window.pid] = app != nil && !wasRunning
@@ -3019,13 +3209,47 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// The front on-screen window of those processes that Foveo may bind, once it shows. Confirmed when it is
     /// plainly what the open brought: for an app, its app is frontmost; for a URL, the window is new or its
     /// title changed. Unconfirmed at the deadline, the front bindable window is returned as such.
-    private func frontWindow(of pids: Set<pid_t>, before: [CGWindowID: String?]?, timeout: TimeInterval) -> (bound: Bound, confirmed: Bool)? {
+    /// Prefer a browser window with a real tab strip or page to a transient
+    /// panel. Never choose past a modal prompt or operate on its controls.
+    private func openCandidates(_ pids: Set<pid_t>) throws -> [HandsWindows.Info] {
+        let visible = HandsWindows.list().filter { $0.onScreen && pids.contains($0.pid) }
+        var pages = [HandsWindows.Info](), other = [HandsWindows.Info]()
+        for info in visible {
+            guard gate.isRunning, !gate.recentInput else { break }
+            guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chromeHands) == nil else { continue }
+            let browser = Self.webBrowsers.contains(HandsWindows.bundleID(info.pid))
+            if browser { wake(info.pid) }
+            enum Candidate { case unavailable, modal, panel, document, tabs, page }
+            let kind: Candidate = Self.onOwner(info.pid) {
+                guard let element = HandsWindows.element(for: info.id, pid: info.pid) else { return .unavailable }
+                let role = HandsAX.string(element, kAXSubroleAttribute) ?? ""
+                if HandsAX.attribute(element, kAXModalAttribute) as? Bool == true || role == "AXSystemDialog" ||
+                    !HandsWindows.sheetElements(of: element).isEmpty { return .modal }
+                if HandsWindows.paletteSubroles.contains(role) || (browser && role == "AXDialog") { return .panel }
+                guard browser else { return .document }
+                var tabs = false, page = false
+                HandsAX.walk(element, budget: 0.12, maxNodes: 800) { node, _, _ in
+                    if node.axRole == "AXWebArea" { page = true; return false }
+                    if node.role == "tablist" || node.role == "tab" { tabs = true }
+                    return !tabs
+                }
+                return tabs ? .tabs : page ? .page : .panel
+            }
+            if kind == .modal { throw Failure(code: "dialog") }
+            if kind == .tabs { pages.append(info) }
+            if kind == .page || kind == .document { other.append(info) }
+            if !pages.isEmpty { break }
+        }
+        return pages + other
+    }
+
+    private func frontWindow(of pids: Set<pid_t>, before: [CGWindowID: String?]?, timeout: TimeInterval) throws -> (bound: Bound, confirmed: Bool)? {
         let end = Date().addingTimeInterval(timeout)
         var fallback: Bound?
-        while !gate.isStopped {
+        while gate.isRunning && !gate.recentInput {
             let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
             // Every eligible window in turn: one AX cannot reach never hides the next.
-            for info in HandsWindows.list() where info.onScreen && pids.contains(info.pid) {
+            for info in try openCandidates(pids) {
                 guard let bound = try? bind("window:\(info.id)", bringForward: false) else { continue }
                 fallback = fallback ?? bound
                 let confirmed: Bool
@@ -3258,7 +3482,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private func axDone(_ error: AXError) -> Bool { error == .success || error == .cannotComplete }
 
-    private func perform(_ step: JSONObject, node: HandsNode?, destination: KeyboardDestination?, bound: Bound, pace: String, settle: HandsSettle, backTo: inout String?) -> Outcome {
+    private func perform(_ step: JSONObject, node: HandsNode?, destination: KeyboardDestination?, bound: Bound, pace: String, settle: HandsSettle) -> Outcome {
         let settleTime = Self.settleQuiet(pace: pace)
         let verb = step.string("do")
         // A disabled control refuses; a gallery tile SwiftUI reports as disabled still selects and opens.
@@ -3305,7 +3529,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             gate.backgroundWork(in: nil)
             if gate.recentInput, gate.pauseByYou(.pointer) { return Outcome(status: "not_run", interrupted: true) }
-            return click(node, bound: bound, settle: settle, quiet: settleTime, backTo: &backTo)
+            return click(node, bound: bound, settle: settle, quiet: settleTime)
         case "fill":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
             return fill(step.string("text"), into: node, bound: bound, settle: settle, quiet: settleTime)
@@ -3436,7 +3660,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             return Outcome()
         case "click_at", "drag", "stroke":
-            return gesture(step, bound: bound, settle: settle, quiet: settleTime, backTo: &backTo)
+            return gesture(step, bound: bound, settle: settle, quiet: settleTime)
         case "select_text":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
             return selectText(step, in: node, bound: bound, settle: settle, quiet: settleTime)
@@ -3687,7 +3911,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// A control that ignores AXPress: a real click, announced, from the pointer the person can see.
     /// Move, check the gate, down, up (the release always follows a press already sent).
-    private func click(_ node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval, backTo: inout String?) -> Outcome {
+    private func click(_ node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
         guard let frame = node.frame, canPost else { return Outcome(status: "failed", stop: "needs_accessibility") }
         let point = CGPoint(x: frame.midX, y: frame.midY)
         func stillThere() -> Bool {
@@ -3698,9 +3922,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         let front = NSWorkspace.shared.frontmostApplication
         if front?.processIdentifier != bound.pid {
-            backTo = backTo ?? front?.localizedName
             activateWindow(pid: bound.pid, window: bound.id, element: bound.window, allowed: { [gate] in gate.isRunning })
-            if let backTo { report(.backTo(backTo)) }
             report(.acting(HandsActing(intent: "Using the pointer", step: "Clicking \"\(HandsAX.clean(node.name, 40))\" in \(bound.app)",
                                        target: Self.cocoa(frame), note: "Foveo is using the pointer"), agent: nil))
             Thread.sleep(forTimeInterval: 0.25)
@@ -3908,7 +4130,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// click_at, drag and stroke: real pointer input inside the bound window, brought to the front first.
     /// Every point must fall inside the window and show there (not under another window or Foveo's pill).
     /// The gate is checked before every event, and a pressed button is always released.
-    private func gesture(_ step: JSONObject, bound: Bound, settle: HandsSettle, quiet: TimeInterval, backTo: inout String?) -> Outcome {
+    private func gesture(_ step: JSONObject, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
         guard canPost else { return Outcome(status: "failed", stop: liveInput ? "needs_accessibility" : "live_input_off") }
         if HandsGuard.secureInputOn { return Outcome(status: "not_run", stop: "secure_input") }
         let verb = step.string("do")
@@ -3916,7 +4138,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // Real pointer input lands on whatever is in front: bring the window there first.
         let front = NSWorkspace.shared.frontmostApplication
         if front?.processIdentifier != bound.pid || windowFrame(bound) == nil {
-            if front?.processIdentifier != bound.pid { backTo = backTo ?? front?.localizedName }
             activateWindow(pid: bound.pid, window: bound.id, element: bound.window, allowed: { [gate] in gate.isRunning })
             guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
         }

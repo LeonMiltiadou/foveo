@@ -645,6 +645,23 @@ struct HandsTests {
         #expect(menu["copies"] as? Int == 1)
     }
 
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2)))
+    func returnsToTheExactWindowForReadingAndApproval() async throws {
+        let results = try await lab(["handback"])
+        let run = try #require(results["handback"])
+        #expect(run["error"] == nil, "\(run)")
+        #expect(run["allow_ask"] as? Bool == true && run["allow_front"] as? Bool == true, "\(run)")
+        #expect(run.string("allow_status") == "done" && run["allow_selection"] as? Int == 4, "\(run)")
+        #expect(run["allow_returned"] as? Bool == true && run["work_only"] as? Bool == true, "\(run)")
+        #expect(run["switch_ask"] as? Bool == true && run["switch_front"] as? Bool == true, "\(run)")
+        #expect(run.string("switch_reason") == "focus_elsewhere" && run["switch_selection"] as? Int == 0, "\(run)")
+        #expect(run["switch_returned"] as? Bool == false, "\(run)")
+        #expect(run["panel_in_front"] as? Bool == true, "\(run)")
+        #expect(run["document"] as? Bool == true && run["after_open"] as? Bool == true, "\(run)")
+        #expect(run["lost"] as? Bool == false && run["no_substitute"] as? Bool == true, "\(run)")
+        #expect(run.string("modal") == "dialog", "\(run)")
+    }
+
     /// The session on real windows in the lab host: the desktop stays within its budget and swaps cleanly, a
     /// window a plan closes on purpose is a clean ok, and the bar always glides out of a pointer step's way.
     @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2))) func macHandsSessionOnRealWindows() async throws {

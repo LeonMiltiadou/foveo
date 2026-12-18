@@ -116,7 +116,7 @@
     {
       "name": "hands_end_session",
       "title": "End the Hands session",
-      "description": "End a finished session. Never stop or end a paused plan. Wait for the person to Resume or End. Use tidy \"hide\" to tuck away the remaining managed windows. Windows opened outside Hands stay untouched.",
+      "description": "End a finished session. On Mac, session.returned confirms focus at the exact starting window. Never stop or end a paused plan. Wait for the person to Resume or End. Use tidy \"hide\" to tuck away the remaining managed windows. Windows opened outside Hands stay untouched.",
       "input": "EndSessionInput",
       "scope": "hands:run"
     }
@@ -972,7 +972,8 @@
         "state": { "$ref": "#/$defs/SessionState" },
         "started_at": { "type": "string", "maxLength": 40 },
         "agent_windows": { "type": "integer", "minimum": 0 },
-        "hidden": { "type": "integer", "minimum": 0, "description": "Windows of the session the end tucked away" }
+        "hidden": { "type": "integer", "minimum": 0, "description": "Windows of the session the end tucked away" },
+        "returned": { "type": "boolean", "description": "True only if the exact window active before Mac work is frontmost at session end" }
       },
       "required": ["state"],
       "additionalProperties": false

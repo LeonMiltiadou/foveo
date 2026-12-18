@@ -62,9 +62,7 @@ final class HandsService {
             stop: { executor.stopPressed() },
             end: { executor.endPressed() },
             answer: { answer in executor.answerPressed(answer) },
-            back: { name in
-                NSWorkspace.shared.runningApplications.first { $0.localizedName == name }?.activate()
-            },
+            back: { executor.backPressed() },
             holdNewPlans: { executor.holdNewPlans($0) },
             showTucked: { executor.showTucked() },
             switchSpace: { executor.switchSpacePressed() },
