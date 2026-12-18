@@ -126,28 +126,7 @@ struct HandsBrowserInputTests {
         </script>
         """) { chrome, executor, sink, receipt, check in
             let pid = chrome.processIdentifier
-            // The page can publish its title before the window is listed. Require
-            // the exact browser window to be targetable without warming its page tree.
-            let clock = ContinuousClock()
-            let deadline = clock.now + .seconds(5)
-            var listed: (AXUIElement, CGWindowID)?
-            while chrome.isRunning, clock.now < deadline {
-                if let focused = HandsAX.focusedWindow(pid: pid), let number = HandsAX.windowID(focused),
-                   HandsWindows.list().contains(where: { $0.pid == pid && $0.id == number && $0.onScreen }),
-                   let document = HandsWindows.element(for: number, pid: pid), CFEqual(focused, document),
-                   receipt().hasPrefix("old|0||0") {
-                    listed = (focused, number)
-                    break
-                }
-                try await Task.sleep(for: .milliseconds(50))
-            }
-            guard let (window, id) = listed else {
-                let focus = HandsAX.focusedWindow(pid: pid).flatMap(HandsAX.windowID)
-                let visible = HandsWindows.list().filter { $0.pid == pid && $0.onScreen }.map(\.id)
-                let documents = HandsWindows.respondingWindows(pid)?.compactMap(HandsAX.windowID)
-                Issue.record("Browser focus \(String(describing: focus)), visible \(visible), documents \(String(describing: documents)), \(receipt())")
-                return
-            }
+            let (window, id) = try await listedWindow(chrome, initial: "old|0||0", receipt: receipt)
             let target = "window:\(id)"
             executor.receive(["id": "page", "kind": "look", "input": ["target": target, "detail": "full", "max_tokens": 6000] as JSONObject])
             let look = try await sink.next()
@@ -198,6 +177,102 @@ struct HandsBrowserInputTests {
             ])
             try await check("aZbc|4|ABC|3|one%0A%0Atwo|bold end|bold")
         }
+    }
+
+    @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+                   "Real controls only in a disposable browser in Mac CI"), .timeLimit(.minutes(2)))
+    func pageChoicesStayInTheirOwnPopup() async throws {
+        let initial = "small|first|0|0|0|0|closed"
+        try await withChrome(initial: initial, html: """
+        <!doctype html><meta charset="utf-8">
+        <select id="size" aria-label="Size">
+          <option value="small">Small</option><option value="large">Large</option>
+          <option disabled>Blocked</option><option>Same</option><option>Same</option>
+        </select>
+        <select id="other" aria-label="Other"><option>first</option><option>Large</option></select>
+        <input id="wrap" aria-label="Wrap" type="checkbox" checked>
+        <button id="next">Continue</button>
+        <script>
+        const size = document.querySelector('#size'), other = document.querySelector('#other');
+        let inputs = 0, changes = 0, contexts = 0, unexpected = 0, previous = '';
+        size.oninput = () => inputs++;
+        size.onchange = () => changes++;
+        document.oncontextmenu = () => contexts++;
+        other.onchange = document.querySelector('#wrap').onchange =
+          document.querySelector('#next').onclick = () => unexpected++;
+        function record() {
+          const state = [size.value, other.value, inputs, changes, contexts, unexpected,
+            size.matches(':open') ? 'open' : 'closed'].join('|');
+          if (state !== previous) document.title = 'TEST_MARKER' + (previous = state);
+          requestAnimationFrame(record);
+        }
+        requestAnimationFrame(record);
+        </script>
+        """) { chrome, executor, sink, receipt, check in
+            let (_, id) = try await listedWindow(chrome, initial: initial, receipt: receipt)
+            let target = "window:\(id)"
+            executor.receive(["id": "controls", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
+            let outline = try await sink.next().string("outline")
+            try #require(outline.contains("combobox \"Size\"") && outline.contains("checkbox \"Wrap\""), "\(outline.suffix(800))")
+            func run(_ name: String, _ steps: [JSONObject]) async throws -> JSONObject {
+                executor.receive(["id": name, "kind": "run", "plan_id": name, "approval": "builtin", "ask": [Int](),
+                                  "plan": ["target": target, "intent": "Choose size", "finish": "none", "pace": "fast", "steps": steps] as JSONObject])
+                return try await sink.next()
+            }
+            let same = try await run("wrap", [["do": "toggle", "target": ["role": "checkbox", "name": "Wrap"], "on": true]])
+            let already = try #require((same["steps"] as? [JSONObject])?.first)
+            #expect(already.string("effect") == "confirmed" && already["evidence"] == nil, "\(already)")
+            try await check(initial)
+
+            func choose(_ label: String) -> JSONObject {
+                ["do": "select", "target": ["role": "combobox", "name": "Size", "match": "exact"], "option": label]
+            }
+            let chosen = try await run("large", [choose("Large")])
+            let changed = try #require((chosen["steps"] as? [JSONObject])?.first)
+            try #require(chosen.string("status") == "done" && changed.string("evidence") == "value_changed",
+                         "\(receipt()) \(changed) \(chosen.string("reason")) \(chosen.string("context").prefix(300))")
+            let final = "large|first|1|1|0|0|closed"
+            try await check(final)
+            let again = try await run("again", [choose("Large")])
+            let unchanged = try #require((again["steps"] as? [JSONObject])?.first)
+            #expect(unchanged.string("effect") == "confirmed" && unchanged["evidence"] == nil, "\(unchanged)")
+            for (option, expected) in [("Missing", "not_found"), ("Same", "ambiguous_target"), ("Blocked", "disabled")] {
+                let attempt = try await run(option, [choose(option), ["do": "press", "target": ["role": "button", "name": "Continue"]]])
+                let steps = try #require(attempt["steps"] as? [JSONObject])
+                try #require(attempt.string("reason") == expected && steps.last?.string("status") == "not_run",
+                             "\(option) \(receipt()) \(steps) \(attempt.string("context").prefix(250))")
+                try await check(final)
+                try #require(HandsAX.openMenus(pid: chrome.processIdentifier).isEmpty)
+            }
+        }
+    }
+
+    private struct BrowserNotReady: Error { let details: String }
+
+    private func listedWindow(_ chrome: Process, initial: String, receipt: () -> String) async throws -> (AXUIElement, CGWindowID) {
+        let pid = chrome.processIdentifier
+        // The page can publish its title before the window is listed. Require
+        // the exact browser window to be targetable without warming its page tree.
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        var listed: (AXUIElement, CGWindowID)?
+        while chrome.isRunning, clock.now < deadline {
+            if let focused = HandsAX.focusedWindow(pid: pid), let number = HandsAX.windowID(focused),
+               HandsWindows.list().contains(where: { $0.pid == pid && $0.id == number && $0.onScreen }),
+               let document = HandsWindows.element(for: number, pid: pid), CFEqual(focused, document),
+               receipt().hasPrefix(initial) {
+                listed = (focused, number)
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard let listed else {
+            let focus = HandsAX.focusedWindow(pid: pid).flatMap(HandsAX.windowID)
+            let visible = HandsWindows.list().filter { $0.pid == pid && $0.onScreen }.map(\.id)
+            let documents = HandsWindows.respondingWindows(pid)?.compactMap(HandsAX.windowID)
+            throw BrowserNotReady(details: "Browser focus \(String(describing: focus)), visible \(visible), documents \(String(describing: documents)), \(receipt())")
+        }
+        return listed
     }
 
     private func withChrome(initial: String, html: String, run: @MainActor (
