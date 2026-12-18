@@ -310,13 +310,22 @@ test('editor readback cannot come from a status message or a partial edit', asyn
 test('transformed text needs an exact expected value in the same editor after one write', async () => {
   const page = await openLab(rig, 'form.html');
   const field = page.locator('[name=name]');
-  for (const mode of ['upper', 'partial', 'unchanged', 'other']) {
+  for (const mode of ['upper', 'deferred', 'self-commit', 'rewritten', 'partial', 'unchanged', 'other']) {
     await field.evaluate((input: HTMLInputElement, mode) => {
       input.value = mode === 'unchanged' ? 'ABC' : '';
       input.dataset.events = '';
       input.oninput = () => {
         input.dataset.events += 'input|';
-        input.value = mode === 'partial' ? 'ABC!' : input.value.toUpperCase();
+        const format = () => { input.value = mode === 'partial' ? 'ABC!' : input.value.toUpperCase(); };
+        if (mode === 'deferred') queueMicrotask(format);
+        else format();
+        if (mode === 'self-commit') input.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      input.dataset.committed = '';
+      input.onchange = () => {
+        input.dataset.events += 'change|';
+        input.dataset.committed = input.value;
+        if (mode === 'rewritten') input.value = 'ABC!';
       };
       (document.querySelector('[name=email]') as HTMLInputElement).value = 'ABC';
     }, mode);
@@ -328,9 +337,12 @@ test('transformed text needs an exact expected value in the same editor after on
         { do: 'wait', ms: 1 },
       ],
     });
-    expect.soft(await field.inputValue(), mode).toBe(mode === 'partial' ? 'ABC!' : 'ABC');
-    expect.soft(await field.getAttribute('data-events'), mode).toBe('input|');
-    if (mode === 'upper') {
+    const accepted = ['upper', 'deferred', 'self-commit'].includes(mode);
+    const changed = accepted || mode === 'rewritten';
+    expect.soft(await field.inputValue(), mode).toBe(['partial', 'rewritten'].includes(mode) ? 'ABC!' : 'ABC');
+    expect.soft(await field.getAttribute('data-events'), mode).toBe(changed ? 'input|change|' : 'input|');
+    expect.soft(await field.getAttribute('data-committed'), mode).toBe(changed ? 'ABC' : '');
+    if (accepted) {
       expect.soft(run.json.status, mode).toBe('done');
       expect.soft(run.json.steps[0].verification).toBe('editor_only');
     } else {
