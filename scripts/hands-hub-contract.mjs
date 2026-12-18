@@ -126,6 +126,12 @@ class Loopback {
       this.runs += 1;
       this.lastRun = cmd.plan;
       const results = cmd.plan.steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
+      if (this.inspectHandoff) {
+        // Observe the actual run command without executing either action.
+        this.inspectHandoff(cmd);
+        await this.post('result', { command_id: cmd.id, ok: true, result: { status: 'denied', reason: 'denied', steps: results } });
+        return;
+      }
       for (const [index, step] of cmd.plan.steps.entries()) {
         if (this.asking && step.do === 'key') {
           assert.equal(cmd.decision_timeout_ms, 3200);
@@ -494,6 +500,30 @@ try {
   mac.menuTier = 'write';
   writePolicy({ enabled: true, ask_apps: ['com.apple.TextEdit'] });
   assert.equal((await inspectMenu(wrap)).verdict, 'needs_decision');
+  // A mixed plan handed to the person keeps every explicit app question.
+  const handoff = events(decide);
+  try {
+    assert.equal(await handoff.ready, 200);
+    for (const askAll of [true, false]) {
+      writePolicy({ enabled: true, approval: 'external', ask_apps: askAll ? ['com.apple.TextEdit'] : [] });
+      const pending = await api('POST', '/v1/hands/plans?wait=1', tokens.run,
+        desktop([...wrap, { do: 'key', key: 'Meta+q' }], { mode: 'run', request_id: 'r-wrap-quit-' + askAll }));
+      assert.equal(pending.body.status, 'waiting', JSON.stringify(pending.body));
+      const { plan_id, plan_hash, decision_id } = pending.body;
+      const question = await until(async () => handoff.seen.find(e => e.kind === 'decision.needed' && e.decision_id === decision_id), 'mixed plan');
+      assert.deepEqual(question.tiers.map(s => s.tier), ['write', 'submit']);
+      let command;
+      mac.inspectHandoff = cmd => { command = cmd; };
+      const delegated = await api('POST', '/v1/hands/decisions/' + decision_id, decide, { decision: 'ask_human', plan_hash });
+      assert.equal(delegated.status, 200, JSON.stringify(delegated.body));
+      await until(async () => (await api('GET', '/v1/hands/plans/' + plan_id, tokens.read)).body.status === 'denied', 'handoff declined');
+      assert.equal(command.plan_id, plan_id);
+      assert.deepEqual(command.ask, askAll ? [1, 2] : [2]);
+    }
+  } finally {
+    delete mac.inspectHandoff;
+    handoff.close();
+  }
   writePolicy({ enabled: true, deny_apps: ['com.apple.TextEdit'] });
   assert.equal((await inspectMenu(wrap)).verdict, 'blocked');
   writePolicy({ enabled: true });

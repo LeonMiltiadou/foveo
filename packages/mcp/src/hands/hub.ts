@@ -1195,7 +1195,10 @@ export class HandsHub {
       const everyStep = plan.input.steps.map((_, i) => i + 1);
       // The executor's own pill asks first: every step on an ask-first site, otherwise each sensitive step.
       let ask: number[] = plan.askAll ? everyStep : sensitive;
-      if (policy.approval === 'external') ask = decided === 'ask_human' ? (sensitive.length ? sensitive : everyStep) : [];
+      if (policy.approval === 'external') {
+        if (decided !== 'ask_human') ask = [];
+        else if (!ask.length) ask = everyStep;
+      }
       const ex = this.executors.get(plan.executor ?? '');
       if (!ex?.connected) return this.finish(plan, 'error', 'executor_lost');
       this.setStatus(plan, 'running');

@@ -22,4 +22,4 @@ Use a disposable hub with an external approver and a short decision limit. Leave
 
 ## Application menus and pending decisions
 
-While the Mac is waiting for a decision, inspect a separate tab and preview a plan for it. Verify both reads work and the same decision remains pending. A second run must return the waiting plan ID and explain the available read operations. Exercise both hubs. Check a TextEdit wrap preview against an unresolved path, a different app and explicit ask and deny lists.
+While the Mac is waiting for a decision, inspect a separate tab and preview a plan for it. Verify both reads work and the same decision remains pending. A second run must return the waiting plan ID and explain the available read operations. Exercise both hubs. Check a TextEdit wrap preview against an unresolved path, a different app and explicit ask and deny lists. Pass a mixed wrapping and Quit plan from the external approver to the pill. With TextEdit on the ask list, require both questions. Without that rule only Quit needs to ask. Decline before dispatch.

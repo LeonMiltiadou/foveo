@@ -1103,8 +1103,6 @@ package enum HandsLabHarness {
         executor.receive(["id": "preview_wrap", "kind": "preview", "plan": ["target": "window:\(id)", "steps": [wrap]] as JSONObject])
         out["untrusted_wrap"] = (try await sink.next()["steps"] as? [JSONObject])?.first?.string("tier")
         format.removeItem(imitation)
-        var quit = command(window: id, plan: "quit_question", [["do": "key", "key": "Meta+q"]])
-        quit["ask"] = [1]
         sink.onEvent = { event in
             if event.string("kind") == "decision.request" {
                 executor.receive(["kind": "decide", "step": 1, "decision": "ask_human"])
@@ -1112,10 +1110,16 @@ package enum HandsLabHarness {
                 executor.answerPressed("skip")
             }
         }
-        executor.receive(quit)
-        out["quit_result"] = try await sink.next().string("status")
-        out["quit_why"] = sink.lastQuestion.string("why")
-        out["quit_what"] = sink.lastQuestion.string("what")
+        for (action, key) in [("quit", "Meta+q"), ("logout", "Meta+Shift+q")] {
+            var question = command(window: id, plan: action, [["do": "key", "key": HandsRules.chord(key)]])
+            question["ask"] = [1]
+            executor.receive(question)
+            let result = try await sink.next()
+            out[action + "_result"] = result.string("status")
+            out[action + "_step"] = firstStep(result).string("status")
+            out[action + "_why"] = sink.lastQuestion.string("why")
+            out[action + "_what"] = sink.lastQuestion.string("what")
+        }
         sink.onEvent = nil
         choice.isEnabled = false
         executor.receive(command(window: id, plan: "disabled", [menuStep]))

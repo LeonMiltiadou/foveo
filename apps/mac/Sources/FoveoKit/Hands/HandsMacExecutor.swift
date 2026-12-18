@@ -2023,7 +2023,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if let returnWhy { return returnWhy }
         if step.string("do") == "key" {
             let chord = HandsRules.chord(step.string("key"))
-            if chord == "Meta+Shift+Q" { return "This shortcut can log you out and close all your apps." }
+            if chord == HandsRules.chord("Meta+Shift+q") { return "This shortcut can log you out and close all your apps." }
             if chord.hasSuffix("+Delete") || chord.hasSuffix("+Backspace") { return "This shortcut can delete selected items. Check the selection first." }
             if chord.hasSuffix("+Enter") && HandsRules.isSubmitChord(chord) { return "This shortcut can send or submit work. Check the destination first." }
         }

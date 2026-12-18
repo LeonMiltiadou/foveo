@@ -1181,7 +1181,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let everyStep = Array(1...max(1, plan.inputSteps.count))
         // The executor's own pill asks first: every step on an ask-first site or app, otherwise each sensitive step.
         var ask = plan.askAll ? everyStep : sensitive
-        if policy.string("approval") == "external" { ask = decided == "ask_human" ? (sensitive.isEmpty ? everyStep : sensitive) : [] }
+        if policy.string("approval") == "external" {
+            if decided != "ask_human" { ask = [] }
+            else if ask.isEmpty { ask = everyStep }
+        }
         guard let ex = executors[plan.executor ?? ""], ex.connected else { return finish(plan, "error", "executor_lost") }
         setStatus(plan, "running")
         var started: JSONObject = ["plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull()]
