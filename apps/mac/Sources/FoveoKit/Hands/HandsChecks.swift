@@ -60,11 +60,7 @@ struct HandsReturnContext: Equatable {
     /// `target`: the element a key step names, if any. Return goes there only if focus moves to it, so the
     /// element that has focus now is read too, and either one that sends makes the step ask.
     static func read(pid: pid_t, window: AXUIElement, target: AXUIElement?, bundle: String) -> HandsReturnContext {
-        let app = AXUIElementCreateApplication(pid)
-        HandsAX.setTimeout(app)
-        let current = HandsAX.attribute(app, kAXFocusedUIElementAttribute).flatMap {
-            CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil
-        }
+        let current = HandsAX.focusedElement(pid: pid).flatMap { HandsAX.belongs($0, to: window) ? $0 : nil }
         let named = read(focused: target ?? current, window: window, bundle: bundle)
         guard named.why == nil, let target, let current, !CFEqual(target, current) else { return named }
         let now = read(focused: current, window: window, bundle: bundle)
@@ -142,7 +138,7 @@ struct HandsObserved: Equatable {
         HandsAX.setTimeout(app)
         switch read(app, kAXFocusedUIElementAttribute) {
         case .value(let focused) where CFGetTypeID(focused) == AXUIElementGetTypeID():
-            if let node = HandsAX.node(focused as! AXUIElement) {
+            if HandsAX.belongs(focused as! AXUIElement, to: window), let node = HandsAX.node(focused as! AXUIElement) {
                 out.focus = node.fingerprint + "#\(CFHash(node.element))"
                 // Long documents are compared by length and both ends, never kept whole.
                 let value = node.valueText ?? ""

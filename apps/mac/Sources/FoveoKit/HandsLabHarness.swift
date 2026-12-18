@@ -730,6 +730,86 @@ package enum HandsLabHarness {
         out["a_final"] = a.string
         out["a_selection"] = NSStringFromRange(a.selectedRange())
         out["b_final"] = b.string
+        out["ids"] = [Int(id), second.windowNumber]
+        let count = eventsA.count
+        // A planned selection is only valid in its original editor. Move focus after
+        // the first step, during a pause, and while an explicit approval is pending.
+        for phase in ["between", "pause", "approval", "selection"] {
+            a.string = "keep"
+            try await front(first, a)
+            let ready = HandsAtomic(0)
+            sink.onEvent = { event in
+                switch event.string("kind") {
+                case "decision.request":
+                    executor.receive(["id": "d", "kind": "decide", "step": 2, "decision": "ask_human"])
+                case "step.asking", "human.took_over": ready.value = 1
+                case "step.finished" where event["step"] as? Int == 1:
+                    if phase == "pause" { executor.gate.pauseByYou(.click) }
+                    if phase == "between" {
+                        DispatchQueue.main.sync { second.makeKeyAndOrderFront(nil) }
+                    }
+                default: break
+                }
+            }
+            let select: JSONObject = ["do": "select_text", "target": target("textbox", "Notes"), "text": "keep"]
+            var plan = command(window: id, plan: phase, [select, keys[1]])
+            if phase == "approval" || phase == "selection" { plan["ask"] = [2] }
+            executor.receive(plan)
+            if phase != "between" {
+                try await waitFor { ready.value == 1 }
+                if phase == "selection" { a.setSelectedRange(NSRange(location: 1, length: 0)) }
+                else { try await front(second, b) }
+                if phase == "pause" { executor.resumePressed() } else { executor.answerPressed("allow") }
+            }
+            let result = try await sink.next()
+            sink.onEvent = nil
+            out[phase] = result.string("reason")
+            out[phase + "_value"] = a.string
+        }
+        try await front(first, a)
+        let sheet = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 240, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        let field = NSTextView(frame: CGRect(x: 0, y: 0, width: 240, height: 100))
+        field.setAccessibilityLabel("Notes")
+        field.string = "sheet"
+        sheet.contentView = field
+        first.beginSheet(sheet, completionHandler: nil)
+        try await waitFor { sheet.isVisible }
+        sheet.makeFirstResponder(field)
+        let sheetResult = try await run("sheet", [["do": "type", "text": "x"]])
+        out["sheet"] = sheetResult.string("reason")
+        out["sheet_value"] = field.string
+        first.endSheet(sheet)
+        out["a_extra"] = eventsA.count - count
+        out["b_extra"] = eventsB
+        // Return reached the list, but the rename editor has not appeared yet.
+        let list = NSTableView(frame: a.frame)
+        list.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Items")))
+        list.allowsMultipleSelection = true
+        let rows = EmptyRows()
+        list.dataSource = rows
+        list.delegate = rows
+        list.reloadData()
+        list.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        let files = try await window("Delayed rename", list, size: size)
+        defer { dismiss(files); withExtendedLifetime(rows) {} }
+        files.makeFirstResponder(list)
+        try await waitFor { files.isKeyWindow && files.firstResponder === list }
+        var listKeys = [Int]()
+        executor.inputOverride = { event, _ in
+            MainActor.assumeIsolated {
+                guard event.type == .keyDown, let key = NSEvent(cgEvent: event) else { return }
+                listKeys.append(Int(key.keyCode))
+                if key.modifierFlags.contains(.command), key.keyCode == 0 { list.selectAll(nil) }
+            }
+        }
+        executor.receive(command(window: CGWindowID(files.windowNumber), plan: "rename", [
+            ["do": "key", "key": "Enter"], ["do": "wait", "ms": 50], keys[0]
+        ]))
+        let rename = try await sink.next()
+        out["rename"] = rename.string("reason")
+        out["list_keys"] = listKeys
+        out["list_kept"] = list.selectedRowIndexes == IndexSet(integer: 1)
+        out["b_kept"] = b.string == "bravo" && b.selectedRange() == initial
         return out
     }
 
@@ -1154,8 +1234,10 @@ package enum HandsLabHarness {
         var out = [String: Any]()
         let keyed = try await agentWindow("Close with keys", at: 0)
         defer { dismiss(keyed) }
-        // The app's own File > Close (Meta+w), as any Mac app has it. The lab host never becomes the active app,
-        // so it has no key window: the item names the window it closes.
+        let editor = NSTextView(frame: keyed.contentView?.bounds ?? .zero)
+        keyed.contentView = editor
+        keyed.makeFirstResponder(editor)
+        // Route File > Close only to this fixture's key window.
         if NSApp.mainMenu == nil { NSApp.mainMenu = NSMenu() }
         let file = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
         let menu = NSMenu(title: "File")
@@ -1466,6 +1548,11 @@ package enum HandsLabHarness {
         if scenario == "rehearsal-untrusted" { return try await rehearsal(trusted: false) }
         let lab = try await lab()
         defer { lab.close() }
+        if ["reliability", "close", "look-quality", "safety-keys", "safety-fill"].contains(scenario) {
+            NSApp.activate(ignoringOtherApps: true)
+            lab.window.makeKeyAndOrderFront(nil)
+            try await waitFor { NSApp.isActive && lab.window.isKeyWindow }
+        }
         let executor = HandsMacExecutor(liveInput: false)
         executor.personPace = { "fast" }
         let sink = Sink()

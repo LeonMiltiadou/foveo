@@ -16,6 +16,12 @@ Act as a developer trying Foveo Hands on their Mac for the first time. Build the
 12. Browsers and numbers. With Foveo for Chrome not connected, open a page in Dia (or Arc, Edge or Brave) and have the agent look at it: the outline must show the page's content, not only the browser's toolbar. Check `AXManualAccessibility` on Dia with Accessibility Inspector: on during the session, off again after `hands_end_session` (and left on if VoiceOver had already turned it on). In Calculator, have the agent compute 4,857 and check it with `expect: { text: "4857", match: "number" }`: it must pass although Calculator shows 4,857.
 13. Turn Hands off. Confirm the tools disappear and the bar never comes back. Record the verdict, screenshots of the bar in each state and any friction.
 
+### Two documents in one app (Mac CI lab only)
+
+Run `documentInputStaysInTheBoundWindow` on the built lab host. Give two throwaway documents the same editor label, put B in front and bind A by number. With activation unavailable, try typing three times and then Select All and Backspace. Inspect both event logs, values and selections. B must receive nothing. Verify that the refusal identifies both window numbers. Bring A forward and repeat with a named editor and keyboard shortcuts. Only A should change.
+
+Move focus to B between selection and deletion, while paused and while a test approval is pending. Change only the selection during another approval. Try typing behind a sheet. Require a safe stop in every case. Leave a list focused after Return as if a rename editor were slow to appear. Select All must never reach the list. Check the document itself before retrying any step that may already have sent input.
+
 ### Session bar reference
 
 These offscreen Mac renders use sample data. The long goal exercises older clients. New plans accept up to 60 characters.
