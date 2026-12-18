@@ -57,8 +57,17 @@ struct HandsNode {
 
     /// 0 or 1 for checkboxes, switches and radio buttons.
     var checked: Bool? {
-        guard ["checkbox", "switch", "radio"].contains(role), let number = value as? NSNumber else { return nil }
-        return number.intValue != 0
+        guard ["checkbox", "switch", "radio"].contains(role) else { return nil }
+        // Some web controls expose the AX value as text. Mixed and unreadable
+        // states are neither on nor off. Never guess which way a press would go.
+        if let number = value as? NSNumber {
+            return number == 1 ? true : number == 0 ? false : nil
+        }
+        switch (value as? String)?.lowercased() {
+        case "1", "true": return true
+        case "0", "false": return false
+        default: return nil
+        }
     }
 
     /// The whole identity (names are already capped at 200 characters): refs are found again by it, so two
@@ -289,9 +298,13 @@ enum HandsAX {
         let childrenFailed = !useVisible && (readFailed(12)
             || (children.isEmpty && (visible?.isEmpty == false || readFailed(11)))
             || (at(12) != nil && !(array[12] is NSNull) && !(array[12] is [AXUIElement])))
+        // A renderer may omit the control value from a batch as the page
+        // becomes accessible. Ask that control directly before giving up.
+        let value = at(4) ?? (["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole)
+            ? attribute(element, kAXValueAttribute) : nil)
         var node = HandsNode(
             element: element, axRole: axRole, subrole: subrole, role: role(axRole, subrole),
-            name: name, value: secure ? nil : at(4), enabled: (at(6) as? Bool) ?? true,
+            name: name, value: secure ? nil : value, enabled: (at(6) as? Bool) ?? true,
             focused: (at(7) as? Bool) ?? false, frame: frame, identifier: at(10) as? String ?? "",
             children: children, titleElement: titleElement, said: said)
         node.visibleSubset = useVisible && (at(12) as? [AXUIElement])?.count != children.count

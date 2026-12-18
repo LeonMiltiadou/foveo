@@ -157,6 +157,9 @@ package enum HandsLabHarness {
         pen.frame = CGRect(x: 20, y: 14, width: 32, height: 32)
         let content = NSView(frame: CGRect(x: 0, y: 0, width: 140, height: 60))
         content.addSubview(pen)
+        let snap = NSButton(checkboxWithTitle: "Snap", target: nil, action: nil)
+        snap.frame = CGRect(x: 60, y: 16, width: 76, height: 26)
+        content.addSubview(snap)
         palette.contentView = content
         palette.setFrameOrigin(CGPoint(x: lab.window.frame.minX + 20, y: lab.window.frame.minY + 20))
         palette.orderFrontRegardless()
@@ -200,14 +203,28 @@ package enum HandsLabHarness {
         out["rebuilt_reason"] = pressed.string("reason")
         out["saves_after_rebuilt"] = lab.saves
 
+        // Keep the document binding while acting on its permitted companions.
+        let snapRef = refFor(outline, "checkbox \"Snap\"")
+        executor.receive(command(window: lab.windowID, plan: "palette-check", [
+            ["do": "toggle", "target": ["ref": snapRef], "on": true],
+        ]))
+        let toggled = try await sink.next()
+        out["palette_toggle"] = toggled.string("status")
+        out["palette_reason"] = toggled.string("reason")
+        out["snap_on"] = snap.state == .on
+
         // A sheet shows first, apart from the window behind it.
         let sheet = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 260, height: 90), styleMask: [.titled], backing: .buffered, defer: false)
         // Titled like TextEdit's Save sheet, so only knowing it is a sheet keeps it out of the window list.
         sheet.title = "Save"
         let carryOn = NSButton(title: "Continue", target: nil, action: nil)
-        carryOn.frame = CGRect(x: 80, y: 25, width: 100, height: 32)
+        carryOn.frame = CGRect(x: 145, y: 25, width: 100, height: 32)
+        let spacing = NSPopUpButton(frame: CGRect(x: 12, y: 25, width: 120, height: 32), pullsDown: false)
+        spacing.addItems(withTitles: ["Narrow", "Wide"])
+        spacing.setAccessibilityLabel("Spacing")
         sheet.contentView = NSView(frame: CGRect(x: 0, y: 0, width: 260, height: 90))
         sheet.contentView?.addSubview(carryOn)
+        sheet.contentView?.addSubview(spacing)
         lab.window.beginSheet(sheet, completionHandler: nil)
         try await Task.sleep(nanoseconds: 500_000_000)
         executor.receive(["id": "l2", "kind": "look", "input": ["target": "window:\(lab.windowID)"] as JSONObject])
@@ -231,6 +248,15 @@ package enum HandsLabHarness {
              "plan": ["target": "window:\(lab.windowID)", "intent": "Answer the sheet", "pace": "fast", "finish": finish,
                       "steps": steps] as JSONObject]
         }
+        let spacingRef = refFor(out.string("sheet_outline"), "combobox \"Spacing\"")
+        executor.receive(plan("sheet-choice", [
+            ["do": "select", "target": ["ref": spacingRef], "option": "Wide"],
+        ], finish: "none"))
+        let picked = try await sink.next()
+        out["sheet_choice"] = picked.string("status")
+        out["sheet_reason"] = picked.string("reason")
+        out["spacing"] = spacing.titleOfSelectedItem ?? ""
+        out["document_untouched"] = lab.subscribe.state == .off && lab.plan.titleOfSelectedItem == "Basic"
         executor.receive(plan("finish-look", [["do": "wait", "ms": 1]], finish: "look"))
         let finished = try await sink.next()
         let finishRef = refFor(finished.string("context"), "button \"Continue\"")

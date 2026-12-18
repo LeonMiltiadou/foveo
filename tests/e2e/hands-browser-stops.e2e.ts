@@ -169,6 +169,53 @@ test('a custom combobox picks from its own list, never from another list with th
   expect(rig.pageErrors).toEqual([]);
 });
 
+test('native options stay in the named list and cannot be chosen while disabled', async () => {
+  const page = await openLab(rig, 'form.html');
+  await page.evaluate(() => {
+    const panel = document.createElement('section');
+    panel.innerHTML = '<select aria-label="Size"><option>Small</option><option>Large</option>' +
+      '<option disabled>Blocked</option><optgroup disabled label="Later"><option>Unavailable</option></optgroup>' +
+      '<option>Same</option><option>Same</option></select>' +
+      '<select aria-label="Other"><option>Small</option><option>Large</option></select>';
+    document.body.prepend(panel);
+    panel.dataset.events = '';
+    for (const name of ['input', 'change']) panel.addEventListener(name, event => {
+      panel.dataset.events += (event.target as HTMLSelectElement).value + ':' + name + '|';
+    });
+  });
+  const size = page.getByLabel('Size', { exact: true });
+  const target = { role: 'combobox', name: 'Size', match: 'exact' };
+  for (const [option, reason] of [['Large', ''], ['Same', 'ambiguous_target'], ['Missing', 'not_found'],
+    ['Blocked', 'disabled'], ['Unavailable', 'disabled']]) {
+    const result = await tool(rig, 'hands_run', {
+      intent: 'Choose a size', request_id: 'native-option-' + option, pace: 'fast',
+      steps: [{ do: 'select', target, option }, { do: 'wait', ms: 1 }],
+    });
+    if (reason) {
+      expect.soft(result.json.reason, option).toBe(reason);
+      expect.soft(statuses(result.json), option).toEqual(['failed', 'not_run']);
+    } else expect.soft(result.json.steps[0].evidence).toBe('value_changed');
+    expect.soft(await size.inputValue(), option).toBe('Large');
+    expect.soft(await page.getByLabel('Other', { exact: true }).inputValue(), option).toBe('Small');
+    expect.soft(await size.evaluate(el => el.parentElement?.dataset.events), option).toBe('Large:input|Large:change|');
+  }
+  for (const mode of ['focus', 'change']) {
+    await size.evaluate((list: HTMLSelectElement, when) => {
+      list.blur();
+      list.onfocus = when === 'focus' ? () => { list.options[0].value = 'new'; } : null;
+      list.onchange = when === 'change' ? () => requestAnimationFrame(() => { list.selectedIndex = 1; }) : null;
+    }, mode);
+    const result = await tool(rig, 'hands_run', {
+      intent: 'Check the choice stayed selected', request_id: 'native-replaced-' + mode, pace: 'fast',
+      steps: [{ do: 'select', target, option: 'Small' }, { do: 'wait', ms: 1 }],
+    });
+    expect.soft(result.json.reason, mode).toBe('target_changed');
+    expect.soft(statuses(result.json), mode).toEqual(['failed', 'not_run']);
+    expect.soft(await size.inputValue(), mode).toBe('Large');
+  }
+  await page.close();
+});
+
 test('a ref whose control changed is never taken as gone', async () => {
   const page = await openLab(rig, 'widgets.html');
   const first = await tool(rig, 'hands_look', {});

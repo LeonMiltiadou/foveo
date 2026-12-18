@@ -556,6 +556,7 @@ struct HandsTests {
         #expect(outline.split(separator: "\n").first?.hasSuffix(" pt") == true, "\(outline)")
         #expect(outline.contains("palette \"Tools\""), "\(outline)")
         #expect(outline.contains("button \"Pen\" [g"), "\(outline)")
+        #expect(run.string("palette_toggle") == "done" && run["snap_on"] as? Bool == true, "\(run)")
         #expect(outline.contains("\nwindow content\n"), "\(outline)")
         // The window's close button has no title: its subrole names it.
         #expect(outline.lowercased().contains("button \"close"), "\(outline)")
@@ -567,6 +568,8 @@ struct HandsTests {
         let sheetAt = sheet.range(of: "sheet")?.lowerBound, contentAt = sheet.range(of: "window content")?.lowerBound
         #expect(sheetAt != nil && contentAt != nil && sheetAt! < contentAt!, "\(sheet)")
         #expect(sheet.contains("button \"Continue\""), "\(sheet)")
+        #expect(run.string("sheet_choice") == "done" && run.string("spacing") == "Wide", "\(run)")
+        #expect(run["document_untouched"] as? Bool == true, "\(run)")
         // The sheet's own window number is never offered as a window.
         #expect(run["sheet_window_listed"] as? Bool == false, "\(run.string("sheet_debug"))")
         // Refs a run hands back work in the very next run, with no look in between, inside the sheet too.

@@ -405,14 +405,6 @@ function pressKey(target: Element, combo: string): void {
   target.dispatchEvent(new KeyboardEvent('keyup', init));
 }
 
-/** Choose that exact option (by its index: two options may share a value). */
-function chooseOption(select: HTMLSelectElement, option: HTMLOptionElement): void {
-  select.focus({ preventScroll: true });
-  select.selectedIndex = option.index;
-  select.dispatchEvent(new Event('input', { bubbles: true }));
-  select.dispatchEvent(new Event('change', { bubbles: true }));
-}
-
 function optionMatch(select: HTMLSelectElement, want: string): HTMLOptionElement | 'ambiguous' | undefined {
   const opts = Array.from(select.options);
   const lower = want.trim().toLowerCase();
@@ -592,6 +584,41 @@ export async function act(args: ActArgs): Promise<ActOut> {
   let stopObservingChange: (() => void) | undefined;
   let stop: string | undefined;
   let detail: string | undefined;
+  let choiceStillSelected: (() => boolean) | undefined;
+  // Both fill and select must choose the same enabled option, even if a focus
+  // handler rebuilds the list. Two options can share a value, so verify identity.
+  const choose = (select: HTMLSelectElement, label: string): ActOut | undefined => {
+    const option = optionMatch(select, label);
+    if (!option || option === 'ambiguous') {
+      return { status: 'failed', stop: option ? 'ambiguous_target' : 'not_found', detail: 'Options: ' +
+        Array.from(select.options).slice(0, 12).map(o => o.text.trim()).join(', '), acted: false };
+    }
+    if (isDisabled(select) || isDisabled(option)) return { status: 'failed', stop: 'disabled', acted: false };
+    if (select.selectedIndex === option.index) {
+      effect = 'confirmed';
+      detail = 'already selected';
+      return;
+    }
+    const value = option.value;
+    const text = option.text;
+    const sameOption = () => select.isConnected && optionMatch(select, label) === option && option.value === value && option.text === text;
+    select.focus({ preventScroll: true });
+    if (humanSeq !== seq) return { status: 'not_run', acted: false, interrupted: true };
+    if (isDisabled(select) || isDisabled(option)) return { status: 'failed', stop: 'disabled', acted: false };
+    if (deepActive() !== select || changed() || !sameOption()) {
+      return { status: 'failed', stop: 'target_changed', acted: false };
+    }
+    choiceStillSelected = () => sameOption() && select.options[select.selectedIndex] === option;
+    select.selectedIndex = option.index;
+    acted = true;
+    select.dispatchEvent(new Event('input', { bubbles: true }));
+    if (humanSeq !== seq) return { status: 'unknown', acted, interrupted: true };
+    if (!choiceStillSelected()) return { status: 'failed', stop: 'target_changed', acted };
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    if (!choiceStillSelected()) return { status: 'failed', stop: 'target_changed', acted };
+    effect = 'confirmed';
+    evidence = 'value_changed';
+  };
   try {
     switch (step.do) {
       case 'press': {
@@ -610,14 +637,8 @@ export async function act(args: ActArgs): Promise<ActOut> {
         if (target && isDisabled(target)) return { status: 'failed', stop: 'disabled', acted: false };
         if (!target || !editable(target)) {
           if (target instanceof HTMLSelectElement && step.do === 'fill') {
-            const option = optionMatch(target, step.text);
-            if (!option || option === 'ambiguous') return { status: 'failed', stop: option ? 'ambiguous_target' : 'not_found', acted: false };
-            if (target.selectedIndex !== option.index) {
-              chooseOption(target, option);
-              acted = true;
-            }
-            effect = target.selectedIndex === option.index ? 'confirmed' : 'unverified';
-            if (acted && effect === 'confirmed') evidence = 'value_changed';
+            const failure = choose(target, step.text);
+            if (failure) return failure;
             break;
           }
           return { status: 'failed', stop: 'not_editable', detail: 'That target does not take text.', acted: false };
@@ -697,19 +718,8 @@ export async function act(args: ActArgs): Promise<ActOut> {
         if (el && isDisabled(el)) return { status: 'failed', stop: 'disabled', acted: false };
         if (!el) return { status: 'failed', stop: 'not_found', acted: false };
         if (el instanceof HTMLSelectElement) {
-          const option = optionMatch(el, step.option);
-          if (!option || option === 'ambiguous') {
-            return { status: 'failed', stop: option ? 'ambiguous_target' : 'not_found', detail: `Options: ${Array.from(el.options).slice(0, 12).map((o) => o.text.trim()).join(', ')}`, acted: false };
-          }
-          if (el.selectedIndex === option.index) {
-            effect = 'confirmed';
-            detail = 'already selected';
-            break;
-          }
-          chooseOption(el, option);
-          acted = true;
-          effect = el.selectedIndex === option.index ? 'confirmed' : 'unverified';
-          if (effect === 'confirmed') evidence = 'value_changed';
+          const failure = choose(el, step.option);
+          if (failure) return failure;
           break;
         }
         // A custom listbox or combobox: open it, then press the one option with that name, looking
@@ -901,6 +911,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
   const failedExpect = 'expect' in step ? await pollExpect(step.expect, edit?.target ?? el, seq) : undefined;
   // Read again after the check's wait: the person may have taken over meanwhile, which is a pause, not a failure.
   if (humanSeq !== seq) return { status: 'ok', effect, acted, interrupted: true };
+  if (choiceStillSelected && !choiceStillSelected()) return { status: 'failed', stop: 'target_changed', effect: 'unverified', acted };
   if (failedExpect) return { status: 'failed', effect, stop: 'expect_failed', detail: failedExpect, acted, interrupted };
   // Only the settled editor itself can verify an edit. A changed status line is unrelated.
   let editor: EditorIdentity | undefined;

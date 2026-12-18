@@ -306,7 +306,7 @@ export type FinalStatus = "done" | "stopped" | "stopped_by_user" | "denied" | "e
 
 export type StepStatus = "ok" | "failed" | "unknown" | "not_run";
 
-/** confirmed: a change Foveo can read followed the step, and evidence says which. unverified: an action was attempted but its intended effect is unproven. sent: real pointer or key input was posted without proof of the requested outcome, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. removed_text: the step shrank text or removed an element it did not target, so the plan stopped. */
+/** confirmed means Foveo read the requested state or observed a change. A checkbox or dropdown may already match. A browser press can also coincide with an unrelated page change. Check evidence or verify the outcome directly before claiming a specific change. unverified: an action was attempted but its intended effect is unproven. sent: real pointer or key input was posted without proof of the requested outcome, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. removed_text: the step shrank text or removed an element it did not target, so the plan stopped. */
 export type Effect = "confirmed" | "unverified" | "sent" | "noop" | "removed_text";
 
 /** Limit of a step's evidence. editor_only verifies only the value in an editor, never a committed rename or submission. component_only means a part of a composite field cannot verify the whole value. dispatch_only means a shortcut was sent without checking persistence. focus_moved means input was sent and then focus moved. Inspect the result before continuing. Never replay an uncertain edit. */
