@@ -52,6 +52,7 @@ struct HandsBrowserInputTests {
         </script>
         """) { chrome, executor, sink, receipt, check in
             let pid = chrome.processIdentifier
+            let (window, _) = try await listedWindow(chrome, initial: "|old|ready|3:3|", receipt: receipt)
             let bar = HandsSession()
             executor.session = bar
             let source = executor.synthetic
@@ -63,32 +64,43 @@ struct HandsBrowserInputTests {
                 await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
                 try #require(bar.snapshot.state == (op == "end" ? .ended : .thinking))
             }
-            func send(_ down: CGEvent?, _ up: CGEvent?) throws {
+            func send(_ down: CGEvent?, _ up: CGEvent?) async throws {
                 let press = try #require(down), release = try #require(up)
+                // A title read can briefly fail during a renderer update. Observe
+                // the same fixture again before dispatch. Never replay a key.
+                let clock = ContinuousClock()
+                let deadline = clock.now + .milliseconds(500)
+                var page = receipt()
+                while page == "no fixture", clock.now < deadline, chrome.isRunning {
+                    try await Task.sleep(for: .milliseconds(20))
+                    page = receipt()
+                }
+                try #require(page.contains("|ready"))
                 try #require(chrome.isRunning && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
-                try #require(receipt().contains("|ready"))
+                let active = try #require(HandsAX.focusedWindow(pid: pid))
+                try #require(CFEqual(active, window))
                 source.post(press, pid: pid)
                 source.post(release, pid: pid)
             }
-            func shortcut(_ chord: String) throws {
+            func shortcut(_ chord: String) async throws {
                 let (code, flags) = try #require(HandsSynthetic.parse(chord))
-                try send(source.key(code, down: true, flags: flags), source.key(code, down: false, flags: flags))
+                try await send(source.key(code, down: true, flags: flags), source.key(code, down: false, flags: flags))
             }
-            func type(_ text: String) throws {
+            func type(_ text: String) async throws {
                 for units in HandsSynthetic.chunks(text) {
-                    try send(source.unicode(units, down: true), source.unicode(units, down: false))
+                    try await send(source.unicode(units, down: true), source.unicode(units, down: false))
                 }
             }
             try await session("touch")
-            try shortcut("Meta+a")
+            try await shortcut("Meta+a")
             try await check("|old|ready|0:3|")
-            try type("tea")
+            try await type("tea")
             try await check("dududu|tea|ready|3:3|")
-            try shortcut("Control+k")
+            try await shortcut("Control+k")
             try await check("dududuK|tea|ready|3:3|")
             try await session("end")
             try await session("touch")
-            try type("xt")
+            try await type("xt")
             try await check("dududuKdudu|teaxt|ready|5:5|")
             try await session("end")
         }
@@ -375,10 +387,11 @@ struct HandsBrowserInputTests {
         }
         func check(_ expected: String, seconds: TimeInterval) async throws {
             let end = Date().addingTimeInterval(seconds)
-            while chrome.isRunning && Date() < end && !receipt().hasPrefix(expected) {
+            var observed = receipt()
+            while chrome.isRunning && Date() < end && !observed.hasPrefix(expected) {
                 try await Task.sleep(for: .milliseconds(40))
+                observed = receipt()
             }
-            let observed = receipt()
             let access = "AX=\(AXIsProcessTrusted()) post=\(CGPreflightPostEventAccess())"
             try #require(observed.hasPrefix(expected), "Expected \(expected), page reported \(observed), \(access)")
         }

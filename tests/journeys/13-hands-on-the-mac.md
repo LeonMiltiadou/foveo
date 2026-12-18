@@ -67,6 +67,10 @@ In Mac CI, use a disposable Chrome profile, no extension and no renderer flags. 
 
 On both the Mac path and the headless extension path, ask the formatting field to convert `abc` to `ABC` with that exact final value as the expectation. In the extension journey, read a separate value updated only by the change handler. Verify one change for immediate and deferred formatting, including when the page sends its own change. If that handler rewrites the field, stop. Also try an unchanged old value, a longer result containing the expected substring and a check on another field. A failed verification must stop before the next step without replaying the write.
 
+### Native controls in companion windows
+
+In the Mac CI reliability lab, keep the sample document as the target. Use the palette’s Snap checkbox ref to turn it on, then the attached sheet’s Spacing ref to choose Wide. Check both controls directly. Verify the document’s subscription and plan remain unchanged and that the next sheet button still works by ref.
+
 ### Web dropdowns and checkboxes
 
 In the disposable Mac CI browser, leave Wrap on and ask Hands to turn it on. Choose Large from Size twice. Another list also offers Large. Compare the page’s values, input and change counts, context menu log and popup state. Only the first size change should have change evidence, with one input and one change in Size. Ask for a missing option, a duplicate label and a disabled option, each followed by Continue in the same plan. Each attempt must report its own reason, leave both lists closed, and stop before Continue. Read each result before sending the next plan. When the default browser exposes no checked state, require a clear refusal and zero events. In a second disposable CI profile with the full renderer accessibility tree, keep Wrap on, then turn it off twice. Require all three confirmations, one change on the page and change evidence only on the first off step. The dropdown journey always runs with default renderer settings.

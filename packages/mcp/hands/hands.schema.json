@@ -172,7 +172,7 @@
       "enum": ["ok", "failed", "unknown", "not_run"]
     },
     "Effect": {
-      "description": "confirmed means Foveo verified the result. A checkbox or dropdown can already have the requested state. Check evidence before claiming a change. unverified: an action was attempted but its intended effect is unproven. sent: real pointer or key input was posted without proof of the requested outcome, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. removed_text: the step shrank text or removed an element it did not target, so the plan stopped.",
+      "description": "confirmed means Foveo read the requested state or observed a change. A checkbox or dropdown may already match. A browser press can also coincide with an unrelated page change. Check evidence or verify the outcome directly before claiming a specific change. unverified: an action was attempted but its intended effect is unproven. sent: real pointer or key input was posted without proof of the requested outcome, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. removed_text: the step shrank text or removed an element it did not target, so the plan stopped.",
       "type": "string",
       "enum": ["confirmed", "unverified", "sent", "noop", "removed_text"]
     },
