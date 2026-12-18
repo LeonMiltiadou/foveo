@@ -1380,6 +1380,26 @@ package enum HandsLabHarness {
         out["second_reason"] = second.string("reason")
         out["minimized_after_second"] = windows.map(\.isMiniaturized)
         out["visible"] = windows.filter { !$0.isMiniaturized && $0.isVisible }.count
+
+        // Reopening an existing agent window must not turn it into a personal one.
+        // A separate window created outside the plan stays outside the budget.
+        let personal = try await agentWindow("Existing", at: 120)
+        defer { dismiss(personal) }
+        windows[2].makeKeyAndOrderFront(nil)
+        executor.opener = HandsOpener(
+            find: { _ in HandsApps.Found(url: Bundle.main.bundleURL, bundle: "local.foveo.sample", name: "Sample") },
+            app: { _ in .success([getpid()]) }, url: { _ in .failure(.init(code: "live_input_off")) }, running: { _ in true })
+        executor.receive(["id": "reuse", "kind": "run", "plan_id": "reuse", "approval": "builtin",
+                          "plan": ["target": "mac", "intent": "Reuse Sample", "pace": "fast",
+                                   "steps": [["do": "open", "app": "Sample"]]] as JSONObject])
+        let reused = try await sink.next()
+        out["reused"] = (reused["steps"] as? [JSONObject])?.first?.string("target") == "window:\(ids[2])"
+            && executor.desktop.window(ids[2])?.origin == .opened
+        executor.receive(["id": "end", "kind": "session", "op": "end", "tidy": "hide"])
+        let ended = try await sink.next()
+        try await waitFor { windows.allSatisfy(\.isMiniaturized) }
+        out["clean"] = windows.allSatisfy(\.isMiniaturized) && personal.isVisible && !personal.isMiniaturized
+        out["hidden"] = ended["hidden"] as? Int ?? -1
         return out
     }
 

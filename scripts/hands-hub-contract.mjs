@@ -408,13 +408,18 @@ try {
   mac.start();
   await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.mac?.executors === 1, 'mac executor');
   await mac.post('event', { kind: 'targets', targets: [
-    { id: 'window:40', surface: 'mac', on_screen: true },
-    { id: 'window:41', surface: 'mac', on_screen: false },
+    { id: 'window:40', surface: 'mac', on_screen: true, agent: 'borrowed' },
+    { id: 'window:41', surface: 'mac', on_screen: false, agent: 'opened', parked: 'space' },
+    { id: 'window:42', surface: 'mac', on_screen: true, agent: 'launched' },
+    { id: 'window:43', surface: 'mac', on_screen: false, agent: 'opened', parked: 'minimized' },
   ] });
   const visible = (await api('GET', '/v1/hands/status', tokens.read)).body.targets;
   assert.ok(visible.some((t) => t.id === 'window:40') && !visible.some((t) => t.id === 'window:41'));
   const allTargets = await mcp(async (c) => c.callTool({ name: 'hands_status', arguments: { include_hidden: true } }));
-  assert.ok(JSON.parse(allTargets.content[0].text).targets.some((t) => t.id === 'window:41'));
+  const inventory = JSON.parse(allTargets.content[0].text);
+  assert.equal(inventory.targets.find((t) => t.id === 'window:41').parked, 'space');
+  assert.deepEqual(inventory.surfaces.mac.desktop, { visible: 1, borrowed: 1, tucked: 2, other_space: 1 });
+  assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.surfaces.mac.desktop, inventory.surfaces.mac.desktop);
   const guarded = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Terminal' }]));
   assert.equal(guarded.body.verdict, 'needs_decision');
   assert.match(guarded.body.steps[0].app_approval, /Terminal/);
