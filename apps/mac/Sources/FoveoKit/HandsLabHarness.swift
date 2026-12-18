@@ -1960,8 +1960,56 @@ package enum HandsLabHarness {
         out["select_evidence"] = firstStep(selected).string("evidence")
         out["select_text_after"] = text.string
 
-        // A window wider than the picture: space image lands where the picture shows the button.
+        // A look in a second window must not change the inputs to the
+        // original plan hash. Looking at the original again still changes them.
+        let preview: JSONObject = ["id": "preview", "kind": "preview", "plan": [
+            "target": "window:\(id)", "steps": [["do": "press", "target": target("button", "Far right")]] as [JSONObject],
+        ] as JSONObject]
+        executor.receive(preview)
+        let before = try await sink.next()
+        let sample = NSView(frame: CGRect(x: 0, y: 0, width: 260, height: 180))
+        let other = try await self.window("Other", sample, size: sample.frame.size)
+        executor.receive(["id": "other", "kind": "look", "input": ["target": "window:\(other.windowNumber)"] as JSONObject])
+        let second = try await sink.next()
+        dismiss(other)
+        window.makeKeyAndOrderFront(nil)
+        executor.receive(preview)
+        let again = try await sink.next()
+        out["scoped_preview"] = before["generation"] != nil && second["generation"] as? Int != before["generation"] as? Int &&
+            second["error"] == nil && HandsCanonical.encode(before) == HandsCanonical.encode(again)
+        executor.receive(["id": "same", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
+        let same = try await sink.next()
+        executor.receive(preview)
+        let refreshed = try await sink.next()
+        out["new_generation"] = refreshed["generation"] as? Int == same["generation"] as? Int &&
+            refreshed["generation"] as? Int != before["generation"] as? Int
+
+        let edit: JSONObject = ["do": "fill", "target": ["role": "textbox", "value": "Final subject"] as JSONObject, "text": "Unexpected"]
+        let pixel: JSONObject = ["do": "click_at", "x": 50, "y": 50, "space": "image"]
+        var early = command(window: id, plan: "missing_pixels", [edit, pixel])
+        var earlyPlan = early["plan"] as! JSONObject
+        earlyPlan["proof"] = "on_stop"
+        early["plan"] = earlyPlan
+        executor.receive(early)
+        let stopped = try await sink.next()
+        out["early_pixels"] = stopped.string("reason") == "not_supported" && statuses(stopped) == ["not_run", "failed"] &&
+            field.stringValue == "Final subject"
         out["screen_recording"] = CGPreflightScreenCaptureAccess()
+        if let meta = stopped["image_meta"] as? JSONObject, let scale = meta["scale"] as? Double {
+            let centre = CGPoint(x: far.frame.midX, y: window.frame.height - far.frame.midY)
+            let click: JSONObject = ["do": "click_at", "x": Double(centre.x) * scale, "y": Double(centre.y) * scale, "space": "image"]
+            executor.receive(command(window: id, plan: "proof_point", [click]))
+            let hit = try await sink.next()
+            out["proof_point"] = hit.string("status") == "done" && (firstStep(hit)["hit"] as? JSONObject)?.string("name") == "Far right"
+            executor.receive(command(window: id, plan: "bad_stroke", [edit, [
+                "do": "stroke", "space": "image", "points": [[10, 10], [5000, 20], [30, 30]],
+            ]]))
+            let invalid = try await sink.next()
+            out["invalid_stroke"] = invalid.string("reason") == "out_of_bounds" &&
+                statuses(invalid) == ["not_run", "failed"] && field.stringValue == "Final subject"
+        }
+
+        // A window wider than the picture: space image lands where the picture shows the button.
         executor.receive(["id": "l2", "kind": "look", "input": ["target": "window:\(id)", "image": true] as JSONObject])
         let pictured = try await sink.next()
         if let meta = pictured["image_meta"] as? JSONObject {

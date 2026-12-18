@@ -15,6 +15,7 @@ export interface ActArgs {
   expectedEditor?: EditorIdentity;
   step: Step;
   viewport?: { width: number; height: number };
+  image?: { href: string; sx: number; sy: number };
   /** The resolved target as a local ref (gN:eM), when the step has one. */
   ref?: string;
   /** The target's identity when it was resolved (and approved, for a step that asked first). */
@@ -281,17 +282,20 @@ function along(points: Array<{ x: number; y: number }>, count: number): Array<{ 
  * Press, move through the path, release. Human input stops it at once, and a press already sent is
  * always released at the last point reached.
  */
-async function pressAlong(path: Array<{ x: number; y: number }>, durationMs: number, seq: number, resized: () => boolean): Promise<'done' | 'interrupted' | 'window_resized'> {
+async function pressAlong(path: Array<{ x: number; y: number }>, durationMs: number, seq: number, drift: () => 'window_resized' | 'target_changed' | undefined): Promise<'done' | 'interrupted' | 'window_resized' | 'target_changed'> {
   const wait = Math.min(16, Math.max(8, durationMs / path.length));
   let last = path[0];
   pointerAt('pointermove', last.x, last.y, 0, 0);
   pointerAt('mousemove', last.x, last.y, 0, 0);
+  const moved = drift();
+  if (moved) return moved;
   pointerAt('pointerdown', last.x, last.y, 0, 1);
   pointerAt('mousedown', last.x, last.y, 0, 1);
   try {
     for (const point of path.slice(1)) {
       await sleep(wait);
-      if (resized()) return 'window_resized';
+      const change = drift();
+      if (change) return change;
       if (humanSeq !== seq) return 'interrupted';
       pointerAt('pointermove', point.x, point.y, 0, 1);
       pointerAt('mousemove', point.x, point.y, 0, 1);
@@ -556,6 +560,9 @@ const TOGGLE_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox',
 /** Run one step on an already resolved target. Bounded: the service worker never waits on more. */
 export async function act(args: ActArgs): Promise<ActOut> {
   const { step, pace } = args;
+  const pictureMoved = () => args.image &&
+    (args.image.href !== location.href || args.image.sx !== scrollX || args.image.sy !== scrollY);
+  if (pictureMoved()) return { status: 'failed', stop: 'target_changed', detail: 'The page moved since the picture. Look again.', acted: false };
   const resized = () => !args.viewport || innerWidth !== args.viewport.width || innerHeight !== args.viewport.height;
   const seq = humanSeq;
   // The person touched this frame after the worker's last check: their input wins, even if the worker missed it.
@@ -872,7 +879,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
         pointerAt('mousemove', at.x, at.y, 0, 0);
         for (let click = 1; click <= (step.clicks ?? 1); click += 1) {
           if (humanSeq !== seq) return { status: acted ? 'unknown' : 'not_run', acted, interrupted: true };
-          if (resized() || elementAt(at.x, at.y) !== hit) return { status: 'failed', stop: resized() ? 'window_resized' : 'target_changed', acted };
+          if (resized() || pictureMoved() || elementAt(at.x, at.y) !== hit) return { status: 'failed', stop: resized() ? 'window_resized' : 'target_changed', acted };
           pointerAt('pointerdown', at.x, at.y, button, button === 2 ? 2 : 1, click);
           pointerAt('mousedown', at.x, at.y, button, button === 2 ? 2 : 1, click);
           const under = elementAt(at.x, at.y);
@@ -906,8 +913,9 @@ export async function act(args: ActArgs): Promise<ActOut> {
         if (path.some((p) => !elementAt(p.x, p.y))) return { status: 'failed', stop: 'occluded', acted: false };
         acted = true;
         const width = innerWidth, height = innerHeight;
-        const result = await pressAlong(path, duration, seq, () => innerWidth !== width || innerHeight !== height);
-        if (result === 'window_resized') return { status: 'failed', stop: result, acted };
+        const result = await pressAlong(path, duration, seq, () =>
+          innerWidth !== width || innerHeight !== height ? 'window_resized' : pictureMoved() ? 'target_changed' : undefined);
+        if (result === 'window_resized' || result === 'target_changed') return { status: 'failed', stop: result, acted };
         if (result === 'interrupted') return { status: 'unknown', acted, interrupted: true };
         break;
       }

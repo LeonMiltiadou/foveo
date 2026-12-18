@@ -82,7 +82,7 @@ enum HandsShot {
         }
     }
 
-    /// How a look's picture maps onto its window: the part of the window it shows (points from the window's
+    /// How a look or proof picture maps onto its window: the part of the window it shows (points from the window's
     /// top-left) and image pixels per point. Kept per window for `space: "image"`.
     struct ImageMap: Equatable {
         let generation: Int

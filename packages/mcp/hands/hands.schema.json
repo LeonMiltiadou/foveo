@@ -106,7 +106,7 @@
     {
       "name": "hands_run",
       "title": "Run a short plan",
-      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Open Mac apps with an open step so Hands can tidy new windows. Reuse targets. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. For drawing, look first and set proof \"final\". An effect of \"sent\" means real pointer or key input went out without confirmation. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. While waiting, use hands_look or preview for independent work. Check status before another run. On paused_by_user wait for the person.",
+      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Open Mac apps with an open step so Hands can tidy new windows. Reuse targets. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. Use the latest look or proof picture for image coordinates. After opening a target, get a picture before pointing at pixels. An effect of \"sent\" means real pointer or key input went out without confirmation. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. While waiting, use hands_look or preview for independent work. Check status before another run. On paused_by_user wait for the person.",
       "input": "RunInput",
       "scope": "hands:run"
     },
@@ -345,7 +345,7 @@
       "additionalProperties": false
     },
     "Point": {
-      "description": "[x, y] or {x, y} in the step's space: normalized (0 to 1 across the window or tab), window (points from its top-left) or image (pixels of the latest look's image of that window).",
+      "description": "[x, y] or {x, y} in the step's space: normalized (0 to 1 across the window or tab), window (points from its top-left) or image (pixels of the latest look or run picture of that window).",
       "anyOf": [
         { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 100000 }, "minItems": 2, "maxItems": 2 },
         {
@@ -370,7 +370,7 @@
       ]
     },
     "Space": {
-      "description": "normalized: 0 to 1 across the window or tab. window: points from its top-left. image: pixels of the latest hands_look image of that window (image_meta gives its size and scale), so a point read off the picture lands where it shows there.",
+      "description": "normalized: 0 to 1 across the window or tab. window: points from its top-left. image: pixels of the latest hands_look or run proof image of that window (image_meta gives its size and scale), so a point read off the picture lands where it shows there.",
       "type": "string",
       "enum": ["normalized", "window", "image"]
     },
@@ -662,7 +662,7 @@
         "surface": { "$ref": "#/$defs/Surface", "description": "With no target: mac or browser. A window: or mac target is always mac, a tab: target browser" },
         "pace": { "type": "string", "enum": ["calm", "fast"], "description": "calm pauses before each step so the person can follow; fast keeps pauses short. On the Mac, leave it out to follow the person's Settings (Calm there always runs calm). In a browser tab, leaving it out runs calm" },
         "finish": { "type": "string", "enum": ["diff", "look", "none"], "default": "diff" },
-        "proof": { "type": "string", "description": "Request a masked picture on success (final) or a safe early stop (on_stop). Check proof_error if unavailable.", "enum": ["none", "final", "on_stop"], "default": "none" },
+        "proof": { "type": "string", "description": "Request a masked picture on success (final) or a safe early stop (on_stop). Use its pixels in the next plan on this target. Check proof_error if unavailable.", "enum": ["none", "final", "on_stop"], "default": "none" },
         "failure_context": { "type": "string", "enum": ["compact", "full"], "default": "compact", "description": "What a plan that stops early says about the window: compact (a header, the failed control's neighbourhood or the near list, at most 1,200 characters) or full (the whole outline)" }
       },
       "required": ["steps", "intent"],
@@ -743,6 +743,7 @@
         "window": { "type": "integer", "minimum": 0 },
         "app": { "type": "string", "maxLength": 200 },
         "bundle": { "type": "string", "maxLength": 255 },
+        "image_id": { "type": "string", "maxLength": 64, "description": "Opaque identity of the picture used by image coordinates at preview, or none when unavailable." },
         "width": { "type": "integer", "minimum": 0 },
         "height": { "type": "integer", "minimum": 0 }
       },
@@ -837,7 +838,7 @@
       "additionalProperties": false
     },
     "ImageMeta": {
-      "description": "How the look's image maps onto the window. window_points: the window's size; image_pixels: the picture's; scale: image pixels per window point. clipped: part of the window was off its display, and visible_rect (points from the window's top-left) is the part in the picture. Pass space image to point at pixels of this picture.",
+      "description": "How a look or proof image maps onto the window. window_points: the window's size; image_pixels: the picture's; scale: image pixels per window point. clipped: part of the window was off its display, and visible_rect (points from the window's top-left) is the part in the picture. Pass space image to point at pixels of this picture.",
       "type": "object",
       "properties": {
         "window_points": { "$ref": "#/$defs/Size" },

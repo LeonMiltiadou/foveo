@@ -29,7 +29,7 @@ export interface HandsPageApi {
   rect: (args: { ref: string }) => [number, number, number, number] | undefined;
   /** Frames the element a question or a hand-back is about. */
   mark: (args: { ref: string }) => boolean;
-  state: () => { gen: number; href: string; width: number; height: number };
+  state: () => { gen: number; href: string; width: number; height: number; sx: number; sy: number };
 }
 
 export type ResolveOut =
@@ -89,7 +89,7 @@ const api: HandsPageApi = {
     bracket(found.ok ? found.el : null);
     return found.ok;
   },
-  state: () => ({ gen: currentGen, href: location.href, width: innerWidth, height: innerHeight }),
+  state: () => ({ gen: currentGen, href: location.href, width: innerWidth, height: innerHeight, sx: scrollX, sy: scrollY }),
 };
 
 type HandsWindow = Window & { __foveoHands?: HandsPageApi };
