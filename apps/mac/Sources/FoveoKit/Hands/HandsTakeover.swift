@@ -403,6 +403,15 @@ final class HandsSynthetic: @unchecked Sendable {
         return event
     }
 
+    /// Address a scroll to a page point without moving the person's pointer.
+    func scroll(at point: CGPoint, pixels: Int32) -> CGEvent? {
+        let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1,
+                            wheel1: pixels, wheel2: 0, wheel3: 0)
+        event?.flags = []
+        event?.location = point
+        return event
+    }
+
     func key(_ code: CGKeyCode, down: Bool, flags: CGEventFlags = []) -> CGEvent? {
         let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
         event?.flags = flags
