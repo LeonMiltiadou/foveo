@@ -116,6 +116,7 @@ class Loopback {
       const steps = cmd.plan.steps.map((step, index) => step.target?.ref
         ? { i: index + 1, resolved: 'now', tier: 'write', ref: step.target.ref, fingerprint: `v1:${step.target.ref}` }
         : { i: index + 1, resolved: 'late', tier: 'unknown', ...(step.target?.name === 'Nowhere' ? { missing: true } : {}) });
+      if (cmd.plan.steps[0].app === 'Terminal') steps[0].app_approval = 'Terminal asks before first use in this session.';
       await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, steps } });
     } else if (cmd.kind === 'run') {
       this.runs += 1;
@@ -337,6 +338,14 @@ try {
   const busy = await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-busy'));
   assert.equal(busy.status, 409);
   assert.equal(busy.body.error, 'busy');
+  // Cleanup cannot take the plan slot away even before the takeover notification arrives.
+  assert.equal((await api('POST', '/v1/hands/session/end', tokens.run, {})).body.error, 'busy');
+  await loopback.post('event', { kind: 'human.took_over', plan_id: busyRun.body.plan_id, reason: 'click' });
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.person_busy, true);
+  assert.equal((await api('POST', '/v1/hands/session/end', tokens.run, { tidy: 'hide' })).body.error, 'paused_by_user');
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.plan.status, 'paused_by_user');
+  assert.ok(!loopback.stops.includes(busyRun.body.plan_id));
+  await loopback.post('event', { kind: 'plan.resumed', plan_id: busyRun.body.plan_id });
   // Stop never waits behind the running plan: it answers, and the plan ends, within half a second.
   const stopAt = Date.now();
   const stopped = await api('POST', `/v1/hands/plans/${busyRun.body.plan_id}/stop`, tokens.run, {});
@@ -394,6 +403,23 @@ try {
   mac = new Loopback(await mint(['hands:executor']), 'mac');
   mac.start();
   await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.mac?.executors === 1, 'mac executor');
+  await mac.post('event', { kind: 'targets', targets: [
+    { id: 'window:40', surface: 'mac', on_screen: true },
+    { id: 'window:41', surface: 'mac', on_screen: false },
+  ] });
+  const visible = (await api('GET', '/v1/hands/status', tokens.read)).body.targets;
+  assert.ok(visible.some((t) => t.id === 'window:40') && !visible.some((t) => t.id === 'window:41'));
+  const allTargets = await mcp(async (c) => c.callTool({ name: 'hands_status', arguments: { include_hidden: true } }));
+  assert.ok(JSON.parse(allTargets.content[0].text).targets.some((t) => t.id === 'window:41'));
+  const guarded = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Terminal' }]));
+  assert.equal(guarded.body.verdict, 'needs_decision');
+  assert.match(guarded.body.steps[0].app_approval, /Terminal/);
+  const oversized = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'wait', ms: 1 }], { intent: 'x'.repeat(61) }));
+  assert.equal(oversized.status, 400);
+  const listed = await mcp(async (c) => c.listTools());
+  const runSchema = listed.tools.find((t) => t.name === 'hands_run').inputSchema;
+  assert.equal(runSchema.properties.steps.items.$ref, '#/$defs/Step');
+  assert.ok(runSchema.$defs.Target && JSON.stringify(runSchema).length < 20000);
   const smile = [
     { do: 'open', app: 'Freeform' },
     { do: 'wait', ms: 800 },
@@ -513,6 +539,14 @@ try {
   assert.equal(awake.session.ended_by_person, undefined);
   writePolicy({ enabled: true });
   assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.policy.desktop, { tidy: true, max_visible: 2, park: 'auto', on_end: 'leave' });
+  // A handback can outlive the plan slot. Only Resume or End on the Mac clears it.
+  await mac.post('event', { kind: 'session.state', state: 'paused', started_at: started });
+  const cleanup = await mcp(async (c) => c.callTool({ name: 'hands_end_session', arguments: {} }));
+  assert.equal(cleanup.isError, true);
+  assert.match(cleanup.content[0].text, /paused_by_user/);
+  assert.equal((await api('POST', '/v1/hands/plans', tokens.run, notePlan('held-by-person'))).body.error, 'paused_by_user');
+  assert.equal(mac.sessions.filter(c => c.op === 'end').length, 0);
+  await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
   // hands_end_session (MCP) and its route: the bar ends the session, tidying as asked, and names the agent.
   const agentEnded = await mcp(async (c) => c.callTool({ name: 'hands_end_session', arguments: { tidy: 'hide' } }));
   assert.equal(agentEnded.isError ?? false, false, JSON.stringify(agentEnded));

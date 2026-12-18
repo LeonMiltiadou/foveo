@@ -17,6 +17,7 @@ import {
   RunInputSchema,
   RunResultSchema,
   SessionResultSchema,
+  StatusInputSchema,
   StopInputSchema,
   type Binding,
   type ControlTarget,
@@ -233,7 +234,7 @@ export function requestBodyHash(input: RunInput): string {
   return sha256(canonicalJson(hashed));
 }
 
-type PreviewEntry = { i: number; do: Step['do']; tier: PreviewTier; missing?: boolean; opens?: boolean };
+type PreviewEntry = { i: number; do: Step['do']; tier: PreviewTier; missing?: boolean; opens?: boolean; app_approval?: string };
 
 /**
  * A preview is incomplete when a step's target is not in the window now and no step before it opens a page,
@@ -305,7 +306,7 @@ interface Plan {
   expected_plan_hash?: string;
   binding?: Binding;
   generation?: number;
-  preview?: Array<{ i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean; opens?: boolean }>;
+  preview?: Array<{ i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean; opens?: boolean; app_approval?: string }>;
   verdict?: Verdict;
   askAll?: boolean;
   steps: StepResult[];
@@ -380,6 +381,9 @@ export class HandsHub {
   private readonly sweep: ReturnType<typeof setInterval>;
   private lastPrune = 0;
   /** What the Mac's session bar last said, from its session.state events. */
+  private lastProof?: { id: string; fields: Record<string, unknown> };
+  private endingSession = false;
+  private personBusyUntil = 0;
   private session?: { state: string; started_at?: string; agent_windows?: number };
   /** Until when the person's End holds new work back (epoch ms). */
   private cooldownUntil = 0;
@@ -698,7 +702,9 @@ export class HandsHub {
       return;
     }
     if (input.kind === 'session.state') {
+      if (input.person_busy) this.personBusyUntil = Date.now() + 2000;
       if (input.state) {
+        if (input.state === 'ended' || input.state === 'off') this.lastProof = undefined;
         this.session = {
           state: input.state,
           ...(input.started_at ? { started_at: input.started_at } : {}),
@@ -756,6 +762,7 @@ export class HandsHub {
 
   /** The person ended the session (the bar's End, or Hands turned off): stop, and hold new work for a while. */
   humanEnded(now = Date.now()): void {
+    this.lastProof = undefined;
     this.cooldownUntil = now + SESSION_COOLDOWN_MS;
     if (this.active) this.stop(this.active.plan_id, { action: 'stop' });
   }
@@ -786,6 +793,7 @@ export class HandsHub {
 
   /** Refuses new work while the person's End holds. */
   private admitWork(): void {
+    if (this.endingSession) throw new HandsError(409, 'busy', 'Wait for session cleanup to finish.');
     const left = this.cooldownLeft();
     if (left > 0) throw new HandsError(409, 'session_ended', SESSION_ENDED_CONTEXT, sessionEndedBody(left));
   }
@@ -797,29 +805,36 @@ export class HandsHub {
   /** Wakes the session bar (hands_status). Fire and forget: nobody waits on the bar. */
   private touchSession(): void {
     // The person's End holds: nothing wakes the bar until it lifts.
-    if (!this.policy().enabled || this.cooldownLeft() > 0) return;
+    if (this.endingSession || !this.policy().enabled || this.cooldownLeft() > 0) return;
     for (const ex of this.macExecutors()) {
-      void this.send(ex, { id: newId('c'), kind: 'session', op: 'touch', ...(this.agent ? { agent: this.agent } : {}) }, SESSION_TOUCH_MS).catch(() => {});
+      void this.send(ex, { id: newId('c'), kind: 'session', op: 'touch', ...(this.agent ? { agent: this.agent } : {}) }, SESSION_TOUCH_MS)
+        .then(result => { if ((result as { person_busy?: boolean }).person_busy) this.personBusyUntil = Date.now() + 2000; })
+        .catch(() => {});
     }
   }
 
-  /** hands_end_session: whatever runs stops, and the Mac's bar ends the session (tidying as asked). */
+  /** Cleanup is not Stop. A human takeover can still be on its way from the executor. */
   async endSession(body: unknown, agent?: string): Promise<Record<string, unknown>> {
     const input = parseOrThrow(EndSessionInputSchema, body ?? {});
     if (agent) this.agent = agent;
-    if (this.active) this.stop(this.active.plan_id, { action: 'stop' });
-    let session: Record<string, unknown> = { state: 'ended' };
-    for (const ex of this.macExecutors()) {
-      try {
+    const paused = new HandsError(409, 'paused_by_user', 'Wait for the person to Resume or End. Do not stop or restart their work.');
+    if (this.active?.status === 'paused_by_user' || this.session?.state === 'paused') throw paused;
+    if (this.active || this.endingSession) throw new HandsError(409, 'busy', 'A plan is still active. Wait for it to finish.');
+    this.endingSession = true;
+    try {
+      let session: Record<string, unknown> = { state: 'ended' };
+      for (const ex of this.macExecutors()) {
         session = await this.send(ex, { id: newId('c'), kind: 'session', op: 'end', ...(input.tidy ? { tidy: input.tidy } : {}),
           ...(this.agent ? { agent: this.agent } : {}) }, COMMAND_TIMEOUT_MS) as Record<string, unknown>;
-      } catch {
-        // A bar that cannot answer still ends here: the next command starts a new session.
+        if (session.state !== 'ended') throw paused;
       }
+      this.lastProof = undefined;
+      this.session = { state: 'off' };
+      this.emit('session.state', { state: 'ended', by: 'agent' });
+      return { ok: true, session };
+    } finally {
+      this.endingSession = false;
     }
-    this.session = { state: 'off' };
-    this.emit('session.state', { state: 'ended', by: 'agent' });
-    return { ok: true, session };
   }
 
   // ---------- look ----------
@@ -833,7 +848,7 @@ export class HandsHub {
     if (originMatches(result.binding.origin, this.policy().deny_origins)) {
       throw new HandsError(403, 'denied_origin', 'This site is on the Hands deny list.');
     }
-    if (appMatches(result.binding.app, this.policy().deny_apps)) {
+    if ([result.binding.app, result.binding.bundle].some(name => appMatches(name, this.policy().deny_apps))) {
       throw new HandsError(403, 'denied_app', 'This app is on the Hands deny list.');
     }
     return { ...result, note: UNTRUSTED_NOTE };
@@ -845,7 +860,7 @@ export class HandsHub {
     return ex.surface === 'mac' && this.agent ? { agent: this.agent } : {};
   }
 
-  status(principal: Principal): Record<string, unknown> {
+  status(principal: Principal, includeHidden = false): Record<string, unknown> {
     const { policy, error } = readPolicy(this.baseDir);
     const executors = [...this.executors.values()].map((ex) => ({
       id: ex.id, label: ex.label, surface: ex.surface, connected: ex.connected, last_seen: new Date(ex.lastSeen).toISOString(),
@@ -868,7 +883,9 @@ export class HandsHub {
         },
       },
       executors,
-      targets: [...this.executors.values()].filter((e) => e.connected).flatMap((e) => e.targets),
+      targets: [...this.executors.values()].filter((e) => e.connected).flatMap((e) => e.targets)
+        .filter((t) => includeHidden || t.surface !== 'mac' || t.on_screen !== false),
+      person_busy: this.active?.status === 'paused_by_user' || this.session?.state === 'paused' || this.personBusyUntil > Date.now(),
       plan: plan ? this.view(plan) : null,
       session: {
         ...(this.macExecutors().length ? this.session ?? { state: 'off' } : { state: 'off' }),
@@ -934,7 +951,11 @@ export class HandsHub {
   getPlan(id: string): Record<string, unknown> {
     const plan = this.plans.get(id);
     if (!plan) throw new HandsError(404, 'unknown_plan');
-    return this.view(plan);
+    return this.responseView(plan);
+  }
+
+  private responseView(plan: Plan): Record<string, unknown> {
+    return { ...this.view(plan), ...(this.lastProof?.id === plan.plan_id ? this.lastProof.fields : {}) };
   }
 
   /** Ask the executor to resolve and classify without side effects, then hash the result. */
@@ -953,6 +974,7 @@ export class HandsHub {
         ...('target' in step && step.target ? { target: step.target } : {}),
         resolved: resolved?.resolved ?? 'late',
         tier: resolved?.tier ?? 'unknown',
+        ...(resolved?.app_approval ? { app_approval: resolved.app_approval } : {}),
         ...(resolved?.missing ? { missing: true } : {}),
         ...(resolved?.opens ? { opens: true } : {}),
       };
@@ -974,16 +996,18 @@ export class HandsHub {
   private classify(plan: Plan, policy: Policy): void {
     const binding = plan.binding;
     plan.preview = plan.preview?.map((step, index) => ({ ...step, tier: step.tier === 'blocked' ? 'blocked' : combineTier(ruleTier(plan.input.steps[index], policy, plan.binding?.surface), step.tier, step.do) }));
-    const denied = originMatches(binding?.origin, policy.deny_origins) || appMatches(binding?.app, policy.deny_apps);
+    const names = [binding?.app, binding?.bundle];
+    const deniedOrigin = originMatches(binding?.origin, policy.deny_origins);
+    const denied = deniedOrigin || names.some(name => appMatches(name, policy.deny_apps));
     // An app the plan opens counts as much as the one it starts in.
     plan.askAll = originMatches(binding?.origin, policy.ask_origins) ||
-      appMatches(binding?.app, policy.ask_apps) ||
+      names.some(name => appMatches(name, policy.ask_apps)) ||
       plan.input.steps.some((step) => step.do === 'open' && appMatches(step.app, policy.ask_apps));
     const sensitive = plan.preview?.some((s) => s.tier === 'submit') ?? false;
     const everyPlan = policy.approval === 'external' && policy.decide_on === 'every_plan';
     plan.verdict = denied || plan.preview?.some((s) => s.tier === 'blocked') ? 'blocked'
-      : everyPlan || plan.askAll || sensitive ? 'needs_decision' : 'runnable';
-    if (denied) plan.reason = 'denied_origin';
+      : everyPlan || plan.askAll || sensitive || plan.preview?.some((s) => s.app_approval) ? 'needs_decision' : 'runnable';
+    if (denied) plan.reason = deniedOrigin ? 'denied_origin' : 'denied_app';
   }
 
   private previewBody(plan: Plan): Record<string, unknown> {
@@ -1004,7 +1028,7 @@ export class HandsHub {
       return { status: 409, body: { ok: false, error: 'plan_hash_mismatch', expected_plan_hash: plan.expected_plan_hash, ...this.view(plan) } };
     }
     if (plan.status === 'running' || plan.status === 'paused' || plan.status === 'stopping') return { status: 202, body: { ok: true, ...this.view(plan) } };
-    return { status: 200, body: { ok: plan.status !== 'error', ...this.view(plan) } };
+    return { status: 200, body: { ok: plan.status !== 'error', ...this.responseView(plan) } };
   }
 
   private waitFor(plan: Plan, ms: number): Promise<void> {
@@ -1065,9 +1089,13 @@ export class HandsHub {
     }
     if (this.active) throw new HandsError(409, 'busy', 'Another plan is running or paused.', { plan_id: this.active.plan_id, plan_status: this.active.status });
 
+    if (this.session?.state === 'paused' && this.macExecutors().length) {
+      throw new HandsError(409, 'paused_by_user', 'Wait for the person to Resume or End.');
+    }
     const plan = make();
     plan.request_id = input.request_id;
     plan.expected_plan_hash = input.expected_plan_hash;
+    this.lastProof = undefined;
     this.active = plan;
     this.remember(plan);
     this.requests.set(input.request_id, { bodyHash, plan_id: plan.plan_id, at: Date.now() });
@@ -1136,6 +1164,11 @@ export class HandsHub {
       }, RUN_TIMEOUT_MS) as z.output<typeof RunResultSchema>;
       for (const step of result.steps) plan.steps[step.i - 1] = step;
       plan.context = result.context;
+      if (plan.stopping !== 'stop' && plan.input.proof === (result.status === 'done' ? 'final' : 'on_stop')) {
+        this.lastProof = { id: plan.plan_id, fields: result.image
+          ? { image: result.image, image_meta: result.image_meta }
+          : { proof_error: result.proof_error ?? 'The executor returned no picture.' } };
+      }
       const status = plan.stopping === 'stop' && !['stopped_by_user', 'error'].includes(result.status) ? 'stopped' : result.status;
       this.finish(plan, status, result.reason);
     } catch (error) {
@@ -1260,7 +1293,7 @@ export class HandsHub {
     try {
       // Only an agent's hands_status wakes the bar: status reads over HTTP (an executor's health check,
       // Settings) never start, extend or restart a session.
-      if (name === 'hands_status') { this.touchSession(); return text(this.status(MCP_PRINCIPAL)); }
+      if (name === 'hands_status') { this.touchSession(); return text(this.status(MCP_PRINCIPAL, parseOrThrow(StatusInputSchema, args).include_hidden)); }
       if (name === 'hands_stop') return text(this.stop(undefined, args));
       if (name === 'hands_end_session') return text(await this.endSession(args, agent));
       if (!this.policy().enabled) return text({ ok: false, error: 'hands_off' }, true);
@@ -1274,7 +1307,11 @@ export class HandsHub {
       }
       if (name === 'hands_run') {
         const { status, body } = await this.createPlan(args, { wait: true, agent });
-        return text(body, status >= 400);
+        const { image, ...fields } = body;
+        const result = text(fields, status >= 400);
+        const jpeg = typeof image === 'string' ? /^data:image\/jpeg;base64,(.+)$/.exec(image)?.[1] : undefined;
+        if (jpeg) result.content.push({ type: 'image', data: jpeg, mimeType: 'image/jpeg' });
+        return result;
       }
       return text({ ok: false, error: 'unknown_tool' }, true);
     } catch (error) {

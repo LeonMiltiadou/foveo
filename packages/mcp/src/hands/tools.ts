@@ -1,6 +1,6 @@
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { HANDS_TOOLS, type Policy } from './generated.js';
+import { HANDS_TOOL_DESCRIPTORS, HANDS_TOOLS, type Policy } from './generated.js';
 
 /** `agent`: the calling MCP client's name, for the Mac's session bar. */
 export type HandsToolCall = (name: string, args: unknown, agent?: string) => Promise<CallToolResult>;
@@ -15,10 +15,14 @@ export function handsToolsVisible(policy: Policy, local: boolean): boolean {
  * with Hands off (the default) or in driver-only mode an agent sees only the Eyes tools.
  */
 export function registerHandsTools(server: McpServer, call: HandsToolCall, visible: () => boolean, agent: () => string | undefined = () => undefined): { sync: () => void } {
-  const tools: RegisteredTool[] = HANDS_TOOLS.map((tool) =>
+  const tools: RegisteredTool[] = HANDS_TOOLS.map((tool, index) =>
     server.registerTool(
       tool.name,
-      { title: tool.title, description: tool.description, inputSchema: tool.input },
+      {
+        title: tool.title, description: tool.description,
+        // Publish local references like the Mac while retaining the original strict runtime parser.
+        inputSchema: tool.input.meta(HANDS_TOOL_DESCRIPTORS[index].inputSchema),
+      },
       // Re-check at call time: the policy may have changed since this list was built.
       async (args: unknown) => (tool.name === 'hands_stop' || tool.name === 'hands_end_session' || visible()
         ? call(tool.name, args, agent())

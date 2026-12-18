@@ -25,9 +25,11 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     private var requestOrder = [String]()
     private var decisions = [String: DecisionRecord]()
     private var active: Plan?
+    private var lastProof: (id: String, fields: JSONObject)?
     private var lastPrune = Date.distantPast
     private var sweeper: DispatchSourceTimer?
     /// What the Mac's session bar last said, from its session.state events.
+    private var endingSession = false
     private var session: JSONObject?
     /// Until when the person's End holds new work back.
     private var cooldownUntil = Date.distantPast
@@ -178,6 +180,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         /// Which poll is parked, so an older poll ending never cancels a newer one.
         var parkedToken: UUID?
         var targets = [JSONObject]()
+        var busyUntil = Date.distantPast
         /// The in-process Mac executor: commands go straight to it, never over HTTP.
         var local: HandsLocalExecutor?
 
@@ -568,8 +571,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             ex.targets = input["targets"] as? [JSONObject] ?? []
             return
         }
+        if input["person_busy"] as? Bool == true { ex.busyUntil = Date().addingTimeInterval(2) }
         if kind == "session.state" {
             if let state = input["state"] as? String {
+                if state == "ended" || state == "off" { lastProof = nil }
                 var now: JSONObject = ["state": state]
                 if let started = input["started_at"] { now["started_at"] = started }
                 if let windows = input["agent_windows"] { now["agent_windows"] = windows }
@@ -642,6 +647,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     /// The person ended the session (the bar's End, or Hands turned off): stop, and hold new work for a while.
     func humanEnded(now: Date = Date()) {
+        lastProof = nil
         cooldownUntil = now.addingTimeInterval(Self.sessionCooldown)
         if let active { _ = try? stop(active.planId, ["action": "stop"]) }
     }
@@ -671,6 +677,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     /// Refuses new work while the person's End holds.
     private func admitWork() throws {
+        if endingSession { throw HandsError(409, "busy", "Wait for session cleanup to finish.") }
         let left = cooldownLeftMs()
         guard left == 0 else {
             throw HandsError(409, "session_ended", Self.sessionEndedContext, extra: Self.sessionEndedBody(remainingMs: left))
@@ -689,22 +696,31 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     /// Wakes the session bar (hands_status). Fire and forget: nobody waits on the bar.
     private func touchSession() {
         // The person's End holds: nothing wakes the bar until it lifts.
-        guard policy.enabled, cooldownLeftMs() == 0 else { return }
+        guard policy.enabled, !endingSession, cooldownLeftMs() == 0 else { return }
         for ex in macExecutors {
-            send(ex, withAgent(["id": Self.newId("c"), "kind": "session", "op": "touch"], ex), timeoutMs: sessionTouchMs) { _ in }
+            send(ex, withAgent(["id": Self.newId("c"), "kind": "session", "op": "touch"], ex), timeoutMs: sessionTouchMs) { result in
+                if case .success(let now) = result, now["person_busy"] as? Bool == true { ex.busyUntil = Date().addingTimeInterval(2) }
+            }
         }
     }
 
-    /// hands_end_session: whatever runs stops, and the Mac's bar ends the session (tidying as asked).
+    /// Cleanup is not Stop. A human takeover can still be on its way from the executor.
     func endSession(_ body: Any?, agent: String? = nil, _ done: @escaping (Result<JSONObject, HandsError>) -> Void) {
         let input: JSONObject
         do { input = try HandsValidator.object("EndSessionInput", body ?? JSONObject()) } catch { return done(.failure(HandsError.invalid(error))) }
         if let agent { self.agent = agent }
-        if let active { _ = try? stop(active.planId, ["action": "stop"]) }
+        let paused = HandsError(409, "paused_by_user", "Wait for the person to Resume or End. Do not stop or restart their work.")
+        if active?.status == "paused_by_user" || session?.string("state") == "paused" { return done(.failure(paused)) }
+        guard active == nil, !endingSession else {
+            return done(.failure(HandsError(409, "busy", "A plan is still active. Wait for it to finish.")))
+        }
+        endingSession = true
         var pending = macExecutors
         var reply: JSONObject = ["state": "ended"]
         func next() {
             guard !pending.isEmpty else {
+                endingSession = false
+                lastProof = nil
                 session = ["state": "off"]
                 emit("session.state", ["state": "ended", "by": "agent"])
                 return done(.success(["ok": true, "session": reply]))
@@ -713,9 +729,18 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             var command: JSONObject = ["id": Self.newId("c"), "kind": "session", "op": "end"]
             if let tidy = input["tidy"] { command["tidy"] = tidy }
             send(ex, withAgent(command, ex), timeoutMs: commandTimeoutMs) { result in
-                // A bar that cannot answer still ends here: the next command starts a new session.
-                if case .success(let answer) = result { reply = answer }
-                next()
+                switch result {
+                case .failure(let error):
+                    self.endingSession = false
+                    done(.failure(error))
+                case .success(let answer):
+                    guard answer.string("state") == "ended" else {
+                        self.endingSession = false
+                        return done(.failure(paused))
+                    }
+                    reply = answer
+                    next()
+                }
             }
         }
         next()
@@ -740,7 +765,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 if HandsRules.originMatches(binding["origin"] as? String, policy["deny_origins"] as? [String] ?? []) {
                     return done(.failure(HandsError(403, "denied_origin", "This site is on the Hands deny list.")))
                 }
-                if HandsRules.appMatches(binding["app"] as? String, policy["deny_apps"] as? [String] ?? []) {
+                if [binding["app"], binding["bundle"]].contains(where: { HandsRules.appMatches($0 as? String, policy["deny_apps"] as? [String] ?? []) }) {
                     return done(.failure(HandsError(403, "denied_app", "This app is on the Hands deny list.")))
                 }
                 look["note"] = HandsRules.note
@@ -751,7 +776,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     // MARK: Status
 
-    func status(_ principal: HubPrincipal) -> JSONObject {
+    func status(_ principal: HubPrincipal, includeHidden: Bool = false) -> JSONObject {
         let read = policy.read()
         let current = read.policy
         let list: [JSONObject] = executorOrder.compactMap { executors[$0] }.map {
@@ -770,7 +795,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             "enabled": enabled,
             "surfaces": ["browser": ["available": enabled && browsers > 0, "executors": browsers], "mac": mac] as JSONObject,
             "executors": list,
-            "targets": executorOrder.compactMap { executors[$0] }.filter(\.connected).flatMap(\.liveTargets),
+            "targets": executorOrder.compactMap { executors[$0] }.filter(\.connected).flatMap(\.liveTargets).filter {
+                includeHidden || $0.string("surface") != "mac" || $0["on_screen"] as? Bool != false
+            },
+            "person_busy": active?.status == "paused_by_user" || session?.string("state") == "paused" || macExecutors.contains { ($0.local as? HandsMacExecutor)?.personBusy ?? ($0.busyUntil > Date()) },
             "plan": plan.map(view) ?? NSNull(),
             "session": sessionView(),
             "policy": [
@@ -857,7 +885,15 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     func getPlan(_ id: String) throws -> JSONObject {
         guard let plan = plans[id] else { throw HandsError(404, "unknown_plan") }
-        return view(plan)
+        return responseView(plan)
+    }
+
+    private func responseView(_ plan: Plan) -> JSONObject {
+        var body = view(plan)
+        if let proof = lastProof, proof.id == plan.planId {
+            body.merge(proof.fields) { value, _ in value }
+        }
+        return body
     }
 
     /// Ask the executor to resolve and classify without side effects, then hash what it said.
@@ -879,6 +915,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     var entry: JSONObject = ["i": index + 1, "do": step.string("do"),
                                              "resolved": resolved?["resolved"] ?? "late", "tier": resolved?["tier"] ?? "unknown"]
                     if let target = step["target"] { entry["target"] = target }
+                    if let why = resolved?["app_approval"] { entry["app_approval"] = why }
                     if resolved?["missing"] as? Bool == true { entry["missing"] = true }
                     if resolved?["opens"] as? Bool == true { entry["opens"] = true }
                     return entry
@@ -912,17 +949,17 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             return entry
         }
         let origin = plan.binding?["origin"] as? String
-        let app = plan.binding?["app"] as? String
+        let names = [plan.binding?["app"], plan.binding?["bundle"]].compactMap { $0 as? String }
         let denied = HandsRules.originMatches(origin, policy["deny_origins"] as? [String] ?? []) ||
-            HandsRules.appMatches(app, policy["deny_apps"] as? [String] ?? [])
+            names.contains { HandsRules.appMatches($0, policy["deny_apps"] as? [String] ?? []) }
         // An app the plan opens counts as much as the one it starts in.
         plan.askAll = HandsRules.originMatches(origin, policy["ask_origins"] as? [String] ?? []) ||
-            HandsRules.appMatches(app, policy["ask_apps"] as? [String] ?? []) ||
+            names.contains { HandsRules.appMatches($0, policy["ask_apps"] as? [String] ?? []) } ||
             steps.contains { $0.string("do") == "open" && HandsRules.appMatches($0["app"] as? String, policy["ask_apps"] as? [String] ?? []) }
         let sensitive = plan.preview?.contains { $0.string("tier") == "submit" } ?? false
         let everyPlan = policy.string("approval") == "external" && policy.string("decide_on") == "every_plan"
         plan.verdict = denied || (plan.preview?.contains { $0.string("tier") == "blocked" } ?? false) ? "blocked"
-            : everyPlan || plan.askAll || sensitive ? "needs_decision" : "runnable"
+            : everyPlan || plan.askAll || sensitive || plan.preview?.contains(where: { $0["app_approval"] != nil }) == true ? "needs_decision" : "runnable"
         if denied { plan.reason = origin != nil && HandsRules.originMatches(origin, policy["deny_origins"] as? [String] ?? []) ? "denied_origin" : "denied_app" }
     }
 
@@ -940,7 +977,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             body["expected_plan_hash"] = plan.expectedPlanHash ?? NSNull()
             return (409, body)
         }
-        var body = view(plan)
+        var body = responseView(plan)
         if ["running", "paused", "stopping"].contains(plan.status) {
             body["ok"] = true
             return (202, body)
@@ -1023,9 +1060,13 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                                             extra: ["plan_id": active.planId, "plan_status": active.status])))
         }
 
+        if session?.string("state") == "paused", !macExecutors.isEmpty {
+            return done(.failure(HandsError(409, "paused_by_user", "Wait for the person to Resume or End.")))
+        }
         let plan = Plan(input: input)
         plan.requestId = requestId
         plan.expectedPlanHash = input["expected_plan_hash"] as? String
+        lastProof = nil
         active = plan
         remember(plan)
         requests[requestId] = (bodyHash, plan.planId, Date())
@@ -1117,6 +1158,11 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     if let i = step["i"] as? Int, i >= 1, i <= plan.steps.count { plan.steps[i - 1] = step }
                 }
                 plan.context = run["context"] as? String
+                if plan.stopping != "stop", plan.input.string("proof") == (run.string("status") == "done" ? "final" : "on_stop") {
+                    var proof = run.filter { ["image", "image_meta", "proof_error"].contains($0.key) }
+                    if proof["image"] == nil, proof["proof_error"] == nil { proof["proof_error"] = "The executor returned no picture." }
+                    self.lastProof = (plan.planId, proof)
+                }
                 let status = run.string("status")
                 let final = plan.stopping == "stop" && !["stopped_by_user", "error"].contains(status) ? "stopped" : status
                 self.finish(plan, final, run["reason"] as? String)
@@ -1295,7 +1341,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 // Settings) never start, extend or restart a session.
                 if name == "hands_status" {
                     self.touchSession()
-                    return done(text(self.status(Self.mcpPrincipal)))
+                    return done(text(self.status(Self.mcpPrincipal, includeHidden: args["include_hidden"] as? Bool == true)))
                 }
                 if name == "hands_stop" { return done(text(try self.stop(nil, args))) }
                 if name == "hands_end_session" {
@@ -1331,7 +1377,16 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     self.createPlan(args, wait: true, agent: agent) { result in
                         switch result {
                         case .failure(let error): done(failure(error))
-                        case .success(let (status, body)): done(text(body, error: status >= 400))
+                        case .success(let (status, body)):
+                            var fields = body
+                            let image = fields.removeValue(forKey: "image") as? String
+                            var reply = text(fields, error: status >= 400)
+                            if let image, let range = image.range(of: "base64,") {
+                                var content = reply["content"] as? [JSONObject] ?? []
+                                content.append(["type": "image", "data": String(image[range.upperBound...]), "mimeType": "image/jpeg"])
+                                reply["content"] = content
+                            }
+                            done(reply)
                         }
                     }
                 default: done(text(["ok": false, "error": "unknown_tool"], error: true))
@@ -1385,7 +1440,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
         if method == "GET", path == "/v1/hands/status" {
             try need(principal, .handsRead)
-            return .response(Self.response(200, sync { status(principal) }))
+            return .response(Self.response(200, sync { status(principal, includeHidden: request.url.queryItems?.contains { $0.name == "include_hidden" && $0.value == "1" } == true) }))
         }
         if method == "POST", path == "/v1/hands/tokens" {
             guard principal.kind == .admin else { throw HandsError(403, "scope", "This token lacks admin.", extra: ["need": ["admin"]]) }

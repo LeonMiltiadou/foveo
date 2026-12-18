@@ -327,7 +327,7 @@ struct HandsSettingsView: View {
                 }
                 tidyGroup
                 SettingsGroup("You stay in control") {
-                    SettingsRow("Move the mouse, click, scroll or type", detail: "Pauses before the next step. Only you can resume.",
+                    SettingsRow("Take over in the active task", detail: "Working in another app can continue during background steps. Only you can resume.",
                                 symbol: "cursorarrow.motionlines") { EmptyView() }
                     SettingsRow("Press Esc twice", detail: "Stops the plan", symbol: "escape") { Keycap("Esc Esc") }
                     SettingsRow("Stop shortcut", detail: "Works while a plan runs", symbol: "stop.circle") { Keycap(HandsStopHotKey.label) }
@@ -349,7 +349,7 @@ struct HandsSettingsView: View {
                         }
                     }
                 }
-                note("Passwords, password managers, security prompts, the login window and Foveo itself are always off limits. Terminals, System Settings, and messaging and mail apps ask you first.")
+                note("Passwords, password managers, security prompts, the login window and Foveo itself are always off limits. Terminals, System Settings, messaging and mail ask before first use each session. Sensitive actions and any extra app rules still apply.")
             }
             .studioReadable()
         }

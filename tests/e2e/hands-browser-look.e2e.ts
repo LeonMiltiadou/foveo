@@ -119,6 +119,10 @@ test('secure fields carry no value in the outline and are blacked out in the ima
   const page = await openLab(rig, 'secure.html');
   // Tall enough that every field is on screen in the picture.
   await page.setViewportSize({ width: page.viewportSize()!.width, height: 1100 });
+  // First call on this tab, before any outline has installed the page helpers.
+  const only = await tool(rig, 'hands_look', { detail: 'image' });
+  expect(only.text).not.toContain('secure field');
+  expect(only.json.image_meta).toBeTruthy();
   const look = await tool(rig, 'hands_look', { image: 'window' });
   expect(JSON.stringify(look.raw)).not.toContain(rig.canary);
   // Password, one-time code, a code labelled through aria-labelledby, card number, CVC and gift card.
@@ -136,10 +140,22 @@ test('secure fields carry no value in the outline and are blacked out in the ima
   const shot = await brightest(page, image!.data!, boxes);
   shot.boxes.forEach((value, i) => expect(value, `${fields[i]} is not blacked out`).toBeLessThan(120));
   expect(shot.page).toBeGreaterThan(600);
-
   // Foveo's own UI is shown again after the capture, and the page's look-alike element is left alone.
   expect(await page.evaluate(() => document.querySelectorAll('[data-hands-capture], [data-capture]').length)).toBe(0);
   expect(await page.evaluate(() => document.querySelectorAll('#foveo-root').length)).toBe(1);
+
+  const final = await tool(rig, 'hands_run', {
+    request_id: 'masked-final', intent: 'Check the form', steps: [{ do: 'wait', ms: 10 }], finish: 'none', proof: 'final',
+  });
+  expect(final.json.status).toBe('done');
+  for (const reply of [only, final]) {
+    expect(reply.text).not.toContain('base64');
+    const jpeg = imageOf(reply.raw);
+    expect(jpeg?.mimeType, reply.text).toBe('image/jpeg');
+    const masked = await brightest(page, jpeg!.data!, boxes);
+    masked.boxes.forEach((value) => expect(value).toBeLessThan(120));
+  }
+  expect((await tool(rig, 'hands_status')).text).not.toContain('base64');
 
   // The cross-origin frame's one-time code never leaks, in text or pixels, even when the look is
   // scoped to another part of the page.
@@ -168,4 +184,34 @@ test('a crop around a ref that has left the page returns no picture, not the who
   expect(imageOf(cropped.raw)).toBeUndefined();
   expect(cropped.text).toContain('No image: that ref is no longer on the page.');
   await page.close();
+});
+
+test('switching tabs and back during a proof discards it and releases the capture marker', async () => {
+  const other = await openLab(rig, 'canvas.html');
+  const page = await openLab(rig, 'form.html');
+  // The real extension hides its UI for two animation frames before asking Chrome for pixels.
+  const preparing = page.evaluate(() => new Promise<void>((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('[data-hands-capture]')) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(document.documentElement, { subtree: true, attributeFilter: ['data-hands-capture'] });
+  }));
+  const pending = tool(rig, 'hands_run', {
+    request_id: 'proof-switch', intent: 'Check the form', proof: 'final', finish: 'none',
+    steps: [{ do: 'wait', ms: 100 }],
+  });
+  await preparing;
+  await other.bringToFront();
+  await page.bringToFront();
+  const interrupted = await pending;
+  expect(interrupted.json.status).toBe('done');
+  expect(interrupted.json.proof_error).toBeTruthy();
+  expect(imageOf(interrupted.raw)).toBeUndefined();
+  await expect(page.locator('[data-hands-capture]')).toHaveCount(0);
+  const next = await tool(rig, 'hands_look', { detail: 'image' });
+  expect(imageOf(next.raw)?.mimeType).toBe('image/jpeg');
+  await page.close();
+  await other.close();
 });

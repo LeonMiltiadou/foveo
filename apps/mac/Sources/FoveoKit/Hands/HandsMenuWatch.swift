@@ -43,9 +43,11 @@ final class HandsMenuWatch: @unchecked Sendable {
     }
 
     /// Stops watching every app.
-    func stop() {
+    func stop(forget: Bool = false) {
         let (all, loop) = lock.withLock { () -> ([AXObserver], CFRunLoop?) in
-            defer { observers.removeAll(); opened.removeAll() }
+            // A subsequent look can still identify a menu left open by this plan.
+            if forget { opened.removeAll(); lastPress = nil; lastStep = nil }
+            defer { observers.removeAll() }
             return (Array(observers.values), runLoop)
         }
         guard let loop else { return }

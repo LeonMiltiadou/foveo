@@ -2,7 +2,7 @@
 // Chromium: points map into the tab, a held button is always released, nothing lands outside the tab,
 // and opening an app is refused in a tab before anything runs.
 import { expect, test } from '@playwright/test';
-import { openLab, startHandsRig, tool, turnHandsOn, type HandsRig, type Json } from './hands-helpers.js';
+import { openLab, pill, startHandsRig, tool, turnHandsOn, type HandsRig, type Json } from './hands-helpers.js';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -93,10 +93,17 @@ test('opening an app is for the Mac, so a tab plan that asks for one never start
 test('a point read off the look image lands where it shows, and with no image space image is refused', async () => {
   const page = await openLab(rig, 'canvas.html');
   const early = await tool(rig, 'hands_run', {
-    intent: 'Click a pixel', request_id: 'canvas-image-none', pace: 'fast',
+    intent: 'Click a pixel', request_id: 'canvas-image-none', proof: 'on_stop', pace: 'fast',
     steps: [{ do: 'click_at', x: 10, y: 10, space: 'image' }],
   });
   expect(early.json).toMatchObject({ status: 'stopped', reason: 'not_supported' });
+  expect(early.json.image_meta).toBeTruthy();
+  // A proof is not a look. It must not silently replace the agent's coordinate system.
+  const again = await tool(rig, 'hands_run', {
+    intent: 'Use pixels without a look', request_id: 'canvas-no-look',
+    steps: [{ do: 'click_at', x: 10, y: 10, space: 'image' }],
+  });
+  expect(again.json.reason).toBe('not_supported');
   expect(early.json.steps[0]).toMatchObject({ status: 'failed', reason: 'not_supported' });
   expect((await sketch(page)).downs).toBe(0);
 
@@ -106,6 +113,15 @@ test('a point read off the look image lands where it shows, and with no image sp
   expect(meta).toMatchObject({ window_points: { w: size[0], h: size[1] }, clipped: false, visible_rect: { x: 0, y: 0 } });
   expect(meta.scale).toBeCloseTo(meta.image_pixels.w / size[0], 1);
 
+  await page.setViewportSize({ width: size[0] - 80, height: size[1] });
+  const stale = await tool(rig, 'hands_run', {
+    intent: 'Click a pixel after resize', request_id: 'canvas-resized',
+    steps: [{ do: 'click_at', x: 50, y: 50, space: 'image' }],
+  });
+  expect(stale.json).toMatchObject({ status: 'stopped', reason: 'window_resized' });
+  expect((await sketch(page)).downs).toBe(0);
+  await page.setViewportSize({ width: size[0], height: size[1] });
+  await tool(rig, 'hands_look', { detail: 'image' });
   const { w, h } = meta.image_pixels as { w: number; h: number };
   const run = await tool(rig, 'hands_run', {
     intent: 'Drag across the picture', request_id: 'canvas-image', pace: 'fast',
@@ -116,5 +132,41 @@ test('a point read off the look image lands where it shows, and with no image sp
   expect(Math.abs(stroke[0][0] - 0.25 * size[0])).toBeLessThan(3);
   expect(Math.abs(stroke[0][1] - 0.4 * size[1])).toBeLessThan(3);
   expect(Math.abs(stroke.at(-1)![0] - 0.75 * size[0])).toBeLessThan(3);
+  await page.close();
+});
+
+test('a resize keeps a drag between freshly resolved controls usable and invalidates a proof of a different route', async () => {
+  const page = await openLab(rig, 'canvas.html');
+  await page.evaluate(() => {
+    for (const [name, left] of [['Start here', '20%'], ['End here', '70%']]) {
+      const button = document.createElement('button');
+      button.textContent = name;
+      button.style.cssText = 'position:fixed;top:50%;z-index:10;left:' + left;
+      button.onpointerdown = () => { document.body.dataset.pressed = name; };
+      document.body.append(button);
+    }
+  });
+  const drag = tool(rig, 'hands_run', {
+    intent: 'Move between the buttons', request_id: 'drag-by-name', pace: 'fast',
+    steps: [{ do: 'wait', ms: 1000 }, {
+      do: 'drag', from: { role: 'button', name: 'Start here' }, to: { role: 'button', name: 'End here' }, duration_ms: 150,
+    }],
+  });
+  await expect(pill(page)).toContainText('Step 1/2');
+  await page.setViewportSize({ width: 920, height: 680 });
+  const moved = await drag;
+  expect(moved.json.status, moved.text).toBe('done');
+  expect(await page.evaluate(() => document.body.dataset.pressed)).toBe('Start here');
+
+  const proof = tool(rig, 'hands_run', {
+    intent: 'Wait on the original route', request_id: 'proof-route', pace: 'fast', proof: 'final',
+    steps: [{ do: 'wait', ms: 1000 }], finish: 'none',
+  });
+  await expect(pill(page)).toContainText('Step 1/1');
+  await page.evaluate(() => history.pushState({}, '', '#another-view'));
+  const result = await proof;
+  expect(result.json.status).toBe('done');
+  expect(result.json.proof_error).toBeTruthy();
+  expect(result.json.image_meta).toBeUndefined();
   await page.close();
 });

@@ -10,8 +10,8 @@ import { HandsTokens, handsPaths, readPolicy, writePolicy } from './policy.js';
 const HELP = [
   'foveo hands - drive pages through Foveo (off until you turn it on)',
   '',
-  '  foveo hands status [--json]                 Hands state, executors, running plan and policy',
-  '  foveo hands look [--find <text>] [--target tab:<id>] [--max-tokens <n>]',
+  '  foveo hands status [--json] [--include-hidden]                 Hands state, executors, running plan and policy',
+  '  foveo hands look [--find <text>] [--target <id>] [--max-tokens <n>] [--image-only] [--json]',
   '  foveo hands run <plan.json|-> [--preview] [--request-id <id>] [--expected-plan-hash <h>] [--no-wait]',
   '  foveo hands stop [--pause] [--plan <id>]     Pause or stop the running plan',
   '  foveo hands events [--last-event-id <n>] [--limit <n>]   Stream events as JSON lines',
@@ -151,7 +151,7 @@ export async function runHandsCli(args: string[], port: number): Promise<void> {
 
   const client = await hub(port);
   if (action === 'status') {
-    const { status, data } = await client.call('GET', '/v1/hands/status');
+    const { status, data } = await client.call('GET', args.includes('--include-hidden') ? '/v1/hands/status?include_hidden=1' : '/v1/hands/status');
     if (args.includes('--json') || status >= 400) return fail(status, data);
     const policy = data.policy as Record<string, unknown>;
     const executors = (data.executors as Array<{ connected: boolean }>).filter((e) => e.connected).length;
@@ -166,12 +166,14 @@ export async function runHandsCli(args: string[], port: number): Promise<void> {
   }
   if (action === 'look') {
     const body = {
+      ...(args.includes('--image-only') ? { detail: 'image' } : {}),
       ...(last(args, '--find') ? { find: last(args, '--find') } : {}),
       ...(last(args, '--target') ? { target: last(args, '--target') } : {}),
       ...(last(args, '--max-tokens') ? { max_tokens: Number(last(args, '--max-tokens')) } : {}),
     };
     const { status, data } = await client.call('POST', '/v1/hands/look', body);
     if (status >= 400) return fail(status, data);
+    if (args.includes('--image-only') || args.includes('--json')) return fail(status, data);
     out(`${String(data.outline)}\n\n${String(data.note)}`);
     return;
   }
