@@ -86,7 +86,7 @@ struct HandsReliabilityTests {
         #expect(event["step"] as? Int == 2)
         #expect(event.string("do") == "wait")
         #expect(!event.string("what").isEmpty)
-        #expect(event.string("why") == "Hands settings ask before each step on this app or site.")
+        #expect(event.string("why") == "This step needs approval under the current Hands rules.")
         try await bar.settle()
         let asking = try #require(bar.snapshots.first { $0.state == .asking }?.asking)
         #expect(asking.progress == "2/2")
@@ -409,10 +409,15 @@ struct HandsReliabilityTests {
         executor.receive(Self.onMac("p_held", [["do": "wait", "ms": 1]]))
         try await bar.until { $0.state == .paused }
         #expect(bar.session.snapshot.pausedByYou)
+        executor.receive(["id": "cleanup", "kind": "session", "op": "end", "tidy": "hide"])
+        #expect(try await sink.next().string("state") == "paused")
+        #expect(bar.session.snapshot.state == .paused && executor.isBusy)
         executor.resumePressed()
         let result = try await sink.next()
         #expect(result.string("status") == "done")
         #expect(executor.holdNext.value == 0)
+        try await bar.settle()
+        #expect(!bar.session.snapshot.holdNewPlans)
     }
 
     @Test(.timeLimit(.minutes(1))) func aStepUnderWayAtEndNeverBringsTheBarBack() async throws {
@@ -441,6 +446,34 @@ struct HandsReliabilityTests {
         executor.answerPressed("allow")
         #expect(try await sink.next().string("status") == "done")
         try await bar.until { $0.state == .thinking }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func appConsentMatchesThePreviewAndExpires() async throws {
+        let executor = HandsMacExecutor(liveInput: false)
+        executor.opener.find = { _ in .init(url: URL(fileURLWithPath: "/sample"), bundle: "com.apple.Terminal", name: "Terminal") }
+        let sink = HandsLabHarness.Sink()
+        executor.sink = sink
+        let run = Self.onMac("p_terminal", [["do": "open", "app": "Terminal"]])
+        let preview: JSONObject = ["kind": "preview", "id": "preview", "plan": run["plan"]!]
+        executor.receive(preview)
+        let checked = try await sink.next()
+        let why = try #require((checked["steps"] as? [JSONObject])?.first?["app_approval"] as? String)
+        let bar = RecordingBar()
+        executor.session = bar.session
+        executor.receive(run)
+        try await bar.until { $0.state == .asking }
+        #expect(bar.session.snapshot.asking?.why == why)
+        #expect(bar.session.snapshot.asking?.what.contains("this session") == true)
+        executor.answerPressed("allow")
+        _ = try await sink.next()
+        executor.receive(preview)
+        let allowed = try await sink.next()
+        #expect((allowed["steps"] as? [JSONObject])?.first?["app_approval"] == nil)
+        executor.receive(["id": "clean", "kind": "session", "op": "end"])
+        #expect(try await sink.next().string("state") == "ended")
+        executor.receive(preview)
+        let fresh = try await sink.next()
+        #expect((fresh["steps"] as? [JSONObject])?.first?["app_approval"] as? String == why)
     }
 
     // MARK: Helpers

@@ -335,7 +335,10 @@ enum HandsAX {
     /// Like `cut`, but line breaks kept as a literal \\n, so a multi-line value shows its lines in one outline
     /// line. Spaces are collapsed within each line only.
     static func cutLines(_ text: String, _ limit: Int) -> (text: String, cut: Bool) {
-        let lines = HandsText.normalized(text).split(separator: "\n", omittingEmptySubsequences: false)
+        // Preserve joiners, variation selectors and compatibility characters in displayed values.
+        // Direction overrides still have no place in an outline read by an agent.
+        let visible = String(text.unicodeScalars.filter { !HandsText.marks.contains($0.value) && $0.value != 0x200B && $0.value != 0xFEFF })
+        let lines = visible.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         let joined = lines.map { $0.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }.joined(separator: "\\n")
         return joined.count > limit ? (String(joined.prefix(limit - 1)) + "…", true) : (joined, false)
     }

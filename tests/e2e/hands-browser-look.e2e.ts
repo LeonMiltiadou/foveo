@@ -136,10 +136,25 @@ test('secure fields carry no value in the outline and are blacked out in the ima
   const shot = await brightest(page, image!.data!, boxes);
   shot.boxes.forEach((value, i) => expect(value, `${fields[i]} is not blacked out`).toBeLessThan(120));
   expect(shot.page).toBeGreaterThan(600);
-
   // Foveo's own UI is shown again after the capture, and the page's look-alike element is left alone.
   expect(await page.evaluate(() => document.querySelectorAll('[data-hands-capture], [data-capture]').length)).toBe(0);
   expect(await page.evaluate(() => document.querySelectorAll('#foveo-root').length)).toBe(1);
+
+  const only = await tool(rig, 'hands_look', { detail: 'image' });
+  expect(only.text).not.toContain('secure field');
+  expect(only.json.image_meta).toBeTruthy();
+  const final = await tool(rig, 'hands_run', {
+    request_id: 'masked-final', intent: 'Check the form', steps: [{ do: 'wait', ms: 10 }], finish: 'none', proof: 'final',
+  });
+  expect(final.json.status).toBe('done');
+  for (const reply of [only, final]) {
+    expect(reply.text).not.toContain('base64');
+    const jpeg = imageOf(reply.raw);
+    expect(jpeg?.mimeType, reply.text).toBe('image/jpeg');
+    const masked = await brightest(page, jpeg!.data!, boxes);
+    masked.boxes.forEach((value) => expect(value).toBeLessThan(120));
+  }
+  expect((await tool(rig, 'hands_status')).text).not.toContain('base64');
 
   // The cross-origin frame's one-time code never leaks, in text or pixels, even when the look is
   // scoped to another part of the page.

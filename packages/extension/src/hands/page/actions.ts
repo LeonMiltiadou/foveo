@@ -10,6 +10,7 @@ import { bracket, ripple } from './ui';
 
 export interface ActArgs {
   step: Step;
+  viewport?: { width: number; height: number };
   /** The resolved target as a local ref (gN:eM), when the step has one. */
   ref?: string;
   /** The target's identity when it was resolved (and approved, for a step that asked first). */
@@ -265,7 +266,7 @@ function along(points: Array<{ x: number; y: number }>, count: number): Array<{ 
  * Press, move through the path, release. Human input stops it at once, and a press already sent is
  * always released at the last point reached.
  */
-async function pressAlong(path: Array<{ x: number; y: number }>, durationMs: number, seq: number): Promise<'done' | 'interrupted'> {
+async function pressAlong(path: Array<{ x: number; y: number }>, durationMs: number, seq: number, resized: () => boolean): Promise<'done' | 'interrupted' | 'window_resized'> {
   const wait = Math.min(16, Math.max(8, durationMs / path.length));
   let last = path[0];
   pointerAt('pointermove', last.x, last.y, 0, 0);
@@ -275,6 +276,7 @@ async function pressAlong(path: Array<{ x: number; y: number }>, durationMs: num
   try {
     for (const point of path.slice(1)) {
       await sleep(wait);
+      if (resized()) return 'window_resized';
       if (humanSeq !== seq) return 'interrupted';
       pointerAt('pointermove', point.x, point.y, 0, 1);
       pointerAt('mousemove', point.x, point.y, 0, 1);
@@ -537,6 +539,7 @@ const TOGGLE_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox',
 /** Run one step on an already resolved target. Bounded: the service worker never waits on more. */
 export async function act(args: ActArgs): Promise<ActOut> {
   const { step, pace } = args;
+  const resized = () => !args.viewport || innerWidth !== args.viewport.width || innerHeight !== args.viewport.height;
   const seq = humanSeq;
   // The person touched this frame after the worker's last check: their input wins, even if the worker missed it.
   if (args.since !== undefined && lastHumanAt >= args.since) return { status: 'not_run', acted: false, interrupted: true };
@@ -764,6 +767,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
         // The service worker navigates the tab; the page never does.
         return { status: 'failed', stop: 'internal', acted: false };
       case 'click_at': {
+        if (resized()) return { status: 'failed', stop: 'window_resized', acted: false };
         const at = toViewport([step.x, step.y], step.space ?? 'normalized');
         if (typeof at === 'string') return { status: 'failed', stop: at, acted: false };
         // Kept, so a click that lands on a link is known to navigate.
@@ -775,6 +779,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
         pointerAt('mousemove', at.x, at.y, 0, 0);
         for (let click = 1; click <= (step.clicks ?? 1); click += 1) {
           if (humanSeq !== seq) return { status: acted ? 'unknown' : 'not_run', acted, interrupted: true };
+          if (resized() || elementAt(at.x, at.y) !== hit) return { status: 'failed', stop: resized() ? 'window_resized' : 'target_changed', acted };
           pointerAt('pointerdown', at.x, at.y, button, button === 2 ? 2 : 1, click);
           pointerAt('mousedown', at.x, at.y, button, button === 2 ? 2 : 1, click);
           const under = elementAt(at.x, at.y);
@@ -789,6 +794,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
       }
       case 'drag':
       case 'stroke': {
+        if (resized()) return { status: 'failed', stop: 'window_resized', acted: false };
         const space = step.space ?? 'normalized';
         const anchors: Point[] | PointTarget[] = step.do === 'drag' ? [step.from, step.to] : step.points;
         const points: Array<{ x: number; y: number }> = [];
@@ -804,7 +810,9 @@ export async function act(args: ActArgs): Promise<ActOut> {
         // Every point on the way, not only the ends: Foveo's pill between two of them stops it before the press.
         if (path.some((p) => !elementAt(p.x, p.y))) return { status: 'failed', stop: 'occluded', acted: false };
         acted = true;
-        if ((await pressAlong(path, duration, seq)) === 'interrupted') return { status: 'unknown', acted, interrupted: true };
+        const result = await pressAlong(path, duration, seq, resized);
+        if (result === 'window_resized') return { status: 'failed', stop: result, acted };
+        if (result === 'interrupted') return { status: 'unknown', acted, interrupted: true };
         break;
       }
     }

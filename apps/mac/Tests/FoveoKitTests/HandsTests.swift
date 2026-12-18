@@ -283,6 +283,23 @@ struct HandsTests {
         // plan's window, over the pill, or anywhere while Foveo's pointer is busy is.
         let window = CGRect(x: 0, y: 0, width: 800, height: 600)
         gate.setScrollZones([window])
+        gate.backgroundWork(in: 8001)
+        let other = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
+                            mouseCursorPosition: CGPoint(x: 1500, y: 300), mouseButton: .left)!
+        other.setIntegerValueField(.eventTargetUnixProcessID, value: 8002)
+        #expect(gate.observe(type: .leftMouseDown, event: other) == .ignored)
+        #expect(gate.recentInput && gate.isRunning)
+        let typing = key(kVK_ANSI_A)
+        typing.setIntegerValueField(.eventTargetUnixProcessID, value: 8002)
+        #expect(gate.observe(type: .keyDown, event: typing) == .ignored)
+        typing.setIntegerValueField(.eventTargetUnixProcessID, value: 8001)
+        #expect(gate.observe(type: .keyDown, event: typing) == .paused(.key))
+        #expect(gate.resume())
+        gate.pointerInFlight.value = 1
+        #expect(gate.observe(type: .leftMouseDown, event: other) == .paused(.click))
+        #expect(gate.resume())
+        gate.pointerInFlight.value = 0
+        gate.backgroundWork(in: nil)
         #expect(gate.observe(type: .scrollWheel, event: scroll(at: CGPoint(x: 1500, y: 300))) == .ignored)
         #expect(gate.isRunning)
         #expect(gate.observe(type: .scrollWheel, event: scroll(at: CGPoint(x: 400, y: 300))) == .paused(.scroll))
@@ -657,6 +674,9 @@ struct HandsTests {
         #expect(dodge.string("click_step_reason") != "occluded" && dodge.string("click_reason") != "occluded", "\(dodge)")
         #expect(dodge.string("click_status") == "done", "\(dodge)")
         #expect(dodge["bar_clear_after"] as? Bool == true, "\(dodge)")
+        #expect(dodge.string("resize_pause") == "window_resized", "\(dodge)")
+        #expect(dodge.string("resize_approval") == "window_resized", "\(dodge)")
+        #expect(dodge["resize_events"] as? Int == 0, "\(dodge)")
         if dodge["bar_over_window_before"] as? Bool == true {
             #expect(dodge["look_overlays"] as? [String] == ["foveo_pill"], "\(dodge)")
         }
@@ -670,6 +690,7 @@ struct HandsTests {
 
         let look = try #require(results["look-quality"])
         #expect(look["error"] == nil, "\(look)")
+        #expect(look["joiner_kept"] as? Bool == true, "\(look)")
         #expect(look["newline_kept"] as? Bool == true, "\(look)")
         #expect(look["rows_folded"] as? Bool == true, "\(look)")
         #expect((look["row_lines"] as? Int ?? 99) <= 2, "\(look)")
@@ -677,7 +698,7 @@ struct HandsTests {
         #expect(look.string("select_status") == "done", "\(look)")
         #expect(look["select_steps"] as? [String] == ["ok", "ok"], "\(look)")
         #expect(look.string("select_evidence") == "selection_changed", "\(look)")
-        #expect(look.string("select_text_after") == "Dear Sam,\nThanks again for .", "\(look)")
+        #expect(look.string("select_text_after") == "Dear Sam,\nThanks again for . 👩‍💻", "\(look)")
         if look["screen_recording"] as? Bool == true {
             let wide = look["wide_meta"] as? JSONObject ?? [:]
             let pixels = wide["image_pixels"] as? JSONObject ?? [:]

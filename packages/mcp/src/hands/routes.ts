@@ -171,7 +171,7 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
 
     if (method === 'GET' && path === '/v1/hands/status') {
       need(principal, 'hands:read');
-      return send(res, 200, hub.status(principal));
+      return send(res, 200, hub.status(principal, url.searchParams.get('include_hidden') === '1'));
     }
 
     if (method === 'POST' && path === '/v1/hands/tokens') {

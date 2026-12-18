@@ -5,7 +5,6 @@ import SwiftUI
 /// the bar never takes keyboard focus, so nothing here has a shortcut (least of all Allow).
 struct HandsPillActions {
     var pause: () -> Void = {}
-    var takeOver: () -> Void = {}
     var resume: () -> Void = {}
     var stop: () -> Void = {}
     var end: () -> Void = {}
@@ -17,13 +16,18 @@ struct HandsPillActions {
     var hover: (Bool) -> Void = { _ in }
 }
 
-/// The session bar: one capsule for the whole session. Warm neutrals with the coral accent while Foveo acts,
+/// The session bar: one capsule for the whole session. A slow pulse while Foveo acts,
 /// plain ink once the person has control, a still soft dot while the agent thinks, and a card when it asks.
 struct HandsBarView: View {
     let snapshot: HandsSessionSnapshot
     var actions = HandsPillActions()
     /// Placement found no clear spot: a dot in a corner until the step is done.
     var dot = false
+    /// Includes room for the shadow, so the actual window fits the visible screen.
+    var availableWidth: CGFloat = 518
+    private var width: CGFloat { min(490, max(260, availableWidth - 28)) }
+    private var compact: Bool { width < 430 }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let spring = Animation.spring(response: 0.3, dampingFraction: 0.85)
 
@@ -39,7 +43,7 @@ struct HandsBarView: View {
         .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
         .padding(14)
         .fixedSize()
-        .animation(Self.spring, value: snapshot.state)
+        .animation(reduceMotion ? nil : Self.spring, value: collapsed)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Foveo Hands")
     }
@@ -60,62 +64,72 @@ struct HandsBarView: View {
 
     // MARK: Capsule
 
-    private var capsule: some View {
-        HStack(spacing: 12) {
-            indicator
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(snapshot.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(FoveoTheme.ink)
-                        .lineLimit(1)
-                    if snapshot.state == .thinking || snapshot.state == .idle { HandsElapsed(since: snapshot.since) }
-                }
-                if let secondary {
-                    Text(secondary)
-                        .font(.system(size: 12))
-                        .foregroundStyle(FoveoTheme.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let note = snapshot.acting?.note, snapshot.state == .acting {
-                    Text(note)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(FoveoTheme.accent)
-                        .lineLimit(1)
-                }
-                if snapshot.tucked > 0, snapshot.state != .ended { tucked }
-                if let app = snapshot.otherSpace, snapshot.state != .ended { otherSpace(app) }
-            }
-            .frame(minWidth: 180, maxWidth: 340, alignment: .leading)
-            Spacer(minLength: 0)
-            controls
+    // Keep the goal steady through bookkeeping. For a meaningful change, show the actual action.
+    private var summary: String {
+        switch snapshot.state {
+        case .acting:
+            guard let work = snapshot.acting else { return "Working" }
+            return work.change ?? (work.intent.isEmpty ? "Working" : work.intent)
+        case .looking, .thinking, .idle:
+            return snapshot.holdNewPlans ? "New plans paused" : "Working with \(snapshot.agent)"
+        case .paused: return snapshot.handback ? "Your turn" : (compact ? "Paused" : "You have control")
+        default: return snapshot.title
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(FoveoTheme.card))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(edge, lineWidth: 1))
+    }
+
+    private var explanation: String {
+        if let work = snapshot.acting, snapshot.state == .acting {
+            return [work.intent, work.change, work.note].compactMap { $0 }.joined(separator: "\n")
+        }
+        return snapshot.detail ?? summary
+    }
+
+    private var capsule: some View {
+        HStack(spacing: compact ? 5 : 8) {
+            indicator
+            Text(summary)
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(explanation)
+                .accessibilityHint(explanation)
+            if snapshot.state == .acting, let progress = snapshot.acting?.progress {
+                Text(progress).font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(FoveoTheme.secondary).fixedSize().accessibilityLabel("Step \(progress)")
+            }
+            if snapshot.state == .thinking && !compact { HandsElapsed(since: snapshot.since) }
+            if snapshot.state != .ended {
+                if snapshot.tucked > 0 {
+                    Button(action: actions.showTucked) {
+                        Label("\(snapshot.tucked)", systemImage: "macwindow.on.rectangle")
+                    }.buttonStyle(.plain).font(.system(size: 12)).help("Show \(snapshot.tucked) tucked windows")
+                        .accessibilityLabel("Show \(snapshot.tucked) tucked windows")
+                }
+                if let app = snapshot.otherSpace {
+                    Button(action: actions.switchSpace) { Image(systemName: "rectangle.2.swap") }
+                        .buttonStyle(.plain).help("Switch to \(app) on another desktop")
+                }
+                if let back = snapshot.backTo {
+                    Button { actions.back(back) } label: { Image(systemName: "arrow.uturn.backward") }
+                        .buttonStyle(.plain).help("Back to \(back)")
+                }
+            }
+            controls.fixedSize()
+        }
+        .foregroundStyle(FoveoTheme.ink)
+        .padding(.leading, compact ? 9 : 13).padding(.trailing, 8)
+        .frame(width: width, height: 42)
+        .background(Capsule().fill(FoveoTheme.card))
+        .overlay(Capsule().strokeBorder(FoveoTheme.line, lineWidth: 1))
+        .clipShape(Capsule())
         .onHover { if snapshot.state == .idle { actions.hover($0) } }
     }
 
-    private var secondary: String? {
-        switch snapshot.state {
-        case .acting: snapshot.acting.map { $0.intent.isEmpty ? "Foveo Hands" : $0.intent }
-        case .thinking, .idle: snapshot.holdNewPlans ? "New plans wait for you" : snapshot.detail
-        case .paused: snapshot.detail
-        case .looking: snapshot.agent == HandsSessionMachine.defaultAgent ? nil : snapshot.agent
-        default: nil
-        }
-    }
-
-    private var edge: Color { snapshot.state == .acting ? FoveoTheme.accent.opacity(0.55) : FoveoTheme.line }
-
     @ViewBuilder private var indicator: some View {
         switch snapshot.state {
-        case .acting, .asking: HandsPulseDot()
-        case .thinking, .idle, .off: HandsStillDot()
-        case .looking:
-            Image(systemName: "eye").font(.system(size: 14, weight: .semibold)).foregroundStyle(FoveoTheme.accent).frame(width: 18, height: 18)
+        case .acting: HandsPulseDot()
+        case .thinking, .idle, .off, .looking: HandsStillDot()
+        case .asking: Image(systemName: "questionmark.circle.fill").foregroundStyle(.orange)
         case .paused:
             Image(systemName: snapshot.handback ? "hand.raised.fill" : "pause.circle.fill")
                 .font(.system(size: 15, weight: .semibold)).foregroundStyle(FoveoTheme.ink).frame(width: 18, height: 18)
@@ -125,41 +139,19 @@ struct HandsBarView: View {
         }
     }
 
-    private var tucked: some View {
-        HStack(spacing: 6) {
-            Text("\(snapshot.tucked) agent window\(snapshot.tucked == 1 ? "" : "s") tucked away")
-                .font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary).lineLimit(1)
-            Button("Show", action: actions.showTucked)
-                .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(FoveoTheme.accent)
-        }
-    }
-
-    private func otherSpace(_ app: String) -> some View {
-        HStack(spacing: 6) {
-            Text("\(app) is on another desktop").font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary).lineLimit(1)
-            Button("Switch to it", action: actions.switchSpace)
-                .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(FoveoTheme.accent)
-        }
-    }
-
     @ViewBuilder private var controls: some View {
-        HStack(spacing: 6) {
-            if let back = snapshot.backTo, snapshot.state != .ended {
-                HandsPillButton(title: "Back to \(back)", kind: .quiet) { actions.back(back) }
-            }
+        HStack(spacing: 4) {
             switch snapshot.state {
-            case .looking:
-                HandsPillButton(title: "End", kind: .quiet, action: actions.end)
-            case .thinking, .idle:
-                HandsPillButton(title: snapshot.holdNewPlans ? "Let plans run" : "Pause new plans", kind: .quiet) {
+            case .looking, .thinking, .idle:
+                HandsPillButton(title: snapshot.holdNewPlans ? "Resume" : (compact ? "Pause" : "Pause plans"), kind: .quiet) {
                     actions.holdNewPlans(!snapshot.holdNewPlans)
-                }
+                }.help("Pause or resume new plans")
                 HandsPillButton(title: "End", kind: .quiet, action: actions.end)
             case .acting:
                 HandsPillButton(title: "Pause", kind: .quiet, action: actions.pause)
-                HandsPillButton(title: "Take Over", kind: .quiet, action: actions.takeOver)
-                HandsPillButton(title: "Stop", kind: .quiet, action: actions.stop)
-                HandsKeyHint(text: "Esc×2")
+                    .help("Pause and take over")
+                HandsPillButton(title: "Stop", kind: .quiet, action: actions.stop).help("Stop · Esc twice")
+                if !compact { HandsKeyHint(text: "Esc×2") }
             case .paused:
                 HandsPillButton(title: "Resume", kind: .primary, action: actions.resume)
                 HandsPillButton(title: "End", kind: .quiet, action: actions.end)
@@ -175,24 +167,25 @@ struct HandsBarView: View {
         let asking = snapshot.asking
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                HandsPulseDot()
+                indicator.font(.system(size: 19))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(asking.map { $0.intent.isEmpty ? "Foveo Hands" : $0.intent } ?? "Foveo Hands")
                         .font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary).lineLimit(1)
+                        .help(asking?.intent ?? "")
                     Text(snapshot.title)
                         .font(.system(size: 13, weight: .semibold)).foregroundStyle(FoveoTheme.ink)
-                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
                 if let asking { HandsCountdown(deadline: asking.deadline) }
             }
             if let why = asking?.why, !why.isEmpty {
                 Text(why).font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
-                    .lineLimit(4).fixedSize(horizontal: false, vertical: true)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if asking?.menuClosed == true {
-                Text("Foveo closed the menu to ask you. If you allow, it opens it again and chooses the item.")
-                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(FoveoTheme.accent)
+                Text("Foveo closed the menu to ask. Allow reopens it and chooses the item.")
+                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(FoveoTheme.secondary)
                     .lineLimit(3).fixedSize(horizontal: false, vertical: true)
             }
             if let headsUp = asking?.headsUp {
@@ -213,9 +206,9 @@ struct HandsBarView: View {
             .padding(.top, 2)
         }
         .padding(14)
-        .frame(width: 380, alignment: .leading)
+        .frame(width: min(410, width), alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(FoveoTheme.card))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(FoveoTheme.accent.opacity(0.55), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.orange.opacity(0.45), lineWidth: 1))
     }
 }
 
@@ -223,8 +216,8 @@ struct HandsBarView: View {
 struct HandsStillDot: View {
     var body: some View {
         ZStack {
-            Circle().fill(FoveoTheme.accentSoft).frame(width: 14, height: 14)
-            Circle().fill(FoveoTheme.accent.opacity(0.55)).frame(width: 7, height: 7)
+            Circle().fill(Color.teal.opacity(0.15)).frame(width: 14, height: 14)
+            Circle().fill(Color.teal.opacity(0.7)).frame(width: 7, height: 7)
         }
         .frame(width: 18, height: 18)
     }
@@ -259,7 +252,7 @@ struct HandsCountdown: View {
                 ZStack {
                     Circle().stroke(FoveoTheme.line, lineWidth: 2.5)
                     Circle().trim(from: 0, to: max(0, left) / 60)
-                        .stroke(FoveoTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .stroke(Color.orange, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                     Text("\(max(0, Int(left.rounded(.up))))").font(.system(size: 9.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(FoveoTheme.secondary)
@@ -281,13 +274,13 @@ struct HandsPillButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
+                .lineLimit(1)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(kind == .primary ? FoveoTheme.onAccent : FoveoTheme.ink)
+                .foregroundStyle(FoveoTheme.ink)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(kind == .primary ? (hover ? FoveoTheme.accentHover : FoveoTheme.accent) : (hover ? FoveoTheme.inset : FoveoTheme.panel))
+                    Capsule().fill(kind == .primary ? Color.teal.opacity(hover ? 0.32 : 0.19) : (hover ? FoveoTheme.inset : FoveoTheme.panel))
                 )
         }
         .buttonStyle(.plain)
@@ -308,20 +301,20 @@ struct HandsKeyHint: View {
     }
 }
 
-/// A coral dot that breathes while Foveo acts. Still under Reduce Motion.
+/// A soft dot that breathes while Foveo acts. Still under Reduce Motion.
 struct HandsPulseDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var on = false
 
     var body: some View {
         ZStack {
-            Circle().fill(FoveoTheme.accentSoft).frame(width: 18, height: 18).scaleEffect(on && !reduceMotion ? 1 : 0.7)
-            Circle().fill(FoveoTheme.accent).frame(width: 9, height: 9)
+            Circle().fill(Color.teal.opacity(0.15)).frame(width: 18, height: 18).scaleEffect(on && !reduceMotion ? 1 : 0.7)
+            Circle().fill(Color.teal).frame(width: 9, height: 9)
         }
         .frame(width: 18, height: 18)
         .onAppear {
             guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { on = true }
+            withAnimation(.easeInOut(duration: 1.65).repeatForever(autoreverses: true)) { on = true }
         }
     }
 }
@@ -478,9 +471,10 @@ final class HandsHUD: HandsSessionPresenting {
             pillView = view
             pill.contentView = view
         }
-        view.rootView = HandsBarView(snapshot: snapshot, actions: actions)
-        let full = view.fittingSize
         guard let screen = screen() else { return }
+        let available = screen.visibleFrame.width - 2 * HandsPillPlacement.margin
+        view.rootView = HandsBarView(snapshot: snapshot, actions: actions, availableWidth: available)
+        let full = view.fittingSize
         let visible = Self.topLeft(screen.visibleFrame)
         anchor = HandsPillPlacement.choose(screen: visible, size: full, keepOut: keepOut, current: anchor)
         var size = full
@@ -489,7 +483,7 @@ final class HandsHUD: HandsSessionPresenting {
             size = view.fittingSize
         }
         let frame = Self.cocoa(HandsPillPlacement.frame(anchor, screen: visible, size: size))
-        let moving = pill.isVisible && !fading && placed != nil && placed?.origin != frame.origin
+        let moving = pill.isVisible && !fading && placed != nil && placed != frame
         placed = frame
         fading = false
         if moving {

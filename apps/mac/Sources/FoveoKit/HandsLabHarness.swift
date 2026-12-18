@@ -1148,6 +1148,40 @@ package enum HandsLabHarness {
         out["click_step_reason"] = firstStep(clicked).string("reason")
         let point = CGPoint(x: window.midX, y: window.minY + 10)
         out["bar_clear_after"] = !(executor.gate.pillFrame?.contains(point) ?? false)
+
+        // No input may escape between classification and dispatch, even after the person says yes.
+        let posted = HandsAtomic(0)
+        executor.inputOverride = { _, _ in posted.value += 1 }
+        let id = lab.windowID
+        let pointStep: JSONObject = ["do": "click_at", "x": 0.5, "y": 0.5]
+        defer { sink.onEvent = nil }
+        for approval in [false, true] {
+            let name = approval ? "approval" : "pause"
+            executor.receive(["id": "look_\(name)", "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
+            _ = try await sink.next()
+            let width = try require_(HandsWindows.list().first { $0.id == id }?.bounds.width)
+            let ready = HandsAtomic(0)
+            sink.onEvent = { event in
+                switch event.string("kind") {
+                case "decision.request": executor.receive(["id": "d", "kind": "decide", "step": 1, "decision": "ask_human"])
+                case "step.asking": ready.value = 1
+                case "step.finished" where !approval && event["step"] as? Int == 1: executor.gate.pauseByYou(.click)
+                case "human.took_over": ready.value = 1
+                default: break
+                }
+            }
+            var plan = command(window: id, plan: "resize_\(name)", approval ? [pointStep] : [["do": "wait", "ms": 1], pointStep])
+            if approval { plan["ask"] = [1] }
+            executor.receive(plan)
+            try await waitFor { ready.value == 1 }
+            var frame = lab.window.frame
+            frame.size.width += 32
+            lab.window.setFrame(frame, display: true)
+            try await waitFor { HandsWindows.list().first { $0.id == id }?.bounds.width == width + 32 }
+            if approval { executor.answerPressed("allow") } else { executor.resumePressed() }
+            out["resize_\(name)"] = try await sink.next().string("reason")
+        }
+        out["resize_events"] = posted.value
         return out
     }
 
@@ -1183,7 +1217,7 @@ package enum HandsLabHarness {
         let content = NSView(frame: CGRect(x: 0, y: 0, width: 1600, height: 420))
         let scroll = NSScrollView(frame: CGRect(x: 20, y: 250, width: 360, height: 150))
         let text = NSTextView(frame: scroll.bounds)
-        text.string = "Dear Sam,\nThanks again for the boxes."
+        text.string = "Dear Sam,\nThanks again for the boxes. 👩‍💻"
         scroll.documentView = text
         content.addSubview(scroll)
         let field = NSTextField(string: "Draft subject")
@@ -1217,6 +1251,7 @@ package enum HandsLabHarness {
         let look = try await sink.next()
         let outline = look.string("outline")
         out["outline"] = outline
+        out["joiner_kept"] = outline.contains("👩‍💻")
         out["newline_kept"] = outline.contains(#"Dear Sam,\nThanks again"#)
         out["rows_folded"] = outline.contains("row ×") && outline.contains("(unnamed)")
         out["row_lines"] = outline.split(separator: "\n").filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("row") }.count

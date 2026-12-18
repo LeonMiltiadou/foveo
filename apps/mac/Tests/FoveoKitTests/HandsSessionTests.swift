@@ -382,6 +382,30 @@ import Testing
 
     // MARK: The bar's layout
 
+    @MainActor @Test func sessionBarAppearances() throws {
+        guard let path = ProcessInfo.processInfo.environment["FOVEO_BAR_PROOFS"] else { return }
+        for dark in [false, true] {
+            for (name, snapshot, dot) in HandsBarProofs.all() {
+                let width: CGFloat = name.hasPrefix("narrow") ? 340 : 518
+                let host = NSHostingView(rootView: HandsBarView(snapshot: snapshot, dot: dot, availableWidth: width))
+                #expect(host.fittingSize.width <= width)
+                if snapshot.state == .acting && !dot { #expect(host.fittingSize.height == 70) }
+                let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize),
+                                      styleMask: .borderless, backing: .buffered, defer: false)
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                window.isOpaque = false
+                window.backgroundColor = .clear
+                window.contentView = host
+                host.setFrameSize(host.fittingSize)
+                host.layoutSubtreeIfNeeded()
+                let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: rep)
+                let png = try #require(rep.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("\(name)-\(dark ? "dark" : "light").png"))
+            }
+        }
+    }
+
     /// Every bar state fits on one capsule (a card when it asks), never wider than a laptop display's third.
     @MainActor @Test func everyBarStateFits() {
         for (name, snapshot, dot) in HandsBarProofs.all() {
@@ -416,6 +440,21 @@ enum HandsBarProofs {
                 $0.state = .acting
                 $0.acting = HandsActing(intent: "Fill in the sign-up form", step: "Filling \u{201C}Name\u{201D}", progress: "3/7")
             }, false),
+            ("long", with {
+                $0.state = .acting
+                $0.acting = HandsActing(intent: "Organise the new project board and review the updated notes with the rest of the design team",
+                                       step: "Filling the project description", progress: "12/15", note: "Foveo is using the pointer")
+            }, false),
+            ("narrow", with {
+                $0.state = .acting
+                $0.acting = HandsActing(intent: "Update the project board", step: "Moving a shape", progress: "4/5")
+            }, false),
+            ("narrow-paused", with {
+                $0.state = .paused
+                $0.pausedByYou = true
+                $0.tucked = 3
+                $0.backTo = "Notes"
+            }, false),
             ("acting-pointer", with {
                 $0.state = .acting
                 $0.acting = HandsActing(intent: "Sketch the logo", step: "Drawing a stroke", progress: "2/4", note: "Foveo is using the pointer")
@@ -430,7 +469,7 @@ enum HandsBarProofs {
             ("asking-menu-countdown", with {
                 $0.state = .asking
                 $0.asking = HandsAsking(intent: "Tidy the board", what: "open the menu and choose \u{201C}Delete\u{201D} in Freeform",
-                                        why: "Choosing \u{201C}Delete\u{201D} sends, pays or deletes, and a menu closes while Foveo asks, so it asks before opening it.",
+                                        why: "This point may send, pay or delete. Check the target before allowing it.",
                                         menuClosed: true, progress: "2/3", deadline: Date().addingTimeInterval(42))
             }, false),
             ("paused", with { $0.state = .paused; $0.pausedByYou = true; $0.detail = "Resume when you are ready." }, false),

@@ -548,7 +548,10 @@ export type SelectTextStep = {
 
 export type Step = PressStep | FillStep | TypeStep | KeyStep | SelectStep | ToggleStep | ScrollStep | HoverStep | OpenStep | FocusStep | WaitStep | AssertStep | ClickAtStep | DragStep | StrokeStep | SelectTextStep;
 
-export type StatusInput = Record<string, never>;
+export type StatusInput = {
+  /** Include off-screen and tucked Mac windows */
+  include_hidden?: boolean;
+};
 
 export type LookCrop = {
   crop: Ref;
@@ -560,7 +563,7 @@ export type LookInput = {
   /** Only show elements whose name or text matches this (by match) */
   find?: string;
   match?: Match;
-  detail?: "compact" | "full";
+  detail?: "compact" | "full" | "image";
   max_tokens?: number;
   /** Screenshot: none (default, or false), the whole window ("window" or true), or a crop around one ref */
   image?: boolean | "none" | "window" | LookCrop;
@@ -568,7 +571,7 @@ export type LookInput = {
 
 export type RunInput = {
   steps: Step[];
-  /** One plain sentence shown to the human */
+  /** Describe the actual change in one short sentence */
   intent: string;
   mode?: "run" | "preview";
   /** Required to run. The same id with the same body returns the earlier result and never runs again */
@@ -580,6 +583,7 @@ export type RunInput = {
   /** calm pauses before each step so the person can follow; fast keeps pauses short. On the Mac, leave it out to follow the person's Settings (Calm there always runs calm). In a browser tab, leaving it out runs calm */
   pace?: "calm" | "fast";
   finish?: "diff" | "look" | "none";
+  /** Request a masked picture on success (final) or a safe early stop (on_stop). Check proof_error if unavailable. */
   proof?: "none" | "final" | "on_stop";
   /** What a plan that stops early says about the window: compact (a header, the failed control's neighbourhood or the near list, at most 1,200 characters) or full (the whole outline) */
   failure_context?: "compact" | "full";
@@ -638,6 +642,9 @@ export type Binding = {
   tab?: number;
   window?: number;
   app?: string;
+  bundle?: string;
+  width?: number;
+  height?: number;
 };
 
 export type ControlTarget = {
@@ -664,6 +671,8 @@ export type PreviewStep = {
   ref?: Ref;
   role?: string;
   name?: string;
+  /** Why the Mac will ask for app access before this step */
+  app_approval?: string;
   fingerprint?: string;
   /** true: the target cannot be found in the window now. For a name or text target an earlier step may bring it (if none opens, navigates or opens a menu, the preview verdict is incomplete), or the step stops with not_found; a ref that a look never gave stops with unknown_ref, and one whose control has gone stops with stale_ref */
   missing?: boolean;
@@ -747,6 +756,9 @@ export type RunResult = {
   /** Why the plan ended where it did. session_ended: the person ended the Hands session in the bar within the last 2 minutes; ask them before starting again */
   reason?: string;
   steps: StepResult[];
+  image?: string;
+  image_meta?: ImageMeta;
+  proof_error?: string;
   context?: string;
 };
 
@@ -808,6 +820,7 @@ export type SessionCommand = {
 export type ExecutorCommand = LookCommand | PreviewCommand | RunCommand | StopCommand | DecideCommand | SessionCommand;
 
 export type SessionResult = {
+  person_busy?: boolean;
   state: SessionState;
   started_at?: string;
   agent_windows?: number;
@@ -846,6 +859,7 @@ export type ExecutorEvent = {
   target?: TargetId;
   targets?: ControlTarget[];
   closed?: boolean;
+  person_busy?: boolean;
   state?: SessionState;
   started_at?: string;
   agent_windows?: number;

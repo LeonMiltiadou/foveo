@@ -150,17 +150,21 @@ function tsOf(node) {
 
 // ---------- shared constants ----------
 
-function inline(node) {
-  if (node.$ref) return inline(defs[refName(node.$ref)]);
-  const out = {};
-  for (const [key, value] of Object.entries(node)) {
-    if (key === 'discriminator') continue;
-    if (key === 'properties') out.properties = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, inline(v)]));
-    else if (key === 'items') out.items = inline(value);
-    else if (key === 'oneOf' || key === 'anyOf') out[key] = value.map(inline);
-    else out[key] = value;
+// A tool is a standalone schema. Keep only its reachable definitions, once per tool.
+function toolSchema(root) {
+  const used = new Set();
+  function visit(node) {
+    walk(node, (part) => {
+      if (!part.$ref) return;
+      const name = refName(part.$ref);
+      if (used.has(name)) return;
+      used.add(name);
+      visit(defs[name]);
+    });
   }
-  return out;
+  visit(root);
+  const descriptor = used.size ? { ...root, $defs: Object.fromEntries([...used].map((name) => [name, defs[name]])) } : root;
+  return JSON.parse(JSON.stringify(descriptor, (key, value) => key === 'discriminator' || key.startsWith('x-') ? undefined : value));
 }
 
 const tools = schema['x-tools'].map((tool) => ({
@@ -168,10 +172,10 @@ const tools = schema['x-tools'].map((tool) => ({
   title: tool.title,
   description: tool.description,
   scope: tool.scope,
-  inputSchema: inline(defs[tool.input]),
+  inputSchema: toolSchema(defs[tool.input]),
 }));
 
-// One compact line per tool: the inlined schemas are long, and a diff should show which tool changed.
+// One compact line per tool: keep each schema together, and a diff should show which tool changed.
 const compactTools = tools.map((tool) => `  ${JSON.stringify(tool)}`).join(',\n');
 
 function constantsTs() {

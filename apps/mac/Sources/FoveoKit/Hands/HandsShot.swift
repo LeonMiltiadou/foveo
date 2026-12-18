@@ -13,7 +13,7 @@ enum HandsShot {
     static let maxLength = 900_000
 
     enum Failure: Error, Equatable {
-        case screenRecording, notOnScreen, cropGone, unchecked, mostlyOffDisplay, failed
+        case screenRecording, notOnScreen, cropGone, menuUnavailable, unchecked, mostlyOffDisplay, failed
 
         /// The line the look's outline ends with instead of a picture: what happened, and what to do.
         var note: String {
@@ -22,6 +22,7 @@ enum HandsShot {
                 "(No image: Screen Recording is off for Foveo. Ask the person to turn on Foveo in System Settings > Privacy & Security > Screen & System Audio Recording, then look again. The outline above still works without it.)"
             case .notOnScreen: "(No image: the window is not on screen. Bring it forward, or look again.)"
             case .cropGone: "(No image: that ref is no longer in the window. Look again for a fresh ref.)"
+            case .menuUnavailable: "(No image: the open menu could not be matched safely. Use a fresh outline for menu items.)"
             case .unchecked: "(No image: Foveo could not read every part of the window in time to black out password fields, so it took no picture. Look again, or use the outline.)"
             case .mostlyOffDisplay: "(No image: less than half of the window, or none of that crop, is on its display (mostly_off_display). Ask the person to move it onto the screen, then look again.)"
             case .failed: "(No image: the capture failed. Look again.)"
@@ -54,7 +55,7 @@ enum HandsShot {
                   let id = row[kCGWindowNumber as String] as? Int,
                   let bounds = (row[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
                   bounds.intersects(area),
-                  menus.contains(where: { bounds.insetBy(dx: -12, dy: -12).contains($0) }) else { return nil }
+                  menus.contains(where: { bounds.insetBy(dx: -12, dy: -12).contains($0) && $0.insetBy(dx: -12, dy: -12).contains(bounds) }) else { return nil }
             return CGWindowID(id)
         })
     }
@@ -184,7 +185,7 @@ enum HandsShot {
         let box = Box()
         let done = DispatchSemaphore(value: 0)
         Task.detached {
-            box.result = await grab(window: window, pid: pid, windows: windows, area: area)
+            box.result = await grab(window: window, frame: frame, pid: pid, windows: windows, area: area)
             done.signal()
         }
         guard done.wait(timeout: .now() + 5) == .success, let result = box.result else { return .failure(.failed) }
@@ -205,7 +206,7 @@ enum HandsShot {
     private final class Box: @unchecked Sendable { var result: Result<(CGImage, CGRect, CGRect), Failure>? }
 
     /// The picture, the part of `area` it shows, and the window's frame as the capture saw it.
-    private static func grab(window: CGWindowID, pid: pid_t, windows wanted: Set<CGWindowID>, area: CGRect) async -> Result<(CGImage, CGRect, CGRect), Failure> {
+    private static func grab(window: CGWindowID, frame: CGRect, pid: pid_t, windows wanted: Set<CGWindowID>, area: CGRect) async -> Result<(CGImage, CGRect, CGRect), Failure> {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let target = content.windows.first(where: { $0.windowID == window }) else { return .failure(.notOnScreen) }
@@ -213,9 +214,10 @@ enum HandsShot {
                   let display = content.displays.first(where: { $0.frame == main }) else { return .failure(.notOnScreen) }
             // The window and its checked palettes; never another window, another app, or Foveo's own pill.
             let windows = content.windows.filter {
-                wanted.contains($0.windowID) && $0.owningApplication?.processID == pid && $0.isOnScreen && $0.frame.intersects(area)
+                wanted.contains($0.windowID) && $0.owningApplication?.processID == pid && $0.isOnScreen
             }
-            let filter = SCContentFilter(display: display, including: windows.isEmpty ? [target] : windows)
+            guard target.frame == frame, wanted.contains(window), Set(windows.map(\.windowID)) == wanted else { return .failure(.failed) }
+            let filter = SCContentFilter(display: display, including: windows)
             // Only what is on the window's main display; under half of the window there, no picture.
             guard let shown = visible(area: area, window: target.frame, display: display.frame) else { return .failure(.mostlyOffDisplay) }
             let local = shown.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
@@ -230,7 +232,15 @@ enum HandsShot {
             config.captureResolution = .best
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
             // A window that moved since its area was read: the area no longer shows what was asked for.
-            guard target.frame.insetBy(dx: -2, dy: -2).contains(area) else { return .failure(.failed) }
+            let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+            guard windows.allSatisfy({ checked in
+                rows.contains { row in
+                    guard row[kCGWindowNumber as String] as? Int == Int(checked.windowID),
+                          row[kCGWindowOwnerPID as String] as? Int == Int(pid),
+                          let bounds = row[kCGWindowBounds as String] as? NSDictionary else { return false }
+                    return CGRect(dictionaryRepresentation: bounds) == checked.frame
+                }
+            }) else { return .failure(.failed) }
             // The picture may come back at a slightly different size: masks and the map follow the real one.
             return .success((image, shown, target.frame))
         } catch {

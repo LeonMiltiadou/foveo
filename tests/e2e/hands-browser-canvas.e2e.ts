@@ -93,10 +93,17 @@ test('opening an app is for the Mac, so a tab plan that asks for one never start
 test('a point read off the look image lands where it shows, and with no image space image is refused', async () => {
   const page = await openLab(rig, 'canvas.html');
   const early = await tool(rig, 'hands_run', {
-    intent: 'Click a pixel', request_id: 'canvas-image-none', pace: 'fast',
+    intent: 'Click a pixel', request_id: 'canvas-image-none', proof: 'on_stop', pace: 'fast',
     steps: [{ do: 'click_at', x: 10, y: 10, space: 'image' }],
   });
   expect(early.json).toMatchObject({ status: 'stopped', reason: 'not_supported' });
+  expect(early.json.image_meta).toBeTruthy();
+  // A proof is not a look. It must not silently replace the agent's coordinate system.
+  const again = await tool(rig, 'hands_run', {
+    intent: 'Use pixels without a look', request_id: 'canvas-no-look',
+    steps: [{ do: 'click_at', x: 10, y: 10, space: 'image' }],
+  });
+  expect(again.json.reason).toBe('not_supported');
   expect(early.json.steps[0]).toMatchObject({ status: 'failed', reason: 'not_supported' });
   expect((await sketch(page)).downs).toBe(0);
 
@@ -106,6 +113,15 @@ test('a point read off the look image lands where it shows, and with no image sp
   expect(meta).toMatchObject({ window_points: { w: size[0], h: size[1] }, clipped: false, visible_rect: { x: 0, y: 0 } });
   expect(meta.scale).toBeCloseTo(meta.image_pixels.w / size[0], 1);
 
+  await page.setViewportSize({ width: size[0] - 80, height: size[1] });
+  const stale = await tool(rig, 'hands_run', {
+    intent: 'Click a pixel after resize', request_id: 'canvas-resized',
+    steps: [{ do: 'click_at', x: 50, y: 50, space: 'image' }],
+  });
+  expect(stale.json).toMatchObject({ status: 'stopped', reason: 'window_resized' });
+  expect((await sketch(page)).downs).toBe(0);
+  await page.setViewportSize({ width: size[0], height: size[1] });
+  await tool(rig, 'hands_look', { detail: 'image' });
   const { w, h } = meta.image_pixels as { w: number; h: number };
   const run = await tool(rig, 'hands_run', {
     intent: 'Drag across the picture', request_id: 'canvas-image', pace: 'fast',

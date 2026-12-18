@@ -58,7 +58,6 @@ final class HandsService {
         hud.onFrame = { executor.gate.setPill($0) }
         hud.actions = HandsPillActions(
             pause: { executor.pausePressed() },
-            takeOver: { executor.pausePressed() },
             resume: { executor.resumePressed() },
             stop: { executor.stopPressed() },
             end: { executor.endPressed() },
@@ -91,7 +90,7 @@ final class HandsService {
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             let sinceFoveo = HandsClockNs.now() - HandsSynthetic.lastActivation.value
-            guard sinceFoveo > 500_000_000, !(executor.isBusy && executor.gate.isRunning) else { return }
+            guard sinceFoveo > 500_000_000, !executor.isBusy || executor.gate.recentInput || !executor.gate.isRunning else { return }
             executor.desktop.adopt(pid: app.processIdentifier)
         }
         refresh()

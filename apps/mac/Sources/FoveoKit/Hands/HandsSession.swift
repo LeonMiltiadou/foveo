@@ -21,6 +21,7 @@ struct HandsActing: Equatable {
     var ripple = false
     /// "Foveo is using the pointer".
     var note: String?
+    var change: String?
 }
 
 /// A question the bar asks the person before a step runs.
@@ -41,7 +42,7 @@ struct HandsAsking: Equatable {
 
 /// What the executor tells the session. Posted to the main thread; the machine decides what the bar shows.
 enum HandsSessionFact: Equatable {
-    /// An agent called (hands_status, a preview): a session starts, or carries on.
+    /// An agent called (hands_status, a look or a run): a session starts, or carries on.
     case touch(agent: String?)
     case looking(app: String, planning: Bool, agent: String?)
     case lookDone
@@ -251,7 +252,7 @@ struct HandsSessionMachine: Equatable {
         case .looking:
             if lookDone, let since = lookingSince, now - since >= Self.lookHold { move(.thinking, now: now, wall: wall) }
         case .thinking, .idle:
-            if idleEndMinutes > 0, now - lastActivity >= TimeInterval(idleEndMinutes) * 60 {
+            if !snapshot.holdNewPlans, idleEndMinutes > 0, now - lastActivity >= TimeInterval(idleEndMinutes) * 60 {
                 apply(.end(by: .idle), now: now, wall: wall)
             } else if snapshot.state == .thinking, now - lastActivity >= Self.idleAfter {
                 move(.idle, now: now, wall: wall)
@@ -273,8 +274,8 @@ struct HandsSessionMachine: Equatable {
         case .looking: if lookDone, let since = lookingSince { times.append(since + Self.lookHold) }
         case .thinking:
             times.append(lastActivity + Self.idleAfter)
-            if idleEndMinutes > 0 { times.append(lastActivity + TimeInterval(idleEndMinutes) * 60) }
-        case .idle: if idleEndMinutes > 0 { times.append(lastActivity + TimeInterval(idleEndMinutes) * 60) }
+            if !snapshot.holdNewPlans, idleEndMinutes > 0 { times.append(lastActivity + TimeInterval(idleEndMinutes) * 60) }
+        case .idle: if !snapshot.holdNewPlans, idleEndMinutes > 0 { times.append(lastActivity + TimeInterval(idleEndMinutes) * 60) }
         case .ended: times.append(stateSince + Self.endedFor)
         default: break
         }

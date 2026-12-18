@@ -52,6 +52,9 @@ test('a real mouse move pauses at once; only Resume in the pill lets the plan go
   // There is no resume tool; a second plan from the agent is refused while this one waits.
   const tools = (await rig.mcp.listTools()).tools.map((t) => t.name).sort();
   expect(tools.filter((t) => t.startsWith('hands_'))).toEqual(['hands_end_session', 'hands_look', 'hands_run', 'hands_status', 'hands_stop']);
+  const cleanup = await tool(rig, 'hands_end_session', { tidy: 'hide' });
+  expect(cleanup.json).toMatchObject({ error: 'paused_by_user' });
+  await expect(pill(page)).toHaveAttribute('data-mode', 'paused');
   const busy = await tool(rig, 'hands_run', { ...longPlan('takeover-busy') });
   expect(busy.json).toMatchObject({ error: 'busy' });
 

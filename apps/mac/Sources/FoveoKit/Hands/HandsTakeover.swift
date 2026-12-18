@@ -38,10 +38,14 @@ final class HandsGate: @unchecked Sendable {
     /// The state in the low 8 bits, and above them a count of every Pause and Resume, changed together in one
     /// atomic step: a wait reads both at once (`observe`), so no Pause can slip between two reads.
     private let state = HandsAtomic(State.idle.rawValue)
-    /// 1 while a step is being carried out: only then does human input pause the plan.
     /// 1 while a step is being dispatched, for the tests and the log; a takeover mid-step makes it `unknown`.
     let acting = HandsAtomic(0)
     let lastEsc = HandsAtomic(0)
+    private let lastInput = HandsAtomic(0)
+    var recentInput: Bool {
+        let last = lastInput.value
+        return last > 0 && HandsClockNs.now() - last < 2_000_000_000
+    }
     /// Why it last paused or stopped, as a small code (see `Reason`).
     let reason = HandsAtomic(0)
     /// The pointer where the plan last left it, in global display points.
@@ -66,6 +70,21 @@ final class HandsGate: @unchecked Sendable {
     /// palettes and sheets, and Foveo's own windows. A scroll in another app (a terminal beside the plan) is not.
     private let zoneLock = NSLock()
     private var scrollZones = [CGRect]()
+    private var backgroundPID: pid_t?
+
+    /// Only scoped Accessibility work can share the desktop. Unknown event owners, shared input
+    /// and empty geometry keep the conservative behaviour.
+    func backgroundWork(in pid: pid_t?) { zoneLock.withLock { backgroundPID = pid } }
+
+    private func unrelated(_ event: CGEvent, key: Bool = false) -> Bool {
+        guard pointerInFlight.value == 0 else { return false }
+        let destination = event.getIntegerValueField(.eventTargetUnixProcessID)
+        return zoneLock.withLock {
+            guard let pid = backgroundPID, !scrollZones.isEmpty,
+                  destination > 0, destination != Int64(pid), destination != Int64(getpid()) else { return false }
+            return key || !scrollZones.contains { $0.contains(event.location) }
+        }
+    }
     /// Where pause_debug lines go (the local audit log). Set once, before any plan runs.
     private var debugSink: (@Sendable (JSONObject) -> Void)?
 
@@ -145,6 +164,7 @@ final class HandsGate: @unchecked Sendable {
         move(from: nil, to: .idle)
         acting.value = 0
         pointerInFlight.value = 0
+        backgroundWork(in: nil)
         setScrollZones([])
     }
 
@@ -172,6 +192,7 @@ final class HandsGate: @unchecked Sendable {
     @discardableResult
     func resume() -> Bool {
         guard move(from: [.pausedByYou, .pausedByAgent], to: .running, counted: true) else { return false }
+        lastInput.value = 0
         // Resume is a pill button: moving off it is not a takeover.
         pillGrace()
         return true
@@ -223,6 +244,9 @@ final class HandsGate: @unchecked Sendable {
         if HandsSynthetic.isOurs(event, now: now) { return .ours }
         let current = self.current
         guard current != .idle, current != .stoppedByYou, current != .stoppedByAgent else { return .ignored }
+        if !pillContains(event.location), [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel].contains(type) {
+            lastInput.value = now
+        }
         let verdict = classify(type: type, event: event, now: now, current: current)
         if case .paused = verdict { debug(type: type, event: event, now: now) }
         if verdict == .stopped { debug(type: type, event: event, now: now) }
@@ -262,11 +286,13 @@ final class HandsGate: @unchecked Sendable {
                 return pauseByYou(.escape) ? .paused(.escape) : .ignored
             }
             guard current == .running else { return .ignored }
+            if unrelated(event, key: true) { return .ignored }
             return pauseByYou(.key) ? .paused(.key) : .ignored
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
             if pillContains(location) { return .ignored }
             if let handler = zoneLock.withLock({ humanClick }) { DispatchQueue.global(qos: .utility).async { handler(location) } }
             guard current == .running else { return .ignored }
+            if unrelated(event) { return .ignored }
             return pauseByYou(.click) ? .paused(.click) : .ignored
         case .scrollWheel:
             guard current == .running else { return .ignored }
@@ -290,6 +316,12 @@ final class HandsGate: @unchecked Sendable {
             }
             guard current == .running else {
                 // Asking or paused: the person is meant to move (to the pill, or to work). Follow the pointer.
+                anchor(location)
+                moveStart.value = 0
+                return .ignored
+            }
+            if unrelated(event) {
+                lastInput.value = now
                 anchor(location)
                 moveStart.value = 0
                 return .ignored
