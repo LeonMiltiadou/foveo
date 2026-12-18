@@ -377,14 +377,18 @@ final class HandsDesktopMac: HandsDesktopSystem {
 
     func busy(_ window: HandsAgentWindow) -> Bool {
         HandsMacExecutor.onOwner(window.pid) {
-            guard let element = HandsWindows.element(for: window.id, pid: window.pid) else { return true }
-            if let sheets = HandsAX.attribute(element, "AXSheets") as? [AXUIElement], !sheets.isEmpty { return true }
-            let app = AXUIElementCreateApplication(window.pid)
-            HandsAX.setTimeout(app)
-            guard let windows = HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return true }
-            return windows.contains {
-                ["AXDialog", "AXSystemDialog"].contains(HandsAX.string($0, kAXSubroleAttribute) ?? "")
-                    || HandsAX.attribute($0, kAXModalAttribute) as? Bool == true
+            guard let windows = HandsWindows.respondingWindows(window.pid),
+                  let element = windows.first(where: { HandsAX.windowID($0) == window.id }) else { return true }
+            // An attached sheet or dialog protects this window. A minimized
+            // sibling cannot be the app's active modal window.
+            guard HandsWindows.sheetElements(of: element).isEmpty,
+                  !["AXDialog", "AXSystemDialog"].contains(HandsAX.string(element, kAXSubroleAttribute) ?? "") else { return true }
+            return windows.contains { sibling in
+                guard HandsAX.attribute(sibling, kAXMinimizedAttribute) as? Bool != true else { return false }
+                if HandsAX.attribute(sibling, kAXModalAttribute) as? Bool == true { return true }
+                guard ["AXDialog", "AXSystemDialog"].contains(HandsAX.string(sibling, kAXSubroleAttribute) ?? "") else { return false }
+                guard let id = HandsAX.windowID(sibling) else { return true }
+                return self.windows().contains { $0.id == id && $0.pid == window.pid && $0.onScreen }
             }
         }
     }
@@ -400,7 +404,7 @@ final class HandsDesktopMac: HandsDesktopSystem {
     }
 
     private func waitForChange(_ check: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(0.45)
+        let deadline = Date().addingTimeInterval(1.5)
         repeat {
             if check() { return true }
             Thread.sleep(forTimeInterval: 0.025)
@@ -409,12 +413,21 @@ final class HandsDesktopMac: HandsDesktopSystem {
     }
 
     func minimize(_ window: HandsAgentWindow, _ on: Bool) -> Bool {
-        guard let element = HandsMacExecutor.onOwner(window.pid, { HandsWindows.element(for: window.id, pid: window.pid) }),
-              HandsMacExecutor.onOwner(window.pid, {
-                  AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, on ? kCFBooleanTrue : kCFBooleanFalse) == .success
-              }) else { return false }
+        let sent = HandsMacExecutor.onOwner(window.pid) { () -> AXUIElement? in
+            guard let element = HandsWindows.element(for: window.id, pid: window.pid),
+                  AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString,
+                                               on ? kCFBooleanTrue : kCFBooleanFalse) == .success else { return nil }
+            return element
+        }
+        guard let sent else { return false }
+        // AX can report the requested state before the window server finishes
+        // minimizing. Wait for the slot to be free before restoring its replacement.
         return waitForChange {
-            HandsMacExecutor.onOwner(window.pid) { HandsAX.attribute(element, kAXMinimizedAttribute) as? Bool == on }
+            guard HandsWindows.presence(window.id, pid: window.pid) == true,
+                  !on || !windows().contains(where: { $0.id == window.id && $0.onScreen }) else { return false }
+            return HandsMacExecutor.onOwner(window.pid) {
+                HandsAX.attribute(sent, kAXMinimizedAttribute) as? Bool == on
+            }
         }
     }
 }
