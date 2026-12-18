@@ -434,6 +434,8 @@ try {
   assert.equal(menuPreview.body.verdict, 'needs_decision', JSON.stringify(menuPreview.body));
   assert.equal(menuPreview.body.steps[0].tier, 'submit');
   assert.deepEqual(menuPreview.body.steps[0].path, menu[0].path);
+  const tabMenu = await api('POST', '/v1/hands/look', tokens.read, { target: 'tab:7', menu_path: [] });
+  assert.equal(tabMenu.status, 400, JSON.stringify(tabMenu.body));
   const badMenu = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'menu', path: ['Format'] }]));
   assert.equal(badMenu.status, 400);
   const smile = [

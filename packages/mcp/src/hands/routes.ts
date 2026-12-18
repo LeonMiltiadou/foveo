@@ -189,7 +189,7 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
     }
     if (planMatch && method === 'GET' && !planMatch[2]) {
       need(principal, 'hands:run', 'hands:read');
-      return send(res, 200, { ok: true, ...hub.getPlan(planMatch[1]) });
+      return send(res, 200, hub.getPlan(planMatch[1]));
     }
     // Ending a session always works, like a stop, even after Hands was turned off.
     if (method === 'POST' && path === '/v1/hands/session/end') {

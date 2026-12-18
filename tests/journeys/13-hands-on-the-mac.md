@@ -22,6 +22,15 @@ Run `documentInputStaysInTheBoundWindow` on the built lab host. Give two throwaw
 
 Move focus to B between selection and deletion, while paused and while a test approval is pending. Change only the selection during another approval. Try typing behind a sheet. Require a safe stop in every case. Leave a list focused after Return as if a rename editor were slow to appear. Select All must never reach the list. Check the document itself before retrying any step that may already have sent input.
 
+### Recovery, typing, menus and scrolling (Mac CI lab only)
+
+Use the disposable lab host and its web helper. Never use a personal document.
+
+1. “Check the sample page, wait while its app stalls for six seconds, then check it again.” Require `app_not_responding` during the stall. After recovery check the same window number and URL in the same session. A real close must still be reported separately.
+2. “Fill the long sample field and type 1234 followed by 👩‍💻 on the display.” Compare all 739 field characters and the display's event log. Its receiver takes just the first character of each event. Repeat with a dropped digit and require a stop with `fill_unverified` and no replay.
+3. “Show me Format and ask before choosing Mark Sample.” Discovery and preview must leave the counter unchanged. Refuse disabled or ambiguous choices. Skip must do nothing. Allow once, then change the command during a fresh approval and verify the count stays at one.
+4. “Scroll to Last item before pressing it.” An item outside its viewport must stop the plan with `not_visible` and no click or approval claim. Repeat with the item in view and confirm `target_visible`.
+
 ### Session bar reference
 
 These offscreen Mac renders use sample data. The long goal exercises older clients. New plans accept up to 60 characters.

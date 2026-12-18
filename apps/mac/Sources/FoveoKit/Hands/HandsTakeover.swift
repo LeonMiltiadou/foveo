@@ -406,28 +406,10 @@ final class HandsSynthetic: @unchecked Sendable {
         return event
     }
 
-    /// Unicode key events, each carrying at most `limit` UTF-16 units and never splitting a surrogate
-    /// pair (and, where it fits, never splitting a grapheme such as a flag or a family emoji).
-    static func chunks(_ text: String, limit: Int = 20) -> [[UniChar]] {
-        var out = [[UniChar]]()
-        var current = [UniChar]()
-        func flush() { if !current.isEmpty { out.append(current); current = [] } }
-        for character in text {
-            let units = Array(String(character).utf16)
-            if units.count > limit {
-                flush()
-                for scalar in character.unicodeScalars {
-                    let piece = Array(String(scalar).utf16)
-                    if current.count + piece.count > limit { flush() }
-                    current += piece
-                }
-                continue
-            }
-            if current.count + units.count > limit { flush() }
-            current += units
-        }
-        flush()
-        return out
+    /// Some responders consume only the first character of each key event.
+    /// Swift Character keeps combining marks, surrogate pairs and joined emoji together.
+    static func chunks(_ text: String) -> [[UniChar]] {
+        text.map { Array(String($0).utf16) }
     }
 
     func unicode(_ units: [UniChar], down: Bool) -> CGEvent? {

@@ -153,6 +153,7 @@ enum HandsRules {
     /// plan's binding surface; unknown, a submit key counts as submit.
     static func ruleTier(_ step: JSONObject, policy: JSONObject, surface: String? = nil) -> String {
         let verb = step.string("do")
+        if verb == "menu", surface != "mac" { return "blocked" }
         var tier = verbTiers[verb] ?? "write"
         if submitWordVerbs.contains(verb), words(targetLabel(step)).contains(where: submitWords.contains) {
             tier = maxTier(tier, "submit")

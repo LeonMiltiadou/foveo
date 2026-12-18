@@ -179,6 +179,7 @@ function originMatches(origin: string | undefined, entries: readonly string[]): 
  * binding surface; unknown, a submit key counts as submit.
  */
 export function ruleTier(step: Step, policy: Policy, surface?: string): Tier {
+  if (step.do === 'menu' && surface !== 'mac') return 'blocked';
   let tier = HANDS_RULES.verbTiers[step.do] as Tier;
   if (SUBMIT_WORD_VERBS.has(step.do) && targetWords(step).some((w) => SUBMIT_WORDS.has(w))) tier = maxTier(tier, 'submit');
   if (step.do === 'key') {
@@ -306,7 +307,7 @@ interface Plan {
   expected_plan_hash?: string;
   binding?: Binding;
   generation?: number;
-  preview?: Array<{ i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean; opens?: boolean; app_approval?: string }>;
+  preview?: Array<{ i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean; opens?: boolean; app_approval?: string; path?: string[]; reason?: string }>;
   verdict?: Verdict;
   askAll?: boolean;
   steps: StepResult[];
@@ -844,6 +845,7 @@ export class HandsHub {
     this.admitWork();
     if (agent) this.agent = agent;
     const ex = this.pickExecutor(input.target);
+    if (input.menu_path && ex.surface !== 'mac') throw new HandsError(400, 'invalid_input', 'Application menus require a Mac window.');
     const result = await this.send(ex, { id: newId('c'), kind: 'look', input, ...this.agentField(ex) }, COMMAND_TIMEOUT_MS) as z.output<typeof LookResultSchema>;
     if (originMatches(result.binding.origin, this.policy().deny_origins)) {
       throw new HandsError(403, 'denied_origin', 'This site is on the Hands deny list.');
@@ -954,8 +956,9 @@ export class HandsHub {
     return this.responseView(plan);
   }
 
-  private responseView(plan: Plan): Record<string, unknown> {
-    return { ...this.view(plan), ...(this.lastProof?.id === plan.plan_id ? this.lastProof.fields : {}) };
+  private responseView(plan: Plan): Record<string, unknown> & { ok: boolean } {
+    const ok = !TERMINAL.has(plan.status) || plan.status === 'done' || plan.status === 'previewed';
+    return { ok, ...this.view(plan), ...(this.lastProof?.id === plan.plan_id ? this.lastProof.fields : {}) };
   }
 
   /** Ask the executor to resolve and classify without side effects, then hash the result. */
@@ -971,6 +974,8 @@ export class HandsHub {
       return {
         i: index + 1,
         do: step.do,
+        ...(step.do === 'menu' ? { path: step.path } : {}),
+        ...(resolved?.tier === 'blocked' && resolved.reason === 'secure_field' ? { reason: resolved.reason } : {}),
         ...('target' in step && step.target ? { target: step.target } : {}),
         resolved: resolved?.resolved ?? 'late',
         tier: resolved?.tier ?? 'unknown',
@@ -1007,6 +1012,7 @@ export class HandsHub {
     const everyPlan = policy.approval === 'external' && policy.decide_on === 'every_plan';
     plan.verdict = denied || plan.preview?.some((s) => s.tier === 'blocked') ? 'blocked'
       : everyPlan || plan.askAll || sensitive || plan.preview?.some((s) => s.app_approval) ? 'needs_decision' : 'runnable';
+    if (plan.preview?.some((step) => step.reason === 'secure_field')) plan.reason = 'secure_field';
     if (denied) plan.reason = deniedOrigin ? 'denied_origin' : 'denied_app';
   }
 
@@ -1028,7 +1034,7 @@ export class HandsHub {
       return { status: 409, body: { ok: false, error: 'plan_hash_mismatch', expected_plan_hash: plan.expected_plan_hash, ...this.view(plan) } };
     }
     if (plan.status === 'running' || plan.status === 'paused' || plan.status === 'stopping') return { status: 202, body: { ok: true, ...this.view(plan) } };
-    return { status: 200, body: { ok: plan.status !== 'error', ...this.responseView(plan) } };
+    return { status: 200, body: this.responseView(plan) };
   }
 
   private waitFor(plan: Plan, ms: number): Promise<void> {

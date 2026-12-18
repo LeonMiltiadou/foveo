@@ -876,7 +876,19 @@ package enum HandsLabHarness {
         let menuStep: JSONObject = ["do": "menu", "path": ["Format", "Mark Sample"]]
         executor.receive(["id": "inspect", "kind": "look", "input": ["target": "window:\(id)", "menu_path": ["Format"]] as JSONObject])
         out["discover"] = try await sink.next().string("outline").contains("Mark Sample")
+        executor.receive(["id": "menu_preview", "kind": "preview", "plan": ["target": "window:\(id)", "steps": [menuStep]] as JSONObject])
+        let preview = try await sink.next()
+        out["tier"] = (preview["steps"] as? [JSONObject])?.first?.string("tier")
         out["preview_count"] = counter.copies
+        choice.isEnabled = false
+        executor.receive(command(window: id, plan: "disabled", [menuStep]))
+        out["disabled"] = try await sink.next().string("reason")
+        choice.isEnabled = true
+        let duplicate = format.addItem(withTitle: choice.title, action: choice.action, keyEquivalent: "")
+        duplicate.target = counter
+        executor.receive(command(window: id, plan: "duplicate", [menuStep]))
+        out["duplicate"] = try await sink.next().string("reason")
+        format.removeItem(duplicate)
         for phase in ["skip", "allow", "changed"] {
             let asking = HandsAtomic(0)
             sink.onEvent = { event in
@@ -905,8 +917,12 @@ package enum HandsLabHarness {
         let scroll: JSONObject = ["do": "scroll", "target": target("button", "Last item")]
         for here in [false, true] {
             if here { item.setFrameOrigin(CGPoint(x: 12, y: 30)) }
-            executor.receive(command(window: id, plan: "row\(here)", [scroll]))
+            let press: JSONObject = ["do": "press", "target": target("button", "Last item")]
+            executor.receive(command(window: id, plan: "row\(here)", here ? [scroll] : [scroll, press]))
             let result = try await sink.next()
+            let steps = result["steps"] as? [JSONObject]
+            if here { out["evidence"] = steps?.first?.string("evidence") }
+            else { out["following"] = steps?.last?.string("status") }
             out[here ? "visible" : "outside"] = here ? result.string("status") : result.string("reason")
         }
         return out

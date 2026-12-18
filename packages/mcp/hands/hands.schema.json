@@ -4,7 +4,7 @@
   "title": "Foveo Hands protocol",
   "description": "The one source for Hands: MCP tools, the closed step grammar, refs, targets, risk tiers, the local driver routes and the executor channel. scripts/generate-hands.mjs turns it into TypeScript (zod), the extension's step union and Swift. Edit this file, then run npm run hands.",
   "x-protocol": 1,
-  "x-capabilities": ["look", "plans", "preview", "plan_hash", "stop", "events", "decisions", "request_id", "driver_only", "session", "tidy", "select_text", "match", "image_space", "failure_context"],
+  "x-capabilities": ["look", "plans", "preview", "plan_hash", "stop", "events", "decisions", "request_id", "driver_only", "session", "tidy", "select_text", "match", "image_space", "failure_context", "menu"],
   "x-scopes": {
     "hands:read": "Status, look and the event stream",
     "hands:run": "Plans and stop",
@@ -15,6 +15,7 @@
     "tierOrder": ["read", "navigate", "write", "submit", "blocked"],
     "verbTiers": {
       "press": "write",
+      "menu": "submit",
       "fill": "write",
       "type": "write",
       "key": "write",
@@ -101,7 +102,7 @@
     {
       "name": "hands_run",
       "title": "Run a short plan",
-      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. For drawing, look first and set proof \"final\". An effect of \"sent\" means real pointer or key input went out without confirmation. After window_resized, look and re-plan. On waiting or paused_by_user check status and wait for the person.",
+      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. For drawing, look first and set proof \"final\". An effect of \"sent\" means real pointer or key input went out without confirmation. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. On waiting or paused_by_user check status and wait for the person.",
       "input": "RunInput",
       "scope": "hands:run"
     },
@@ -151,7 +152,7 @@
     },
     "Verb": {
       "type": "string",
-      "enum": ["press", "fill", "type", "key", "select", "toggle", "scroll", "hover", "open", "focus", "wait", "assert", "click_at", "drag", "stroke", "select_text"]
+      "enum": ["press", "menu", "fill", "type", "key", "select", "toggle", "scroll", "hover", "open", "focus", "wait", "assert", "click_at", "drag", "stroke", "select_text"]
     },
     "Surface": {
       "type": "string",
@@ -176,9 +177,9 @@
       "enum": ["confirmed", "unverified", "sent", "noop", "removed_text"]
     },
     "Evidence": {
-      "description": "What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: select_text read back the text it selected.",
+      "description": "What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: select_text read back the text it selected. target_visible: a named Mac scroll verified the item inside its viewport.",
       "type": "string",
-      "enum": ["value_changed", "focus_changed", "title_changed", "window_opened", "sheet_opened", "element_created_in_path", "element_gone", "checked_changed", "window_closed", "selection_changed"]
+      "enum": ["value_changed", "focus_changed", "title_changed", "window_opened", "sheet_opened", "element_created_in_path", "element_gone", "checked_changed", "window_closed", "selection_changed", "target_visible"]
     },
     "Hit": {
       "description": "What a pointer step landed on, read just before it pressed.",
@@ -363,6 +364,18 @@
       "description": "normalized: 0 to 1 across the window or tab. window: points from its top-left. image: pixels of the latest hands_look image of that window (image_meta gives its size and scale), so a point read off the picture lands where it shows there.",
       "type": "string",
       "enum": ["normalized", "window", "image"]
+    },
+    "MenuLabel": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]+$" },
+    "MenuStep": {
+      "description": "Mac only. Choose an exact application menu path in the focused window. Requires approval.",
+      "type": "object",
+      "properties": {
+        "do": { "const": "menu" },
+        "path": { "type": "array", "items": { "$ref": "#/$defs/MenuLabel" }, "minItems": 2, "maxItems": 5 },
+        "expect": { "$ref": "#/$defs/Expect" }
+      },
+      "required": ["do", "path"],
+      "additionalProperties": false
     },
     "PressStep": {
       "type": "object",
@@ -570,6 +583,7 @@
     "Step": {
       "oneOf": [
         { "$ref": "#/$defs/PressStep" },
+        { "$ref": "#/$defs/MenuStep" },
         { "$ref": "#/$defs/FillStep" },
         { "$ref": "#/$defs/TypeStep" },
         { "$ref": "#/$defs/KeyStep" },
@@ -609,6 +623,7 @@
       "properties": {
         "target": { "$ref": "#/$defs/TargetId" },
         "scope": { "$ref": "#/$defs/Ref" },
+        "menu_path": { "type": "array", "items": { "$ref": "#/$defs/MenuLabel" }, "maxItems": 4, "description": "Mac only. List choices in the focused app menu without opening it. Use [] for menu bar labels." },
         "find": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Only show elements whose name or text matches this (by match)" },
         "match": { "$ref": "#/$defs/Match" },
         "detail": { "type": "string", "enum": ["compact", "full", "image"], "default": "compact" },
@@ -751,6 +766,7 @@
         "ref": { "$ref": "#/$defs/Ref" },
         "role": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "maxLength": 200 },
+        "reason": { "type": "string", "enum": ["secure_field"] },
         "app_approval": { "type": "string", "maxLength": 300, "description": "Why the Mac will ask for app access before this step" },
         "fingerprint": { "type": "string", "maxLength": 200 },
         "missing": { "type": "boolean", "description": "true: the target cannot be found in the window now. For a name or text target an earlier step may bring it (if none opens, navigates or opens a menu, the preview verdict is incomplete), or the step stops with not_found; a ref that a look never gave stops with unknown_ref, and one whose control has gone stops with stale_ref" },

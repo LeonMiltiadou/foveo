@@ -385,7 +385,7 @@ struct HandsTests {
     @Test func typingChunksNeverSplitACharacter() {
         let text = "Hello 👋🏽 wörld " + String(repeating: "😀", count: 15) + " 🇬🇧 done"
         let chunks = HandsSynthetic.chunks(text)
-        #expect(chunks.allSatisfy { $0.count <= 20 && !$0.isEmpty })
+        #expect(chunks.count == text.count && chunks.allSatisfy { !$0.isEmpty })
         for chunk in chunks {
             #expect(!UTF16.isTrailSurrogate(chunk.first!))
             #expect(!UTF16.isLeadSurrogate(chunk.last!))
@@ -811,10 +811,12 @@ struct HandsTests {
         #expect(result.string("received0") == "1234👩‍💻" && result.string("status0") == "done", "\(result)")
         #expect(result.string("received1") == "124👩‍💻" && result.string("reason1") == "fill_unverified", "\(result)")
         for pass in 0...1 { #expect(result["packets\(pass)"] as? [String] == ["1", "2", "3", "4", "👩‍💻"], "\(result)") }
-        #expect(result["discover"] as? Bool == true && result["preview_count"] as? Int == 0, "\(result)")
+        #expect(result["discover"] as? Bool == true && result["preview_count"] as? Int == 0 && result.string("tier") == "submit", "\(result)")
+        #expect(result.string("disabled") == "disabled" && result.string("duplicate") == "ambiguous_target", "\(result)")
         #expect(result["skip_asked"] as? Int == 1 && result["skip_count"] as? Int == 0, "\(result)")
         #expect(result["allow_asked"] as? Int == 1 && result["allow_count"] as? Int == 1, "\(result)")
         #expect(result.string("changed") == "target_changed" && result["changed_count"] as? Int == 1, "\(result)")
+        #expect(result.string("following") == "not_run" && result.string("evidence") == "target_visible", "\(result)")
         #expect(result.string("outside") == "not_visible" && result.string("visible") == "done", "\(result)")
     }
 
