@@ -153,6 +153,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if liveInput && desktop is HandsDesktopMac { self.desktop.spaces = HandsSpaces.running }
         self.desktop.allowed = { [weak self] in self?.gate.isRunning == true }
         self.desktop.settings = { [weak self] in HandsDesktopSettings(policy: self?.policy ?? [:]) }
+        self.desktop.onTuckedChange = { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.session?.report(.tucked(self.desktop.tuckedCount))
+            }
+        }
         self.desktop.onParked = { [weak self] window, how in
             self?.sink?.event(["kind": "desktop.parked", "window": Int(window), "how": how])
         }
@@ -268,7 +274,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     func showTucked() {
         sessionQueue.async { [self] in
             desktop.showAll()
-            report(.tucked(desktop.tuckedCount))
         }
     }
 
@@ -358,7 +363,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         menuWatch.stop(forget: true)
         sleepChromium()
         stateLock.withLock { imageMaps.removeAll(); observedSizes.removeAll() }
-        report(.tucked(0))
         let back = stateLock.withLock { () -> String? in
             defer { sessionBackTo = nil; otherSpacePid = nil }
             return sessionBackTo
@@ -383,9 +387,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Keeps the session's windows within the budget, never touching the one the plan works in.
     private func tidyDesktop(keep: Bound?) {
         guard tidies else { return }
-        let previous = desktop.tuckedCount
         desktop.enforce(keep: keep.map { [$0.id] } ?? [])
-        if previous != desktop.tuckedCount { report(.tucked(desktop.tuckedCount)) }
     }
 
     private var planId: String? { stateLock.withLock { current } }
@@ -502,6 +504,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Every window an agent may name: the window server's list, without the ones Foveo saw close, plus the
     /// session's windows it tucked away (a hidden app's windows are otherwise left out).
     private func allWindows() -> [HandsWindows.Info] {
+        desktop.reconcilePendingMoves()
         var list = HandsWindows.list().filter { !desktop.isTombstone($0.id) }
         let tucked = desktop.parked.filter { window in !list.contains { $0.id == window.id } }
         guard !tucked.isEmpty else { return list }
@@ -622,7 +625,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         if bringForward, desktop.window(info.id)?.parked != nil, windowIsVisible(info.id, pid: info.pid) {
             desktop.shown(info.id)
-            report(.tucked(desktop.tuckedCount))
         }
         let app = NSRunningApplication(processIdentifier: info.pid)
         return Bound(id: info.id, pid: info.pid, window: element, app: app?.localizedName ?? info.app,
@@ -641,22 +643,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func activateWindow(pid: pid_t, window: CGWindowID, element: AXUIElement?, allowed: () -> Bool = { true }) -> Bool {
         // A Stop (or Pause) that already landed means nothing comes forward.
         guard allowed() else { return false }
-        let parked = tidies && desktop.window(window)?.pid == pid && desktop.window(window)?.parked != nil
-        if parked { HandsSynthetic.lastActivation.value = HandsClockNs.now() }
-        let unparked = parked && desktop.unpark(window, reserve: true)
-        if parked {
-            report(.tucked(desktop.tuckedCount))
-            // A protected window may have prevented the reservation. Activating
-            // the app anyway could undo the budget or restore a sibling.
-            guard unparked else { return false }
+        if tidies, let entry = desktop.window(window), entry.pid == pid, entry.parked != nil {
+            HandsSynthetic.lastActivation.value = HandsClockNs.now()
+            return desktop.unpark(window, reserve: true) { restored in
+                guard restored.pid == pid, restored.id == window else { return false }
+                return bringForward(pid: pid, window: window, element: restored.minimizedElement ?? element, allowed: allowed)
+            }
         }
-        guard allowed(), liveInput || unparked else { return false }
+        return liveInput && bringForward(pid: pid, window: window, element: element, allowed: allowed)
+    }
+
+    private func bringForward(pid: pid_t, window: CGWindowID, element: AXUIElement?, allowed: () -> Bool) -> Bool {
+        guard allowed() else { return false }
         if liveInput, pid != getpid() {
             HandsSynthetic.lastActivation.value = HandsClockNs.now()
             NSRunningApplication(processIdentifier: pid)?.activate(options: [])
         }
         if liveInput, let element, allowed() {
             Self.onOwner(pid) {
+                guard allowed(), HandsAX.windowID(element) == window else { return }
                 // A minimized window comes back first; activating its app never does that by itself.
                 if HandsAX.attribute(element, kAXMinimizedAttribute) as? Bool == true {
                     AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)

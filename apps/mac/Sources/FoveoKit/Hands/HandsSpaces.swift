@@ -40,24 +40,44 @@ struct HandsSpaces {
         return window.space
     }
 
+    enum Move: Equatable {
+        case unavailable
+        case pending(destination: Int)
+        case arrived
+    }
+
+    func resolve(_ window: HandsAgentWindow, destination: Int) -> Move {
+        guard let current = spaces()?.first(where: { $0.windows.contains(window.id) }),
+              location(window.id, pid: window.pid) == current.index else { return .pending(destination: destination) }
+        if current.id == destination { return .arrived }
+        return current.visible ? .unavailable : .pending(destination: destination)
+    }
+
     /// Only an unused desktop or one holding just this session's windows.
     /// Returning a window uses the visible desktop on its original display.
-    func move(_ window: HandsAgentWindow, away: Bool, owned: Set<CGWindowID>, limit: Int, allowed: () -> Bool) -> Bool {
+    func move(_ window: HandsAgentWindow, away: Bool, owned: Set<CGWindowID>, limit: Int, allowed: () -> Bool) -> Move {
         guard allowed(), let all = spaces(),
               let source = all.first(where: { $0.windows.contains(window.id) }),
               !source.fullScreen, source.visible == away,
+              away || window.pendingSpace == nil || window.pendingSpace == source.id,
               let destination = all.first(where: {
                   $0.display == source.display && $0.visible != away && !$0.fullScreen && $0.index > 0
                       && (!away || ($0.windows.count < limit && $0.windows.allSatisfy(owned.contains)))
               }),
-              location(window.id, pid: window.pid) == source.index, allowed() else { return false }
-        guard message(["window", String(window.id), "--space", String(destination.index)]) != nil else { return false }
-        // A successful send need not mean that the manager moved the window.
-        for _ in 0..<4 {
-            if spaces()?.contains(where: { $0.id == destination.id && $0.windows.contains(window.id) }) == true { return true }
-            Thread.sleep(forTimeInterval: 0.03)
+              location(window.id, pid: window.pid) == source.index, allowed() else { return .unavailable }
+        // A timed-out command can still take effect. Keep the stable destination
+        // ID until we see the window there or confirm it stayed on the source.
+        _ = message(["window", String(window.id), "--space", String(destination.index)])
+        for attempt in 0..<4 {
+            if attempt > 0 { Thread.sleep(forTimeInterval: 0.03) }
+            if let current = spaces()?.first(where: { $0.windows.contains(window.id) }) {
+                if current.id == destination.id { return .arrived }
+                if attempt == 3, current.id == source.id, location(window.id, pid: window.pid) == current.index {
+                    return .unavailable
+                }
+            }
         }
-        return false
+        return .pending(destination: destination.id)
     }
 
     /// Focus an exact window, including one on another Space. Callers check
