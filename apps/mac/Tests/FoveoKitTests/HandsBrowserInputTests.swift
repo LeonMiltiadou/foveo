@@ -114,6 +114,12 @@ struct HandsBrowserInputTests {
             encodeURIComponent(notes.value), rich.textContent, rich.querySelector('b')?.textContent].join('|');
         }
         notes.oninput = rich.oninput = record;
+        notes.onkeydown = event => {
+          if (event.key === 'Enter' || event.code === 'Enter') {
+            event.preventDefault();
+            document.title = 'Unexpected Return';
+          }
+        };
         draft.oninput = () => { edits++; record() };
         code.oninput = () => { codes++; code.value = code.value.toUpperCase(); record() };
         requestAnimationFrame(() => { draft.focus(); record() });
@@ -181,11 +187,16 @@ struct HandsBrowserInputTests {
                 ["do": "fill", "target": ["role": "textbox", "name": "Notes"], "text": "one\ntwo"],
             ])
             try await check("aZbc|4|ABC|3|one%0Atwo|bold tail|bold")
+            try await plan("blankLine", [
+                ["do": "select_text", "target": ["role": "textbox", "name": "Notes"], "range": ["start": 3, "length": 0]],
+                ["do": "type", "text": "\n"],
+            ])
+            try await check("aZbc|4|ABC|3|one%0A%0Atwo|bold tail|bold")
             try await plan("styled", [
                 ["do": "select_text", "target": ["role": "textbox", "name": "Styled"], "text": "tail"],
                 ["do": "type", "text": "end"],
             ])
-            try await check("aZbc|4|ABC|3|one%0Atwo|bold end|bold")
+            try await check("aZbc|4|ABC|3|one%0A%0Atwo|bold end|bold")
         }
     }
 

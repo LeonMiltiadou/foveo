@@ -3929,7 +3929,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Fall back to keys only when the editor cannot accept a native replacement.
     /// A partially delivered string must never be replayed.
     private func postText(_ text: String, editor: AXUIElement, bound: Bound) -> Outcome? {
-        for units in HandsSynthetic.chunks(text) {
+        // Chromium handles a lone LF as a keypress and can drop it. A CRLF is one
+        // grapheme but two UTF-16 units, so it takes the text composition path.
+        // Never send a Return shortcut or replace the surrounding rich text.
+        let multiline = text.utf8.contains(10) || text.utf8.contains(13)
+        let chromiumText = multiline && isChromium(bound.pid) && Self.inWebArea(editor)
+        if chromiumText, HandsAX.string(editor, kAXRoleAttribute) != "AXTextArea" {
+            return Outcome(status: "failed", stop: "not_supported",
+                           detail: "This field does not expose a multiline editor. No text was sent.")
+        }
+        for chunk in HandsSynthetic.chunks(text) {
+            let units: [UniChar] = chromiumText && (chunk == [10] || chunk == [13]) ? [13, 10] : chunk
             guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
             guard let down = synthetic.unicode(units, down: true), let up = synthetic.unicode(units, down: false) else {
                 return Outcome(status: "failed", stop: "fill_unverified")
