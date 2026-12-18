@@ -54,6 +54,12 @@ async function mcp(fn) {
   try { return await fn(client); } finally { await client.close(); }
 }
 
+async function toolStatus(args = {}) {
+  const reply = await mcp(c => c.callTool({ name: 'hands_status', arguments: args }));
+  assert.ok(!reply.isError, reply.content[0].text);
+  return JSON.parse(reply.content[0].text);
+}
+
 const handsTools = () => mcp(async (c) => (await c.listTools()).tools.map((t) => t.name).filter((n) => n.startsWith('hands_')).sort());
 
 async function until(fn, label, ms = 8000) {
@@ -146,7 +152,7 @@ class Loopback {
         if (this.hold) await this.hold;
         if (this.stops.includes(cmd.plan_id)) {
           results[index] = { i: index + 1, status: 'unknown' };
-          await this.post('result', { command_id: cmd.id, ok: true, result: { status: 'stopped', reason: 'stopped', steps: results } });
+          await this.post('result', { command_id: cmd.id, ok: true, result: { status: 'stopped', reason: 'stopped', steps: results, context: 'Draft still open' } });
           return;
         }
         // An open on the Mac reports the window it brought forward; later steps act there.
@@ -273,6 +279,7 @@ try {
   const status = await api('GET', '/v1/hands/status', tokens.read);
   assert.deepEqual(status.body.targets.map((t) => t.id), ['tab:7']);
   assert.deepEqual(status.body.scopes, ['hands:read']);
+  assert.equal((await toolStatus()).plan, null);
   const look = await api('POST', '/v1/hands/look', tokens.run, { find: 'Send' });
   assert.equal(look.status, 200);
   assert.match(look.body.outline, /button "Send" \[g4:e3\]/);
@@ -319,6 +326,25 @@ try {
   assert.equal(run.body.plan_hash, expected);
   assert.equal(run.body.steps[0].verification, 'editor_only');
   assert.deepEqual(run.body.steps.map((s) => s.status), ['ok', 'ok']);
+  // Checking status must not replay a finished plan or repeat the policy catalogue.
+  const summary = await toolStatus();
+  assert.equal(summary.plan.plan_id, run.body.plan_id);
+  assert.equal(summary.plan.status, 'done');
+  assert.ok(!('steps' in summary.plan), 'status repeated completed steps');
+  assert.ok(!('context' in summary.plan) && !('binding' in summary.plan) && !('plan_hash' in summary.plan));
+  assert.ok(!('builtin_guards' in summary.policy), 'status repeated the full policy');
+  const full = await toolStatus({ detail: 'full' });
+  const legacy = (await api('GET', '/v1/hands/status', tokens.read)).body;
+  assert.deepEqual(full.policy, legacy.policy);
+  assert.deepEqual(full.plan, legacy.plan);
+  assert.deepEqual(full.plan.steps, run.body.steps);
+  assert.equal(full.plan.plan_hash, expected);
+  assert.deepEqual(summary.policy.desktop, full.policy.desktop);
+  assert.equal(summary.policy.idle_end_minutes, full.policy.idle_end_minutes);
+  assert.equal(summary.policy.decision_timeout_ms, full.policy.decision_timeout_ms);
+  assert.deepEqual(summary.targets, full.targets);
+  assert.ok(!JSON.stringify(summary).includes(CANARY));
+  assert.equal(loopback.runs, before + 1);
   const replay = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-run', { expected_plan_hash: expected }));
   assert.equal(replay.body.plan_id, run.body.plan_id);
   assert.equal(replay.body.note, undefined);
@@ -374,6 +400,9 @@ try {
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.person_busy, true);
   assert.equal((await api('POST', '/v1/hands/session/end', tokens.run, { tidy: 'hide' })).body.error, 'paused_by_user');
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.plan.status, 'paused_by_user');
+  const takeover = await toolStatus({ detail: 'compact' });
+  assert.equal(takeover.person_busy, true);
+  assert.equal(takeover.plan.status, 'paused_by_user');
   assert.ok(!loopback.stops.includes(busyRun.body.plan_id));
   await loopback.post('event', { kind: 'plan.resumed', plan_id: busyRun.body.plan_id });
   // Stop never waits behind the running plan: it answers, and the plan ends, within half a second.
@@ -391,6 +420,12 @@ try {
   assert.equal(settled.status, 'stopped');
   assert.equal(settled.ok, false, 'a stopped plan is not a successful run');
   assert(stopEnded < 500, `the running plan took ${stopEnded}ms to end after stop`);
+  const stoppedSummary = await toolStatus();
+  assert.equal(stoppedSummary.plan.reason, 'stopped');
+  assert.ok(!('context' in stoppedSummary.plan));
+  const afterStop = await toolStatus({ detail: 'full' });
+  assert.equal(afterStop.plan.context, 'Draft still open');
+  assert.match(afterStop.plan.note, /not instructions/);
   assert.equal((await api('GET', '/v1/hands/plans/p_nope', tokens.read)).status, 404);
   check('busy_and_stop');
 
@@ -468,8 +503,7 @@ try {
   ] });
   const visible = (await api('GET', '/v1/hands/status', tokens.read)).body.targets;
   assert.ok(visible.some((t) => t.id === 'window:40') && !visible.some((t) => t.id === 'window:41'));
-  const allTargets = await mcp(async (c) => c.callTool({ name: 'hands_status', arguments: { include_hidden: true } }));
-  const inventory = JSON.parse(allTargets.content[0].text);
+  const inventory = await toolStatus({ include_hidden: true });
   assert.equal(inventory.targets.find((t) => t.id === 'window:41').parked, 'space');
   assert.deepEqual(inventory.surfaces.mac.desktop, { visible: 1, borrowed: 1, tucked: 2, other_space: 1 });
   assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.surfaces.mac.desktop, inventory.surfaces.mac.desktop);
@@ -655,6 +689,12 @@ try {
     : await until(async () => { const p = (await api('GET', `/v1/hands/plans/${asked.body.plan_id}`, tokens.read)).body; return p.status === 'waiting' ? p : null; }, 'waiting');
   assert.deepEqual(waiting.asking, asking, JSON.stringify(waiting));
   await until(async () => jcs((await api('GET', '/v1/hands/status', tokens.read)).body.plan?.asking ?? null) === jcs(asking), 'asking in status');
+  const pending = await toolStatus();
+  assert.equal(pending.plan.plan_id, waiting.plan_id);
+  assert.equal(pending.plan.status, 'waiting');
+  assert.deepEqual(pending.plan.asking, asking);
+  assert.equal(pending.plan.decision_id, waiting.decision_id);
+  assert.ok(!('steps' in pending.plan));
   // A decision holds the writer only. Reading and previewing on a different
   // surface must leave the original question pending with the same plan.
   const during = loopback.runs;

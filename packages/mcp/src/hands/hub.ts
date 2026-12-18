@@ -875,7 +875,7 @@ export class HandsHub {
     return ex.surface === 'mac' && this.agent ? { agent: this.agent } : {};
   }
 
-  status(principal: Principal, includeHidden = false): Record<string, unknown> {
+  status(principal: Principal, includeHidden = false, compact = false): Record<string, unknown> {
     const { policy, error } = readPolicy(this.baseDir);
     const executors = [...this.executors.values()].map((ex) => ({
       id: ex.id, label: ex.label, surface: ex.surface, connected: ex.connected, last_seen: new Date(ex.lastSeen).toISOString(),
@@ -909,23 +909,25 @@ export class HandsHub {
       executors,
       targets: inventory.filter((t) => includeHidden || t.surface !== 'mac' || t.on_screen !== false),
       person_busy: this.active?.status === 'paused_by_user' || this.session?.state === 'paused' || this.personBusyUntil > Date.now(),
-      plan: plan ? this.view(plan) : null,
+      plan: plan ? (compact ? this.summary(plan) : this.view(plan)) : null,
       session: {
         ...(this.macExecutors().length ? this.session ?? { state: 'off' } : { state: 'off' }),
         ...(this.cooldownLeft() > 0 ? { ended_by_person: true, retry_after_ms: this.cooldownLeft() } : {}),
       },
       policy: {
-        clients: policy.clients,
         approval: policy.approval,
         decide_on: policy.decide_on,
         decision_timeout_ms: policy.decision_timeout_ms,
-        allow_remote: policy.allowRemote,
-        extension_pinned: Boolean(policy.pinnedExtensionId),
-        deny_origins: policy.deny_origins.length,
-        ask_origins: policy.ask_origins.length,
-        deny_apps: policy.deny_apps.length,
-        ask_apps: policy.ask_apps.length,
-        builtin_guards: BUILTIN_GUARDS,
+        ...(!compact && {
+          clients: policy.clients,
+          allow_remote: policy.allowRemote,
+          extension_pinned: Boolean(policy.pinnedExtensionId),
+          deny_origins: policy.deny_origins.length,
+          ask_origins: policy.ask_origins.length,
+          deny_apps: policy.deny_apps.length,
+          ask_apps: policy.ask_apps.length,
+          builtin_guards: BUILTIN_GUARDS,
+        }),
         desktop: policy.desktop,
         idle_end_minutes: policy.idle_end_minutes,
       },
@@ -937,16 +939,22 @@ export class HandsHub {
 
   // ---------- plans ----------
 
-  private view(plan: Plan): Record<string, unknown> {
+  private summary(plan: Plan): Record<string, unknown> {
     return {
       plan_id: plan.plan_id,
       status: plan.status,
       ...(plan.reason ? { reason: plan.reason } : {}),
       intent: plan.intent,
-      ...(plan.plan_hash ? { plan_hash: plan.plan_hash } : {}),
-      ...(plan.binding ? { binding: plan.binding } : {}),
       ...(plan.decision_id && plan.status === 'waiting' ? { decision_id: plan.decision_id } : {}),
       ...(plan.asking && plan.status === 'waiting' ? { asking: plan.asking } : {}),
+    };
+  }
+
+  private view(plan: Plan): Record<string, unknown> {
+    return {
+      ...this.summary(plan),
+      ...(plan.plan_hash ? { plan_hash: plan.plan_hash } : {}),
+      ...(plan.binding ? { binding: plan.binding } : {}),
       steps: plan.steps,
       ...(plan.context ? { context: plan.context, note: UNTRUSTED_NOTE } : {}),
       created_at: plan.created_at,
@@ -1349,7 +1357,11 @@ export class HandsHub {
     try {
       // Only an agent's hands_status wakes the bar: status reads over HTTP (an executor's health check,
       // Settings) never start, extend or restart a session.
-      if (name === 'hands_status') { this.touchSession(); return text(this.status(MCP_PRINCIPAL, parseOrThrow(StatusInputSchema, args).include_hidden)); }
+      if (name === 'hands_status') {
+        const input = parseOrThrow(StatusInputSchema, args);
+        this.touchSession();
+        return text(this.status(MCP_PRINCIPAL, input.include_hidden, input.detail !== 'full'));
+      }
       if (name === 'hands_stop') return text(this.stop(undefined, args));
       if (name === 'hands_end_session') return text(await this.endSession(args, agent));
       if (!this.policy().enabled) return text({ ok: false, error: 'hands_off' }, true);

@@ -1,6 +1,6 @@
 # Journey 13 - Let an agent use a Mac app
 
-Act as a developer trying Foveo Hands on their Mac for the first time. Build the Mac app from this branch (`cd apps/mac && swift build`) and run it with a temporary `HOME` and `FOVEO_DIR` where you can; never point anything at a real `~/.foveo` you care about. Use a throwaway app window you do not mind an agent typing into (TextEdit, or the practice form behind **Try it on a sample**).
+Act as a developer trying Foveo Hands for the first time. Run visible scenarios only on a disposable Mac CI runner. Build the Mac app from this branch (`cd apps/mac && swift build`) and use a temporary `HOME` and `FOVEO_DIR`. Use sample documents and fresh browser profiles. Keep each action inside Hands so other automation cannot change focus, trigger permissions or claim a window. Capture only the fixture. Read the result and check the actual app before each new plan. End the session and clean up only the fixtures you created.
 
 1. Before touching anything, launch the app fresh. Confirm there is no Accessibility prompt, the welcome window is unchanged, and your MCP client lists no `hands_*` tool. Take a screenshot and a stack as usual and confirm they work exactly as before.
 2. Open Foveo, then Hands in the sidebar (⌘3). Read the page as a first-timer: is it clear what turning it on allows, and what stays off limits? Turn on **Let agents use this Mac**. Follow the checklist to grant Accessibility, and note how long the row takes to turn green after you do.
@@ -78,6 +78,10 @@ In the disposable Mac CI browser, leave Wrap on and ask Hands to turn it on. Cho
 Repeat the list checks through the headless extension. Change an option’s value when the list gains focus, then reset a choice on the next animation frame after its change event. Hands must stop before the next step in both cases.
 
 In the isolated Mac CI browser with default accessibility settings and extensions disabled, ask Hands to page down once and read the result. Have the fixture consume the next wheel event without moving. A second page-down plan must stop without pressing the next button. Page back up to the start and check that the page saw exactly three wheel events. Then ask to scroll to a heading several screens away. Compare the page’s own scroll offset and the heading’s bounds with each response. Put a scrolling inventory list across the middle of another long page. Page Down must move the document with one wheel event. Check the document and list offsets separately and require the list to stay put. Expand the list to fill the page and repeat. Expect a stop with zero wheel events and both offsets unchanged. On a fresh page with only the top of a button showing, ask to press it once. Require the whole button to be visible when the click arrives, exactly one click on that button, and no other clicks.
+
+## Checking progress without replaying a plan
+
+On each isolated hub, use the MCP client to check status before any plan, then after writing a sample note. Ask for status again through the stdio client on the Node hub. The default reply should identify the plan and its outcome without repeating its steps, context or rule lists. Request `detail: "full"` and compare the steps and policy to the full HTTP response. Count actual executions to rule out a second write. During a takeover and a pending approval, verify the short reply still shows who has control or what needs deciding. Stop a plan and check its reason in the short reply and the labelled app context in the full one.
 
 ## Approval deadlines
 
