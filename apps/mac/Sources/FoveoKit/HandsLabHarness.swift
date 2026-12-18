@@ -659,6 +659,80 @@ package enum HandsLabHarness {
         return out
     }
 
+    /// Two real documents with identically named editors. Route only within this host, through
+    /// AppKit's current key window, so a bad destination really does edit the other document.
+    @MainActor
+    private static func documents(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> JSONObject {
+        NSApp.activate(ignoringOtherApps: true)
+        let size = CGSize(width: 380, height: 180)
+        let a = NSTextView(frame: CGRect(origin: .zero, size: size))
+        let b = NSTextView(frame: a.frame)
+        a.setAccessibilityLabel("Notes")
+        b.setAccessibilityLabel("Notes")
+        a.string = "alpha"
+        b.string = "bravo"
+        let first = try await window("Document A", a, size: size)
+        defer { dismiss(first) }
+        let second = try await window("Document B", b, size: size)
+        defer { dismiss(second) }
+        let id = CGWindowID(first.windowNumber)
+        var eventsA = [String](), eventsB = [String]()
+        executor.inputOverride = { event, pid in
+            MainActor.assumeIsolated {
+                guard pid == getpid(), let window = NSApp.keyWindow,
+                      let view = window.firstResponder as? NSTextView, let key = NSEvent(cgEvent: event) else { return }
+                let record = "\(event.type.rawValue):\(key.keyCode)"
+                if view === a { eventsA.append(record) } else if view === b { eventsB.append(record) }
+                guard event.type == .keyDown else { return }
+                if key.modifierFlags.contains(.command), key.keyCode == 0 { view.selectAll(nil) }
+                else if key.keyCode == 51 { view.deleteBackward(nil) }
+                else { view.keyDown(with: key) }
+            }
+        }
+        defer { executor.inputOverride = nil }
+        func front(_ window: NSWindow, _ view: NSTextView) async throws {
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(view)
+            try await waitFor { window.isKeyWindow && window.firstResponder === view }
+            view.setSelectedRange(NSRange(location: view.string.utf16.count, length: 0))
+        }
+        func run(_ name: String, _ steps: [JSONObject]) async throws -> JSONObject {
+            executor.receive(command(window: id, plan: name, steps))
+            return try await sink.next()
+        }
+        let keys: [JSONObject] = [["do": "key", "key": "Meta+a"], ["do": "key", "key": "Backspace"]]
+        var out: JSONObject = [:]
+        try await front(first, a)
+        try await front(second, b)
+        let initial = b.selectedRange()
+        var results = [String]()
+        for i in 0..<3 {
+            let result = try await run("behind\(i)", [["do": "type", "text": "x"]])
+            results.append(result.string("reason"))
+            out["detail"] = result.string("context")
+        }
+        let blocked = try await run("behind_keys", keys)
+        results.append(blocked.string("reason"))
+        out["behind"] = results
+        out["a_before"] = a.string
+        out["b_before"] = b.string
+        out["b_initial"] = NSStringFromRange(initial)
+        out["b_after"] = NSStringFromRange(b.selectedRange())
+        out["b_events"] = eventsB
+        out["a_unexpected"] = eventsA
+        try await front(first, a)
+        let typed = try await run("named", [["do": "type", "target": target("textbox", "Notes"), "text": "!"]])
+        out["named"] = typed.string("status")
+        out["a_typed"] = a.string
+        let edited = try await run("keys", keys)
+        out["keys"] = edited.string("status")
+        out["a_events"] = eventsA
+        out["a_final"] = a.string
+        out["a_selection"] = NSStringFromRange(a.selectedRange())
+        out["b_final"] = b.string
+        return out
+    }
+
     // MARK: Safety and data integrity
 
     /// A web view for the safety-fill page, made by the lab host (which links WebKit; FoveoKit does not).
@@ -1561,6 +1635,7 @@ package enum HandsLabHarness {
         case "safety-menu":
             return try await safetyMenu(lab, executor, sink)
 
+        case "documents": return try await documents(executor, sink)
         case "safety-keys":
             return try await safetyKeys(lab, executor, sink)
 

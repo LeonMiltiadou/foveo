@@ -778,6 +778,20 @@ struct HandsTests {
         #expect(keys.string("click_hit_role") == "button" && keys.string("click_hit_name") == "Save", "\(keys)")
     }
 
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2)))
+    func documentInputStaysInTheBoundWindow() async throws {
+        let results = try await lab(["documents"])
+        let docs = try #require(results["documents"])
+        #expect(docs["error"] == nil, "\(docs)")
+        #expect(docs["behind"] as? [String] == Array(repeating: "focus_elsewhere", count: 4), "\(docs)")
+        #expect(docs.string("a_before") == "alpha" && docs.string("b_before") == "bravo", "\(docs)")
+        #expect(docs["a_unexpected"] as? [String] == [] && docs["b_events"] as? [String] == [], "\(docs)")
+        #expect(docs.string("b_initial") == docs.string("b_after") && docs.string("b_final") == "bravo", "\(docs)")
+        #expect(docs.string("named") == "done" && docs.string("a_typed") == "alpha!", "\(docs)")
+        #expect(docs.string("keys") == "done" && docs.string("a_final") == "", "\(docs)")
+        #expect((docs["a_events"] as? [String])?.count ?? 0 >= 4, "\(docs)")
+    }
+
     @Test func rehearsalNeverEndsWithABareCode() {
         for (status, reason) in [("error", "window_closed"), ("error", "sample_window"), ("error", ""), ("error", "unknown_command"),
                                  ("stopped", "secure_input"), ("denied", "foveo_ui"), ("error", "needs_accessibility"),
