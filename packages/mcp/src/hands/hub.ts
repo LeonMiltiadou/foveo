@@ -871,6 +871,9 @@ export class HandsHub {
     }));
     const browser = executors.filter((e) => e.surface === 'browser' && e.connected).length;
     const mac = executors.filter((e) => e.surface === 'mac' && e.connected).length;
+    const inventory = [...this.executors.values()].filter((e) => e.connected).flatMap((e) => e.targets);
+    const windows = inventory.filter((t) => t.surface === 'mac');
+    const managed = windows.filter((t) => t.agent === 'opened' || t.agent === 'launched');
     const plan = this.active ?? [...this.plans.values()].filter((p) => p.status !== 'previewed').at(-1);
     return {
       ok: true,
@@ -883,12 +886,17 @@ export class HandsHub {
         mac: {
           available: policy.enabled && mac > 0,
           executors: mac,
+          ...(mac > 0 ? { desktop: {
+            visible: managed.filter((t) => t.on_screen).length,
+            borrowed: windows.filter((t) => t.agent === 'borrowed').length,
+            tucked: managed.filter((t) => t.parked).length,
+            other_space: managed.filter((t) => t.parked === 'space').length,
+          } } : {}),
           ...(mac === 0 ? { reason: 'Turn on Hands in Foveo for Mac (Hands in the sidebar) and grant Accessibility.' } : {}),
         },
       },
       executors,
-      targets: [...this.executors.values()].filter((e) => e.connected).flatMap((e) => e.targets)
-        .filter((t) => includeHidden || t.surface !== 'mac' || t.on_screen !== false),
+      targets: inventory.filter((t) => includeHidden || t.surface !== 'mac' || t.on_screen !== false),
       person_busy: this.active?.status === 'paused_by_user' || this.session?.state === 'paused' || this.personBusyUntil > Date.now(),
       plan: plan ? this.view(plan) : null,
       session: {

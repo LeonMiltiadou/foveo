@@ -150,7 +150,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         takeover = HandsTakeover(gate: gate)
         opener = .workspace(live: liveInput)
         self.desktop = HandsDesktop(system: desktop)
+        if liveInput && desktop is HandsDesktopMac { self.desktop.spaces = HandsSpaces.running }
+        self.desktop.allowed = { [weak self] in self?.gate.isRunning == true }
         self.desktop.settings = { [weak self] in HandsDesktopSettings(policy: self?.policy ?? [:]) }
+        self.desktop.onTuckedChange = { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.session?.report(.tucked(self.desktop.tuckedCount))
+            }
+        }
         self.desktop.onParked = { [weak self] window, how in
             self?.sink?.event(["kind": "desktop.parked", "window": Int(window), "how": how])
         }
@@ -266,12 +274,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     func showTucked() {
         sessionQueue.async { [self] in
             desktop.showAll()
-            report(.tucked(desktop.tuckedCount))
         }
     }
 
     /// The bar's "Switch to it": macOS keeps that window on another desktop, so Mission Control opens for the
-    /// person to go there. Foveo never moves a window between desktops.
+    /// person to go there. This action does not move the window.
     func switchSpacePressed() {
         stateLock.withLock { otherSpacePid = nil }
         report(.otherSpace(app: nil))
@@ -356,7 +363,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         menuWatch.stop(forget: true)
         sleepChromium()
         stateLock.withLock { imageMaps.removeAll(); observedSizes.removeAll() }
-        report(.tucked(0))
         let back = stateLock.withLock { () -> String? in
             defer { sessionBackTo = nil; otherSpacePid = nil }
             return sessionBackTo
@@ -374,15 +380,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// A window the session works in: one it did not open is the person's (borrowed), and stays theirs.
     private func noteUse(_ bound: Bound, acting: Bool = true) {
         if acting { stateLock.withLock { sessionLastPid = bound.pid } }
-        if desktop.window(bound.id) == nil { desktop.register(bound.id, pid: bound.pid, bundle: bound.bundle, origin: .borrowed) }
+        if desktop.window(bound.id)?.pid != bound.pid { desktop.register(bound.id, pid: bound.pid, bundle: bound.bundle, origin: .borrowed) }
         else { desktop.used(bound.id) }
     }
 
     /// Keeps the session's windows within the budget, never touching the one the plan works in.
     private func tidyDesktop(keep: Bound?) {
         guard tidies else { return }
-        let parked = desktop.enforce(keep: keep.map { [$0.id] } ?? [])
-        if !parked.isEmpty { report(.tucked(desktop.tuckedCount)) }
+        desktop.enforce(keep: keep.map { [$0.id] } ?? [])
     }
 
     private var planId: String? { stateLock.withLock { current } }
@@ -499,6 +504,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Every window an agent may name: the window server's list, without the ones Foveo saw close, plus the
     /// session's windows it tucked away (a hidden app's windows are otherwise left out).
     private func allWindows() -> [HandsWindows.Info] {
+        desktop.reconcilePendingMoves()
         var list = HandsWindows.list().filter { !desktop.isTombstone($0.id) }
         let tucked = desktop.parked.filter { window in !list.contains { $0.id == window.id } }
         guard !tucked.isEmpty else { return list }
@@ -525,7 +531,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                                       "width": Int(info.bounds.width.rounded()), "height": Int(info.bounds.height.rounded())]
             if !info.title.isEmpty { target["title"] = String(info.title.prefix(300)) }
             if visible, info.pid == front, !seenFront { target["active"] = true; seenFront = true }
-            if let agent = desktop.window(info.id) {
+            if let agent = desktop.window(info.id), agent.pid == info.pid {
                 target["agent"] = agent.origin.rawValue
                 if let parked = agent.parked { target["parked"] = parked.rawValue }
             }
@@ -582,6 +588,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if let stop = HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
         // A window the session tucked away comes back before anything else (a preview never moves anything).
         let activated = !info.onScreen && bringForward && activateWindow(pid: info.pid, window: info.id, element: nil, allowed: allowed)
+        if bringForward, !info.onScreen, !activated, desktop.window(info.id)?.parked != nil, allowed() {
+            throw Failure(code: "window_parked")
+        }
         // A preview changes nothing, so it never switches an app's page accessibility on.
         let woke = (bringForward || (reading && info.onScreen)) && allowed() && wake(info.pid)
         let found: (AXUIElement, String)? = Self.onOwner(info.pid) {
@@ -611,10 +620,19 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             throw Failure(code: "other_space")
         }
         if let stop = HandsGuard.stop(pid: info.pid, window: info.id, title: title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
-        if !info.onScreen, bringForward { _ = activateWindow(pid: info.pid, window: info.id, element: element, allowed: allowed) }
+        if !info.onScreen, bringForward {
+            _ = activateWindow(pid: info.pid, window: info.id, element: element, allowed: allowed)
+        }
+        if bringForward, desktop.window(info.id)?.parked != nil, windowIsVisible(info.id, pid: info.pid) {
+            desktop.shown(info.id)
+        }
         let app = NSRunningApplication(processIdentifier: info.pid)
         return Bound(id: info.id, pid: info.pid, window: element, app: app?.localizedName ?? info.app,
                      bundle: app?.bundleIdentifier ?? "", title: title)
+    }
+
+    private func windowIsVisible(_ id: CGWindowID, pid: pid_t) -> Bool {
+        HandsWindows.list().contains { $0.id == id && $0.pid == pid && $0.onScreen }
     }
 
     /// The one way a window comes forward, for an open, a bind and a window the session tucked away: back from
@@ -625,15 +643,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func activateWindow(pid: pid_t, window: CGWindowID, element: AXUIElement?, allowed: () -> Bool = { true }) -> Bool {
         // A Stop (or Pause) that already landed means nothing comes forward.
         guard allowed() else { return false }
-        let unparked = tidies && desktop.unpark(window)
-        if unparked { report(.tucked(desktop.tuckedCount)) }
-        guard liveInput || unparked else { return false }
+        if tidies, let entry = desktop.window(window), entry.pid == pid, entry.parked != nil {
+            HandsSynthetic.lastActivation.value = HandsClockNs.now()
+            return desktop.unpark(window, reserve: true) { restored in
+                guard restored.pid == pid, restored.id == window else { return false }
+                return bringForward(pid: pid, window: window, element: restored.minimizedElement ?? element, allowed: allowed)
+            }
+        }
+        return liveInput && bringForward(pid: pid, window: window, element: element, allowed: allowed)
+    }
+
+    private func bringForward(pid: pid_t, window: CGWindowID, element: AXUIElement?, allowed: () -> Bool) -> Bool {
+        guard allowed() else { return false }
         if liveInput, pid != getpid() {
             HandsSynthetic.lastActivation.value = HandsClockNs.now()
             NSRunningApplication(processIdentifier: pid)?.activate(options: [])
         }
         if liveInput, let element, allowed() {
             Self.onOwner(pid) {
+                guard allowed(), HandsAX.windowID(element) == window else { return }
                 // A minimized window comes back first; activating its app never does that by itself.
                 if HandsAX.attribute(element, kAXMinimizedAttribute) as? Bool == true {
                     AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
@@ -642,9 +670,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
             }
         }
+        if liveInput, allowed(), !windowIsVisible(window, pid: pid) {
+            _ = desktop.spaces()?.focus(window, pid: pid, allowed: allowed)
+        }
         let end = Date().addingTimeInterval(1.5)
-        while Date() < end {
-            if HandsWindows.list().contains(where: { $0.id == window && $0.onScreen }) { return true }
+        while Date() < end && allowed() {
+            if windowIsVisible(window, pid: pid) { return true }
             Thread.sleep(forTimeInterval: 0.05)
         }
         return false
@@ -1667,6 +1698,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         "accessibility_revoked": "Accessibility permission was turned off, so Hands stopped.",
         "app_declined": "The person did not allow Foveo to use this app.",
         "no_window": "That step needs a window. Open an app first, or pass a window: target from hands_status.",
+        "window_parked": "The window is still tucked away. Check the desktop limit and open dialogs, or ask the person to use Show.",
         "other_space": "That window is on another Space. macOS lets Accessibility reach only the Space you are on, and it did not switch there when Foveo activated the app (another of its windows may be on this Space, or switching is turned off). Ask the person to switch to that Space, then look again.",
         "password_manager": "Hands never drives a password manager or Keychain Access. The person uses it.",
         "app_not_found": "Check the name in hands_status, or use the app's bundle id.",
@@ -2590,11 +2622,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let origin: HandsAgentWindow.Origin
         if step.string("do") == "open" {
             let (launched, existed) = stateLock.withLock { (openedFresh[window.pid] ?? false, openedBefore.contains(window.id)) }
-            origin = launched ? .launched : (existed ? .borrowed : .opened)
+            origin = existed ? .borrowed : (launched ? .launched : .opened)
         } else {
             origin = before.contains(window.id) ? .borrowed : .opened
         }
         desktop.register(window.id, pid: window.pid, bundle: window.bundle, origin: origin)
+        // A single launch may show multiple documents. Only include windows of the
+        // just-launched process, observed during this open, never later arrivals.
+        if origin == .launched, gate.isRunning, !gate.recentInput {
+            let existing = stateLock.withLock { openedBefore }
+            let documents = HandsWindows.list().filter { $0.pid == window.pid && $0.id != window.id && !existing.contains($0.id) && $0.onScreen }
+            if !documents.isEmpty {
+                let roles = Self.onOwner(window.pid) { HandsWindows.subroles(window.pid) }
+                for info in documents where roles[info.id] == "AXStandardWindow" && gate.isRunning && !gate.recentInput {
+                    guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chromeHands) == nil else { continue }
+                    desktop.register(info.id, pid: info.pid, bundle: window.bundle, origin: .launched)
+                }
+                desktop.used(window.id)
+            }
+        }
     }
 
     /// Before the pointer moves: the bar glides clear of what it will touch, the gate learns where the bar went,

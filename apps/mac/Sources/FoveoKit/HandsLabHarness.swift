@@ -1372,14 +1372,52 @@ package enum HandsLabHarness {
         out["parked_listed"] = parked?.string("parked") ?? ""
         out["parked_agent"] = parked?.string("agent") ?? ""
         out["parked_events"] = sink.kinds.filter { $0 == "desktop.parked" }.count
+        // Failure diagnostics use only the three disposable fixture windows.
+        func inventory() -> String {
+            let live = executor.desktop.system.windows()
+            return ids.map { id in
+                guard let entry = executor.desktop.window(id) else { return "untracked" }
+                let row = live.first { $0.id == id && $0.pid == getpid() }
+                let visible = row.map { $0.onScreen ? "visible" : "off" } ?? "missing"
+                let busy = executor.desktop.system.busy(entry) ? "busy" : "free"
+                let saved = entry.minimizedElement.flatMap { HandsAX.attribute($0, kAXMinimizedAttribute) as? Bool }
+                let state = saved.map { $0 ? "min" : "up" } ?? "unknown"
+                let listed = HandsWindows.element(for: id, pid: getpid()) != nil ? "ax" : "unlisted"
+                return "\(entry.origin.rawValue)/\(entry.parked?.rawValue ?? "-")/\(visible)/\(busy)/\(listed)/\(state)"
+            }.joined(separator: " ")
+        }
+        out["before_swap"] = inventory()
         // Naming the tucked-away window swaps cleanly: it comes back and the next least recent goes.
         executor.receive(command(window: ids[0], plan: "p_desk2", [["do": "wait", "ms": 1]]))
         let second = try await sink.next()
+        out["swap_reply"] = inventory()
         try await waitFor { !windows[0].isMiniaturized && windows[1].isMiniaturized }
         out["second_status"] = second.string("status")
         out["second_reason"] = second.string("reason")
+        out["after_swap"] = inventory()
         out["minimized_after_second"] = windows.map(\.isMiniaturized)
         out["visible"] = windows.filter { !$0.isMiniaturized && $0.isVisible }.count
+
+        // Reopening an existing agent window must not turn it into a personal one.
+        // A separate window created outside the plan stays outside the budget.
+        let personal = try await agentWindow("Existing", at: 120)
+        defer { dismiss(personal) }
+        windows[2].makeKeyAndOrderFront(nil)
+        executor.opener = HandsOpener(
+            find: { _ in HandsApps.Found(url: Bundle.main.bundleURL, bundle: "local.foveo.sample", name: "Sample") },
+            app: { _ in .success([getpid()]) }, url: { _ in .failure(.init(code: "live_input_off")) }, running: { _ in true })
+        executor.receive(["id": "reuse", "kind": "run", "plan_id": "reuse", "approval": "builtin",
+                          "plan": ["target": "mac", "intent": "Reuse Sample", "pace": "fast",
+                                   "steps": [["do": "open", "app": "Sample"]]] as JSONObject])
+        let reused = try await sink.next()
+        out["reused"] = (reused["steps"] as? [JSONObject])?.first?.string("target") == "window:\(ids[2])"
+            && executor.desktop.window(ids[2])?.origin == .opened
+        out["before_end"] = inventory()
+        executor.receive(["id": "end", "kind": "session", "op": "end", "tidy": "hide"])
+        let ended = try await sink.next()
+        try await waitFor { windows.allSatisfy(\.isMiniaturized) }
+        out["clean"] = windows.allSatisfy(\.isMiniaturized) && personal.isVisible && !personal.isMiniaturized
+        out["hidden"] = ended["hidden"] as? Int ?? -1
         return out
     }
 

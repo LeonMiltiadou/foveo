@@ -659,6 +659,8 @@ struct HandsTests {
         #expect(desktop.string("second_status") == "done", "\(desktop)")
         #expect(desktop["minimized_after_second"] as? [Bool] == [false, true, false], "\(desktop)")
         #expect(desktop["visible"] as? Int == 2, "\(desktop)")
+        #expect(desktop["reused"] as? Bool == true, "\(desktop)")
+        #expect(desktop["clean"] as? Bool == true && desktop["hidden"] as? Int == 2, "\(desktop)")
 
         let close = try #require(results["close"])
         #expect(close["error"] == nil, "\(close)")

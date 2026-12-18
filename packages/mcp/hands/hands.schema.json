@@ -88,7 +88,7 @@
     {
       "name": "hands_status",
       "title": "Foveo Hands status",
-      "description": "Check Hands, current plan, session and policy.builtin_guards. Accessibility may reach only the Space you are on. Mac windows on screen are listed by default. Set include_hidden for other Spaces and tucked windows. Back off while person_busy is true or status is paused_by_user.",
+      "description": "Check Hands, current plan, session and policy.builtin_guards. Accessibility may reach only the Space you are on. Mac windows on screen are listed by default. See surfaces.mac.desktop for counts, including borrowed windows Hands cannot tidy. Set include_hidden for other Spaces and tucked windows. Back off while person_busy is true or status is paused_by_user.",
       "input": "StatusInput",
       "scope": "hands:read"
     },
@@ -102,7 +102,7 @@
     {
       "name": "hands_run",
       "title": "Run a short plan",
-      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. For drawing, look first and set proof \"final\". An effect of \"sent\" means real pointer or key input went out without confirmation. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. On waiting or paused_by_user check status and wait for the person.",
+      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Open Mac apps with an open step so Hands can tidy new windows. Reuse targets. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. For drawing, look first and set proof \"final\". An effect of \"sent\" means real pointer or key input went out without confirmation. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. On waiting or paused_by_user check status and wait for the person.",
       "input": "RunInput",
       "scope": "hands:run"
     },
@@ -116,7 +116,7 @@
     {
       "name": "hands_end_session",
       "title": "End the Hands session",
-      "description": "End a finished session. Never stop or end a paused plan. Wait for the person to Resume or End. The optional tidy override applies only to agent windows.",
+      "description": "End a finished session. Never stop or end a paused plan. Wait for the person to Resume or End. Use tidy \"hide\" to tuck away the remaining managed windows. Windows opened outside Hands stay untouched.",
       "input": "EndSessionInput",
       "scope": "hands:run"
     }
@@ -224,9 +224,9 @@
       "enum": ["opened", "launched", "borrowed"]
     },
     "Parked": {
-      "description": "How Foveo tucked a window the session opened away, to keep the desktop tidy: its app hidden, or the window minimized. Null while it shows.",
+      "description": "How Hands tucked away a window it opened. Space means an existing desktop on the same display. Null while it shows.",
       "type": ["string", "null"],
-      "enum": ["hidden", "minimized"]
+      "enum": ["hidden", "minimized", "space"]
     },
     "Rect": {
       "type": "object",
@@ -1017,7 +1017,7 @@
         "agent_windows": { "type": "integer", "minimum": 0 },
         "by": { "type": "string", "enum": ["person", "agent", "idle", "hands_off"] },
         "window": { "type": "integer", "minimum": 0 },
-        "how": { "type": "string", "enum": ["hidden", "minimized", "shown"] }
+        "how": { "type": "string", "enum": ["hidden", "minimized", "space", "shown"] }
       },
       "required": ["kind"],
       "additionalProperties": false
