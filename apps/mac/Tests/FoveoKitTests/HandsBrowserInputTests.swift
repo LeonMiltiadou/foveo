@@ -120,8 +120,28 @@ struct HandsBrowserInputTests {
         </script>
         """) { chrome, executor, sink, receipt, check in
             let pid = chrome.processIdentifier
-            let window = try #require(HandsAX.focusedWindow(pid: pid))
-            let id = try #require(HandsAX.windowID(window))
+            // The page can publish its title before the window is listed. Require
+            // the exact browser window to be targetable without warming its page tree.
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(5)
+            var listed: (AXUIElement, CGWindowID)?
+            while chrome.isRunning, clock.now < deadline {
+                if let focused = HandsAX.focusedWindow(pid: pid), let number = HandsAX.windowID(focused),
+                   HandsWindows.list().contains(where: { $0.pid == pid && $0.id == number && $0.onScreen }),
+                   let document = HandsWindows.element(for: number, pid: pid), CFEqual(focused, document),
+                   receipt().hasPrefix("old|0||0") {
+                    listed = (focused, number)
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard let (window, id) = listed else {
+                let focus = HandsAX.focusedWindow(pid: pid).flatMap(HandsAX.windowID)
+                let visible = HandsWindows.list().filter { $0.pid == pid && $0.onScreen }.map(\.id)
+                let documents = HandsWindows.respondingWindows(pid)?.compactMap(HandsAX.windowID)
+                Issue.record("Browser focus \(String(describing: focus)), visible \(visible), documents \(String(describing: documents)), \(receipt())")
+                return
+            }
             let target = "window:\(id)"
             executor.receive(["id": "page", "kind": "look", "input": ["target": target, "detail": "full", "max_tokens": 6000] as JSONObject])
             let look = try await sink.next()
@@ -140,7 +160,10 @@ struct HandsBrowserInputTests {
                 executor.receive(["id": label, "kind": "run", "plan_id": label, "approval": "builtin", "ask": [Int](),
                                   "plan": ["target": target, "intent": "Edit draft", "finish": "none", "pace": "fast", "steps": steps] as JSONObject])
                 let result = try await sink.next()
-                try #require(result.string("status") == "done", "\(label) \(receipt()) \(String(describing: result).prefix(850))")
+                let reason = result.string("reason") + result.string("error")
+                let statuses = (result["steps"] as? [JSONObject] ?? []).map { $0.string("status") }
+                try #require(result.string("status") == "done",
+                             "\(label) \(receipt()) \(reason) \(statuses) \(result.string("context").prefix(480))")
             }
             let draft = ["role": "textbox", "name": "Draft", "match": "exact"]
             try await plan("replace", [["do": "fill", "target": draft, "text": "abc"]])
