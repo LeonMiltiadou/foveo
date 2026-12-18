@@ -148,7 +148,7 @@ class Loopback {
       this.release?.();
     } else if (cmd.kind === 'session') {
       this.sessions.push(cmd);
-      const result = cmd.op === 'end' ? { state: 'ended', hidden: cmd.tidy === 'hide' ? 2 : 0 } : { state: 'thinking', agent_windows: 1 };
+      const result = cmd.op === 'end' ? { state: 'ended', hidden: cmd.tidy === 'hide' ? 2 : 0, returned: cmd.tidy === 'hide' } : { state: 'thinking', agent_windows: 1 };
       await this.post('result', { command_id: cmd.id, ok: true, result });
     }
   }
@@ -592,7 +592,7 @@ try {
   const agentEnded = await mcp(async (c) => c.callTool({ name: 'hands_end_session', arguments: { tidy: 'hide' } }));
   assert.equal(agentEnded.isError ?? false, false, JSON.stringify(agentEnded));
   const endedBody = JSON.parse(agentEnded.content[0].text);
-  assert.deepEqual(endedBody, { ok: true, session: { state: 'ended', hidden: 2 } });
+  assert.deepEqual(endedBody, { ok: true, session: { state: 'ended', hidden: 2, returned: true } });
   const lastEnd = () => mac.sessions.filter((c) => c.op === 'end').at(-1);
   assert.deepEqual({ tidy: lastEnd().tidy, agent: lastEnd().agent }, { tidy: 'hide', agent: 'hands-contract' });
   assert.equal((await api('POST', '/v1/hands/session/end', tokens.read, {})).status, 403);
@@ -601,6 +601,7 @@ try {
   const endRoute = await api('POST', '/v1/hands/session/end', tokens.run, {});
   assert.equal(endRoute.status, 200, JSON.stringify(endRoute.body));
   assert.equal(mac.sessions.filter((c) => c.op === 'end').length, 2);
+  assert.equal(endRoute.body.session.returned, false);
   assert.equal(lastEnd().tidy, undefined);
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.state, 'off');
   // An agent's end holds nothing back.
