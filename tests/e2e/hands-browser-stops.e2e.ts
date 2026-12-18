@@ -399,3 +399,53 @@ test('transformed text needs an exact expected value in the same editor after on
   }
   await page.close();
 });
+
+test('scroll checks the requested viewport and stops before a covered or unreachable control', async () => {
+  const page = await openLab(rig, 'form.html');
+  await page.evaluate(() => {
+    document.body.innerHTML = `
+      <div style="height:300vh"></div>
+      <button id="end">Last entry</button>
+      <div style="height:100vh"></div>
+      <section role="region" aria-label="List" style="height:140px;overflow:auto">
+        <div style="height:800px"></div>
+      </section>`;
+    document.querySelector('#end')!.addEventListener('click', () => document.body.dataset.clicked = 'yes');
+  });
+  const entry = { role: 'button', name: 'Last entry' };
+  const run = async (id: string, steps: object[]) => (await tool(rig, 'hands_run', {
+    intent: 'Inspect the last entry', request_id: id, pace: 'fast', steps,
+  })).json;
+
+  const down = await run('scroll-first', [{ do: 'scroll', by: 'page_down' }]);
+  expect.soft(down.steps).toMatchObject([{ status: 'ok', effect: 'confirmed', evidence: 'scroll_changed' }]);
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+  const reveal = await run('scroll-reveal', [{ do: 'scroll', target: entry }]);
+  expect.soft(reveal.steps).toMatchObject([{ status: 'ok', effect: 'confirmed', evidence: 'target_visible' }]);
+  await expect(page.locator('#end')).toBeInViewport({ ratio: 1 });
+
+  await page.evaluate(() => {
+    const cover = document.createElement('div');
+    cover.style.cssText = 'position:fixed;inset:0;background:black;z-index:10';
+    document.body.append(cover);
+  });
+  const covered = await run('scroll-covered', [{ do: 'scroll', target: entry }, { do: 'press', target: entry }]);
+  expect.soft(covered).toMatchObject({ status: 'stopped', reason: 'occluded' });
+  expect.soft(statuses(covered)).toEqual(['failed', 'not_run']);
+  expect.soft(await page.evaluate(() => document.body.dataset.clicked)).toBeUndefined();
+  await page.evaluate(() => document.body.lastElementChild!.remove());
+
+  const list = page.getByRole('region', { name: 'List' });
+  const bottom = await run('scroll-bottom', [{ do: 'scroll', by: 'bottom' }, { do: 'scroll', by: 'bottom' }]);
+  expect(bottom.steps).toMatchObject([{ evidence: 'scroll_changed' }, { effect: 'confirmed' }]);
+  expect(bottom.steps[1].evidence).toBeUndefined();
+  const nested = await run('scroll-inside', [{ do: 'scroll', target: { role: 'region', name: 'List' }, by: 'page_down' }]);
+  expect(nested.steps).toMatchObject([{ evidence: 'scroll_changed' }]);
+  const top = await list.evaluate((el) => el.scrollTop);
+  expect(top).toBeGreaterThan(0);
+  expect(top).toBeLessThanOrEqual(140);
+  const limit = await run('scroll-limit', [{ do: 'scroll', by: 'page_down' }, { do: 'press', target: entry }]);
+  expect.soft(limit).toMatchObject({ status: 'stopped', reason: 'noop' });
+  expect.soft(statuses(limit)).toEqual(['failed', 'not_run']);
+  await page.close();
+});
