@@ -32,11 +32,11 @@ struct HandsFileTests {
         return folder
     }
 
-    private func wait(_ ready: () -> Bool) async throws {
+    private func wait(_ state: String = "application state", _ ready: () -> Bool) async throws {
         let end = Date().addingTimeInterval(6)
         while !ready(), Date() < end { try await Task.sleep(for: .milliseconds(50)) }
         let reached = ready()
-        try #require(reached, "Expected application state did not appear")
+        try #require(reached, "Expected \(state) did not appear")
     }
 
     private func key(_ name: String) -> JSONObject { ["do": "key", "key": name] }
@@ -106,7 +106,7 @@ struct HandsFileTests {
         let pid = reader.processIdentifier
         try #require(pid != writer)
         let expected = file.resolvingSymlinksInPath().standardizedFileURL.path
-        try await wait {
+        try await wait("saved document and exact text in the new process") {
             guard reader.isActive, let window = HandsAX.focusedWindow(pid: pid),
                   let raw = HandsAX.string(window, "AXDocument"),
                   let loaded = (raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : URL(string: raw)),
@@ -299,15 +299,24 @@ struct HandsFileTests {
             }
             return (destination, expanded)
         }
-        var lines = try await look(document)
-        if layout().expanded != expanded {
-            let disclosure = try #require(lines.first { $0.trimmingCharacters(in: .whitespaces).hasPrefix("disclosure ") })
-            try await run(document, [["do": "press", "target": try ref(disclosure)]])
-            try await Task.sleep(for: .milliseconds(550))
-            lines = try await look(document)
+        func inspectLayout() async throws -> [String] {
+            var lines = try await look(document)
+            if layout().expanded != expanded {
+                let disclosure = try #require(lines.first { $0.trimmingCharacters(in: .whitespaces).hasPrefix("disclosure ") })
+                try await run(document, [["do": "press", "target": try ref(disclosure)]])
+                try await wait("requested Save layout") { layout().expanded == expanded }
+                try await Task.sleep(for: .milliseconds(350))
+                lines = try await look(document)
+            }
+            print("Save layout", layout())
+            try #require(layout().expanded == expanded)
+            let hasSave = lines.contains { $0.contains("button \"Save\"") }
+            let hasCancel = lines.contains { $0.contains("button \"Cancel\"") }
+            let hasField = lines.contains { $0.contains("textbox") && $0.contains("focused") }
+            try #require(hasSave && hasCancel && hasField)
+            return lines
         }
-        print("Save layout", layout())
-        #expect(layout().expanded == expanded)
+        var lines = try await inspectLayout()
         let cancel = action == "cancel" || action == "escape"
         if !cancel, !layout().destination {
             let name = try #require(HandsAX.focusedElement(pid: pid))
@@ -323,35 +332,34 @@ struct HandsFileTests {
             let location = try await look(document)
             let focus = try #require(HandsAX.focusedElement(pid: pid))
             let children = HandsWindows.sheetElements(of: sheet)
-            print("Folder picker", "changed focus", !CFEqual(name, focus), "sheets", children.count,
-                  "in panel", HandsAX.isInside(focus, sheet), "role", HandsAX.node(focus)?.axRole ?? "none")
-            let keyWindow = HandsAX.focusedWindow(pid: pid)
-            print("Folder key", keyWindow.flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
-                  "same panel", keyWindow.map { CFEqual($0, sheet) } == true,
-                  "in key", keyWindow.map { HandsAX.isInside(focus, $0) } == true,
-                  "name indicates folder", HandsAX.node(focus)?.name.lowercased().contains("folder") == true,
-                  "identifier indicates folder", HandsAX.node(focus)?.identifier.lowercased().contains("folder") == true)
-            for child in children {
-                HandsAX.walk(child, budget: 0.25, maxNodes: 25) { node, _, _ in
-                    print("Picker control", node.axRole, node.name.lowercased().contains("folder"),
-                          node.identifier.lowercased().contains("folder"), node.focused)
-                    return node.axRole != "AXTable"
-                }
-            }
-            let changedField = !CFEqual(name, focus)
-            try #require(changedField)
+            try #require(children.count == 1 && !CFEqual(name, focus))
+            let picker = children[0]
             let entry = try #require(location.first { ($0.contains("textbox") || $0.contains("combobox")) && $0.contains("focused") })
             let path = folder.resolvingSymlinksInPath().path
-            try await run(document, [["do": "fill", "target": try ref(entry), "text": path]])
-            try await wait { HandsAX.string(focus, kAXValueAttribute) == path }
-            try await run(document, [key("Enter")])
+            let fill = try await run(document, [["do": "fill", "target": try ref(entry), "text": path]])
+            try await wait("exact folder path in the picker") { HandsAX.string(focus, kAXValueAttribute) == path }
+            try await Task.sleep(for: .milliseconds(450))
+            let active = HandsAX.focusedElement(pid: pid)
+            let samePicker = HandsAX.focusedWindow(pid: pid).map { CFEqual($0, picker) } == true
+            let sameField = active.map { CFEqual($0, focus) } == true
+            print("Folder entry", "same picker", samePicker, "same field", sameField,
+                  "active role", active.flatMap { HandsAX.node($0)?.axRole } ?? "none",
+                  "field focused", HandsAX.node(focus)?.focused == true,
+                  "in picker", HandsAX.isInside(focus, picker),
+                  "parent sheets", HandsWindows.sheetElements(of: document).count,
+                  "child sheets", HandsWindows.sheetElements(of: sheet).count)
+            try #require(fill.string("status") == "done" && samePicker && sameField)
+            let navigateResult = try await run(document, [key("Enter")])
+            let dispatch = try #require((navigateResult["steps"] as? [JSONObject])?.first)
+            try #require(dispatch.string("effect") == "sent")
             try await Task.sleep(for: .milliseconds(600))
-            print("Navigated panel", layout())
-            try await wait { layout().destination }
-            lines = try await look(document)
+            print("Navigated panel", layout(), "child sheets", HandsWindows.sheetElements(of: sheet).count)
+            try await wait("folder picker dismissal") { HandsWindows.sheetElements(of: sheet).isEmpty }
+            try await wait("selected folder in the Save panel") { layout().destination }
+            // Navigation can expand a compact panel. Check both the actual layout
+            // and selected destination again before the only Save press.
+            lines = try await inspectLayout()
         }
-        #expect(lines.contains { $0.contains("button \"Save\"") })
-        #expect(lines.contains { $0.contains("button \"Cancel\"") })
         let field = try #require(lines.first { $0.contains("textbox") && $0.contains("focused") })
         let nameField = try ref(field)
         if action == "escape" {
@@ -395,7 +403,7 @@ struct HandsFileTests {
                 #expect(values == [expected])
             }
         } else {
-            try await wait { (try? Data(contentsOf: targetFile)) == Data(sample.utf8) }
+            try await wait("exact saved file and bytes") { (try? Data(contentsOf: targetFile)) == Data(sample.utf8) }
             try #require(try String(contentsOf: targetFile, encoding: .utf8) == sample)
             try await verifyReopened(targetFile, original: app, text: sample)
             #expect(try Data(contentsOf: targetFile) == Data(sample.utf8))

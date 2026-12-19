@@ -511,6 +511,7 @@ struct HandsBrowserInputTests {
                                   "plan": ["target": target, "intent": "Edit the form", "finish": "none", "steps": [step]] as JSONObject])
                 let result = try await sink.next()
                 print("Native control", index, result.string("status"), result.string("reason"), receipt())
+                if index == 1 { #expect(result.string("status") == "done") }
                 if result.string("status") == "stopped" {
                     HandsAX.walk(window, budget: 0.6) { node, _, _ in
                         guard HandsMacExecutor.inWebArea(node.element), !node.secure,
@@ -527,6 +528,11 @@ struct HandsBrowserInputTests {
                 }
             }
             try await check("true|62|2027-05-16")
+            executor.receive(["id": "readback", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
+            let after = try await sink.next().string("outline")
+            #expect(after.components(separatedBy: "\n").contains {
+                $0.contains("slider \"Volume\"") && $0.contains("value=\"62\"")
+            })
         }
     }
 

@@ -3417,11 +3417,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                   CFEqual(active, bound.window) || CFEqual(active, sheet) || location.map({ CFEqual(active, $0) }) == true,
                   let owner = HandsAX.focusedElement(pid: bound.pid), CFEqual(owner, field),
                   HandsAX.isInside(field, location ?? sheet), HandsAX.pid(field) == bound.pid,
-                  let node = HandsAX.node(field), node.focused, !node.secure, !node.refuses,
-                  HandsAX.isInside(save, sheet), HandsAX.isInside(cancel, sheet),
-                  HandsAX.node(save)?.name == "Save", HandsAX.node(cancel)?.name == "Cancel" else { return false }
-            if let location { return Self.folderSheet(sheet).map { CFEqual($0, location) } == true }
-            return HandsWindows.sheetElements(of: sheet).isEmpty
+                  let node = HandsAX.node(field), node.focused, !node.secure, !node.refuses else { return false }
+            let nested = HandsWindows.sheetElements(of: sheet)
+            if let location {
+                // AppKit rebuilds the background panel as it displays path
+                // completions. Only the exact previously identified child and
+                // field may receive input. A new look must rebind Save afterwards.
+                return nested.count == 1 && CFEqual(nested[0], location) && CFEqual(active, location)
+                    && HandsAX.pid(location) == bound.pid && HandsWindows.sheetElements(of: location).isEmpty
+                    && ["textbox", "combobox"].contains(node.role)
+            }
+            return nested.isEmpty && HandsAX.isInside(save, sheet) && HandsAX.isInside(cancel, sheet)
+                && HandsAX.node(save)?.name == "Save" && HandsAX.node(cancel)?.name == "Cancel"
         }
     }
 
@@ -4685,9 +4692,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return after != before && after == formatted
     }
 
-    /// The renderer may publish the full text after its last input notification.
+    /// Web content and remote panels can publish text after their last input notification.
     /// Observe only the original field and editor, without replaying any input.
-    private func settledWebEdit(_ field: AXUIElement, editor: AXUIElement, bound: Bound, settle: HandsSettle,
+    private func settledEdit(_ field: AXUIElement, editor: AXUIElement, bound: Bound, settle: HandsSettle,
                                 expected: String, before: String?, formatted: String?) -> String? {
         let pauses = gate.observe().pauses
         let end = ProcessInfo.processInfo.systemUptime + 0.5
@@ -4838,7 +4845,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         settle.wait(quiet: quiet)
         guard readyForInput(element, bound) else { return focusFailure(bound, "Focus changed during typing. Check the result.") }
         if let expected {
-            let after = web ? settledWebEdit(element, editor: element, bound: bound, settle: settle,
+            let after = web ? settledEdit(element, editor: element, bound: bound, settle: settle,
                                             expected: expected, before: before, formatted: formatted) : Self.readBack(element)
             guard verifiedEdit(after, expected: expected, before: before, formatted: formatted) else {
                 return Outcome(status: "failed", stop: "fill_unverified")
@@ -4963,12 +4970,62 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return Outcome(effect: "confirmed", evidence: "value_changed", verification: "editor_only")
     }
 
-    /// Choose a single write path, then read the complete field back. An uncertain write
-    /// stops the plan without retrying. This verifies the editor, never a committed file.
+    /// Chromium can advertise a writable slider with zero for both limits and
+    /// ignore direct AX writes. Advance only after observing each previous change.
+    private func adjustSlider(_ node: HandsNode, from start: Double, to target: Double,
+                              bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+        let field = node.element
+        let stamp = gate.inputStamp
+        let pauses = gate.observe().pauses
+        let uncertain = Outcome(status: "failed", stop: "fill_unverified",
+                                detail: "Check the slider. It may have moved only part of the way.")
+        let increasing = target > start
+        guard canPost, let (code, flags) = HandsSynthetic.parse(increasing ? "ArrowUp" : "ArrowDown"),
+              keyboardWindow(bound), !HandsGuard.secureInputOn, gate.isRunning, !gate.recentInput,
+              gate.inputStamp == stamp, gate.observe().pauses == pauses else {
+            return focusFailure(bound)
+        }
+        _ = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        guard awaitFocus(field, bound: bound, settle: settle) != nil else { return focusFailure(bound) }
+        func value() -> Double? {
+            guard let observed = currentChoice(node, in: bound)?.valueText.flatMap(Double.init), observed.isFinite,
+                  readyForInput(field, bound), !gate.recentInput, gate.inputStamp == stamp,
+                  gate.observe().pauses == pauses else { return nil }
+            return observed
+        }
+        var previous = start
+        let deadline = ProcessInfo.processInfo.systemUptime + 4
+        for _ in 0..<128 {
+            guard let down = synthetic.key(code, down: true, flags: flags),
+                  let up = synthetic.key(code, down: false, flags: flags),
+                  value() == previous, ProcessInfo.processInfo.systemUptime < deadline else { return uncertain }
+            post(down, pid: bound.pid)
+            post(up, pid: bound.pid)
+            let until = min(deadline, ProcessInfo.processInfo.systemUptime + 0.3)
+            var next: Double
+            repeat {
+                settle.wait(quiet: 0.01, cap: 0.02)
+                guard let observed = value() else { return uncertain }
+                next = observed
+            } while next == previous && ProcessInfo.processInfo.systemUptime < until
+            if next == target {
+                settle.wait(quiet: quiet)
+                guard value() == target else { return uncertain }
+                return Outcome(effect: "confirmed", evidence: "value_changed", focus: field)
+            }
+            guard (increasing ? next > previous && next < target : next < previous && next > target),
+                  abs(target - next) >= abs(next - previous) else { return uncertain }
+            previous = next
+        }
+        return uncertain
+    }
+
     private func editableWindow(_ bound: Bound) -> Bool {
         bound.panel == nil ? HandsWindows.sheetElements(of: bound.window).isEmpty : keyboardWindow(bound)
     }
 
+    /// Choose a single write path and read it back without replaying uncertain
+    /// input. This verifies the editor, never a committed file.
     private func fill(_ text: String, into node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval,
                       formatted: String?) -> Outcome {
         let element = node.element
@@ -4988,10 +5045,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return Outcome(status: "failed", stop: "not_supported", detail: "Check the slider's range and current value.")
             }
             if before == value { return Outcome(effect: "confirmed") }
-            // Chromium can publish zero for both limits even with a nonzero
-            // current value. Never estimate a position from that empty range.
-            let unknownRange = web && low == 0 && high == 0 && before != 0
-            guard unknownRange || (low < high && low <= value && value <= high) else {
+            if web, low == 0, high == 0 {
+                return adjustSlider(current, from: before, to: value, bound: bound, settle: settle, quiet: quiet)
+            }
+            guard low < high, low <= value, value <= high else {
                 return Outcome(status: "failed", stop: "not_supported", detail: "Check the slider's range and current value.")
             }
             guard gate.isRunning, !gate.recentInput, editableWindow(bound), owns(element, in: bound) else { return focusFailure(bound) }
@@ -5035,8 +5092,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                   editableWindow(bound) else { return focusFailure(bound) }
             _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
             settle.wait(quiet: quiet)
-            guard owns(element, in: bound),
-                  verifiedEdit(Self.readBack(element), expected: text, before: before, formatted: formatted) else { return unverified }
+            if bound.panel != nil {
+                guard settledEdit(element, editor: element, bound: bound, settle: settle,
+                                  expected: text, before: before, formatted: formatted) != nil else { return unverified }
+            } else {
+                guard owns(element, in: bound),
+                      verifiedEdit(Self.readBack(element), expected: text, before: before, formatted: formatted) else { return unverified }
+            }
             var done = Outcome(effect: "confirmed", evidence: "value_changed")
             done.focus = element
             return done
@@ -5109,7 +5171,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         settle.wait(quiet: quiet)
         if let lost = lostFocus() { return lost }
         // Read back what the field now holds, every character of it.
-        let after = web ? settledWebEdit(element, editor: editor, bound: bound, settle: settle,
+        let after = web ? settledEdit(element, editor: editor, bound: bound, settle: settle,
                                          expected: text, before: readable, formatted: formatted) : Self.readBack(element)
         guard verifiedEdit(after, expected: text, before: readable, formatted: formatted) else { return unverified }
         var done = Outcome(effect: "confirmed", evidence: "value_changed")
