@@ -68,7 +68,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await expect(macTrack.locator('.keys')).toHaveText('⌃⇧A');
     const zipLink = install.getByRole('link', { name: 'Get the Chrome extension' });
     await expect(zipLink).toBeVisible();
-    await expect(install.locator('.chrome-setup')).toContainText('⌥⇧P');
+    await expect(install.locator('.chrome-setup')).toContainText('chrome://extensions/shortcuts');
     await expect(macTrack).toContainText('Pair Browser');
     const macCursor = await macTrack.locator('a[href^="cursor:"]').getAttribute('href');
     expect(JSON.parse(atob(new URL(macCursor!).searchParams.get('config')!)).command).toContain('Foveo.app');
@@ -85,7 +85,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await expect(install.locator('.cli-setup a[href^="cursor:"]')).toHaveAttribute('href', /name=foveo/);
     await expect(install.locator('.cli-setup a[href^="cursor:"]')).not.toHaveAttribute('href', /Foveo\.app/);
     const pairStatus = install.locator('.chrome-setup .status');
-    await expect(pairStatus).toHaveText('Press Alt+Shift+P on this page to check');
+    await expect(pairStatus).toHaveText('Try Pin Mode on this page');
     await install.screenshot({ path: test.info().outputPath('first-copy.png'), animations: 'disabled' });
     const download = page.waitForEvent('download');
     await zipLink.click();
@@ -226,7 +226,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await pairClosed;
     expect((await exited)[0]).toBe(0);
     expect(output).toMatch(/reload Cursor/i);
-    expect(output.includes(process.platform === 'darwin' ? 'Option+Shift+P' : 'Alt+Shift+P')).toBe(true);
+    expect(output).toContain('Start Pin Mode');
 
     // The configuration written by init must point to the source build.
     const entry = JSON.parse(readFileSync(join(temp, '.cursor', 'mcp.json'), 'utf8')).mcpServers.foveo;

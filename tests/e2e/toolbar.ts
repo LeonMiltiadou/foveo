@@ -1,12 +1,8 @@
 import { writeFileSync } from 'node:fs';
 import { test, expect, type CDPSession } from '@playwright/test';
 
-// Chrome hosts the toolbar popup outside the tab list. Inspect that actual view
-// so a tall test tab cannot hide a scrollbar or a clipped final button.
-export async function inspectPopup(cdp: CDPSession, extensionId: string) {
-  const { targetInfos } = await cdp.send('Target.getTargets');
-  const target = targetInfos.find(t => t.url === `chrome-extension://${extensionId}/popup.html`)!;
-  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: target.targetId });
+async function attach(cdp: CDPSession, targetId: string) {
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId });
   let id = 0;
   async function send(method: string, params = {}) {
     const requestId = ++id;
@@ -25,6 +21,26 @@ export async function inspectPopup(cdp: CDPSession, extensionId: string) {
     await cdp.send('Target.sendMessageToTarget', { sessionId, message });
     return reply;
   }
+  return { send, detach: () => cdp.send('Target.detachFromTarget', { sessionId }) };
+}
+
+// Pause the real worker as in DevTools. The popup must handle unanswered
+// messages without treating an unresponsive worker as a lost pairing.
+export async function pauseWorker(cdp: CDPSession, extensionId: string) {
+  const { targetInfos } = await cdp.send('Target.getTargets');
+  const target = targetInfos.find(t => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${extensionId}/`))!;
+  const { send, detach } = await attach(cdp, target.targetId);
+  await send('Debugger.enable');
+  await send('Debugger.pause');
+  return detach;
+}
+
+// Chrome hosts the toolbar popup outside the tab list. Inspect that actual view
+// so a tall test tab cannot hide a scrollbar or a clipped final button.
+export async function inspectPopup(cdp: CDPSession, extensionId: string) {
+  const { targetInfos } = await cdp.send('Target.getTargets');
+  const target = targetInfos.find(t => t.url === `chrome-extension://${extensionId}/popup.html`)!;
+  const { send } = await attach(cdp, target.targetId);
   async function evaluate(expression: string) {
     const response = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (response.exceptionDetails) throw new Error('Popup interaction failed');

@@ -238,11 +238,20 @@ test('a visitor with no client can copy, pair the released CLI and upgrade witho
     const response = await fetch(url + 'foveo-extension.zip');
     expect(response.ok).toBe(true);
     fs.writeFileSync(zip, Buffer.from(await response.arrayBuffer()));
-    fs.mkdirSync(unpacked);
-    if (process.platform === 'win32') execFileSync('tar.exe', ['-xf', zip, '-C', unpacked]);
-    else execFileSync('unzip', ['-q', zip, '-d', unpacked]);
+    // A release rehearsal can start with the actual previous unpacked download.
+    // CI uses the built site ZIP for both phases and needs no live website.
+    const previous = process.env.FOVEO_E2E_PREVIOUS_EXTENSION_DIR;
 
     for (const [phase, pkg] of [['released', 'foveo@0.1.2'], ['candidate', candidate]]) {
+      if (phase === 'released' && previous) {
+        fs.cpSync(previous, unpacked, { recursive: true });
+      } else if (phase === 'released' || previous) {
+        // Preserve the unpacked path and profile so Chrome keeps the extension ID and pairing.
+        fs.rmSync(unpacked, { recursive: true, force: true });
+        fs.mkdirSync(unpacked);
+        if (process.platform === 'win32') execFileSync('tar.exe', ['-xf', zip, '-C', unpacked]);
+        else execFileSync('unzip', ['-q', zip, '-d', unpacked]);
+      }
       const cwd = path.join(temp, phase);
       fs.mkdirSync(cwd);
       fs.writeFileSync(path.join(cwd, 'package.json'), '{"private":true}');
@@ -315,6 +324,23 @@ test('a visitor with no client can copy, pair the released CLI and upgrade witho
         expect(report.text).toContain(note);
         expect(image.mimeType).toBe('image/png');
         expect(parsePngDimensions(Buffer.from(image.data, 'base64'))).toEqual(page.viewportSize());
+        if (phase === 'candidate') {
+          await expect(page.locator('.fvo-dock')).toBeHidden();
+          await serviceWorker.evaluate(() => chrome.action.openPopup());
+          const popup = await inspectPopup(tab, extensionId);
+          const status = () => popup.evaluate('document.querySelector("#status-badge").textContent');
+          await expect.poll(status, { timeout: 5000 }).toBe('Hub ready');
+          await expect.poll(() => popup.evaluate('document.querySelectorAll(".receipt-title").length')).toBe(2);
+          expect(await serviceWorker.evaluate(() => chrome.action.getTitle({}))).toBe('Foveo');
+          const shortcut = await serviceWorker.evaluate(async () =>
+            (await chrome.commands.getAll()).find(command => command.name === 'toggle-pin-mode')?.shortcut);
+          expect(await popup.evaluate('document.querySelector("#shortcut").textContent')).toBe(shortcut || '');
+          await popup.fits('upgraded');
+          await client.close();
+          await expect.poll(status).toBe('Hub offline');
+          expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(true);
+          await popup.fits('offline');
+        }
       } finally {
         await client.close();
         await browser.close();

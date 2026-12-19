@@ -1,4 +1,4 @@
-import { inspectPopup } from './toolbar.js';
+import { inspectPopup, pauseWorker } from './toolbar.js';
 import { test, expect } from '@playwright/test';
 import { join } from 'node:path';
 import {
@@ -25,7 +25,9 @@ test('Chrome action popup fits before and after setup', async () => {
     expect(await popup.evaluate('document.querySelector("#toggle-btn").hidden')).toBe(false);
     expect(await popup.evaluate('getComputedStyle(document.querySelector("#toggle-btn")).backgroundColor')).toBe('rgb(224, 82, 60)');
     const isMac = process.platform === 'darwin';
-    expect(await popup.evaluate('document.querySelector("#shortcut").textContent')).toBe(isMac ? '⌥⇧P' : 'Alt+Shift+P');
+    const key = await serviceWorker.evaluate(async () =>
+      (await chrome.commands.getAll()).find(command => command.name === 'toggle-pin-mode')?.shortcut);
+    await expect.poll(() => popup.evaluate('document.querySelector("#shortcut").textContent')).toBe(key || '');
     expect(await popup.evaluate('document.body.innerText')).toContain('Works now with Copy.');
     expect(await popup.evaluate('document.body.innerText')).toContain('No account, no upload.');
     await popup.fits('unpaired');
@@ -100,6 +102,18 @@ test('Chrome action popup fits before and after setup', async () => {
     await waiting.evaluate('document.querySelector("#retry-btn").click()');
     await expect.poll(() => waiting.evaluate('document.querySelector("#retry-btn").textContent')).toBe('Retry');
     await waiting.fits('waiting');
+    const resume = await pauseWorker(cdp, extensionId);
+    try {
+      await waiting.evaluate('document.querySelector("#retry-btn").click()');
+      await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent'),
+        { timeout: 6500 }).toBe('Check failed');
+      expect(await waiting.evaluate('document.querySelector("#retry-btn").disabled')).toBe(false);
+      expect(await waiting.evaluate('document.querySelector("#config").hidden')).toBe(true);
+      expect(await waiting.evaluate('document.body.innerText')).toContain('Foveo didn’t respond.');
+      await waiting.fits('check-failed');
+    } finally {
+      await resume();
+    }
     daemon = await startBuiltDaemon({ homeDir: temp, storeDir: daemon.storeDir, port: daemon.port });
     await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent')).toBe('Hub ready');
     expect(await waiting.evaluate('document.querySelector("#offline-row").hidden')).toBe(true);
@@ -108,6 +122,54 @@ test('Chrome action popup fits before and after setup', async () => {
   } finally {
     await browser.close();
     await daemon.stop();
+    await app.close();
+    removeDirSafe(temp);
+  }
+});
+
+test('the popup follows shortcut changes made in Chrome and still starts without a shortcut', async () => {
+  const temp = makeTempDir('fvo-shortcuts-');
+  const app = await startSampleAppServer();
+  const browser = await launchChromiumWithExtension(temp);
+  try {
+    const { context, extensionId, serviceWorker } = browser;
+    const page = await context.newPage();
+    await page.goto(app.url);
+    const cdp = await context.newCDPSession(page);
+    const open = async () => {
+      await page.bringToFront();
+      await serviceWorker.evaluate(() => chrome.action.openPopup());
+      const popup = await inspectPopup(cdp, extensionId);
+      await expect.poll(() => popup.evaluate('document.querySelector("#toggle-btn").disabled')).toBe(false);
+      return popup;
+    };
+    const shortcut = () => serviceWorker.evaluate(async () =>
+      (await chrome.commands.getAll()).find(command => command.name === 'toggle-pin-mode')?.shortcut);
+    const initial = await open();
+    await initial.evaluate('document.querySelector("#settings-btn").click()');
+    const opened = context.waitForEvent('page');
+    await initial.evaluate('document.querySelector("#manage-shortcuts").click()');
+    const settings = await opened;
+    await expect(settings).toHaveURL('chrome://extensions/shortcuts');
+    const row = settings.locator('.command-entry').filter({ hasText: 'Toggle Foveo overlay' });
+    await row.getByRole('button', { name: /edit shortcut/i }).click();
+    await settings.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+Y' : 'Control+Shift+Y');
+    await expect.poll(shortcut).toMatch(/Y$/);
+    const assigned = await open();
+    await expect.poll(() => assigned.evaluate('document.querySelector("#shortcut").innerText')).toBe(await shortcut());
+    expect(await assigned.evaluate('document.querySelector("#shortcut").checkVisibility()')).toBe(true);
+    await assigned.fits('assigned');
+    await settings.bringToFront();
+    await row.locator('#clear').click();
+    await expect.poll(shortcut).toBe('');
+    const cleared = await open();
+    expect(await serviceWorker.evaluate(() => chrome.action.getTitle({}))).toBe('Foveo');
+    expect(await cleared.evaluate('document.querySelector("#shortcut").checkVisibility()')).toBe(false);
+    await cleared.fits('unassigned');
+    await cleared.evaluate('document.querySelector("#toggle-btn").click()');
+    await expect(page.locator('.fvo-dock')).toBeVisible();
+  } finally {
+    await browser.close();
     await app.close();
     removeDirSafe(temp);
   }

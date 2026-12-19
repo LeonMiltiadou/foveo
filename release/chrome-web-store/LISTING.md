@@ -31,7 +31,7 @@ Point at any web page, drop numbered pins or drag a region box, redact secrets b
 Foveo works in two modes out of the box:
 
 1. Standalone Copy (zero setup, no server required)
-Toggle Pin Mode with Alt+Shift+P (or from the toolbar icon), click any UI element or drag across a section, write a short note, and click Copy. Foveo copies the annotated screenshot and clean Markdown containing your numbered notes alongside the page URL, viewport dimensions, CSS selectors, computed styles, framework component hints (React, Vue, and Svelte), recent console errors, and failed request paths. Paste straight into Claude, ChatGPT, Cursor, Codex, Gemini, or a GitHub pull request.
+Open Foveo from the toolbar and choose Start Pin Mode, or use your assigned shortcut. Click any UI element or drag across a section, write a short note, and click Copy. Foveo copies the annotated screenshot and clean Markdown containing your numbered notes alongside the page URL, viewport dimensions, CSS selectors, computed styles, framework component hints (React, Vue, and Svelte), recent console errors, and failed request paths. Paste straight into Claude, ChatGPT, Cursor, Codex, Gemini, or a GitHub pull request.
 
 2. Live MCP Inbox (optional local or private bridge)
 Pair Chrome in one click with Foveo's open-source local MCP server (`npx foveo init`) or Foveo for Mac. Clicking Send composites your numbered pins and opaque redaction blocks onto PNG screenshots, saves an isolated batch (`#1`, `#2`, ...) to your local `~/.foveo` inbox, and copies a short pointer (`Check Foveo batch #1 (get_pins).`) to your clipboard. Your AI coding agent (Claude Code, Cursor, Codex, Gemini CLI, Windsurf, Claude Desktop, and more) reads the annotated PNGs and DOM diagnostics over MCP and turns your pins green as each item is resolved.
@@ -84,7 +84,7 @@ Allow developers and designers to pin visual notes and redact sensitive regions 
 
 #### `activeTab`
 ```text
-Used only when the user explicitly clicks the Foveo toolbar action or presses Alt+Shift+P to inspect the current tab and capture visible viewport screenshots (`chrome.tabs.captureVisibleTab`) for the user's annotated feedback batch. With Foveo Hands turned on, a screenshot is also taken when the user's paired agent asks to see the page; password and card fields are blacked out first. No passive background captures ever occur.
+Used only when the user explicitly clicks the Foveo toolbar action or uses their assigned Pin Mode shortcut to inspect the current tab and capture visible viewport screenshots (`chrome.tabs.captureVisibleTab`) for the user's annotated feedback batch. With Foveo Hands turned on, a screenshot is also taken when the user's paired agent asks to see the page; password and card fields are blacked out first. No passive background captures ever occur.
 ```
 
 #### `scripting`
