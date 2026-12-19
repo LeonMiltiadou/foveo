@@ -12,7 +12,7 @@ Requires **Node.js 20+**. For Chrome feedback without an agent, use **Copy**. To
 npx foveo init
 ```
 
-Setup adds a local MCP entry for detected agents (Claude Code, Codex, Gemini, Antigravity, Cursor, VS Code, Windsurf, Claude Desktop and Pi). Open the printed link in the Chrome profile with the extension within 5 minutes, then reload your agent. The hub starts by itself whenever your agent runs; check it any time with `foveo status`.
+Setup adds a local MCP entry for detected agents (Claude Code, Codex, Gemini, Antigravity, Cursor, VS Code, Windsurf, Claude Desktop and Pi). Open the printed link in the Chrome profile with the extension within 5 minutes, then reload your agent. The hub starts by itself whenever your agent runs; check it any time with `npx foveo status`. If no agents were detected, add the printed server entry in your client’s MCP settings first.
 
 If the link expires, run `npx foveo pair`.
 
@@ -42,6 +42,8 @@ node packages/mcp/dist/cli.js init --local --no-open
 
 ## Commands
 
+Check the CLI your agent actually runs with `--help`. If it lists `--version`, use `--version` or `-V` to print the package version without starting the bridge or changing the inbox. The published 0.1.2 CLI treats an unknown flag as a request to start MCP. Check the help output for specific features such as Hands, since a source build can share a release number.
+
 | Command | What it does |
 | --- | --- |
 | `npx foveo` | Start the stdio MCP server and localhost bridge (`127.0.0.1:47832`) |
@@ -50,7 +52,7 @@ node packages/mcp/dist/cli.js init --local --no-open
 | `npx foveo pair` | Print a short code, Mac link and local Chrome link |
 | `npx foveo devices` | List devices paired through Tailscale or chat, with creation and last use times |
 | `npx foveo revoke <deviceId>` | Disconnect one of those devices |
-| `npx foveo hands ...` | Configure and drive Foveo Hands (off by default, see below) |
+| `node packages/mcp/dist/cli.js hands ...` | Configure and drive Foveo Hands (off by default, see below) |
 | `npx foveo --daemon` | Run an HTTP-only bridge with Streamable HTTP MCP at `/mcp` |
 | `npx foveo --setup` | Print the private pairing token and manual configuration |
 | `npx foveo --print-token` | Print only the private pairing token |
@@ -161,12 +163,14 @@ Pass `--targets-url <base-url>` (or `FOVEO_TARGETS_URL`) and optional `--targets
 
 ## Hands (preview, off by default)
 
+The published 0.1.2 CLI predates Hands. For this preview, build the bridge and extension from the [same checkout](https://github.com/LeonMiltiadou/foveo#compatibility). Check that your agent runs that build, then look for `foveo hands` in its `--help` and **Hands** in the extension settings. A matching version number alone is insufficient.
+
 Hands lets an agent act on a page: it reads one compact outline, sends one plan of up to 15 steps, and Foveo runs it locally, stopping at the first surprise. Plans run inside an executor (the Chrome extension, shipping separately); the bridge only validates, applies your policy, relays and records. Everything here is generated from one file, [`hands/hands.schema.json`](hands/hands.schema.json).
 
 ```bash
-npx foveo hands config --enable          # writes ~/.foveo/hands.json (0600)
-npx foveo hands status
-npx foveo hands token create --scopes hands:read,hands:run --ttl 12h
+node packages/mcp/dist/cli.js hands config --enable          # writes ~/.foveo/hands.json (0600)
+node packages/mcp/dist/cli.js hands status
+node packages/mcp/dist/cli.js hands token create --scopes hands:read,hands:run --ttl 12h
 ```
 
 While Hands is on and `clients` is `mcp`, agents can call `hands_status`, `hands_look`, `hands_run`, `hands_stop` and `hands_end_session`. Only the person at the screen can resume a plan after taking over. Agents cannot approve their own plans. With Hands off, or with `clients: "driver-only"`, agents see only the Eyes tools.

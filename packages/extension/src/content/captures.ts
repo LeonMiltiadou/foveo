@@ -15,6 +15,8 @@ function matches(a: ViewPosition, b: ViewPosition, tolerance = 0): boolean {
 }
 
 export interface Snapshot {
+  href: string;
+  missed?: boolean;
   view: ViewPosition;
   image: Promise<string | undefined>;
 }
@@ -25,11 +27,16 @@ export function canReuse({ view }: Snapshot, pin: PlacedPin): boolean {
   return matches(view, pin, 40) && x >= 0 && y >= 0 && x < view.viewport.width && y < view.viewport.height;
 }
 
+// Cancelling a pin doesn't cancel a Chrome capture already in progress. Overlapping
+// captures must keep the overlay hidden until the last one has its pixels.
+const hiding = new WeakMap<HTMLElement, number>();
+
 // Keep unannotated pixels only in the isolated content script, as long as a pin
 // references this view. The service worker can sleep between placement and Send.
-export async function takeSnapshot(host: HTMLElement, view: ViewPosition): Promise<string | undefined> {
-  const sameView = () => !document.hidden && matches(currentView(), view);
+export async function takeSnapshot(host: HTMLElement, view: ViewPosition, aligned: () => boolean): Promise<string | undefined> {
+  const sameView = () => !document.hidden && matches(currentView(), view) && aligned();
   for (let attempt = 0; attempt < 2 && sameView(); attempt++) {
+    hiding.set(host, (hiding.get(host) ?? 0) + 1);
     host.setAttribute('data-capture', '');
     try {
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -40,7 +47,9 @@ export async function takeSnapshot(host: HTMLElement, view: ViewPosition): Promi
     } catch {
       return;
     } finally {
-      host.removeAttribute('data-capture');
+      const remaining = hiding.get(host)! - 1;
+      hiding.set(host, remaining);
+      if (!remaining) host.removeAttribute('data-capture');
     }
     // Chrome limits captureVisibleTab to two calls per second.
     await new Promise(resolve => setTimeout(resolve, 1050));

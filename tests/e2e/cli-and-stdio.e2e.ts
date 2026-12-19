@@ -220,7 +220,7 @@ test.describe('Real Built CLI (init/pair/flags) & Stdio MCP E2E', () => {
     const verbose = await runBuiltCli(['init', '--no-open', '--no-pair', '--verbose', '--port', String(port)], cliEnv);
     expect(verbose.stdout).toContain(`Server command: node ${MCP_CLI_PATH} --port ${port}`);
     // Colour only when asked for, and never when NO_COLOR is set.
-    const colored = await runBuiltCli(['status', '--port', String(port)], { ...cliEnv, FORCE_COLOR: '1' });
+    const colored = await runBuiltCli(['status', '--port', String(port)], { ...cliEnv, FORCE_COLOR: '1', NO_COLOR: undefined });
     expect(colored.stdout).toMatch(/\x1b\[/);
     const noColor = await runBuiltCli(['status', '--port', String(port)], { ...cliEnv, FORCE_COLOR: '1', NO_COLOR: '1' });
     expect(noColor.stdout).not.toMatch(/\x1b\[/);

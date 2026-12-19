@@ -55,14 +55,15 @@ function Hero() {
         <span className="l2">Your agent gets the code.</span>
       </h1>
       <p className="sub">Show exactly what you <em>mean</em>.</p>
-      <p className="lede">Pin, box or black out anything on a web page or your Mac screen. Your AI coding agent gets the component, selector, styles and a redacted screenshot, over MCP.</p>
+      <p className="lede">Pin a note on a web page or Mac screenshot. Black out private details, then copy the marked-up image or send it to your coding agent.</p>
 
       <div className="cta-row os-mac">
         <a className="btn btn-primary" href={macDownload}><I name="down"/>Download for Mac</a>
+        <a className="btn btn-ghost" href="#install"><I name="ext"/>Chrome extension</a>
         <a className="btn-link" href="#demo">Try it below<I name="arrow-dn"/></a>
       </div>
       <div className="cta-row os-linux">
-        <a className="btn btn-primary" href="#install"><I name="ext"/>Get Chrome &amp; CLI</a>
+        <a className="btn btn-primary" href="#install"><I name="ext"/>Get Foveo for Chrome</a>
         <a className="btn-link" href="#demo">Try it below<I name="arrow-dn"/></a>
       </div>
       <div className="cta-row os-mobile">
@@ -71,7 +72,7 @@ function Hero() {
       </div>
 
       <div className="trust os-mac"><span>macOS 14+</span><span>Universal</span><span>Signed &amp; Notarized</span><span>7 MB</span><span>Free &amp; open source</span></div>
-      <div className="trust os-linux"><span>Chrome extension</span><span>Node 20+</span><span>Local-only MCP</span><span>Linux, Windows &amp; macOS</span><span>Free &amp; open source</span></div>
+      <div className="trust os-linux"><span>No agent or Node.js required</span><span>Linux, Windows &amp; macOS</span><span>Free &amp; open source</span></div>
       <div className="trust os-mobile"><span>Foveo runs on your desktop</span><span>macOS, Linux &amp; Windows</span><span>Free &amp; open source</span></div>
     </div>
   </section>;

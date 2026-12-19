@@ -1,10 +1,33 @@
-import { inspectPopup } from './toolbar.js';
-import { test, expect } from '@playwright/test';
+import { inspectPopup, pauseWorker } from './toolbar.js';
+import { test, expect, type BrowserContext } from '@playwright/test';
 import { join } from 'node:path';
 import {
   getFreePort, launchChromiumWithExtension, makeTempDir, removeDirSafe,
   startBuiltDaemon, startSampleAppServer,
 } from './helpers.js';
+
+type Popup = Awaited<ReturnType<typeof inspectPopup>>;
+
+async function reachShortcuts(popup: Popup) {
+  const gear = 'Settings and shortcuts';
+  expect(await popup.accessible('button', gear)).toBe(true);
+  expect(await popup.evaluate('document.querySelector("#settings-btn").title')).toBe(gear);
+  if (!await popup.accessible('button', gear, true)) await popup.press('Tab');
+  expect(await popup.accessible('button', gear, true)).toBe(true);
+  await popup.press('Enter');
+  expect(await popup.accessible('heading', 'Settings')).toBe(true);
+  expect(await popup.accessible('button', 'Back', true)).toBe(true);
+  await popup.press('Tab');
+  expect(await popup.accessible('button', 'Keyboard shortcuts', true)).toBe(true);
+  expect(await popup.evaluate('document.querySelector("#setup details[open]") === null')).toBe(true);
+}
+
+async function openChromeShortcuts(context: BrowserContext, popup: Popup) {
+  await reachShortcuts(popup);
+  const [settings] = await Promise.all([context.waitForEvent('page'), popup.press('Enter', true)]);
+  await expect(settings).toHaveURL('chrome://extensions/shortcuts');
+  return settings;
+}
 
 test('Chrome action popup fits before and after setup', async () => {
   const temp = makeTempDir('fvo-popup-');
@@ -25,13 +48,23 @@ test('Chrome action popup fits before and after setup', async () => {
     expect(await popup.evaluate('document.querySelector("#toggle-btn").hidden')).toBe(false);
     expect(await popup.evaluate('getComputedStyle(document.querySelector("#toggle-btn")).backgroundColor')).toBe('rgb(224, 82, 60)');
     const isMac = process.platform === 'darwin';
-    expect(await popup.evaluate('document.querySelector("#shortcut").textContent')).toBe(isMac ? '⌥⇧P' : 'Alt+Shift+P');
+    const key = await serviceWorker.evaluate(async () =>
+      (await chrome.commands.getAll()).find(command => command.name === 'toggle-pin-mode')?.shortcut);
+    await expect.poll(() => popup.evaluate('document.querySelector("#shortcut").textContent')).toBe(key || '');
     expect(await popup.evaluate('document.body.innerText')).toContain('Works now with Copy.');
     expect(await popup.evaluate('document.body.innerText')).toContain('No account, no upload.');
     await popup.fits('unpaired');
-    await popup.evaluate('document.querySelector("#connect-link").click()');
+    await reachShortcuts(popup);
+    expect(await popup.evaluate('document.body.innerText')).toContain('Copy works without an agent.');
+    await popup.fits('standalone-settings');
+    await popup.press('Escape');
+    expect(await popup.accessible('button', 'Settings and shortcuts', true)).toBe(true);
+    await popup.press('Tab');
+    await popup.press('Tab');
+    expect(await popup.accessible('button', 'Connect an agent to send directly →', true)).toBe(true);
+    await popup.press('Enter');
     expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(false);
-    expect(await popup.evaluate('document.querySelector("#back-label").textContent')).toBe('Connect an agent');
+    expect(await popup.accessible('heading', 'Settings')).toBe(true);
     // Three plain choices. The Mac app option only shows on a Mac.
     expect(await popup.evaluate('document.querySelector("#opt-mac").hidden')).toBe(!isMac);
     expect(await popup.evaluate(isMac ? 'document.querySelector("#opt-mac").open' : 'document.querySelector("#opt-cli").open')).toBe(true);
@@ -39,10 +72,14 @@ test('Chrome action popup fits before and after setup', async () => {
       await popup.evaluate('document.querySelector("#opt-cli summary").click()');
       expect(await popup.evaluate('document.querySelector("#opt-cli").open')).toBe(true);
     }
-    expect(await popup.evaluate('document.querySelector(".setup-foot a").href')).toBe('https://usefoveo.com/#install');
+    expect(await popup.evaluate('document.querySelector(".settings-links a").href')).toBe('https://usefoveo.com/#install');
     expect(await popup.evaluate('document.body.innerText')).toContain('npx foveo init');
     expect(await popup.evaluate('document.querySelector("#cursor").href')).toContain('cursor://anysphere.cursor-deeplink/mcp/install?name=foveo');
     await popup.fits('connect');
+    expect(await popup.accessible('button', 'Back', true)).toBe(true);
+    await popup.press('Enter');
+    expect(await popup.accessible('button', 'Connect an agent to send directly →', true)).toBe(true);
+    await popup.press('Enter');
     await popup.evaluate('document.querySelector("#opt-cursor summary").click()');
     expect(await popup.evaluate('document.querySelector("#opt-cli").open')).toBe(false);
     await popup.fits('cursor');
@@ -71,9 +108,7 @@ test('Chrome action popup fits before and after setup', async () => {
     expect(['rgb(24, 163, 102)', 'rgb(50, 213, 131)', 'rgb(47, 168, 90)']).not.toContain(dot);
     expect(dot).toBe(await popup.evaluate('getComputedStyle(document.documentElement).color'));
     await popup.fits('connected');
-    await popup.evaluate('document.querySelector("#settings-btn").click()');
-    expect(await popup.evaluate('document.querySelector("#back-btn").hidden')).toBe(false);
-    expect(await popup.evaluate('document.querySelector("#back-label").textContent')).toBe('Connections');
+    await reachShortcuts(popup);
     expect(await popup.evaluate('document.querySelector("#main-view").hidden')).toBe(true);
     expect(await popup.evaluate('document.querySelector("#current").hidden')).toBe(false);
     await popup.fits('settings');
@@ -84,11 +119,13 @@ test('Chrome action popup fits before and after setup', async () => {
     await popup.evaluate('document.querySelector("#back-btn").click()');
     await popup.evaluate('document.querySelector("#settings-btn").click()');
     expect(await popup.evaluate('document.querySelector("#disconnect-btn").textContent')).toBe('Disconnect');
-    await popup.evaluate('document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))');
+    await popup.press('Escape');
     expect(await popup.evaluate('document.querySelector("#back-btn").hidden')).toBe(true);
     expect(await popup.evaluate('document.querySelector("#config").hidden')).toBe(true);
+    const shortcuts = await openChromeShortcuts(context, popup);
+    await shortcuts.close();
+    await page.bringToFront();
     await daemon.stop();
-    await popup.evaluate('window.close()');
     await expect.poll(async () => (await cdp.send('Target.getTargets')).targetInfos
       .some(t => t.url === `chrome-extension://${extensionId}/popup.html`)).toBe(false);
     await serviceWorker.evaluate(() => chrome.action.openPopup());
@@ -100,6 +137,18 @@ test('Chrome action popup fits before and after setup', async () => {
     await waiting.evaluate('document.querySelector("#retry-btn").click()');
     await expect.poll(() => waiting.evaluate('document.querySelector("#retry-btn").textContent')).toBe('Retry');
     await waiting.fits('waiting');
+    const resume = await pauseWorker(cdp, extensionId);
+    try {
+      await waiting.evaluate('document.querySelector("#retry-btn").click()');
+      await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent'),
+        { timeout: 6500 }).toBe('Check failed');
+      expect(await waiting.evaluate('document.querySelector("#retry-btn").disabled')).toBe(false);
+      expect(await waiting.evaluate('document.querySelector("#config").hidden')).toBe(true);
+      expect(await waiting.evaluate('document.body.innerText')).toContain('Foveo didn’t respond.');
+      await waiting.fits('check-failed');
+    } finally {
+      await resume();
+    }
     daemon = await startBuiltDaemon({ homeDir: temp, storeDir: daemon.storeDir, port: daemon.port });
     await expect.poll(() => waiting.evaluate('document.querySelector("#status-badge").textContent')).toBe('Hub ready');
     expect(await waiting.evaluate('document.querySelector("#offline-row").hidden')).toBe(true);
@@ -108,6 +157,49 @@ test('Chrome action popup fits before and after setup', async () => {
   } finally {
     await browser.close();
     await daemon.stop();
+    await app.close();
+    removeDirSafe(temp);
+  }
+});
+
+test('the popup follows shortcut changes made in Chrome and still starts without a shortcut', async () => {
+  const temp = makeTempDir('fvo-shortcuts-');
+  const app = await startSampleAppServer();
+  const browser = await launchChromiumWithExtension(temp);
+  try {
+    const { context, extensionId, serviceWorker } = browser;
+    const page = await context.newPage();
+    await page.goto(app.url);
+    const cdp = await context.newCDPSession(page);
+    const open = async () => {
+      await page.bringToFront();
+      await serviceWorker.evaluate(() => chrome.action.openPopup());
+      const popup = await inspectPopup(cdp, extensionId);
+      await expect.poll(() => popup.evaluate('document.querySelector("#toggle-btn").disabled')).toBe(false);
+      return popup;
+    };
+    const shortcut = () => serviceWorker.evaluate(async () =>
+      (await chrome.commands.getAll()).find(command => command.name === 'toggle-pin-mode')?.shortcut);
+    const settings = await openChromeShortcuts(context, await open());
+    const row = settings.locator('.command-entry').filter({ hasText: 'Toggle Foveo overlay' });
+    await row.getByRole('button', { name: /edit shortcut/i }).click();
+    await settings.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+Y' : 'Control+Shift+Y');
+    await expect.poll(shortcut).toMatch(/Y$/);
+    const assigned = await open();
+    await expect.poll(() => assigned.evaluate('document.querySelector("#shortcut").innerText')).toBe(await shortcut());
+    expect(await assigned.evaluate('document.querySelector("#shortcut").checkVisibility()')).toBe(true);
+    await assigned.fits('assigned');
+    await settings.bringToFront();
+    await row.locator('#clear').click();
+    await expect.poll(shortcut).toBe('');
+    const cleared = await open();
+    expect(await serviceWorker.evaluate(() => chrome.action.getTitle({}))).toBe('Foveo');
+    expect(await cleared.evaluate('document.querySelector("#shortcut").checkVisibility()')).toBe(false);
+    await cleared.fits('unassigned');
+    await cleared.evaluate('document.querySelector("#toggle-btn").click()');
+    await expect(page.locator('.fvo-dock')).toBeVisible();
+  } finally {
+    await browser.close();
     await app.close();
     removeDirSafe(temp);
   }

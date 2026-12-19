@@ -51,7 +51,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
       await expect(hero.getByRole('link', { name: 'Download for Mac' })).toHaveAttribute('href', macDmgUrl);
       await expect(hero).toContainText('7 MB');
     } else {
-      await expect(hero.getByRole('link', { name: 'Get Chrome & CLI' })).toHaveAttribute('href', '#install');
+      await expect(hero.getByRole('link', { name: 'Get Foveo for Chrome' })).toHaveAttribute('href', '#install');
     }
     await tryDemo(page);
 
@@ -66,22 +66,30 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await expect(macTrack).toContainText('Foveo-0.1.2.dmg · 7 MB · Universal · Notarized');
     await expect(macTrack).toContainText('Built-in local MCP hub - no Node or CLI required');
     await expect(macTrack.locator('.keys')).toHaveText('⌃⇧A');
-    await expect(macTrack.locator('summary')).toContainText('Chrome Web Store review pending');
-    await expect(macTrack.locator('details')).not.toHaveAttribute('open', '');
+    const zipLink = install.getByRole('link', { name: 'Get the Chrome extension' });
+    await expect(zipLink).toBeVisible();
+    await expect(install.locator('.chrome-setup')).toContainText('chrome://extensions/shortcuts');
+    await expect(macTrack).toContainText('Pair Browser');
     const macCursor = await macTrack.locator('a[href^="cursor:"]').getAttribute('href');
     expect(JSON.parse(atob(new URL(macCursor!).searchParams.get('config')!)).command).toContain('Foveo.app');
-    await install.screenshot({ path: test.info().outputPath('install-mac.png') });
+    await install.screenshot({ path: test.info().outputPath('install-mac.png'), animations: 'disabled' });
     await osSwitch.getByRole('button', { name: 'Linux / Windows' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-os', 'linux');
-    await expect(hero.getByRole('link', { name: 'Get Chrome & CLI' })).toBeVisible();
-    await expect(install).toContainText('Copy works on its own, no pairing');
-    await expect(install).toContainText('Chrome Web Store review pending');
+    await expect(hero.getByRole('link', { name: 'Get Foveo for Chrome' })).toBeVisible();
+    await expect(install).toContainText('No account, Node.js or agent needed for Copy');
+    await expect(install).not.toContainText('review pending');
+    await expect(install.getByText('Load unpacked', { exact: true })).toBeVisible();
+    await expect(install.getByText('Copied prompt + screenshot', { exact: true })).toBeVisible();
+    await expect(install.getByText(/Hands needs matching source builds/)).toBeVisible();
+    await expect(install.locator('.cmd')).toBeHidden();
     await expect(install.locator('.cli-setup a[href^="cursor:"]')).toHaveAttribute('href', /name=foveo/);
     await expect(install.locator('.cli-setup a[href^="cursor:"]')).not.toHaveAttribute('href', /Foveo\.app/);
-    const pairStatus = install.locator('.cli-setup .status');
-    await expect(pairStatus).toHaveText('Press Alt+Shift+P on this page to check');
+    const pairStatus = install.locator('.chrome-setup .status');
+    await expect(pairStatus).toHaveText('Try Pin Mode on this page');
+    await install.screenshot({ path: test.info().outputPath('first-copy.png'), animations: 'disabled' });
     const download = page.waitForEvent('download');
-    await page.getByRole('link', { name: 'Get the Chrome extension' }).click();
+    await zipLink.click();
+    await expect(install.locator('.step.ok')).toHaveCount(0);
     const zip = join(temp, 'download.zip');
     const extension = await download;
     expect(new URL(extension.url()).pathname).toBe('/foveo-extension.zip');
@@ -118,7 +126,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     const copyPrompt = dock.getByRole('button', { name: 'Copy', exact: true });
     await expect(copyPrompt).toBeVisible();
     // The page notices the real extension's toolbar and ticks off step 1.
-    await expect(pairStatus).toHaveText('Extension detected · not paired yet');
+    await expect(pairStatus).toHaveText('Extension detected · Copy is ready');
     await expect(page.locator('[data-tool="pin"]')).toHaveAttribute('aria-pressed', 'true');
     // Dragging in Pin draws a region; Esc on the fresh region drops it.
     await page.mouse.move(80, 220);
@@ -133,6 +141,11 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     const input = page.locator('#foveo-root').getByRole('textbox', { name: 'Pin note' });
     await input.fill('Make the full Checkout label visible.');
     await input.press('Enter');
+    // Copy before scrolling off the captured page. Switching views during
+    // Chrome's capture can legitimately yield a text-only clipboard.
+    await copyPrompt.click();
+    await expect(page.locator('.fvo-toast')).toHaveText('Copied prompt + screenshot');
+    await expect.poll(() => page.evaluate(async () => (await navigator.clipboard.read())[0].types)).toContain('image/png');
     // A pin's screenshot is taken from the view it was dropped in; remember it for the send later.
     const checkoutView = await page.evaluate(() => scrollY);
     await page.locator('h1').click({ position: { x: 10, y: 5 } });
@@ -159,11 +172,13 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
     await expect.poll(clipboard).toContain('#checkout');
     expect(await clipboard()).toContain('Make the full Checkout label visible.');
-    await expect(page.locator('.fvo-toast')).toHaveText(/^Copied prompt/);
+    await expect(page.locator('.fvo-toast')).toHaveText('Copied prompt + screenshot');
     await expect(page.locator('#foveo-root')).toHaveCSS('opacity', '1');
     await page.screenshot({ path: test.info().outputPath('standalone.png'), animations: 'disabled' });
     await page.locator('.fvo-done-btn').click();
 
+    await install.getByText('Optional · Send directly to a coding agent').click();
+    await expect(install.getByText(/No agent detected/)).toBeVisible();
     await expect(install).toContainText('Node.js 20');
     await expect(install.getByRole('link', { name: 'foveo', exact: true })).toHaveAttribute('href',
       'https://www.npmjs.com/package/foveo');
@@ -175,10 +190,10 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     expect(copied).toBe('npx foveo init');
     expect(await install.locator('.cmd pre').textContent()).toBe(copied);
     const initArgs = [cli, 'init', '--local', '--no-open'];
-    await install.screenshot({ path: test.info().outputPath('install.png') });
+    await install.screenshot({ path: test.info().outputPath('install.png'), animations: 'disabled' });
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await install.screenshot({ path: test.info().outputPath('install-mobile.png') });
+    await install.screenshot({ path: test.info().outputPath('install-mobile.png'), animations: 'disabled' });
 
     // Test the branch's sources, not a second download of the older main branch.
     // No prebuilt CLI, node_modules or Git checkout in the visitor's folder.
@@ -211,7 +226,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await pairClosed;
     expect((await exited)[0]).toBe(0);
     expect(output).toMatch(/reload Cursor/i);
-    expect(output.includes(process.platform === 'darwin' ? 'Option+Shift+P' : 'Alt+Shift+P')).toBe(true);
+    expect(output).toContain('Start Pin Mode');
 
     // The configuration written by init must point to the source build.
     const entry = JSON.parse(readFileSync(join(temp, '.cursor', 'mcp.json'), 'utf8')).mcpServers.foveo;
@@ -223,6 +238,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     // Paired, but the hub only runs while an agent has it open: Send becomes Connect agent, Copy still works.
     const sendBtn = page.locator('.fvo-send-btn');
     await expect(sendBtn).toHaveText('Connect agent');
+    await expect(pairStatus).toHaveText('Hub offline · Copy still works');
     const fallback = dock.getByRole('button', { name: 'Copy', exact: true });
     await expect(fallback).toBeVisible();
     await sendBtn.click();

@@ -34,10 +34,6 @@ export function paint(enabled = colorEnabled()): Paint {
 
 export const SYMBOL = { mark: '◆', ok: '✔', skip: '–', fail: '✖', on: '●', off: '○', arrow: '→' } as const;
 
-export function shortcutLabel(platform: NodeJS.Platform = process.platform): string {
-  return platform === 'darwin' ? '⌥⇧P' : 'Alt+Shift+P';
-}
-
 // Visible width, ignoring colour codes.
 function width(text: string): number {
   return [...text.replace(/\x1b\[[\d;]*m/g, '')].length;

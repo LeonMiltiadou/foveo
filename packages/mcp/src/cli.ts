@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { probeExistingBridge, requestPairCodeFromRunningBridge, requestPairNonceFromRunningBridge, startBridge, type BridgeHandle } from './bridge.js';
 import {
   BRIDGE_HOST,
   DEFAULT_PORT,
+  SERVER_VERSION,
   getRuntimePaths,
   readValidConfig,
   loadOrCreateConfig,
@@ -15,7 +17,7 @@ import {
   resolveTargetsUrl,
 } from './config.js';
 import { configuredAgents, configureAgents, formatInitSummary, installedSkills, nextAgentLabel, openUrlInBrowser, serverEntry, upsertCodexTomlText } from './init.js';
-import { box, header, pad, paint, shortcutLabel, SYMBOL } from './terminal.js';
+import { box, header, pad, paint, SYMBOL } from './terminal.js';
 import { DEFAULT_CODE_TTL_MS, DEFAULT_PAIR_TTL_MS, isSourceCheckout, pairCommand, pairingTarget, PairingManager } from './pairing.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -46,7 +48,8 @@ function printHelp(): void {
       '  foveo --daemon        Run persistent HTTP bridge + Streamable HTTP /mcp endpoint (no stdio)',
       '  foveo --setup         Print pairing token and manual MCP config snippets',
       '  foveo --print-token   Print only the local pairing token',
-      '  foveo --help          Show this help message',
+      '  foveo --version, -V   Print the CLI package version and exit',
+      '  foveo --help, -h      Show this help message',
       '',
       'Init / Pair flags:',
       '  --dry-run                         Show detected agents and planned edits without writing files',
@@ -370,7 +373,7 @@ async function main(): Promise<void> {
       `  ${ok ? p.emerald(SYMBOL.on) : warn ? p.coral(SYMBOL.off) : p.dim(SYMBOL.off)} ${pad(p.dim(label), 10)}${pad(p.bold(value), 14)}${p.dim(detail)}`;
     const next = !config ? 'run npx foveo init'
       : stats.openBatchCount ? 'ask your agent to “check my Foveo pins”'
-      : `press ${shortcutLabel()} on any page to pin something`;
+      : 'open Foveo in Chrome and choose Start Pin Mode';
     process.stdout.write([
       header(p, 'Foveo', 'status'),
       '',
@@ -426,9 +429,9 @@ async function main(): Promise<void> {
       port,
       noOpen,
     });
-    // End on one next step: the agent to reload and the shortcut to press.
+    // End on one next step: the agent to reload and the Chrome action to use.
     const agent = nextAgentLabel(results);
-    const then = agent ? `reload ${agent}, then press ${shortcutLabel()} on any page` : `press ${shortcutLabel()} on any page`;
+    const then = `${agent ? `reload ${agent}, then ` : ''}open Foveo in Chrome and choose Start Pin Mode`;
     if (paired === 'paired') {
       process.stdout.write(`\n${p.emerald(SYMBOL.ok)} Paired Chrome ${p.dim('·')} ${then[0].toUpperCase() + then.slice(1)}\n${hubNote}\n`);
     } else if (paired === 'shown') {
@@ -438,10 +441,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  const { config, paths } = loadOrCreateConfig();
-
   if (subcommand === 'pair') {
     const target = getFlagValues(args, '--url').at(-1);
+    const { config, paths } = loadOrCreateConfig();
     // A server-side browser must not consume the temporary bridge before the remote device pairs.
     const noOpen = args.includes('--no-open') || target !== undefined;
     const ok = await runPairFlow({
@@ -455,28 +457,42 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (args.includes('--print-token')) {
+  // No arguments means stdio MCP. Reject typos before creating an inbox or
+  // starting a server, while leaving subcommands to parse their own options.
+  const { values } = parseArgs({
+    args,
+    options: {
+      version: { type: 'boolean', short: 'V' },
+      daemon: { type: 'boolean' },
+      setup: { type: 'boolean' },
+      'print-token': { type: 'boolean' },
+      port: { type: 'string' },
+      'public-url': { type: 'string' },
+      'targets-url': { type: 'string' },
+      'targets-token': { type: 'string' },
+    },
+  });
+  if (values.version) {
+    process.stdout.write(SERVER_VERSION + '\n');
+    return;
+  }
+
+  const { config, paths } = loadOrCreateConfig();
+  if (values['print-token']) {
     process.stdout.write(`${config.token}\n`);
     return;
   }
 
-  if (args.includes('--setup')) {
+  if (values.setup) {
     printSetup(config.token, port, paths.configPath);
     return;
   }
 
-  const targetsUrlValues = getFlagValues(args, '--targets-url');
-  const targetsTokenValues = getFlagValues(args, '--targets-token');
-  const targetsUrl = resolveTargetsUrl(
-    targetsUrlValues.length > 0 ? targetsUrlValues[targetsUrlValues.length - 1] : undefined,
-  );
-  const targetsToken = resolveTargetsToken(
-    targetsTokenValues.length > 0 ? targetsTokenValues[targetsTokenValues.length - 1] : undefined,
-  );
-
-  const rawUrl = getFlagValues(args, '--public-url').at(-1) ?? process.env.FOVEO_PUBLIC_URL;
+  const targetsUrl = resolveTargetsUrl(values['targets-url']);
+  const targetsToken = resolveTargetsToken(values['targets-token']);
+  const rawUrl = values['public-url'] ?? process.env.FOVEO_PUBLIC_URL;
   const publicUrl = rawUrl === undefined ? undefined : pairingTarget(rawUrl);
-  if (args.includes('--daemon')) {
+  if (values.daemon) {
     await runDaemon({
       publicUrl,
       port,
@@ -678,6 +694,11 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
+  if (typeof err?.code === 'string' && err.code.startsWith('ERR_PARSE_ARGS_')) {
+    process.stderr.write('[foveo] Invalid command or option. Run foveo --help for usage.\n');
+    process.exitCode = 1;
+    return;
+  }
   process.stderr.write(`[foveo] Fatal error: ${err instanceof Error ? err.message : String(err)}\n`);
   process.exit(1);
 });

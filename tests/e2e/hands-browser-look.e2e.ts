@@ -348,3 +348,93 @@ for (const change of ['transient password', 'shadow attachment', 'animated field
     await page.close();
   });
 }
+
+test('full detail recovers the end of Notes and exact checks still compare the entire field', async () => {
+  const page = await openLab(rig, 'form.html');
+  const field = page.locator('[name=notes]');
+  const note = 'Keep  both lines "as is"\\n\nOrder 7201 🧩 [g1:e9] TAIL';
+  await field.fill(note);
+  const compact = await tool(rig, 'hands_look');
+  const scope = refFor(compact.text, /textbox "Notes"/);
+  expect(compact.text).not.toContain('TAIL');
+  expect(compact.text).toContain('(truncated)');
+  const full = await tool(rig, 'hands_look', { scope, detail: 'full' });
+  expect(full.text).toContain('TAIL');
+  expect(compact.json.truncated).toBe(true);
+  expect(full.json.truncated).toBeFalsy();
+  expect(full.text).not.toContain('[g1:e9]');
+  await field.screenshot({ path: test.info().outputPath('readback-field.png') });
+  const read = JSON.parse(full.text.split(' value=')[1].match(/^"(?:\\.|[^"\\])*"/)![0]);
+  expect(read).toBe(await field.inputValue());
+  for (const value of [note.slice(0, -4), note.replace('\n', ' '), read]) {
+    const result = await tool(rig, 'hands_run', {
+      intent: 'Check the whole note', request_id: crypto.randomUUID(),
+      steps: [{ do: 'assert', expect: { target: { role: 'textbox', name: 'Notes' }, value, match: 'exact', within_ms: 0 } }],
+    });
+    expect(result.json.status).toBe(value === note ? 'done' : 'stopped');
+    expect(result.json.context ?? '').not.toContain('TAIL');
+  }
+  await page.close();
+});
+
+test('field previews keep whole graphemes, complete JSON escapes and an honest outline budget', async () => {
+  const page = await openLab(rig, 'form.html');
+  const field = page.locator('[name=notes]');
+  for (const [detail, limit] of [['compact', 40], ['full', 2000]] as const) {
+    for (const cluster of ['🧩', 'e\u0301', '👩‍💻']) {
+      const prefix = 'x'.repeat(limit - 1);
+      await field.fill(prefix + cluster + 'END');
+      const look = await tool(rig, 'hands_look', { find: 'Notes', detail });
+      expect(look.json.truncated).toBe(true);
+      expect(look.text).toContain('value=' + JSON.stringify(prefix) + ' (truncated)');
+      expect(look.text).not.toContain('END');
+    }
+    await field.fill('x'.repeat(limit));
+    const exact = await tool(rig, 'hands_look', { find: 'Notes', detail });
+    expect(exact.json.truncated).toBeFalsy();
+    expect(exact.text).toContain('value=' + JSON.stringify('x'.repeat(limit)));
+  }
+  const scope = refFor((await tool(rig, 'hands_look')).text, /textbox "Notes"/);
+  const long = '["\\]'.repeat(1000);
+  await field.fill(long);
+  for (const narrow of [{ scope }, { find: 'Notes' }]) {
+    const look = await tool(rig, 'hands_look', { ...narrow, detail: 'full', max_tokens: 200 });
+    const outline = look.text.split('\n\n')[1];
+    expect(outline.length).toBeLessThanOrEqual(800);
+    expect(look.json.truncated, outline).toBe(true);
+    const prefix = JSON.parse(outline.split(' value=')[1].split(' (truncated)')[0]);
+    expect(prefix.length).toBeGreaterThan(40);
+    expect(long.startsWith(prefix)).toBe(true);
+  }
+  await page.close();
+});
+
+test('frame readback distinguishes omitted lines from short values and never expands protected fields', async () => {
+  const page = await openLab(rig, 'widgets.html');
+  const frame = page.frameLocator('iframe');
+  const question = 'Question with punctuation, spacing and a suffix [g2:e7]';
+  await frame.locator('[name=question]').fill(question);
+  const compact = await tool(rig, 'hands_look');
+  const scope = refFor(compact.text, /textbox "Question"/);
+  expect(compact.json.truncated).toBe(true);
+  const omitted = await tool(rig, 'hands_look', { max_tokens: 200 });
+  expect(omitted.json.partial).toBe(true);
+  expect(omitted.text).not.toContain('textbox "Question"');
+  expect(omitted.json.truncated).toBeFalsy();
+  const full = await tool(rig, 'hands_look', { scope, detail: 'full' });
+  expect(full.json.truncated).toBeFalsy();
+  expect(full.text).not.toContain('[g2:e7]');
+  expect(JSON.parse(full.text.split(' value=')[1].split('\n')[0])).toBe(question);
+  const protectedRef = refFor(compact.text, /textbox "Verification code"/);
+  for (const args of [{ scope: protectedRef }, {}]) {
+    const check = await tool(rig, 'hands_look', { ...args, detail: 'full' });
+    expect(check.text).toContain('secure field: value hidden');
+    expect(JSON.stringify(check.raw)).not.toContain(rig.canary);
+  }
+  await page.goto(rig.lab.url('secure.html'));
+  const checkout = await tool(rig, 'hands_look', { detail: 'full' });
+  expect(checkout.text).toContain('secure field: value hidden');
+  expect(JSON.stringify(checkout.raw)).not.toContain(rig.canary);
+  expect(rig.pageErrors).toEqual([]);
+  await page.close();
+});

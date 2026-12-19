@@ -267,7 +267,7 @@ test.describe('Real Chromium + Unpacked MV3 Extension + Live MCP Daemon E2E', ()
     await pairPage.goto(pairUrl, { waitUntil: 'domcontentloaded' });
     await expect(pairPage.locator('#fvo-pair-root')).toHaveAttribute('data-state', 'paired');
     await expect(pairPage.locator('#fvo-pair-title')).toHaveText('Paired.');
-    await expect(pairPage.locator('#fvo-pair-message')).toContainText('on any page');
+    await expect(pairPage.locator('#fvo-pair-message')).toContainText('Start Pin Mode');
     await pairPage.screenshot({ path: test.info().outputPath('paired.png') });
     const strippedHash = await pairPage.evaluate(() => window.location.hash);
     expect(strippedHash).toBe('');

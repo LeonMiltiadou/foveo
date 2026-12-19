@@ -8,7 +8,5 @@ export const setupCommand = 'npx foveo init';
 export const siteUrl = 'https://usefoveo.com/';
 export { extensionZip };
 
-// The real shortcuts: Capture & Pin is registered in apps/mac/Sources/FoveoKit/HotKeys.swift,
-// Pin Mode in the extension manifest's commands.
+// Capture & Pin is registered in apps/mac/Sources/FoveoKit/HotKeys.swift.
 export const macShortcut = ['⌃', '⇧', 'A'];
-export const chromeShortcut = { mac: '⌥⇧P', other: 'Alt+Shift+P' };

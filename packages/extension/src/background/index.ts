@@ -11,7 +11,7 @@ import {
 } from '../shared/types';
 import { normalizeServerUrl, parseServerUrl } from '../shared/url';
 import { compositeAnnotatedScreenshot, stackScreenshots } from './compositor';
-import { connectHands, handsState, initHands, setHandsEnabled, stopActivePlan } from './hands';
+import { connectHands, handsDelay, handsState, initHands, setHandsEnabled, stopActivePlan } from './hands';
 
 const STORAGE_KEY = 'foveoSettings';
 // Generous enough for a Tailscale link still waking up with the Mac, short enough that the popup never hangs.
@@ -197,12 +197,20 @@ async function fetchBridgeTargets(): Promise<BridgeTargetsResult> {
 async function captureViewport(tab?: chrome.tabs.Tab) {
   if (!tab?.id) return;
   const isActive = async () => (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0]?.id === tab.id;
-  if (!await isActive()) return;
+  // Switching away and back can pass both active-tab checks with another tab's pixels.
+  let switched = false;
+  const onActivated = (info: chrome.tabs.TabActiveInfo) => {
+    if (info.windowId === tab.windowId) switched = true;
+  };
+  chrome.tabs.onActivated.addListener(onActivated);
   try {
+    if (!await isActive() || switched) return;
     const rawDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
-    if (await isActive()) return { rawDataUrl };
+    if (await isActive() && !switched) return { rawDataUrl };
   } catch (error) {
-    return { retry: String(error).includes('MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND') };
+    return { retry: !switched && String(error).includes('MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND') };
+  } finally {
+    chrome.tabs.onActivated.removeListener(onActivated);
   }
 }
 
@@ -611,6 +619,10 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         sendResponse({ ok: true });
         return;
       }
+
+      case 'HANDS_DELAY':
+        sendResponse(await handsDelay(sender, message.ms));
+        return;
 
       case 'HANDS_STATE':
         sendResponse(await handsState());

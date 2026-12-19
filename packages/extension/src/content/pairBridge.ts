@@ -27,19 +27,6 @@ function updatePageUi(state: 'paired' | 'error', titleText: string, messageText:
   if (meta && metaText) meta.textContent = metaText;
 }
 
-/** "Press ⌥⇧P on any page", with real key caps for the shortcut. */
-function showShortcut(message: HTMLElement | null): void {
-  if (!message) return;
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-  message.replaceChildren('Press ');
-  for (const key of mac ? ['⌥', '⇧', 'P'] : ['Alt', 'Shift', 'P']) {
-    const kbd = document.createElement('kbd');
-    kbd.textContent = key;
-    message.append(kbd);
-  }
-  message.append(' on any page');
-}
-
 /** Close the tab after a short, visible countdown unless the person keeps it. */
 function startAutoClose(): void {
   const root = document.getElementById('fvo-pair-root');
@@ -114,8 +101,7 @@ async function runAutoPair(): Promise<void> {
     })) as PairResponse | undefined;
 
     if (response?.ok) {
-      updatePageUi('paired', 'Paired.', '', response.bridgeUrl || window.location.origin);
-      showShortcut(document.getElementById('fvo-pair-message'));
+      updatePageUi('paired', 'Paired.', 'On a web page, open Foveo and choose Start Pin Mode.', response.bridgeUrl || window.location.origin);
       startAutoClose();
       return;
     }

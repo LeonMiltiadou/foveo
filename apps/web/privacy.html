@@ -84,7 +84,7 @@
             <li><b>Copy (standalone):</b> formats your pinned notes and element context locally inside the active tab and writes the prompt, plus the annotated screenshot where your browser allows it, straight to your system clipboard. No network request is made.</li>
             <li><b>Send to agent (paired MCP bridge):</b> sends annotated PNGs, pin positions, notes, and page context directly to the bridge URL you paired (by default <code>http://127.0.0.1:47832</code> storing batches in <code>~/.foveo</code> on your own computer, or a private HTTPS bridge you explicitly confirm, such as your own machine over Tailscale Serve).</li>
             <li><b>Page diagnostics scope:</b> browser submissions include the active page URL, title, viewport dimensions, pinned element selectors/styles/framework component hints, recent console error text, and failed request method, path, and status code. Query strings, URL fragments, credentials, request headers, and request/response bodies are stripped from failed network entries.</li>
-            <li><b>Foveo Hands (opt-in preview, off by default):</b> while you have it turned on in the extension, the titles and site addresses of your open tabs are shared with the bridge on your own computer so your agent can choose a tab, and the visible tab is captured when your agent asks to see the page, with password and card fields blacked out first. None of this happens while Hands is off, and it only ever goes to a bridge on this computer (<code>127.0.0.1</code> or <code>localhost</code>).</li>
+            <li><b>Foveo Hands (source preview, off by default):</b> while you have it turned on in the extension, the titles and site addresses of your open tabs are shared with the bridge on your own computer so your agent can choose a tab, and the visible tab is captured when your agent asks to see the page, with password and card fields blacked out first. None of this happens while Hands is off, and it only ever goes to a bridge on this computer (<code>127.0.0.1</code> or <code>localhost</code>).</li>
             <li><b>Optional dispatch webhook:</b> if you start your own bridge with <code>--targets-url</code>, batch metadata is forwarded only to that self-configured endpoint when you select a target.</li>
           </ul>
         </section>
@@ -110,7 +110,7 @@
           <dl class="permissions">
             <div class="perm-row">
               <dt><code>activeTab</code></dt>
-              <dd>Accesses the current tab and captures its visible viewport (<code>chrome.tabs.captureVisibleTab</code>) only after you click the Foveo toolbar icon or press <code>Alt+Shift+P</code>, or, with Foveo Hands turned on, when your own agent asks to see the page.</dd>
+              <dd>Accesses the current tab and captures its visible viewport (<code>chrome.tabs.captureVisibleTab</code>) only after you click the Foveo toolbar icon or use your assigned Pin Mode shortcut, or, with Foveo Hands turned on, when your own agent asks to see the page.</dd>
             </div>
             <div class="perm-row">
               <dt><code>scripting</code></dt>

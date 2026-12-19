@@ -603,11 +603,13 @@ export interface ExtensionBrowserHandle {
 const HEADLESS = process.env.FOVEO_E2E_HEADLESS === '1';
 
 export async function launchChromiumWithExtension(userDataDir: string, deviceScaleFactor = 1, testCertificate?: string, darkMode = false,
-  extraArgs: string[] = [], extensionPath = EXTENSION_DIST_PATH): Promise<ExtensionBrowserHandle> {
+  extraArgs: string[] = [], extensionPath = EXTENSION_DIST_PATH, nativeBackground = false): Promise<ExtensionBrowserHandle> {
   assertBuiltArtifacts();
 
   const context = await chromium.launchPersistentContext(userDataDir, {
     headless: HEADLESS,
+    // Playwright normally disables Chrome's background scheduling limits.
+    ignoreDefaultArgs: nativeBackground ? ['--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'] : undefined,
     ...(HEADLESS ? { channel: 'chromium' } : {}),
     deviceScaleFactor,
     viewport: { width: 1280, height: 820 },
