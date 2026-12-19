@@ -322,9 +322,13 @@ package enum HandsLabHarness {
         rebuilt.keyEquivalent = ""
 
         // A picture of the window, password field blacked out, or a plain note saying what to do.
+        lab.email.setAccessibilityHelp("Card security code")
+        lab.email.stringValue = "private-fixture"
         lab.password.stringValue = "hunter2"
         executor.receive(["id": "l3", "kind": "look", "input": ["target": "window:\(lab.windowID)", "image": true] as JSONObject])
         let pictured = try await sink.next()
+        out["payment_hidden"] = !pictured.string("outline").contains("private-fixture") &&
+            pictured.string("outline").split(separator: "\n").contains { $0.contains("Email") && $0.contains("secure field") }
         out["picture_screen_recording"] = CGPreflightScreenCaptureAccess()
         out["picture_note"] = pictured.string("outline").split(separator: "\n").last.map(String.init) ?? ""
         if let image = pictured["image"] as? String, let data = Data(base64Encoded: String(image.dropFirst("data:image/jpeg;base64,".count))),
@@ -336,10 +340,15 @@ package enum HandsLabHarness {
             let x = Int((field.midX) * scale)
             let y = Int((lab.window.frame.height - field.midY) * scale)
             out["password_brightness"] = brightness(decoded, x: x, y: y)
+            let payment = lab.email.convert(lab.email.bounds, to: nil)
+            out["payment_brightness"] = brightness(decoded, x: Int(payment.midX * scale),
+                                                   y: Int((lab.window.frame.height - payment.midY) * scale))
         } else {
             out["picture"] = false
         }
         lab.password.stringValue = ""
+        lab.email.stringValue = ""
+        lab.email.setAccessibilityHelp(nil)
 
         // Exercise the real AX checkbox with a concurrent key routed to a
         // different process. Feed only the event tap observation, never post
@@ -2326,7 +2335,8 @@ package enum HandsLabHarness {
     /// The bar, gate, executor and foreground transfer are production code.
     @MainActor
     private static func hostedQuestion(_ mode: String) async throws -> JSONObject {
-        guard ["allow", "move", "replace", "form", "linked", "reveal", "reveal-hidden", "scroll-activity",
+        guard ["allow", "move", "replace", "redraw", "label", "shift", "check", "picker",
+                                             "form", "linked", "reveal", "reveal-hidden", "scroll-activity",
                                              "tab", "activity", "other", "minimized", "expire", "stop",
                "app", "app-activity", "app-other"].contains(mode),
               let launch = questionBrowser, let click = clickTestPanel else { throw Missing() }
@@ -2477,6 +2487,10 @@ package enum HandsLabHarness {
             try await waitFor(0.7) { at("away|0|0") }
             var result: JSONObject = ["reader": readingNow(), "away": at("away|0|0"),
                                       "tap": executor.takeover.isActive]
+            if mode == "redraw" {
+                try await waitFor(3) { at("away|0|0|redrawn") }
+                guard at("away|0|0|redrawn") else { return ["error": "no redraw"] }
+            }
             if mode == "move" {
                 _ = service.hud.dodge([first])
                 result["moved"] = service.hud.pillFrame?.origin != first.origin

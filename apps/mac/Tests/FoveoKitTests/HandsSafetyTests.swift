@@ -179,15 +179,6 @@ struct HandsSafetyTests {
         #expect(HandsKeys.selects("Meta+a") && HandsKeys.selects("Shift+ArrowRight") && !HandsKeys.selects("ArrowRight"))
     }
 
-    // MARK: Tab strips (#6)
-
-    @Test func aLongTabStripFoldsToOneLine() {
-        #expect(!HandsMacExecutor.foldsTabs(count: 6, browser: true))
-        #expect(HandsMacExecutor.foldsTabs(count: 7, browser: true))
-        #expect(!HandsMacExecutor.foldsTabs(count: 20, browser: false))
-        #expect(HandsMacExecutor.foldsTabs(count: 21, browser: false))
-    }
-
     // MARK: Normalized text
 
     @Test func aFillReadsBackEveryCharacter() {

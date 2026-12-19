@@ -7,6 +7,81 @@ import Testing
 /// value via the window title. No extension, debugger or accessibility launch flag.
 @MainActor
 struct HandsBrowserInputTests {
+    @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(2)))
+    func checkoutAndPinnedTabsStayPrivate() async throws {
+        let pins = ["PrivateMail", "PrivateCalendar", "PrivateTasks"]
+        try await withChrome(initial: "Checkout|0", fullTree: true, pinned: pins, html: """
+        <!doctype html><title>TEST_MARKERCheckout|0</title>
+        <input aria-label="Card number" value="sample-number">
+        <input aria-label="CVC" value="sample-cvc">
+        <input aria-label="One-time code" autofocus value="sample-otp">
+        <input aria-label="Validity" placeholder="MM/YY" value="sample-exp">
+        <select aria-label="Expiration month"><option>sample-month</option><option>June</option></select>
+        <input aria-label="Notes" value="ordinary-note">
+        <script>
+        document.oninput = document.onchange = () => document.title = 'TEST_MARKERCheckout|1';
+        </script>
+        """) { chrome, executor, sink, receipt, check in
+            let (window, number) = try await listedWindow(chrome, initial: "Checkout|0", receipt: receipt)
+            let target = "window:\(number)"
+            func look(_ options: JSONObject) async throws -> String {
+                var input = options
+                input["target"] = target
+                input["max_tokens"] = 6000
+                executor.receive(["id": UUID().uuidString, "kind": "look", "input": input])
+                return try await sink.next().string("outline")
+            }
+            // Require all three titles in real browser chrome before checking their absence.
+            var exposed = Set<String>()
+            let deadline = Date().addingTimeInterval(5)
+            repeat {
+                exposed.removeAll()
+                HandsAX.walk(window, budget: 0.6, includeOffscreen: true) { item, _, _ in
+                    if item.role == "tab" {
+                        for pin in pins where item.name.contains(pin) { exposed.insert(pin) }
+                    }
+                    return item.axRole != "AXWebArea"
+                }
+                if exposed.count == pins.count { break }
+                try await Task.sleep(for: .milliseconds(50))
+            } while Date() < deadline
+            try #require(exposed == Set(pins))
+            for detail in ["compact", "full"] {
+                let outline = try await look(["detail": detail])
+                #expect(outline.contains("Checkout") && outline.contains("tablist"))
+                #expect(!outline.contains("Private"))
+                #expect(outline.contains("ordinary-note") && !outline.contains("sample-"))
+                for label in ["Card number", "CVC", "One-time code", "Validity", "Expiration month"] {
+                    #expect(outline.split(separator: "\n").contains { $0.contains(label) && $0.contains("secure field") })
+                }
+            }
+            let requested = try await look(["find": pins[0]])
+            #expect(requested.contains(pins[0]) && !requested.contains(pins[1]))
+            let hidden = try await look(["find": "sample-"])
+            #expect(!hidden.contains("sample-"))
+            executor.inputOverride = { _, _ in Issue.record("Unexpected checkout input") }
+            defer { executor.inputOverride = nil }
+            let attempts: [JSONObject] = [
+                ["do": "type", "text": "x"],
+                ["do": "fill", "target": ["role": "textbox", "name": "Card number"], "text": "x"],
+                ["do": "type", "target": ["role": "textbox", "name": "CVC"], "text": "x"],
+                ["do": "fill", "target": ["role": "textbox", "name": "One-time code"], "text": "x"],
+                ["do": "select", "target": ["role": "combobox", "name": "Expiration month"], "option": "June"],
+            ]
+            for step in attempts {
+                let id = UUID().uuidString
+                executor.receive(["id": id, "kind": "run", "plan_id": id, "approval": "builtin", "ask": [Int](),
+                                  "plan": ["target": target, "intent": "Check the form", "steps": [step]] as JSONObject])
+                let result = try await sink.next()
+                try #require(result.string("reason") == "secure_field", "\(result.string("reason"))")
+                #expect(!result.string("context").contains("sample-"))
+                executor.resumePressed()
+            }
+            try await check("Checkout|0")
+        }
+    }
+
     @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
                    "Real input only to a disposable browser in Mac CI"), .timeLimit(.minutes(1)))
     func typingAfterShortcutsReachesThePageAsPlainText() async throws {
@@ -113,6 +188,8 @@ struct HandsBrowserInputTests {
         <!doctype html><meta charset="utf-8">
         <input aria-label="Draft" id="draft" value="old">
         <input aria-label="Code" id="code">
+        <button id="update" onclick="setTimeout(() => document.getElementById('result').value='ready', 300)">Update</button>
+        <input aria-label="Result" id="result" value="waiting">
         <canvas width="180" height="120" aria-label="Sketch"></canvas>
         <textarea aria-label="Notes" id="notes"></textarea>
         <div style="height:1800px"></div>
@@ -155,6 +232,17 @@ struct HandsBrowserInputTests {
                 try #require(result.string("status") == "done",
                              "\(label) \(receipt()) \(reason) \(statuses) \(result.string("context").prefix(480))")
             }
+            // Require a second read of the named result after the button settles.
+            let update: JSONObject = ["do": "press", "target": ["role": "button", "name": "Update"],
+                                      "expect": ["target": ["role": "textbox", "name": "Result"],
+                                                 "value": "ready", "match": "exact"] as JSONObject]
+            try await plan("update", [update])
+            #expect(sink.lastFinished.string("effect") == "confirmed")
+            executor.receive(["id": "again", "kind": "run", "plan_id": "again", "approval": "builtin", "ask": [Int](),
+                              "plan": ["target": target, "intent": "Check the same result", "finish": "none",
+                                       "steps": [update]] as JSONObject])
+            let again = try await sink.next()
+            #expect(again.string("status") == "unconfirmed" && sink.lastFinished.string("evidence").isEmpty)
             let draft = ["role": "textbox", "name": "Draft", "match": "exact"]
             try await plan("replace", [["do": "fill", "target": draft, "text": "abc"]])
             try await check("abc|3||0")
@@ -176,11 +264,15 @@ struct HandsBrowserInputTests {
                 ["do": "type", "text": "\n"],
             ])
             try await check("aZbc|4|ABC|3|one%0A%0Atwo|bold tail|bold")
+            try await plan("edges", [
+                ["do": "fill", "target": ["role": "textbox", "name": "Notes"], "text": "\nline\n\nend\n"],
+            ])
+            try await check("aZbc|4|ABC|3|%0Aline%0A%0Aend%0A|bold tail|bold")
             try await plan("styled", [
                 ["do": "select_text", "target": ["role": "textbox", "name": "Styled"], "text": "tail"],
                 ["do": "type", "text": "end"],
             ])
-            try await check("aZbc|4|ABC|3|one%0A%0Atwo|bold end|bold")
+            try await check("aZbc|4|ABC|3|%0Aline%0A%0Aend%0A|bold end|bold")
         }
     }
 
@@ -1522,7 +1614,7 @@ struct HandsBrowserInputTests {
         return chrome
     }
 
-    private func withChrome(initial: String, fullTree: Bool = false, html: String, run: @MainActor (
+    private func withChrome(initial: String, fullTree: Bool = false, pinned: [String] = [], html: String, run: @MainActor (
         Process, HandsMacExecutor, HandsLabHarness.Sink, @escaping () -> String, (String) async throws -> Void
     ) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1531,6 +1623,16 @@ struct HandsBrowserInputTests {
         let page = folder.appendingPathComponent("input.html")
         let marker = "Receipt-\(UUID().uuidString.prefix(8))|"
         try html.replacingOccurrences(of: "TEST_MARKER", with: marker).write(to: page, atomically: true, encoding: .utf8)
+        if !pinned.isEmpty {
+            let profile = folder.appendingPathComponent("profile/Default")
+            try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
+            let tabs = try pinned.enumerated().map { index, title in
+                let url = folder.appendingPathComponent("pin\(index).html")
+                try "<title>\(title)</title>".write(to: url, atomically: true, encoding: .utf8)
+                return ["url": url.absoluteString]
+            }
+            try JSONSerialization.data(withJSONObject: ["pinned_tabs": tabs]).write(to: profile.appendingPathComponent("Preferences"))
+        }
         let chrome = try Self.launchChrome(folder: folder, page: page, fullTree: fullTree)
         defer {
             if chrome.isRunning { chrome.terminate() }

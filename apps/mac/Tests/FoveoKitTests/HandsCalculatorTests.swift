@@ -62,7 +62,20 @@ struct HandsCalculatorTests {
             return "focus \(role), " + labels.prefix(48).joined(separator: ", ")
         }
 
-        let executor = HandsMacExecutor(liveInput: false)
+        // A read-only step before the first input must not consume the switch.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).txt")
+        try "Reading".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let reader = try await NSWorkspace.shared.open([file], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+                                                       configuration: options)
+        defer { reader.terminate() }
+        let readyBy = clock.now + .seconds(5)
+        while (!reader.isActive || HandsAX.focusedWindow(pid: reader.processIdentifier) == nil), clock.now < readyBy {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(reader.isActive && !app.isActive)
+        let executor = HandsMacExecutor(liveInput: true)
+        executor.tidies = false
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
         sink.onEvent = { event in
@@ -73,7 +86,6 @@ struct HandsCalculatorTests {
         executor.inputOverride = { _, _ in Issue.record("Arithmetic must use only Calculator buttons") }
         defer { executor.inputOverride = nil; sink.onEvent = nil }
         func run(_ name: String, _ steps: [JSONObject]) async throws -> JSONObject {
-            try #require(app.isActive && HandsAX.focusedWindow(pid: pid).flatMap(HandsAX.windowID) == id)
             executor.receive(["id": name, "kind": "run", "plan_id": name, "approval": "builtin", "ask": [Int](),
                               "plan": ["target": "window:\(id)", "intent": "Calculate a sum", "pace": "fast",
                                        "finish": "none", "steps": steps] as JSONObject])
@@ -82,8 +94,9 @@ struct HandsCalculatorTests {
 
         let initial = controls()
         let result = try await run("sum", [
-            ["do": "key", "key": "1"],
-            ["do": "type", "text": "23+4"],
+            ["do": "wait", "ms": 10],
+            ["do": "type", "text": "123 + "],
+            ["do": "key", "key": "4"],
             ["do": "key", "key": "Enter"],
         ])
         let settled = clock.now + .seconds(2)
@@ -94,10 +107,11 @@ struct HandsCalculatorTests {
         }
         try #require(result.string("status") == "done", "\(result) \(initial)")
         let steps = try #require(result["steps"] as? [JSONObject])
-        #expect(steps.map { $0.string("evidence") } == Array(repeating: "display_changed", count: 3), "\(result)")
+        #expect(steps.dropFirst().map { $0.string("evidence") } == Array(repeating: "display_changed", count: 3), "\(result)")
         try #require(values.contains("127"), "\(values) \(result) \(controls())")
         #expect(!sink.kinds.contains("step.asking") && !sink.kinds.contains("decision.request"))
 
+        #expect(try String(contentsOf: file, encoding: .utf8) == "Reading")
         // An unsupported suffix must not leave a partial expression behind.
         let refused = try await run("mixed", [["do": "type", "text": "45w"]])
         #expect(refused.string("status") == "stopped", "\(refused)")
