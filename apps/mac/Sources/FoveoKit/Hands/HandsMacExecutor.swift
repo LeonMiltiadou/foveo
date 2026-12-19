@@ -3353,6 +3353,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let cancel: AXUIElement
 
         var location: AXUIElement?
+        // Remember the transition, without making the new field addressable
+        // until a separate semantic look confirms it is still the active one.
+        var openedPicker: (sheet: AXUIElement, field: AXUIElement)?
 
         static let goToFolder = HandsRules.chord("Meta+Shift+g")
         static let allowedKeys: Set<String> = ["Escape", "Enter", "Meta+a", goToFolder]
@@ -3378,11 +3381,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // Go to Folder has its own focused field. Only a new look at the
             // single child sheet of the previously identified Save panel may bind it.
             if let previous, sheets.count == 1, let sheet = sheets.first, CFEqual(sheet, previous.sheet),
-               let child = folderSheet(sheet), HandsAX.pid(child) == bound.pid,
-               let field = HandsAX.focusedElement(pid: bound.pid), HandsAX.isInside(field, child),
+               let field = HandsAX.focusedElement(pid: bound.pid),
+               let child = previous.folderSheet(field: field), HandsAX.pid(child) == bound.pid,
+               HandsAX.isInside(field, child),
                let node = HandsAX.node(field), ["textbox", "combobox"].contains(node.role),
                node.focused, !node.secure, !node.refuses {
-                let panel = SavePanel(sheet: sheet, field: field, save: previous.save, cancel: previous.cancel, location: child)
+                let panel = SavePanel(sheet: sheet, field: field, save: previous.save, cancel: previous.cancel,
+                                      location: child, openedPicker: previous.openedPicker)
                 return panel.current(bound) ? panel : nil
             }
             guard sheets.count == 1, let sheet = sheets.first, HandsAX.pid(sheet) == bound.pid,
@@ -3407,18 +3412,40 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return SavePanel(sheet: sheet, field: field, save: save, cancel: cancel)
         }
 
-        private static func folderSheet(_ sheet: AXUIElement) -> AXUIElement? {
+        private func folderSheet(field: AXUIElement) -> AXUIElement? {
             let nested = HandsWindows.sheetElements(of: sheet)
             guard nested.count == 1, let child = nested.first,
                   HandsWindows.sheetElements(of: child).isEmpty else { return nil }
-            var identified = false
-            HandsAX.walk(child, budget: 0.1, maxNodes: 48) { node, _, _ in
-                let label = node.name.lowercased()
-                if label == "go to folder" || label.hasPrefix("go to the folder") ||
-                    node.identifier.lowercased().contains("gotofolder") { identified = true }
-                return !identified && !["AXTable", "AXScrollArea"].contains(node.axRole)
+            if let openedPicker {
+                guard CFEqual(child, openedPicker.sheet), CFEqual(field, openedPicker.field) else { return nil }
             }
-            return identified ? child : nil
+            // Only accept a history heading in the picker the shortcut opened.
+            // A folder name in the suggestions cannot identify the dialog.
+            var prompt = false, history = false, table = false, unexpected = false
+            var fields = 0
+            let partial = HandsAX.walk(child, budget: 0.2, maxNodes: 48, strict: true, includeOffscreen: true) { item, depth, _ in
+                if item.identifier.lowercased().contains("gotofolder") { prompt = true }
+                if depth > 0, item.axRole == "AXSheet" { unexpected = true; return false }
+                switch item.axRole {
+                case "AXSheet", "AXStaticText":
+                    let label = HandsRules.words(item.name).joined(separator: " ")
+                    if label == "go to folder" || label == "go to the folder" { prompt = true }
+                    if label == "recent folders" || label == "recent places" { history = true }
+                case "AXTextField", "AXComboBox":
+                    fields += 1
+                    if !CFEqual(item.element, field) { unexpected = true }
+                    return false
+                case "AXScrollArea", "AXGroup": break
+                case "AXTable":
+                    table = true
+                    return false
+                case "AXScrollBar": return false
+                default: unexpected = true
+                }
+                return true
+            }
+            guard !partial, !unexpected, fields == 1, prompt || (openedPicker != nil && history && table) else { return nil }
+            return child
         }
 
         func current(_ bound: Bound) -> Bool {
@@ -3441,6 +3468,37 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             return nested.isEmpty && HandsAX.isInside(save, sheet) && HandsAX.isInside(cancel, sheet)
                 && HandsAX.node(save)?.name == "Save" && HandsAX.node(cancel)?.name == "Cancel"
+        }
+    }
+
+    /// Only observe the immediate result of the verified shortcut. Never
+    /// authorize another child that later appears in the same Save panel.
+    private func observeFolderPicker(_ bound: Bound, input: Int64, pauses: Int64, settle: HandsSettle) {
+        guard let panel = bound.panel, panel.location == nil else { return }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.55
+        var first: AXUIElement?
+        while gate.isRunning, gate.inputStamp == input, gate.observe().pauses == pauses, takeover.isActive,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid {
+            let nested = HandsWindows.sheetElements(of: panel.sheet)
+            if let child = nested.first {
+                guard nested.count == 1, HandsAX.pid(child) == bound.pid else { return }
+                if let first, !CFEqual(first, child) { return }
+                first = child
+                if HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, child) }) == true,
+                   let field = HandsAX.focusedElement(pid: bound.pid), HandsAX.isInside(field, child),
+                   let node = HandsAX.node(field), ["textbox", "combobox"].contains(node.role),
+                   node.focused, !node.secure, !node.refuses,
+                   gate.isRunning, gate.inputStamp == input, gate.observe().pauses == pauses {
+                    stateLock.withLock {
+                        guard let prior = observations[bound.id]?.matching(bound)?.panel, prior.location == nil,
+                              CFEqual(prior.sheet, panel.sheet), CFEqual(prior.field, panel.field) else { return }
+                        observations[bound.id]?.panel?.openedPicker = (child, field)
+                    }
+                    return
+                }
+            }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { return }
+            settle.wait(quiet: 0.02, cap: 0.04)
         }
     }
 
@@ -4505,6 +4563,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // A press already sent gets its release, whatever happens in between.
             post(up, pid: recipient)
             settle.wait(quiet: settleTime)
+            if let mark = destination.panelShortcut, HandsRules.chord(key) == SavePanel.goToFolder {
+                observeFolderPicker(bound, input: mark.input, pauses: mark.pauses, settle: settle)
+            }
             // Confirmed only by a change Foveo can read; a key on a canvas is honestly just sent.
             var after = HandsObserved.read(pid: bound.pid, window: bound.window)
             if bound.bundle == "com.apple.finder", HandsRules.chord(key) == HandsRules.chord("Meta+d") {

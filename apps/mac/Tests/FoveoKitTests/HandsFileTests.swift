@@ -328,21 +328,41 @@ struct HandsFileTests {
             let navigate = try await run(document, [key("Shift+Meta+G")])
             let go = try #require((navigate["steps"] as? [JSONObject])?.first)
             try #require(go.string("effect") == "sent" && go.string("verification") == "dispatch_only")
-            try await Task.sleep(for: .milliseconds(500))
+            try await wait("the folder picker's own keyboard focus") {
+                let children = HandsWindows.sheetElements(of: sheet)
+                guard children.count == 1, let active = HandsAX.focusedWindow(pid: pid), CFEqual(active, children[0]),
+                      let focus = HandsAX.focusedElement(pid: pid), HandsAX.isInside(focus, active),
+                      let field = HandsAX.node(focus) else { return false }
+                return field.focused && field.axRole == "AXTextField"
+            }
             let location = try await look(document)
             let focus = try #require(HandsAX.focusedElement(pid: pid))
             let children = HandsWindows.sheetElements(of: sheet)
             try #require(children.count == 1 && !CFEqual(name, focus))
             let picker = children[0]
             let entry = try #require(location.first { ($0.contains("textbox") || $0.contains("combobox")) && $0.contains("focused") })
+            let firstControl = location.first { $0.contains("[g") }
+            let prioritized = firstControl == entry
+            if !prioritized {
+                // Report structure only. Never log the user's last folder or path.
+                HandsAX.walk(picker, budget: 0.4, maxNodes: 48, includeOffscreen: true) { item, depth, _ in
+                    let words = HandsRules.words(item.name)
+                    print("Picker shape", item.axRole, depth, "focused", item.focused, "failed", item.childrenFailed,
+                          "folder", words.contains("folder"), "folders", words.contains("folders"),
+                          "recent", words.contains("recent"), "go", words.contains("go"))
+                    return item.axRole != "AXTable"
+                }
+            }
+            try #require(prioritized)
             let path = folder.resolvingSymlinksInPath().path
             let fill = try await run(document, [["do": "fill", "target": try ref(entry), "text": path]])
+            try #require(fill.string("status") == "done")
             try await wait("exact folder path in the picker") { HandsAX.string(focus, kAXValueAttribute) == path }
             try await Task.sleep(for: .milliseconds(450))
             let active = HandsAX.focusedElement(pid: pid)
             let samePicker = HandsAX.focusedWindow(pid: pid).map { CFEqual($0, picker) } == true
             let sameField = active.map { CFEqual($0, focus) } == true
-            try #require(fill.string("status") == "done" && samePicker && sameField)
+            try #require(samePicker && sameField)
             let exact = HandsAX.string(focus, kAXValueAttribute) == path
             try #require(exact && HandsAX.isInside(focus, picker))
             let navigateResult = try await run(document, [key("Enter")])
