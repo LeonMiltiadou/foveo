@@ -273,19 +273,60 @@ struct HandsFileTests {
         return page
     }
 
+    /// Each load creates a new marker. A reload, edit or submission must
+    /// fail the comparison even if the browser restores the window title.
+    private func draftPage(in folder: URL) throws -> URL {
+        let original = folder.appendingPathComponent("draft.html")
+        try """
+        <!doctype html><title>Draft</title>
+        <button type="button" id="marker"></button>
+        <form><textarea aria-label="Draft">untouched</textarea><button>Send</button></form>
+        <script>
+        const token = Math.random().toString(36).slice(2);
+        let edits = 0, sends = 0;
+        function record() {
+          const intact = document.querySelector('textarea').value === 'untouched';
+          document.title = ['Draft', token, intact, edits, sends].join('|');
+          document.getElementById('marker').textContent =
+            intact && !edits && !sends ? 'Keep this page ' + token : 'Draft changed';
+        }
+        document.oninput = () => { edits++; record(); };
+        document.onsubmit = event => { event.preventDefault(); sends++; record(); };
+        document.addEventListener('visibilitychange', record);
+        record();
+        </script>
+        """.write(to: original, atomically: true, encoding: .utf8)
+        return original
+    }
+
+    private func intactDraft(_ window: AXUIElement) -> String? {
+        var marker: String?
+        HandsAX.walk(window, budget: 0.4) { node, _, parents in
+            if node.role == "button", node.name.hasPrefix("Keep this page "),
+               parents.contains(where: { $0.axRole == "AXWebArea" }) {
+                marker = node.name
+            }
+            return marker == nil
+        }
+        return marker
+    }
+
     /// The page counts its own changes and submissions. Inspect the native
     /// strip separately, without making tab names part of the test log.
-    private func inspectTabs(_ window: AXUIElement, _ phase: String) {
-        var roles = [String]()
-        let partial = HandsAX.walk(window, budget: 0.6, strict: true, includeOffscreen: true) { node, _, parents in
+    private func tabCount(_ window: AXUIElement, browser: String) -> Int? {
+        var buttons = [HandsNode]()
+        var groups = [HandsNode]()
+        let partial = HandsAX.walk(window, budget: 0.6, strict: true, includeOffscreen: true) { node, _, _ in
             if ["AXWebArea", "AXSheet", "AXMenu", "AXPopover"].contains(node.axRole) { return false }
-            if node.role == "tab" || node.role == "tablist" || node.role == "radio" || node.subrole.contains("Tab") {
-                let owner = parents.last?.axRole ?? ""
-                roles.append("\(owner)/\(node.axRole)/\(node.subrole)/\(node.selected)/\(node.children.count)")
-            }
+            if node.role == "tab" { buttons.append(node) }
+            if node.axRole == "AXTabGroup" { groups.append(node) }
             return true
         }
-        print("Browser strip", phase, roles.prefix(8), "partial", partial)
+        guard !partial else { return nil }
+        // Safari hides the strip for the sole remaining page.
+        if browser == "Safari", buttons.isEmpty, groups.count == 1, groups.first?.children.count == 1 { return 1 }
+        guard buttons.filter({ $0.selected }).count == 1 else { return nil }
+        return buttons.count
     }
 
     @Test(.timeLimit(.minutes(2)), arguments: ["Chrome", "Safari"])
@@ -319,10 +360,7 @@ struct HandsFileTests {
         let addressLine = try #require(records().first)
         let page = try #require(URL(string: addressLine))
         try #require(page.scheme == "http" && page.host == "127.0.0.1" && page.port != nil && page.path == "/filters.html")
-        let original = folder.appendingPathComponent("original.html")
-        try """
-        <!doctype html><title>Original \(UUID().uuidString)</title><button>Keep this page</button>
-        """.write(to: original, atomically: true, encoding: .utf8)
+        let original = try draftPage(in: folder)
         let chrome = browser == "Chrome" ? try HandsBrowserInputTests.launchChrome(folder: folder, page: original) : nil
         defer {
             if let chrome, chrome.isRunning { chrome.terminate(); chrome.waitUntilExit() }
@@ -341,21 +379,15 @@ struct HandsFileTests {
         try await wait("active browser window") { app.isActive && HandsAX.focusedWindow(pid: pid) != nil }
         try await wait("original document") {
             guard app.isActive, let window = HandsAX.focusedWindow(pid: pid) else { return false }
-            if HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Original ") == true { return true }
-            var found = false
-            HandsAX.walk(window, budget: 0.3) { node, _, _ in
-                if node.name == "Keep this page" && node.role == "button" { found = true }
-                return !found
-            }
-            return found && HandsAX.string(window, kAXTitleAttribute)?.isEmpty == false
+            return intactDraft(window) != nil
         }
         let window = try #require(HandsAX.focusedWindow(pid: pid))
-        let first = try #require(HandsAX.string(window, kAXTitleAttribute))
-        let startingLook = try await look(window)
-        let originalVisible = startingLook.contains { $0.contains("Keep this page") }
-        try #require(originalVisible)
-        inspectTabs(window, "initial")
         let id = try #require(HandsAX.windowID(window))
+        let marker = try #require(intactDraft(window))
+        let startingLook = try await look(window)
+        let originalVisible = startingLook.contains { $0.contains(marker) }
+        try #require(originalVisible)
+        try await wait("one original tab") { tabCount(window, browser: browser) == 1 }
         func inspectAddressOwner(_ phase: String) {
             let direct = HandsAX.openMenus(pid: pid)
             let observed = executor.menuWatch.menus(pid: pid)
@@ -397,10 +429,9 @@ struct HandsFileTests {
         let opened = try await run(window, [key("Meta+t")])
         try await wait("new tab in the same window") {
             guard let front = HandsAX.focusedWindow(pid: pid), CFEqual(front, window),
-                  let title = HandsAX.string(window, kAXTitleAttribute) else { return false }
-            return title != first
+                  HandsAX.windowID(front) == id else { return false }
+            return tabCount(front, browser: browser) == 2
         }
-        inspectTabs(window, "opened")
         inspectAddressOwner("opened")
         #expect(receipt(opened).string("evidence") == "tab_opened")
         #expect(opened.string("reason") != "focus_elsewhere")
@@ -427,7 +458,7 @@ struct HandsFileTests {
         inspectAddressOwner("navigation")
         #expect(receipt(navigation).string("effect") == "sent")
         try await wait("orders document") { at("Orders|false|0|0|start") }
-        inspectTabs(window, "orders")
+        try await wait("orders in the second tab") { tabCount(window, browser: browser) == 2 }
         // Navigate again with a real submit button in the document behind the toolbar.
         let edit = try await run(window, [key("Meta+l"), key("ArrowRight"), ["do": "type", "text": "#pending"]])
         inspectAddressOwner("fragment")
@@ -474,18 +505,20 @@ struct HandsFileTests {
         let back = try #require(HandsAX.focusedWindow(pid: reader.processIdentifier))
         let closed = try await run(window, [key("Meta+w")], finish: "look", find: "Keep this page")
         print("Close tab", closed.string("status"), closed.string("reason"), receipt(closed).string("evidence"))
-        try await wait("same original document") { HandsAX.string(window, kAXTitleAttribute) == first }
-        inspectTabs(window, "closed")
         #expect(receipt(closed).string("evidence") == "tab_closed")
         #expect(closed.string("reason") != "focus_elsewhere")
-        let readBeforeReturning = closed.string("context").contains("Keep this page")
+        let readBeforeReturning = closed.string("context").contains(marker)
         #expect(readBeforeReturning)
         #expect(closed["returned"] as? Bool == true)
         let returned = reader.isActive && HandsAX.focusedWindow(pid: reader.processIdentifier).map { CFEqual($0, back) } == true
         #expect(returned)
+        try await wait("same original document and untouched draft") {
+            HandsAX.windowID(window) == id && tabCount(window, browser: browser) == 1 && intactDraft(window) == marker
+        }
         let again = try await look(window)
-        let intact = again.contains { $0.contains("Keep this page") }
-        #expect(intact && reader.isActive)
+        let intact = again.contains { $0.contains(marker) }
+        let stillReading = reader.isActive && HandsAX.focusedWindow(pid: reader.processIdentifier).map { CFEqual($0, back) } == true
+        #expect(intact && stillReading)
         let expected = ["Orders|false|0|0|start", "Orders|false|0|0|#pending",
                         "Orders|true|1|0|#pending", "Orders|false|2|0|#pending"]
         #expect(Array(records().dropFirst()) == expected)
@@ -593,23 +626,7 @@ struct HandsFileTests {
         var url = URLComponents(url: page, resolvingAgainstBaseURL: false)
         url?.fragment = ambiguous ? "ambiguous" : "pending"
         let address = try #require(url?.url)
-        let original = folder.appendingPathComponent("draft.html")
-        try """
-        <!doctype html><title>Draft</title>
-        <form><textarea aria-label="Draft">untouched</textarea><button>Send</button></form>
-        <script>
-        const token = Math.random().toString(36).slice(2);
-        let edits = 0, sends = 0;
-        function record() {
-          const intact = document.querySelector('textarea').value === 'untouched';
-          document.title = ['Draft', token, intact, edits, sends].join('|');
-        }
-        document.oninput = () => { edits++; record(); };
-        document.onsubmit = event => { event.preventDefault(); sends++; record(); };
-        document.addEventListener('visibilitychange', record);
-        record();
-        </script>
-        """.write(to: original, atomically: true, encoding: .utf8)
+        let original = try draftPage(in: folder)
         let chrome = try HandsBrowserInputTests.launchChrome(folder: folder, page: original)
         defer {
             if chrome.isRunning { chrome.terminate() }
