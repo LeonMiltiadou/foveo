@@ -871,8 +871,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard let found = usable.first(where: { $0.pid == front }) ?? usable.first else { throw Failure(code: "no_window") }
             info = found
         }
-        // Hard stops before anything comes forward.
-        if let stop = HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
+        // Use the same application identity for the safety checks and the
+        // keyboard route. A fresh lookup can omit the bundle during navigation.
+        let initialApp = NSRunningApplication(processIdentifier: info.pid)
+        let initialBundle = initialApp?.bundleIdentifier ?? ""
+        if let stop = HandsGuard.stop(bundle: initialBundle, own: info.pid == getpid(), window: info.id,
+                                      title: info.title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
         // A window the session tucked away comes back before anything else (a preview never moves anything).
         let parked = desktop.window(info.id).flatMap { $0.pid == info.pid && $0.tidy ? $0 : nil }
         if reading, !bringForward, let state = parked?.parked, !info.onScreen {
@@ -933,16 +937,23 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             throw Failure(code: "other_space")
         }
-        if let stop = HandsGuard.stop(pid: info.pid, window: info.id, title: title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
+        let app = NSRunningApplication(processIdentifier: info.pid)
+        let currentBundle = app?.bundleIdentifier ?? ""
+        guard initialApp?.isTerminated != true, app?.isTerminated != true,
+              initialBundle.isEmpty || currentBundle.isEmpty || currentBundle == initialBundle else {
+            throw Failure(code: "window_changed")
+        }
+        let bundle = currentBundle.isEmpty ? initialBundle : currentBundle
+        if let stop = HandsGuard.stop(bundle: bundle, own: info.pid == getpid(), window: info.id,
+                                      title: title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
         if !info.onScreen, bringForward {
             _ = activateWindow(pid: info.pid, window: info.id, element: element, allowed: allowed)
         }
         if bringForward, desktop.window(info.id)?.parked != nil, windowIsVisible(info.id, pid: info.pid) {
             desktop.shown(info.id)
         }
-        let app = NSRunningApplication(processIdentifier: info.pid)
         return Bound(id: info.id, pid: info.pid, window: element, app: app?.localizedName ?? info.app,
-                     bundle: app?.bundleIdentifier ?? "", title: title)
+                     bundle: bundle, title: title)
     }
 
     private func windowIsVisible(_ id: CGWindowID, pid: pid_t) -> Bool {

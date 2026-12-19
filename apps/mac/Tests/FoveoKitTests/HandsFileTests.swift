@@ -468,7 +468,10 @@ struct HandsFileTests {
         // Navigate again with a real submit button in the document behind the toolbar.
         let edit = try await run(window, [key("Meta+l"), key("ArrowRight"), ["do": "type", "text": "#pending"]])
         inspectAddressOwner("fragment")
-        try #require(receipt(edit).string("status") == "ok")
+        let receipts = (edit["steps"] as? [JSONObject]) ?? []
+        print("Address edit", receipts.map { [$0.string("status"), $0.string("reason"), $0.string("verification")] })
+        try #require(receipts.count == 3 && receipts.allSatisfy { $0.string("status") == "ok" })
+        #expect(receipts.first?.string("verification") == "dispatch_only")
         let destination = HandsAX.focusedElement(pid: pid).flatMap { HandsAX.string($0, kAXValueAttribute) }
         let expectedAddress = page.absoluteString + "#pending"
         let correct = destination == expectedAddress || destination.map { "http://" + $0 == expectedAddress } == true
