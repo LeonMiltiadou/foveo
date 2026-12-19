@@ -73,12 +73,13 @@ if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
                 button.setAttribute('form', form.id);
                 form.after(button);
               }
-              if ('\(mode)' === 'reveal') {
+              if (['reveal', 'reveal-hidden'].includes('\(mode)')) {
                 button.style.cssText = 'position:absolute;top:calc(100vh - 6px);left:20px;height:40px';
                 addEventListener('scroll', () => {
                   if (change !== 'away' || scrollY === 0) return;
                   field.value = '7';
-                  change = 'scrolled';
+                  if ('\(mode)' === 'reveal-hidden') button.hidden = true;
+                  change = button.hidden ? 'hidden' : 'scrolled';
                   record();
                 });
               }

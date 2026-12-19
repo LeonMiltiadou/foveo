@@ -5058,9 +5058,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard owns(node.element, in: bound) else { return focusFailure(bound) }
             if bound.panel == nil, !HandsWindows.sheetElements(of: bound.window).isEmpty { return Outcome(status: "failed", stop: "dialog") }
         }
-        if let node, ["fill", "select_text", "focus", "type"].contains(verb), Self.inWebArea(node.element) {
+        func revealForAction(_ node: HandsNode) -> Outcome? {
             let shown = reveal(node, in: bound, settle: settle, quiet: settleTime)
-            guard shown.status == "ok" else { return shown }
+            // Scrolling can change the approved form or remove the control.
+            // Report that before suggesting another scroll. Preserve takeover
+            // and interruption results, and never retry the action.
+            if shown.stop == "not_visible", let failure = checkApproval() { return failure }
+            return shown.status == "ok" ? nil : shown
+        }
+        if let node, ["fill", "select_text", "focus", "type"].contains(verb), Self.inWebArea(node.element) {
+            if let failure = revealForAction(node) { return failure }
             guard gate.isRunning, let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
                   !fresh.secure, !fresh.refuses else { return Outcome(status: "failed", stop: "target_changed") }
         }
@@ -5142,8 +5149,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let web = Self.inWebArea(node.element)
             let pauses = gate.observe().pauses
             if web {
-                let shown = reveal(node, in: bound, settle: settle, quiet: settleTime)
-                guard shown.status == "ok" else { return shown }
+                if let failure = revealForAction(node) { return failure }
                 guard let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
                       !fresh.secure, !fresh.refuses, gate.observe().pauses == pauses else {
                     return Outcome(status: "failed", stop: "target_changed")

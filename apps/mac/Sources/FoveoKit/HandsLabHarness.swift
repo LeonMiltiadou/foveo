@@ -2326,7 +2326,7 @@ package enum HandsLabHarness {
     /// The bar, gate, executor and foreground transfer are production code.
     @MainActor
     private static func hostedQuestion(_ mode: String) async throws -> JSONObject {
-        guard ["allow", "move", "replace", "form", "linked", "reveal", "scroll-activity",
+        guard ["allow", "move", "replace", "form", "linked", "reveal", "reveal-hidden", "scroll-activity",
                                              "tab", "activity", "other", "minimized", "expire", "stop",
                "app", "app-activity", "app-other"].contains(mode),
               let launch = questionBrowser, let click = clickTestPanel else { throw Missing() }
@@ -2538,8 +2538,8 @@ package enum HandsLabHarness {
         result["reason"] = reply.string("reason")
         result["activity"] = executor.gate.inputStamp != stamp
         result["once"] = at("away|1|1")
-        if mode == "reveal" {
-            result["untouched"] = at("scrolled|0|0")
+        if mode == "reveal" || mode == "reveal-hidden" {
+            result["untouched"] = at(mode == "reveal" ? "scrolled|0|0" : "hidden|0|0")
         } else if mode == "tab" {
             let strip = tabs()
             result["untouched"] = siblingActive() && strip.count == 2 &&
