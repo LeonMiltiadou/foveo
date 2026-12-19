@@ -126,6 +126,31 @@ struct HandsTests {
         return ((response as? HTTPURLResponse)?.statusCode ?? 0, json)
     }
 
+    @Test(.timeLimit(.minutes(1))) func enrollmentKeepsPolicyWhenTokenStorageIsUnreadable() async throws {
+        let hub = try await HandsTestHub()
+        defer { hub.stop() }
+        let policy = hub.hands.policy
+        let previous = String(repeating: "a", count: 32)
+        let next = String(repeating: "b", count: 32)
+        let origin = "chrome-extension://\(next)"
+        try hub.policy(["enabled": false, "pinnedExtensionId": previous])
+        let original = try Data(contentsOf: policy.file)
+        for invalid in [Data("{".utf8), Data("[{}]".utf8)] {
+            try PrivateFile.write(invalid, to: policy.tokensFile)
+            let result = try await hub.inbox.call("v1/hands/executor/enroll", [:], status: 503, origin: origin)
+            #expect(result.string("error") == "unavailable")
+            #expect(result["token"] == nil)
+            let policyUnchanged = try Data(contentsOf: policy.file) == original
+            let recordsUnchanged = try Data(contentsOf: policy.tokensFile) == invalid
+            #expect(policyUnchanged && recordsUnchanged)
+            #expect(!policy.enabled && HandsOrigin.pinnedExtensionID(in: policy.directory) == previous)
+        }
+        try FileManager.default.removeItem(at: policy.tokensFile)
+        let connected = try await hub.inbox.call("v1/hands/executor/enroll", [:], status: 201, origin: origin)
+        #expect(connected.string("extension_id") == next)
+        #expect(policy.enabled && HandsOrigin.pinnedExtensionID(in: policy.directory) == next)
+    }
+
     /// Studio → Hands' Connect mints a one-time loopback link on this Mac's hub and opens it in the default browser.
     /// The extension spends it for an executor token only, so its Eyes pairing (here, a paired device) is untouched,
     /// and the row turns Connected once the browser is listening.
