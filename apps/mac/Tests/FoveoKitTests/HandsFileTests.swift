@@ -333,7 +333,40 @@ struct HandsFileTests {
                   "first", entries.first.map { CFEqual($0, window) } == true,
                   "listed", current.map { CFEqual($0, window) } == true,
                   "focused", focus.map { CFEqual($0, window) } == true,
-                  "roles", entries.prefix(4).map { HandsAX.string($0, kAXSubroleAttribute) ?? "none" })
+                  "roles", entries.prefix(8).map { HandsAX.string($0, kAXRoleAttribute) ?? "none" })
+            let direct = HandsAX.openMenus(pid: pid)
+            let observed = executor.menuWatch.menus(pid: pid).map { $0.menu }
+            guard !direct.isEmpty || !observed.isEmpty else { return }
+            print("Address menus", phase, "direct", direct.count, "observed", observed.count)
+            // Identify the keyboard surface without logging suggestions, titles or addresses.
+            for menu in Array(observed.prefix(1)) + Array(direct.prefix(2)) {
+                var chain = [String]()
+                var next: AXUIElement? = menu
+                for _ in 0..<8 {
+                    guard let here = next else { break }
+                    chain.append(HandsAX.string(here, kAXRoleAttribute) ?? "none")
+                    next = HandsAX.parent(here)
+                }
+                guard let node = HandsAX.node(menu), let rect = node.frame else {
+                    print("Address menu", phase, chain, "missing frame")
+                    continue
+                }
+                let center = CGPoint(x: rect.midX, y: rect.midY)
+                let hit = HandsAX.hit(at: center, in: pid)
+                let owner = HandsAX.related(menu, kAXWindowAttribute)
+                let field = HandsAX.focusedElement(pid: pid)
+                print("Address menu", phase, chain, "children", node.children.count,
+                      node.children.prefix(3).map { HandsAX.string($0, kAXRoleAttribute) ?? "none" },
+                      "owner", owner.map { CFEqual($0, window) } == true, "same id", HandsAX.windowID(menu) == id,
+                      "in field", field.map { HandsAX.isInside(menu, $0) } == true,
+                      "contains focus", field.map { HandsAX.isInside($0, menu) } == true)
+                let linked = field.flatMap { HandsAX.attribute($0, "AXLinkedUIElements") as? [AXUIElement] } ?? []
+                print("Address visibility", phase, "linked", linked.contains { CFEqual($0, menu) }, "center", hit.flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
+                      "inside", hit.map { HandsAX.isInside($0, menu) } == true,
+                      "hidden", (HandsAX.attribute(menu, "AXHidden") as? Bool) as Any,
+                      "visible", (HandsAX.attribute(menu, "AXVisible") as? Bool) as Any,
+                      "selected", node.selectedChildren.count, "focused", node.focused)
+            }
         }
         func at(_ title: String) -> Bool {
             HandsAX.windowID(window) != nil && HandsAX.string(window, kAXTitleAttribute)?.hasPrefix(title) == true
@@ -367,6 +400,13 @@ struct HandsFileTests {
         let select = empty ? [] : [key("Meta+a")]
         let typed = try await run(window, select + [["do": "type", "text": page.absoluteString]])
         inspectAddressOwner("typed")
+        if typed.string("reason") == "focus_elsewhere", typed.string("context").lowercased().contains("a menu"),
+           app.isActive, HandsAX.focusedElement(pid: pid).map({ CFEqual($0, focus) }) == true {
+            // Compare the same disposable address field after dismissal. Leave
+            // the failed receipt intact and never send the text a second time.
+            _ = try await run(window, [key("Escape")])
+            inspectAddressOwner("dismissed")
+        }
         try #require(receipt(typed).string("status") == "ok")
         let exact = HandsAX.string(focus, kAXValueAttribute) == page.absoluteString
         try #require(exact)
