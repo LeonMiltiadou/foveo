@@ -784,6 +784,19 @@ test('7-day automatic retention deletes expired resolved batches + PNGs, auto-ar
     }
     writeFileSync(storePath, JSON.stringify(storeData, null, 2));
 
+    // Reading the version must not run retention, rewrite config or touch captures.
+    const snapshot = () => [storeDir, storePath, join(storeDir, 'config.json'), capturesDir, file1, file2, file3, file4]
+      .map(file => statSync(file, { bigint: true }).ctimeNs);
+    const beforeVersion = snapshot();
+    const env = { HOME: home, USERPROFILE: home, APPDATA: home, XDG_CONFIG_HOME: home,
+      FOVEO_DIR: storeDir, FOVEO_PORT: String(port), FOVEO_RETENTION_DAYS: '7' };
+    for (const flag of ['--version', '-V']) {
+      const result = await runBuiltCli([flag], env, 5000);
+      expect(result.code).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(snapshot()).toEqual(beforeVersion);
+    }
+
     // 1. With FOVEO_RETENTION_DAYS=0, auto-pruning is disabled
     daemon = await startBuiltDaemon({ homeDir: home, storeDir, port, retentionDays: 0 });
     const disabledBatches = await api(daemon, daemon.token).batches();

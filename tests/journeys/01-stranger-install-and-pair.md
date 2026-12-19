@@ -8,8 +8,12 @@ You are a developer who just discovered Foveo. You have never configured it befo
 2. Create an isolated temp workspace directory with:
    - A clean temp `HOME` seeded with realistic pre-existing configs for at least Claude Code (`~/.claude.json`), Codex (`~/.codex/config.toml`), and Cursor (`~/.cursor/mcp.json`) containing unrelated existing entries.
    - An isolated temp `FOVEO_DIR` and an ephemeral free port (do **not** use port `47832` or the real `~/.foveo`).
-3. Start the real built daemon on that ephemeral port (`node packages/mcp/dist/cli.js --daemon --port <PORT>`).
-4. Launch real Chromium with `--load-extension=<abs>/packages/extension/dist` and an isolated user-data directory.
+3. **Check the CLI before setup.** You want to know which package your agent starts without waking the hub or changing any pins.
+   - Pack `packages/mcp` and install the tarball into a separate temporary project. Use its local executable in a clean disposable home with an empty `FOVEO_DIR` and a free `FOVEO_PORT`. Check `--help` first. Only try the version flags if listed. Older builds can start the bridge for an unknown flag.
+   - Keep stdin open. Run `--version` and `-V`. Expect one line matching the installed package version, a successful exit, no server and no new files. Try a typo such as `--versoin`. It must fail promptly with help on stderr. Repeat with a temporary listener on that port and check it receives no connection.
+   - Start the installed executable without flags through a local MCP client. Check its reported version and HTTP health agree, then send and retrieve a synthetic pin. Stop the client. Age the test pin past retention, repeat the version checks and confirm the inbox, image and config are unchanged. Determine feature support from help and the running tools, never just the number.
+4. Start the real built daemon on that ephemeral port (`node packages/mcp/dist/cli.js --daemon --port <PORT>`).
+5. Launch real Chromium with `--load-extension=<abs>/packages/extension/dist` and an isolated user-data directory.
 
 ## Steps to Execute
 1. **Check the unconfigured popup first:**

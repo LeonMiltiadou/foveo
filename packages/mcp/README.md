@@ -42,6 +42,8 @@ node packages/mcp/dist/cli.js init --local --no-open
 
 ## Commands
 
+Check the CLI your agent actually runs with `--help`. If it lists `--version`, use `--version` or `-V` to print the package version without starting the bridge or changing the inbox. The published 0.1.2 CLI treats an unknown flag as a request to start MCP. Check the help output for specific features such as Hands, since a source build can share a release number.
+
 | Command | What it does |
 | --- | --- |
 | `npx foveo` | Start the stdio MCP server and localhost bridge (`127.0.0.1:47832`) |
