@@ -235,35 +235,66 @@ function shortHref(el: Element): string {
   }
 }
 
-/** Bound the raw preview before escaping it. A real line break and a literal backslash-n must differ. */
-export function valuePreview(value: string): string {
-  return `value="${safe(value.slice(0, 40))}"${value.length > 40 ? ' (truncated)' : ''}`;
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+const FULL_VALUE = 2000;
+
+/** Bound the input first. Escapes can cost up to six characters, so fit the quoted prefix
+ * to the remaining outline space before cutting at a whole grapheme. */
+function preview(value: string, full: boolean, space: number) {
+  const limit = full ? FULL_VALUE : 40;
+  const quote = (n: number) => `value="${safe(value.slice(0, n))}"`;
+  let end = Math.min(value.length, limit);
+  const text = quote(end);
+  if (end === value.length && text.length <= space) return { text, cut: false };
+  const marker = ' (truncated)';
+  if (text.length + marker.length > space) {
+    let low = 0;
+    while (low < end) {
+      const mid = Math.ceil((low + end) / 2);
+      if (quote(mid).length + marker.length <= space) low = mid;
+      else end = mid - 1;
+    }
+  }
+  // Two extra code units let the segmenter see the next code point, including a surrogate pair.
+  const boundary = graphemes.segment(value.slice(0, end + 2)).containing(end)?.index ?? end;
+  return { text: quote(boundary) + marker, cut: true };
 }
 
-/** One outline line. Secure fields say so and never carry a value. */
-export function describe(el: Element, role: string, withRef = true): string {
+/** Failed checks always use the compact preview, even after a detailed look. */
+export function valuePreview(value: string): string {
+  return preview(value, false, Infinity).text;
+}
+
+/** Keep the ref separate until the line fits. Secure fields never carry a value. */
+function description(el: Element, role: string, full: boolean, space: number) {
   const name = safe(nameOf(el, 80));
   const level = role === 'heading' ? `[${el.tagName.match(/^H(\d)$/)?.[1] ?? el.getAttribute('aria-level') ?? '2'}]` : '';
-  let line = `${role}${level}${name ? ` "${name}"` : ''}`;
-  if (withRef) line += ` [${refText(register(el))}]`;
-  if (isSecure(el)) line += ' (secure field: value hidden, Foveo will not type here)';
-  else {
-    const value = valueOf(el);
-    if (value) line += ` ${valuePreview(value)}`;
-  }
+  const head = `${role}${level}${name ? ` "${name}"` : ''}`;
+  let tail = '';
   const checked = checkedOf(el);
   if (checked !== undefined && ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio', 'button'].includes(role)) {
-    if (role !== 'button' || el.hasAttribute('aria-pressed')) line += checked ? ' checked' : ' unchecked';
+    if (role !== 'button' || el.hasAttribute('aria-pressed')) tail += checked ? ' checked' : ' unchecked';
   }
-  if (isDisabled(el)) line += ' disabled';
-  if (el.getAttribute('aria-expanded')) line += el.getAttribute('aria-expanded') === 'true' ? ' expanded' : ' collapsed';
-  if ((el as HTMLInputElement).required) line += ' required';
+  if (isDisabled(el)) tail += ' disabled';
+  if (el.getAttribute('aria-expanded')) tail += el.getAttribute('aria-expanded') === 'true' ? ' expanded' : ' collapsed';
+  if ((el as HTMLInputElement).required) tail += ' required';
   if (role === 'link') {
     const href = shortHref(el);
-    if (href) line += ` -> ${href}`;
+    if (href) tail += ` -> ${href}`;
   }
-  if (role === 'iframe') line += ' (frame content listed below)';
-  return line;
+  if (role === 'iframe') tail += ' (frame content listed below)';
+  const secure = isSecure(el);
+  const expand = full && !(el instanceof HTMLInputElement && el.type === 'file');
+  const value = secure ? undefined : valueOf(el, expand ? FULL_VALUE + 1 : 80);
+  const shown = value ? preview(value, expand, space - head.length - tail.length - 1) : undefined;
+  if (secure) tail = ' (secure field: value hidden, Foveo will not type here)' + tail;
+  else if (shown) tail = ' ' + shown.text + tail;
+  return { head, tail, cut: shown?.cut ?? false };
+}
+
+export function describe(el: Element, role: string): string {
+  const { head, tail } = description(el, role, false, Infinity);
+  return `${head} [${refText(register(el))}]${tail}`;
 }
 
 export interface LookArgs {
@@ -282,6 +313,7 @@ export interface LookOut {
   error?: string;
   outline: string;
   partial: boolean;
+  firstTruncated?: number;
   count: number;
   href: string;
   title: string;
@@ -310,6 +342,7 @@ export function look(args: LookArgs): LookOut {
   let count = 0;
   let partial = false;
   let more = 0;
+  let firstTruncated: number | undefined;
 
   const visit = (el: Element, depth: number) => {
     if (isFoveoHost(el)) return;
@@ -321,7 +354,9 @@ export function look(args: LookArgs): LookOut {
     let include = INTERACTIVE.has(role) ||
       ['heading', 'dialog', 'alertdialog', 'alert', 'status'].includes(role) ||
       (CONTEXT.has(role) && named());
+    const indent = '  '.repeat(Math.min(depth, 6));
     let line = '';
+    let cut = false;
     // Lines carry refs, but a ref is minted only once the line fits the budget.
     let withRef: (() => string) | undefined;
     if (include) {
@@ -330,8 +365,11 @@ export function look(args: LookArgs): LookOut {
       }
       // Measure without a ref first, so lines past the budget never mint one.
       if (include) {
-        line = describe(el, role, false);
-        withRef = () => describe(el, role);
+        const space = args.maxChars - chars - indent.length - 16 - 1;
+        const parts = description(el, role, args.detail === 'full', space);
+        line = parts.head + parts.tail;
+        cut = parts.cut;
+        withRef = () => `${parts.head} [${refText(register(el))}]${parts.tail}`;
       }
     } else if (args.detail === 'full' && !find) {
       const own = Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(' ');
@@ -349,13 +387,13 @@ export function look(args: LookArgs): LookOut {
       }
     }
     if (include) {
-      const indent = '  '.repeat(Math.min(depth, 6));
       if (chars + indent.length + line.length + (withRef ? 16 : 0) + 1 > args.maxChars) {
         partial = true;
         more += 1;
       } else {
         if (withRef) line = withRef();
         const text = `${indent}${line}`;
+        if (cut) firstTruncated ??= lines.length;
         lines.push(text);
         chars += text.length + 1;
         count += 1;
@@ -374,7 +412,7 @@ export function look(args: LookArgs): LookOut {
   }
   if (more) lines.push(`… ${more} more not shown. Narrow with find or scope.`);
   return {
-    ok: true, outline: lines.join('\n'), partial, count, ...base,
+    ok: true, outline: lines.join('\n'), partial, firstTruncated, count, ...base,
   };
 }
 
