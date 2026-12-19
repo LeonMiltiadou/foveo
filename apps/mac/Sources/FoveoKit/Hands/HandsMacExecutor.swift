@@ -3883,22 +3883,26 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         // Establish uniqueness on the original page before the press. A ref
         // still identifies a specific duplicate, but never a replacement for it.
+        let grade = HandsTargets.grader(["role": node.role, "name": node.name, "match": "exact"])
+        let pageChoice = page != nil && grade != nil && ["checkbox", "switch"].contains(node.role)
         func matching(_ page: AXUIElement) -> (matches: [HandsNode], partial: Bool) {
             var matches = [HandsNode]()
             var seen = Set<HandsRefs.AXElementKey>()
             let partial = HandsAX.walk(page, budget: 0.18, strict: true, includeOffscreen: true) { item, depth, _ in
                 guard matches.count < 2, seen.insert(.init(element: item.element)).inserted else { return false }
                 if depth > 0, item.axRole == "AXWebArea" { return false }
-                if item.role == node.role, item.name == node.name { matches.append(item) }
+                if grade?(item) == .exact { matches.append(item) }
                 return true
             }
             return (matches, partial)
         }
-        let canVerifyReplacement: Bool
-        if let page, !node.name.isEmpty, ["checkbox", "switch"].contains(node.role) {
+        var uniqueBefore = false
+        var duplicateBefore = false
+        if pageChoice, let page {
             let before = matching(page)
-            canVerifyReplacement = !before.partial && before.matches.count == 1 && CFEqual(before.matches[0].element, node.element)
-        } else { canVerifyReplacement = false }
+            duplicateBefore = before.matches.count > 1
+            uniqueBefore = !before.partial && before.matches.count == 1 && CFEqual(before.matches[0].element, node.element)
+        }
 
         guard let fresh = currentChoice(node, in: bound), fresh.checked == node.checked, uninterrupted() else {
             return changed("The control, its state or focus changed before the press.", sent: false)
@@ -3921,34 +3925,44 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // A browser may publish the role without a checked value. An explicit
         // press can still be dispatched once, but disappearance is not proof.
         let sent = Outcome(effect: "sent", verification: "dispatch_only")
-        if !canVerifyReplacement, let current = currentChoice(node, in: bound) {
+        // An explicitly addressed duplicate can only vouch for itself.
+        // An incomplete search is never evidence that this is such a ref.
+        if !pageChoice || duplicateBefore, let current = currentChoice(node, in: bound) {
             guard let desired, let checked = current.checked else { return sent }
             return checked == desired ? Outcome(effect: "confirmed", evidence: "checked_changed")
                 : Outcome(effect: "noop", stop: "noop")
         }
-        guard let page, canVerifyReplacement, HandsAX.isInside(page, bound.window) else {
+        guard let page, pageChoice, !duplicateBefore, HandsAX.isInside(page, bound.window) else {
             return changed("The original control disappeared or no longer has a unique identity in this document.", sent: true)
         }
-        // Chrome may report the old checkbox as checked while publishing
-        // its replacements. Require a stable, unique page match across two
-        // complete observations, even if the original object still answers.
+        // The old checkbox can answer AX reads while Chrome publishes the
+        // new tree. Give a still-live original more time to be replaced.
+        // Compare complete observations across a quiet interval.
         var previous: HandsNode?
-        for attempt in 0..<4 {
-            if attempt > 0 { settle.wait(quiet: 0.065, cap: 0.12) }
+        var revision = settle.revision
+        for attempt in 0..<5 {
+            if attempt > 0 {
+                let original = previous.map { CFEqual($0.element, node.element) } == true
+                settle.wait(quiet: original ? 0.2 : 0.08, cap: 0.25)
+            }
             guard uninterrupted(), HandsAX.isInside(page, bound.window) else { break }
+            let observed = settle.revision
             let after = matching(page)
             if after.matches.count > 1 { return changed("More than one control now has that name and role.", sent: true) }
             guard !after.partial, let one = after.matches.first, one.fingerprint == node.fingerprint,
+                  uniqueBefore || CFEqual(one.element, node.element),
                   let owner = Self.webArea(of: one.element), CFEqual(owner, page),
                   let verified = currentChoice(one, in: bound), uninterrupted() else {
                 previous = nil
                 continue
             }
-            if let prior = previous, CFEqual(prior.element, verified.element), prior.checked == verified.checked {
+            if let prior = previous, CFEqual(prior.element, verified.element), prior.checked == verified.checked,
+               revision == observed, observed == settle.revision {
                 guard let desired else { return sent }
                 if verified.checked == desired { return Outcome(effect: "confirmed", evidence: "checked_changed") }
             }
             previous = verified
+            revision = observed
         }
         return changed("The replacement did not confirm a unique identity and requested state.", sent: true)
     }
@@ -7081,6 +7095,7 @@ final class HandsSettle {
     }
 
     var changed: Bool { count > mark }
+    var revision: Int { count }
 
     private func pump(_ seconds: TimeInterval) {
         CFRunLoopRunInMode(.defaultMode, max(0, seconds), true)

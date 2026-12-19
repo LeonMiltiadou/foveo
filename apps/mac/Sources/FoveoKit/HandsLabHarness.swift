@@ -2415,7 +2415,12 @@ package enum HandsLabHarness {
         }
         defer { if appQuestion { calculators().forEach { _ = $0.terminate() } } }
         var steps = [JSONObject]()
-        if mode == "move" { steps.append(["do": "key", "key": "Meta+l"]) }
+        if mode == "move" {
+            // Keep the dispatch-only shortcut in the approval history, but
+            // close the address suggestions before looking for the form.
+            steps.append(["do": "key", "key": "Meta+l"])
+            steps.append(["do": "key", "key": "Escape"])
+        }
         steps.append(["do": "focus", "target": target("textbox", "Quantity")])
         steps.append(appQuestion ? ["do": "open", "app": "Calculator"]
                      : ["do": "press", "target": target("button", "Record sample")])
@@ -2522,7 +2527,9 @@ package enum HandsLabHarness {
         }
         if result["error"] != nil {
             executor.receive(cancel)
-            result["result"] = try await sink.next().string("reason")
+            let stopped = try await sink.next()
+            result["result"] = stopped.string("reason")
+            result["steps"] = (stopped["steps"] as? [JSONObject])?.map { $0.string("status") }
             return result
         }
         let reply = try await sink.next()

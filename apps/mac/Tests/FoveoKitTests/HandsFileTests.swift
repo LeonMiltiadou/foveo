@@ -529,14 +529,14 @@ struct HandsFileTests {
         #expect(Array(records().dropFirst()) == expected)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["stock", "ambiguous", "full", "full-ambiguous", "full-delayed-ambiguous"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["stock", "ambiguous", "full", "full-ambiguous", "full-delayed-ambiguous", "full-retained-ambiguous"])
     func replacedBrowserFilter(_ mode: String) async throws {
         let ambiguous = mode.hasSuffix("ambiguous")
         let folder = try fixture()
         defer { try? files.removeItem(at: folder) }
         let page = try ordersPage(in: folder)
         var url = URLComponents(url: page, resolvingAgainstBaseURL: false)
-        url?.fragment = mode == "full-delayed-ambiguous" ? "delayed-ambiguous" : (ambiguous ? "ambiguous" : "pending")
+        url?.fragment = ambiguous ? mode.replacingOccurrences(of: "full-", with: "") : "pending"
         let chrome = try HandsBrowserInputTests.launchChrome(folder: folder, page: try #require(url?.url), fullTree: mode.hasPrefix("full"))
         defer {
             if chrome.isRunning { chrome.terminate() }

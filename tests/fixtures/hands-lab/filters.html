@@ -42,6 +42,16 @@
   };
   filters.onchange = event => {
     changes++;
+    if (location.hash === '#retained-ambiguous') {
+      // The original still answers and has its own id. The new label
+      // resolves to the same target under a normalized name search.
+      const copy = event.target.parentElement.cloneNode(true);
+      const input = copy.querySelector('input');
+      input.id = 'additional';
+      input.setAttribute('aria-label', 'PENDING ONLY');
+      setTimeout(() => { filters.append(copy); report(); }, 140);
+      return;
+    }
     const next = event.target.parentElement.cloneNode(true);
     next.querySelector('input').checked = event.target.checked;
     function replace() {
