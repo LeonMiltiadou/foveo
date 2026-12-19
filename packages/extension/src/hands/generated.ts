@@ -749,7 +749,7 @@ export type StepResult = {
   hit?: Hit;
   /** true: the step closed the plan's window and it went away cleanly. Later steps need an open or another target */
   closed?: boolean;
-  /** Why this step failed, when it did (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text, not_found, off_display, not_supported) */
+  /** skipped_by_user on a not_run step means the person explicitly skipped it. For failed steps, why the step failed (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text, not_found, off_display, not_supported) */
   reason?: string;
   /** The step named a control by a ref from an older look, and it is the same control, unchanged: this is its ref now */
   ref_now?: Ref;

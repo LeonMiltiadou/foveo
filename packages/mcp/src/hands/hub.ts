@@ -1229,6 +1229,8 @@ export class HandsHub {
         const receipt = plan.steps[index];
         if (receipt.effect === 'sent') return true;
         if (plan.binding?.surface !== 'mac' || HANDS_RULES.verbTiers[step.do] === 'read') return false;
+        if (receipt.status === 'not_run' && receipt.reason === 'skipped_by_user' &&
+            receipt.effect === undefined && receipt.verification === undefined) return false;
         return receipt.status !== 'ok' || ['dispatch_only', 'focus_moved', 'component_only'].includes(receipt.verification ?? '') ||
           HANDS_RULES.uncertainEffects.some((effect) => effect === receipt.effect);
       })) status = 'unconfirmed';

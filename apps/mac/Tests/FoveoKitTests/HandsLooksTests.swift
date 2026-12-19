@@ -223,7 +223,11 @@ struct HandsLooksTests {
         for _ in 0..<6 { refs.nextGeneration() }
         // The first look's ref named "Clear": the control now says "Clear all", so that ref is stale.
         #expect((try? refs.resolve(first, read: { _ in named("Clear all") }).get()) == nil)
-        #expect((try? refs.resolve(first, read: { _ in named("Clear") }).get()) != nil)
+        // Returning to the original name cannot undo an intervening change.
+        guard case .failure(.staleRef) = refs.resolve(first, read: { _ in named("Clear") }) else {
+            Issue.record("A ref with a changed identity was revived")
+            return
+        }
         // Far older than any look kept: stale whatever it says.
         for _ in 0..<70 { refs.nextGeneration() }
         #expect((try? refs.resolve(first, read: { _ in named("Clear") }).get()) == nil)

@@ -271,7 +271,18 @@ struct HandsFileTests {
         let document = try #require(HandsWindows.element(for: number, pid: pid))
         try #require(!CFEqual(document, seed) && HandsAX.windowID(document) == number)
         let sample = "Sample 123"
-        try await run(document, [["do": "type", "text": sample], key("Meta+s")])
+        var saveCommand = key("Meta+s")
+        if action == "cancel" {
+            // A failed postcondition must not erase the fact that Save went out.
+            saveCommand["expect"] = ["visible": ["role": "button", "name": "Missing sample action"] as JSONObject,
+                                     "within_ms": 400] as JSONObject
+        }
+        let requested = try await run(document, [["do": "type", "text": sample], saveCommand])
+        if action == "cancel" {
+            let sent = try #require((requested["steps"] as? [JSONObject])?.last)
+            #expect(sent.string("reason") == "expect_failed")
+            #expect(sent.string("effect") == "sent" && sent.string("verification") == "dispatch_only")
+        }
         try await wait { !HandsWindows.sheetElements(of: document).isEmpty }
         let sheet = try #require(HandsWindows.sheetElements(of: document).first)
         try await wait { HandsAX.focusedElement(pid: pid).map { HandsAX.isInside($0, sheet) } == true }
@@ -298,7 +309,14 @@ struct HandsFileTests {
         let cancel = action == "cancel" || action == "escape"
         if !cancel, !layout().destination {
             let name = try #require(HandsAX.focusedElement(pid: pid))
-            try await run(document, [key("Meta+Shift+g")])
+            // An image-only look has no new semantic observation and must not
+            // discard the identified panel. No pixels leave the test process.
+            executor.receive(["id": "picture", "kind": "look",
+                              "input": ["target": documentTarget, "detail": "image"] as JSONObject])
+            _ = try await sink.next()
+            let navigate = try await run(document, [key("Shift+Meta+G")])
+            let go = try #require((navigate["steps"] as? [JSONObject])?.first)
+            try #require(go.string("effect") == "sent" && go.string("verification") == "dispatch_only")
             try await Task.sleep(for: .milliseconds(500))
             let location = try await look(document)
             let focus = try #require(HandsAX.focusedElement(pid: pid))
@@ -338,7 +356,15 @@ struct HandsFileTests {
             try #require(current.destination && current.expanded == expanded, "Refusing to save outside the requested folder and layout")
         }
         if action == "escape" {
-            try await run(document, [key("Escape")])
+            let blocked = try await run(document, [key("Meta+n")])
+            try #require(blocked.string("reason") == "dialog")
+            let save: JSONObject = ["role": "button", "name": "Save"]
+            let dismiss = try await run(document, [
+                key("Escape"), ["do": "wait", "gone": save, "ms": 2000],
+                ["do": "assert", "expect": ["gone": save] as JSONObject]
+            ])
+            let statuses = (dismiss["steps"] as? [JSONObject] ?? []).map { $0.string("status") }
+            #expect(statuses == ["ok", "ok", "ok"])
         } else {
             let button = try #require(lines.first { $0.contains(cancel ? "button \"Cancel\"" : "button \"Save\"") })
             let response = try await run(document, [["do": "press", "target": try ref(button)]])
@@ -346,7 +372,20 @@ struct HandsFileTests {
         }
         try await wait { HandsWindows.sheetElements(of: document).isEmpty }
         let targetFile = folder.appendingPathComponent("SampleName.txt")
-        if !cancel {
+        if cancel {
+            let stale = try await run(document, [["do": "type", "text": "Unexpected edit"]])
+            #expect(stale.string("reason") == "focus_elsewhere")
+            let wrongDocument = try await run(seed, [["do": "fill", "target": nameField, "text": "Unexpected edit"]])
+            #expect(wrongDocument.string("status") == "stopped")
+            for (window, expected) in [(document, sample), (seed, "seed")] {
+                var values = [String]()
+                HandsAX.walk(window, budget: 0.6) { node, _, _ in
+                    if node.axRole == "AXTextArea", let value = node.valueText { values.append(value) }
+                    return true
+                }
+                #expect(values == [expected])
+            }
+        } else {
             try await wait { (try? Data(contentsOf: targetFile)) == Data(sample.utf8) }
             try #require(try String(contentsOf: targetFile, encoding: .utf8) == sample)
             try await verifyReopened(targetFile, original: app, text: sample)

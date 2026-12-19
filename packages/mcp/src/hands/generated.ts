@@ -812,7 +812,7 @@ export const StepResultSchema = z.strictObject({
   verification: VerificationSchema.optional(),
   hit: HitSchema.optional(),
   closed: z.boolean().optional().describe("true: the step closed the plan's window and it went away cleanly. Later steps need an open or another target"),
-  reason: z.string().max(64).optional().describe("Why this step failed, when it did (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text, not_found, off_display, not_supported)"),
+  reason: z.string().max(64).optional().describe("skipped_by_user on a not_run step means the person explicitly skipped it. For failed steps, why the step failed (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text, not_found, off_display, not_supported)"),
   ref_now: RefSchema.optional().describe("The step named a control by a ref from an older look, and it is the same control, unchanged: this is its ref now"),
   wanted: WantedSchema.optional(),
   near: z.array(NearSchema).max(5).optional(),

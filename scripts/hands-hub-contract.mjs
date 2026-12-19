@@ -140,6 +140,13 @@ class Loopback {
         return;
       }
       for (const [index, step] of cmd.plan.steps.entries()) {
+        if (this.receipt?.notRun) {
+          if (this.receipt.notRun === 'skip') {
+            await this.post('event', { kind: 'step.answered', plan_id: cmd.plan_id, step: index + 1, outcome: 'skip' });
+            results[index].reason = 'skipped_by_user';
+          }
+          continue;
+        }
         if (this.asking && step.do === 'key') {
           assert.equal(cmd.decision_timeout_ms, 3200);
           const about = { what: 'press Enter in Messages', why: 'Return sends what is typed here.', unverified_before: [1] };
@@ -532,6 +539,16 @@ try {
     assert.equal(again.body.plan_id, first.body.plan_id);
     assert.equal(again.body.status, 'unconfirmed');
     assert.equal(mac.runs, count + 1);
+  }
+  // Only an explicit Skip explains a not_run write. A missing receipt is uncertain.
+  for (const notRun of ['skip', 'missing']) {
+    mac.receipt = { notRun };
+    const plan = desktop([{ do: 'key', key: 'Meta+Shift+g' }], { mode: 'run', request_id: 'r-folder-' + notRun });
+    const run = await api('POST', '/v1/hands/plans?wait=1', tokens.run, plan);
+    assert.equal(mac.lastRun.steps[0].key, 'Shift+Meta+G');
+    assert.equal(run.body.status, notRun === 'skip' ? 'done' : 'unconfirmed', JSON.stringify(run.body));
+    assert.equal(run.body.steps[0].status, 'not_run');
+    if (notRun === 'skip') assert.equal(run.body.steps[0].reason, 'skipped_by_user');
   }
   mac.receipt = undefined;
   const beforePassword = mac.runs;

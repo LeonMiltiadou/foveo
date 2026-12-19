@@ -75,6 +75,8 @@ struct HandsTests {
         let text = String(decoding: data, as: UTF8.self)
         #expect(process.terminationStatus == 0, "\(text)")
         #expect(text.contains("{\"ok\":true}"))
+        let activity = HandsSettingsSnapshot.activity(from: hub.hands.policy.recent(limit: 10_000), limit: 500)
+        #expect(activity.contains { $0.outcome == "Result unconfirmed" })
     }
 
     /// When another hub owns the port, the app joins it as a Mac executor over the HTTP long-poll channel,
@@ -441,6 +443,12 @@ struct HandsTests {
         return results
     }
 
+    // The lab can observe counters and edited contents outside the executor.
+    // They cannot turn a dispatch-only receipt into evidence available to Hands.
+    private func hasUncertainEffect(_ run: JSONObject, _ key: String) -> Bool {
+        (run[key] as? [String] ?? []).contains { $0 == "sent" || $0 == "unverified" }
+    }
+
     @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2))) func plansOnANativeWindowThroughRealAccessibility() async throws {
         let results = try await lab()
 
@@ -510,7 +518,7 @@ struct HandsTests {
         let open = try #require(results["open"])
         #expect(open.string("none_status") == "stopped", "\(open)")
         #expect(open.string("none_reason") == "no_window")
-        #expect(open.string("status") == "done", "\(open)")
+        #expect(open.string("status") == "unconfirmed" && hasUncertainEffect(open, "effects"), "\(open)")
         #expect(open["steps"] as? [String] == ["ok", "ok", "ok"])
         #expect(open.string("target") == "window:\(open["lab_window"] as? Int ?? -1)")
         #expect(open["opened"] as? Int == 1)
@@ -574,11 +582,11 @@ struct HandsTests {
         #expect(run["sheet_window_listed"] as? Bool == false, "\(run.string("sheet_debug"))")
         // Refs a run hands back work in the very next run, with no look in between, inside the sheet too.
         #expect(!run.string("finish_look_ref").isEmpty, "\(run)")
-        #expect(run.string("finish_ref_status") == "done", "\(run)")
+        #expect(run.string("finish_ref_status") == "unconfirmed" && hasUncertainEffect(run, "finish_ref_effects"), "\(run)")
         // A ref no look ever gave is unknown, not stale.
         #expect(run.string("stale_reason") == "unknown_ref", "\(run)")
         #expect(!run.string("fresh_ref").isEmpty, "\(run)")
-        #expect(run.string("fresh_ref_status") == "done", "\(run)")
+        #expect(run.string("fresh_ref_status") == "unconfirmed" && hasUncertainEffect(run, "fresh_ref_effects"), "\(run)")
         // Return in an ordinary field never asks; with Send as the default button it asks and says why.
         #expect(run["plain_asks"] as? Int == 0, "\(run)")
         #expect(run.string("plain_reason") != "denied")
@@ -619,7 +627,7 @@ struct HandsTests {
         let focused = run["focused_lines"] as? [String] ?? []
         #expect(focused.count <= 1 && focused.allSatisfy { $0.contains("\"Email\"") }, "\(focused)")
         // A tile reported as disabled still presses; a disabled button does not.
-        #expect(run.string("tile_status") == "done" && run["tile_presses"] as? Int == 1, "\(run)")
+        #expect(run.string("tile_status") == "unconfirmed" && hasUncertainEffect(run, "tile_effects") && run["tile_presses"] as? Int == 1, "\(run)")
         #expect(run.string("disabled_reason") == "disabled")
         // A button that takes itself away is a verified press.
         #expect(run.string("vanish_status") == "done" && run.string("vanish_effect") == "confirmed", "\(run)")
@@ -659,7 +667,7 @@ struct HandsTests {
         #expect(menu.string("run_status") == "denied", "\(menu)")
         #expect(menu["deletes"] as? Int == 0)
         // An item pressed by name, as a menuitem.
-        #expect(menu.string("copy_status") == "done", "\(menu)")
+        #expect(menu.string("copy_status") == "unconfirmed" && hasUncertainEffect(menu, "copy_effects"), "\(menu)")
         #expect(menu["copies"] as? Int == 1)
     }
 
@@ -675,10 +683,11 @@ struct HandsTests {
         #expect(run["switch_ask"] as? Bool == true && run["switch_front"] as? Bool == true, "\(run)")
         #expect(run.string("switch_reason") == "focus_elsewhere" && run["switch_selection"] as? Int == 0, "\(run)")
         #expect(run["switch_returned"] as? Bool == false, "\(run)")
-        #expect(!run.string("return_reason").isEmpty)
+        #expect(!run.string("switch_return_reason").isEmpty)
         #expect(run["panel_in_front"] as? Bool == true, "\(run)")
         #expect(run["document"] as? Bool == true && run["after_open"] as? Bool == true, "\(run)")
         #expect(run["lost"] as? Bool == false && run["no_substitute"] as? Bool == true, "\(run)")
+        #expect(!run.string("lost_return_reason").isEmpty)
         #expect(run.string("modal") == "dialog", "\(run)")
     }
 
@@ -714,7 +723,7 @@ struct HandsTests {
         let dodge = try #require(results["pill-dodge"])
         #expect(dodge["error"] == nil, "\(dodge)")
         #expect(dodge.string("click_step_reason") != "occluded" && dodge.string("click_reason") != "occluded", "\(dodge)")
-        #expect(dodge.string("click_status") == "done", "\(dodge)")
+        #expect(dodge.string("click_status") == "unconfirmed" && dodge.string("click_effect") == "sent", "\(dodge)")
         #expect(dodge["bar_clear_after"] as? Bool == true, "\(dodge)")
         #expect(dodge.string("resize_pause") == "window_resized", "\(dodge)")
         #expect(dodge.string("resize_approval") == "window_resized", "\(dodge)")
@@ -737,7 +746,7 @@ struct HandsTests {
         #expect(look["rows_folded"] as? Bool == true, "\(look)")
         #expect((look["row_lines"] as? Int ?? 99) <= 2, "\(look)")
         #expect(look.string("value_status") == "done" && look.string("value_field") == "Final subject", "\(look)")
-        #expect(look.string("select_status") == "done", "\(look)")
+        #expect(look.string("select_status") == "unconfirmed" && hasUncertainEffect(look, "select_effects"), "\(look)")
         #expect(look["select_steps"] as? [String] == ["ok", "ok"], "\(look)")
         #expect(look.string("select_evidence") == "selection_changed", "\(look)")
         #expect(look.string("select_text_after") == "Dear Sam,\nThanks again for . 👩‍💻", "\(look)")
@@ -748,7 +757,8 @@ struct HandsTests {
             let pixels = wide["image_pixels"] as? JSONObject ?? [:]
             #expect((pixels["w"] as? Double ?? 9999) <= 1568, "\(look)")
             #expect((wide["window_points"] as? JSONObject)?["w"] as? Double == 1600, "\(look)")
-            #expect(look.string("image_click_status") == "done" && look.string("image_click_hit") == "Far right", "\(look)")
+            #expect(look.string("image_click_status") == "unconfirmed" && look.string("image_click_effect") == "sent"
+                    && look.string("image_click_hit") == "Far right", "\(look)")
             let clipped = look["clipped_meta"] as? JSONObject ?? [:]
             #expect(clipped["clipped"] as? Bool == true, "\(look)")
             let visible = clipped["visible_rect"] as? JSONObject ?? [:]
@@ -764,7 +774,7 @@ struct HandsTests {
         #expect(web["frozen"] as? Int == 1 && web.string("stall") == "app_not_responding", "\(web)")
         #expect(web["thawed"] as? Bool == true && web.string("resume") == "done", "\(web)")
         // The address changed 0.7 s after the press: the check waited for it.
-        #expect(web.string("url_status") == "done", "\(web)")
+        #expect(web.string("url_status") == "unconfirmed" && hasUncertainEffect(web, "url_effects"), "\(web)")
         #expect((web["url_ms"] as? Int ?? 0) >= 600, "\(web)")
         #expect(web.string("never_status") == "stopped" && web.string("never_reason") == "assert_failed", "\(web)")
     }
@@ -792,7 +802,7 @@ struct HandsTests {
         #expect(menu["error"] == nil, "\(menu)")
         #expect(menu["helper_alpha_zero"] as? Bool == true, "\(menu)")
         // Open the menu and choose Delete: asked once, before the menu opened, and Delete chosen in it.
-        #expect(menu.string("choose_status") == "done", "\(menu)")
+        #expect(menu.string("choose_status") == "unconfirmed" && hasUncertainEffect(menu, "choose_effects"), "\(menu)")
         #expect(menu["choose_steps"] as? [String] == ["ok", "ok"], "\(menu)")
         #expect(menu["choose_asked"] as? Int == 1, "\(menu)")
         #expect(menu.string("choose_what").contains("open the menu and choose \"Delete\""), "\(menu)")
@@ -800,7 +810,7 @@ struct HandsTests {
         #expect(menu["menu_items"] as? [String] == ["Copy", "Delete"], "\(menu)")
         if menu.string("hit_role") == "AXMenuItem" {
             // A click on the open menu's Delete: Foveo closed the menu to ask, and on Allow chose Delete by name.
-            #expect(menu.string("reopen_status") == "done", "\(menu)")
+            #expect(menu.string("reopen_status") == "unconfirmed" && hasUncertainEffect(menu, "reopen_effects"), "\(menu)")
             #expect(menu.string("reopen_why").contains("Foveo closed the menu to ask you"), "\(menu)")
             #expect(menu.string("reopen_hit") == "Delete", "\(menu)")
             #expect(menu["reopen_deletes"] as? Int == 1, "\(menu)")
@@ -872,7 +882,7 @@ struct HandsTests {
         #expect(list["before"] as? Bool == false && list["after"] as? Bool == true, "\(list)")
         #expect(list.string("evidence") == "target_visible", "\(list)")
         #expect(list.string("editing").contains("textbox") && list.string("editing").contains("Draft.txt"), "\(list)")
-        #expect(list.string("edit") == "done" && list.string("editor_value") == "Updated.txt", "\(list)")
+        #expect(list.string("edit") == "unconfirmed" && hasUncertainEffect(list, "edit_effects") && list.string("editor_value") == "Updated.txt", "\(list)")
         #expect(list.string("escape") == "done" && list["closed"] as? Bool == true, "\(list)")
         #expect((list["keys"] as? [Int])?.first == 0 && (list["keys"] as? [Int])?.last == 53, "\(list)")
     }
@@ -890,6 +900,7 @@ struct HandsTests {
         #expect(result.string("quit_result") == "done" && result.string("quit_what").hasPrefix("quit "), "\(result)")
         #expect(result.string("logout_result") == "done" && result.string("logout_why").contains("log you out"), "\(result)")
         #expect(result.string("quit_step") == "not_run" && result.string("logout_step") == "not_run", "\(result)")
+        #expect(result.string("quit_reason") == "skipped_by_user" && result.string("logout_reason") == "skipped_by_user")
         #expect(result.string("quit_why").contains("all windows") && result.string("quit_why").contains("unsaved work"), "\(result)")
         #expect(result.string("disabled") == "disabled" && result.string("duplicate") == "ambiguous_target", "\(result)")
         #expect(result["skip_asked"] as? Int == 1 && result["skip_count"] as? Int == 0, "\(result)")

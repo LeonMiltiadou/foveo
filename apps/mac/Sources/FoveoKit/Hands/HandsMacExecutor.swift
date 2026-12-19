@@ -1463,7 +1463,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         report(.touch(agent: agent))
         let session = stateLock.withLock { ends }
         var bound = try bind(input["target"] as? String, bringForward: false, reading: input["menu_path"] == nil)
-        if input["menu_path"] == nil, input.string("detail") != "image", input["scope"] == nil {
+        let inspectPanel = input["menu_path"] == nil && input.string("detail") != "image" && input["scope"] == nil
+        if inspectPanel {
             let previous = stateLock.withLock { observations[bound.id]?.matching(bound)?.panel }
             bound.panel = Self.onOwner(bound.pid) { SavePanel.read(bound, previous: previous) }
         }
@@ -1522,7 +1523,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let old = observations[bound.id]?.matching(bound)
             let kept = request == nil && old?.size == afterSize ? old?.picture : nil
             observations[bound.id] = Observation(pid: bound.pid, window: bound.window, size: stable ? afterSize : .zero,
-                generation: generation, picture: stable ? captured.map { Picture(map: $0.map) } ?? kept : nil, panel: bound.panel)
+                generation: generation, picture: stable ? captured.map { Picture(map: $0.map) } ?? kept : nil,
+                panel: inspectPanel ? bound.panel : old?.panel)
         }
         if !stable { throw Failure(code: "window_resized") }
         if let overlay = overlay(bound) { out["overlays"] = [overlay] }
@@ -2327,10 +2329,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let initial = bound.flatMap { observed[$0.id]?.matching($0) }
         // Freeze the exact sheet and field the last look addressed. An unexpected
         // dialog appearing during the plan never becomes a keyboard destination.
-        if let current = bound, let panel = initial?.panel,
-           Self.onOwner(current.pid, { !HandsWindows.sheetElements(of: current.window).isEmpty }) {
-            bound?.panel = panel
-        }
+        // If that sheet disappeared or stopped responding, do not redirect
+        // untargeted input into the document. A fresh semantic look can rebind.
+        bound?.panel = initial?.panel
         var layout = bound.flatMap { initial?.size ?? approvedSize ?? windowFrame($0)?.size }
         var planImage = initial?.picture?.map
         func resized(_ window: Bound) -> Bool {
@@ -2774,7 +2775,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         break
                     }
                     if answer == "skip" {
-                        results[index] = ["i": n, "status": "not_run"]
+                        results[index] = ["i": n, "status": "not_run", "reason": "skipped_by_user"]
                         cursor += 1
                         acting(intent, "Skipped step \(n)", n, of: steps.count)
                         continue
@@ -2903,7 +2904,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                gate.isRunning, !gate.recentInput, gate.inputStamp == initialInput, gate.observe().pauses == initialPauses,
                let next = replacement(for: current, before: windowsBefore, timeout: 1.2),
                isFront(ReturnWindow(next)), HandsWindows.sheetElements(of: next.window).isEmpty,
-               gate.inputStamp == initialInput, gate.isRunning {
+               gate.inputStamp == initialInput, gate.observe().pauses == initialPauses, gate.isRunning, !gate.recentInput {
                 rebound = .some(next)
                 outcome = Outcome(effect: "confirmed", evidence: "window_opened")
             }
@@ -3062,7 +3063,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if gate.isStopped || stop != nil { break }
                 let failed = checked.failed
                 if let failed {
-                    results[index] = ["i": n, "status": "failed", "ms": ms, "reason": "expect_failed"]
+                    results[index]["status"] = "failed"
+                    results[index]["reason"] = "expect_failed"
                     stop = ("stopped", "expect_failed", failed, [])
                     stopNode = node
                     break
@@ -3170,8 +3172,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         observations[live.id]?.picture = nil
                         return false
                     }
+                    let panel = observations[live.id]?.matching(live)?.panel
                     observations[live.id] = Observation(pid: live.pid, window: live.window, size: shot.window,
-                        generation: shot.map.generation, picture: Picture(map: shot.map))
+                        generation: shot.map.generation, picture: Picture(map: shot.map), panel: panel)
                     return true
                 }
                 guard accepted else {
@@ -3322,6 +3325,21 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let cancel: AXUIElement
 
         var location: AXUIElement?
+
+        static let goToFolder = HandsRules.chord("Meta+Shift+g")
+        static let allowedKeys: Set<String> = ["Escape", "Enter", "Meta+a", goToFolder]
+
+        /// A failed AX read and a dismissed sheet can both yield an empty list.
+        /// Require a live document and positive evidence the old sheet went away.
+        func dismissed(_ bound: Bound) -> Bool {
+            let target = location ?? sheet
+            let parent = location == nil ? bound.window : sheet
+            guard HandsAX.windowID(bound.window) == bound.id,
+                  let children = HandsAX.attribute(parent, kAXChildrenAttribute) as? [AXUIElement],
+                  !children.contains(where: { CFEqual($0, target) }),
+                  HandsWindows.sheetElements(of: parent).isEmpty else { return false }
+            return HandsAX.isGone(target)
+        }
 
         static func read(_ bound: Bound, previous: SavePanel?) -> SavePanel? {
             let sheets = HandsWindows.sheetElements(of: bound.window)
@@ -4210,11 +4228,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
            !HandsAX.openMenus(pid: bound.pid).isEmpty || !menuWatch.menus(pid: bound.pid).isEmpty {
             return focusFailure(bound, "A menu is open. Dismiss it and check the field before typing.")
         }
-        if let panel = bound.panel {
+        if let panel = bound.panel, verb != "wait", verb != "assert" {
             guard keyboardWindow(bound), !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
             if verb == "press" {
                 guard panel.location == nil, let node, HandsAX.isInside(node.element, panel.sheet) else { return Outcome(status: "failed", stop: "dialog") }
-            } else if verb == "key", !["Escape", "Enter", "Meta+a", "Meta+Shift+g"].contains(step.string("key")) {
+            } else if verb == "key", !SavePanel.allowedKeys.contains(HandsRules.chord(step.string("key"))) {
                 return Outcome(status: "failed", stop: "dialog")
             }
         }
@@ -4329,7 +4347,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 let gone = HandsAX.isGone(node.element) || HandsAX.isGone(bound.window)
                 let evidence = gone ? "element_gone" : HandsObserved.evidence(before: before, after: HandsObserved.read(pid: bound.pid, window: bound.window))
                 guard pressed || evidence != nil || settle.changed else { return Outcome(status: "failed", stop: "step_failed") }
-                if let panel = bound.panel, CFEqual(panel.save, node.element) {
+                if let panel = bound.panel, CFEqual(panel.save, node.element) || CFEqual(panel.cancel, node.element) {
+                    if CFEqual(panel.cancel, node.element), panel.dismissed(bound) {
+                        return Outcome(effect: "confirmed", evidence: "window_closed")
+                    }
                     return Outcome(effect: "sent", verification: "dispatch_only")
                 }
                 return Outcome.read(evidence, otherwise: "unverified")
@@ -4390,7 +4411,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                       gate.isRunning, !gate.recentInput, keyboardWindow(bound) else { return focusFailure(bound) }
                 _ = AXUIElementPerformAction(panel.cancel, kAXPressAction as CFString)
                 settle.wait(quiet: settleTime)
-                return HandsWindows.sheetElements(of: bound.window).isEmpty
+                return panel.dismissed(bound)
                     ? Outcome(effect: "confirmed", evidence: "window_closed")
                     : Outcome(effect: "sent", verification: "dispatch_only")
             }
@@ -4403,11 +4424,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if bound.bundle == "com.apple.finder", HandsRules.chord(key) == HandsRules.chord("Meta+d") {
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
-            if bound.panel != nil, ["Enter", "Meta+Shift+g"].contains(key) {
+            if bound.panel != nil, key == "Enter" || HandsRules.chord(key) == SavePanel.goToFolder {
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
-            if bound.panel != nil, key == "Escape", HandsWindows.sheetElements(of: bound.window).isEmpty {
-                return Outcome(effect: "confirmed", evidence: "window_closed")
+            if let panel = bound.panel, key == "Escape" {
+                return panel.dismissed(bound) ? Outcome(effect: "confirmed", evidence: "window_closed")
+                    : Outcome(effect: "sent", verification: "dispatch_only")
             }
             if key == "Enter", let item = destination.item { return beginRename(item, in: bound) }
             if bound.bundle == "com.apple.finder", ["Enter", "Escape"].contains(key), field.role == "textbox" {

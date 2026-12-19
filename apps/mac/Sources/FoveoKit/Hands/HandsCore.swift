@@ -115,6 +115,8 @@ enum HandsRules {
         let effect = result.string("effect")
         if effect == "sent" { return true }
         guard mac, verbTiers[step.string("do")] != "read" else { return false }
+        if result.string("status") == "not_run", result.string("reason") == "skipped_by_user",
+           result["effect"] == nil, result["verification"] == nil { return false }
         return result.string("status") != "ok" || uncertainEffects.contains(effect) || ["dispatch_only", "focus_moved", "component_only"].contains(result.string("verification"))
     }
 
