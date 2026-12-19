@@ -128,6 +128,50 @@ async function brightest(page: Page, data: string, boxes: Array<{ x: number; y: 
 const imageOf = (raw: Record<string, unknown>) =>
   (raw.content as Array<{ type: string; data?: string; mimeType?: string }>).find((c) => c.type === 'image');
 
+test('image pixels drive an unlabeled range while checkout fields stay masked', async () => {
+  const page = await openLab(rig, 'secure.html');
+  await page.setViewportSize({ width: 900, height: 1180 });
+  await page.evaluate(() => {
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.value = '10';
+    slider.style.cssText = 'padding:0; border:0; accent-color:blue; height:24px';
+    slider.oninput = () => slider.dataset.input = slider.value;
+    slider.onchange = () => slider.dataset.change = slider.value;
+    document.querySelector('form')!.prepend(slider);
+  });
+  const slider = page.getByRole('slider', { name: '', exact: true });
+  const box = (await slider.boundingBox())!;
+  const fields = await Promise.all(['password', 'cardnumber', 'cvc', 'otp'].map(async name =>
+    (await page.locator(`[name=${name}]`).boundingBox())!));
+  const look = await tool(rig, 'hands_look', { image: true });
+  expect(look.text).not.toContain(rig.canary);
+  const image = imageOf(look.raw)!;
+  expect(image.mimeType).toBe('image/jpeg');
+  const pixels = await brightest(page, image.data!, [...fields, box]);
+  expect(pixels.boxes.slice(0, -1).every(value => value < 120)).toBe(true);
+  expect(pixels.boxes.at(-1)).toBeGreaterThan(150);
+  writeFileSync(test.info().outputPath('masked-slider.jpg'), Buffer.from(image.data!, 'base64'));
+  const { scale } = look.json.image_meta;
+  const x = (fraction: number) => Math.round((box.x + box.width * fraction) * scale);
+  const y = Math.round((box.y + box.height / 2) * scale);
+  for (const [action, expected] of [
+    [{ do: 'click_at', x: x(0.35), y }, 35],
+    [{ do: 'drag', from: [x(0.35), y], to: [x(0.8), y], duration_ms: 250 }, 80],
+  ] as const) {
+    const run = await tool(rig, 'hands_run', {
+      intent: 'Adjust the slider', request_id: 'slider-' + action.do, pace: 'fast',
+      steps: [{ ...action, space: 'image' }],
+    });
+    expect(run.json, run.text).toMatchObject({ status: 'done' });
+    const value = await slider.inputValue();
+    expect(Math.abs(Number(value) - expected), action.do).toBeLessThanOrEqual(2);
+    await expect(slider).toHaveAttribute('data-input', value);
+    await expect(slider).toHaveAttribute('data-change', value);
+  }
+  await page.close();
+});
+
 test('secure fields carry no value in the outline and are blacked out in the image', async () => {
   const page = await openLab(rig, 'secure.html');
   // Tall enough that every field is on screen in the picture.

@@ -14,7 +14,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startHandsLab, type HandsLab } from '../fixtures/hands-lab/server.js';
 import {
-  EXTENSION_DIST_PATH, REPO_ROOT, getFreePort, launchChromiumWithExtension, makeTempDir, removeDirSafe, startBuiltDaemon,
+  EXTENSION_DIST_PATH, REPO_ROOT, getFreePort, launchChromiumWithExtension, makeTempDir, removeDirSafe, runBuiltCli, startBuiltDaemon,
   testCertificate, type DaemonHandle, type ExtensionBrowserHandle,
 } from './helpers.js';
 import { toolText } from './hands-helpers.js';
@@ -53,15 +53,26 @@ async function openPopup(): Promise<Page> {
 }
 
 /** A hub's own pairing link, opened the way a person opens it. HTTPS asks before it replaces the pairing. */
-async function pairEyes(hub: DaemonHandle, origin = hub.baseUrl): Promise<void> {
+async function pairEyes(hub: DaemonHandle, origin = hub.baseUrl, tracked = false): Promise<void> {
   const created = await (await fetch(`${hub.baseUrl}/pair/create`, {
-    method: 'POST', headers: { 'X-Foveo-Token': hub.token, 'Content-Type': 'application/json' }, body: '{}',
+    method: 'POST', headers: { 'X-Foveo-Token': hub.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ browser: tracked }),
   })).json() as { nonce: string };
   const page = await browser.context.newPage();
   page.on('dialog', (dialog) => void dialog.accept());
   await page.goto(`${origin}/pair#${created.nonce}`);
   await expect(page.locator('#fvo-pair-title')).toHaveText('Paired.');
   await page.close();
+}
+
+function forwardEyes(req: http.IncomingMessage, res: http.ServerResponse) {
+  const upstream = http.request(eyesHub.baseUrl + req.url, {
+    method: req.method, headers: { ...req.headers, host: `127.0.0.1:${eyesHub.port}` },
+  }, (reply) => {
+    res.writeHead(reply.statusCode!, reply.headers);
+    reply.pipe(res);
+  });
+  upstream.on('error', () => res.destroy());
+  req.pipe(upstream);
 }
 
 test.beforeAll(async () => {
@@ -72,16 +83,7 @@ test.beforeAll(async () => {
 
   const { tls, fingerprint } = testCertificate(home);
   const proxyPort = await getFreePort();
-  proxy = https.createServer(tls, (req, res) => {
-    const upstream = http.request(eyesHub.baseUrl + req.url, {
-      method: req.method, headers: { ...req.headers, host: `127.0.0.1:${eyesHub.port}` },
-    }, (reply) => {
-      res.writeHead(reply.statusCode!, reply.headers);
-      reply.pipe(res);
-    });
-    upstream.on('error', () => res.destroy());
-    req.pipe(upstream);
-  });
+  proxy = https.createServer(tls, forwardEyes);
   proxy.listen(proxyPort, '127.0.0.1');
   await once(proxy, 'listening');
   eyesUrl = `https://${REMOTE_HOST}:${proxyPort}`;
@@ -104,6 +106,124 @@ test.afterAll(async () => {
   await new Promise((resolve) => (proxy ? proxy.close(resolve) : resolve(undefined)));
   for (const hub of [eyesHub, otherEyesHub, handsHub]) await hub?.stop();
   if (home) removeDirSafe(home);
+});
+
+const connectHint = 'Click Connect next to Foveo for Chrome in Foveo for Mac → Hands.';
+const disabledHint = 'Hands is off in Foveo. Open Studio → Hands and turn it on. ' + connectHint;
+
+async function expectRefusal(popup: Page, hint: string, shot?: string) {
+  await popup.locator('#hands .switch').click();
+  await expect(popup.locator('#hands-switch')).toBeEnabled();
+  await expect(popup.locator('#hands-switch')).not.toBeChecked();
+  const note = popup.locator('#hands-note');
+  await expect(note).toBeInViewport({ ratio: 1 });
+  if (shot) await popup.screenshot({ path: test.info().outputPath(shot) });
+  await expect(note).toHaveText(hint, { timeout: 3000 });
+}
+
+test('a local screenshot-only pairing needs Connect and survives a used or broken link', async () => {
+  await pairEyes(handsHub, handsHub.baseUrl, true);
+  const eyes = await storage('foveoSettings');
+  expect(eyes.serverUrl).toBe(handsHub.baseUrl);
+  expect(eyes.token !== handsHub.token).toBe(true);
+  const popup = await openPopup();
+  await expect(popup.locator('#status-badge')).toHaveText('Hub ready');
+  await popup.locator('#settings-btn').click();
+  await expectRefusal(popup, connectHint, 'eyes-only.png');
+  expect(await browserExecutors(handsHub)).toBe(0);
+  const { pairUrl } = await (await fetch(handsHub.baseUrl + '/pair/create', {
+    method: 'POST', headers: { 'X-Foveo-Token': handsHub.token, 'Content-Type': 'application/json' }, body: '{"mode":"hands"}',
+  })).json() as { pairUrl: string };
+  const page = await browser.context.newPage();
+  await page.goto(pairUrl);
+  await expect(page.locator('#fvo-pair-title')).toHaveText('Chrome Hands connected.');
+  await page.close();
+  await expect(popup.locator('#hands-sub')).toHaveText('On · your agent can use this browser');
+  const before = await storage('foveoHands');
+  for (const url of [pairUrl, pairUrl.split('#')[0] + '#bad']) {
+    const retry = await browser.context.newPage();
+    await retry.goto(url);
+    await expect(retry.locator('#fvo-pair-message')).toContainText(connectHint);
+    expect(retry.url()).toBe(handsHub.baseUrl + '/pair');
+    await retry.close();
+  }
+  expect((await storage('foveoSettings')).token === eyes.token).toBe(true);
+  expect((await storage('foveoSettings')).serverUrl).toBe(eyes.serverUrl);
+  expect((await storage('foveoHands')).token === before.token).toBe(true);
+  expect(await browserExecutors(handsHub)).toBe(1);
+  await popup.locator('#hands .switch').click();
+  await expect(popup.locator('#hands-switch')).not.toBeChecked();
+  await expect(popup.locator('#hands-switch')).toBeEnabled();
+  await popup.close();
+});
+
+test('the switch distinguishes broken hub settings from an unavailable token store', async () => {
+  await pairEyes(otherEyesHub);
+  const popup = await openPopup();
+  await expect(popup.locator('#status-badge')).toHaveText('Hub ready');
+  await popup.locator('#settings-btn').click();
+  const policy = path.join(home, 'eyes-2', 'hands.json');
+  const store = path.join(home, 'eyes-2', 'hands', 'tokens.json');
+  fs.mkdirSync(path.dirname(store), { recursive: true });
+  try {
+    fs.writeFileSync(policy, '{');
+    await expectRefusal(popup, 'Foveo can’t read its Hands settings. Fix hands.json on this computer, then try again.', 'policy.png');
+    fs.rmSync(policy);
+    fs.writeFileSync(store, '{');
+    await expectRefusal(popup, 'Hands is unavailable. Restart Foveo on this computer, then try again.');
+    expect(fs.readFileSync(store, 'utf8')).toBe('{');
+    expect(fs.existsSync(policy)).toBe(false);
+  } finally {
+    fs.rmSync(policy, { force: true });
+    fs.rmSync(store, { force: true });
+    await popup.close();
+  }
+});
+
+test('the switch explains disabled and older hubs without exposing their response bodies', async () => {
+  // Current hubs enable Hands on valid enrollment. Exercise other versions' refusals over HTTP,
+  // forwarding the actual pairing, health checks and inbox to the running daemon.
+  let status = 409;
+  let body: unknown = { error: 'hands_disabled', message: canary };
+  const local = http.createServer((req, res) => {
+    if (req.url !== '/v1/hands/executor/enroll') return forwardEyes(req, res);
+    req.resume();
+    res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+  });
+  const port = await getFreePort();
+  local.listen(port, '127.0.0.1');
+  await once(local, 'listening');
+  try {
+    await pairEyes(eyesHub, `http://127.0.0.1:${port}`);
+    const popup = await openPopup();
+    await expect(popup.locator('#status-badge')).toHaveText('Hub ready');
+    await popup.locator('#settings-btn').click();
+    await expectRefusal(popup, disabledHint, 'disabled.png');
+    status = 403;
+    body = { error: 'origin_refused' };
+    const reload = 'Reload Foveo in your browser’s extensions, then try again. ' + connectHint;
+    await expectRefusal(popup, 'Foveo didn’t recognize this extension. ' + reload);
+    body = { message: 'hands_off' };
+    await expectRefusal(popup, disabledHint);
+    status = 401;
+    body = { error: 'unauthorized' };
+    await expectRefusal(popup, 'Foveo didn’t accept this pairing for Hands. ' + connectHint);
+    status = 429;
+    body = { error: canary };
+    await expectRefusal(popup, 'Too many attempts. Wait a minute and try again.');
+    status = 400;
+    await expectRefusal(popup, 'Foveo couldn’t read the request. ' + reload);
+    status = 200;
+    body = null;
+    await expectRefusal(popup, reload);
+    local.closeAllConnections();
+    await new Promise(resolve => local.close(resolve));
+    await expectRefusal(popup, 'Can’t reach Foveo on this computer. Open Foveo and try again.');
+    await popup.close();
+  } finally {
+    local.closeAllConnections();
+    if (local.listening) await new Promise(resolve => local.close(resolve));
+  }
 });
 
 test('Eyes on a remote hub and Hands on this computer work at the same time', async () => {
@@ -202,12 +322,27 @@ test('a fresh service worker picks Hands up again on its own', async () => {
   expect(await workers()).toEqual([]);
   // The hub notices the browser is gone.
   await expect.poll(() => browserExecutors(handsHub), { timeout: 45_000 }).toBe(0);
+  // A real hub disabled between sessions refuses the next poll, even with a valid browser token.
+  const configure = async (option: '--enable' | '--disable') => {
+    const run = await runBuiltCli(['hands', 'config', option], {
+      HOME: home, FOVEO_DIR: handsHub.storeDir, FOVEO_PORT: String(handsHub.port),
+    });
+    expect(run.code, run.stderr).toBe(0);
+  };
+  await configure('--disable');
   // Any event starts a fresh worker (in the wild: a browser restart, a tab switch after sleep); it reads the
   // Hands record and starts listening again without the popup or a new link.
   const other = await browser.context.newPage();
   await other.goto(lab.url('form.html'), { waitUntil: 'load' });
   await page.bringToFront();
   await expect.poll(async () => (await workers()).length, { timeout: 15_000 }).toBe(1);
+  const popup = await openPopup();
+  await expect(popup.locator('#hands-live-text')).toHaveText('Hands is off in the hub');
+  await popup.locator('#settings-btn').click();
+  await expect(popup.locator('#hands-note')).toHaveText('Hands is off in Foveo. Open Studio → Hands and turn it on.');
+  await popup.close();
+  await page.bringToFront();
+  await configure('--enable');
   // The fresh worker starts listening on its own: the hub sees the browser again and Hands acts in it.
   await expect.poll(() => browserExecutors(handsHub), { timeout: 15_000 }).toBe(1);
   expect(await look()).toContain('textbox "Full name"');

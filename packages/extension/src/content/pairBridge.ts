@@ -1,3 +1,5 @@
+import { CONNECT_FROM_MAC, handsReply, LOCAL_ONLY, RELOAD_HANDS, recoveryHint } from '../shared/handsRecovery';
+
 const NONCE_PATTERN = /^[a-f0-9]{16,128}$/i;
 
 interface PairResponse {
@@ -74,8 +76,8 @@ async function runAutoPair(): Promise<void> {
   if (!NONCE_PATTERN.test(rawHash)) {
     updatePageUi(
       'error',
-      'Missing pairing code',
-      'Ask your agent for a new Foveo pairing link.',
+      handsMode ? 'Connect failed' : 'Missing pairing code',
+      handsMode ? 'This Connect link is incomplete. ' + CONNECT_FROM_MAC : 'Ask your agent for a new Foveo pairing link.',
     );
     return;
   }
@@ -123,23 +125,19 @@ async function runAutoPair(): Promise<void> {
 /** Hands only: the hub on this computer swaps the link for an executor token. The Eyes pairing is not read or changed. */
 async function connectHands(bridgeUrl: string, nonce: string): Promise<void> {
   if (location.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)) {
-    updatePageUi('error', 'Connect failed', 'Connect links work only with Foveo on this computer.');
+    updatePageUi('error', 'Connect failed', LOCAL_ONLY);
     return;
   }
   const title = document.getElementById('fvo-pair-title');
   if (title) title.textContent = 'Connecting Chrome Hands…';
-  try {
-    const response = (await chrome.runtime.sendMessage({ type: 'HANDS_CONNECT', bridgeUrl, nonce })) as PairResponse | undefined;
-    if (response?.ok) {
-      updatePageUi('paired', 'Chrome Hands connected.', 'Your agent can now use this browser. Screenshots still go where they did.',
-        undefined, 'Connected');
-      startAutoClose();
-      return;
-    }
-    updatePageUi('error', 'Connect failed', response?.error || 'Could not reach Foveo on this computer.');
-  } catch (err: unknown) {
-    updatePageUi('error', 'Connect failed', err instanceof Error ? err.message : 'Unable to communicate with the Foveo extension.');
+  const response = await handsReply<PairResponse>({ type: 'HANDS_CONNECT', bridgeUrl, nonce });
+  if (response?.ok) {
+    updatePageUi('paired', 'Chrome Hands connected.', 'Your agent can now use this browser. Screenshots still go where they did.',
+      undefined, 'Connected');
+    startAutoClose();
+    return;
   }
+  updatePageUi('error', 'Connect failed', recoveryHint(response?.error) || RELOAD_HANDS);
 }
 
 void runAutoPair();

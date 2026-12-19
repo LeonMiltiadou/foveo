@@ -23,3 +23,11 @@ Use a long fixture with a button below the fold and a smaller scrolling list. Pa
 ## Approval deadlines
 
 On the isolated payment page, leave Pay now unanswered with a short decision limit. Repeat with an external approver passing the question to the pill halfway through. Verify the original deadline holds, the page receives no payment, and the next harmless plan succeeds. Check Allow, Skip, Pause and Stop separately and compare the decision log with the page records.
+
+## Recover a screenshot-only pairing and use a visual control
+
+Use a fresh profile and a local browser invite (`POST /pair/create` with `{"browser":true}`). In the popup, confirm **Hub ready**, then try Hands. The switch should return to off. Read the next step without expanding anything. It should say “Click Connect next to Foveo for Chrome in Foveo for Mac → Hands.” Open a fresh local Hands link as in step 7, then reopen the spent link. Check that the warning asks for a new Connect link and both connections still work. Restart the extension worker and check the same browser can still answer a look.
+
+![Connect guidance under the Hands switch](images/hands-connect.png)
+
+On the secure lab page, prepend an unlabeled native range input to the first form, initially at 10. Ask for `hands_look` with `image: true`. Inspect the actual JPEG. Locate the slider by sight and check that all password, card and one-time code fields are solid masks and their values are absent from the outline. In image space, use `click_at` about a third of the way along the track, then `drag` the thumb to four fifths. Check the real control value after each action and verify the page receives input and change events. Record the masked picture and the values you observed.

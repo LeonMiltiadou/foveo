@@ -123,7 +123,7 @@ export class HandsTokens {
     writePrivate(this.paths.tokens, JSON.stringify(tokens, null, 2) + '\n');
   }
 
-  create(input: { scopes: Scope[]; ttl_ms: number; label: string }) {
+  create(input: { scopes: Scope[]; ttl_ms: number; label: string }, replaceLabel = false) {
     const scopes = [...new Set(input.scopes.map((s) => ScopeSchema.parse(s)))];
     return this.store.withLock(() => {
       const token = `fvh_${randomBytes(32).toString('hex')}`;
@@ -136,7 +136,8 @@ export class HandsTokens {
         createdAt: new Date(now).toISOString(),
         expiresAt: new Date(now + input.ttl_ms).toISOString(),
       };
-      this.save([...this.read().filter((t) => Date.parse(t.expiresAt) > now), record]);
+      const kept = this.read().filter((t) => Date.parse(t.expiresAt) > now && (!replaceLabel || t.label !== input.label));
+      this.save([...kept, record]);
       return { id: record.id, token, label: record.label, scopes, expires_at: record.expiresAt };
     });
   }

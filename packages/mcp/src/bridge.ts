@@ -381,7 +381,8 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
 
     if (pathname.startsWith('/v1/hands/')) {
       await handleHandsRequest(req, res, reqUrl, {
-        hub: hands, store, publicMode, verifyAdmin: (provided) => verifyToken(token, provided),
+        hub: hands, store, publicMode, isDevice: (provided) => Boolean(authenticateDevice(provided)),
+        verifyAdmin: (provided) => verifyToken(token, provided),
         redeemHandsLink: (nonce) => pairing.redeemHandsNonce(nonce),
       });
       return;

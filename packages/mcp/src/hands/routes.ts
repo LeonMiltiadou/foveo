@@ -2,7 +2,7 @@ import type http from 'node:http';
 import type { PinStore } from '../store.js';
 import { SurfaceSchema, TokenCreateInputSchema, type Scope } from './generated.js';
 import { ALL_SCOPES, HandsError, type HandsHub, type Principal } from './hub.js';
-import { HandsTokens, writePolicy } from './policy.js';
+import { HandsTokens, readPolicy, writePolicy } from './policy.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -15,6 +15,7 @@ const ENROLL_PATH = '/v1/hands/executor/enroll';
 export interface HandsRouteContext {
   hub: HandsHub;
   store: PinStore;
+  isDevice: (token: string) => boolean;
   verifyAdmin: (token: string | undefined) => boolean;
   /** The bridge is published beyond this machine (a public URL or a non-loopback listener). */
   publicMode: boolean;
@@ -89,12 +90,17 @@ function loopbackHost(req: http.IncomingMessage, url: URL): boolean {
  * replacing any earlier one. Reached only by the admin token or a Connect link, and only from an extension.
  */
 function enroll(ctx: HandsRouteContext, tokens: HandsTokens, res: http.ServerResponse, origin: string, extensionId: string): void {
-  const replaced = tokens.list().filter((old) => old.label === EXECUTOR_LABEL).map((old) => old.id);
-  for (const id of replaced) tokens.revoke(id);
-  // The browser it replaces stops listening now, so nothing new can reach a revoked token.
-  ctx.hub.forget(replaced);
-  writePolicy(ctx.store, { enabled: true, pinnedExtensionId: extensionId });
-  const created = tokens.create({ scopes: ['hands:executor'], ttl_ms: EXECUTOR_TTL_MS, label: EXECUTOR_LABEL });
+  if (readPolicy(ctx.store.paths.baseDir).error) throw new HandsError(409, 'policy_invalid');
+  let created;
+  try {
+    const replaced = tokens.list().filter((old) => old.label === EXECUTOR_LABEL).map((old) => old.id);
+    // Replace the browser in one write. A failed token write must never turn Hands on.
+    created = tokens.create({ scopes: ['hands:executor'], ttl_ms: EXECUTOR_TTL_MS, label: EXECUTOR_LABEL }, true);
+    ctx.hub.forget(replaced);
+    writePolicy(ctx.store, { enabled: true, pinnedExtensionId: extensionId });
+  } catch {
+    throw new HandsError(503, 'unavailable');
+  }
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin');
   send(res, 201, { ok: true, token: created.token, expires_at: created.expires_at, extension_id: extensionId });
@@ -166,6 +172,10 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
       };
       const scoped = check();
       if (scoped) principal = { kind: 'token', id: scoped.id, scopes: scoped.scopes, valid: () => check()?.id === scoped.id };
+    }
+    // A browser invite grants Eyes only. Report missing permission, never ask it to repeat pairing.
+    if (!principal && method === 'POST' && path === ENROLL_PATH && token && ctx.isDevice(token)) {
+      throw new HandsError(403, 'scope', 'This token lacks admin.', { need: ['admin'] });
     }
     if (!principal) throw new HandsError(401, 'unauthorized', 'Send Authorization: Bearer <token>.');
 

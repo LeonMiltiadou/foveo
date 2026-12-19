@@ -1,3 +1,4 @@
+import { HANDS_OFF, handsReply, recoveryHint, RELOAD_HANDS } from '../shared/handsRecovery';
 import { agentName } from '../shared/agentName';
 import { getEditorInstallLinks, isMacOS } from '../shared/install';
 import { parseServerUrl } from '../shared/url';
@@ -355,27 +356,45 @@ function renderHands(next: HandsView): void {
     : plan ? `Running · step ${plan.step} of ${plan.total}`
       : next.hubOff ? 'On here, but off in the Foveo hub'
         : next.connected ? 'On · your agent can use this browser' : 'On · connecting to Foveo…';
-  handsNote.textContent = next.error ?? 'Passwords and card fields stay with you.';
+  const hint = recoveryHint(next.error) ?? (next.hubOff ? HANDS_OFF : undefined);
+  handsNote.classList.toggle('needs-action', Boolean(hint));
+  handsNote.textContent = hint ?? 'Passwords and card fields stay with you.';
   handsLive.hidden = !next.enabled;
   handsLive.classList.toggle('is-running', Boolean(plan));
-  handsLiveText.textContent = plan ? `${plan.mode === 'paused' ? 'Paused' : plan.mode === 'asking' ? 'Asking' : 'Hands'} · ${plan.intent}` : next.connected ? 'Hands is on' : 'Hands is on · connecting…';
+  handsLiveText.textContent = plan
+    ? `${plan.mode === 'paused' ? 'Paused' : plan.mode === 'asking' ? 'Asking' : 'Hands'} · ${plan.intent}`
+    : next.hubOff ? 'Hands is off in the hub' : next.connected ? 'Hands is on' : 'Hands is on · connecting…';
   handsStop.hidden = !plan;
   syncView();
 }
 
+// An unpacked build may leave a worker running that doesn't answer Hands messages.
+// Keep pin delivery independent and restore the last known switch position on failure.
+async function requestHands(message: { type: 'HANDS_STATE' } | { type: 'HANDS_SET'; enabled: boolean }): Promise<HandsView> {
+  const next = await handsReply<HandsView>(message, message.type === 'HANDS_STATE' ? 3000 : undefined);
+  if (typeof next?.enabled === 'boolean' && typeof next.connected === 'boolean') return next;
+  return { enabled: hands?.enabled ?? false, connected: false, error: RELOAD_HANDS };
+}
+
+let switchRevision = 0;
 async function refreshHands(): Promise<void> {
-  const next = await chrome.runtime.sendMessage({ type: 'HANDS_STATE' }) as HandsView | undefined;
-  if (next) renderHands(next);
+  if (handsSwitch.disabled) return;
+  const revision = switchRevision;
+  const next = await requestHands({ type: 'HANDS_STATE' });
+  if (revision === switchRevision) renderHands(next);
 }
 
 async function setHands(enabled: boolean): Promise<void> {
+  switchRevision += 1;
   handsSwitch.disabled = true;
   handsLiveSwitch.disabled = true;
   try {
-    const next = await chrome.runtime.sendMessage({ type: 'HANDS_SET', enabled }) as HandsView | undefined;
-    if (next) renderHands(next);
-    // The switch on the main view hides with Hands off; a notice about that Off shows in Settings.
-    if (next && !next.enabled && next.error && !settingsSource) openSettings();
+    const next = await requestHands({ type: 'HANDS_SET', enabled });
+    renderHands(next);
+    if (next.error) {
+      if (!settingsSource) openSettings();
+      handsNote.scrollIntoView({ block: 'nearest' });
+    }
   } finally {
     handsSwitch.disabled = false;
     handsLiveSwitch.disabled = false;
