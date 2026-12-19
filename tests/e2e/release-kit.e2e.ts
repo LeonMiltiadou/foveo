@@ -1,5 +1,7 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -196,23 +198,58 @@ test('Chrome Web Store release kit and npm tarball pass packaging and CLI smoke 
 
     const binCli = path.join(installedPkgDir, 'dist', 'cli.js');
     // A consumer's plain pipe: no colour forced by the test runner.
-    const cleanEnv = {
+    const port = await getFreePort();
+    const env = {
       PATH: path.dirname(process.execPath),
       APPDATA: consumer,
       XDG_CONFIG_HOME: consumer,
       HOME: consumer,
       USERPROFILE: consumer,
       FOVEO_DIR: path.join(consumer, '.foveo'),
+      FOVEO_PORT: String(port),
     };
-    const helpOut = execFileSync(process.execPath, [binCli, '--help'], { cwd: consumer, env: cleanEnv, encoding: 'utf8' });
-    expect(helpOut).toContain('foveo - Local MCP inbox for desktop and Chrome captures');
+    const { version } = JSON.parse(fs.readFileSync(path.join(installedPkgDir, 'package.json'), 'utf8'));
+    // Keep stdin open so falling through to MCP cannot look like a normal exit on EOF.
+    const run = (...args: string[]) => promisify(execFile)(process.execPath, [binCli, ...args],
+      { cwd: consumer, env, timeout: 5000, killSignal: 'SIGKILL' });
+    expect(await run('--version')).toEqual({ stdout: version + '\n', stderr: '' });
+    expect(fs.existsSync(env.FOVEO_DIR)).toBe(false);
 
-    const dryInitOut = execFileSync(process.execPath, [binCli, 'init', '--dry-run', '--only', 'cursor'], {
-      cwd: consumer,
-      env: cleanEnv,
-      encoding: 'utf8',
-    });
+    let contacts = 0;
+    const occupied = createServer(socket => { contacts++; socket.destroy(); });
+    occupied.listen(port, '127.0.0.1');
+    await once(occupied, 'listening');
+    try {
+      expect(await run('-V')).toEqual({ stdout: version + '\n', stderr: '' });
+      expect(await run('--port=' + port, '--version')).toEqual({ stdout: version + '\n', stderr: '' });
+      const { stdout } = await run('--help');
+      expect(stdout).toContain('foveo - Local MCP inbox for desktop and Chrome captures');
+      expect(stdout).toContain('--version');
+      expect(stdout).toContain('-V');
+      for (const args of [['--versoin'], ['version'], ['--daemon', '--dry-run'], ['--port', String(port), '--unknown']]) {
+        await expect(run(...args)).rejects.toMatchObject({ code: 1, stdout: '', stderr: expect.stringContaining('--help') });
+      }
+      expect(contacts).toBe(0);
+      expect(fs.existsSync(env.FOVEO_DIR)).toBe(false);
+    } finally {
+      await new Promise<void>(resolve => occupied.close(() => resolve()));
+    }
+
+    const { stdout: dryInitOut } = await run('init', '--dry-run', '--only', 'cursor');
     expect(dryInitOut).toContain('Server command: npx -y foveo');
+
+    // With no options the same installed executable must still serve MCP and own the port.
+    const client = new Client({ name: 'package-check', version: '1' });
+    try {
+      await client.connect(new StdioClientTransport({ command: process.execPath, args: [binCli], cwd: consumer, env, stderr: 'pipe' }));
+      expect(client.getServerVersion()?.version).toBe(version);
+      expect((await client.listTools()).tools.map(tool => tool.name)).toContain('get_pins');
+      const { token } = JSON.parse(fs.readFileSync(path.join(env.FOVEO_DIR, 'config.json'), 'utf8'));
+      const health = await fetch(`http://127.0.0.1:${port}/health`, { headers: { 'X-Foveo-Token': token } });
+      expect(await health.json()).toMatchObject({ ok: true, service: 'foveo', version, port });
+    } finally {
+      await client.close();
+    }
   } finally {
     removeDirSafe(temp);
   }

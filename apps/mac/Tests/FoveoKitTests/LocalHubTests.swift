@@ -16,8 +16,8 @@ struct TestInbox {
     }
 
     func call(_ path: String, _ body: JSONObject? = nil, status: Int = 200, auth: String? = "X-Foveo-Token",
-              origin: String? = nil) async throws -> JSONObject {
-        var request = URLRequest(url: url.appendingPathComponent(path), timeoutInterval: 5)
+              origin: String? = nil, timeout: TimeInterval = 5) async throws -> JSONObject {
+        var request = URLRequest(url: url.appendingPathComponent(path), timeoutInterval: timeout)
         if let auth {
             request.setValue((auth == "Authorization" ? "Bearer " : "") + client.token, forHTTPHeaderField: auth)
         }
@@ -43,7 +43,10 @@ struct TestInbox {
     }
 
     func rpc(_ method: String, _ params: JSONObject = [:]) async throws -> JSONObject {
-        let reply = try await call("mcp", ["jsonrpc": "2.0", "id": 42, "method": method, "params": params], auth: "Authorization")
+        // hands_run can hold its HTTP reply for up to 20 seconds.
+        let timeout: TimeInterval = method == "tools/call" && params.string("name") == "hands_run" ? 25 : 5
+        let reply = try await call("mcp", ["jsonrpc": "2.0", "id": 42, "method": method, "params": params],
+                                   auth: "Authorization", timeout: timeout)
         #expect(reply["id"] as? Int == 42)
         return try #require(reply["result"] as? JSONObject)
     }

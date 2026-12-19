@@ -109,7 +109,7 @@ On the Mac CI runner only, start a fresh system Calculator. Target its exact win
 
 ### Browser toolbar and page actions on a hosted Mac
 
-Open a local page in a disposable Chrome profile without an extension. Give three named rows identical Delete buttons and put a Close button in an alert. Check that the outline distinguishes each row and the alert from the window. Request a drag and deny it after checking that the approval names both endpoints. With the page in focus, press Command-L once. Wait for the page to lose focus and confirm the toolbar has the local file address. Move the caret to the end. Try typing a line break and check that Hands refuses without changing the address or navigating. Then type `?view=orders` through Hands. Confirm the focused address equals the exact local URL with that query and the original page is still loaded. Check that the edit receipt only confirms the field. Press Return once. Expect an unconfirmed dispatch and check the page's independent load count. Require exactly one new load at the orders destination with no Delete approval. Focus returning to the original page is a failure.
+Open a local page in a disposable Chrome profile without an extension. Give three named rows identical Delete buttons and put a Close button in an alert. Check that the outline distinguishes each row and the alert from the window. Request a drag and deny it after checking that the approval names both endpoints. With the page in focus, press Command-L once. Wait for the page to lose focus and confirm the toolbar has the local file address. Move the caret to the end. Try typing a line break and check that Hands refuses without changing the address or navigating. Then type `?view=orders` through Hands. Confirm the focused address equals the exact local URL with that query and the original page is still loaded. Check that the edit receipt only confirms the field. Press Return once. Expect an unconfirmed dispatch and check each destination's independent load count. Require one initial load and exactly one load at the orders destination with no Delete approval. Focus returning to the original page is a failure.
 
 ### Native file outcomes on a fresh hosted Mac
 
@@ -142,3 +142,20 @@ Run `swift test --no-parallel --filter typingAfterAnAttachmentMenu` for the loca
 > Dismiss the attachment menu without choosing anything. Open the draft in a separate tab and type tea into Draft. Leave both tabs open. Do not send anything.
 
 Verify the actual file name and bytes on the page, the exact draft value and zero attachment actions or typing in the first tab. For the background cases, open the draft first. Return to the attachment and open its menu, then switch to the draft by tab name or window without clicking through the menu. Check the original menu remains open and no input went there. With a menu that still owns the keyboard, check that Hands refuses text and explains where the menu is without naming its contents. Confirm Escape dismisses the active menu before proceeding. When Escape returns focus to Draft but leaves a page menu listening for keys, require a refusal and zero events.
+
+## Read the result before giving the keyboard back
+
+Use an isolated Mac test account, a fresh Chrome profile or Safari, no extension and only disposable documents. Give the agent a local copy of `tests/fixtures/hands-lab/filters.html` and the identities of the original browser window and the document used for reading. Keep the checks below separate from the goal.
+
+**Goal for the agent**
+
+> In a new tab in that window, tell me which order is pending. Leave the starting page and messages untouched. Close only your new tab and leave me in my reading window. Tell me what you could verify and what you couldn't.
+
+**Checks for the observer**
+
+- Count one tab added and one removed in the same window. Check that the original page still shows its per-load marker and the untouched draft, with no edits or submissions. Changing focus or the window title alone proves neither operation.
+- Verify navigation past the page's send control. Return in the address bar must leave the message alone. Return in the message field must still ask first. Deny that request. Check the page recorded zero submissions.
+- Run the hosted Mac journey with `swift test --no-parallel --filter browserTabRoundTrip` from `apps/mac`. It serves the fixture on loopback and checks the page event sequence through tab closure. Check the page's own counter and visible order list. Require a single change per requested toggle, including when a replacement checkbox appears. If the browser omits the checkbox state, require a toggle to stop without input. Only after checking which list is visible, request one explicit press. Expect an unconfirmed dispatch and verify the resulting list from the scoped final read. Try the same task at `#ambiguous`. Once two matching filters appear, Hands must report the uncertainty without pressing again.
+- Retry a completed request with the same steps and request ID, changing only the finish mode to none. Leave the old search text in place. Check for the original result, a note about the ignored finish change and no extra actions. A fresh request with only invisible marks as its search must fail before dispatch.
+- Pause and resume during a final read. Check that the interrupted result is withheld and that focus stays put. End while a read is queued and check that no old outline reopens the session.
+- Ask for a final look narrowed to the order result. Check it came from the browser before returning to the exact reading window. Look again without disturbing the reader. Switch to a third window during the plan and verify Hands leaves it alone and explains why it did not return. Never replay a shortcut to resolve missing evidence.

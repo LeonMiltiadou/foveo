@@ -27,6 +27,9 @@ struct HandsNode {
     /// Selection is independent of keyboard focus and checkbox state.
     var selected = false
     var selectedChildren: [AXUIElement] = []
+    /// A failed read cannot establish that a suggestion is passive. Unsupported
+    /// attributes and absent values are normal on non-selectable elements.
+    var focusOrSelectionFailed = false
 
     /// AppKit can put a static label inside an unclassified wrapper that mirrors
     /// its value. Follow the child for a name, never the wrapper's raw value.
@@ -301,8 +304,11 @@ enum HandsAX {
             || (at(12) != nil && !(array[12] is NSNull) && !(array[12] is [AXUIElement])))
         // A renderer may omit the control value from a batch as the page
         // becomes accessible. Ask that control directly before giving up.
-        let value = at(4) ?? (["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole)
-            ? attribute(element, kAXValueAttribute) : nil)
+        var value = at(4)
+        if ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole),
+           value == nil || value is NSNull || value as? String == "" {
+            value = attribute(element, kAXValueAttribute) ?? value
+        }
         var node = HandsNode(
             element: element, axRole: axRole, subrole: subrole, role: role(axRole, subrole),
             name: name, value: secure ? nil : value, enabled: (at(6) as? Bool) ?? true,
@@ -311,6 +317,7 @@ enum HandsAX {
         node.visibleSubset = useVisible && (at(12) as? [AXUIElement])?.count != children.count
         node.selected = at(16) as? Bool == true || (node.role == "tab" && (node.value as? NSNumber)?.intValue == 1)
         node.selectedChildren = (at(17) as? [AXUIElement] ?? []) + (at(18) as? [AXUIElement] ?? [])
+        node.focusOrSelectionFailed = readFailed(7) || readFailed(16) || readFailed(17) || readFailed(18)
         // A missing subrole on an unreadable text field can hide AXSecureTextField.
         node.childrenFailed = childrenFailed || (axRole == "AXTextField" && readFailed(1))
         return node
@@ -956,6 +963,17 @@ enum HandsWindows {
     }
 
     static func element(for id: CGWindowID, pid: pid_t) -> AXUIElement? {
-        respondingWindows(pid)?.first { HandsAX.windowID($0) == id }
+        guard let windows = respondingWindows(pid),
+              let first = windows.first(where: { HandsAX.windowID($0) == id }) else { return nil }
+        // Safari includes address suggestion images in AXWindows with
+        // the document's number. An image is never a window to raise.
+        if bundleID(pid) == "com.apple.Safari", HandsAX.string(first, kAXRoleAttribute) == "AXImage" {
+            let documents = windows.filter {
+                HandsAX.windowID($0) == id && HandsAX.string($0, kAXRoleAttribute) == "AXWindow"
+                    && HandsAX.string($0, kAXSubroleAttribute) == "AXStandardWindow" && HandsAX.pid($0) == pid
+            }
+            return documents.count == 1 ? documents.first : nil
+        }
+        return first
     }
 }

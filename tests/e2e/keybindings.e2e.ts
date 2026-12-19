@@ -305,8 +305,40 @@ test.describe('Chrome Pin Mode Keyboard Shortcuts & Undo/Redo E2E', () => {
     await note.press('Escape');
     expect(await page.evaluate(() => scrollY)).toBe(1000);
     // Same scroll offset, wrong layout. Never put a pin over unrelated pixels.
-    await page.evaluate(() => navigator.clipboard.writeText('Before retry'));
     await button.evaluate(el => { el.style.transform = 'translateX(40px)'; });
+    // Make Chrome reject the write without reading the pending PNG. The original
+    // click can still copy text via execCommand and must replace any prior image.
+    await page.evaluate(async () => {
+      const canvas = new OffscreenCanvas(1, 1);
+      canvas.getContext('2d')!.fillRect(0, 0, 1, 1);
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob(['Before retry'], { type: 'text/plain' }),
+        'image/png': await canvas.convertToBlob(),
+      })]);
+    });
+    expect((await read()).types).toContain('image/png');
+    const fallbackCopies = await page.evaluateHandle(() => {
+      const activations: boolean[] = [];
+      document.addEventListener('copy', () => activations.push(navigator.userActivation.isActive), true);
+      return activations;
+    });
+    const origin = new URL(page.url()).origin;
+    await page.context().clearPermissions();
+    await page.context().grantPermissions([], { origin });
+    try {
+      await copy.click();
+      await expect.poll(() => fallbackCopies.jsonValue()).toEqual([true]);
+    } finally {
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    }
+    await expect(toast).toHaveText('Copied text only · Screenshot unavailable');
+    const refused = await read();
+    expect(refused.types).not.toContain('image/png');
+    expect(refused.text).toEqual(fallback.text);
+    expect(await page.evaluate(() => scrollY)).toBe(1000);
+
+    // Even with clipboard access restored, the button is still in the wrong place.
+    await page.evaluate(() => navigator.clipboard.writeText('Before retry'));
     await copy.click();
     await expect(toast).toContainText('Copied text only');
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('Keep this annotation');
@@ -354,6 +386,8 @@ test.describe('Chrome Pin Mode Keyboard Shortcuts & Undo/Redo E2E', () => {
     expect(pixels.button).toContain('224,82,60,255');
     expect(pixels.secret).toEqual(['20,20,22,255']);
     writeFileSync(test.info().outputPath('copy-recovered.png'), Buffer.from(pixels.png, 'base64'));
+    expect(await fallbackCopies.jsonValue()).toEqual([true]);
+    await expect(page.locator('.fvo-count')).toHaveText('1 pin');
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

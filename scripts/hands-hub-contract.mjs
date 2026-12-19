@@ -164,12 +164,12 @@ class Loopback {
         }
         // An open on the Mac reports the window it brought forward; later steps act there.
         const target = this.surface === 'mac' && step.do === 'open' ? { target: 'window:77' } : {};
-        const observed = this.receipt ? { effect: this.receipt.effect }
+        const observed = this.receipt ? { effect: this.receipt.effect, evidence: this.receipt.evidence }
           : step.do === 'fill' ? { verification: 'editor_only' } : {};
         results[index] = { i: index + 1, status: 'ok', effect: 'confirmed', ms: 3, ...target, ...observed };
         await this.post('event', { kind: 'step.finished', plan_id: cmd.plan_id, step: index + 1, do: step.do, status: 'ok', effect: 'confirmed', ms: 3, ...target, ...observed });
       }
-      await this.post('result', { command_id: cmd.id, ok: true, result: { status: this.receipt?.status ?? 'done', steps: results } });
+      await this.post('result', { command_id: cmd.id, ok: true, result: { status: this.receipt?.status ?? 'done', steps: results, ...this.receipt?.report } });
     } else if (cmd.kind === 'stop') {
       this.stops.push(cmd.plan_id);
       this.release?.();
@@ -279,15 +279,65 @@ try {
   assert.match(noMac.body.message, /mac executor/);
   check('no_executor');
 
-  // 6. An executor connects; look carries the untrusted-data note; unknown fields are refused.
+  // 6. The default destination can change between a run and its retry.
+  assert.equal((await toolStatus()).plan, null);
+  const desktop = (steps, extra = {}) => ({ intent: 'Draw a smile', mode: 'preview', target: 'mac', steps, ...extra });
+  // "mac" (or surface mac) goes to the Mac executor, never the browser one.
+  const noMacYet = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }]));
+  assert.equal(noMacYet.status, 503, JSON.stringify(noMacYet.body));
+  assert.match(noMacYet.body.message, /mac executor/);
+  const bySurface = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }], { target: undefined, surface: 'mac' }));
+  assert.equal(bySurface.status, 503);
+  mac = new Loopback(await mint(['hands:executor']), 'mac');
+  mac.start();
+  await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.mac?.executors === 1, 'mac executor');
+  const implicit = { intent: 'Read orders', finish: 'look', finish_find: 'orders',
+    request_id: 'implicit-mac', steps: [{ do: 'wait', ms: 1 }] };
+  mac.receipt = { effect: 'confirmed', report: { returned: true, context: 'Two orders' } };
+  const initialRead = await api('POST', '/v1/hands/plans?wait=1', tokens.run, implicit);
+  delete mac.receipt;
+  assert.equal(initialRead.body.status, 'done', JSON.stringify(initialRead.body));
+  assert.equal(initialRead.body.context, 'Two orders');
+  assert.equal(mac.runs, 1);
+
+  // The browser takes precedence for fresh requests. A retry still belongs to the original plan.
   loopback = new Loopback(tokens.executor);
   loopback.start();
   await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.browser?.executors === 1, 'executor');
+  const retried = await api('POST', '/v1/hands/plans?wait=1', tokens.run, implicit);
+  assert.equal(retried.body.plan_id, initialRead.body.plan_id, JSON.stringify(retried.body));
+  assert.equal(retried.body.status, 'done');
+  assert.equal(retried.body.context, initialRead.body.context);
+  assert.equal(retried.body.returned, true);
+  // The caller can change just finish, leaving a now-unused query on the request.
+  for (const extra of [{ finish: 'none' }, { finish_find: '\u200B' }]) {
+    const replay = await api('POST', '/v1/hands/plans?wait=1', tokens.run, { ...implicit, ...extra });
+    assert.equal(replay.status, 200, JSON.stringify(replay.body));
+    assert.equal(replay.body.plan_id, initialRead.body.plan_id);
+    assert.equal(replay.body.note, 'finish_ignored_on_replay');
+    assert.equal(replay.body.context, initialRead.body.context);
+  }
+  const changed = await api('POST', '/v1/hands/plans', tokens.run, { ...implicit, finish: 'none', intent: 'Another read' });
+  assert.equal(changed.status, 409);
+  for (const mode of ['run', 'preview']) {
+    for (const finish_find of ['\u200B', '\u061C \u200D\u202E\u2069\uFEFF\u00A0']) {
+      const blank = await api('POST', '/v1/hands/plans', tokens.run,
+        { ...implicit, mode, target: 'mac', request_id: 'blank-read', finish_find });
+      assert.equal(blank.status, 400, JSON.stringify(blank.body));
+      assert.equal(blank.body.error, 'invalid_request');
+    }
+    const fresh = await api('POST', '/v1/hands/plans', tokens.run, { ...implicit, mode, request_id: 'new-read' });
+    assert.equal(fresh.status, 400);
+    assert.equal(fresh.body.error, 'invalid_request');
+  }
+  assert.equal(mac.runs, 1);
+  assert.equal(mac.previews.length, 1);
+  assert.equal(loopback.previews.length, 0);
+  assert.equal(loopback.runs, 0);
   await loopback.post('event', { kind: 'targets', targets: [{ id: 'tab:7', surface: 'browser', title: 'Shop', origin: ORIGIN, active: true }] });
   const status = await api('GET', '/v1/hands/status', tokens.read);
   assert.deepEqual(status.body.targets.map((t) => t.id), ['tab:7']);
   assert.deepEqual(status.body.scopes, ['hands:read']);
-  assert.equal((await toolStatus()).plan, null);
   const look = await api('POST', '/v1/hands/look', tokens.run, { find: 'Send' });
   assert.equal(look.status, 200);
   assert.match(look.body.outline, /button "Send" \[g4:e3\]/);
@@ -473,7 +523,6 @@ try {
 
   // 11b. Full desktop: open (an app or an http/https URL), click_at, drag and stroke, with the same refusals,
   // defaults and routing on every hub.
-  const desktop = (steps, extra = {}) => ({ intent: 'Draw a smile', mode: 'preview', target: 'mac', steps, ...extra });
   const refusals = [
     [{ do: 'open', url: 'file:///etc/passwd' }],
     [{ do: 'open', url: 'javascript:alert(1)' }],
@@ -494,15 +543,6 @@ try {
     assert.equal(refused.body.error, 'invalid_request', JSON.stringify(steps));
   }
   assert.equal((await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'wait', ms: 1 }], { target: 'mac:1' }))).status, 400);
-  // "mac" (or surface mac) goes to the Mac executor, never the browser one.
-  const noMacYet = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }]));
-  assert.equal(noMacYet.status, 503, JSON.stringify(noMacYet.body));
-  assert.match(noMacYet.body.message, /mac executor/);
-  const bySurface = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }], { target: undefined, surface: 'mac' }));
-  assert.equal(bySurface.status, 503);
-  mac = new Loopback(await mint(['hands:executor']), 'mac');
-  mac.start();
-  await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.mac?.executors === 1, 'mac executor');
   await mac.post('event', { kind: 'targets', targets: [
     { id: 'window:40', surface: 'mac', on_screen: true, agent: 'borrowed' },
     { id: 'window:41', surface: 'mac', on_screen: false, agent: 'opened', parked: 'space' },
@@ -538,6 +578,33 @@ try {
     const again = await api('POST', '/v1/hands/plans?wait=1', tokens.run, plan);
     assert.equal(again.body.plan_id, first.body.plan_id);
     assert.equal(again.body.status, 'unconfirmed');
+    assert.equal(mac.runs, count + 1);
+  }
+  for (const extra of [{ finish: 'none' }, { finish: 'look', finish_find: '   ' }, { finish: 'look', target: 'tab:1' }]) {
+    const bad = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'wait', ms: 1 }], { finish_find: 'order', ...extra }));
+    assert.equal(bad.status, 400);
+  }
+  // The final read and handback belong to this execution. A retry never
+  // takes a new look at a different tab or runs the shortcut again.
+  for (const [key, evidence, returned] of [['Meta+t', 'tab_opened', true], ['Meta+w', 'tab_closed', false]]) {
+    const report = { returned, context: 'Matching order', ...(!returned && { return_reason: 'Another window took focus.' }) };
+    mac.receipt = { effect: 'confirmed', evidence, report };
+    const plan = desktop([{ do: 'key', key }], {
+      mode: 'run', request_id: 'r-' + evidence, finish: 'look', finish_find: 'order',
+    });
+    const count = mac.runs;
+    const run = await api('POST', '/v1/hands/plans?wait=1', tokens.run, plan);
+    assert.equal(run.body.status, 'done', JSON.stringify(run.body));
+    assert.equal(mac.lastRun.finish_find, 'order');
+    assert.equal(run.body.steps[0].evidence, evidence);
+    const replay = await api('POST', '/v1/hands/plans?wait=1', tokens.run, { ...plan, finish_find: 'other' });
+    assert.equal(replay.body.note, 'finish_ignored_on_replay');
+    const saved = await api('GET', '/v1/hands/plans/' + run.body.plan_id, tokens.read);
+    for (const { body } of [run, replay, saved]) {
+      assert.equal(body.returned, returned);
+      assert.equal(body.return_reason, report.return_reason);
+      assert.equal(body.context, report.context);
+    }
     assert.equal(mac.runs, count + 1);
   }
   // Only an explicit Skip explains a not_run write. A missing receipt is uncertain.

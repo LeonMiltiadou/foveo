@@ -613,6 +613,8 @@ struct HandsTests {
         #expect(outline.contains("palette \"Tools\""), "\(outline)")
         #expect(outline.contains("button \"Pen\" [g"), "\(outline)")
         #expect(run.string("palette_toggle") == "done" && run["snap_on"] as? Bool == true, "\(run)")
+        #expect(run["background_input"] as? Bool == true && run["background_changed"] as? Bool == true, "\(run)")
+        #expect(run.string("background_toggle") == "done", "\(run)")
         #expect(outline.contains("\nwindow content\n"), "\(outline)")
         // The window's close button has no title: its subrole names it.
         #expect(outline.lowercased().contains("button \"close"), "\(outline)")
@@ -733,6 +735,10 @@ struct HandsTests {
         #expect(run["allow_returned"] as? Bool == true && run["work_only"] as? Bool == true, "\(run)")
         #expect(run["switch_ask"] as? Bool == true && run["switch_front"] as? Bool == true, "\(run)")
         #expect(run.string("switch_reason") == "approval_focus_changed" && run["switch_selection"] as? Int == 0, "\(run)")
+        #expect(run["allow_plan_returned"] as? Bool == true)
+        #expect(run.string("allow_plan_return_reason").isEmpty)
+        #expect(run["switch_plan_returned"] as? Bool == false)
+        #expect(!run.string("switch_plan_return_reason").isEmpty)
         #expect(run["switch_returned"] as? Bool == false, "\(run)")
         #expect(!run.string("switch_return_reason").isEmpty)
         #expect(run["panel_in_front"] as? Bool == true, "\(run)")
@@ -801,6 +807,9 @@ struct HandsTests {
         #expect(look["select_steps"] as? [String] == ["ok", "ok"], "\(look)")
         #expect(look.string("select_evidence") == "selection_changed", "\(look)")
         #expect(look.string("select_text_after") == "Dear Sam,\nThanks again for . 👩‍💻", "\(look)")
+        for key in ["empty_scope", "scoped_read", "interrupted_read", "ended_reads"] {
+            #expect(look[key] as? Bool == true, "\(key) did not preserve the read boundary")
+        }
         for key in ["early_pixels", "scoped_preview", "new_generation"] { #expect(look[key] as? Bool == true, "\(look)") }
         if look["screen_recording"] as? Bool == true {
             #expect(look["proof_point"] as? Bool == true && look["invalid_stroke"] as? Bool == true, "\(look)")

@@ -107,7 +107,7 @@
     {
       "name": "hands_run",
       "title": "Run a short plan",
-      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Open Mac apps with an open step so Hands can tidy new windows. Reuse targets. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. In Chrome inputs and textareas, type appends unless it immediately follows select_text on a nonempty selection in the same plan. Then it replaces that selection. Use fill for the whole field. Keep line breaks in exact value checks. Use the latest look or proof picture for image coordinates. After opening a target, get a picture before pointing at pixels. An effect of \"sent\" means real pointer or key input went out without confirmation. An unconfirmed result is terminal with ok false. Tell the person what is unproven. Check the actual outcome before continuing and never replay uncertain input. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. While waiting, use hands_look or preview for independent work. Check status before another run. On paused_by_user wait for the person.",
+      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Open Mac apps with an open step so Hands can tidy new windows. Reuse targets. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. In Chrome inputs and textareas, type appends unless it immediately follows select_text on a nonempty selection in the same plan. Then it replaces that selection. Use fill for the whole field. Keep line breaks in exact value checks. Use the latest look or proof picture for image coordinates. After opening a target, get a picture before pointing at pixels. An effect of \"sent\" means real pointer or key input went out without confirmation. An unconfirmed result is terminal with ok false. Tell the person what is unproven. Check the actual outcome before continuing and never replay uncertain input. On Mac use finish \"look\" with finish_find to read a result before focus returns. Check returned and return_reason separately from the action. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. While waiting, use hands_look or preview for independent work. Check status before another run. On paused_by_user wait for the person.",
       "input": "RunInput",
       "scope": "hands:run"
     },
@@ -187,9 +187,9 @@
       "enum": ["editor_only", "component_only", "dispatch_only", "focus_moved"]
     },
     "Evidence": {
-      "description": "What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction.",
+      "description": "What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. tab_opened and tab_closed confirm a selected tab was added or removed in the same browser window. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction.",
       "type": "string",
-      "enum": ["value_changed", "focus_changed", "title_changed", "window_opened", "sheet_opened", "menu_opened", "element_created_in_path", "element_gone", "checked_changed", "window_closed", "selection_changed", "display_changed", "target_visible", "scroll_changed"]
+      "enum": ["value_changed", "focus_changed", "title_changed", "window_opened", "tab_opened", "tab_closed", "sheet_opened", "menu_opened", "element_created_in_path", "element_gone", "checked_changed", "window_closed", "selection_changed", "display_changed", "target_visible", "scroll_changed"]
     },
     "Hit": {
       "description": "What a pointer step landed on, read just before it pressed.",
@@ -664,6 +664,7 @@
         "surface": { "$ref": "#/$defs/Surface", "description": "With no target: mac or browser. A window: or mac target is always mac, a tab: target browser" },
         "pace": { "type": "string", "enum": ["calm", "fast"], "description": "calm pauses before each step so the person can follow; fast keeps pauses short. On the Mac, leave it out to follow the person's Settings (Calm there always runs calm). In a browser tab, leaving it out runs calm" },
         "finish": { "type": "string", "enum": ["diff", "look", "none"], "default": "diff" },
+        "finish_find": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Mac only. With finish look, read matching lines before returning focus to the reader." },
         "proof": { "type": "string", "description": "Request a masked picture on success (final) or a safe early stop (on_stop). Use its pixels in the next plan on this target. Check proof_error if unavailable.", "enum": ["none", "final", "on_stop"], "default": "none" },
         "failure_context": { "type": "string", "enum": ["compact", "full"], "default": "compact", "description": "What a plan that stops early says about the window: compact (a header, the failed control's neighbourhood or the near list, at most 1,200 characters) or full (the whole outline)" }
       },
@@ -888,6 +889,8 @@
         "image": { "type": "string", "pattern": "^data:image/jpeg;base64,[A-Za-z0-9+/=]+$", "maxLength": 900000 },
         "image_meta": { "$ref": "#/$defs/ImageMeta" },
         "proof_error": { "type": "string", "maxLength": 500 },
+        "returned": { "type": "boolean", "description": "Mac only. The exact starting window was in front when this plan ended." },
+        "return_reason": { "type": "string", "maxLength": 200, "description": "Why this plan could not confirm the starting window was in front." },
         "context": { "type": "string", "maxLength": 16000 }
       },
       "required": ["status", "steps"],
