@@ -568,9 +568,11 @@ struct HandsBrowserInputTests {
         <script>
         // Keep the receipt local to this document. The original page getting
         // focus again cannot stand in for a navigation to the requested URL.
-        const loadNumber = Number(sessionStorage.loads || 0) + 1;
-        sessionStorage.loads = loadNumber;
+        // File URLs can have separate storage per URL. Count loads at
+        // each destination independently, even if they share storage.
         const view = !location.search ? 'initial' : location.search === '?view=orders' ? 'orders' : 'other';
+        const loadNumber = Number(sessionStorage.getItem(view) || 0) + 1;
+        sessionStorage.setItem(view, loadNumber);
         function record() {
           document.title = 'TEST_MARKERloaded' + loadNumber + '|' +
             (document.hasFocus() ? 'page' : 'away') + '|' + view;
@@ -671,7 +673,7 @@ struct HandsBrowserInputTests {
             try #require(ready, "Refusing Return without the exact local destination")
             try await sendOnce("return", key: "Enter")
             #expect(questions.value == 1)
-            try await check("loaded2|page|orders")
+            try await check("loaded1|page|orders")
         }
     }
 
@@ -800,6 +802,13 @@ struct HandsBrowserInputTests {
 
     private struct BrowserNotReady: Error { let details: String }
 
+    static func listedDocument(_ pid: pid_t) -> AXUIElement? {
+        guard let focused = HandsAX.focusedWindow(pid: pid), let number = HandsAX.windowID(focused),
+              HandsWindows.list().contains(where: { $0.pid == pid && $0.id == number && $0.onScreen }),
+              let document = HandsWindows.element(for: number, pid: pid), CFEqual(focused, document) else { return nil }
+        return focused
+    }
+
     private func listedWindow(_ chrome: Process, initial: String, receipt: () -> String) async throws -> (AXUIElement, CGWindowID) {
         let pid = chrome.processIdentifier
         // The page can publish its title before the window is listed. Require
@@ -808,9 +817,7 @@ struct HandsBrowserInputTests {
         let deadline = clock.now + .seconds(5)
         var listed: (AXUIElement, CGWindowID)?
         while chrome.isRunning, clock.now < deadline {
-            if let focused = HandsAX.focusedWindow(pid: pid), let number = HandsAX.windowID(focused),
-               HandsWindows.list().contains(where: { $0.pid == pid && $0.id == number && $0.onScreen }),
-               let document = HandsWindows.element(for: number, pid: pid), CFEqual(focused, document),
+            if let focused = Self.listedDocument(pid), let number = HandsAX.windowID(focused),
                receipt().hasPrefix(initial) {
                 listed = (focused, number)
                 break
@@ -826,15 +833,7 @@ struct HandsBrowserInputTests {
         return listed
     }
 
-    private func withChrome(initial: String, fullTree: Bool = false, html: String, run: @MainActor (
-        Process, HandsMacExecutor, HandsLabHarness.Sink, @escaping () -> String, (String) async throws -> Void
-    ) async throws -> Void) async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let page = folder.appendingPathComponent("input.html")
-        let marker = "Receipt-\(UUID().uuidString.prefix(8))|"
-        try html.replacingOccurrences(of: "TEST_MARKER", with: marker).write(to: page, atomically: true, encoding: .utf8)
+    static func launchChrome(folder: URL, page: URL, fullTree: Bool = false) throws -> Process {
         let chrome = Process()
         chrome.executableURL = URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
         chrome.arguments = ["--user-data-dir=\(folder.appendingPathComponent("profile").path)", "--no-first-run",
@@ -844,6 +843,19 @@ struct HandsBrowserInputTests {
         chrome.standardOutput = FileHandle.nullDevice
         chrome.standardError = FileHandle.nullDevice
         try chrome.run()
+        return chrome
+    }
+
+    private func withChrome(initial: String, fullTree: Bool = false, html: String, run: @MainActor (
+        Process, HandsMacExecutor, HandsLabHarness.Sink, @escaping () -> String, (String) async throws -> Void
+    ) async throws -> Void) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let page = folder.appendingPathComponent("input.html")
+        let marker = "Receipt-\(UUID().uuidString.prefix(8))|"
+        try html.replacingOccurrences(of: "TEST_MARKER", with: marker).write(to: page, atomically: true, encoding: .utf8)
+        let chrome = try Self.launchChrome(folder: folder, page: page, fullTree: fullTree)
         defer {
             if chrome.isRunning { chrome.terminate() }
             chrome.waitUntilExit()

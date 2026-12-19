@@ -224,6 +224,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         var askAll = false
         var steps: [JSONObject]
         var context: String?
+        var returned: Bool?
+        var returnReason: String?
         var decisionId: String?
         var handoffDeadline: Int?
         /// While the pill asks: which step, what it would do and why it asks first.
@@ -875,6 +877,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     private func summary(_ plan: Plan) -> JSONObject {
         var out: JSONObject = ["plan_id": plan.planId, "status": plan.status, "intent": plan.intent]
         if let reason = plan.reason { out["reason"] = reason }
+        if let returned = plan.returned { out["returned"] = returned }
+        if let reason = plan.returnReason { out["return_reason"] = reason }
         if let id = plan.decisionId, plan.status == "waiting" { out["decision_id"] = id }
         if let asking = plan.asking, plan.status == "waiting" { out["asking"] = asking }
         return out
@@ -1047,6 +1051,18 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     func createPlan(_ body: Any, wait: Bool, agent: String? = nil, _ done: @escaping (Result<(Int, JSONObject), HandsError>) -> Void) {
         var input: JSONObject
         do { input = try HandsValidator.object("RunInput", body) } catch { return done(.failure(HandsError.invalid(error))) }
+        while let first = requestOrder.first, let entry = requests[first], Date().timeIntervalSince(entry.at) >= requestTTL {
+            requests[first] = nil
+            requestOrder.removeFirst()
+        }
+        // A cached result belongs to the original executor even if the default has changed.
+        let seen = input.string("mode") == "preview" ? nil : (input["request_id"] as? String).flatMap { requests[$0] }
+        // Reporting options never affect a replay or a request ID conflict.
+        if seen == nil, let find = input["finish_find"] as? String,
+           HandsText.normalize(find).isEmpty || input.string("finish") != "look" ||
+           surface(for: input["target"] as? String, wanted: input["surface"] as? String) != "mac" {
+            return done(.failure(HandsError(400, "invalid_request", "finish_find needs a Mac target, finish look and nonblank text.")))
+        }
         // Hash, preview, approval and dispatch all refer to the same effective shortcut.
         input["steps"] = (input["steps"] as? [JSONObject] ?? []).map { original in
             var step = original
@@ -1077,14 +1093,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         guard let requestId = input["request_id"] as? String else {
             return done(.failure(HandsError(400, "request_id_required", "Pass request_id so a retry never repeats an action.")))
         }
-        // How a run reports (finish, failure_context) is not part of what it does: a replay that differs only there
+        // How a run reports (finish, finish_find, failure_context) is not part of what it does: a replay that differs only there
         // returns the earlier result, saying so.
         let bodyHash = HandsRules.requestBodyHash(input)
-        while let first = requestOrder.first, let entry = requests[first], Date().timeIntervalSince(entry.at) >= requestTTL {
-            requests[first] = nil
-            requestOrder.removeFirst()
-        }
-        if let seen = requests[requestId] {
+        if let seen {
             guard seen.bodyHash == bodyHash else {
                 return done(.failure(HandsError(409, "conflict", "This request_id was already used with a different plan.")))
             }
@@ -1215,6 +1227,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     if let i = step["i"] as? Int, i >= 1, i <= plan.steps.count { plan.steps[i - 1] = step }
                 }
                 plan.context = run["context"] as? String
+                if ex.surface == "mac" {
+                    plan.returned = run["returned"] as? Bool
+                    if plan.returned == false { plan.returnReason = run["return_reason"] as? String }
+                }
                 if plan.stopping != "stop", plan.input.string("proof") == (["done", "unconfirmed"].contains(run.string("status")) ? "final" : "on_stop") {
                     var proof = run.filter { ["image", "image_meta", "proof_error"].contains($0.key) }
                     if proof["image"] == nil, proof["proof_error"] == nil { proof["proof_error"] = "The executor returned no picture." }

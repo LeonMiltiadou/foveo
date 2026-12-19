@@ -231,7 +231,7 @@ enum HandsRules {
     }
 
     /// Keys that shape only what a run reports, never what it does: a replay may differ in them.
-    static let outputOnlyKeys = ["finish", "failure_context"]
+    static let outputOnlyKeys = ["finish", "finish_find", "failure_context"]
 
     /// The hash a request_id is held to: the plan without its output-only keys. Same rule on the Node hub.
     static func requestBodyHash(_ input: JSONObject) -> String {

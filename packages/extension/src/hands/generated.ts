@@ -332,8 +332,8 @@ export type Effect = "confirmed" | "unverified" | "sent" | "noop" | "removed_tex
 /** Limit of a step's evidence. editor_only verifies only the value in an editor, never a committed rename or submission. component_only means a part of a composite field cannot verify the whole value. dispatch_only means a shortcut was sent without checking persistence. focus_moved means input was sent and then focus moved. Inspect the result before continuing. Never replay an uncertain edit. */
 export type Verification = "editor_only" | "component_only" | "dispatch_only" | "focus_moved";
 
-/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction. */
-export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "sheet_opened" | "menu_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "display_changed" | "target_visible" | "scroll_changed";
+/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. tab_opened and tab_closed confirm a selected tab was added or removed in the same browser window. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction. */
+export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "tab_opened" | "tab_closed" | "sheet_opened" | "menu_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "display_changed" | "target_visible" | "scroll_changed";
 
 /** What a pointer step landed on, read just before it pressed. */
 export type Hit = {
@@ -622,6 +622,8 @@ export type RunInput = {
   /** calm pauses before each step so the person can follow; fast keeps pauses short. On the Mac, leave it out to follow the person's Settings (Calm there always runs calm). In a browser tab, leaving it out runs calm */
   pace?: "calm" | "fast";
   finish?: "diff" | "look" | "none";
+  /** Mac only. With finish look, read matching lines before returning focus to the reader. */
+  finish_find?: string;
   /** Request a masked picture on success (final) or a safe early stop (on_stop). Use its pixels in the next plan on this target. Check proof_error if unavailable. */
   proof?: "none" | "final" | "on_stop";
   /** What a plan that stops early says about the window: compact (a header, the failed control's neighbourhood or the near list, at most 1,200 characters) or full (the whole outline) */
@@ -802,6 +804,10 @@ export type RunResult = {
   image?: string;
   image_meta?: ImageMeta;
   proof_error?: string;
+  /** Mac only. The exact starting window was in front when this plan ended. */
+  returned?: boolean;
+  /** Why this plan could not confirm the starting window was in front. */
+  return_reason?: string;
   context?: string;
 };
 

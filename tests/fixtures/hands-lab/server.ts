@@ -33,7 +33,7 @@ function listen(server: http.Server): Promise<number> {
   });
 }
 
-export async function startHandsLab(canary: string): Promise<HandsLab> {
+export async function startHandsLab(canary: string, onRecord?: (record: LabRecord) => void): Promise<HandsLab> {
   const records: LabRecord[] = [];
   let frameOrigin = '';
   const serve = (req: http.IncomingMessage, res: http.ServerResponse) => {
@@ -61,7 +61,9 @@ export async function startHandsLab(canary: string): Promise<HandsLab> {
         } catch {
           // keep raw text
         }
-        records.push({ route: url.pathname, at: Date.now(), body });
+        const record = { route: url.pathname, at: Date.now(), body };
+        records.push(record);
+        onRecord?.(record);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end('{"ok":true}');
       });

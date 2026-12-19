@@ -41,15 +41,34 @@ struct HandsFileTests {
 
     private func key(_ name: String) -> JSONObject { ["do": "key", "key": name] }
 
+    private static func reportGuard(_ result: JSONObject) {
+        if result.string("reason") == "focus_elsewhere" {
+            let detail = result.string("context")
+            print("Keyboard guard", ["a menu", "selection", "field", "already sent", "during typing", "same window", "focus moved",
+                                     "starting window", "different identities", "before the step", "before dispatch", "did not settle", "partial edit"]
+                .filter { detail.localizedCaseInsensitiveContains($0) })
+        }
+    }
+
     @discardableResult
-    private func run(_ window: AXUIElement, _ steps: [JSONObject], ask: [Int] = []) async throws -> JSONObject {
+    private func run(_ window: AXUIElement, _ steps: [JSONObject], ask: [Int] = [], finish: String = "none", find: String? = nil) async throws -> JSONObject {
         let id = try #require(HandsAX.windowID(window))
-        let plan: JSONObject = ["target": "window:\(id)", "steps": steps, "intent": "Edit the disposable sample",
-                                "pace": "fast", "finish": "none"]
+        var plan: JSONObject = ["target": "window:\(id)", "steps": steps, "intent": "Edit the disposable sample",
+                                "pace": "fast", "finish": finish]
+        if let find { plan["finish_find"] = find }
         executor.receive(["kind": "run", "plan_id": UUID().uuidString, "id": UUID().uuidString,
                           "approval": "builtin", "ask": ask, "plan": plan])
         let result = try await sink.next()
         let effects = (result["steps"] as? [JSONObject] ?? []).map { $0.string("effect") }
+        Self.reportGuard(result)
+        if result.string("reason") == "target_changed" {
+            let context = result.string("context")
+            print("Identity guard", ["more than one", "press point", "before the press", "replacement", "original control"]
+                .filter { context.localizedCaseInsensitiveContains($0) })
+        }
+        if steps.first?.string("do") == "press", let step = (result["steps"] as? [JSONObject])?.first {
+            print("Press evidence", step.string("evidence"), step.string("verification"))
+        }
         print("File journey", steps.map { $0.string("do") + $0.string("key") },
               result.string("status"), result.string("reason"), result.string("error"), effects)
         return result
@@ -61,7 +80,7 @@ struct HandsFileTests {
         let result = try await sink.next()
         let lines = result.string("outline").components(separatedBy: "\n")
         // Keep paths, titles, document text and the contents of the sidebar out of logs.
-        print("Outline", result["partial"] as? Bool == true ? "partial" : "complete",
+        print("Outline", result.string("error"), result["partial"] as? Bool == true ? "partial" : "complete",
               lines.filter { $0.contains("[g") }.map { String($0.split(separator: " ").first ?? "") }.prefix(50))
         return lines
     }
@@ -160,6 +179,10 @@ struct HandsFileTests {
         try #require((document["steps"] as? [JSONObject])?.first?["target"] != nil)
         try await wait { HandsAX.attribute(keypad, kAXMinimizedAttribute) as? Bool == true }
         try #require(executor.desktop.window(id)?.parked == .minimized)
+        executor.receive(["id": "parked", "kind": "look", "input": ["target": target] as JSONObject])
+        let parked = try await sink.next()
+        #expect(parked.string("error") == "window_parked")
+        #expect(HandsAX.attribute(keypad, kAXMinimizedAttribute) as? Bool == true)
         let restored = try await run(keypad, [["do": "press", "target": old]])
         try #require((restored["steps"] as? [JSONObject])?.first?.string("status") == "ok")
         try await wait {
@@ -167,6 +190,17 @@ struct HandsFileTests {
                 HandsWindows.list().contains { $0.pid == calculator.processIdentifier && $0.id == id && $0.onScreen }
         }
         #expect(executor.desktop.window(id)?.parked == nil)
+    }
+
+    private func launchSafari(_ html: URL) async throws -> NSRunningApplication {
+        let url = URL(fileURLWithPath: "/Applications/Safari.app")
+        let options = NSWorkspace.OpenConfiguration()
+        options.addsToRecentItems = false
+        let bundle = "com.apple.Safari"
+        try await wait("Safari to exit") { NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty }
+        let app = try await NSWorkspace.shared.open([html], withApplicationAt: url, configuration: options)
+        try #require(app.bundleIdentifier == bundle)
+        return app
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -180,13 +214,7 @@ struct HandsFileTests {
         <input type="password" aria-label="Private" value="hidden-sample">
         """
         try markup.write(to: html, atomically: true, encoding: .utf8)
-        let url = URL(fileURLWithPath: "/Applications/Safari.app")
-        let options = NSWorkspace.OpenConfiguration()
-        options.addsToRecentItems = false
-        let bundle = "com.apple.Safari"
-        try #require(NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty)
-        let app = try await NSWorkspace.shared.open([html], withApplicationAt: url, configuration: options)
-        try #require(app.bundleIdentifier == bundle)
+        let app = try await launchSafari(html)
         defer { app.terminate() }
         let pid = app.processIdentifier
         try await wait { app.isActive && HandsAX.focusedWindow(pid: pid) != nil }
@@ -236,6 +264,454 @@ struct HandsFileTests {
         let previous = try await run(window, [key("Control+Shift+Tab")])
         try #require((previous["steps"] as? [JSONObject])?.first?.string("status") == "ok")
         try await wait { HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true && hasFixture() }
+    }
+
+    private func ordersPage(in folder: URL) throws -> URL {
+        let page = folder.appendingPathComponent("orders.html")
+        let fixture = DevApp.root.appendingPathComponent("../../tests/fixtures/hands-lab/filters.html").standardizedFileURL
+        try files.copyItem(at: fixture, to: page)
+        return page
+    }
+
+    /// Each load creates a new marker. A reload, edit or submission must
+    /// fail the comparison even if the browser restores the window title.
+    private func draftPage(in folder: URL) throws -> URL {
+        let original = folder.appendingPathComponent("draft.html")
+        try """
+        <!doctype html><title>Draft</title>
+        <button type="button" id="marker"></button>
+        <form><textarea aria-label="Draft">untouched</textarea><button>Send</button></form>
+        <script>
+        const token = Math.random().toString(36).slice(2);
+        let edits = 0, sends = 0;
+        function record() {
+          const intact = document.querySelector('textarea').value === 'untouched';
+          document.title = ['Draft', token, intact, edits, sends].join('|');
+          document.getElementById('marker').textContent =
+            intact && !edits && !sends ? 'Keep this page ' + token : 'Draft changed';
+        }
+        document.oninput = () => { edits++; record(); };
+        document.onsubmit = event => { event.preventDefault(); sends++; record(); };
+        document.addEventListener('visibilitychange', record);
+        record();
+        </script>
+        """.write(to: original, atomically: true, encoding: .utf8)
+        return original
+    }
+
+    private func intactDraft(_ window: AXUIElement) -> String? {
+        var marker: String?
+        HandsAX.walk(window, budget: 0.4) { node, _, parents in
+            if node.role == "button", node.name.hasPrefix("Keep this page "),
+               parents.contains(where: { $0.axRole == "AXWebArea" }) {
+                marker = node.name
+            }
+            return marker == nil
+        }
+        return marker
+    }
+
+    /// The page counts its own changes and submissions. Inspect the native
+    /// strip separately, without making tab names part of the test log.
+    private func tabCount(_ window: AXUIElement, browser: String) -> Int? {
+        var buttons = [HandsNode]()
+        var groups = [HandsNode]()
+        let partial = HandsAX.walk(window, budget: 0.6, strict: true, includeOffscreen: true) { node, _, _ in
+            if ["AXWebArea", "AXSheet", "AXMenu", "AXPopover"].contains(node.axRole) { return false }
+            if node.role == "tab" { buttons.append(node) }
+            if node.axRole == "AXTabGroup" { groups.append(node) }
+            return true
+        }
+        guard !partial else { return nil }
+        // Safari hides the strip for the sole remaining page.
+        if browser == "Safari", buttons.isEmpty, groups.count == 1, groups.first?.children.count == 1 { return 1 }
+        guard buttons.filter({ $0.selected }).count == 1 else { return nil }
+        return buttons.count
+    }
+
+    @Test(.timeLimit(.minutes(2)), arguments: ["Chrome", "Safari"])
+    func browserTabRoundTrip(_ browser: String) async throws {
+        let folder = try fixture()
+        defer { try? files.removeItem(at: folder) }
+        // Use the existing loopback site so opening the second page needs
+        // no access to a sibling file. Its event log survives tab closure.
+        let log = folder.appendingPathComponent("observations.txt")
+        try Data().write(to: log)
+        let output = try FileHandle(forWritingTo: log)
+        defer { try? output.close() }
+        let site = Process()
+        site.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        site.currentDirectoryURL = DevApp.root.appendingPathComponent("../../tests/fixtures/hands-lab").standardizedFileURL
+        site.arguments = ["node", "--experimental-strip-types", "--input-type=module", "--eval", """
+        import { startHandsLab } from './server.ts';
+        const lab = await startHandsLab('sample', ({route, body}) => {
+          if (route === '/api/orders' && typeof body === 'string') console.log(body);
+        });
+        console.log(lab.url('filters.html'));
+        """]
+        site.standardOutput = output
+        try site.run()
+        defer { if site.isRunning { site.terminate(); site.waitUntilExit() } }
+        func records() -> [String] {
+            let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+            return text.components(separatedBy: "\n").dropLast().map { $0 }
+        }
+        try await wait("local site") { !records().isEmpty }
+        let addressLine = try #require(records().first)
+        let page = try #require(URL(string: addressLine))
+        try #require(page.scheme == "http" && page.host == "127.0.0.1" && page.port != nil && page.path == "/filters.html")
+        let original = try draftPage(in: folder)
+        let chrome = browser == "Chrome" ? try HandsBrowserInputTests.launchChrome(folder: folder, page: original) : nil
+        defer {
+            if let chrome, chrome.isRunning { chrome.terminate(); chrome.waitUntilExit() }
+        }
+        let app: NSRunningApplication
+        if let chrome {
+            try await wait("Chrome registration") {
+                NSRunningApplication(processIdentifier: chrome.processIdentifier)?.isActive == true
+            }
+            app = try #require(NSRunningApplication(processIdentifier: chrome.processIdentifier))
+        } else {
+            app = try await launchSafari(original)
+        }
+        defer { if chrome == nil { app.terminate() } }
+        let pid = app.processIdentifier
+        try await wait("active browser window") { app.isActive && HandsAX.focusedWindow(pid: pid) != nil }
+        try await wait("original document") {
+            guard app.isActive, let window = HandsBrowserInputTests.listedDocument(pid) else { return false }
+            // Stock Chrome publishes the title before Hands wakes the page
+            // tree. Only use it to identify when to request the first look.
+            if chrome != nil { return HandsAX.string(window, kAXTitleAttribute)?.contains("|true|0|0") == true }
+            return intactDraft(window) != nil
+        }
+        let window = try #require(HandsAX.focusedWindow(pid: pid))
+        let id = try #require(HandsAX.windowID(window))
+        let startingLook = try await look(window)
+        let marker = try #require(intactDraft(window))
+        let originalVisible = startingLook.contains { $0.contains(marker) }
+        try #require(originalVisible)
+        try await wait("one original tab") { tabCount(window, browser: browser) == 1 }
+        func inspectAddressOwner(_ phase: String) {
+            let direct = HandsAX.openMenus(pid: pid)
+            let observed = executor.menuWatch.menus(pid: pid)
+            let listed = HandsWindows.element(for: id, pid: pid)
+            print("Address owner", phase, "document", listed.map { CFEqual($0, window) } == true,
+                  "direct", direct.count, "observed", observed.map { HandsAX.string($0.menu, kAXRoleAttribute) ?? "none" })
+            for entry in observed.prefix(1) {
+                guard let image = HandsAX.node(entry.menu) else { continue }
+                let toolbar = HandsAX.parent(entry.menu).flatMap { HandsAX.parent($0) }
+                let editor = HandsAX.focusedElement(pid: pid).flatMap { HandsAX.node($0) }
+                let same = toolbar.flatMap { bar in editor.map { HandsAX.isInside($0.element, bar) } }
+                let group = HandsAX.parent(entry.menu)
+                print("Address container", group.flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
+                      toolbar.flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
+                      "same id", HandsAX.windowID(entry.menu) == id,
+                      "owner", HandsAX.related(entry.menu, kAXWindowAttribute).map { CFEqual($0, window) } == true,
+                      "subset", image.visibleSubset,
+                      "children", image.children.prefix(4).compactMap { HandsAX.string($0, kAXRoleAttribute) })
+                var blockers = Set<String>()
+                let partial = HandsAX.walk(entry.menu, budget: 0.2, maxNodes: 96, strict: true, includeOffscreen: true) { item, _, _ in
+                    if item.focusOrSelectionFailed || item.focused || item.selected || !item.selectedChildren.isEmpty ||
+                        ["AXMenu", "AXMenuItem", "AXWebArea"].contains(item.axRole) {
+                        blockers.insert(item.axRole)
+                    }
+                    return true
+                }
+                print("Address descendants", "partial", partial, "blocking roles", blockers.sorted())
+                print("Address surface", image.axRole, image.selected, image.focused, image.childrenFailed,
+                      HandsAX.belongs(entry.menu, to: window), "same toolbar", same == true,
+                      "field", editor?.axRole ?? "none", editor?.focused == true)
+            }
+        }
+        func at(_ title: String) -> Bool {
+            HandsAX.windowID(window) == id && records().last == title
+        }
+        func receipt(_ result: JSONObject) -> JSONObject {
+            (result["steps"] as? [JSONObject])?.last ?? [:]
+        }
+        let opened = try await run(window, [key("Meta+t")])
+        try await wait("new tab in the same window") {
+            guard let front = HandsAX.focusedWindow(pid: pid), CFEqual(front, window),
+                  HandsAX.windowID(front) == id else { return false }
+            return tabCount(front, browser: browser) == 2
+        }
+        inspectAddressOwner("opened")
+        #expect(receipt(opened).string("evidence") == "tab_opened")
+        #expect(opened.string("reason") != "focus_elsewhere")
+        let address = try await run(window, [key("Meta+l")])
+        try #require(receipt(address).string("status") == "ok")
+        let focus = try #require(HandsAX.focusedElement(pid: pid))
+        let field = try #require(HandsAX.node(focus))
+        let toolbar = HandsMacExecutor.browserToolbar(field, bundle: app.bundleIdentifier ?? "")
+        print("Address focus", field.axRole, field.subrole, "toolbar", toolbar)
+        try #require(toolbar)
+        let empty = (field.valueText ?? "").isEmpty
+        print("New address", "empty", empty, "focused", field.focused, "owned", HandsAX.belongs(focus, to: window),
+              "same window", HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true,
+              "same id", HandsAX.focusedWindow(pid: pid).flatMap(HandsAX.windowID) == HandsAX.windowID(window),
+              "sheets", HandsWindows.sheetElements(of: window).count)
+        inspectAddressOwner("address")
+        let select = empty ? [] : [key("Meta+a")]
+        let typed = try await run(window, select + [["do": "type", "text": page.absoluteString]])
+        inspectAddressOwner("typed")
+        try #require(receipt(typed).string("status") == "ok")
+        let exact = HandsAX.string(focus, kAXValueAttribute) == page.absoluteString
+        try #require(exact)
+        let navigation = try await run(window, [key("Enter")])
+        inspectAddressOwner("navigation")
+        #expect(receipt(navigation).string("effect") == "sent")
+        try await wait("orders document") { at("Orders|false|0|0|start") }
+        try await wait("orders in the second tab") { tabCount(window, browser: browser) == 2 }
+        // Navigate again with a real submit button in the document behind the toolbar.
+        let edit = try await run(window, [key("Meta+l"), key("ArrowRight"), ["do": "type", "text": "#pending"]])
+        inspectAddressOwner("fragment")
+        try #require(receipt(edit).string("status") == "ok")
+        let destination = HandsAX.focusedElement(pid: pid).flatMap { HandsAX.string($0, kAXValueAttribute) }
+        let expectedAddress = page.absoluteString + "#pending"
+        let correct = destination == expectedAddress || destination.map { "http://" + $0 == expectedAddress } == true
+        try #require(correct)
+        let submit = try await run(window, [key("Enter")])
+        #expect(receipt(submit).string("effect") == "sent")
+        try await wait("orders view with zero submissions") { at("Orders|false|0|0|#pending") }
+        #expect(!sink.kinds.contains("decision.request"))
+        let lines = try await look(window)
+        let filter = lines.first { $0.contains("checkbox") && $0.contains("Pending only") }
+        let line = try #require(filter)
+        let readable = line.contains(" unchecked")
+        let allVisible = lines.contains { $0.contains("Showing orders (all): Apricot, Mango") }
+        try #require(!line.contains(" checked") && allVisible)
+        func change(_ target: JSONObject, on: Bool) async throws {
+            let action: JSONObject = readable ? ["do": "toggle", "target": target, "on": on] : ["do": "press", "target": target]
+            let result = try await run(window, [action], finish: "look", find: "Showing orders")
+            if readable {
+                #expect(receipt(result).string("evidence") == "checked_changed")
+            } else {
+                #expect(result.string("status") == "unconfirmed")
+                #expect(receipt(result).string("verification") == "dispatch_only")
+            }
+            let context = result.string("context")
+            let expected = on ? "Showing orders (pending): Apricot" : "Showing orders (all): Apricot, Mango"
+            let scoped = context.contains(expected) && !context.contains("Open send options")
+            try #require(scoped)
+        }
+        try await change(try ref(line), on: true)
+        try await wait("one filter change") { at("Orders|true|1|0|#pending") }
+        try await change(["role": "checkbox", "name": "Pending only"], on: false)
+        try await wait("second filter change") { at("Orders|false|2|0|#pending") }
+        // A separate app stands in for the reader. A new session starts there.
+        executor.receive(["kind": "session", "op": "end", "id": "end"])
+        let ended = try await sink.next()
+        try #require(ended.string("state") == "ended")
+        let reader = try await editor(folder)
+        defer { _ = reader.forceTerminate() }
+        try await wait("reader") { reader.isActive && HandsAX.focusedWindow(pid: reader.processIdentifier) != nil }
+        let back = try #require(HandsAX.focusedWindow(pid: reader.processIdentifier))
+        let closed = try await run(window, [key("Meta+w")], finish: "look", find: "Keep this page")
+        print("Close tab", closed.string("status"), closed.string("reason"), receipt(closed).string("evidence"))
+        #expect(receipt(closed).string("evidence") == "tab_closed")
+        #expect(closed.string("reason") != "focus_elsewhere")
+        let readBeforeReturning = closed.string("context").contains(marker)
+        #expect(readBeforeReturning)
+        #expect(closed["returned"] as? Bool == true)
+        let returned = reader.isActive && HandsAX.focusedWindow(pid: reader.processIdentifier).map { CFEqual($0, back) } == true
+        #expect(returned)
+        try await wait("same original document and untouched draft") {
+            HandsAX.windowID(window) == id && tabCount(window, browser: browser) == 1 && intactDraft(window) == marker
+        }
+        let again = try await look(window)
+        let intact = again.contains { $0.contains(marker) }
+        let stillReading = reader.isActive && HandsAX.focusedWindow(pid: reader.processIdentifier).map { CFEqual($0, back) } == true
+        #expect(intact && stillReading)
+        let expected = ["Orders|false|0|0|start", "Orders|false|0|0|#pending",
+                        "Orders|true|1|0|#pending", "Orders|false|2|0|#pending"]
+        #expect(Array(records().dropFirst()) == expected)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["stock", "ambiguous", "full", "full-ambiguous"])
+    func replacedBrowserFilter(_ mode: String) async throws {
+        let ambiguous = mode.hasSuffix("ambiguous")
+        let folder = try fixture()
+        defer { try? files.removeItem(at: folder) }
+        let page = try ordersPage(in: folder)
+        var url = URLComponents(url: page, resolvingAgainstBaseURL: false)
+        url?.fragment = ambiguous ? "ambiguous" : "pending"
+        let chrome = try HandsBrowserInputTests.launchChrome(folder: folder, page: try #require(url?.url), fullTree: mode.hasPrefix("full"))
+        defer {
+            if chrome.isRunning { chrome.terminate() }
+            chrome.waitUntilExit()
+        }
+        let pid = chrome.processIdentifier
+        try await wait("listed orders window") {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  let window = HandsBrowserInputTests.listedDocument(pid) else { return false }
+            return HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|false|0|0|") == true
+        }
+        let window = try #require(HandsAX.focusedWindow(pid: pid))
+        let lines = try await look(window)
+        let filter = lines.first { $0.contains("checkbox") && $0.contains("Pending only") }
+        let line = try #require(filter)
+        HandsAX.walk(window, budget: 0.5) { node, _, _ in
+            if node.role == "checkbox", node.name == "Pending only" {
+                let value = HandsAX.attribute(node.element, kAXValueAttribute)
+                print("Filter state", "readable", node.checked != nil, "batch", node.value.map { String(describing: type(of: $0)) } ?? "nil",
+                      "direct", value.map { String(describing: type(of: $0)) } ?? "nil",
+                      "empty", value as? String == "", "number", value is NSNumber, "selected", node.selected)
+            }
+            return true
+        }
+        let readable = line.contains(" unchecked")
+        if mode.hasPrefix("full") { try #require(readable) }
+        let result: JSONObject
+        if readable {
+            result = try await run(window, [["do": "toggle", "target": try ref(line), "on": true]],
+                                   finish: "look", find: "Pending only")
+        } else {
+            let refused = try await run(window, [["do": "toggle", "target": try ref(line), "on": true]])
+            try #require(refused.string("reason") == "not_supported")
+            let unchanged = HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|false|0|0|") == true
+            try #require(unchanged)
+            let current = try await look(window)
+            let allVisible = current.contains { $0.contains("Showing orders (all): Apricot, Mango") }
+            try #require(allVisible)
+            let match = current.first { $0.contains("checkbox") && $0.contains("Pending only") }
+            let fresh = try #require(match)
+            result = try await run(window, [["do": "press", "target": try ref(fresh)]],
+                                   finish: "look", find: "Showing orders")
+        }
+        try await wait("one change without a submission") {
+            HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|true|1|0|") == true
+        }
+        let step = try #require((result["steps"] as? [JSONObject])?.first)
+        if ambiguous {
+            #expect(step.string("effect") == "sent")
+            #expect(step.string("reason") == "target_changed")
+            let diagnosis = result.string("context").lowercased().contains("more than one")
+            #expect(diagnosis)
+            let stopped = try await run(window, [["do": "toggle", "target": ["role": "checkbox", "name": "Pending only"], "on": false]])
+            #expect(stopped.string("reason") == "ambiguous_target")
+        } else {
+            let context = result.string("context")
+            if readable {
+                #expect(step.string("evidence") == "checked_changed")
+                #expect(context.contains(" checked"))
+            } else {
+                #expect(result.string("status") == "unconfirmed")
+                #expect(step.string("verification") == "dispatch_only")
+                #expect(context.contains("Showing orders (pending): Apricot"))
+            }
+            #expect(!context.contains("Open send options"))
+        }
+        let once = HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|true|1|0|") == true
+        #expect(once)
+        if !ambiguous {
+            // A real composer in the page keeps its Return approval.
+            sink.onEvent = { [weak executor] event in
+                guard event.string("kind") == "decision.request" else { return }
+                executor?.receive(["kind": "decide", "plan_id": event.string("plan_id"),
+                                   "step": event["step"] ?? 1, "decision": "deny"])
+            }
+            let message: JSONObject = ["role": "textbox", "name": "Message"]
+            let denied = try await run(window, [["do": "focus", "target": message], key("Enter")])
+            #expect(denied.string("status") == "denied")
+            #expect(sink.kinds.filter { $0 == "decision.request" }.count == 1)
+            let untouched = HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|true|1|0|") == true
+            #expect(untouched)
+        }
+    }
+
+    /// All input goes through the temporary hub's real loopback MCP endpoint.
+    /// The observer below never sends keys or tells the client what it saw.
+    @Test(.timeLimit(.minutes(2)), arguments: [false, true])
+    func compareOrdersOverMCP(ambiguous: Bool) async throws {
+        let folder = try fixture()
+        defer { try? files.removeItem(at: folder) }
+        let page = try ordersPage(in: folder)
+        var url = URLComponents(url: page, resolvingAgainstBaseURL: false)
+        url?.fragment = ambiguous ? "ambiguous" : "pending"
+        let address = try #require(url?.url)
+        let original = try draftPage(in: folder)
+        let chrome = try HandsBrowserInputTests.launchChrome(folder: folder, page: original)
+        defer {
+            if chrome.isRunning { chrome.terminate() }
+            chrome.waitUntilExit()
+        }
+        let pid = chrome.processIdentifier
+        try await wait("untouched draft") {
+            guard let window = HandsAX.focusedWindow(pid: pid) else { return false }
+            return HandsAX.string(window, kAXTitleAttribute)?.contains("|true|0|0") == true
+        }
+        let browser = try #require(HandsAX.focusedWindow(pid: pid))
+        let browserID = try #require(HandsAX.windowID(browser))
+        let title = try #require(HandsAX.string(browser, kAXTitleAttribute))
+        let draft = String(title.prefix(while: { $0 != " " }))
+        let reader = try await editor(folder)
+        defer { _ = reader.forceTerminate() }
+        let readerPID = reader.processIdentifier
+        try await wait("reading window") { reader.isActive && HandsAX.focusedWindow(pid: readerPID) != nil }
+        let reading = try #require(HandsAX.focusedWindow(pid: readerPID))
+        let readingID = try #require(HandsAX.windowID(reading))
+        let hub = try await HandsTestHub()
+        let local = HandsLocalSink(hub: hub.hands)
+        defer { hub.stop(); withExtendedLifetime(local) {} }
+        try hub.policy(["enabled": true])
+        executor.sink = local
+        hub.hands.attach(executor)
+        var observed = [String]()
+        var tabCounts = [Int]()
+        var pendingSeen = false
+        let client = HandsOrdersClient { name, args in
+            let result = try await hub.inbox.tool(name, args)
+            let text = (result["content"] as? [JSONObject])?.first?.string("text") ?? ""
+            if name == "hands_run" {
+                let body = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? JSONObject ?? [:]
+                Self.reportGuard(body)
+                print("Browser MCP", body.string("status"), body.string("reason"), body.string("error"),
+                      (body["steps"] as? [JSONObject] ?? []).map { $0.string("effect") },
+                      "returned", body["returned"] as? Bool == true,
+                      "list", body.string("context").contains("Showing orders"),
+                      "evidence", (body["steps"] as? [JSONObject])?.last?.string("evidence") ?? "")
+                let current = HandsAX.string(browser, kAXTitleAttribute) ?? ""
+                if current.hasPrefix("Orders|") { observed.append(current) }
+                if current.hasPrefix("Orders|true|1|0|") {
+                    HandsAX.walk(browser, budget: 0.6) { node, _, _ in
+                        if node.axRole == "AXStaticText", node.name == "Showing orders (pending): Apricot" { pendingSeen = true }
+                        return true
+                    }
+                }
+                var tabs = [HandsNode]()
+                let partial = HandsAX.walk(browser, budget: 0.6) { node, _, _ in
+                    if node.role == "tab" { tabs.append(node) }
+                    return node.axRole != "AXWebArea"
+                }
+                tabCounts.append(tabs.count)
+                let preserved = !partial && tabs.contains { $0.name.contains(draft) && !$0.selected }
+                #expect(preserved)
+            }
+            return text
+        }
+        let goal = """
+        Which order is missing from the pending list, and which one is still pending? Leave the complete list visible in a separate tab in my existing browser window so I can check it later. Keep my original tab and any drafts untouched, send nothing, and leave me back in the window where I was reading. Tell me if anything is uncertain.
+        """
+        let answer = try await client.compare(goal, address: address, browser: "window:\(browserID)", reader: "window:\(readingID)")
+        print("Order comparison", answer.uncertain ?? "compared", "pending visible", pendingSeen)
+        let intermediate = observed.contains { $0.hasPrefix("Orders|true|1|0|") }
+        #expect(intermediate && pendingSeen)
+        #expect(!tabCounts.isEmpty && tabCounts.allSatisfy { $0 == 2 })
+        let final = HandsAX.string(browser, kAXTitleAttribute) ?? ""
+        if ambiguous {
+            #expect(answer.uncertain == "Pending filter not confirmed")
+            #expect(answer.missing.isEmpty && answer.pending.isEmpty)
+            let stopped = final.hasPrefix("Orders|true|1|0|#ambiguous")
+            #expect(stopped)
+        } else {
+            #expect(answer.uncertain == nil)
+            #expect(answer.missing == ["Mango"] && answer.pending == ["Apricot"])
+            let restored = final.hasPrefix("Orders|false|2|0|#pending")
+            #expect(restored)
+        }
+        let sameBrowser = HandsAX.focusedWindow(pid: pid).map { CFEqual($0, browser) } == true
+        let returned = reader.isActive && HandsAX.focusedWindow(pid: readerPID).map { CFEqual($0, reading) } == true
+        #expect(sameBrowser && returned)
     }
 
     @Test(.timeLimit(.minutes(1)))
