@@ -1270,7 +1270,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 var first = [String]()
                 var priority = [AXUIElement]()
                 if let panel = bound.panel, CFEqual(overlay, panel.sheet), want == nil {
-                    priority = panel.location == nil ? [panel.field, panel.save, panel.cancel] : [panel.field]
+                    priority = panel.leadingControls()
                     for item in priority {
                         guard let control = HandsAX.node(item) else { continue }
                         first.append("  " + line(control, ref: refs.register(control), focused: CFEqual(item, panel.field),
@@ -3382,6 +3382,23 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
         static let goToFolder = HandsRules.chord("Meta+Shift+g")
         static let allowedKeys: Set<String> = ["Escape", "Enter", "Meta+a", goToFolder]
+
+        /// AppKit puts the file browser before the collapse button in an
+        /// expanded sheet. Find the panel controls without traversing any
+        /// rows, leaving the ordinary outline budget for the file list.
+        func leadingControls() -> [AXUIElement] {
+            guard location == nil else { return [field] }
+            var controls = [field, save, cancel]
+            HandsAX.walk(sheet, budget: 0.12, maxNodes: 96) { node, depth, _ in
+                if depth == 0 { return true }
+                if node.role == "disclosure", node.frame?.isEmpty != true {
+                    controls.append(node.element)
+                }
+                return !["AXBrowser", "AXOutline", "AXTable", "AXList", "AXRow", "AXSheet", "AXMenu"].contains(node.axRole)
+                    && !HandsMacExecutor.isSidebar(node)
+            }
+            return controls
+        }
 
         func routesFolderKey(_ key: String) -> Bool {
             location == nil ? HandsRules.chord(key) == Self.goToFolder : key == "Enter"

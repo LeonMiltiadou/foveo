@@ -300,20 +300,26 @@ struct HandsFileTests {
             return (destination, expanded)
         }
         func inspectLayout() async throws -> [String] {
+            func panelControls(_ lines: [String]) throws -> JSONObject {
+                let first = lines.filter { $0.contains("[g") }.prefix(4)
+                let hasSave = first.contains { $0.contains("button \"Save\"") }
+                let hasCancel = first.contains { $0.contains("button \"Cancel\"") }
+                let hasField = first.contains { $0.contains("textbox") && $0.contains("focused") }
+                try #require(hasSave && hasCancel && hasField)
+                let disclosure = try #require(first.first { $0.trimmingCharacters(in: .whitespaces).hasPrefix("disclosure ") })
+                return try ref(disclosure)
+            }
             var lines = try await look(document)
+            let disclosure = try panelControls(lines)
             if layout().expanded != expanded {
-                let disclosure = try #require(lines.first { $0.trimmingCharacters(in: .whitespaces).hasPrefix("disclosure ") })
-                try await run(document, [["do": "press", "target": try ref(disclosure)]])
+                try await run(document, [["do": "press", "target": disclosure]])
                 try await wait("requested Save layout") { layout().expanded == expanded }
                 try await Task.sleep(for: .milliseconds(350))
                 lines = try await look(document)
+                _ = try panelControls(lines)
             }
             print("Save layout", layout())
             try #require(layout().expanded == expanded)
-            let hasSave = lines.contains { $0.contains("button \"Save\"") }
-            let hasCancel = lines.contains { $0.contains("button \"Cancel\"") }
-            let hasField = lines.contains { $0.contains("textbox") && $0.contains("focused") }
-            try #require(hasSave && hasCancel && hasField)
             return lines
         }
         var lines = try await inspectLayout()
