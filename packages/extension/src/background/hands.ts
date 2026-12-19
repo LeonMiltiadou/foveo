@@ -727,6 +727,7 @@ function localTarget(target: Target): { frameId?: number; target: Target } {
 
 interface Composed {
   outline: string;
+  truncated: boolean;
   partial: boolean;
   gen: number;
   frames: Array<{ frameId: number; out: LookOut }>;
@@ -747,7 +748,11 @@ async function compose(tab: chrome.tabs.Tab, options: { scope?: string; find?: s
   await inject(tabId);
   const gen = (tabGen.get(tabId) ?? 0) + 1;
   const scope = options.scope ? splitRef(options.scope) : undefined;
-  const args = { gen, scope: scope?.local, find: options.find, match: options.match, detail: options.detail ?? 'compact', maxChars: options.maxChars };
+  const heading = (generation: number, title = tab.title ?? '', url = tab.url ?? '') =>
+    `page "${title.replace(/"/g, "'").slice(0, 120)}" ${shortUrl(url)} (tab:${tabId}, look g${generation})`;
+  // Leave room for the page line before fitting a long escaped field to the budget.
+  const maxChars = options.maxChars - (scope ? 0 : heading(gen).length + 1);
+  const args = { gen, scope: scope?.local, find: options.find, match: options.match, detail: options.detail ?? 'compact', maxChars };
   let frames: Array<{ frameId: number; result: LookOut }>;
   if (scope) {
     const one = await call(tabId, scope.frameId, 'look', args, 6000);
@@ -762,25 +767,31 @@ async function compose(tab: chrome.tabs.Tab, options: { scope?: string; find?: s
   if (scope && failed) throw new Error(failed.result.error ?? 'stale_ref');
   const top = frames.find((f) => f.frameId === 0)?.result;
   const lines: string[] = [];
-  if (!scope) lines.push(`page "${(top?.title ?? tab.title ?? '').replace(/"/g, "'").slice(0, 120)}" ${shortUrl(top?.href ?? tab.url ?? '')} (tab:${tabId}, look g${used})`);
+  if (!scope) lines.push(heading(used, top?.title, top?.href));
   let partial = false;
+  let firstTruncated: number | undefined;
   for (const { frameId, result } of frames) {
     if (!result.ok) continue;
     partial ||= result.partial;
     // Rewrite refs to carry the frame, so the agent can target inside it.
     const body = frameId ? result.outline.replace(/\[g(\d+):e(\d+)\]/g, `[g$1:f${frameId}:e$2]`) : result.outline;
-    if (frameId && !scope) {
-      if (!body.trim()) continue;
-      lines.push(`frame f${frameId} ${shortUrl(result.href)}`);
-      lines.push(body.split('\n').map((l) => `  ${l}`).join('\n'));
-    } else lines.push(body);
+    if (!body) continue;
+    const indent = frameId && !scope;
+    if (indent) lines.push(`frame f${frameId} ${shortUrl(result.href)}`);
+    // A clipped frame must not report a cut value that never made it into the final outline.
+    if (result.firstTruncated !== undefined) firstTruncated ??= lines.length + result.firstTruncated;
+    for (const line of body.split('\n')) lines.push(indent ? `  ${line}` : line);
   }
-  let outline = lines.filter(Boolean).join('\n');
-  if (outline.length > options.maxChars) {
-    outline = `${outline.slice(0, options.maxChars).replace(/\n[^\n]*$/, '')}\n… more not shown. Narrow with find or scope.`;
+  let length = lines.reduce((size, line) => size + line.length + 1, -1);
+  const notice = '… more not shown. Narrow with find or scope.';
+  const clipped = length > options.maxChars;
+  if (clipped) {
+    while (lines.length && length + 1 + notice.length > options.maxChars) length -= lines.pop()!.length + 1;
     partial = true;
   }
-  return { outline, partial, gen: used, frames: frames.map((f) => ({ frameId: f.frameId, out: f.result })) };
+  const truncated = firstTruncated !== undefined && firstTruncated < lines.length;
+  if (clipped) lines.push(notice);
+  return { outline: lines.join('\n'), partial, truncated, gen: used, frames: frames.map((f) => ({ frameId: f.frameId, out: f.result })) };
 }
 
 async function look(command: LookCommand): Promise<Record<string, unknown>> {
@@ -791,7 +802,7 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
   const pictureOnly = input.detail === 'image';
   const wantImage = pictureOnly || input.image !== undefined && input.image !== 'none' && input.image !== false;
   if (pictureOnly) await inject(tab.id!);
-  const composed = input.detail === 'image' ? { gen: tabGen.get(tab.id!) ?? 0, outline: '', partial: false } : await compose(tab, {
+  const composed = input.detail === 'image' ? { gen: tabGen.get(tab.id!) ?? 0, outline: '', partial: false, truncated: false } : await compose(tab, {
     scope: input.scope, find: input.find, match: input.match, detail: input.detail, maxChars: (input.max_tokens ?? 1200) * 4,
   });
   const result: Record<string, unknown> = {
@@ -799,6 +810,7 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
     binding: { surface: 'browser', origin: originOf(tab.url), tab: tab.id },
     outline: composed.outline,
     ...(composed.partial ? { partial: true } : {}),
+    ...(composed.truncated ? { truncated: true } : {}),
   };
   if (wantImage) {
     const loop = state.loop;
