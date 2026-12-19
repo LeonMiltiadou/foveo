@@ -17,6 +17,7 @@ package enum HandsLabHarness {
 
     @MainActor
     package static func run(_ scenario: String) async -> [String: Any] {
+        note([:], "begin \(scenario)")
         do {
             var out = try await body(scenario)
             out["scenario"] = scenario
@@ -62,6 +63,7 @@ package enum HandsLabHarness {
             return true
         }
 
+        var lastFinished: JSONObject { lock.withLock { events.last { $0.string("kind") == "step.finished" } ?? [:] } }
         var lastQuestion: JSONObject { lock.withLock { events.last { $0.string("kind") == "step.asking" } ?? [:] } }
         var kinds: [String] { lock.withLock { events.map { $0.string("kind") } } }
 
@@ -108,6 +110,10 @@ package enum HandsLabHarness {
         ["id": "c1", "kind": "run", "plan_id": "p_lab", "approval": "builtin", "ask": [Int](),
          "plan": ["target": "window:\(lab.windowID)", "intent": "Fill in the sample", "pace": "fast", "finish": "none",
                   "steps": steps] as JSONObject]
+    }
+
+    private static func effects(_ result: JSONObject) -> [String] {
+        (result["steps"] as? [JSONObject] ?? []).map { $0.string("effect") }
     }
 
     private static func statuses(_ result: JSONObject) -> [String] {
@@ -265,6 +271,7 @@ package enum HandsLabHarness {
         executor.receive(plan("finish-ref", [["do": "press", "target": ["ref": finishRef]]], finish: "none"))
         let usedFinish = try await sink.next()
         out["finish_ref_status"] = usedFinish.string("status")
+        out["finish_ref_effects"] = effects(usedFinish)
         out["finish_ref_reason"] = usedFinish.string("reason")
         executor.receive(plan("stale", [["do": "press", "target": ["ref": "g1:e999999"]]], finish: "none"))
         let stale = try await sink.next()
@@ -274,6 +281,7 @@ package enum HandsLabHarness {
         executor.receive(plan("fresh-ref", [["do": "press", "target": ["ref": freshRef]]], finish: "none"))
         let usedFresh = try await sink.next()
         out["fresh_ref_status"] = usedFresh.string("status")
+        out["fresh_ref_effects"] = effects(usedFresh)
         out["fresh_ref_reason"] = usedFresh.string("reason")
         lab.window.endSheet(sheet)
         try await Task.sleep(nanoseconds: 300_000_000)
@@ -415,15 +423,40 @@ package enum HandsLabHarness {
         out["focused_lines"] = focused.map(String.init)
 
         // Pressing Save changes only static text: the finish diff shows it.
+        note([:], "save sample after focus")
         executor.receive(["id": "c", "kind": "run", "plan_id": "p_diff", "approval": "builtin", "ask": [Int](),
                           "plan": ["target": "window:\(lab.windowID)", "intent": "Save", "pace": "fast", "finish": "diff",
                                    "steps": [["do": "press", "target": target("button", "Save")]]] as JSONObject])
-        out["diff_context"] = try await sink.next().string("context")
+        let firstSave = try await sink.next()
+        out["diff_context"] = firstSave.string("context")
+        out["first_save_count"] = lab.saves
+
+        // A fresh plan on the same form must see its own edit. Observe the
+        // actual button action and the changed static text after each plan.
+        var counts = [Int]()
+        var messages = [String]()
+        for name in ["Ada", "Grace"] {
+            guard firstSave.string("status") == "done", lab.saves == counts.count + 1 else { break }
+            note([:], "edit sample \(counts.count + 1)")
+            executor.receive(command(lab, [["do": "fill", "target": target("textbox", "Name"), "text": name]]))
+            guard try await sink.next().string("status") == "done", lab.name.stringValue == name else { break }
+            let ref = refFor(try await look().string("outline"), "button \"Save\"")
+            note([:], "save edited sample \(counts.count + 1)")
+            executor.receive(command(lab, [["do": "press", "target": ["ref": ref]]]))
+            let saved = try await sink.next()
+            guard saved.string("status") == "done" else { break }
+            counts.append(lab.saves)
+            messages.append(lab.status.stringValue)
+            guard lab.status.stringValue == "Saved for \(name)" else { break }
+        }
+        out["save_counts"] = counts
+        out["save_messages"] = messages
 
         // A tile reported as disabled still presses; a disabled button does not.
         executor.receive(command(lab, [["do": "press", "target": target("cell", "Board 1")]]))
         let tilePress = try await sink.next()
         out["tile_status"] = tilePress.string("status")
+        out["tile_effects"] = effects(tilePress)
         out["tile_presses"] = tile.presses
         executor.receive(command(lab, [["do": "press", "target": target("button", "Archive")]]))
         out["disabled_reason"] = try await sink.next().string("reason")
@@ -696,6 +729,7 @@ package enum HandsLabHarness {
                                        "steps": [["do": "press", "target": ["role": "menuitem", "name": "Copy"]]]] as JSONObject])
             let pressed = try sink.nextBlocking()
             out["copy_status"] = pressed.string("status")
+            out["copy_effects"] = effects(pressed)
             out["copy_reason"] = pressed.string("reason")
         } catch {
             out["error"] = String(describing: error)
@@ -797,6 +831,7 @@ package enum HandsLabHarness {
         try await front(first, a)
         let saveKey: JSONObject = ["do": "key", "key": "Meta+S"]
         let saving = try await run("save_upper", [saveKey])
+        out["save_status"] = saving.string("status")
         out["save_scope"] = firstStep(saving).string("verification")
         out["save_effect"] = firstStep(saving).string("effect")
         out["saved"] = try? String(contentsOf: saved, encoding: .utf8)
@@ -1020,6 +1055,7 @@ package enum HandsLabHarness {
         ]))
         let edit = try await sink.next()
         out["edit"] = edit.string("status")
+        out["edit_effects"] = effects(edit)
         out["edit_reason"] = edit.string("reason")
         out["editor_value"] = field.currentEditor()?.string
         executor.receive(command(window: id, plan: "cancel", [["do": "key", "key": "Escape"]]))
@@ -1117,6 +1153,7 @@ package enum HandsLabHarness {
             let result = try await sink.next()
             out[action + "_result"] = result.string("status")
             out[action + "_step"] = firstStep(result).string("status")
+            out[action + "_reason"] = firstStep(result).string("reason")
             out[action + "_why"] = sink.lastQuestion.string("why")
             out[action + "_what"] = sink.lastQuestion.string("what")
         }
@@ -1270,6 +1307,7 @@ package enum HandsLabHarness {
         var notes = [String]()
         /// The view the menu opens in, as the audit lab's does: the window's content.
         weak var host: NSView?
+        weak var otherOpener: LabMenuButton?
         private var pending = false
         override func accessibilityRole() -> NSAccessibility.Role? { .menuButton }
         override func accessibilityPerformPress() -> Bool {
@@ -1283,6 +1321,7 @@ package enum HandsLabHarness {
         /// settle pumps the run loop) it would hold that step until it closed. Opens once that work returned.
         private func openWhenFree() {
             presses += 1
+            if let otherOpener { otherOpener.clicked(); return }
             guard !pending else { return }
             pending = true
             scheduleOpen()
@@ -1295,7 +1334,9 @@ package enum HandsLabHarness {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in self?.scheduleOpen() }
                     return
                 }
-                self.pending = false
+                // A second press while the popup is tracking cannot open a
+                // second instance of that same menu.
+                defer { self.pending = false }
                 self.opened += 1
                 let host = self.host ?? self
                 let corner = host === self ? CGPoint(x: 0, y: self.bounds.height + 2) : CGPoint(x: self.frame.minX, y: self.frame.minY - 2)
@@ -1327,6 +1368,15 @@ package enum HandsLabHarness {
         button.setAccessibilityLabel("Actions")
         button.frame = CGRect(x: 20, y: 260, width: 120, height: 32)
         content.addSubview(button)
+        // The requested control does nothing while a different button opens
+        // its own real menu elsewhere on the same board.
+        let unrelated = LabMenuButton(title: "Separate", target: nil, action: nil)
+        unrelated.setAccessibilityLabel("Separate")
+        unrelated.target = unrelated
+        unrelated.action = #selector(LabMenuButton.clicked)
+        unrelated.frame = CGRect(x: 305, y: 30, width: 120, height: 32)
+        unrelated.otherOpener = button
+        content.addSubview(unrelated)
         let board = try await window("Board", content, size: content.frame.size)
         defer { dismiss(board) }
         // The transparent helper layer, in front of the board and wider than it, at the normal window layer.
@@ -1394,10 +1444,30 @@ package enum HandsLabHarness {
         }
         let opener: JSONObject = ["do": "press", "target": ["role": "button", "name": "Actions"]]
         do {
+            let separate: JSONObject = ["do": "press", "target": ["role": "button", "name": "Separate"]]
+            executor.receive(command(window: board, plan: "p_separate", [separate]))
+            let unrelated = try sink.nextBlocking()
+            out["separate_status"] = unrelated.string("status")
+            out["separate_effects"] = effects(unrelated)
+            let previous = HandsMacExecutor.onOwner(getpid()) { HandsAX.openMenus(pid: getpid()).first }
+            out["separate_menu"] = previous != nil
+            // The same menu is already at Actions, exactly where a new one
+            // would appear. Its continued presence cannot confirm the press.
+            executor.receive(command(window: board, plan: "p_existing", [opener]))
+            let existing = try sink.nextBlocking()
+            out["existing_status"] = existing.string("status")
+            out["existing_effects"] = effects(existing)
+            out["existing_menu"] = HandsMacExecutor.onOwner(getpid()) {
+                defer { menu.cancelTracking() }
+                guard let previous else { return false }
+                return HandsAX.openMenus(pid: getpid()).contains { CFEqual($0, previous) }
+            }
+            Thread.sleep(forTimeInterval: 0.3)
             // 1. Open the menu and choose Delete: one question, at the opener, then Delete without another.
             executor.receive(command(window: board, plan: "p_choose", [opener, ["do": "press", "target": ["role": "menuitem", "name": "Delete"]]]))
             let chosen = try sink.nextBlocking()
             out["choose_status"] = chosen.string("status")
+            out["choose_effects"] = effects(chosen)
             out["choose_reason"] = chosen.string("reason")
             out["choose_steps"] = statuses(chosen)
             out["choose_asked"] = lock.withLock { asked.count }
@@ -1408,7 +1478,9 @@ package enum HandsLabHarness {
 
             // Where the open menu's items are, from a plan that only opens it.
             executor.receive(command(window: board, plan: "p_open", [opener]))
-            out["open_status"] = try sink.nextBlocking().string("status")
+            let opened = try sink.nextBlocking()
+            out["open_status"] = opened.string("status")
+            out["open_evidence"] = (opened["steps"] as? [JSONObject])?.first?.string("evidence") ?? ""
             var items = [(name: String, frame: CGRect)]()
             let deadline = Date().addingTimeInterval(3)
             while items.isEmpty, Date() < deadline {
@@ -1443,6 +1515,7 @@ package enum HandsLabHarness {
             executor.receive(command(window: board, plan: "p_reopen", [opener, click]))
             let reopened = try sink.nextBlocking()
             out["reopen_status"] = reopened.string("status")
+            out["reopen_effects"] = effects(reopened)
             out["reopen_reason"] = reopened.string("reason")
             out["reopen_steps"] = statuses(reopened)
             out["reopen_why"] = lock.withLock { asked.first?.string("why") ?? "" }
@@ -1684,9 +1757,12 @@ package enum HandsLabHarness {
         }
         defer { executor.inputOverride = nil; sink.onEvent = nil }
         var out: JSONObject = [:]
-        func end() async throws -> Bool {
+        func end(_ phase: String) async throws -> Bool {
             executor.receive(["id": "end", "kind": "session", "op": "end"])
-            return try await sink.next()["returned"] as? Bool == true
+            let reply = try await sink.next()
+            let returned = reply["returned"] as? Bool == true
+            if !returned { out[phase + "_return_reason"] = reply.string("return_reason") }
+            return returned
         }
         func run(_ name: String, ask: Bool) {
             var steps: [JSONObject] = [["do": "open", "app": "Sample"]]
@@ -1725,7 +1801,7 @@ package enum HandsLabHarness {
             }
             out[phase + "_selection"] = editor.selectedRange().length
             out[phase + "_front"] = phase == "allow" ? home.isKeyWindow : other.isKeyWindow
-            out[phase + "_returned"] = try await end()
+            out[phase + "_returned"] = try await end(phase)
         }
         out["work_only"] = keys == [workID]
         sink.onEvent = nil
@@ -1741,7 +1817,7 @@ package enum HandsLabHarness {
         panel.orderOut(nil)
         home.orderOut(nil)
         work.makeKeyAndOrderFront(nil)
-        out["lost"] = try await end()
+        out["lost"] = try await end("lost")
         out["no_substitute"] = work.isKeyWindow
         withPanel.value = 0
         let sheet = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 80),
@@ -1830,6 +1906,7 @@ package enum HandsLabHarness {
         out["click_status"] = clicked.string("status")
         out["click_reason"] = clicked.string("reason")
         out["click_step_reason"] = firstStep(clicked).string("reason")
+        out["click_effect"] = firstStep(clicked).string("effect")
         let point = CGPoint(x: window.midX, y: window.minY + 10)
         out["bar_clear_after"] = !(executor.gate.pillFrame?.contains(point) ?? false)
 
@@ -1955,6 +2032,7 @@ package enum HandsLabHarness {
         ]))
         let selected = try await sink.next()
         out["select_status"] = selected.string("status")
+        out["select_effects"] = effects(selected)
         out["select_reason"] = selected.string("reason")
         out["select_steps"] = statuses(selected)
         out["select_evidence"] = firstStep(selected).string("evidence")
@@ -2000,7 +2078,8 @@ package enum HandsLabHarness {
             let click: JSONObject = ["do": "click_at", "x": Double(centre.x) * scale, "y": Double(centre.y) * scale, "space": "image"]
             executor.receive(command(window: id, plan: "proof_point", [click]))
             let hit = try await sink.next()
-            out["proof_point"] = hit.string("status") == "done" && (firstStep(hit)["hit"] as? JSONObject)?.string("name") == "Far right"
+            out["proof_point"] = hit.string("status") == "unconfirmed" && firstStep(hit).string("effect") == "sent"
+                && (firstStep(hit)["hit"] as? JSONObject)?.string("name") == "Far right"
             executor.receive(command(window: id, plan: "bad_stroke", [edit, [
                 "do": "stroke", "space": "image", "points": [[10, 10], [5000, 20], [30, 30]],
             ]]))
@@ -2022,6 +2101,7 @@ package enum HandsLabHarness {
             ]))
             let clicked = try await sink.next()
             out["image_click_status"] = clicked.string("status")
+            out["image_click_effect"] = firstStep(clicked).string("effect")
             out["image_click_hit"] = (firstStep(clicked)["hit"] as? JSONObject)?.string("name") ?? ""
         }
 
@@ -2139,6 +2219,7 @@ package enum HandsLabHarness {
         ]))
         let waited = try await sink.next()
         out["url_status"] = waited.string("status")
+        out["url_effects"] = effects(waited)
         out["url_reason"] = waited.string("reason")
         out["url_ms"] = Int(Date().timeIntervalSince(started) * 1000)
         executor.receive(command(window: id, plan: "p_never", [
@@ -2203,15 +2284,18 @@ package enum HandsLabHarness {
                     "finished_events": sink.kinds.filter { $0 == "step.finished" }.count]
 
         case "look":
+            note([:], "read sample")
             executor.receive(["id": "l1", "kind": "look", "input": ["target": "window:\(lab.windowID)"] as JSONObject])
             let look = try await sink.next()
             let outline = look.string("outline")
             let line = outline.split(separator: "\n").first { $0.contains("button \"Save\"") } ?? ""
             let ref = line.range(of: "[").flatMap { open in line.range(of: "]").map { String(line[open.upperBound..<$0.lowerBound]) } } ?? ""
+            note([:], "press sample")
             executor.receive(command(lab, [["do": "press", "target": ["ref": ref]]]))
             let pressed = try await sink.next()
             let savesAfterPress = lab.saves
             lab.save.removeFromSuperview()
+            note([:], "check removed control")
             executor.receive(command(lab, [["do": "press", "target": ["ref": ref]]]))
             let stale = try await sink.next()
             return ["outline": outline, "ref": ref, "window": (look["binding"] as? JSONObject)?["window"] as? Int ?? 0,
@@ -2328,7 +2412,7 @@ package enum HandsLabHarness {
             let result = try await sink.next()
             let first = (result["steps"] as? [JSONObject])?.first ?? [:]
             return ["none_status": none.string("status"), "none_reason": none.string("reason"), "status": result.string("status"),
-                    "steps": statuses(result), "target": first.string("target"), "lab_window": Int(lab.windowID),
+                    "steps": statuses(result), "effects": effects(result), "target": first.string("target"), "lab_window": Int(lab.windowID),
                     "opened": Int(opened.value), "name": lab.name.stringValue, "saves": lab.saves]
 
         case "reliability":

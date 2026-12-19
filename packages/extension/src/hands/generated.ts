@@ -3,7 +3,7 @@
 
 export const HANDS_PROTOCOL = 1 as const;
 
-export const HANDS_CAPABILITIES = ["look","plans","preview","plan_hash","stop","events","decisions","request_id","driver_only","session","tidy","select_text","match","image_space","failure_context","menu"] as const;
+export const HANDS_CAPABILITIES = ["look","plans","preview","plan_hash","stop","events","decisions","request_id","driver_only","session","tidy","select_text","match","image_space","failure_context","menu","unconfirmed"] as const;
 
 export const HANDS_SCOPES = {
   "hands:read": "Status, look and the event stream",
@@ -19,6 +19,10 @@ export const HANDS_RULES = {
     "write",
     "submit",
     "blocked"
+  ],
+  "uncertainEffects": [
+    "sent",
+    "unverified"
   ],
   "verbTiers": {
     "press": "write",
@@ -315,10 +319,10 @@ export type Verb = "press" | "menu" | "fill" | "type" | "key" | "select" | "togg
 
 export type Surface = "browser" | "mac";
 
-export type PlanStatus = "previewed" | "waiting" | "running" | "paused" | "stopping" | "done" | "stopped" | "paused_by_user" | "stopped_by_user" | "denied" | "error";
+export type PlanStatus = "previewed" | "waiting" | "running" | "paused" | "stopping" | "done" | "unconfirmed" | "stopped" | "paused_by_user" | "stopped_by_user" | "denied" | "error";
 
-/** How an executor ends a run. Pauses are reported as events; the plan stays active until one of these. */
-export type FinalStatus = "done" | "stopped" | "stopped_by_user" | "denied" | "error";
+/** How an executor ends a run. unconfirmed means input may have taken effect. Verify independently before acting again. Pauses are reported as events; the plan stays active until one of these. */
+export type FinalStatus = "done" | "unconfirmed" | "stopped" | "stopped_by_user" | "denied" | "error";
 
 export type StepStatus = "ok" | "failed" | "unknown" | "not_run";
 
@@ -329,7 +333,7 @@ export type Effect = "confirmed" | "unverified" | "sent" | "noop" | "removed_tex
 export type Verification = "editor_only" | "component_only" | "dispatch_only" | "focus_moved";
 
 /** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction. */
-export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "sheet_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "display_changed" | "target_visible" | "scroll_changed";
+export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "sheet_opened" | "menu_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "display_changed" | "target_visible" | "scroll_changed";
 
 /** What a pointer step landed on, read just before it pressed. */
 export type Hit = {
@@ -745,7 +749,7 @@ export type StepResult = {
   hit?: Hit;
   /** true: the step closed the plan's window and it went away cleanly. Later steps need an open or another target */
   closed?: boolean;
-  /** Why this step failed, when it did (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text, not_found, off_display, not_supported) */
+  /** skipped_by_user on a not_run step means the person explicitly skipped it. For failed steps, why the step failed (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text, not_found, off_display, not_supported) */
   reason?: string;
   /** The step named a control by a ref from an older look, and it is the same control, unchanged: this is its ref now */
   ref_now?: Ref;
@@ -870,6 +874,8 @@ export type SessionResult = {
   agent_windows?: number;
   /** Windows of the session the end tucked away */
   hidden?: number;
+  /** Why the original Mac window could not be confirmed at session end */
+  return_reason?: string;
   /** True only if the exact window active before Mac work is frontmost at session end */
   returned?: boolean;
 };

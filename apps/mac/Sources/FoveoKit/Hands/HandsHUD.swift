@@ -71,6 +71,7 @@ struct HandsBarView: View {
             guard let work = snapshot.acting else { return "Working" }
             return work.change ?? (work.intent.isEmpty ? "Working" : work.intent)
         case .looking, .thinking, .idle:
+            if snapshot.unconfirmed && snapshot.state != .looking { return compact ? "Unconfirmed" : snapshot.title }
             return snapshot.holdNewPlans ? "New plans paused" : "Working with \(snapshot.agent)"
         case .paused: return snapshot.handback ? "Your turn" : (compact ? "Paused" : "You have control")
         default: return snapshot.title
@@ -97,7 +98,7 @@ struct HandsBarView: View {
                 Text(progress).font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(FoveoTheme.secondary).fixedSize().accessibilityLabel("Step \(progress)")
             }
-            if snapshot.state == .thinking && !compact { HandsElapsed(since: snapshot.since) }
+            if snapshot.state == .thinking && !compact && !snapshot.unconfirmed { HandsElapsed(since: snapshot.since) }
             if snapshot.state != .ended {
                 if snapshot.tucked > 0 {
                     Button(action: actions.showTucked) {

@@ -1,0 +1,627 @@
+import AppKit
+import Testing
+@testable import FoveoKit
+
+/// Only on ephemeral Macs. No input override, file-writing shortcut handler or
+/// preselection in Finder. The filesystem is the witness, never the driver.
+@MainActor
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                            ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"))
+struct HandsFileTests {
+    private let files = FileManager.default
+    private let executor = HandsMacExecutor(liveInput: true)
+    private let sink = HandsLabHarness.Sink()
+    private let bar = HandsSession()
+
+    init() {
+        executor.tidies = false
+        executor.personPace = { "fast" }
+        executor.sink = sink
+        executor.session = bar
+        sink.onEvent = { [weak executor] event in
+            if event.string("kind") == "decision.request" {
+                executor?.receive(["kind": "decide", "plan_id": event.string("plan_id"),
+                                   "step": event["step"] ?? 1, "decision": "allow"])
+            }
+        }
+    }
+
+    private func fixture() throws -> URL {
+        let folder = files.temporaryDirectory.appendingPathComponent("Sample-" + UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        return folder
+    }
+
+    private func wait(_ state: String = "application state", _ ready: () -> Bool) async throws {
+        let end = Date().addingTimeInterval(6)
+        while !ready(), Date() < end { try await Task.sleep(for: .milliseconds(50)) }
+        let reached = ready()
+        try #require(reached, "Expected \(state) did not appear")
+    }
+
+    private func key(_ name: String) -> JSONObject { ["do": "key", "key": name] }
+
+    @discardableResult
+    private func run(_ window: AXUIElement, _ steps: [JSONObject], ask: [Int] = []) async throws -> JSONObject {
+        let id = try #require(HandsAX.windowID(window))
+        let plan: JSONObject = ["target": "window:\(id)", "steps": steps, "intent": "Edit the disposable sample",
+                                "pace": "fast", "finish": "none"]
+        executor.receive(["kind": "run", "plan_id": UUID().uuidString, "id": UUID().uuidString,
+                          "approval": "builtin", "ask": ask, "plan": plan])
+        let result = try await sink.next()
+        let effects = (result["steps"] as? [JSONObject] ?? []).map { $0.string("effect") }
+        print("File journey", steps.map { $0.string("do") + $0.string("key") },
+              result.string("status"), result.string("reason"), result.string("error"), effects)
+        return result
+    }
+
+    private func look(_ window: AXUIElement) async throws -> [String] {
+        let id = try #require(HandsAX.windowID(window))
+        executor.receive(["id": UUID().uuidString, "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
+        let result = try await sink.next()
+        let lines = result.string("outline").components(separatedBy: "\n")
+        // Keep paths, titles, document text and the contents of the sidebar out of logs.
+        print("Outline", result["partial"] as? Bool == true ? "partial" : "complete",
+              lines.filter { $0.contains("[g") }.map { String($0.split(separator: " ").first ?? "") }.prefix(50))
+        return lines
+    }
+
+    private func ref(_ line: String) throws -> JSONObject {
+        let start = try #require(line.range(of: "[g"))
+        let tail = line[start.lowerBound...].dropFirst()
+        return ["ref": String(tail.prefix { $0 != "]" })]
+    }
+
+    private func editor(_ folder: URL, expanded: Bool = false) async throws -> NSRunningApplication {
+        let file = folder.appendingPathComponent("Seed.txt")
+        try "seed".write(to: file, atomically: true, encoding: .utf8)
+        // Process-local defaults only. Check the actual sheet before saving.
+        return try await openTextEdit(file, arguments: [
+            "-NSNavLastRootDirectory", folder.path, "-NSNavLastCurrentDirectory", folder.path,
+            "-NSNavPanelExpandedStateForSaveMode", expanded ? "YES" : "NO", "-RichText", "NO"
+        ])
+    }
+
+    private func openTextEdit(_ file: URL, arguments: [String] = []) async throws -> NSRunningApplication {
+        let options = NSWorkspace.OpenConfiguration()
+        options.createsNewApplicationInstance = true
+        options.addsToRecentItems = false
+        options.arguments = arguments
+        let bundle = "com.apple.TextEdit"
+        let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).map(\.processIdentifier)
+        let app = try await NSWorkspace.shared.open([file], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+                                                    configuration: options)
+        try #require(app.bundleIdentifier == bundle && !existing.contains(app.processIdentifier))
+        return app
+    }
+
+    private func verifyReopened(_ file: URL, original: NSRunningApplication, text: String) async throws {
+        // Discard the writer and its unsaved buffers before a fresh process reads the URL.
+        let writer = original.processIdentifier
+        _ = original.forceTerminate()
+        try await wait { original.isTerminated }
+        try #require(try Data(contentsOf: file) == Data(text.utf8))
+        let reader = try await openTextEdit(file)
+        defer { _ = reader.forceTerminate() }
+        let pid = reader.processIdentifier
+        try #require(pid != writer)
+        let expected = file.resolvingSymlinksInPath().standardizedFileURL.path
+        try await wait("saved document and exact text in the new process") {
+            guard reader.isActive, let window = HandsAX.focusedWindow(pid: pid),
+                  let raw = HandsAX.string(window, "AXDocument"),
+                  let loaded = (raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : URL(string: raw)),
+                  loaded.isFileURL, loaded.resolvingSymlinksInPath().standardizedFileURL.path == expected,
+                  let editor = HandsAX.focusedElement(pid: pid), HandsAX.belongs(editor, to: window),
+                  HandsAX.string(editor, kAXRoleAttribute) == "AXTextArea",
+                  let value = HandsAX.string(editor, kAXValueAttribute) else { return false }
+            return value.utf8.elementsEqual(text.utf8)
+        }
+    }
+
+    private func finder(_ folder: URL) async throws -> AXUIElement {
+        try #require(NSWorkspace.shared.open(folder))
+        let finder = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first)
+        try await wait {
+            guard finder.isActive, let window = HandsAX.focusedWindow(pid: finder.processIdentifier) else { return false }
+            return HandsAX.string(window, kAXTitleAttribute) == folder.lastPathComponent
+        }
+        return try #require(HandsAX.focusedWindow(pid: finder.processIdentifier))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func restoreTheSameCalculatorAndReadAnOlderRef() async throws {
+        let bundle = "com.apple.calculator"
+        try #require(NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty)
+        let folder = try fixture()
+        defer { try? files.removeItem(at: folder) }
+        let app = try await editor(folder)
+        defer { _ = app.forceTerminate() }
+        try await wait { app.isActive && HandsAX.focusedWindow(pid: app.processIdentifier) != nil }
+        let window = try #require(HandsAX.focusedWindow(pid: app.processIdentifier))
+        executor.tidies = true
+        executor.desktop.settings = { HandsDesktopSettings(maxVisible: 1, park: "minimize") }
+        let launched = try await run(window, [["do": "open", "app": "Calculator"]])
+        let calculator = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first)
+        defer { calculator.terminate() }
+        let target = try #require((launched["steps"] as? [JSONObject])?.first?["target"] as? String)
+        let id = try #require(UInt32(target.dropFirst(7)))
+        let keypad = try #require(HandsWindows.element(for: id, pid: calculator.processIdentifier))
+        // The Calculator window can be listed before SwiftUI publishes its keypad.
+        var lines = try await look(keypad)
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline, !lines.contains(where: { $0.contains("button \"2\"") }) {
+            try await Task.sleep(for: .milliseconds(150))
+            lines = try await look(keypad)
+        }
+        let button = try #require(lines.first { $0.contains("button \"2\"") })
+        let old = try ref(button)
+        for _ in 0..<5 { _ = try await look(keypad) }
+        let document = try await run(window, [key("Meta+n")])
+        try #require((document["steps"] as? [JSONObject])?.first?["target"] != nil)
+        try await wait { HandsAX.attribute(keypad, kAXMinimizedAttribute) as? Bool == true }
+        try #require(executor.desktop.window(id)?.parked == .minimized)
+        let restored = try await run(keypad, [["do": "press", "target": old]])
+        try #require((restored["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+        try await wait {
+            HandsAX.attribute(keypad, kAXMinimizedAttribute) as? Bool == false &&
+                HandsWindows.list().contains { $0.pid == calculator.processIdentifier && $0.id == id && $0.onScreen }
+        }
+        #expect(executor.desktop.window(id)?.parked == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func safariExposesLayoutWithoutSendingPixels() async throws {
+        let folder = try fixture()
+        defer { try? files.removeItem(at: folder) }
+        let html = folder.appendingPathComponent("layout.html")
+        let markup = """
+        <!doctype html><title>Canvas fixture</title><button>Start</button>
+        <canvas aria-label="Note pad" role="img" width="36" height="28"></canvas>
+        <input type="password" aria-label="Private" value="hidden-sample">
+        """
+        try markup.write(to: html, atomically: true, encoding: .utf8)
+        let url = URL(fileURLWithPath: "/Applications/Safari.app")
+        let options = NSWorkspace.OpenConfiguration()
+        options.addsToRecentItems = false
+        let bundle = "com.apple.Safari"
+        try #require(NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty)
+        let app = try await NSWorkspace.shared.open([html], withApplicationAt: url, configuration: options)
+        try #require(app.bundleIdentifier == bundle)
+        defer { app.terminate() }
+        let pid = app.processIdentifier
+        try await wait { app.isActive && HandsAX.focusedWindow(pid: pid) != nil }
+        let window = try #require(HandsAX.focusedWindow(pid: pid))
+        func hasFixture() -> Bool {
+            var found = false
+            HandsAX.walk(window, budget: 0.4) { node, _, _ in
+                if node.name == "Note pad" { found = true }
+                return !found
+            }
+            return found
+        }
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline, !hasFixture() { try await Task.sleep(for: .milliseconds(200)) }
+        if !hasFixture() {
+            var roles = [String]()
+            HandsAX.walk(window, budget: 0.5) { node, _, _ in
+                if roles.count < 50 { roles.append(node.axRole) }
+                if node.role == "button", ["Continue", "Get Started", "Not Now", "Done"].contains(node.name) {
+                    print("Safari setup button", node.name)
+                }
+                return true
+            }
+            print("Safari layout", roles, "sheets", HandsWindows.sheetElements(of: window).count,
+                  "fixture title", HandsAX.string(window, kAXTitleAttribute)?.contains("Canvas fixture") == true)
+        }
+        let id = try #require(HandsAX.windowID(window))
+        let request: JSONObject = ["target": "window:\(id)", "image": true, "detail": "full"]
+        executor.receive(["id": "layout", "kind": "look", "input": request])
+        let result = try await sink.next()
+        let lines = result.string("outline").components(separatedBy: "\n")
+        #expect(result["image"] == nil)
+        let privateValueExposed = result.string("outline").contains("hidden-sample")
+        #expect(!privateValueExposed)
+        let positioned = lines.contains { $0.contains("Note pad") && $0.contains("window_pt=") }
+        try #require(positioned)
+        let tab = try await run(window, [key("Meta+t")])
+        try await Task.sleep(for: .milliseconds(450))
+        let newFocus = HandsAX.focusedElement(pid: pid)
+        print("Tab change", "same window", HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true,
+              "focus", newFocus.flatMap { HandsAX.node($0)?.axRole } ?? "none", "still showing page", hasFixture())
+        #expect(tab.string("reason") != "focus_elsewhere")
+        try #require((tab["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+        // Safari may focus the empty window itself. Prove the tab transition
+        // independently by switching back to the original page in the same window.
+        try await wait { HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true && !hasFixture() }
+        let previous = try await run(window, [key("Control+Shift+Tab")])
+        try #require((previous["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+        try await wait { HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true && hasFixture() }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func switchBackToDocument() async throws {
+        let folder = try fixture()
+        defer { try? files.removeItem(at: folder) }
+        let app = try await editor(folder)
+        defer { _ = app.forceTerminate() }
+        let pid = app.processIdentifier
+        try await wait { app.isActive && HandsAX.focusedElement(pid: pid).flatMap { HandsAX.string($0, kAXValueAttribute) } == "seed" }
+        let window = try #require(HandsAX.focusedWindow(pid: pid))
+        try await run(window, [["do": "wait", "ms": 10]])
+        _ = try await finder(folder)
+        try #require(!app.isActive)
+        try await run(window, [key("Meta+a"), ["do": "type", "text": "replacement"]])
+        try await wait { HandsAX.focusedElement(pid: pid).flatMap { HandsAX.string($0, kAXValueAttribute) } == "replacement" }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["compact", "expanded", "cancel", "escape"])
+    func nameNewDocument(_ action: String) async throws {
+        let folder = try fixture()
+        defer { try? files.removeItem(at: folder) }
+        let expanded = action == "expanded" || action == "escape"
+        let app = try await editor(folder, expanded: expanded)
+        defer { _ = app.forceTerminate() }
+        let pid = app.processIdentifier
+        try await wait { app.isActive && HandsAX.focusedWindow(pid: pid) != nil }
+        let seed = try #require(HandsAX.focusedWindow(pid: pid))
+        let opened = try await run(seed, [key("Meta+n")])
+        // A plan can return focus to the previous document for reading.
+        // Use the window it actually opened, never whichever document has focus.
+        let documentTarget = try #require((opened["steps"] as? [JSONObject])?.first?["target"] as? String)
+        try #require(documentTarget.hasPrefix("window:"))
+        let number = try #require(UInt32(documentTarget.dropFirst("window:".count)))
+        let document = try #require(HandsWindows.element(for: number, pid: pid))
+        try #require(!CFEqual(document, seed) && HandsAX.windowID(document) == number)
+        let sample = "Sample 123"
+        var saveCommand = key("Meta+s")
+        if action == "cancel" {
+            // A failed postcondition must not erase the fact that Save went out.
+            saveCommand["expect"] = ["visible": ["role": "button", "name": "Missing sample action"] as JSONObject,
+                                     "within_ms": 400] as JSONObject
+        }
+        let requested = try await run(document, [["do": "type", "text": sample], saveCommand])
+        if action == "cancel" {
+            let sent = try #require((requested["steps"] as? [JSONObject])?.last)
+            #expect(sent.string("reason") == "expect_failed")
+            #expect(sent.string("effect") == "sent" && sent.string("verification") == "dispatch_only")
+        }
+        try await wait { !HandsWindows.sheetElements(of: document).isEmpty }
+        let sheet = try #require(HandsWindows.sheetElements(of: document).first)
+        try await wait { HandsAX.focusedElement(pid: pid).map { HandsAX.isInside($0, sheet) } == true }
+        func layout() -> (destination: Bool, expanded: Bool) {
+            var destination = false, expanded = false
+            HandsAX.walk(sheet, budget: 0.6) { node, _, _ in
+                if node.role == "combobox", node.name == folder.lastPathComponent || node.valueText == folder.lastPathComponent {
+                    destination = true
+                }
+                if ["AXBrowser", "AXOutline", "AXTable"].contains(node.axRole) { expanded = true }
+                return !["AXBrowser", "AXOutline", "AXTable"].contains(node.axRole)
+            }
+            return (destination, expanded)
+        }
+        func inspectLayout() async throws -> [String] {
+            func panelControls(_ lines: [String]) throws -> JSONObject {
+                let first = lines.filter { $0.contains("[g") }.prefix(4)
+                let hasSave = first.contains { $0.contains("button \"Save\"") }
+                let hasCancel = first.contains { $0.contains("button \"Cancel\"") }
+                let hasField = first.contains { $0.contains("textbox") && $0.contains("focused") }
+                try #require(hasSave && hasCancel && hasField)
+                let disclosure = try #require(first.first { $0.trimmingCharacters(in: .whitespaces).hasPrefix("disclosure ") })
+                return try ref(disclosure)
+            }
+            var lines = try await look(document)
+            let disclosure = try panelControls(lines)
+            if layout().expanded != expanded {
+                try await run(document, [["do": "press", "target": disclosure]])
+                try await wait("requested Save layout") { layout().expanded == expanded }
+                try await Task.sleep(for: .milliseconds(350))
+                lines = try await look(document)
+                _ = try panelControls(lines)
+            }
+            print("Save layout", layout())
+            try #require(layout().expanded == expanded)
+            return lines
+        }
+        var lines = try await inspectLayout()
+        let cancel = action == "cancel" || action == "escape"
+        if !cancel, !layout().destination {
+            let name = try #require(HandsAX.focusedElement(pid: pid))
+            // An image-only look has no new semantic observation and must not
+            // discard the identified panel. No pixels leave the test process.
+            executor.receive(["id": "picture", "kind": "look",
+                              "input": ["target": documentTarget, "detail": "image"] as JSONObject])
+            _ = try await sink.next()
+            // The folder picker takes focus, but the original Save field is
+            // still attached. A failed expectation must retain its dispatch.
+            let fieldLine = try #require(lines.first { $0.contains("textbox") && $0.contains("focused") })
+            let originalField = try ref(fieldLine)
+            var shortcut = key("Shift+Meta+G")
+            shortcut["expect"] = ["gone": originalField, "within_ms": 400] as JSONObject
+            let navigate = try await run(document, [shortcut])
+            let go = try #require((navigate["steps"] as? [JSONObject])?.first)
+            try #require(go.string("effect") == "sent" && go.string("verification") == "dispatch_only")
+            try #require(go.string("status") == "failed" && go.string("reason") == "expect_failed")
+            for key in ["status", "reason", "effect", "verification"] {
+                #expect(sink.lastFinished.string(key) == go.string(key))
+            }
+            try await wait("the folder picker's own keyboard focus") {
+                let children = HandsWindows.sheetElements(of: sheet)
+                guard children.count == 1, let active = HandsAX.focusedWindow(pid: pid), CFEqual(active, children[0]),
+                      let focus = HandsAX.focusedElement(pid: pid), HandsAX.isInside(focus, active),
+                      let field = HandsAX.node(focus) else { return false }
+                return field.focused && field.axRole == "AXTextField"
+            }
+            let stillThere = try await run(document, [
+                ["do": "assert", "expect": ["visible": originalField] as JSONObject]
+            ])
+            try #require(stillThere.string("status") == "done")
+            let location = try await look(document)
+            let focus = try #require(HandsAX.focusedElement(pid: pid))
+            let children = HandsWindows.sheetElements(of: sheet)
+            try #require(children.count == 1 && !CFEqual(name, focus))
+            let picker = children[0]
+            let entry = try #require(location.first { ($0.contains("textbox") || $0.contains("combobox")) && $0.contains("focused") })
+            let firstControl = location.first { $0.contains("[g") }
+            let prioritized = firstControl == entry
+            if !prioritized {
+                // Report structure only. Never log the user's last folder or path.
+                HandsAX.walk(picker, budget: 0.4, maxNodes: 48, includeOffscreen: true) { item, depth, _ in
+                    let words = HandsRules.words(item.name)
+                    print("Picker shape", item.axRole, depth, "focused", item.focused, "failed", item.childrenFailed,
+                          "folder", words.contains("folder"), "folders", words.contains("folders"),
+                          "recent", words.contains("recent"), "go", words.contains("go"),
+                          "prompt", ["go to the folder", "go to folder"].contains(words.joined(separator: " ")))
+                    return item.axRole != "AXTable"
+                }
+            }
+            try #require(prioritized)
+            let path = folder.resolvingSymlinksInPath().path
+            let fill = try await run(document, [["do": "fill", "target": try ref(entry), "text": path]])
+            try #require(fill.string("status") == "done")
+            try await wait("exact folder path in the picker") { HandsAX.string(focus, kAXValueAttribute) == path }
+            try await Task.sleep(for: .milliseconds(450))
+            let active = HandsAX.focusedElement(pid: pid)
+            let samePicker = HandsAX.focusedWindow(pid: pid).map { CFEqual($0, picker) } == true
+            let sameField = active.map { CFEqual($0, focus) } == true
+            try #require(samePicker && sameField)
+            let exact = HandsAX.string(focus, kAXValueAttribute) == path
+            try #require(exact && HandsAX.isInside(focus, picker))
+            let navigateResult = try await run(document, [key("Enter")])
+            let dispatch = try #require((navigateResult["steps"] as? [JSONObject])?.first)
+            try #require(dispatch.string("effect") == "sent" && dispatch.string("verification") == "dispatch_only")
+            #expect(navigateResult.string("status") == "unconfirmed")
+            try await Task.sleep(for: .milliseconds(600))
+            print("Navigated panel", layout(), "child sheets", HandsWindows.sheetElements(of: sheet).count)
+            if !layout().destination {
+                HandsAX.walk(sheet, budget: 0.4) { node, _, _ in
+                    if node.name == folder.lastPathComponent || node.valueText == folder.lastPathComponent {
+                        print("Destination role", node.axRole, node.role)
+                    }
+                    if node.axRole == "AXTable", HandsAX.isInside(node.element, picker) {
+                        print("Folder suggestions", node.children.count, "selected", node.selectedChildren.count)
+                    }
+                    return !["AXBrowser", "AXOutline", "AXTable"].contains(node.axRole)
+                }
+            }
+            try await wait("folder picker dismissal") { HandsWindows.sheetElements(of: sheet).isEmpty }
+            try await wait("selected folder in the Save panel") { layout().destination }
+            // The picker is gone. A stale Return must never fall through to Save.
+            let staleReturn = try await run(document, [key("Enter")])
+            try #require(staleReturn.string("reason") == "focus_elsewhere")
+            try #require(HandsWindows.sheetElements(of: document).first.map { CFEqual($0, sheet) } == true)
+            let beforeSave = try files.contentsOfDirectory(atPath: folder.path).filter { $0 != ".DS_Store" }
+            try #require(beforeSave == ["Seed.txt"])
+            // Navigation can expand a compact panel. Check both the actual layout
+            // and selected destination again before the only Save press.
+            lines = try await inspectLayout()
+        }
+        let field = try #require(lines.first { $0.contains("textbox") && $0.contains("focused") })
+        let nameField = try ref(field)
+        if action == "escape" {
+            try await run(document, [key("Meta+a"), ["do": "type", "text": "SampleName"]])
+        } else {
+            try await run(document, [["do": "fill", "target": nameField, "text": "SampleName"]])
+        }
+        try await wait { HandsAX.focusedElement(pid: pid).flatMap { HandsAX.string($0, kAXValueAttribute) } == "SampleName" }
+        if !cancel {
+            let current = layout()
+            try #require(current.destination && current.expanded == expanded, "Refusing to save outside the requested folder and layout")
+        }
+        if action == "escape" {
+            let blocked = try await run(document, [key("Meta+n")])
+            try #require(blocked.string("reason") == "dialog")
+            let save: JSONObject = ["role": "button", "name": "Save"]
+            let dismiss = try await run(document, [
+                key("Escape"), ["do": "wait", "gone": save, "ms": 2000],
+                ["do": "assert", "expect": ["gone": save] as JSONObject]
+            ])
+            let statuses = (dismiss["steps"] as? [JSONObject] ?? []).map { $0.string("status") }
+            #expect(statuses == ["ok", "ok", "ok"])
+        } else {
+            let button = try #require(lines.first { $0.contains(cancel ? "button \"Cancel\"" : "button \"Save\"") })
+            let response = try await run(document, [["do": "press", "target": try ref(button)]])
+            if !cancel { #expect(response.string("status") == "unconfirmed") }
+        }
+        try await wait("Save panel dismissal") { HandsWindows.sheetElements(of: document).isEmpty }
+        let targetFile = folder.appendingPathComponent("SampleName.txt")
+        if cancel {
+            let stale = try await run(document, [["do": "type", "text": "Unexpected edit"]])
+            #expect(stale.string("reason") == "focus_elsewhere")
+            let wrongDocument = try await run(seed, [["do": "fill", "target": nameField, "text": "Unexpected edit"]])
+            #expect(wrongDocument.string("status") == "stopped")
+            for (window, expected) in [(document, sample), (seed, "seed")] {
+                var values = [String]()
+                HandsAX.walk(window, budget: 0.6) { node, _, _ in
+                    if node.axRole == "AXTextArea", let value = node.valueText { values.append(value) }
+                    return true
+                }
+                #expect(values == [expected])
+            }
+        } else {
+            let entries = try files.contentsOfDirectory(atPath: folder.path).filter { $0 != ".DS_Store" }
+            print("Saved samples", entries.count, "expected name", entries.contains(targetFile.lastPathComponent),
+                  "rich text", entries.contains("SampleName.rtf"), "no extension", entries.contains("SampleName"))
+            try await wait("exact saved file and bytes") { (try? Data(contentsOf: targetFile)) == Data(sample.utf8) }
+            try #require(try String(contentsOf: targetFile, encoding: .utf8) == sample)
+            try await verifyReopened(targetFile, original: app, text: sample)
+            #expect(try Data(contentsOf: targetFile) == Data(sample.utf8))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let created = try files.contentsOfDirectory(atPath: folder.path).filter { $0 != ".DS_Store" }.sorted()
+        let expected = cancel ? ["Seed.txt"] : ["SampleName.txt", "Seed.txt"]
+        #expect(created == expected)
+        #expect(try Data(contentsOf: folder.appendingPathComponent("Seed.txt")) == Data("seed".utf8))
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["duplicate", "rename", "fill", "cancel", "unselected"])
+    func editOneItem(_ operation: String) async throws {
+        let folder = try fixture()
+        defer { try? files.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("Original.txt")
+        let other = folder.appendingPathComponent("Neighbour.txt")
+        let original = Data("a unique sample".utf8)
+        try original.write(to: source)
+        try Data("untouched".utf8).write(to: other)
+        let window = try await finder(folder)
+        try await run(window, [key("Meta+2")])
+        try await Task.sleep(for: .milliseconds(400))
+        let lines = try await look(window)
+        let item = try #require(lines.first { $0.contains("Original") && $0.contains("[g") })
+        HandsAX.walk(window, budget: 0.4) { node, _, parents in
+            if node.axRole == "AXTextField" || node.axRole == "AXStaticText",
+               node.valueText?.hasPrefix("Original") == true || node.name.hasPrefix("Original") {
+                print("Original label", node.axRole, "exact", node.valueText == "Original", node.valueText == "Original.txt",
+                      "row", parents.contains { $0.axRole == "AXRow" })
+            }
+            return true
+        }
+        print("Finder item role", item.split(separator: " ").first.map(String.init) ?? "none")
+        let press: JSONObject = ["do": "press", "target": try ref(item)]
+        func names() throws -> [String] {
+            try files.contentsOfDirectory(atPath: folder.path).filter { $0 != ".DS_Store" }.sorted()
+        }
+        defer {
+            #expect((try? Data(contentsOf: other)) == Data("untouched".utf8))
+        }
+        if operation == "unselected" {
+            let result = try await run(window, [key("Meta+d")], ask: [1])
+            #expect(result.string("status") == "stopped")
+            let refused = try #require((result["steps"] as? [JSONObject])?.first)
+            #expect(refused["effect"] == nil)
+            #expect(result.string("reason") == "focus_elsewhere")
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(try names() == ["Neighbour.txt", "Original.txt"])
+            #expect(try Data(contentsOf: source) == original)
+        } else if operation == "duplicate" {
+            let result = try await run(window, [press, key("Meta+d")], ask: [2])
+            #expect(result.string("status") == "unconfirmed")
+            let duplicateStep = try #require((result["steps"] as? [JSONObject])?.last)
+            #expect(duplicateStep.string("effect") == "sent")
+            #expect(duplicateStep.string("verification") == "dispatch_only")
+            try await wait { bar.snapshot.unconfirmed }
+            #expect(bar.snapshot.title == "Result unconfirmed")
+            try await wait { (try? names().count) == 3 }
+            let copy = try #require(try names().first { $0 != "Original.txt" && $0 != "Neighbour.txt" })
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(try names().count == 3)
+            let duplicate = folder.appendingPathComponent(copy)
+            #expect(try Data(contentsOf: duplicate) == original)
+            #expect(try Data(contentsOf: source) == original)
+            let attributes = try files.attributesOfItem(atPath: duplicate.path)
+            let before = try files.attributesOfItem(atPath: source.path)
+            #expect(attributes[.systemFileNumber] as? NSNumber != before[.systemFileNumber] as? NSNumber)
+        } else {
+            let opening = try await run(window, [press, key("Enter")])
+            let pid = try #require(HandsAX.pid(window))
+            try await Task.sleep(for: .milliseconds(300))
+            let draft = try await look(window)
+            let finderApp = AXUIElementCreateApplication(pid)
+            func mainMatches() -> Bool {
+                HandsAX.related(finderApp, kAXMainWindowAttribute).map { CFEqual($0, window) } == true
+            }
+            var roles = [String]()
+            if let focus = HandsAX.focusedElement(pid: pid) {
+                let keyWindow = HandsAX.focusedWindow(pid: pid)
+                print("Finder key", keyWindow.flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
+                      keyWindow.flatMap { HandsAX.string($0, kAXSubroleAttribute) } ?? "none",
+                      "main", mainMatches(), "field window", HandsAX.related(focus, kAXWindowAttribute) == keyWindow,
+                      "field key", keyWindow.map { CFEqual($0, focus) } == true,
+                      "front list", HandsWindows.list().first { $0.onScreen && $0.pid == pid }?.id == HandsAX.windowID(window))
+                if let node = HandsAX.node(focus) {
+                    print("Rename ownership", "key window", HandsAX.focusedWindow(pid: pid).map { CFEqual(window, $0) } == true,
+                          "sheets", HandsWindows.sheetElements(of: window).count, "disabled", node.refuses,
+                          "role", node.role, "extension shown", node.valueText == "Original.txt",
+                          "row extension shown", item.contains("Original.txt"))
+                    print("Rename field", node.focused, "original", node.valueText?.hasPrefix("Original") == true,
+                          "frame", node.frame != nil, "range", HandsAX.attribute(focus, kAXSelectedTextRangeAttribute) != nil,
+                          "window", HandsAX.belongs(focus, to: window), "id", HandsAX.windowID(focus) == HandsAX.windowID(window))
+                }
+                var current: AXUIElement? = focus
+                while let element = current, roles.count < 6 {
+                    roles.append(HandsAX.string(element, kAXRoleAttribute) ?? "?")
+                    current = HandsAX.parent(element)
+                }
+            }
+            if let focus = HandsAX.focusedElement(pid: pid), let rect = HandsAX.node(focus)?.frame {
+                HandsAX.walk(window, budget: 0.6) { node, _, _ in
+                    if node.axRole == "AXRow", node.frame?.intersects(rect) == true {
+                        let selected = HandsAX.parent(node.element).flatMap {
+                            HandsAX.attribute($0, kAXSelectedRowsAttribute) as? [AXUIElement]
+                        }
+                        print("Rename row", node.selected, selected?.count ?? -1, "named", node.name.hasPrefix("Original"))
+                    }
+                    return true
+                }
+            }
+            print("Finder editor", roles, "listed", draft.contains { $0.contains("Original") && $0.contains("focused") })
+            try #require((opening["steps"] as? [JSONObject])?.last?.string("status") == "ok")
+            let field = try #require(draft.first { $0.contains("textbox") && $0.contains("focused") && $0.contains("Original") })
+            let inline = try #require(HandsAX.focusedElement(pid: pid))
+            let newName = field.contains("Original.txt") ? "Renamed.txt" : "Renamed"
+            if operation == "fill" {
+                try await run(window, [["do": "fill", "target": try ref(field), "text": newName]])
+            } else {
+                try await run(window, [key("Meta+a"), ["do": "type", "text": newName]])
+            }
+            let changed = try await look(window)
+            try #require(changed.contains { $0.contains("focused") && $0.contains("Renamed") })
+            let listStillActive = mainMatches() || HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true
+            try #require(listStillActive)
+            try #require(HandsAX.focusedElement(pid: pid).map { CFEqual($0, inline) } == true)
+            try #require(HandsAX.string(inline, kAXValueAttribute) == newName)
+            let cancel = operation == "cancel"
+            let finish = try await run(window, [key(cancel ? "Escape" : "Enter")])
+            let dispatch = try #require((finish["steps"] as? [JSONObject])?.first)
+            try #require(dispatch.string("status") == "ok" && dispatch.string("effect") == "sent")
+            try #require(dispatch.string("verification") == "dispatch_only")
+            #expect(finish.string("status") == "unconfirmed")
+            // Prove the editor closed by observing focus back on this window's
+            // list and its one selected item, even if the draft vanished from a look.
+            let name = cancel ? "Original.txt" : "Renamed.txt"
+            try await wait {
+                guard HandsAX.focusedWindow(pid: pid).map({ CFEqual($0, window) }) == true,
+                      let list = HandsAX.focusedElement(pid: pid), !CFEqual(list, inline),
+                      HandsAX.belongs(list, to: window),
+                      let role = HandsAX.string(list, kAXRoleAttribute), ["AXTable", "AXOutline", "AXList"].contains(role),
+                      let rows = HandsAX.attribute(list, kAXSelectedRowsAttribute) as? [AXUIElement],
+                      rows.count == 1, let row = rows.first, HandsAX.isInside(row, list),
+                      HandsAX.isGone(inline) || HandsAX.attribute(inline, kAXFocusedAttribute) as? Bool == false
+                else { return false }
+                var matched = false
+                HandsAX.walk(row, budget: 0.1, maxNodes: 80) { node, _, _ in
+                    if ["AXStaticText", "AXTextField"].contains(node.axRole), !node.secure {
+                        let label = node.valueText ?? node.name
+                        if label == name || label == (name as NSString).deletingPathExtension { matched = true }
+                    }
+                    return !matched
+                }
+                return matched
+            }
+            try await Task.sleep(for: .milliseconds(400))
+            let committed = try await look(window)
+            #expect(!committed.contains { $0.contains("focused") && $0.contains("textbox") })
+            try await wait { (try? names()) == ["Neighbour.txt", name] }
+            #expect(try Data(contentsOf: folder.appendingPathComponent(name)) == original)
+        }
+    }
+}

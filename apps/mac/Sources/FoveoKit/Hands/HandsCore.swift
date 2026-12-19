@@ -109,6 +109,17 @@ enum HandsCanonical {
 enum HandsRules {
     static let tierOrder = HandsValidator.rules["tierOrder"] as? [String] ?? []
     static let verbTiers = HandsValidator.rules["verbTiers"] as? [String: String] ?? [:]
+    private static let uncertainEffects = Set(HandsValidator.rules["uncertainEffects"] as? [String] ?? [])
+
+    static func unconfirmed(_ step: JSONObject, result: JSONObject, mac: Bool) -> Bool {
+        let effect = result.string("effect")
+        if effect == "sent" { return true }
+        guard mac, verbTiers[step.string("do")] != "read" else { return false }
+        if result.string("status") == "not_run", result.string("reason") == "skipped_by_user",
+           result["effect"] == nil, result["verification"] == nil { return false }
+        return result.string("status") != "ok" || uncertainEffects.contains(effect) || ["dispatch_only", "focus_moved", "component_only"].contains(result.string("verification"))
+    }
+
     private static let layoutMenus = HandsValidator.rules["layoutMenus"] as? [JSONObject] ?? []
 
     static func layoutMenu(_ step: JSONObject, in bundle: String) -> Bool {

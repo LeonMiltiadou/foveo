@@ -219,14 +219,17 @@ test('a plan still reporting when Connect moves Hands keeps reporting to the hub
   // Hub "slow" sits behind a proxy that can hold each plan report for longer than a Connect waits for it.
   const slowHub = await startBuiltDaemon({ homeDir: home, storeDir: path.join(home, 'slow'), port: await getFreePort() });
   let hold = false;
+  const connected = Promise.withResolvers<void>();
+  const inventory = Promise.withResolvers<void>();
+  const resultAccepted = Promise.withResolvers<void>();
   // Every report and leave the slow hub receives, with when it arrived and what the hub answered.
-  const reports: Array<{ route: string; at: number; status?: number; answeredAt?: number }> = [];
+  const reports: Array<{ route: string; at: number; kind?: string; status?: number; answeredAt?: number }> = [];
   const proxy = http.createServer((req, res) => {
     const report = req.method === 'POST' && /\/v1\/hands\/executor\/(event|result)$/.test(req.url ?? '');
     const record = req.method === 'POST' && /\/v1\/hands\/executor\/(event|result|leave)$/.test(req.url ?? '')
       ? { route: req.url!, at: Date.now() } as (typeof reports)[number] : undefined;
     if (record) reports.push(record);
-    const forward = () => {
+    const forward = (body?: Buffer) => {
       const upstream = http.request(slowHub.baseUrl + req.url, {
         method: req.method, headers: { ...req.headers, host: `127.0.0.1:${slowHub.port}` },
       }, (reply) => {
@@ -235,9 +238,22 @@ test('a plan still reporting when Connect moves Hands keeps reporting to the hub
         reply.pipe(res);
       });
       upstream.on('error', () => res.destroy());
-      req.pipe(upstream);
+      if (body) upstream.end(body);
+      else req.pipe(upstream);
     };
-    if (report && hold) setTimeout(forward, 4_500);
+    if (record?.route.endsWith('/event')) {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        const body = Buffer.concat(chunks);
+        const event = JSON.parse(body.toString());
+        record.kind = event.kind;
+        if (hold && event.kind === 'targets' && event.targets.some((t: { title: string }) => t.title === 'Updated form')) {
+          inventory.resolve();
+          void resultAccepted.promise.then(() => forward(body));
+        } else forward(body);
+      });
+    } else if (report && hold) void connected.promise.then(() => forward());
     else forward();
   });
   const proxyPort = await getFreePort();
@@ -271,24 +287,35 @@ test('a plan still reporting when Connect moves Hands keeps reporting to the hub
     await expect.poll(async () => (await (await fetch(`${slowHub.baseUrl}/v1/hands/plans/${started.plan_id}`, { headers: admin })).json()).status,
       { timeout: 15_000 }).toBe('running');
 
-    // Its reports now take longer than Connect waits, and Hands moves back to the local hub meanwhile.
+    await expect.poll(() => reports.some((r) => r.kind === 'step.started' && r.status === 200)).toBe(true);
+    // Wait for the debounced inventory POST itself. A switch before that POST
+    // can legitimately discard the old snapshot. Hold it beyond the plan result.
     hold = true;
+    await tab.evaluate(() => { document.title = 'Updated form'; });
+    await inventory.promise;
     const switchedAt = Date.now();
     await connectTo(handsHub, handsHub.baseUrl);
     expect((await storage('foveoHands')).serverUrl).toBe(handsHub.baseUrl);
+    connected.resolve();
     // The stopped plan's final result still went to the hub that sent the plan, after the switch, and that hub
     // accepted it: the old token is handed back only once the result has landed.
     await expect.poll(() => reports.find((r) => r.route.endsWith('/result') && r.at > switchedAt)?.status, { timeout: 60_000 }).toBe(200);
+    expect(reports.some((r) => r.route.endsWith('/leave'))).toBe(false);
+    resultAccepted.resolve();
     await expect.poll(() => reports.find((r) => r.route.endsWith('/leave'))?.status, { timeout: 60_000 }).toBe(200);
     const result = reports.find((r) => r.route.endsWith('/result') && r.at > switchedAt)!;
     const leave = reports.find((r) => r.route.endsWith('/leave'))!;
     expect(leave.at).toBeGreaterThanOrEqual(result.answeredAt!);
-    expect(reports.filter((r) => r.route.endsWith('/event') || r.route.endsWith('/result')).every((r) => r.status === 200)).toBe(true);
+    const sent = reports.filter((r) => r.route.endsWith('/event') || r.route.endsWith('/result'));
+    expect(sent.filter((r) => r.status !== 200 || r.answeredAt! > leave.at)).toEqual([]);
+    expect(sent.some((r) => r.kind === 'targets' && r.at <= switchedAt && r.answeredAt! >= result.answeredAt!)).toBe(true);
     const finished = await (await fetch(`${slowHub.baseUrl}/v1/hands/plans/${started.plan_id}`, { headers: admin })).json() as { status: string };
     expect(finished.status).not.toBe('running');
     await expect.poll(() => browserExecutors(handsHub), { timeout: 15_000 }).toBe(1);
     expect(await look()).toContain('textbox "Full name"');
   } finally {
+    connected.resolve();
+    resultAccepted.resolve();
     proxy.closeAllConnections();
     await new Promise((resolve) => proxy.close(resolve));
     await slowHub.stop();

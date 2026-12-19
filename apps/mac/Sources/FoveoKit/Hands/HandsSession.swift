@@ -81,6 +81,7 @@ struct HandsSessionSnapshot: Equatable {
     var handback = false
     /// A line under the title: how the last plan ended, or why the bar is paused.
     var detail: String?
+    var unconfirmed = false
     var holdNewPlans = false
     var tucked = 0
     var otherSpace: String?
@@ -93,7 +94,7 @@ struct HandsSessionSnapshot: Equatable {
         switch state {
         case .off: ""
         case .looking: planning ? "Planning in \(app)" : "Looking at \(app)"
-        case .thinking, .idle: "\(agent) is working with Foveo"
+        case .thinking, .idle: unconfirmed ? "Result unconfirmed" : "\(agent) is working with Foveo"
         case .acting: [acting?.step ?? "Working", acting?.progress].compactMap { $0 }.joined(separator: " · ")
         case .asking: asking.map { "About to \($0.what)" } ?? "Allow this step?"
         case .paused: handback ? "Your turn" : (pausedByYou ? "Paused · you have control" : "Paused by your agent")
@@ -192,6 +193,7 @@ struct HandsSessionMachine: Equatable {
         case .acting(let acting, let agent):
             guard wake(agent: agent, now: now, wall: wall) else { return }
             move(.acting, now: now, wall: wall)
+            snapshot.unconfirmed = false
             snapshot.acting = acting
             snapshot.otherSpace = nil
         case .asking(let asking):
@@ -215,6 +217,7 @@ struct HandsSessionMachine: Equatable {
             snapshot.holdNewPlans = false
         case .planEnded(let status, let text, let handback):
             guard snapshot.state != .off, snapshot.state != .ended else { return }
+            snapshot.unconfirmed = status == "unconfirmed"
             lastActivity = now
             if handback {
                 move(.paused, now: now, wall: wall)

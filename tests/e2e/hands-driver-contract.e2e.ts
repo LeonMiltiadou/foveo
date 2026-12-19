@@ -58,6 +58,7 @@ const page = {
   hold: null as ReturnType<typeof deferred> | null,
   /** A hung page: the executor never answers a stop. */
   ignoreStop: false,
+  receipt: 'confirmed' as 'confirmed' | 'legacy' | 'unconfirmed',
 };
 
 class LoopbackExecutor {
@@ -137,10 +138,11 @@ class LoopbackExecutor {
           await this.post('result', { command_id: cmd.id, ok: true, result: { status: 'stopped', reason: 'stopped', steps: results } });
           return;
         }
-        results[index] = { i: index + 1, status: 'ok', effect: 'confirmed', ms: 3 };
-        await this.post('event', { kind: 'step.finished', plan_id: cmd.plan_id, step: index + 1, do: step.do, status: 'ok', effect: 'confirmed', ms: 3 });
+        const effect = page.receipt !== 'confirmed' && index === 1 ? 'sent' : 'confirmed';
+        results[index] = { i: index + 1, status: 'ok', effect, ms: 3 };
+        await this.post('event', { kind: 'step.finished', plan_id: cmd.plan_id, step: index + 1, do: step.do, status: 'ok', effect, ms: 3 });
       }
-      await this.post('result', { command_id: cmd.id, ok: true, result: { status: 'done', steps: results } });
+      await this.post('result', { command_id: cmd.id, ok: true, result: { status: page.receipt === 'unconfirmed' ? 'unconfirmed' : 'done', steps: results } });
     } else if (cmd.kind === 'stop') {
       page.stops.push(cmd);
       if (page.ignoreStop) return;
@@ -397,6 +399,28 @@ test('MCP sees exactly the generated tools and can read and run, never decide', 
     expect(full.policy.builtin_guards.hard_stop_apps.password_managers).toBeGreaterThan(0);
   } finally {
     await stdio.close();
+  }
+});
+
+test('a sent action stays unconfirmed across MCP, status and retries with old and current executors', async () => {
+  const client = await mcpClient('receipt-agent');
+  try {
+    for (const receipt of ['legacy', 'unconfirmed'] as const) {
+      page.receipt = receipt;
+      const before = page.runs;
+      const plan = notePlan('receipt-' + receipt);
+      const run = await client.callTool({ name: 'hands_run', arguments: plan }) as Json;
+      const result = JSON.parse(run.content[0].text);
+      expect(result).toMatchObject({ ok: false, status: 'unconfirmed', reason: 'effect_unconfirmed' });
+      const status = await client.callTool({ name: 'hands_status', arguments: {} }) as Json;
+      expect(JSON.parse(status.content[0].text).plan).toMatchObject({ plan_id: result.plan_id, status: 'unconfirmed' });
+      const replay = await api('POST', '/v1/hands/plans?wait=1', tokens.run, plan);
+      expect(replay.body).toMatchObject({ plan_id: result.plan_id, ok: false, status: 'unconfirmed' });
+      expect(page.runs).toBe(before + 1);
+    }
+  } finally {
+    page.receipt = 'confirmed';
+    await client.close();
   }
 });
 

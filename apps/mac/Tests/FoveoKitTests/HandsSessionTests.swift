@@ -577,6 +577,8 @@ enum HandsBarProofs {
             ("looking", with { $0.state = .looking; $0.app = "TextEdit" }, false),
             ("planning", with { $0.state = .looking; $0.app = "Safari"; $0.planning = true }, false),
             ("thinking", with { $0.state = .thinking; $0.detail = "Finished: Fill in the sign-up form" }, false),
+            ("unconfirmed", with { $0.state = .thinking; $0.unconfirmed = true; $0.detail = "Check the destination before continuing." }, false),
+            ("narrow-unconfirmed", with { $0.state = .thinking; $0.unconfirmed = true }, false),
             ("thinking-held", with { $0.state = .thinking; $0.holdNewPlans = true }, false),
             ("thinking-tucked", with { $0.state = .thinking; $0.tucked = 2; $0.backTo = "Notes" }, false),
             ("idle", with { $0.state = .idle }, false),

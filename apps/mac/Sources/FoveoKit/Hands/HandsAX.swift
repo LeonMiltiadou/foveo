@@ -91,7 +91,7 @@ enum HandsAX {
 
     static let interactive: Set<String> = [
         "button", "link", "textbox", "searchbox", "checkbox", "switch", "radio", "combobox", "slider", "tab",
-        "menuitem", "spinbutton", "row", "cell", "disclosure", "colorwell",
+        "menuitem", "spinbutton", "date", "row", "cell", "disclosure", "colorwell",
     ]
     static let context: Set<String> = ["window", "dialog", "toolbar", "tablist", "group", "list", "table", "tree", "heading", "menu", "document"]
 
@@ -155,12 +155,13 @@ enum HandsAX {
         case "AXSecureTextField": return "textbox"
         case "AXTextArea": return "textbox"
         case "AXLink": return "link"
+        case "AXDateField", "AXDateTimeArea": return "date"
         case "AXSlider": return "slider"
         case "AXIncrementor": return "spinbutton"
         case "AXMenuItem", "AXMenuBarItem": return "menuitem"
         case "AXMenu": return "menu"
-        case "AXRow": return "row"
-        case "AXCell", "AXLayoutItem": return "cell"
+        case "AXRow", "AXLayoutRow": return "row"
+        case "AXCell", "AXLayoutItem", "AXLayoutCell": return "cell"
         case "AXDisclosureTriangle": return "disclosure"
         case "AXColorWell": return "colorwell"
         case "AXSheet": return "dialog"
@@ -174,7 +175,7 @@ enum HandsAX {
         case "AXHeading": return "heading"
         case "AXWebArea": return "document"
         case "AXStaticText": return "text"
-        case "AXImage": return "img"
+        case "AXImage", "AXCanvas": return "img"
         default: return ""
         }
     }
@@ -243,7 +244,7 @@ enum HandsAX {
 
     /// A row's first descriptive cell often contains the only name macOS exposes.
     /// Follow only a short chain of passive labels. Never lift an editor value into a name.
-    private static func listLabel(_ children: [AXUIElement]) -> String? {
+    static func listLabel(_ children: [AXUIElement]) -> String? {
         var remaining = 10
         func read(_ items: [AXUIElement], depth: Int) -> String? {
             guard depth < 4 else { return nil }
@@ -564,6 +565,13 @@ final class HandsRefs {
         return Int(match.output.2)
     }
 
+    /// Compare the issued handle even when its Accessibility attributes are unreadable.
+    /// This does not resolve a target or authorize an action.
+    func names(_ ref: String, _ element: AXUIElement) -> Bool {
+        guard let (_, number) = issued(ref), let known = elements[number] else { return false }
+        return CFEqual(known, element)
+    }
+
     /// The element a ref named, as it reads now (whatever it says now), if the app still has it.
     func current(_ ref: String, read: (AXUIElement) -> HandsNode? = HandsAX.node) -> HandsNode? {
         guard let number = Self.number(ref), let element = elements[number] else { return nil }
@@ -581,10 +589,11 @@ final class HandsRefs {
 
     /// Whether a look of this executor ever issued that ref. A look still kept knows exactly what it gave;
     /// one already let go can only be checked against the numbers handed out so far.
-    private func issued(_ gen: Int, _ number: Int) -> Bool {
-        guard gen >= 1, gen <= generation, number >= 1, number < next else { return false }
-        if let kept = fingerprints[gen] { return kept[number] != nil }
-        return true
+    private func issued(_ ref: String) -> (Int, Int)? {
+        guard let match = ref.wholeMatch(of: #/g(\d+):e(\d+)/#), let gen = Int(match.output.1), let number = Int(match.output.2),
+              gen >= 1, gen <= generation, number >= 1, number < next else { return nil }
+        if let kept = fingerprints[gen], kept[number] == nil { return nil }
+        return (gen, number)
     }
 
     /// A fingerprint that names one control: it has an identifier or a name, not only a role.
@@ -599,15 +608,17 @@ final class HandsRefs {
     /// unchanged control (it is listed in the current look from then on).
     func resolve(_ ref: String, read: (AXUIElement) -> HandsNode? = HandsAX.node,
                  relocate: ((String) -> [HandsNode])? = nil, rebound: ((String) -> Void)? = nil) -> Result<HandsNode, Failure> {
-        guard let match = ref.wholeMatch(of: #/g(\d+):e(\d+)/#), let gen = Int(match.output.1), let number = Int(match.output.2),
-              issued(gen, number) else { return .failure(.unknownRef) }
+        guard let (gen, number) = issued(ref) else { return .failure(.unknownRef) }
         // Its element was forgotten once the app destroyed it: stale.
         guard let element = elements[number] else { return .failure(.staleRef) }
         guard let seen = fingerprints[gen]?[number] else {
             // Its look was let go: the same element, alive and saying what that look saw it say, is still that
             // control. Anything else (renamed since, or a look too old to remember) is stale.
-            // The current look already lists it under its own ref: that look's record stands, and this ref is stale.
-            guard fingerprints[gen] == nil, fingerprints[generation]?[number] == nil, let then = archived[gen]?[number],
+            // A newer look can repeat the identical control. Never overwrite
+            // a conflicting identity or revive a control observed to have changed.
+            guard fingerprints[gen] == nil, let then = archived[gen]?[number],
+                  !fingerprints.values.contains(where: { $0[number].map { $0 != then } == true }),
+                  !archived.contains(where: { $0.key > gen && $0.value[number].map { $0 != then } == true }),
                   let node = read(element), node.fingerprint == then else {
                 return .failure(.staleRef)
             }

@@ -47,6 +47,7 @@ struct HandsSettingsSnapshot: Equatable {
             let outcome: String
             switch line.string("status") {
             case "done": outcome = "Done · \(ran) step\(ran == 1 ? "" : "s")"
+            case "unconfirmed": outcome = "Result unconfirmed"
             case "stopped_by_user": outcome = "Stopped by you"
             case "stopped": outcome = "Stopped"
             case "denied": outcome = "Not allowed"
