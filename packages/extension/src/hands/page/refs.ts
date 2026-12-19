@@ -235,6 +235,11 @@ function shortHref(el: Element): string {
   }
 }
 
+/** Bound the raw preview before escaping it. A real line break and a literal backslash-n must differ. */
+export function valuePreview(value: string): string {
+  return `value="${safe(value.slice(0, 40))}"${value.length > 40 ? ' (truncated)' : ''}`;
+}
+
 /** One outline line. Secure fields say so and never carry a value. */
 export function describe(el: Element, role: string, withRef = true): string {
   const name = safe(nameOf(el, 80));
@@ -244,7 +249,7 @@ export function describe(el: Element, role: string, withRef = true): string {
   if (isSecure(el)) line += ' (secure field: value hidden, Foveo will not type here)';
   else {
     const value = valueOf(el);
-    if (value) line += ` value="${safe(clean(value, 40))}"`;
+    if (value) line += ` ${valuePreview(value)}`;
   }
   const checked = checkedOf(el);
   if (checked !== undefined && ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio', 'button'].includes(role)) {

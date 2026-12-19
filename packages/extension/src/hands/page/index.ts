@@ -3,7 +3,7 @@
 // at a time and answers.
 
 import type { Expect, Near, Step, Target } from '../generated';
-import { act, controlsAt, inspect, opensOf, pollExpect, type ActArgs } from './actions';
+import { act, clearSelection, controlsAt, inspect, opensOf, pollExpect, type ActArgs } from './actions';
 import { deepActive, fingerprint } from './dom';
 import { arm, humanSeq, interruptNow, post, watchPointerMoves } from './guard';
 import { byRef, currentGen, look, masks, watchCapture, rectForRef, refText, resolveTarget, type LookArgs } from './refs';
@@ -58,7 +58,10 @@ const api: HandsPageApi = {
     return failed ? { passed: false, detail: failed, ...(humanSeq !== seq ? { interrupted: true } : {}) } : { passed: true };
   },
   arm: async ({ on }) => {
-    if (!on) bracket(null);
+    if (!on) {
+      clearSelection();
+      bracket(null);
+    }
     return arm(on);
   },
   pointer: ({ on }) => {

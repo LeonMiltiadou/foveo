@@ -1778,7 +1778,10 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         // A check after the step may keep reading for its within_ms.
         const deadline = base + ('expect' in step && step.expect ? withinOf(step.expect) : 0);
         const dialogSeen = active.changed(deadline + 500).then(() => 'signal' as const);
-        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, ref: localRef, fingerprint, expectedEditor: follow?.editor, pace: active.pace, since, viewport, image }, deadline, actDoc);
+        // Only a selection made by the preceding step of this plan can turn append into replacement.
+        const selectionId = step.do === 'select_text' ? `${active.planId}:${index}`
+          : actsOnFocus && active.steps[index - 1]?.do === 'select_text' ? `${active.planId}:${index - 1}` : undefined;
+        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, selectionId, ref: localRef, fingerprint, expectedEditor: follow?.editor, pace: active.pace, since, viewport, image }, deadline, actDoc);
         let raced = await Promise.race([acting, dialogSeen]);
         if (raced === 'signal' && !active.dialog) raced = await withTimeout(acting, active.is('stopped') ? 1500 : deadline) as typeof raced;
         if (raced === 'replaced') {
