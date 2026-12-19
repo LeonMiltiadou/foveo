@@ -435,11 +435,16 @@ struct HandsTests {
                 continuation.resume(returning: data)
             }
         }
-        #expect(process.terminationStatus == 0)
         var results = [String: JSONObject]()
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             if let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? JSONObject { results[json.string("scenario")] = json }
         }
+        // Surface the watchdog's scenario and event trail before checking
+        // individual results. An aborted host cannot report subsequent cases.
+        let trail = results.compactMap { name, result in
+            (result["trail"] as? String).map { "\(name) \(result.string("error")) \($0)" }
+        }.joined(separator: "\n")
+        try #require(process.terminationStatus == 0, "\(trail)")
         return results
     }
 

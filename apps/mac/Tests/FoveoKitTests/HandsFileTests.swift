@@ -364,8 +364,7 @@ struct HandsFileTests {
                     print("Picker shape", item.axRole, depth, "focused", item.focused, "failed", item.childrenFailed,
                           "folder", words.contains("folder"), "folders", words.contains("folders"),
                           "recent", words.contains("recent"), "go", words.contains("go"),
-                          "prompt", ["go to the folder", "go to folder"].contains(words.joined(separator: " ")),
-                          "history", ["recent folders", "recent places"].contains(words.joined(separator: " ")))
+                          "prompt", ["go to the folder", "go to folder"].contains(words.joined(separator: " ")))
                     return item.axRole != "AXTable"
                 }
             }

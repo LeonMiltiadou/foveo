@@ -3442,18 +3442,20 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if let openedPicker {
                 guard CFEqual(child, openedPicker.sheet), CFEqual(field, openedPicker.field) else { return nil }
             }
-            // Only accept a history heading in the picker the shortcut opened.
-            // A folder name in the suggestions cannot identify the dialog.
-            var prompt = false, history = false, table = false, unexpected = false
+            // AppKit no longer announces Go to Folder on a repeat visit.
+            // Without the prompt, require both objects captured at dispatch
+            // and the complete native layout. Never inspect suggestion names.
+            var prompt = false, table = false, unexpected = false
             var fields = 0, buttons = 0
-            let partial = HandsAX.walk(child, budget: 0.2, maxNodes: 48, strict: true, includeOffscreen: true) { item, depth, _ in
+            var layout = [String]()
+            let partial = HandsAX.walk(child, budget: 0.2, maxNodes: 48, strict: true, includeOffscreen: true) { item, depth, parents in
+                if depth == 1 { layout.append(item.axRole) }
                 if item.identifier.lowercased().contains("gotofolder") { prompt = true }
                 if depth > 0, item.axRole == "AXSheet" { unexpected = true; return false }
                 switch item.axRole {
                 case "AXSheet", "AXStaticText":
                     let label = HandsRules.words(item.name).joined(separator: " ")
                     if label == "go to folder" || label == "go to the folder" { prompt = true }
-                    if label == "recent folders" || label == "recent places" { history = true }
                 case "AXTextField", "AXComboBox":
                     fields += 1
                     if !CFEqual(item.element, field) { unexpected = true }
@@ -3465,6 +3467,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     return false
                 case "AXScrollArea", "AXGroup": break
                 case "AXTable":
+                    if table || depth != 2 || parents.last?.axRole != "AXScrollArea" { unexpected = true }
                     table = true
                     return false
                 case "AXScrollBar": return false
@@ -3472,8 +3475,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
                 return true
             }
-            guard !partial, !unexpected, fields == 1, buttons <= 1, table,
-                  prompt || (openedPicker != nil && history) else { return nil }
+            let captured = openedPicker != nil && layout == ["AXStaticText", "AXButton", "AXTextField", "AXScrollArea"]
+            guard !partial, !unexpected, fields == 1, buttons <= 1, table, prompt || captured else { return nil }
             return child
         }
 

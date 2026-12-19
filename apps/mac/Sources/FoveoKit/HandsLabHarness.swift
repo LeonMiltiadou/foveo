@@ -17,6 +17,7 @@ package enum HandsLabHarness {
 
     @MainActor
     package static func run(_ scenario: String) async -> [String: Any] {
+        note([:], "begin \(scenario)")
         do {
             var out = try await body(scenario)
             out["scenario"] = scenario
@@ -2249,15 +2250,18 @@ package enum HandsLabHarness {
                     "finished_events": sink.kinds.filter { $0 == "step.finished" }.count]
 
         case "look":
+            note([:], "read sample")
             executor.receive(["id": "l1", "kind": "look", "input": ["target": "window:\(lab.windowID)"] as JSONObject])
             let look = try await sink.next()
             let outline = look.string("outline")
             let line = outline.split(separator: "\n").first { $0.contains("button \"Save\"") } ?? ""
             let ref = line.range(of: "[").flatMap { open in line.range(of: "]").map { String(line[open.upperBound..<$0.lowerBound]) } } ?? ""
+            note([:], "press sample")
             executor.receive(command(lab, [["do": "press", "target": ["ref": ref]]]))
             let pressed = try await sink.next()
             let savesAfterPress = lab.saves
             lab.save.removeFromSuperview()
+            note([:], "check removed control")
             executor.receive(command(lab, [["do": "press", "target": ["ref": ref]]]))
             let stale = try await sink.next()
             return ["outline": outline, "ref": ref, "window": (look["binding"] as? JSONObject)?["window"] as? Int ?? 0,
