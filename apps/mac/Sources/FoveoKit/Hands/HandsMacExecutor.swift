@@ -3445,7 +3445,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // Only accept a history heading in the picker the shortcut opened.
             // A folder name in the suggestions cannot identify the dialog.
             var prompt = false, history = false, table = false, unexpected = false
-            var fields = 0
+            var fields = 0, buttons = 0
             let partial = HandsAX.walk(child, budget: 0.2, maxNodes: 48, strict: true, includeOffscreen: true) { item, depth, _ in
                 if item.identifier.lowercased().contains("gotofolder") { prompt = true }
                 if depth > 0, item.axRole == "AXSheet" { unexpected = true; return false }
@@ -3458,6 +3458,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     fields += 1
                     if !CFEqual(item.element, field) { unexpected = true }
                     return false
+                case "AXButton" where depth == 1:
+                    // The full AppKit tree includes a button beside the path
+                    // field. It is never a press target in this nested sheet.
+                    buttons += 1
+                    return false
                 case "AXScrollArea", "AXGroup": break
                 case "AXTable":
                     table = true
@@ -3467,7 +3472,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
                 return true
             }
-            guard !partial, !unexpected, fields == 1, prompt || (openedPicker != nil && history && table) else { return nil }
+            guard !partial, !unexpected, fields == 1, buttons <= 1, table,
+                  prompt || (openedPicker != nil && history) else { return nil }
             return child
         }
 
