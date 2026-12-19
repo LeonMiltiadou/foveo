@@ -20,3 +20,5 @@ Give a fresh tester only this goal in an unpaired Chromium profile with the buil
 For the runner, check both clipboard formats independently. Read the text and decode the PNG. Compare the button, pin position and redacted pixels against the original view. The headline, discarded note and toolbar must stay out of the picture. Check whether Copy changed the scroll position. Record any recovery the tester needed.
 
 Also move the page during capture, then move or replace the pinned button before retrying. Verify that a missed or misaligned capture leaves only the prompt, with no attachment claim or old clipboard image. Return to the original view with the unchanged target and check that Copy can recover the picture without a second pin.
+
+For the runner, seed the clipboard with an unrelated PNG before the misaligned retry. Deny async clipboard access for the disposable page and click Copy once. Restore access to inspect the clipboard. Check for the same prompt, a text-only warning, no PNG and no scroll. Watch for page and console errors through the successful retry.
