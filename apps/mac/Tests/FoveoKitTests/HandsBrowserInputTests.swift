@@ -553,7 +553,7 @@ struct HandsBrowserInputTests {
             let lines = try await sink.next().string("outline").components(separatedBy: "\n")
             let buttons = lines.filter { $0.contains("button \"Delete\"") }
             #expect(buttons.count == 3)
-            if buttons.contains(where: { !$0.contains("in row") }) {
+            if buttons.contains(where: { !$0.contains("in row") && !$0.contains("in group") }) {
                 HandsAX.walk(window, budget: 0.6) { node, _, parents in
                     if node.role == "button", node.name == "Delete", HandsMacExecutor.inWebArea(node.element) {
                         print("Button ancestors", parents.suffix(4).map { [$0.axRole, $0.subrole,
@@ -563,7 +563,7 @@ struct HandsBrowserInputTests {
                 }
             }
             for name in ["Apricot", "Mango", "Peach"] {
-                #expect(buttons.filter { $0.contains("in row") && $0.contains(name) }.count == 1)
+                #expect(buttons.filter { ($0.contains("in row") || $0.contains("in group")) && $0.contains(name) }.count == 1)
             }
             #expect(lines.contains { $0.contains("button \"Close\"") && $0.contains("in dialog") })
             let questions = HandsAtomic(0)
@@ -603,7 +603,16 @@ struct HandsBrowserInputTests {
         let pid = chrome.processIdentifier
         let source = executor.synthetic
         var pressed = false
+        var pressedKey: Int64?
         executor.inputOverride = { event, destination in
+            // A navigation can change the fixture title between Return down and
+            // up. Release only the key already delivered to this browser process.
+            if event.type == .keyUp, destination == pid, chrome.isRunning,
+               pressedKey == event.getIntegerValueField(.keyboardEventKeycode) {
+                pressedKey = nil
+                source.post(event, pid: pid)
+                return
+            }
             // Always pair a press already delivered, including if it closed the page.
             if event.type == .leftMouseUp, pressed {
                 pressed = false
@@ -629,6 +638,7 @@ struct HandsBrowserInputTests {
                 }
                 pressed = event.type == .leftMouseDown
             }
+            if event.type == .keyDown { pressedKey = event.getIntegerValueField(.keyboardEventKeycode) }
             // Keep the production routing for each event after the isolation checks.
             source.post(event, pid: destination)
         }

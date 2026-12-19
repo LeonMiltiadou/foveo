@@ -230,10 +230,12 @@ struct HandsFileTests {
               "focus", newFocus.flatMap { HandsAX.node($0)?.axRole } ?? "none", "still showing page", hasFixture())
         #expect(tab.string("reason") != "focus_elsewhere")
         try #require((tab["steps"] as? [JSONObject])?.first?.string("status") == "ok")
-        try await wait {
-            guard let focus = HandsAX.focusedElement(pid: pid), let role = HandsAX.node(focus)?.role else { return false }
-            return ["textbox", "searchbox", "combobox"].contains(role) && !hasFixture()
-        }
+        // Safari may focus the empty window itself. Prove the tab transition
+        // independently by switching back to the original page in the same window.
+        try await wait { HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true && !hasFixture() }
+        let previous = try await run(window, [key("Control+Shift+Tab")])
+        try #require((previous["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+        try await wait { HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true && hasFixture() }
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -323,6 +325,12 @@ struct HandsFileTests {
             let children = HandsWindows.sheetElements(of: sheet)
             print("Folder picker", "changed focus", !CFEqual(name, focus), "sheets", children.count,
                   "in panel", HandsAX.isInside(focus, sheet), "role", HandsAX.node(focus)?.axRole ?? "none")
+            let keyWindow = HandsAX.focusedWindow(pid: pid)
+            print("Folder key", keyWindow.flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
+                  "same panel", keyWindow.map { CFEqual($0, sheet) } == true,
+                  "in key", keyWindow.map { HandsAX.isInside(focus, $0) } == true,
+                  "name indicates folder", HandsAX.node(focus)?.name.lowercased().contains("folder") == true,
+                  "identifier indicates folder", HandsAX.node(focus)?.identifier.lowercased().contains("folder") == true)
             for child in children {
                 HandsAX.walk(child, budget: 0.25, maxNodes: 25) { node, _, _ in
                     print("Picker control", node.axRole, node.name.lowercased().contains("folder"),
@@ -330,7 +338,8 @@ struct HandsFileTests {
                     return node.axRole != "AXTable"
                 }
             }
-            try #require(!CFEqual(name, focus))
+            let changedField = !CFEqual(name, focus)
+            try #require(changedField)
             let entry = try #require(location.first { ($0.contains("textbox") || $0.contains("combobox")) && $0.contains("focused") })
             let path = folder.resolvingSymlinksInPath().path
             try await run(document, [["do": "fill", "target": try ref(entry), "text": path]])
@@ -460,8 +469,18 @@ struct HandsFileTests {
             let pid = try #require(HandsAX.pid(window))
             try await Task.sleep(for: .milliseconds(300))
             let draft = try await look(window)
+            let finderApp = AXUIElementCreateApplication(pid)
+            func mainMatches() -> Bool {
+                HandsAX.related(finderApp, kAXMainWindowAttribute).map { CFEqual($0, window) } == true
+            }
             var roles = [String]()
             if let focus = HandsAX.focusedElement(pid: pid) {
+                let keyWindow = HandsAX.focusedWindow(pid: pid)
+                print("Finder key", keyWindow.flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
+                      keyWindow.flatMap { HandsAX.string($0, kAXSubroleAttribute) } ?? "none",
+                      "main", mainMatches(), "field window", HandsAX.related(focus, kAXWindowAttribute) == keyWindow,
+                      "field key", keyWindow.map { CFEqual($0, focus) } == true,
+                      "front list", HandsWindows.list().first { $0.onScreen && $0.pid == pid }?.id == HandsAX.windowID(window))
                 if let node = HandsAX.node(focus) {
                     print("Rename ownership", "key window", HandsAX.focusedWindow(pid: pid).map { CFEqual(window, $0) } == true,
                           "sheets", HandsWindows.sheetElements(of: window).count, "disabled", node.refuses,
@@ -500,7 +519,8 @@ struct HandsFileTests {
             }
             let changed = try await look(window)
             try #require(changed.contains { $0.contains("focused") && $0.contains("Renamed") })
-            try #require(HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true)
+            let listStillActive = mainMatches() || HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true
+            try #require(listStillActive)
             try #require(HandsAX.focusedElement(pid: pid).map { CFEqual($0, inline) } == true)
             try #require(HandsAX.string(inline, kAXValueAttribute) == newName)
             let cancel = operation == "cancel"
