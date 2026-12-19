@@ -1793,6 +1793,8 @@ package enum HandsLabHarness {
             }
             executor.answerPressed("allow")
             let reply = try await sink.next()
+            out[phase + "_plan_returned"] = reply["returned"]
+            out[phase + "_plan_return_reason"] = reply.string("return_reason")
             out[phase + "_work"] = firstStep(reply).string("target") == "window:\(workID)"
             out[phase + "_status"] = reply.string("status")
             out[phase + "_reason"] = reply.string("reason")

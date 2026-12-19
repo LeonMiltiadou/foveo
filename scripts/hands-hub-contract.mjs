@@ -164,12 +164,12 @@ class Loopback {
         }
         // An open on the Mac reports the window it brought forward; later steps act there.
         const target = this.surface === 'mac' && step.do === 'open' ? { target: 'window:77' } : {};
-        const observed = this.receipt ? { effect: this.receipt.effect }
+        const observed = this.receipt ? { effect: this.receipt.effect, evidence: this.receipt.evidence }
           : step.do === 'fill' ? { verification: 'editor_only' } : {};
         results[index] = { i: index + 1, status: 'ok', effect: 'confirmed', ms: 3, ...target, ...observed };
         await this.post('event', { kind: 'step.finished', plan_id: cmd.plan_id, step: index + 1, do: step.do, status: 'ok', effect: 'confirmed', ms: 3, ...target, ...observed });
       }
-      await this.post('result', { command_id: cmd.id, ok: true, result: { status: this.receipt?.status ?? 'done', steps: results } });
+      await this.post('result', { command_id: cmd.id, ok: true, result: { status: this.receipt?.status ?? 'done', steps: results, ...this.receipt?.report } });
     } else if (cmd.kind === 'stop') {
       this.stops.push(cmd.plan_id);
       this.release?.();
@@ -538,6 +538,33 @@ try {
     const again = await api('POST', '/v1/hands/plans?wait=1', tokens.run, plan);
     assert.equal(again.body.plan_id, first.body.plan_id);
     assert.equal(again.body.status, 'unconfirmed');
+    assert.equal(mac.runs, count + 1);
+  }
+  for (const extra of [{ finish: 'none' }, { finish: 'look', finish_find: '   ' }, { finish: 'look', target: 'tab:1' }]) {
+    const bad = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'wait', ms: 1 }], { finish_find: 'order', ...extra }));
+    assert.equal(bad.status, 400);
+  }
+  // The final read and handback belong to this execution. A retry never
+  // takes a new look at a different tab or runs the shortcut again.
+  for (const [key, evidence, returned] of [['Meta+t', 'tab_opened', true], ['Meta+w', 'tab_closed', false]]) {
+    const report = { returned, context: 'Matching order', ...(!returned && { return_reason: 'Another window took focus.' }) };
+    mac.receipt = { effect: 'confirmed', evidence, report };
+    const plan = desktop([{ do: 'key', key }], {
+      mode: 'run', request_id: 'r-' + evidence, finish: 'look', finish_find: 'order',
+    });
+    const count = mac.runs;
+    const run = await api('POST', '/v1/hands/plans?wait=1', tokens.run, plan);
+    assert.equal(run.body.status, 'done', JSON.stringify(run.body));
+    assert.equal(mac.lastRun.finish_find, 'order');
+    assert.equal(run.body.steps[0].evidence, evidence);
+    const replay = await api('POST', '/v1/hands/plans?wait=1', tokens.run, { ...plan, finish_find: 'other' });
+    assert.equal(replay.body.note, 'finish_ignored_on_replay');
+    const saved = await api('GET', '/v1/hands/plans/' + run.body.plan_id, tokens.read);
+    for (const { body } of [run, replay, saved]) {
+      assert.equal(body.returned, returned);
+      assert.equal(body.return_reason, report.return_reason);
+      assert.equal(body.context, report.context);
+    }
     assert.equal(mac.runs, count + 1);
   }
   // Only an explicit Skip explains a not_run write. A missing receipt is uncertain.

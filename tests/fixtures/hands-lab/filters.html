@@ -24,7 +24,7 @@
   let changes = 0, submissions = 0;
   function report() {
     const checked = filters.querySelector('input').checked;
-    orders.textContent = checked ? 'Apricot' : 'Apricot, Mango';
+    orders.textContent = 'Showing orders: ' + (checked ? 'Apricot' : 'Apricot, Mango');
     document.title = ['Orders', checked, changes, submissions, location.hash || 'start'].join('|');
   }
   document.querySelector('form').onsubmit = event => {

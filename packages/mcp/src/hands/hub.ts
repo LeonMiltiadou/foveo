@@ -232,7 +232,7 @@ function combineTier(rule: Tier, executor: PreviewTier, verb: Step['do']): Previ
 }
 
 /** Keys that shape only what a run reports, never what it does: a replay may differ in them. */
-const OUTPUT_ONLY_KEYS = ['finish', 'failure_context'] as const;
+const OUTPUT_ONLY_KEYS = ['finish', 'finish_find', 'failure_context'] as const;
 
 /** The hash a request_id is held to: the plan without its output-only keys. Same rule on the Swift hub. */
 export function requestBodyHash(input: RunInput): string {
@@ -318,6 +318,8 @@ interface Plan {
   askAll?: boolean;
   steps: StepResult[];
   context?: string;
+  returned?: boolean;
+  return_reason?: string;
   decision_id?: string;
   /** While the pill asks: which step, what it would do and why it asks first. */
   asking?: Record<string, unknown>;
@@ -944,6 +946,8 @@ export class HandsHub {
       plan_id: plan.plan_id,
       status: plan.status,
       ...(plan.reason ? { reason: plan.reason } : {}),
+      ...(plan.returned !== undefined ? { returned: plan.returned } : {}),
+      ...(plan.return_reason ? { return_reason: plan.return_reason } : {}),
       intent: plan.intent,
       ...(plan.decision_id && plan.status === 'waiting' ? { decision_id: plan.decision_id } : {}),
       ...(plan.asking && plan.status === 'waiting' ? { asking: plan.asking } : {}),
@@ -1091,6 +1095,10 @@ export class HandsHub {
 
   async createPlan(body: unknown, options: { wait: boolean; agent?: string }): Promise<PlanResponse> {
     const input = parseOrThrow(RunInputSchema, body);
+    if (input.finish_find !== undefined && (!input.finish_find.trim() || input.finish !== 'look' ||
+        this.surfaceFor(input.target, input.surface) !== 'mac')) {
+      throw new HandsError(400, 'invalid_request', 'finish_find needs a Mac target, finish look and nonblank text.');
+    }
     // Hash, preview, approval and dispatch all refer to the same effective shortcut.
     for (const step of input.steps) if (step.do === 'key') step.key = canonicalChord(step.key);
     this.admitWork();
@@ -1112,7 +1120,7 @@ export class HandsHub {
     }
 
     if (!input.request_id) throw new HandsError(400, 'request_id_required', 'Pass request_id so a retry never repeats an action.');
-    // How a run reports (finish, failure_context) is not part of what it does: a replay that differs only there
+    // How a run reports (finish, finish_find, failure_context) is not part of what it does: a replay that differs only there
     // returns the earlier result, saying so.
     const bodyHash = requestBodyHash(input);
     for (const [id, entry] of this.requests) {
@@ -1218,6 +1226,10 @@ export class HandsHub {
       }, RUN_TIMEOUT_MS) as z.output<typeof RunResultSchema>;
       for (const step of result.steps) plan.steps[step.i - 1] = step;
       plan.context = result.context;
+      if (ex.surface === 'mac') {
+        plan.returned = result.returned;
+        if (result.returned === false) plan.return_reason = result.return_reason;
+      }
       if (plan.stopping !== 'stop' && plan.input.proof === (['done', 'unconfirmed'].includes(result.status) ? 'final' : 'on_stop')) {
         this.lastProof = { id: plan.plan_id, fields: result.image
           ? { image: result.image, image_meta: result.image_meta }

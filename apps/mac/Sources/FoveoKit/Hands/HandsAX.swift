@@ -301,8 +301,11 @@ enum HandsAX {
             || (at(12) != nil && !(array[12] is NSNull) && !(array[12] is [AXUIElement])))
         // A renderer may omit the control value from a batch as the page
         // becomes accessible. Ask that control directly before giving up.
-        let value = at(4) ?? (["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole)
-            ? attribute(element, kAXValueAttribute) : nil)
+        var value = at(4)
+        if ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole),
+           value == nil || value is NSNull || value as? String == "" {
+            value = attribute(element, kAXValueAttribute) ?? value
+        }
         var node = HandsNode(
             element: element, axRole: axRole, subrole: subrole, role: role(axRole, subrole),
             name: name, value: secure ? nil : value, enabled: (at(6) as? Bool) ?? true,
