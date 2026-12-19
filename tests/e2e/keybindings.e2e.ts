@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import {
   launchChromiumWithExtension,
@@ -233,6 +234,126 @@ test.describe('Chrome Pin Mode Keyboard Shortcuts & Undo/Redo E2E', () => {
     await page.keyboard.press('Escape');
     await expect(page.locator('#foveo-root .fvo-dock')).toBeHidden();
 
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('Copy after a missed view is text only until the original pin is revisited', async () => {
+    const { page, consoleErrors, pageErrors } = await openPinMode();
+    const note = page.getByRole('textbox', { name: 'Pin note' });
+    const copy = page.locator('.fvo-copy-btn');
+    const toast = page.locator('.fvo-toast');
+    const read = () => page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      return { types: item.types, text: await (await item.getType('text/plain')).text() };
+    });
+    // The top of the page and the pinned section have different pixels.
+    await page.evaluate(() => {
+      const intro = document.createElement('header');
+      intro.style.cssText = 'height:1000px;padding:48px;background:white';
+      intro.innerHTML = '<h1>Account overview</h1><p>Billing and plan settings are below.</p>';
+      document.body.prepend(intro);
+      document.body.style.paddingBottom = '400px';
+      window.scrollTo(0, 1000);
+    });
+    const button = page.locator('#upgrade-btn');
+    const box = (await button.boundingBox())!;
+    const secret = (await page.locator('#secret-api-key').boundingBox())!;
+    await page.keyboard.press('r');
+    await page.mouse.move(secret.x - 4, secret.y - 4);
+    await page.mouse.down();
+    await page.mouse.move(secret.x + secret.width + 4, secret.y + secret.height + 4);
+    await page.mouse.up();
+    await page.keyboard.press('p');
+    // A discarded region can still have a capture in flight as the next pin is placed.
+    await page.mouse.move(70, 50);
+    await page.mouse.down();
+    await page.mouse.move(400, 130, { steps: 4 });
+    await page.mouse.up();
+    await note.press('Escape');
+    await expect(page.locator('.fvo-count')).toHaveText('No pins');
+    // Make the scroll deterministic. The page moves during the button capture, before
+    // Chrome can paint a clean frame. No capture, timer, extension or clipboard API is mocked.
+    await page.evaluate(() => {
+      document.addEventListener('mouseup', () => window.scrollTo(0, 0), { capture: true, once: true });
+    });
+    await button.click();
+    await note.fill('Keep this annotation');
+    await note.press('Enter');
+    await page.getByRole('heading', { name: 'Account overview' }).click();
+    await note.fill('Discard this headline note');
+    await note.press('Escape');
+    await expect(page.locator('.fvo-count')).toHaveText('1 pin');
+    await copy.click();
+    await expect(toast).toContainText('Copied text only');
+    await expect(toast).toContainText('pin 1');
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+    const fallback = await read();
+    expect(fallback.types).not.toContain('image/png');
+    expect(fallback.text).toContain('Keep this annotation');
+    expect(fallback.text).not.toContain('Discard this headline note');
+    expect(fallback.text).toContain('Screenshot: unavailable');
+    expect(fallback.text).not.toContain('Screenshot: attached');
+    expect(fallback.text).not.toContain('HIDDEN_SAMPLE_TEXT');
+    await expect(toast).toHaveCSS('opacity', '1');
+    await page.screenshot({ path: test.info().outputPath('copy-text-only.png'),
+      clip: { x: 265, y: 680, width: 665, height: 140 } });
+
+    await page.locator('.fvo-pins-btn').click();
+    await page.getByRole('menuitem', { name: /Keep this annotation/ }).click();
+    await expect(note).toHaveValue('Keep this annotation');
+    await note.press('Escape');
+    expect(await page.evaluate(() => scrollY)).toBe(1000);
+    // Same scroll offset, wrong layout. Never put a pin over unrelated pixels.
+    await page.evaluate(() => navigator.clipboard.writeText('Before retry'));
+    await button.evaluate(el => { el.style.transform = 'translateX(40px)'; });
+    await copy.click();
+    await expect(toast).toContainText('Copied text only');
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('Keep this annotation');
+    expect((await read()).types).not.toContain('image/png');
+    await button.evaluate(el => { el.style.transform = ''; });
+    const covered = page.locator('#secret-api-key');
+    await covered.evaluate(el => { el.style.transform = 'translateX(300px)'; });
+    await page.evaluate(() => navigator.clipboard.writeText('Before moving the key'));
+    await copy.click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('Screenshot: unavailable');
+    expect((await read()).types).not.toContain('image/png');
+    await covered.evaluate(el => { el.style.transform = ''; });
+    await copy.click();
+    await expect(toast).toHaveText('Copied prompt + screenshot');
+    const recovered = await read();
+    expect(recovered.types).toContain('image/png');
+    expect(recovered.text).toContain('Screenshot: attached');
+    expect(recovered.text).toContain('#upgrade-btn');
+    expect(recovered.text).toContain('Keep this annotation');
+    expect(recovered.text).not.toContain('Discard this headline note');
+    expect(recovered.text).toContain('Redacted: 1 area');
+    expect(recovered.text).not.toContain('HIDDEN_SAMPLE_TEXT');
+    const pixels = await page.evaluate(async ({ box, secret }) => {
+      const png = await (await navigator.clipboard.read())[0].getType('image/png');
+      const bitmap = await createImageBitmap(png);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      const colors = (rect: typeof box) => {
+        const { data } = ctx.getImageData(rect.x, rect.y, rect.width, rect.height);
+        const found = new Set<string>();
+        for (let i = 0; i < data.length; i += 4) found.add(data.slice(i, i + 4).join(','));
+        return [...found];
+      };
+      return { button: colors(box), secret: colors(secret), png: canvas.toDataURL().split(',')[1] };
+    }, { box, secret });
+    // The coral highlight tints the blue button slightly.
+    expect(pixels.button.some(color => {
+      const [r, g, b] = color.split(',').map(Number);
+      return r < 70 && g < 120 && b > 200;
+    })).toBe(true);
+    expect(pixels.button).toContain('224,82,60,255');
+    expect(pixels.secret).toEqual(['20,20,22,255']);
+    writeFileSync(test.info().outputPath('copy-recovered.png'), Buffer.from(pixels.png, 'base64'));
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

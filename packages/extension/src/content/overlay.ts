@@ -902,14 +902,56 @@ class FoveoOverlay {
     this.dragPreview.style.height = `${h}px`;
   }
 
-  private async capture(view: ViewPosition) {
+  private async capture(view: ViewPosition, aligned = () => true) {
     this.pendingCaptures++;
     this.pinCountLabel.setAttribute('aria-busy', 'true');
     try {
-      return await takeSnapshot(this.host!, view);
+      return await takeSnapshot(this.host!, view, aligned);
     } finally {
       if (--this.pendingCaptures === 0) this.pinCountLabel.removeAttribute('aria-busy');
     }
+  }
+
+  // If previously covered text moved out of a mask, reusing that rectangle on fresh
+  // pixels could expose it. The original secrets stay in the isolated script.
+  private redactionsStillCovered(pins: PinWithElement[]): boolean {
+    return this.redactions.every(box => {
+      const prior = this.redactionSecrets.get(box.id);
+      if (!prior) return false;
+      const covered = mergeRedactionCollections(
+        collectRedactionMatches([box], this.host), collectCoveredPinMatches(pins, [box]),
+      );
+      return prior.global.every(text => covered.global.includes(text))
+        && prior.short.every(text => covered.short.includes(text));
+    });
+  }
+
+  // Share an in-flight recovery between Copy and Send. A later screenshot is useful only
+  // if the original page, viewport and pinned elements still line up.
+  private async readSnapshot(snapshot: Snapshot, pins: PinWithElement[]) {
+    const epoch = this.annotationEpoch;
+    const pending = snapshot.image;
+    const original = await pending;
+    if (location.href !== snapshot.href) return;
+    if (original) return original;
+    if (snapshot.image !== pending) return snapshot.image;
+    const aligned = () => this.active && epoch === this.annotationEpoch && location.href === snapshot.href
+      && this.redactionsStillCovered(pins) && pins.every(pin => {
+        if (pin.snapshot !== snapshot || pin.placed.kind === 'region') return true;
+        if (!pin.domElement?.isConnected) return false;
+        const at = document.elementsFromPoint(pin.placed.x + pin.placed.scrollX - snapshot.view.scrollX,
+          pin.placed.y + pin.placed.scrollY - snapshot.view.scrollY).find(el => el !== this.host);
+        if (at !== pin.domElement) return false;
+        const rect = pin.domElement.getBoundingClientRect();
+        const box = pin.placed.element.boundingBox;
+        return Math.round(rect.left) === box.x + pin.placed.scrollX - snapshot.view.scrollX
+          && Math.round(rect.top) === box.y + pin.placed.scrollY - snapshot.view.scrollY
+          && Math.round(rect.width) === box.width && Math.round(rect.height) === box.height;
+      });
+    snapshot.image = this.capture(snapshot.view, aligned);
+    const image = await snapshot.image;
+    snapshot.missed = !image;
+    return image;
   }
 
   private dropPin(target: Element | BoundingBox, clientX: number, clientY: number): void {
@@ -927,9 +969,9 @@ class FoveoOverlay {
       ...view, kind: target instanceof Element ? 'element' : 'region', x: clientX, y: clientY, element: context,
     };
     const views = new Set(this.pins.flatMap(p => p.snapshot ? [p.snapshot] : []));
-    let snapshot = [...views].find(view => canReuse(view, placed));
+    let snapshot = [...views].find(view => view.href === location.href && canReuse(view, placed));
     if (!snapshot && views.size < 4) {
-      snapshot = { view, image: this.capture(view) };
+      snapshot = { view, href: location.href, image: this.capture(view) };
     } else if (!snapshot) {
       this.showToast('Later views send notes only');
     }
@@ -1531,8 +1573,11 @@ class FoveoOverlay {
     const pin = this.pins.find((p) => p.id === pinId);
     if (!pin) return;
     this.recomputePinPositions();
-    if (pin.y < 40 || pin.y > this.layer.clientHeight - 120) {
-      window.scrollBy({ top: pin.y - this.layer.clientHeight / 2.6, behavior: 'instant' });
+    const missed = pin.snapshot?.missed && location.href === pin.snapshot.href ? pin.snapshot.view : undefined;
+    if (missed || pin.y < 40 || pin.y > this.layer.clientHeight - 120) {
+      // Only a deliberate jump from the Pins menu scrolls. Copy itself never moves the page.
+      if (missed) window.scrollTo({ left: missed.scrollX, top: missed.scrollY, behavior: 'instant' });
+      else window.scrollBy({ top: pin.y - this.layer.clientHeight / 2.6, behavior: 'instant' });
       this.recomputePinPositions();
       this.renderPins();
       this.renderRedactions();
@@ -1933,11 +1978,7 @@ class FoveoOverlay {
       const pins = sentPins.map(p => ({ ...scrubPlacedPin(p.placed, redactions, collection), id: p.id, number: p.number, note: p.note }));
       const captures = [];
       for (const snapshot of views) {
-        let rawDataUrl = await snapshot.image;
-        if (!rawDataUrl) {
-          snapshot.image = this.capture(snapshot.view);
-          rawDataUrl = await snapshot.image;
-        }
+        const rawDataUrl = await this.readSnapshot(snapshot, sentPins);
         if (!rawDataUrl) {
           const pin = sentPins.find(p => p.snapshot === snapshot)!;
           this.sendBtn.removeAttribute('aria-busy');
@@ -2056,7 +2097,8 @@ class FoveoOverlay {
 
     const redactions = [...this.redactions];
     const collection = this.collectAllRedactionSecrets(redactions, this.pins);
-    const views = [...new Set(this.pins.flatMap(p => p.snapshot ? [p.snapshot] : []))]
+    const copiedPins = [...this.pins];
+    const views = [...new Set(copiedPins.flatMap(p => p.snapshot ? [p.snapshot] : []))]
       .filter(snapshot => canVerifyRedactionsForView(snapshot.view, redactions));
     const scrubbedPlaced = this.pins.map(p => scrubPlacedPin(p.placed, redactions, collection));
     // Scrub the page's words, never the person's own notes.
@@ -2075,12 +2117,14 @@ class FoveoOverlay {
     // Start the clipboard write inside the click: the image follows as a promise.
     let copied = false;
     let withImage = false;
+    let missed: PinWithElement | undefined;
     if (views.length && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
       const pins = this.pins.map((p, index) => ({ ...scrubbedPlaced[index], id: p.id, number: p.number, note: p.note }));
       const image = (async () => {
         const captures = [];
         for (const snapshot of views) {
-          const rawDataUrl = await snapshot.image;
+          const rawDataUrl = await this.readSnapshot(snapshot, copiedPins);
+          if (!rawDataUrl) missed ??= copiedPins.find(pin => pin.snapshot === snapshot);
           if (rawDataUrl) captures.push({ ...snapshot.view, rawDataUrl });
         }
         const res = captures.length
@@ -2105,7 +2149,11 @@ class FoveoOverlay {
       this.showToast('Couldn’t copy · Check clipboard access', 'warn');
       return;
     }
-    this.showToast(withImage ? 'Copied prompt + screenshot' : 'Copied prompt');
+    if (withImage) this.showToast(missed ? 'Copied prompt + partial screenshot' : 'Copied prompt + screenshot');
+    else if (missed?.snapshot?.missed && (scrollX !== missed.snapshot.view.scrollX || scrollY !== missed.snapshot.view.scrollY)) {
+      this.showToast(`Copied text only · Open pin ${missed.number}, then Copy`, 'warn');
+    }
+    else this.showToast('Copied text only · Screenshot unavailable', 'warn');
     this.copyBtn.innerHTML = `${icon('check', 15, 2.2)}<span class="fvo-lh">Copied</span>`;
     if (this.copiedTimer !== null) window.clearTimeout(this.copiedTimer);
     this.copiedTimer = window.setTimeout(() => {
