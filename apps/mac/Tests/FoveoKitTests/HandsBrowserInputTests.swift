@@ -917,7 +917,8 @@ struct HandsBrowserInputTests {
                 }
             }
             func perform(_ step: JSONObject) async throws -> JSONObject {
-                let plan: JSONObject = ["target": window, "intent": "Review sample choices", "finish": "none", "steps": [step]]
+                let plan: JSONObject = ["target": window, "intent": "Review sample choices", "finish": "none",
+                                        "failure_context": "full", "steps": [step]]
                 executor.receive(["id": UUID().uuidString, "kind": "run", "plan_id": UUID().uuidString,
                                   "approval": "builtin", "plan": plan])
                 return try await sink.next()
@@ -940,6 +941,159 @@ struct HandsBrowserInputTests {
                 #expect(privateResult)
             }
             try await check(Self.initialChoices)
+        }
+    }
+
+    /// Attach through Chrome's real Open panel. This fixture has no network
+    /// endpoint. Both documents report their own events independently.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)), arguments: ["dismiss", "tab", "window"])
+    func typingAfterAnAttachmentMenu(_ mode: String) async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        try "sample attachment".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let start = "Attachment|empty|closed|0|0"
+        try await withChrome(initial: start, html: """
+        <!doctype html><meta charset="utf-8">
+        <script>
+        if (location.hash === '#draft') {
+          document.addEventListener('DOMContentLoaded', () => {
+            document.body.innerHTML = '<input aria-label="Draft">';
+            const field = document.querySelector('input');
+            function record() { document.title = 'TEST_MARKERDraft|' + field.value + '|'; }
+            field.oninput = record;
+            field.focus();
+            record();
+          });
+        }
+        </script>
+        <input type=file hidden>
+        <button id=attach>Attach sample</button>
+        <button id=actions>Attachment options</button>
+        <div role=menu hidden>
+          <button role=menuitem>View attachment</button>
+          <button role=menuitem>Delete attachment</button>
+        </div>
+        <button id=draft>Open draft</button>
+        <script>
+        if (!location.hash) {
+          const menu = document.querySelector('[role=menu]'), file = document.querySelector('input');
+          let attached = 'empty', actionsTaken = 0, characters = 0;
+          function record() {
+            document.title = 'TEST_MARKER' + ['Attachment', attached, menu.hidden ? 'closed' : 'open',
+              actionsTaken, characters].join('|');
+          }
+          attach.onclick = () => file.click();
+          file.onchange = async () => {
+            if (file.files.length === 1 && file.files[0].name === '\(file.lastPathComponent)' &&
+                await file.files[0].text() === 'sample attachment') attached = 'exact';
+            record();
+          };
+          actions.onclick = () => { menu.hidden = false; menu.firstElementChild.focus(); record(); };
+          menu.onclick = () => { actionsTaken++; record(); };
+          document.onkeydown = event => {
+            if (event.key === 'Escape') { menu.hidden = true; actions.focus(); }
+            else if (event.key.length === 1) characters++;
+            record();
+          };
+          draft.onclick = () => window.open(location.href + '#draft', '_blank',
+            '\(mode)' === 'window' ? 'popup,width=560,height=450' : '');
+          record();
+        }
+        </script>
+        """) { chrome, _, _, receipt, check in
+            let pid = chrome.processIdentifier
+            let (window, first) = try await listedWindow(chrome, initial: start, receipt: receipt)
+            let executor = HandsMacExecutor(liveInput: true)
+            executor.tidies = false
+            let sink = HandsLabHarness.Sink()
+            executor.sink = sink
+            func wait(_ label: String, _ test: () -> Bool) async throws {
+                let deadline = Date().addingTimeInterval(4)
+                while chrome.isRunning, Date() < deadline, !test() { try await Task.sleep(for: .milliseconds(50)) }
+                try #require(test(), "Attachment journey stopped at \(label)")
+            }
+            @discardableResult
+            func run(_ number: CGWindowID, _ steps: [JSONObject]) async throws -> JSONObject {
+                let id = UUID().uuidString
+                let plan: JSONObject = ["target": "window:\(number)", "intent": "Edit a local draft", "pace": "fast",
+                                        "finish": "none", "steps": steps]
+                executor.receive(["id": id, "kind": "run", "plan_id": id, "approval": "builtin", "plan": plan])
+                let reply = try await sink.next()
+                print("Attachment journey", mode, steps.last?.string("do") ?? "", reply.string("status"), reply.string("reason"))
+                return reply
+            }
+            func button(_ name: String) -> JSONObject { ["do": "press", "target": ["role": "button", "name": name]] }
+            try await run(first, [button("Attach sample")])
+            try await wait("Open panel") { HandsWindows.sheetElements(of: window).count == 1 }
+            let panel = try #require(HandsWindows.sheetElements(of: window).first)
+            func panelKey(_ chord: String, owner: AXUIElement) throws {
+                let (code, flags) = try #require(HandsSynthetic.parse(chord))
+                let source = executor.synthetic
+                let down = try #require(source.key(code, down: true, flags: flags))
+                let up = try #require(source.key(code, down: false, flags: flags))
+                try #require(chrome.isRunning && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
+                let active = try #require(HandsAX.focusedWindow(pid: pid))
+                try #require(CFEqual(active, owner))
+                source.post(down)
+                source.post(up)
+            }
+            try panelKey("Meta+Shift+g", owner: panel)
+            try await wait("Go to Folder") { HandsWindows.sheetElements(of: panel).count == 1 }
+            let picker = try #require(HandsWindows.sheetElements(of: panel).first)
+            let field = try #require(HandsAX.focusedElement(pid: pid))
+            try #require(HandsAX.isInside(field, picker))
+            let path = file.resolvingSymlinksInPath().path
+            let filled = AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, path as CFString)
+            try #require(filled == .success)
+            try await wait("sample path") { HandsAX.string(field, kAXValueAttribute) == path }
+            try await Task.sleep(for: .milliseconds(400))
+            try #require(HandsAX.string(field, kAXValueAttribute) == path)
+            try panelKey("Enter", owner: picker)
+            try await wait("sample selected") {
+                if receipt().hasPrefix("Attachment|exact|") { return true }
+                guard HandsWindows.sheetElements(of: panel).isEmpty else { return false }
+                var matched = false
+                HandsAX.walk(panel, budget: 0.3) { node, _, parents in
+                    if node.name == file.lastPathComponent || node.valueText == file.lastPathComponent,
+                       node.selected || parents.contains(where: { $0.selected }) { matched = true }
+                    return !matched
+                }
+                return matched
+            }
+            if HandsWindows.sheetElements(of: window).contains(where: { CFEqual($0, panel) }) {
+                try panelKey("Enter", owner: panel)
+            }
+            try await check("Attachment|exact|closed|0|0")
+            try await run(first, [button("Attachment options")])
+            try await check("Attachment|exact|open|0|0")
+            let denied = try await run(first, [["do": "type", "text": "x"]])
+            #expect(denied.string("reason") == "focus_elsewhere")
+            try await check("Attachment|exact|open|0|0")
+            if mode == "dismiss" {
+                try await run(first, [["do": "key", "key": "Escape"]])
+                try await check("Attachment|exact|closed|0|0")
+            }
+            try await run(first, [button("Open draft")])
+            try await check("Draft||")
+            let (_, second) = try await listedWindow(chrome, initial: "Draft||", receipt: receipt)
+            try #require((first == second) == (mode != "window"))
+            let draft: JSONObject = ["role": "textbox", "name": "Draft"]
+            let typed = try await run(second, [["do": "focus", "target": draft],
+                                               ["do": "type", "text": "tea"],
+                                               ["do": "assert", "expect": ["target": draft, "value": "tea", "match": "exact"]]])
+            #expect(typed.string("reason").isEmpty || typed.string("reason") == "effect_unconfirmed")
+            try await check("Draft|tea|")
+            let expected = mode == "dismiss" ? "Attachment|exact|closed|0|0" : "Attachment|exact|open|0|0"
+            try await wait("original attachment and event counts") {
+                var untouched = false
+                HandsAX.walk(window, budget: 0.3) { node, _, _ in
+                    if node.role == "tab", node.name.contains(expected) { untouched = true }
+                    return node.axRole != "AXWebArea"
+                }
+                return untouched
+            }
         }
     }
 

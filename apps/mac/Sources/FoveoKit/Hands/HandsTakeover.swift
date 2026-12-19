@@ -245,7 +245,10 @@ final class HandsGate: @unchecked Sendable {
         if HandsSynthetic.isOurs(event, now: now) { return .ours }
         let current = self.current
         guard current != .idle, current != .stoppedByYou, current != .stoppedByAgent else { return .ignored }
-        if !pillContains(event.location), [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel].contains(type) {
+        // The pointer can be over Allow while the person types in the
+        // reader. Only a left click can be a button on the bar.
+        if type == .keyDown || type == .scrollWheel || type == .rightMouseDown || type == .otherMouseDown ||
+            (type == .leftMouseDown && !pillContains(event.location)) {
             lastInput.value = now
         }
         let verdict = classify(type: type, event: event, now: now, current: current)

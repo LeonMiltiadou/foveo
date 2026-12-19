@@ -546,12 +546,90 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// Only an intentional transition from the starting window can reacquire
     /// the work window. A human switch or takeover instead stops the step.
-    private func resumeWork(_ work: ReturnWindow) -> Bool {
+    private func resumeWork(_ work: ReturnWindow, input: Int64) -> Bool {
         guard let origin = stateLock.withLock({ sessionBackTo }) else { return false }
         let pauses = gate.observe().pauses
         return transfer(from: origin, to: work) {
-            self.gate.isRunning && self.gate.observe().pauses == pauses && !self.gate.recentInput &&
-                self.stateLock.withLock { self.planEnds == self.ends && self.mayReturn }
+            self.gate.isRunning && self.gate.observe().pauses == pauses && self.gate.inputStamp == input &&
+                !self.gate.recentInput && self.stateLock.withLock { self.planEnds == self.ends && self.mayReturn }
+        }
+    }
+
+    /// The bar is nonactivating. A person's Allow authorizes the action,
+    /// never a switch away from a different foreground window.
+    private struct ApprovalFocus {
+        let input: Int64
+        let switched: Bool
+        let pid: pid_t?
+        let window: AXUIElement?
+    }
+
+    private func askForApproval() -> ApprovalFocus? {
+        guard gate.ask() else { return nil }
+        let input = gate.inputStamp
+        let switched = returnForReading()
+        let pid = (liveInput || labWindowFocus) ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
+        let window = pid.flatMap { pid in Self.onOwner(pid) { HandsAX.focusedWindow(pid: pid) } }
+        return ApprovalFocus(input: input, switched: switched, pid: pid, window: window)
+    }
+
+    private func approvalFailure(_ question: ApprovalFocus, resume: Bool) -> String? {
+        guard gate.inputStamp == question.input else { return "input_during_approval" }
+        if let pid = question.pid {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return "approval_focus_changed" }
+            if let window = question.window {
+                let current = Self.onOwner(pid) { HandsAX.focusedWindow(pid: pid) }
+                guard let current, CFEqual(current, window) else { return "approval_focus_changed" }
+            }
+        }
+        if question.switched {
+            let (origin, work) = stateLock.withLock { (sessionBackTo, sessionWork) }
+            guard let origin, isFront(origin) else { return "approval_focus_changed" }
+            if resume {
+                guard let work, resumeWork(work, input: question.input) else {
+                    return gate.inputStamp == question.input ? "approval_resume_failed" : "input_during_approval"
+                }
+            }
+        }
+        return gate.inputStamp == question.input ? nil : "input_during_approval"
+    }
+
+    /// Bind permission to the actual page, control and exposed form state.
+    /// Only a process-local comparison survives the walk. Never return or log
+    /// form contents, and never rely on a partial form to authorize dispatch.
+    private enum ApprovalPage: Equatable {
+        case native, unreadable
+        case page(HandsRefs.AXElementKey, HandsRefs.AXElementKey, Int)
+
+        static func read(_ target: AXUIElement, in window: AXUIElement) -> Self {
+            var next: AXUIElement? = target
+            var form: AXUIElement?
+            for _ in 0..<64 {
+                guard let current = next, let role = HandsAX.string(current, kAXRoleAttribute) else { return .unreadable }
+                if CFEqual(current, window) { return .native }
+                if role == "AXWebArea" {
+                    guard HandsAX.isInside(current, window) else { return .unreadable }
+                    var state = Hasher()
+                    if let form {
+                        let partial = HandsAX.walk(form, budget: 0.3, maxNodes: 600, strict: true, includeOffscreen: true) { item, _, _ in
+                            state.combine(HandsRefs.AXElementKey(element: item.element))
+                            state.combine(item.enabled)
+                            if item.secure { return false }
+                            state.combine(item.name)
+                            state.combine(item.valueText)
+                            state.combine(item.selected)
+                            state.combine(item.checked)
+                            return true
+                        }
+                        if partial { return .unreadable }
+                    }
+                    return .page(.init(element: current), .init(element: target), state.finalize())
+                }
+                if form == nil, role == "AXForm" || HandsAX.string(current, kAXSubroleAttribute) == "AXLandmarkForm"
+                    || HandsAX.string(current, "AXARIARole") == "form" { form = current }
+                next = HandsAX.parent(current)
+            }
+            return .unreadable
         }
     }
 
@@ -1007,6 +1085,22 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Static text worth a line in a compact look (a calculator's display, a status readout), at most this many.
     static let compactTexts = 30
 
+    /// A radio's label is often just Yes or No. Name its enclosing
+    /// question without reading sibling values or changing the selector.
+    private static func questionLabel(_ node: HandsNode, parents: [HandsNode]) -> String {
+        guard node.role == "radio" else { return "" }
+        for group in parents.reversed().prefix(8) {
+            if ["AXWebArea", "AXWindow", "AXSheet"].contains(group.axRole) { break }
+            guard group.role == "group", !group.secure, !group.name.isEmpty, group.name != node.name else { continue }
+            let role = HandsAX.string(group.element, "AXARIARole") ?? ""
+            if group.axRole == "AXRadioGroup" || role == "radiogroup" || role == "group" ||
+               (group.axRole == "AXGroup" && group.children.count > 1) {
+                return " in group \"\(HandsAX.escaped(HandsAX.clean(group.name, 80)))\""
+            }
+        }
+        return ""
+    }
+
     /// One line of the outline. `focused`: this is the app's focused element (only that one, whatever the
     /// others report). `truncated` turns true when a value was cut.
     /// `place`: an unnamed text or combo box shows where it sits instead ("(unnamed, in toolbar 'Format')").
@@ -1186,6 +1280,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     text += " window_pt=[" + values.map { String(Int($0.rounded())) }.joined(separator: ",") + "]"
                 }
             }
+            text += Self.questionLabel(node, parents: parents)
             if node.role == "button" {
                 if let row = parents.last(where: { parent in
                     parent.role == "row" || ["AXTableRow", "AXLayoutRow"].contains(parent.subrole) ||
@@ -1685,12 +1780,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         guard let grade = HandsTargets.grader(target) else { return .failed("not_found", candidates: []) }
         var exact = [HandsNode](), partial = [HandsNode]()
+        var questions = [HandsRefs.AXElementKey: [HandsNode]]()
         // An open menu can show up both on its own and inside the window it opened over: each element once.
         var seen = Set<HandsRefs.AXElementKey>()
         if target["role"] != nil {
             for root in roots {
-                let incomplete = HandsAX.walk(root, budget: 0.4, includeOffscreen: includeOffscreen, searchRows: includeOffscreen) { node, _, _ in
-                    guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
+                let incomplete = HandsAX.walk(root, budget: 0.4, includeOffscreen: includeOffscreen, searchRows: includeOffscreen) { node, _, parents in
+                    let key = HandsRefs.AXElementKey(element: node.element)
+                    guard seen.insert(key).inserted else { return false }
+                    if node.role == "radio" { questions[key] = parents }
                     switch grade(node) {
                     case .exact: exact.append(node)
                     case .partial: partial.append(node)
@@ -1714,6 +1812,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             for (node, parents) in matches {
                 if matches.contains(where: { $0.1.contains { CFEqual($0.element, node.element) } }) && !HandsAX.interactive.contains(node.role) { continue }
                 let lifted = HandsAX.interactive.contains(node.role) ? node : parents.reversed().first { HandsAX.interactive.contains($0.role) } ?? node
+                if lifted.role == "radio" { questions[.init(element: lifted.element)] = parents }
                 if !exact.contains(where: { CFEqual($0.element, lifted.element) }) { exact.append(lifted) }
             }
             if let nth = target["nth"] as? Int {
@@ -1725,7 +1824,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let found = exact.isEmpty ? partial : exact
         if found.count == 1 { return .node(found[0], ref: refsLock.withLock { refs.register(found[0]) }) }
         if found.isEmpty { return .failed("not_found", candidates: []) }
-        let candidates = refsLock.withLock { found.prefix(8).map { line($0, ref: refs.register($0)) } }
+        let candidates = found.prefix(8).map { node in
+            let ref = refsLock.withLock { refs.register(node) }
+            let parents = questions[.init(element: node.element)] ?? []
+            return line(node, ref: ref) + Self.questionLabel(node, parents: parents)
+        }
         return .failed("ambiguous_target", candidates: candidates)
     }
 
@@ -2101,6 +2204,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         "timeout": "Approval expired. The requested action did not run.",
         "pause_timeout": "The plan stayed paused too long and was stopped.",
         "accessibility_revoked": "Accessibility permission was turned off, so Hands stopped.",
+        "input_during_approval": "There was other input while the question was open. The approved action was not sent.",
+        "approval_focus_changed": "The foreground window changed while the question was open. Hands left it alone. The approved action was not sent.",
+        "approval_resume_failed": "Hands could not get back to the exact work window after Allow. The approved action was not sent.",
         "app_declined": "The person did not allow Foveo to use this app.",
         "no_window": "That step needs a window. Open an app first, or pass a window: target from hands_status.",
         "window_parked": "The window is still tucked away. Check the desktop limit and open dialogs, or ask the person to use Show.",
@@ -2430,6 +2536,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         /// What the person (or the decider) already allowed, by step: a Pause before that step ran never asks
         /// again about the same action, but a step that now resolves to something else asks afresh.
         var allowed = [Int: String]()
+        var approvedPages = [Int: ApprovalPage]()
         /// Steps whose effect Foveo could not confirm (unverified or sent), shown with the next question asked.
         var unverified = [Int]()
         /// Where the plan last left keyboard focus (fill, type, focus, key), and a selection it made itself.
@@ -2772,7 +2879,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             var askedNow = false
             /// An item of an open menu Foveo closed itself to ask: on Allow, opened again and pressed by name.
             var closedMenuItem: String?
+            let approvalTarget = node?.element ?? pointerAt?.hits.first?.node?.element ?? destinations[n]?.target
             if asks, allowed[n] != action {
+                if let bound, Self.webBrowsers.contains(bound.bundle), let approvalTarget,
+                   pointerAt?.hits.first?.inMenu != true, node?.axRole != "AXMenuItem" {
+                    approvedPages[n] = Self.onOwner(bound.pid) { ApprovalPage.read(approvalTarget, in: bound.window) }
+                } else {
+                    approvedPages[n] = nil
+                }
                 var about: JSONObject = ["what": HandsAX.cap(what), "why": HandsAX.cap(why)]
                 if !unverified.isEmpty { about["unverified_before"] = unverified }
                 let deadline = nextDeadline()
@@ -2799,9 +2913,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         note = "Foveo closed the menu to ask you. " + why
                     }
                     // Listening for the answer before anyone hears the question, so none is ever lost.
-                    guard gate.ask() else { continue }
-                    let switched = returnForReading()
-                    let beforeDecision = gate.inputStamp
+                    guard let focus = askForApproval() else { continue }
                     let question = mailbox.beginAsk()
                     var asking: JSONObject = ["kind": "step.asking", "plan_id": planId, "step": n, "do": verb]
                     if closedMenuItem != nil { asking["why"] = HandsAX.cap(note) }
@@ -2822,17 +2934,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         stop = ("stopped", "target_changed", "Foveo closed the menu to ask, and the plan was paused before it could open it again.", [])
                         break
                     }
-                    // Answered is answered, even if a Pause lands before the step runs.
+                    if answer == "paused" || gate.isPaused { continue }
                     if answer == "allow" {
+                        if let reason = approvalFailure(focus, resume: bound != nil) {
+                            results[index] = ["i": n, "status": "failed", "reason": reason]
+                            stop = ("stopped", reason, nil, [])
+                            break
+                        }
                         allowed[n] = action
                         askedNow = true
-                    }
-                    if answer == "paused" || gate.isPaused { continue }
-                    if answer == "allow", switched, let bound,
-                       (gate.inputStamp != beforeDecision || !resumeWork(ReturnWindow(bound))) {
-                        results[index] = ["i": n, "status": "failed", "reason": "focus_elsewhere"]
-                        stop = ("stopped", "focus_elsewhere", "The window changed while waiting. Nothing was sent.", [])
-                        break
                     }
                     if answer == "skip" {
                         results[index] = ["i": n, "status": "not_run", "reason": "skipped_by_user"]
@@ -2871,7 +2981,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
                 if changed {
                     results[index] = ["i": n, "status": "failed", "reason": "target_changed"]
-                    stop = ("stopped", "target_changed", nil, [])
+                    stop = ("stopped", "target_changed", "The approved control changed or was replaced. Nothing was sent.", [])
                     break
                 }
             }
@@ -2903,6 +3013,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 results[index] = ["i": n, "status": "failed", "reason": "window_resized"]
                 stop = ("stopped", "window_resized", nil, [])
                 break
+            }
+            // Check again after any pause or visible dwell, including when
+            // this step already had permission before the pause.
+            if let approved = approvedPages[n] {
+                guard approved != .unreadable, let bound, let approvalTarget,
+                      Self.onOwner(bound.pid, { ApprovalPage.read(approvalTarget, in: bound.window) }) == approved else {
+                    results[index] = ["i": n, "status": "failed", "reason": "target_changed"]
+                    stop = ("stopped", "target_changed", "The approved page or form changed or could not be verified. Nothing was sent.", [])
+                    break
+                }
             }
             let started = Date()
             gate.acting.value = 1
@@ -3162,7 +3282,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let moved = bound?.id != startWindow
         var context = ""
         if let stop, final.reason == stop.reason {
-            let intro = Self.reasonText[stop.reason] ?? "Stopped: \(stop.reason)."
+            // A failed value comparison must not echo the field in an
+            // automatic outline, including when full failure context was requested.
+            let valueCheck = ["assert_failed", "expect_failed"].contains(stop.reason) && steps.indices.contains(cursor)
+                && (steps[cursor]["expect"] as? JSONObject)?["value"] != nil
+            let changedAfterApproval = stop.reason == "target_changed" && approvedPages[cursor + 1] != nil
+            let intro = valueCheck ? "The field check failed." : changedAfterApproval ? "Check the page again before requesting approval."
+                : (Self.reasonText[stop.reason] ?? "Stopped: \(stop.reason).")
             var parts = [stop.detail ?? "", intro]
             if !stop.candidates.isEmpty { parts.append(stop.candidates.joined(separator: "\n")) }
             else if intro.hasSuffix("Fresh refs:") || intro.hasSuffix("these refs:") {
@@ -4013,9 +4139,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
         }
         // Listening for the answer before anyone hears the question, so none is ever lost.
-        guard gate.ask() else { return .paused }
-        let switched = returnForReading()
-        let beforeDecision = gate.inputStamp
+        guard let focus = askForApproval() else { return .paused }
         let question = mailbox.beginAsk()
         let why = HandsGuard.askFirst(bundle: bundle)
             ? HandsGuard.askFirstWhy(app: app, bundle: bundle)
@@ -4031,12 +4155,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if answer == "paused" { return .paused }
         switch answer {
         case "allow":
-            if switched {
-                guard gate.inputStamp == beforeDecision else { return .refused(status: "stopped", reason: "focus_elsewhere") }
-                if verb != "open", let work = stateLock.withLock({ sessionWork }),
-                   !resumeWork(work) {
-                    return .refused(status: "stopped", reason: "focus_elsewhere")
-                }
+            if let reason = approvalFailure(focus, resume: verb != "open") {
+                return .refused(status: "stopped", reason: reason)
             }
             stateLock.withLock {
                 guard ends == planEnds else { return }
@@ -4399,7 +4519,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // An unreadable value is never taken for an empty one.
             guard let current = Self.readBack(element) else { return "Foveo could not read the value." }
             if !HandsText.matches(current, value, mode: mode) {
-                return "The value (\(current.count) characters) does not match what was expected (\(mode.rawValue) \(value.count) characters)."
+                let comparison = mode == .exact ? "normalized exact" : mode.rawValue
+                return "The value (\(current.count) characters) does not match what was expected (\(comparison) \(value.count) characters)."
             }
         }
         return nil

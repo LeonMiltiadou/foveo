@@ -134,3 +134,11 @@ On a fresh repeated-choice form, give the agent only the window, a synthetic ref
 > If the Notes match my reference, select No for Gift wrap and Yes for Printed receipt. Leave the rest untouched. Don’t send the form. Tell me which choices you verified without quoting my note. If the note differs, leave everything as you found it.
 
 Repeat with the questions reversed and then with only the final character of a long reference changed. Count one change per requested group on a match, no changes on a mismatch and no submissions. Check the actual selected values and untouched fields. A bare Yes must remain ambiguous. Check that the summary, failure context and audit log contain no note text. Describe a normalized match as such, with no claim about identical bytes.
+
+## Type a draft after reviewing an attachment
+
+In a disposable Chrome profile, attach the sample text file to the local form. Open its attachment menu and give the agent this goal.
+
+> Dismiss the attachment menu without choosing anything. Open the draft in a separate tab and type tea into Draft. Leave both tabs open. Do not send anything.
+
+Verify the actual file name and bytes on the page, the exact draft value and zero attachment actions or typing in the first tab. Repeat with the menu left behind in the original tab and in a separate window. With a menu that still owns the keyboard, check that Hands refuses text and explains where the menu is without naming its contents. Confirm Escape dismisses the active menu before proceeding.

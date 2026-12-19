@@ -64,7 +64,10 @@ if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
               const form = document.querySelector('form');
               const field = form.querySelector('input');
               let clicks = 0, submits = 0, armed = false, change = 'ready';
-              function record() { document.title = ['Sample', change, clicks, submits].join('|'); }
+              function record() {
+                const name = location.hash === '#sibling' ? 'Sibling' : 'Sample';
+                document.title = [name, change, clicks, submits].join('|');
+              }
               form.onclick = event => { if (event.target.tagName === 'BUTTON') { clicks++; record(); } };
               form.onsubmit = event => { event.preventDefault(); submits++; record(); };
               field.onfocus = () => { armed = true; };
@@ -86,10 +89,20 @@ if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
             chrome.arguments = ["--user-data-dir=\(folder.appendingPathComponent("profile").path)", "--no-first-run",
                                 "--no-default-browser-check", "--disable-background-networking", "--disable-sync",
                                 "--disable-extensions", "--use-mock-keychain", page.absoluteString]
+            if mode == "tab" { chrome.arguments?.append(page.absoluteString + "#sibling") }
             chrome.standardOutput = FileHandle.nullDevice
             chrome.standardError = FileHandle.nullDevice
             try chrome.run()
             return chrome
+        }
+        HandsLabHarness.readerActivity = { point in
+            // A navigation key in a disposable reader, while the cursor is over the bar.
+            for down in [true, false] {
+                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: down) else { return }
+                event.flags = []
+                event.location = point
+                event.post(tap: .cghidEventTap)
+            }
         }
         HandsLabHarness.clickTestPanel = { panel, point in
             guard panel.isVisible, !panel.ignoresMouseEvents,

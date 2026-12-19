@@ -1796,7 +1796,7 @@ package enum HandsLabHarness {
             out[phase + "_work"] = firstStep(reply).string("target") == "window:\(workID)"
             out[phase + "_status"] = reply.string("status")
             out[phase + "_reason"] = reply.string("reason")
-            if reply.string("reason") == "focus_elsewhere" {
+            if reply.string("reason") == "approval_focus_changed" {
                 out[phase + "_detail"] = String(reply.string("context").prefix(130))
             }
             out[phase + "_selection"] = editor.selectedRange().length
@@ -2249,13 +2249,15 @@ package enum HandsLabHarness {
 
     #if DEBUG
     @MainActor package static var questionBrowser: ((URL, String) throws -> Process)?
+    @MainActor package static var readerActivity: ((CGPoint) -> Void)?
     @MainActor package static var clickTestPanel: ((NSWindow, CGPoint) -> Bool)?
 
     /// Live input belongs only to a child of the hosted Mac test runner.
     /// The bar, gate, executor and foreground transfer are production code.
     @MainActor
     private static func hostedQuestion(_ mode: String) async throws -> JSONObject {
-        guard ["allow", "move", "replace", "form", "activity", "other", "expire", "stop"].contains(mode),
+        guard ["allow", "move", "replace", "form", "tab", "activity", "other", "expire", "stop",
+               "app", "app-activity", "app-other"].contains(mode),
               let launch = questionBrowser, let click = clickTestPanel else { throw Missing() }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -2275,13 +2277,36 @@ package enum HandsLabHarness {
         func at(_ marker: String) -> Bool {
             chrome.isRunning && HandsAX.string(browser, kAXTitleAttribute)?.hasPrefix("Sample|" + marker) == true
         }
+        func tabs() -> [HandsNode] {
+            var found = [HandsNode]()
+            HandsAX.walk(browser, budget: 0.4) { node, _, _ in
+                if node.role == "tab" { found.append(node) }
+                return node.axRole != "AXWebArea"
+            }
+            return found
+        }
+        func siblingActive() -> Bool {
+            HandsAX.string(browser, kAXTitleAttribute)?.hasPrefix("Sibling|ready|0|0") == true
+        }
         guard at("ready|0|0") else { return ["error": "page"] }
-        let reader = try await lab()
-        defer { reader.close() }
-        NSApp.activate(ignoringOtherApps: true)
-        reader.show(activate: true)
-        try await waitFor { NSApp.isActive && reader.window.isKeyWindow }
-        guard reader.window.isKeyWindow else { return ["error": "reader"] }
+        // The reader must be a different app from both Chrome and the bar.
+        let file = folder.appendingPathComponent("Reading.txt")
+        try "Sample text".write(to: file, atomically: true, encoding: .utf8)
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.addsToRecentItems = false
+        let existing = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").map(\.processIdentifier)
+        let reader = try await NSWorkspace.shared.open([file], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+                                                        configuration: configuration)
+        guard reader.bundleIdentifier == "com.apple.TextEdit", !existing.contains(reader.processIdentifier) else { throw Missing() }
+        defer { _ = reader.forceTerminate() }
+        let readerPID = reader.processIdentifier
+        try await waitFor { reader.isActive && HandsAX.focusedWindow(pid: readerPID) != nil }
+        let reading = try require_(HandsAX.focusedWindow(pid: readerPID))
+        func readingNow() -> Bool {
+            reader.isActive && HandsAX.focusedWindow(pid: readerPID).map { CFEqual($0, reading) } == true
+        }
+        guard readingNow() else { return ["error": "reader"] }
         let service = HandsService(directory: folder, liveInput: true)
         let executor = service.executor
         executor.tidies = false
@@ -2289,13 +2314,24 @@ package enum HandsLabHarness {
         let sink = Sink()
         executor.sink = sink
         defer { service.hud.hideNow() }
-        let steps: [JSONObject] = [
-            ["do": "focus", "target": target("textbox", "Quantity")],
-            ["do": "press", "target": target("button", "Record sample")],
-        ]
+        let appQuestion = mode.hasPrefix("app")
+        func calculators() -> [NSRunningApplication] {
+            NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.calculator")
+        }
+        if appQuestion {
+            guard calculators().isEmpty else { return ["error": "existing calculator"] }
+            let policy: JSONObject = ["ask_apps": ["com.apple.calculator"]]
+            try PrivateFile.write(JSONSerialization.data(withJSONObject: policy), to: service.policy.file)
+        }
+        defer { if appQuestion { calculators().forEach { _ = $0.terminate() } } }
+        var steps = [JSONObject]()
+        if mode == "move" { steps.append(["do": "key", "key": "Meta+l"]) }
+        steps.append(["do": "focus", "target": target("textbox", "Quantity")])
+        steps.append(appQuestion ? ["do": "open", "app": "Calculator"]
+                     : ["do": "press", "target": target("button", "Record sample")])
         var request = command(window: id, plan: "sample", steps)
-        request["approval"] = "external"
-        request["ask"] = [2]
+        request["approval"] = appQuestion ? "builtin" : "external"
+        if !appQuestion { request["ask"] = [steps.count] }
         request["decision_timeout_ms"] = mode == "expire" ? 1600 : 10000
         executor.receive(request)
         try await waitFor(5) { service.hud.snapshot.asking != nil }
@@ -2305,21 +2341,27 @@ package enum HandsLabHarness {
         let stamp = executor.gate.inputStamp
         let first = try require_(service.hud.pillFrame)
         try await waitFor(0.7) { at("away|0|0") }
-        var result: JSONObject = ["reader": reader.window.isKeyWindow, "away": at("away|0|0"),
+        var result: JSONObject = ["reader": readingNow(), "away": at("away|0|0"),
                                   "tap": executor.takeover.isActive]
         var other: HandsLab?
         defer { other?.close() }
         if mode == "move" {
             _ = service.hud.dodge([first])
             result["moved"] = service.hud.pillFrame?.origin != first.origin
-        } else if mode == "other" {
+        } else if mode == "tab" {
+            let siblings = tabs().filter { $0.name.hasPrefix("Sibling|ready|0|0") && !$0.selected }
+            guard siblings.count == 1, let sibling = siblings.first,
+                  AXUIElementPerformAction(sibling.element, kAXPressAction as CFString) == .success
+            else { return ["error": "tab"] }
+            try await waitFor { siblingActive() }
+        } else if mode.hasSuffix("other") {
             other = try await lab()
+            NSApp.activate(ignoringOtherApps: true)
             other?.show(activate: true)
             try await waitFor { other?.window.isKeyWindow == true }
-        } else if mode == "activity" {
-            let frame = HandsHUD.topLeft(reader.window.frame)
-            let point = CGPoint(x: frame.minX + 12, y: frame.maxY - 12)
-            guard !executor.gate.pillContains(point), click(reader.window, point) else { return ["error": "reader click"] }
+        } else if mode.hasSuffix("activity") {
+            guard readingNow(), let activity = readerActivity else { return ["error": "reader input"] }
+            activity(CGPoint(x: first.midX, y: first.midY))
             try await waitFor(1) { executor.gate.inputStamp != stamp }
         }
         if mode != "expire" {
@@ -2328,6 +2370,13 @@ package enum HandsLabHarness {
             guard let number = service.hud.windowNumbers.first,
                   let panel = NSApp.windows.first(where: { $0.windowNumber == number }) as? HandsPanel,
                   let window = HandsWindows.element(for: CGWindowID(number), pid: getpid()) else { return ["error": "panel"] }
+            if mode == "move", question.headsUp != nil, let path = ProcessInfo.processInfo.environment["FOVEO_BAR_PROOFS"],
+               let view = panel.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                // Capture only the test bar's warning about the unconfirmed previous step.
+                view.cacheDisplay(in: view.bounds, to: rep)
+                let png = try require_(rep.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("approval-unconfirmed-before.png"))
+            }
             var matches = [CGRect]()
             HandsAX.walk(window, budget: 0.6) { node, _, _ in
                 if node.role == "button", node.name == title, let frame = node.frame { matches.append(frame) }
@@ -2344,9 +2393,17 @@ package enum HandsLabHarness {
         result["reason"] = reply.string("reason")
         result["activity"] = executor.gate.inputStamp != stamp
         result["once"] = at("away|1|1")
-        result["untouched"] = at("away|0|0")
+        if mode == "tab" {
+            let strip = tabs()
+            result["untouched"] = siblingActive() && strip.count == 2 &&
+                strip.contains { !$0.selected && $0.name.hasPrefix("Sample|away|0|0") } &&
+                strip.contains { $0.selected && $0.name.hasPrefix("Sibling|ready|0|0") }
+        } else {
+            result["untouched"] = at("away|0|0")
+        }
         result["other"] = other?.window.isKeyWindow == true
-        result["back"] = reader.window.isKeyWindow
+        result["back"] = readingNow()
+        if appQuestion { result["opened"] = calculators().count }
         result["effect"] = (reply["steps"] as? [JSONObject])?.last?.string("effect")
         return result
     }
