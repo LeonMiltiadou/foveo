@@ -755,8 +755,10 @@ export async function act(args: ActArgs): Promise<ActOut> {
         }
         // Let a deferred formatter finish before a change handler sees the raw text.
         if (field && !date && step.expect?.value && step.expect.value !== expected) await watch.settle(pace);
+        // Chromium commits native text edits on blur. Sending change here as well can save twice.
+        // Assigned dates and values rewritten by a formatter still need their explicit commit.
         if (acted && field && changeValue === undefined && humanSeq === seq && ready() && !watch.newModal()
-            && matchesEdit(target, expected, initial, date, step.expect)) {
+            && (date || target.value !== expected) && matchesEdit(target, expected, initial, date, step.expect)) {
           target.dispatchEvent(new Event('change', { bubbles: true }));
         }
         break;
@@ -976,9 +978,10 @@ export async function act(args: ActArgs): Promise<ActOut> {
   const modal = watch.newModal();
   if (acted && !edit && step.do !== 'scroll' && effect === 'unverified') {
     if (step.do === 'press' || step.do === 'select' || step.do === 'key') {
-      // Native input values can change without a DOM mutation.
+      // A native value or checked state can change without a DOM mutation. Focus alone proves neither.
       evidence = watch.evidence(before);
-      effect = (step.do === 'key' && evidence === 'value_changed') || watch.changed() || modal ? 'confirmed' : 'noop';
+      const controlChanged = evidence === 'value_changed' || evidence === 'checked_changed';
+      effect = controlChanged || watch.changed() || modal ? 'confirmed' : 'noop';
     } else if (watch.changed()) {
       effect = 'confirmed';
       evidence = watch.evidence(before);
@@ -1028,7 +1031,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
     const value = currentValue(target);
     const field = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
     if (!matchesEdit(target, expected, initial, date, 'expect' in step ? step.expect : undefined)
-        || (acted && field && changeValue !== value)
+        || (acted && field && (date || value !== expected || changeValue !== undefined) && changeValue !== value)
         || (date && target instanceof HTMLInputElement && !target.validity.valid)) {
       return failedCheck ?? { status: 'failed', stop: 'fill_unverified', effect: 'unverified', acted };
     }

@@ -156,3 +156,39 @@ test('the MCP tool list explains replacement, append and line breaks before edit
   expect(description('hands_look')).toContain('\\n');
   expect(rig.pageErrors).toEqual([]);
 });
+
+test('one Notes edit commits once on blur and pressing a radio verifies its checked state', async () => {
+  const page = await openLab(rig, 'form.html');
+  const field = page.locator('[name=notes]');
+  await field.fill('Batch 15\nKeep cool');
+  await field.blur();
+  await field.evaluate((input: HTMLTextAreaElement) => {
+    input.dataset.events = '';
+    for (const kind of ['input', 'change']) input.addEventListener(kind, () => {
+      input.dataset.events += kind + '|' + input.value + '|';
+    });
+  });
+  const result = await run('Correct the batch, choose France, Pro and gift wrap', [
+    { do: 'select_text', target: notes, text: '15' },
+    { do: 'type', target: notes, text: '27', expect: exact('Batch 27\nKeep cool') },
+    { do: 'select', target: { role: 'combobox', name: 'Country' }, option: 'France' },
+    { do: 'press', target: { role: 'radio', name: 'Pro' } },
+    { do: 'toggle', target: { role: 'checkbox', name: 'Gift wrap' }, on: true },
+  ]);
+  expect(await field.inputValue()).toBe('Batch 27\nKeep cool');
+  expect.soft(await field.getAttribute('data-events')).toBe('input|Batch 27\nKeep cool|change|Batch 27\nKeep cool|');
+  await expect(page.getByLabel('Country')).toHaveValue('fr');
+  await expect(page.getByLabel('Pro', { exact: true })).toBeChecked();
+  await expect(page.getByLabel('Starter')).not.toBeChecked();
+  expect.soft(result.steps[3]).toMatchObject({ status: 'ok', effect: 'confirmed', evidence: 'checked_changed' });
+  expect(result.status).toBe('done');
+  await expect(page.getByLabel('Gift wrap')).toBeChecked();
+
+  const unchanged = await run('Press the selected plan again', [
+    { do: 'press', target: { role: 'radio', name: 'Pro' } }, save,
+  ]);
+  expect(unchanged.reason).toBe('needs_trusted_input');
+  expect(unchanged.steps[0].effect).toBe('noop');
+  expect(unchanged.steps[1].status).toBe('not_run');
+  await page.close();
+});
