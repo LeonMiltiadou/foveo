@@ -423,10 +423,34 @@ package enum HandsLabHarness {
         out["focused_lines"] = focused.map(String.init)
 
         // Pressing Save changes only static text: the finish diff shows it.
+        note([:], "save sample after focus")
         executor.receive(["id": "c", "kind": "run", "plan_id": "p_diff", "approval": "builtin", "ask": [Int](),
                           "plan": ["target": "window:\(lab.windowID)", "intent": "Save", "pace": "fast", "finish": "diff",
                                    "steps": [["do": "press", "target": target("button", "Save")]]] as JSONObject])
-        out["diff_context"] = try await sink.next().string("context")
+        let firstSave = try await sink.next()
+        out["diff_context"] = firstSave.string("context")
+        out["first_save_count"] = lab.saves
+
+        // A fresh plan on the same form must see its own edit. Observe the
+        // actual button action and the changed static text after each plan.
+        var counts = [Int]()
+        var messages = [String]()
+        for name in ["Ada", "Grace"] {
+            guard firstSave.string("status") == "done", lab.saves == counts.count + 1 else { break }
+            note([:], "edit sample \(counts.count + 1)")
+            executor.receive(command(lab, [["do": "fill", "target": target("textbox", "Name"), "text": name]]))
+            guard try await sink.next().string("status") == "done", lab.name.stringValue == name else { break }
+            let ref = refFor(try await look().string("outline"), "button \"Save\"")
+            note([:], "save edited sample \(counts.count + 1)")
+            executor.receive(command(lab, [["do": "press", "target": ["ref": ref]]]))
+            let saved = try await sink.next()
+            guard saved.string("status") == "done" else { break }
+            counts.append(lab.saves)
+            messages.append(lab.status.stringValue)
+            guard lab.status.stringValue == "Saved for \(name)" else { break }
+        }
+        out["save_counts"] = counts
+        out["save_messages"] = messages
 
         // A tile reported as disabled still presses; a disabled button does not.
         executor.receive(command(lab, [["do": "press", "target": target("cell", "Board 1")]]))

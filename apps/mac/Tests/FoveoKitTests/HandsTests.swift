@@ -624,6 +624,9 @@ struct HandsTests {
         #expect(run.string("status_line").hasPrefix("  text \"Status\"") || run.string("status_line").contains("text \"Status\""), "\(run.string("outline"))")
         #expect(run.string("status_line").contains("value=\"Not saved yet\""), "\(run.string("status_line"))")
         #expect(run.string("diff_context").contains("Saved"), "\(run.string("diff_context"))")
+        #expect(run["first_save_count"] as? Int == 1)
+        #expect(run["save_counts"] as? [Int] == [2, 3])
+        #expect(run["save_messages"] as? [String] == ["Saved for Ada", "Saved for Grace"])
         // Long values are cut at 200 and marked; detail full shows them whole.
         #expect(run["name_line_truncated"] as? Bool == true, "\(run)")
         #expect(run["look_truncated"] as? Bool == true)

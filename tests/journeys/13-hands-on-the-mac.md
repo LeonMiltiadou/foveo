@@ -91,6 +91,10 @@ On each isolated hub, use the MCP client to check status before any plan, then a
 
 In the silent Mac lab, let an action and an ask-first app request expire. Send a late Allow, then answer a different question with a stale identifier. Verify neither action ran. Check that Pause still waits for Resume and does not answer the question.
 
+## Sample form across plans
+
+Focus Email and press Save on the Mac sample form. Check the change to its status line. In separate plans, fill Name with Ada and save using a fresh ref, then do the same for Grace. Check after each press that the sample count went up by one and the status line shows the new name. Stop on a missing or uncertain result. These checks cover the sample form only. Verify actual files separately in TextEdit and Finder.
+
 ## Application menus and pending decisions
 
 On the Mac CI runner open a temporary TextEdit document. Preview and switch both ways between Wrap to Page and Wrap to Window. Send each command once. Require title_changed and check the opposite choice with a fresh menu read after each switch, with no approval and unchanged file contents. With a disposable browser in front, inspect that document’s Format menu and verify the browser stays in front. In the lab app check that a matching label still asks, and skip Quit after checking that the card describes all windows and unsaved work. In the input-isolated lab, also skip the logout shortcut and verify its distinct warning. Neither shortcut should be sent.

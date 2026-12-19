@@ -6229,7 +6229,10 @@ final class HandsSettle {
     init(pid: pid_t) { self.pid = pid }
 
     func begin() {
-        if observer == nil {
+        // The sample form serves Accessibility on this same main thread.
+        // As with menu tracking, do not subscribe the app to its own AX
+        // notifications. The bounded run-loop wait and readback still apply.
+        if pid != getpid(), observer == nil {
             var made: AXObserver?
             let callback: AXObserverCallback = { _, _, _, info in
                 guard let info else { return }
