@@ -2153,7 +2153,8 @@ package enum HandsLabHarness {
             return try await sink.next().string("context")
         }
         let blank = try await finishRead("scope_empty", query: "\u{200B}")
-        out["empty_scope"] = blank == "(nothing matches)"
+        // A final result always carries the safety notice, even with no matches.
+        out["empty_scope"] = blank == "(nothing matches)\n\n" + HandsRules.note
         let scoped = try await finishRead("scope_ready", query: "Far right")
         out["scoped_read"] = scoped.contains("Far right") && !scoped.contains("Final subject")
         sink.onEvent = { event in
