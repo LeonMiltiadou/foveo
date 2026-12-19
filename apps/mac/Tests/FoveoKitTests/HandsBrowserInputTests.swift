@@ -568,9 +568,11 @@ struct HandsBrowserInputTests {
         <script>
         // Keep the receipt local to this document. The original page getting
         // focus again cannot stand in for a navigation to the requested URL.
-        const loadNumber = Number(sessionStorage.loads || 0) + 1;
-        sessionStorage.loads = loadNumber;
+        // File URLs can have separate storage per URL. Count loads at
+        // each destination independently, even if they share storage.
         const view = !location.search ? 'initial' : location.search === '?view=orders' ? 'orders' : 'other';
+        const loadNumber = Number(sessionStorage.getItem(view) || 0) + 1;
+        sessionStorage.setItem(view, loadNumber);
         function record() {
           document.title = 'TEST_MARKERloaded' + loadNumber + '|' +
             (document.hasFocus() ? 'page' : 'away') + '|' + view;
@@ -671,7 +673,7 @@ struct HandsBrowserInputTests {
             try #require(ready, "Refusing Return without the exact local destination")
             try await sendOnce("return", key: "Enter")
             #expect(questions.value == 1)
-            try await check("loaded2|page|orders")
+            try await check("loaded1|page|orders")
         }
     }
 

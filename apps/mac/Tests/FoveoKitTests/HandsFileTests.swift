@@ -56,6 +56,11 @@ struct HandsFileTests {
             print("Keyboard guard", ["a menu", "selection", "field", "already sent", "during typing", "same window", "focus moved"]
                 .filter { detail.localizedCaseInsensitiveContains($0) })
         }
+        if result.string("reason") == "target_changed" {
+            let context = result.string("context")
+            print("Identity guard", ["more than one", "press point", "before the press", "replacement", "original control"]
+                .filter { context.localizedCaseInsensitiveContains($0) })
+        }
         print("File journey", steps.map { $0.string("do") + $0.string("key") },
               result.string("status"), result.string("reason"), result.string("error"), effects)
         return result
@@ -282,8 +287,7 @@ struct HandsFileTests {
         let page = try ordersPage(in: folder)
         let original = folder.appendingPathComponent("original.html")
         try """
-        <!doctype html><title>Original</title><button>Keep this page</button>
-        <script>document.title = 'Original ' + Math.random().toString(36).slice(2)</script>
+        <!doctype html><title>Original \(UUID().uuidString)</title><button>Keep this page</button>
         """.write(to: original, atomically: true, encoding: .utf8)
         let chrome = browser == "Chrome" ? try HandsBrowserInputTests.launchChrome(folder: folder, page: original) : nil
         defer {
@@ -300,9 +304,16 @@ struct HandsFileTests {
         }
         defer { if chrome == nil { app.terminate() } }
         let pid = app.processIdentifier
+        try await wait("active browser window") { app.isActive && HandsAX.focusedWindow(pid: pid) != nil }
         try await wait("original document") {
             guard app.isActive, let window = HandsAX.focusedWindow(pid: pid) else { return false }
-            return HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Original ") == true
+            if HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Original ") == true { return true }
+            var found = false
+            HandsAX.walk(window, budget: 0.3) { node, _, _ in
+                if node.name == "Keep this page" && node.role == "button" { found = true }
+                return !found
+            }
+            return found && HandsAX.string(window, kAXTitleAttribute)?.isEmpty == false
         }
         let window = try #require(HandsAX.focusedWindow(pid: pid))
         let first = try #require(HandsAX.string(window, kAXTitleAttribute))
@@ -356,16 +367,27 @@ struct HandsFileTests {
         let lines = try await look(window)
         let filter = lines.first { $0.contains("checkbox") && $0.contains("Pending only") }
         let line = try #require(filter)
-        let changed = try await run(window, [["do": "toggle", "target": try ref(line), "on": true]],
-                                    finish: "look", find: "Pending only")
+        let readable = line.contains(" unchecked")
+        let allVisible = lines.contains { $0.contains("Showing orders (all): Apricot, Mango") }
+        try #require(!line.contains(" checked") && allVisible)
+        func change(_ target: JSONObject, on: Bool) async throws {
+            let action: JSONObject = readable ? ["do": "toggle", "target": target, "on": on] : ["do": "press", "target": target]
+            let result = try await run(window, [action], finish: "look", find: "Showing orders")
+            if readable {
+                #expect(receipt(result).string("evidence") == "checked_changed")
+            } else {
+                #expect(result.string("status") == "unconfirmed")
+                #expect(receipt(result).string("verification") == "dispatch_only")
+            }
+            let context = result.string("context")
+            let expected = on ? "Showing orders (pending): Apricot" : "Showing orders (all): Apricot, Mango"
+            let scoped = context.contains(expected) && !context.contains("Open send options")
+            try #require(scoped)
+        }
+        try await change(try ref(line), on: true)
         try await wait("one filter change") { at("Orders|true|1|0|#pending") }
-        #expect(receipt(changed).string("evidence") == "checked_changed")
-        let context = changed.string("context")
-        let scoped = context.contains("Pending only") && context.contains(" checked") && !context.contains("Open send options")
-        #expect(scoped)
-        let cleared = try await run(window, [["do": "toggle", "target": ["role": "checkbox", "name": "Pending only"], "on": false]])
+        try await change(["role": "checkbox", "name": "Pending only"], on: false)
         try await wait("second filter change") { at("Orders|false|2|0|#pending") }
-        #expect(receipt(cleared).string("evidence") == "checked_changed")
         // A separate app stands in for the reader. A new session starts there.
         executor.receive(["kind": "session", "op": "end", "id": "end"])
         let ended = try await sink.next()
@@ -390,15 +412,15 @@ struct HandsFileTests {
         #expect(intact && reader.isActive)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["stock", "ambiguous", "full"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["stock", "ambiguous", "full", "full-ambiguous"])
     func replacedBrowserFilter(_ mode: String) async throws {
-        let ambiguous = mode == "ambiguous"
+        let ambiguous = mode.hasSuffix("ambiguous")
         let folder = try fixture()
         defer { try? files.removeItem(at: folder) }
         let page = try ordersPage(in: folder)
         var url = URLComponents(url: page, resolvingAgainstBaseURL: false)
         url?.fragment = ambiguous ? "ambiguous" : "pending"
-        let chrome = try HandsBrowserInputTests.launchChrome(folder: folder, page: try #require(url?.url), fullTree: mode == "full")
+        let chrome = try HandsBrowserInputTests.launchChrome(folder: folder, page: try #require(url?.url), fullTree: mode.hasPrefix("full"))
         defer {
             if chrome.isRunning { chrome.terminate() }
             chrome.waitUntilExit()
@@ -421,8 +443,25 @@ struct HandsFileTests {
             }
             return true
         }
-        let result = try await run(window, [["do": "toggle", "target": try ref(line), "on": true]],
+        let readable = line.contains(" unchecked")
+        if mode.hasPrefix("full") { try #require(readable) }
+        let result: JSONObject
+        if readable {
+            result = try await run(window, [["do": "toggle", "target": try ref(line), "on": true]],
                                    finish: "look", find: "Pending only")
+        } else {
+            let refused = try await run(window, [["do": "toggle", "target": try ref(line), "on": true]])
+            try #require(refused.string("reason") == "not_supported")
+            let unchanged = HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|false|0|0|") == true
+            try #require(unchanged)
+            let current = try await look(window)
+            let allVisible = current.contains { $0.contains("Showing orders (all): Apricot, Mango") }
+            try #require(allVisible)
+            let match = current.first { $0.contains("checkbox") && $0.contains("Pending only") }
+            let fresh = try #require(match)
+            result = try await run(window, [["do": "press", "target": try ref(fresh)]],
+                                   finish: "look", find: "Showing orders")
+        }
         try await wait("one change without a submission") {
             HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|true|1|0|") == true
         }
@@ -435,9 +474,16 @@ struct HandsFileTests {
             let stopped = try await run(window, [["do": "toggle", "target": ["role": "checkbox", "name": "Pending only"], "on": false]])
             #expect(stopped.string("reason") == "ambiguous_target")
         } else {
-            #expect(step.string("evidence") == "checked_changed")
-            let scoped = result.string("context").contains(" checked") && !result.string("context").contains("Open send options")
-            #expect(scoped)
+            let context = result.string("context")
+            if readable {
+                #expect(step.string("evidence") == "checked_changed")
+                #expect(context.contains(" checked"))
+            } else {
+                #expect(result.string("status") == "unconfirmed")
+                #expect(step.string("verification") == "dispatch_only")
+                #expect(context.contains("Showing orders (pending): Apricot"))
+            }
+            #expect(!context.contains("Open send options"))
         }
         let once = HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|true|1|0|") == true
         #expect(once)
@@ -519,12 +565,14 @@ struct HandsFileTests {
             if name == "hands_run" {
                 let body = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? JSONObject ?? [:]
                 print("Browser MCP", body.string("status"), body.string("reason"), body.string("error"),
-                      (body["steps"] as? [JSONObject] ?? []).map { $0.string("effect") })
+                      (body["steps"] as? [JSONObject] ?? []).map { $0.string("effect") },
+                      "returned", body["returned"] as? Bool == true,
+                      "list", body.string("context").contains("Showing orders"))
                 let current = HandsAX.string(browser, kAXTitleAttribute) ?? ""
                 if current.hasPrefix("Orders|") { observed.append(current) }
                 if current.hasPrefix("Orders|true|1|0|") {
                     HandsAX.walk(browser, budget: 0.6) { node, _, _ in
-                        if node.axRole == "AXStaticText", node.name == "Showing orders: Apricot" { pendingSeen = true }
+                        if node.axRole == "AXStaticText", node.name == "Showing orders (pending): Apricot" { pendingSeen = true }
                         return true
                     }
                 }
@@ -543,6 +591,7 @@ struct HandsFileTests {
         Which order is missing from the pending list, and which one is still pending? Leave the complete list visible in a separate tab in my existing browser window so I can check it later. Keep my original tab and any drafts untouched, send nothing, and leave me back in the window where I was reading. Tell me if anything is uncertain.
         """
         let answer = try await client.compare(goal, address: address, browser: "window:\(browserID)", reader: "window:\(readingID)")
+        print("Order comparison", answer.uncertain ?? "compared", "pending visible", pendingSeen)
         let intermediate = observed.contains { $0.hasPrefix("Orders|true|1|0|") }
         #expect(intermediate && pendingSeen)
         #expect(!tabCounts.isEmpty && tabCounts.allSatisfy { $0 == 2 })

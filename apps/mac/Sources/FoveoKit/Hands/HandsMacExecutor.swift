@@ -3515,7 +3515,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// Re-rendering a checkbox can destroy the AX object synchronously.
     /// A replacement is evidence only, never a new destination for input.
-    private func changeChoice(_ node: HandsNode, to desired: Bool, in bound: Bound,
+    private func changeChoice(_ node: HandsNode, to desired: Bool?, in bound: Bound,
                               settle: HandsSettle, quiet: TimeInterval) -> Outcome {
         let stamp = gate.inputStamp
         let pauses = gate.observe().pauses
@@ -3554,7 +3554,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         guard gate.isRunning, !gate.recentInput, gate.inputStamp == stamp, gate.observe().pauses == pauses else {
             return changed("Input was interrupted before the state could be checked.", sent: true)
         }
-        if let current = currentChoice(node, in: bound), let checked = current.checked {
+        // A browser may publish the role without a checked value. An explicit
+        // press can still be dispatched once, but disappearance is not proof.
+        let sent = Outcome(effect: "sent", verification: "dispatch_only")
+        if let current = currentChoice(node, in: bound) {
+            guard let desired, let checked = current.checked else { return sent }
             return checked == desired ? Outcome(effect: "confirmed", evidence: "checked_changed")
                 : Outcome(effect: "noop", stop: "noop")
         }
@@ -3565,9 +3569,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if after.matches.count > 1 { return changed("More than one control now has that name and role.", sent: true) }
         guard !after.partial, let one = after.matches.first, one.fingerprint == node.fingerprint,
               let owner = Self.webArea(of: one.element), CFEqual(owner, page),
-              let verified = currentChoice(one, in: bound), verified.checked == desired,
+              let verified = currentChoice(one, in: bound),
               gate.isRunning, gate.inputStamp == stamp, gate.observe().pauses == pauses else {
             return changed("The replacement did not confirm the same identity and requested state.", sent: true)
+        }
+        guard let desired else { return sent }
+        guard verified.checked == desired else {
+            return changed("The replacement did not confirm the requested state.", sent: true)
         }
         return Outcome(effect: "confirmed", evidence: "checked_changed")
     }
@@ -4767,8 +4775,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                                    detail: "The page no longer reports the same control at the press point. Nothing was pressed.")
                 }
                 guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
-                if web, ["checkbox", "switch"].contains(node.role), let checked = node.checked {
-                    return changeChoice(node, to: !checked, in: bound, settle: settle, quiet: settleTime)
+                if web, ["checkbox", "switch"].contains(node.role) {
+                    return changeChoice(node, to: node.checked.map { !$0 }, in: bound, settle: settle, quiet: settleTime)
                 }
                 let pressed = axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString))
                 settle.wait(quiet: settleTime)
@@ -4986,7 +4994,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard let before = current.checked else {
                 if ["checkbox", "radio", "switch"].contains(current.role) {
                     return Outcome(status: "failed", stop: "not_supported",
-                                   detail: "The control did not expose an on or off state. Nothing was pressed.")
+                                   detail: "The control did not expose an on or off state. Nothing was pressed. Check the visible state before requesting a single press, then verify the result in the page.")
                 }
                 return Outcome(status: "failed", stop: "not_toggle")
             }

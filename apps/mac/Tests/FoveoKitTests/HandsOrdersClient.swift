@@ -21,8 +21,8 @@ struct HandsOrdersClient {
             answer.uncertain = "No safe destination"
             return answer
         }
-        let label = "Showing orders: "
-        func orders(_ text: String) -> Set<String>? {
+        func orders(_ text: String, pending: Bool) -> Set<String>? {
+            let label = pending ? "Showing orders (pending): " : "Showing orders (all): "
             let lines = text.components(separatedBy: "\n").filter { $0.contains(label) }
             guard lines.count == 1, let line = lines.first, let range = line.range(of: label),
                   let end = line[range.upperBound...].firstIndex(of: "\"") else { return nil }
@@ -61,34 +61,42 @@ struct HandsOrdersClient {
         }
         let filter: JSONObject = ["role": "checkbox", "name": "Pending only"]
         let page = try await run("Read the complete list", [key("Enter"), ["do": "wait", "until": filter, "ms": 3000]], read: true)
-        guard receipts(page).last?.string("status") == "ok", let all = orders(page.string("context")) else {
+        guard receipts(page).last?.string("status") == "ok", let all = orders(page.string("context"), pending: false) else {
             answer.uncertain = "Complete list unavailable"
             return answer
         }
-        let visible = try await tool("hands_look", ["target": browser, "find": "Pending only"])
-        let options = visible.components(separatedBy: "\n").filter { $0.contains("checkbox") && $0.contains("Pending only") }
-        guard options.count == 1, options[0].contains(" unchecked") else {
-            answer.uncertain = "Filter unavailable or ambiguous"
-            return answer
+        // A visible list label establishes which view is active even when
+        // the browser does not publish an AX value for the checkbox.
+        func change(pending: Bool) async throws -> Set<String>? {
+            let visible = try await tool("hands_look", ["target": browser, "find": "Pending only"])
+            let options = visible.components(separatedBy: "\n").filter { $0.contains("checkbox") && $0.contains("Pending only") }
+            guard options.count == 1, !options[0].contains(pending ? " checked" : " unchecked") else { return nil }
+            let readable = options[0].contains(pending ? " unchecked" : " checked")
+            let step: JSONObject = readable ? ["do": "toggle", "target": filter, "on": pending]
+                                            : ["do": "press", "target": filter]
+            let result = try await run(pending ? "Read pending orders" : "Restore the complete list", [step], read: true)
+            guard let receipt = receipts(result).first, receipt.string("status") == "ok" else { return nil }
+            if readable {
+                guard receipt.string("evidence") == "checked_changed" else { return nil }
+            } else {
+                guard result.string("status") == "unconfirmed", receipt.string("effect") == "sent",
+                      receipt.string("verification") == "dispatch_only" else { return nil }
+            }
+            guard result["returned"] as? Bool == true else { return nil }
+            return orders(result.string("context"), pending: pending)
         }
-        func toggle(_ on: Bool) async throws -> JSONObject {
-            try await run(on ? "Read pending orders" : "Restore the complete list",
-                          [["do": "toggle", "target": filter, "on": on]], read: true)
-        }
-        let filtered = try await toggle(true)
-        guard filtered.string("status") == "done", let pending = orders(filtered.string("context")),
-              pending.isSubset(of: all) else {
+        guard let pending = try await change(pending: true), pending.isSubset(of: all), pending != all else {
             answer.uncertain = "Pending filter not confirmed"
             return answer
         }
         answer.pending = pending
         answer.missing = all.subtracting(pending)
-        let restored = try await toggle(false)
-        if restored.string("status") != "done" || orders(restored.string("context")) != all {
+        let restored = try await change(pending: false)
+        if restored != all {
             answer.uncertain = "Full list not confirmed"
         } else {
             let inFront = try await readingWindowIsActive()
-            if restored["returned"] as? Bool != true || !inFront { answer.uncertain = "Return to reader not confirmed" }
+            if !inFront { answer.uncertain = "Return to reader not confirmed" }
         }
         return answer
     }
