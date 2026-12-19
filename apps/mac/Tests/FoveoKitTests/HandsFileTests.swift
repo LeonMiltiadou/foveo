@@ -226,8 +226,9 @@ struct HandsFileTests {
         let opened = try await run(seed, [key("Meta+n")])
         // A plan can return focus to the previous document for reading.
         // Use the window it actually opened, never whichever document has focus.
-        let target = try #require((opened["steps"] as? [JSONObject])?.first?["target"] as? String)
-        let number = try #require(UInt32(target.dropFirst("window:".count)))
+        let documentTarget = try #require((opened["steps"] as? [JSONObject])?.first?["target"] as? String)
+        try #require(documentTarget.hasPrefix("window:"))
+        let number = try #require(UInt32(documentTarget.dropFirst("window:".count)))
         let document = try #require(HandsWindows.element(for: number, pid: pid))
         try #require(!CFEqual(document, seed) && HandsAX.windowID(document) == number)
         let sample = "Sample 123"
@@ -258,11 +259,11 @@ struct HandsFileTests {
         #expect(lines.contains { $0.contains("button \"Save\"") })
         #expect(lines.contains { $0.contains("button \"Cancel\"") })
         let field = try #require(lines.first { $0.contains("textbox") && $0.contains("focused") })
-        let target = try ref(field)
+        let nameField = try ref(field)
         if action == "escape" {
             try await run(document, [key("Meta+a"), ["do": "type", "text": "SampleName"]])
         } else {
-            try await run(document, [["do": "fill", "target": target, "text": "SampleName"]])
+            try await run(document, [["do": "fill", "target": nameField, "text": "SampleName"]])
         }
         try await wait { HandsAX.focusedElement(pid: pid).flatMap { HandsAX.string($0, kAXValueAttribute) } == "SampleName" }
         let cancel = action == "cancel" || action == "escape"
