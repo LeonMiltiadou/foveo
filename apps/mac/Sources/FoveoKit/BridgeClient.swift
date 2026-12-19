@@ -74,9 +74,12 @@ struct BridgeReceipt: Decodable, Equatable {
 }
 
 extension BridgeClient {
-    private func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = [], body: Data? = nil, missing: T? = nil) async throws -> T {
+    private func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = [], body: Data? = nil,
+                                     missing: T? = nil, timeout: TimeInterval? = nil) async throws -> T {
         let result: (Data, URLResponse)
-        do { result = try await Self.session.data(for: request(path, query: query, body: body)) }
+        var call = request(path, query: query, body: body)
+        if let timeout { call.timeoutInterval = timeout }
+        do { result = try await Self.session.data(for: call) }
         catch { throw BridgeError.unreachable }
         switch (result.1 as? HTTPURLResponse)?.statusCode {
         case 200, 201:
@@ -265,16 +268,45 @@ struct PairLink {
 }
 
 extension BridgeClient {
-    func browserPairURL() async throws -> URL {
+    func browserPairURL() async throws -> URL { try await browserLink().url }
+
+    func browserLink() async throws -> (url: URL, receipt: String?) {
         if Self.local(base) { try await verifyLocalBridge() }
-        struct Pair: Decodable { let nonce: String }
-        let pair: Pair = try await fetch("pair/create", body: Data("{}".utf8))
+        struct Pair: Decodable { let nonce: String; let browserReceipt: String? }
+        let pair: Pair = try await fetch("pair/create", body: Data(#"{"browser":true}"#.utf8))
         guard pair.nonce.range(of: "^[a-fA-F0-9]{16,128}$", options: .regularExpression) != nil,
               var parts = URLComponents(url: base.appendingPathComponent("pair"), resolvingAgainstBaseURL: false)
         else { throw BridgeError.rejected }
         parts.fragment = pair.nonce
         guard let url = parts.url else { throw BridgeError.address }
-        return url
+        let receipt = pair.browserReceipt.flatMap { UUID(uuidString: $0)?.uuidString.lowercased() }
+        return (url, receipt)
+    }
+
+    func browserStatus(_ receipt: String) async throws -> BrowserStatus {
+        if Self.local(base) { try await verifyLocalBridge() }
+        struct Reply: Decodable {
+            let ok: Bool
+            let state: String
+            var receivedAtMs: Int64?
+            var batchId: String?
+        }
+        let data = try JSONEncoder().encode(["browserReceipt": receipt])
+        let reply: Reply = try await fetch("pair/status", body: data, missing: Reply(ok: false, state: "unsupported"), timeout: 4)
+        guard reply.ok else { return .unavailable }
+        switch reply.state {
+        case "pending": return .pending
+        case "redeemed": return .redeemed
+        case "verified": return .verified
+        case "sent":
+            guard let timestamp = reply.receivedAtMs, timestamp > 0,
+                  let batch = reply.batchId, batch.first == "#",
+                  let number = Int(batch.dropFirst()), number > 0,
+                  batch == "#\(number)" else { return .unavailable }
+            return .sent(batch, Date(timeIntervalSince1970: Double(timestamp) / 1000))
+        case "missing": return .missing
+        default: return .unavailable
+        }
     }
 
     /// A single-use Connect link for Foveo for Chrome's Hands, minted by the hub on this Mac. Opening it turns

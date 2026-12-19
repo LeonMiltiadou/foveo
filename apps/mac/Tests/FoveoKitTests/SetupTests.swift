@@ -183,22 +183,156 @@ struct SetupTests {
         defaults.set(BridgeSettings.defaultURL, forKey: "chrome.pairedHub")
         let reopened = try connectionLabels(defaults)
         #expect(reopened.contains("Browser Extension"))
-        #expect(reopened.contains { $0.contains("Last pairing link") })
-        #expect(!reopened.contains { $0.contains("Pair Again") || $0.contains("Pair Browser") || $0.contains("Paired with") })
+        #expect(reopened.contains { $0.contains("Browser not verified") })
+        #expect(reopened.contains("Pair Browser"))
+        #expect(reopened.contains("Copy Link"))
+        #expect(reopened.contains("Check"))
 
         let switched = try connectionLabels(defaults, hub: "https://studio.example.test")
         #expect(switched.contains("Pair Browser"))
         #expect(switched.contains { $0.contains("Last link was for This Mac") })
     }
 
-    private func connectionLabels(_ defaults: UserDefaults, hub: String = BridgeSettings.defaultURL) throws -> [String] {
-        let setup = BridgeSetup(saved: hub)
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(2)))
+    func browserDeliveryInSettings() async throws {
+        Outside.makeInert()
+        let inbox = try await TestInbox()
+        defer { inbox.hub.stop() }
+        let preferences = try TestPreferences.make()
+        defer { preferences.remove() }
+        let defaults = preferences.defaults
+        let setup = BridgeSetup(saved: inbox.url.absoluteString)
+        setup.connected = true
+        setup.client = inbox.client
+        var opened: URL?
+        await setup.pairBrowser(defaults: defaults) { opened = $0; return true }
+        guard let link = opened, link.host == "127.0.0.1" else {
+            Issue.record("No local browser link")
+            return
+        }
+        let record = try #require(defaults.string(forKey: BrowserLink.key))
+        await setup.browser.refresh(hub: setup.saved, record: record, client: inbox.client)
+        let pending = try connectionLabels(defaults, hub: setup.saved, using: setup, proof: "pending")
+        #expect(pending.contains { $0.contains("Waiting for browser") })
+        // Preserve the original receipt while another profile's invitation remains unused.
+        let copied = try TestPreferences.make()
+        defer { copied.remove() }
+        await setup.copyPairLink(defaults: copied.defaults) { _ in true }
+        let unused = try #require(copied.defaults.string(forKey: BrowserLink.key))
+        let legacy = try await inbox.call("pair/create", [:], status: 201)
+        let other = try await TestInbox()
+        defer { other.hub.stop() }
+        let elsewhere = try await other.client.browserLink()
+        let invitations = [link.absoluteString, legacy.string("pairUrl"), elsewhere.url.absoluteString]
+        let process = Process()
+        process.currentDirectoryURL = DevApp.root.appendingPathComponent("../..").standardizedFileURL
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["node", "--experimental-strip-types", "tests/e2e/native-browser.mjs"]
+        process.environment = ProcessInfo.processInfo.environment.merging(["FOVEO_E2E_HEADLESS": "1"]) { _, new in new }
+        let input = Pipe()
+        process.standardInput = input
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        input.fileHandleForWriting.write(try JSONEncoder().encode(invitations))
+        try input.fileHandleForWriting.close()
+        let until = Date().addingTimeInterval(90)
+        while process.isRunning && Date() < until { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(!process.isRunning)
+        try #require(process.terminationStatus == 0)
+        try await verifyBooking(inbox, other: other)
+        await setup.browser.refresh(hub: setup.saved, record: unused, client: inbox.client)
+        #expect(setup.browser.status(hub: setup.saved, record: unused, online: true) == .pending)
+        #expect(setup.browser.status(hub: setup.saved, record: setup.saved, online: true) == .unavailable)
+        setup.clearBrowserNotice()
+        let result = try await inbox.tool("get_pins", ["batchId": "#1", "includeScreenshot": true])
+        let content = try #require(result["content"] as? [JSONObject])
+        let noted = content.contains { $0.string("text").contains("Move the plan button beside its heading") }
+        let marked = content.contains { $0.string("type") == "image" && $0.string("data").count > 5000 }
+        try #require(noted && marked)
+        print("Browser delivery verified through native MCP")
+        let receipt = try #require(BrowserLink.read(record)?.receipt)
+        let wire = try await inbox.call("pair/status", ["browserReceipt": receipt])
+        #expect(wire.string("state") == "sent")
+        #expect(wire.string("batchId") == "#1")
+        #expect(wire["receivedAtMs"] is NSNumber)
+        let decoded = try await inbox.client.browserStatus(receipt)
+        if case .sent("#1", let date) = decoded {
+            #expect(abs(date.timeIntervalSinceNow) < 120)
+        } else {
+            Issue.record("Unexpected delivery state: \(decoded.title)")
+        }
+        await setup.browser.refresh(hub: setup.saved, record: record, client: inbox.client)
+        let labels = try connectionLabels(defaults, hub: setup.saved, using: setup, proof: "delivered")
+        #expect(labels.contains { $0.contains("Browser pin received") })
+
+        let activity = InboxActivity()
+        activity.destination = setup.saved
+        activity.online = true
+        await activity.browser.refresh(hub: setup.saved, record: record, client: inbox.client)
+        let status = activity.browser.status(hub: setup.saved, record: record, online: activity.online)
+        guard case .sent("#1", _) = status else {
+            Issue.record("Studio did not find the browser batch after reopening")
+            return
+        }
+        let card = HubCard(status: HubStatus(activity), browser: status)
+            .frame(width: StudioRail.width - 20)
+        let studio = try renderLabels(card, size: CGSize(width: StudioRail.width, height: 150), proof: "studio")
+        #expect(studio.joined(separator: " ").contains("Browser pin received"))
+    }
+
+    private func verifyBooking(_ inbox: TestInbox, other: TestInbox) async throws {
+        let expected = try await inbox.client.batches()
+        let elsewhere = try await other.client.batches()
+        #expect(expected.count == 2 && expected.allSatisfy { $0.pinCount == 1 })
+        #expect(elsewhere.isEmpty)
+        let localDevices = try await inbox.call("devices")
+        let otherDevices = try await other.call("devices")
+        #expect((localDevices["devices"] as? [JSONObject])?.count == 2)
+        #expect((otherDevices["devices"] as? [JSONObject])?.count == 1)
+
+        let result = try await inbox.tool("get_pins", ["batchId": "#2", "includeScreenshot": true])
+        let info = try #require(result["structuredContent"] as? JSONObject)
+        let pins = try #require(info["pins"] as? [JSONObject])
+        try #require(pins.count == 1)
+        #expect(pins[0].string("note") == "Show the time zone here")
+        let element = try #require(pins[0]["element"] as? JSONObject)
+        #expect(element.string("selector") == "#choose")
+        #expect(element.string("text") == "Choose a time")
+        let content = try #require(result["content"] as? [JSONObject])
+        let images = content.filter { $0.string("mimeType") == "image/png" }
+        try #require(images.count == 1)
+        let data = try #require(Data(base64Encoded: images[0].string("data")))
+        let png = try #require(NSBitmapImageRep(data: data))
+        try #require(png.pixelsWide >= 800 && png.pixelsHigh >= 500)
+        // The unmarked fixture contains only white, black and blue. Check for the
+        // numbered coral marker at the chosen point on the blue button.
+        var coral = 0
+        for y in 155...181 {
+            for x in 155...181 {
+                let px = x * png.pixelsWide / 1280
+                let py = y * png.pixelsHigh / 820
+                guard let color = png.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) else { continue }
+                if color.redComponent > 0.75 && color.greenComponent < 0.5 && color.blueComponent < 0.5 { coral += 1 }
+            }
+        }
+        #expect(coral > 100)
+    }
+
+    private func connectionLabels(_ defaults: UserDefaults, hub: String = BridgeSettings.defaultURL,
+                                  using model: BridgeSetup? = nil, proof: String? = nil) throws -> [String] {
+        let setup = model ?? BridgeSetup(saved: hub)
         setup.connected = true
         if setup.usingLocal { setup.status = "Ready on this Mac" }
 
-        let size = CGSize(width: 494, height: 500)
-        let host = NSHostingView(rootView: BridgeSettingsView(setup: setup)
-            .defaultAppStorage(defaults)
+        let view = BridgeSettingsView(setup: setup).defaultAppStorage(defaults)
+        return try renderLabels(view, size: CGSize(width: 494, height: 600), proof: proof)
+    }
+
+    private func renderLabels(_ view: some View, size: CGSize, proof: String?) throws -> [String] {
+        let host = NSHostingView(rootView: view
             .frame(width: size.width, height: size.height)
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.displayScale, 2))
@@ -214,6 +348,10 @@ struct SetupTests {
         rep.size = size
         host.cacheDisplay(in: CGRect(origin: .zero, size: size), to: rep)
         let cgImage = try #require(rep.cgImage)
+        if let proof, let output = ProcessInfo.processInfo.environment["FOVEO_INBOX_PROOFS"] {
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: output).appendingPathComponent("browser-\(proof).png"))
+        }
 
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate

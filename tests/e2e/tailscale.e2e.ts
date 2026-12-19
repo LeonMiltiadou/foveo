@@ -1,3 +1,6 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { sendBrowserNote } from './browser-inbox.js';
 import { once } from 'node:events';
 import http from 'node:http';
 import https from 'node:https';
@@ -50,7 +53,12 @@ async function startTailnet(trustedLogin?: string) {
   local.listen(socket);
   await once(local, 'listening');
   const storeDir = join(home, 'store');
-  const daemon = await startBuiltDaemon({ homeDir: home, storeDir, port, tailscaleSocket: socket, trustedLogin });
+  const start = () => startBuiltDaemon({ homeDir: home, storeDir, port, tailscaleSocket: socket, trustedLogin });
+  const daemon = await start();
+  const restart = async () => {
+    await daemon.stop();
+    Object.assign(daemon, await start());
+  };
   const env = { HOME: home, USERPROFILE: home, FOVEO_DIR: storeDir, FOVEO_PORT: String(port) };
   const pair = (extra: Record<string, string> = {}, label?: string) =>
     fetch(daemon.baseUrl + '/pair/tailscale', {
@@ -67,7 +75,7 @@ async function startTailnet(trustedLogin?: string) {
     local.close();
     removeDirSafe(home);
   };
-  return { home, daemon, local, env, url, headers, pair, identify, peer, profile, handler, config, authority, externalPort, close };
+  return { home, daemon, restart, local, env, url, headers, pair, identify, peer, profile, handler, config, authority, externalPort, close };
 }
 
 test('Serve issues a scoped device, accepts a capture and honors CLI revocation immediately', async () => {
@@ -254,6 +262,105 @@ test('Chrome connects in one click through HTTPS and falls back when Serve denie
     await browser.close();
     proxy.close();
     await app.close();
+    await close();
+  }
+});
+
+test('a remote Inbox distinguishes a copied link from browser delivery after restart', async () => {
+  test.setTimeout(90_000);
+  const { home, daemon, headers, url, pair, restart, externalPort, close } = await startTailnet();
+  const { tls, fingerprint } = testCertificate(home);
+  let redemptions = 0;
+  let offline = false;
+  const proxy = https.createServer(tls, (req, res) => {
+    if (req.url === '/pair/redeem') redemptions++;
+    if (offline) return res.destroy();
+    const upstream = http.request(daemon.baseUrl + req.url, {
+      method: req.method, headers: { ...req.headers, ...headers },
+    }, reply => {
+      res.writeHead(reply.statusCode!, reply.headers);
+      reply.pipe(res);
+    });
+    upstream.on('error', () => res.destroy());
+    req.pipe(upstream);
+  });
+  proxy.listen(externalPort, '127.0.0.1');
+  await once(proxy, 'listening');
+  const app = await startSampleAppServer();
+  const profile = join(home, 'disposable');
+  let browser = await launchChromiumWithExtension(profile, 1, fingerprint);
+  const agent = new Client({ name: 'Inbox reader', version: '1' });
+  try {
+    const token = (await (await pair()).json()).token;
+    expect(Boolean(token && token !== daemon.token)).toBe(true);
+    const post = async (path: string, body: unknown, auth = token) => {
+      const response = await fetch(daemon.baseUrl + path, { method: 'POST',
+        headers: { 'X-Foveo-Token': auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      return response.json();
+    };
+    const create = () => post('/pair/create', { browser: true });
+    const copied = await create();
+    const opened = await create();
+    await agent.connect(new StreamableHTTPClientTransport(new URL(daemon.baseUrl + '/mcp'), {
+      requestInit: { headers: { Authorization: 'Bearer ' + token } },
+    }));
+    const first = 'Align this invoice with the blue heading';
+    const second = 'Leave a margin for the printed copy';
+    await sendBrowserNote(browser, app.url, url, first, url + '/pair#' + opened.nonce);
+    await browser.close();
+    browser = await launchChromiumWithExtension(profile, 1, fingerprint);
+    await sendBrowserNote(browser, app.url, url, second);
+    expect(redemptions).toBe(1);
+    for (const [index, note] of [first, second].entries()) {
+      const reply = await agent.callTool({ name: 'get_pins', arguments: { batchId: '#' + (index + 1), includeScreenshot: true } });
+      const parts = reply.content as Array<{ type: string; text?: string; data?: string }>;
+      expect(parts.some(p => p.type === 'text' && p.text?.includes(note))).toBe(true);
+      expect(parts.some(p => p.type === 'image' && (p.data?.length ?? 0) > 5000)).toBe(true);
+    }
+    const status = (link: { browserReceipt: string }, auth = token) =>
+      post('/pair/status', { browserReceipt: link.browserReceipt }, auth);
+    const delivered = await status(opened);
+    expect(delivered).toMatchObject({ state: 'sent', batchId: '#2' });
+    expect(Math.abs(delivered.receivedAtMs - Date.now())).toBeLessThan(90_000);
+    expect((await status(copied)).state).toBe('pending');
+    await sendBrowserNote(browser, app.url, url, 'This must stay offline', undefined, () => { offline = true; });
+    const check = await browser.context.newPage();
+    await check.goto('chrome-extension://' + browser.extensionId + '/popup.html');
+    await expect(check.locator('#status-badge')).toHaveText('Hub offline');
+    offline = false;
+    await agent.close();
+    await restart();
+    await check.reload();
+    await expect(check.locator('#status-badge')).toHaveText('Hub ready');
+    await check.close();
+    expect(await status(opened)).toEqual(delivered);
+    expect((await status(copied)).state).toBe('missing');
+    const wrong = await startBuiltDaemon({ homeDir: home, storeDir: join(home, 'elsewhere'), port: await getFreePort() });
+    try {
+      const wrongHeaders = { 'X-Foveo-Token': wrong.token };
+      const reply = await fetch(wrong.baseUrl + '/pair/status', { method: 'POST', headers: wrongHeaders,
+        body: JSON.stringify({ browserReceipt: opened.browserReceipt }) });
+      expect((await reply.json()).state).toBe('missing');
+      const pins = await fetch(wrong.baseUrl + '/pins', { headers: wrongHeaders });
+      expect(pins.ok).toBe(true);
+      expect(await pins.text()).not.toContain(first);
+    } finally { await wrong.stop(); }
+    expect((await status(opened, (await (await pair()).json()).token)).state).toBe('missing');
+    const admin = { 'X-Foveo-Token': daemon.token };
+    const list = await (await fetch(daemon.baseUrl + '/devices', { headers: admin })).json();
+    const devices = list.devices.filter((d: { label: string }) => d.label === 'Browser');
+    expect(devices.length).toBe(1);
+    expect((await fetch(daemon.baseUrl + '/devices/' + devices[0].id, { method: 'DELETE', headers: admin })).ok).toBe(true);
+    expect((await status(opened)).state).toBe('missing');
+    const popup = await browser.context.newPage();
+    await popup.goto('chrome-extension://' + browser.extensionId + '/popup.html');
+    await expect(popup.locator('#status-badge')).toHaveText('Pair again');
+    expect(redemptions).toBe(1);
+  } finally {
+    await agent.close();
+    await browser.close();
+    await app.close();
+    proxy.close();
     await close();
   }
 });

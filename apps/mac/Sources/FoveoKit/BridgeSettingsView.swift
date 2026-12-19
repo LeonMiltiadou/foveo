@@ -25,8 +25,10 @@ struct BridgeControls: View {
     @Bindable var setup: BridgeSetup
     @AppStorage(BridgeSettings.urlKey) private var savedAddress = BridgeSettings.defaultURL
 
+    @Environment(InboxActivity.self) private var studio: InboxActivity?
     @AppStorage(BrowserLink.key) private var lastBrowserLink: String?
     @State private var refreshID = 0
+    @State private var checkedDestination: String?
     @FocusState private var codeFocused: Bool
 
     var body: some View {
@@ -260,70 +262,88 @@ struct BridgeControls: View {
 
     private static let extensionInstallURL = URL(string: "https://usefoveo.com/#install")!
 
-    /// What the Browser card says about the browser extension and this Mac's Hub.
-    static func browserStatus(_ history: BrowserLink.History, hub: String) -> String {
-        switch history {
-        case .noLink: "Pin live web pages into the same Inbox."
-        case .sameHub: "Last pairing link was for \(hub)."
-        case .otherHub(let other): "Last link was for \(other). Pair here to use \(hub)."
-        }
+    private var browser: BrowserCheck { studio?.browser ?? setup.browser }
+
+    private func checkBrowser() async {
+        guard !Outside.isInert, !Task.isCancelled, setup.connected,
+              BrowserLink.read(lastBrowserLink)?.receipt != nil,
+              let active = try? setup.client ?? BridgeSettings.client() else { return }
+        await browser.refresh(hub: setup.saved, record: lastBrowserLink, client: active)
     }
 
     private var browserSection: some View {
-        let hub = setup.usingLocal ? "This Mac" : (setup.activeRemoteHost.map(InboxActivity.displayHost) ?? "your Hub")
-        let history = BrowserLink.history(current: setup.saved, lastLink: lastBrowserLink)
-        let drifted: Bool = if case .otherHub = history { true } else { false }
+        let hub = setup.usingLocal ? "This Mac" : BrowserLink.address(setup.saved)
+        let online = studio.map { $0.destination == setup.saved && $0.online } ?? setup.connected
+        let status = browser.status(hub: setup.saved, record: lastBrowserLink, online: online)
         return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
+            HStack {
                 SectionLabel("Browser")
-                Text("· pin live web pages into the same Inbox").font(.system(size: 12)).foregroundStyle(MacChrome.faint)
+                Spacer()
+                Button("Get the Extension") {
+                    if Outside.allows("open-extension-link") { NSWorkspace.shared.open(Self.extensionInstallURL) }
+                }
+                .buttonStyle(.link).font(.system(size: 12))
             }
             .padding(.horizontal, 4)
             card {
-            HStack(spacing: 12) {
-                machineIcon("globe", active: false)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Browser Extension").font(.system(size: 13, weight: .medium))
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        if drifted {
-                            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
-                                .foregroundStyle(MacChrome.coralText)
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 10) {
+                        machineIcon("globe", active: status.linked)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Browser Extension").font(.system(size: 13, weight: .medium))
+                            Text(status.title).font(.system(size: 12, weight: .medium))
                         }
-                        Text(Self.browserStatus(history, hub: hub))
-                            .font(.system(size: 11.5)).foregroundStyle(drifted ? MacChrome.coralText : FoveoTheme.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button("Check") {
+                            let address = setup.saved
+                            checkedDestination = address
+                            Task {
+                                await setup.refresh()
+                                guard setup.connected, address == setup.saved else { return }
+                                await checkBrowser()
+                            }
+                        }
+                        .buttonStyle(StudioButton(small: true))
                     }
-                }
-                Spacer(minLength: 8)
-                if history != .sameHub {
-                    pairButton
-                        .buttonStyle(StudioButton(primary: true, small: true))
-                        .help("Opens a one-time pairing link for \(hub) in your default browser")
-                }
-                Menu {
-                    if history == .sameHub { pairButton }
-                    Button("Copy Pairing Link") { Task { await setup.copyPairLink() } }
-                        .disabled(!setup.connected)
-                    Button("Get the Extension") {
-                        if Outside.allows("open-extension-link") {
-                            NSWorkspace.shared.open(Self.extensionInstallURL)
+                    Text(status.detail(hub)).font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if checkedDestination == setup.saved {
+                        Hairline()
+                        Text("In the extension, open Settings → Advanced. Compare Bridge URL with this address. If they differ, use Copy to keep your note.")
+                            .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Text(verbatim: BrowserLink.address(setup.saved))
+                                .font(MacChrome.mono).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Button("Hide address") { checkedDestination = nil }
+                                .buttonStyle(.link).font(.system(size: 11))
                         }
                     }
-                } label: {
-                    Image(systemName: "ellipsis").foregroundStyle(FoveoTheme.secondary).frame(width: 24, height: 24)
+                    HStack(spacing: 8) {
+                        Button("Pair Browser") { Task { await setup.pairBrowser() } }
+                            .buttonStyle(StudioButton(primary: status == .unknown, small: true))
+                            .disabled(!setup.connected)
+                            .help("Opens a one-time link for \(hub) in your default browser")
+                        Button("Copy Link") { Task { await setup.copyPairLink() } }
+                            .disabled(!setup.connected)
+                            .help("Copy a five-minute link for another browser profile")
+                        Spacer(minLength: 0)
+                        Button("Open Inbox") {
+                            if Outside.allows("open-inbox") { FoveoStudioWindow.show(.inbox) }
+                        }
+                    }
+                    .buttonStyle(StudioButton(small: true))
                 }
-                .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-                .help("More browser options")
-                .accessibilityLabel("More browser options")
-            }
-            .padding(.horizontal, 14).padding(.vertical, 10)
+                .padding(.horizontal, 14).padding(.vertical, 11)
             }
         }
-    }
-
-    private var pairButton: some View {
-        Button("Pair Browser") { Task { await setup.pairBrowser() } }
-            .disabled(!setup.connected)
+        .task(id: [setup.saved, lastBrowserLink ?? "", String(setup.connected)]) {
+            if studio == nil { await checkBrowser() }
+        }
+        .onChange(of: setup.saved) { checkedDestination = nil }
+        .onChange(of: status) {
+            if status.linked || status == .missing { setup.clearBrowserNotice() }
+        }
     }
 
     private var manualDisclosure: some View {

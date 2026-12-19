@@ -36,15 +36,18 @@ jobs:
           cache: npm
       - run: npm ci
         working-directory: .
-      - run: npm run build:mcp
+      - run: npm run build:mcp && npm run build:extension
+        working-directory: .
+      - run: npx playwright install chromium
         working-directory: .
       - run: swift build
       - run: swift build -c release
       # One test at a time: CI's few cores leave many tests queued for the main thread at once, and a time
       # limit counts that wait too. Serially, each limit measures only its own test.
-      - run: mkdir -p "$RUNNER_TEMP/bar-proofs"
+      - run: mkdir -p "$RUNNER_TEMP/bar-proofs" "$RUNNER_TEMP/inbox-proofs"
       - run: swift test --no-parallel
         env:
+          FOVEO_INBOX_PROOFS: ${{ runner.temp }}/inbox-proofs
           FOVEO_BAR_PROOFS: ${{ runner.temp }}/bar-proofs
       # Only the rendered test bar. No desktop screenshots or application data.
       - uses: actions/upload-artifact@v4
@@ -53,4 +56,12 @@ jobs:
           name: hands-bar
           path: ${{ runner.temp }}/bar-proofs/*unconfirmed-*.png
           retention-days: 1
+          if-no-files-found: warn
+      # Render only the test Inbox cards with temporary settings.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-inbox
+          path: ${{ runner.temp }}/inbox-proofs/browser-*.png
+          retention-days: 7
           if-no-files-found: warn

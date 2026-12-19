@@ -211,8 +211,10 @@ struct BridgeTests {
         let client = try BridgeClient(url: BridgeClient.endpoint("http://127.0.0.1:\(port)"), manualToken: "",
                                       config: folder.url.appendingPathComponent("config.json"))
         try await client.verifyLocalBridge()
-        let pair = try await client.browserPairURL()
-        #expect(pair.fragment?.count == 32)
+        let link = try await client.browserLink()
+        #expect(link.url.fragment?.count == 32)
+        let receipt = try #require(link.receipt)
+        #expect(try await client.browserStatus(receipt) == .pending)
         let wrongToken = try BridgeClient(url: BridgeClient.endpoint("http://127.0.0.1:\(port)"), manualToken: UUID().uuidString)
         await #expect(throws: BridgeError.unauthorized) { try await wrongToken.targets() }
         #expect(try await client.connectedTargets().count == 1)

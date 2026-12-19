@@ -351,7 +351,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
   const publicOrigin = options.publicUrl && new URL(options.publicUrl).origin;
   function authenticateDevice(provided?: string) {
     try {
-      return devices.authenticate(provided);
+      return devices.authenticatedId(provided);
     } catch {
       return false;
     }
@@ -504,7 +504,8 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           return;
         }
         sendJson(res, 200, {
-          ok: true, token: result.invite ? devices.issue(result.invite.label).token : token,
+          ok: true, token: result.invite ? devices.issue(result.invite.label,
+            isExtensionOrigin(origin) ? result.invite.browser : undefined).token : token,
           bridgeUrl: result.invite?.url ?? bridgeUrl,
         }, origin, checkPairOrigin);
       } catch (err: unknown) {
@@ -655,8 +656,10 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       '/batches/clear-resolved',
       '/targets',
       '/pair/create',
+      '/pair/status',
     ].includes(pathname);
-    if (!isAdmin && !(deviceRoute && authenticateDevice(providedToken))) {
+    const caller = isAdmin ? 'admin' : deviceRoute && authenticateDevice(providedToken);
+    if (!caller) {
       sendJson(res, 401, { ok: false, error: 'Invalid or missing X-Foveo-Token header' }, origin);
       return;
     }
@@ -789,8 +792,17 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/pair/status') {
+        const input = await readJsonBody(req) as { browserReceipt?: unknown } | null;
+        const id = input?.browserReceipt;
+        if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new HttpError(400, 'Invalid receipt');
+        const status = pairing.pendingBrowser(caller, id) ? { state: 'pending' } : devices.browserStatus(caller, id);
+        sendJson(res, 200, { ok: true, ...status }, origin);
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/pair/create') {
-        const input = await readJsonBody(req).catch(() => ({})) as { mode?: unknown } | null;
+        const input = await readJsonBody(req).catch(() => ({})) as { mode?: unknown; browser?: unknown } | null;
         const mode = input && typeof input === 'object' ? input.mode : undefined;
         if (mode !== undefined && mode !== 'hands') {
           sendJson(res, 400, { ok: false, error: 'Expected mode "hands" or no mode' }, origin);
@@ -814,8 +826,9 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           return;
         }
         const targetUrl = options.publicUrl ?? bridgeUrl;
-        const created = !isAdmin || options.publicUrl
-          ? pairing.createBrowserInvite('Browser', targetUrl)
+        const tracked = input?.browser === true;
+        const created = tracked || !isAdmin || options.publicUrl
+          ? pairing.createBrowserInvite('Browser', targetUrl, tracked ? caller : undefined)
           : pairing.createNonce();
         sendJson(
           res,
@@ -823,6 +836,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           {
             ok: true,
             nonce: created.nonce,
+            browserReceipt: 'browserReceipt' in created ? created.browserReceipt : undefined,
             pairUrl: `${targetUrl}/pair#${created.nonce}`,
             expiresInMs: created.expiresInMs,
           },
@@ -846,6 +860,10 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       if (req.method === 'POST' && (pathname === '/pins' || pathname === '/captures')) {
         const body = (await readJsonBody(req)) as PinSubmissionInput;
         const result = store.addSubmission(body);
+        if (!isAdmin && body.source === 'browser' && isExtensionOrigin(origin)) {
+          // A receipt write must never make the caller repeat an accepted submission.
+          try { devices.browserReceived(caller, result.batchId); } catch { /* Delivery still succeeded. */ }
+        }
         const requestedTargetId =
           typeof body?.targetId === 'string' && body.targetId.trim() ? body.targetId.trim() : undefined;
 
