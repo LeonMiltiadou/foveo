@@ -2566,6 +2566,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                let source = initialWindow, !source.same(as: ReturnWindow(bound)),
                source.pid == bound.pid || plan.string("target") == "window:\(bound.id)",
                !isFront(ReturnWindow(bound)) {
+                // A window number shared by two different AX objects is
+                // not permission to switch between them.
+                if source.pid == bound.pid, source.id == bound.id {
+                    stop = ("stopped", "focus_elsewhere",
+                            "The focused window and the listed window have different identities. Nothing was sent.", [])
+                    break
+                }
                 attemptedSwitch = true
                 guard (tapOn || labWindowFocus), transfer(from: source, to: ReturnWindow(bound), allowed: {
                     self.gate.isRunning && self.gate.observe().pauses == initialPauses &&
@@ -3329,64 +3336,49 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// tab from a changed title, a moved caret or the number of app windows.
     private struct BrowserTabs {
         typealias Element = HandsRefs.AXElementKey
-        let members: [Element: String]
+        let members: Set<Element>
         let selected: Element?
-        let group: Element?
-        let singleTitle: String?
-        /// Safari can keep the same native tab container when its tab button
-        /// disappears. Capture only direct children of the native tab group.
-        var containers = [Element: Element]()
-        var singleContainer: Element?
+        let safariGroup: Element?
 
         static func read(_ bound: Bound) -> BrowserTabs? {
-            var members = [Element: String]()
+            var members = Set<Element>()
             var active = Set<Element>()
             var groups = [HandsNode]()
-            var parentsOfTabs = Set<Element>()
-            var containers = [Element: Element]()
-            let partial = HandsAX.walk(bound.window, budget: 0.22, maxNodes: 750, strict: true, includeOffscreen: true) { item, _, parents in
+            let partial = HandsAX.walk(bound.window, budget: 0.3, maxNodes: 750, strict: true, includeOffscreen: true) { item, _, _ in
                 if ["AXWebArea", "AXSheet", "AXMenu", "AXPopover"].contains(item.axRole) { return false }
                 if item.axRole == "AXTabGroup" { groups.append(item) }
                 guard item.role == "tab" else { return true }
                 let key = Element(element: item.element)
-                members[key] = item.name
+                members.insert(key)
                 if item.selected { active.insert(key) }
-                if let index = parents.lastIndex(where: { $0.axRole == "AXTabGroup" }) {
-                    parentsOfTabs.insert(Element(element: parents[index].element))
-                    if index + 1 < parents.count {
-                        containers[key] = Element(element: parents[index + 1].element)
-                    }
-                }
                 return false
             }
             guard !partial else { return nil }
-            // Safari hides its tab strip for a single document. Accept this
-            // transition only within the very same native tab group and when
-            // the surviving tab identifies that document unambiguously.
-            if bound.bundle == "com.apple.Safari", groups.count == 1, let group = groups.first,
-               members.isEmpty, group.children.count == 1,
-               let title = HandsAX.string(bound.window, kAXTitleAttribute), !title.isEmpty {
-                return BrowserTabs(members: [:], selected: nil, group: Element(element: group.element), singleTitle: title,
-                                   singleContainer: Element(element: group.children[0]))
+            // Safari hides the buttons for a single page. With two tabs it
+            // publishes the buttons outside the group and rebuilds the group's
+            // children. Require both native counts in the same persistent group.
+            var group: Element?
+            if bound.bundle == "com.apple.Safari", groups.count == 1, let strip = groups.first,
+               !strip.visibleSubset, !strip.childrenFailed {
+                if members.isEmpty, strip.children.count == 1 {
+                    return BrowserTabs(members: [], selected: nil, safariGroup: Element(element: strip.element))
+                }
+                if strip.children.count == members.count { group = Element(element: strip.element) }
             }
             guard active.count == 1, let selected = active.first else { return nil }
-            return BrowserTabs(members: members, selected: selected,
-                               group: parentsOfTabs.count == 1 ? parentsOfTabs.first : nil, singleTitle: nil, containers: containers)
+            return BrowserTabs(members: members, selected: selected, safariGroup: group)
         }
 
         func confirms(_ after: BrowserTabs, opening: Bool) -> Bool {
             let larger = opening ? after : self
             let smaller = opening ? self : after
             guard let selected = larger.selected else { return false }
-            if let title = smaller.singleTitle {
-                guard let group = smaller.group, larger.group == group, larger.members.count == 2,
-                      let survivor = larger.members.keys.first(where: { $0 != selected }) else { return false }
-                if let container = smaller.singleContainer, larger.containers[survivor] == container,
-                   let current = larger.containers[selected], current != container { return true }
-                return larger.members[selected] != title && larger.members[survivor] == title
+            if smaller.members.isEmpty {
+                guard let group = smaller.safariGroup else { return false }
+                return larger.safariGroup == group && larger.members.count == 2
             }
             return larger.members.count == smaller.members.count + 1 &&
-                Set(larger.members.keys).subtracting([selected]) == Set(smaller.members.keys)
+                larger.members.subtracting([selected]) == smaller.members
         }
     }
 

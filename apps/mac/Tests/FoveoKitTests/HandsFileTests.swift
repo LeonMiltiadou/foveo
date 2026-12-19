@@ -53,7 +53,7 @@ struct HandsFileTests {
         let effects = (result["steps"] as? [JSONObject] ?? []).map { $0.string("effect") }
         if result.string("reason") == "focus_elsewhere" {
             let detail = result.string("context")
-            print("Keyboard guard", ["a menu", "selection", "field", "already sent", "during typing", "same window", "focus moved", "starting window"]
+            print("Keyboard guard", ["a menu", "selection", "field", "already sent", "during typing", "same window", "focus moved", "starting window", "different identities"]
                 .filter { detail.localizedCaseInsensitiveContains($0) })
         }
         if result.string("reason") == "target_changed" {
@@ -324,28 +324,17 @@ struct HandsFileTests {
         let originalVisible = startingLook.contains { $0.contains("Keep this page") }
         try #require(originalVisible)
         inspectTabs(window, "initial")
-        var group: AXUIElement?
-        var child: AXUIElement?
-        func inspectNative(_ phase: String) {
-            var strip = [String]()
-            let partial = HandsAX.walk(window, budget: 0.6, strict: true, includeOffscreen: true) { item, _, parents in
-                if ["AXWebArea", "AXSheet", "AXMenu", "AXPopover"].contains(item.axRole) { return false }
-                if item.axRole == "AXTabGroup" {
-                    if phase == "before" { group = item.element; child = item.children.first }
-                    let same = group.map { CFEqual($0, item.element) } == true
-                    let retained = item.children.contains { element in child.map { CFEqual(element, $0) } == true }
-                    strip.append("group=\(same),kept=\(retained),size=\(item.children.count)")
-                }
-                if item.role == "tab" {
-                    let inside = parents.contains { $0.axRole == "AXTabGroup" }
-                    strip.append("active=\(item.selected),inside=\(inside),title=\(item.name == first),empty=\(item.name.isEmpty)")
-                    return false
-                }
-                return true
-            }
-            print("Native strip", phase, strip.prefix(6), "partial", partial)
+        let id = try #require(HandsAX.windowID(window))
+        func inspectAddressOwner(_ phase: String) {
+            let entries = HandsWindows.respondingWindows(pid)?.filter { HandsAX.windowID($0) == id } ?? []
+            let focus = HandsAX.focusedWindow(pid: pid)
+            let current = HandsWindows.element(for: id, pid: pid)
+            print("Address owner", phase, "active", app.isActive, "entries", entries.count,
+                  "first", entries.first.map { CFEqual($0, window) } == true,
+                  "listed", current.map { CFEqual($0, window) } == true,
+                  "focused", focus.map { CFEqual($0, window) } == true,
+                  "roles", entries.prefix(4).map { HandsAX.string($0, kAXSubroleAttribute) ?? "none" })
         }
-        inspectNative("before")
         func at(_ title: String) -> Bool {
             HandsAX.windowID(window) != nil && HandsAX.string(window, kAXTitleAttribute)?.hasPrefix(title) == true
         }
@@ -359,7 +348,7 @@ struct HandsFileTests {
             return title != first
         }
         inspectTabs(window, "opened")
-        inspectNative("after")
+        inspectAddressOwner("opened")
         #expect(receipt(opened).string("evidence") == "tab_opened")
         #expect(opened.string("reason") != "focus_elsewhere")
         let address = try await run(window, [key("Meta+l")])
@@ -374,8 +363,10 @@ struct HandsFileTests {
               "same window", HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true,
               "same id", HandsAX.focusedWindow(pid: pid).flatMap(HandsAX.windowID) == HandsAX.windowID(window),
               "sheets", HandsWindows.sheetElements(of: window).count)
+        inspectAddressOwner("address")
         let select = empty ? [] : [key("Meta+a")]
         let typed = try await run(window, select + [["do": "type", "text": page.absoluteString]])
+        inspectAddressOwner("typed")
         try #require(receipt(typed).string("status") == "ok")
         let exact = HandsAX.string(focus, kAXValueAttribute) == page.absoluteString
         try #require(exact)
