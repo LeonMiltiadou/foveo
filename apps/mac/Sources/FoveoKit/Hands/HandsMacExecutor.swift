@@ -3544,6 +3544,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     verification: sent ? "dispatch_only" : nil)
         }
         let page = Self.webArea(of: node.element)
+        // For direct native AX actions the gate already pauses on input to
+        // this app. An unrelated key must not interrupt a background toggle.
+        let exclusive = pointer || page != nil || Self.webBrowsers.contains(bound.bundle)
+        func uninterrupted() -> Bool {
+            gate.isRunning && gate.observe().pauses == pauses &&
+                (!exclusive || (!gate.recentInput && gate.inputStamp == stamp))
+        }
         // Establish uniqueness on the original page before the press. A ref
         // still identifies a specific duplicate, but never a replacement for it.
         func matching(_ page: AXUIElement) -> (matches: [HandsNode], partial: Bool) {
@@ -3563,8 +3570,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             canVerifyReplacement = !before.partial && before.matches.count == 1 && CFEqual(before.matches[0].element, node.element)
         } else { canVerifyReplacement = false }
 
-        guard let fresh = currentChoice(node, in: bound), fresh.checked == node.checked,
-              gate.isRunning, !gate.recentInput, gate.inputStamp == stamp, gate.observe().pauses == pauses else {
+        guard let fresh = currentChoice(node, in: bound), fresh.checked == node.checked, uninterrupted() else {
             return changed("The control, its state or focus changed before the press.", sent: false)
         }
         if pointer {
@@ -3577,7 +3583,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard axDone(result) else { return Outcome(status: "failed", stop: "step_failed") }
             settle.wait(quiet: quiet)
         }
-        guard gate.isRunning, !gate.recentInput, gate.inputStamp == stamp, gate.observe().pauses == pauses else {
+        guard uninterrupted() else {
             return changed("Input was interrupted before the state could be checked.", sent: true)
         }
         // A browser may publish the role without a checked value. An explicit
@@ -3595,8 +3601,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if after.matches.count > 1 { return changed("More than one control now has that name and role.", sent: true) }
         guard !after.partial, let one = after.matches.first, one.fingerprint == node.fingerprint,
               let owner = Self.webArea(of: one.element), CFEqual(owner, page),
-              let verified = currentChoice(one, in: bound),
-              gate.isRunning, gate.inputStamp == stamp, gate.observe().pauses == pauses else {
+              let verified = currentChoice(one, in: bound), uninterrupted() else {
             return changed("The replacement did not confirm the same identity and requested state.", sent: true)
         }
         guard let desired else { return sent }

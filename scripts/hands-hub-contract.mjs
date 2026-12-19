@@ -279,15 +279,51 @@ try {
   assert.match(noMac.body.message, /mac executor/);
   check('no_executor');
 
-  // 6. An executor connects; look carries the untrusted-data note; unknown fields are refused.
+  // 6. The default destination can change between a run and its retry.
+  assert.equal((await toolStatus()).plan, null);
+  const desktop = (steps, extra = {}) => ({ intent: 'Draw a smile', mode: 'preview', target: 'mac', steps, ...extra });
+  // "mac" (or surface mac) goes to the Mac executor, never the browser one.
+  const noMacYet = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }]));
+  assert.equal(noMacYet.status, 503, JSON.stringify(noMacYet.body));
+  assert.match(noMacYet.body.message, /mac executor/);
+  const bySurface = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }], { target: undefined, surface: 'mac' }));
+  assert.equal(bySurface.status, 503);
+  mac = new Loopback(await mint(['hands:executor']), 'mac');
+  mac.start();
+  await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.mac?.executors === 1, 'mac executor');
+  const implicit = { intent: 'Read orders', finish: 'look', finish_find: 'orders',
+    request_id: 'implicit-mac', steps: [{ do: 'wait', ms: 1 }] };
+  mac.receipt = { effect: 'confirmed', report: { returned: true, context: 'Two orders' } };
+  const initialRead = await api('POST', '/v1/hands/plans?wait=1', tokens.run, implicit);
+  delete mac.receipt;
+  assert.equal(initialRead.body.status, 'done', JSON.stringify(initialRead.body));
+  assert.equal(initialRead.body.context, 'Two orders');
+  assert.equal(mac.runs, 1);
+
+  // The browser takes precedence for fresh requests. A retry still belongs to the original plan.
   loopback = new Loopback(tokens.executor);
   loopback.start();
   await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.browser?.executors === 1, 'executor');
+  const retried = await api('POST', '/v1/hands/plans?wait=1', tokens.run, implicit);
+  assert.equal(retried.body.plan_id, initialRead.body.plan_id, JSON.stringify(retried.body));
+  assert.equal(retried.body.status, 'done');
+  assert.equal(retried.body.context, initialRead.body.context);
+  assert.equal(retried.body.returned, true);
+  const changed = await api('POST', '/v1/hands/plans', tokens.run, { ...implicit, intent: 'Another read' });
+  assert.equal(changed.status, 409);
+  for (const mode of ['run', 'preview']) {
+    const fresh = await api('POST', '/v1/hands/plans', tokens.run, { ...implicit, mode, request_id: 'new-read' });
+    assert.equal(fresh.status, 400);
+    assert.equal(fresh.body.error, 'invalid_request');
+  }
+  assert.equal(mac.runs, 1);
+  assert.equal(mac.previews.length, 1);
+  assert.equal(loopback.previews.length, 0);
+  assert.equal(loopback.runs, 0);
   await loopback.post('event', { kind: 'targets', targets: [{ id: 'tab:7', surface: 'browser', title: 'Shop', origin: ORIGIN, active: true }] });
   const status = await api('GET', '/v1/hands/status', tokens.read);
   assert.deepEqual(status.body.targets.map((t) => t.id), ['tab:7']);
   assert.deepEqual(status.body.scopes, ['hands:read']);
-  assert.equal((await toolStatus()).plan, null);
   const look = await api('POST', '/v1/hands/look', tokens.run, { find: 'Send' });
   assert.equal(look.status, 200);
   assert.match(look.body.outline, /button "Send" \[g4:e3\]/);
@@ -473,7 +509,6 @@ try {
 
   // 11b. Full desktop: open (an app or an http/https URL), click_at, drag and stroke, with the same refusals,
   // defaults and routing on every hub.
-  const desktop = (steps, extra = {}) => ({ intent: 'Draw a smile', mode: 'preview', target: 'mac', steps, ...extra });
   const refusals = [
     [{ do: 'open', url: 'file:///etc/passwd' }],
     [{ do: 'open', url: 'javascript:alert(1)' }],
@@ -494,15 +529,6 @@ try {
     assert.equal(refused.body.error, 'invalid_request', JSON.stringify(steps));
   }
   assert.equal((await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'wait', ms: 1 }], { target: 'mac:1' }))).status, 400);
-  // "mac" (or surface mac) goes to the Mac executor, never the browser one.
-  const noMacYet = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }]));
-  assert.equal(noMacYet.status, 503, JSON.stringify(noMacYet.body));
-  assert.match(noMacYet.body.message, /mac executor/);
-  const bySurface = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }], { target: undefined, surface: 'mac' }));
-  assert.equal(bySurface.status, 503);
-  mac = new Loopback(await mint(['hands:executor']), 'mac');
-  mac.start();
-  await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.mac?.executors === 1, 'mac executor');
   await mac.post('event', { kind: 'targets', targets: [
     { id: 'window:40', surface: 'mac', on_screen: true, agent: 'borrowed' },
     { id: 'window:41', surface: 'mac', on_screen: false, agent: 'opened', parked: 'space' },

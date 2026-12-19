@@ -1051,9 +1051,15 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     func createPlan(_ body: Any, wait: Bool, agent: String? = nil, _ done: @escaping (Result<(Int, JSONObject), HandsError>) -> Void) {
         var input: JSONObject
         do { input = try HandsValidator.object("RunInput", body) } catch { return done(.failure(HandsError.invalid(error))) }
+        while let first = requestOrder.first, let entry = requests[first], Date().timeIntervalSince(entry.at) >= requestTTL {
+            requests[first] = nil
+            requestOrder.removeFirst()
+        }
+        // A cached result belongs to the original executor even if the default has changed.
+        let seen = input.string("mode") == "preview" ? nil : (input["request_id"] as? String).flatMap { requests[$0] }
         if let find = input["finish_find"] as? String,
            find.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || input.string("finish") != "look" ||
-           surface(for: input["target"] as? String, wanted: input["surface"] as? String) != "mac" {
+           (seen == nil && surface(for: input["target"] as? String, wanted: input["surface"] as? String) != "mac") {
             return done(.failure(HandsError(400, "invalid_request", "finish_find needs a Mac target, finish look and nonblank text.")))
         }
         // Hash, preview, approval and dispatch all refer to the same effective shortcut.
@@ -1089,11 +1095,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         // How a run reports (finish, finish_find, failure_context) is not part of what it does: a replay that differs only there
         // returns the earlier result, saying so.
         let bodyHash = HandsRules.requestBodyHash(input)
-        while let first = requestOrder.first, let entry = requests[first], Date().timeIntervalSince(entry.at) >= requestTTL {
-            requests[first] = nil
-            requestOrder.removeFirst()
-        }
-        if let seen = requests[requestId] {
+        if let seen {
             guard seen.bodyHash == bodyHash else {
                 return done(.failure(HandsError(409, "conflict", "This request_id was already used with a different plan.")))
             }

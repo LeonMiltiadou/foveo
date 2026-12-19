@@ -341,6 +341,27 @@ package enum HandsLabHarness {
         }
         lab.password.stringValue = ""
 
+        // Exercise the real AX checkbox with a concurrent key routed to a
+        // different process. Feed only the event tap observation, never post
+        // a test keystroke into another app.
+        let gate = executor.gate
+        let stamp = gate.inputStamp
+        sink.onEvent = { event in
+            guard event.string("kind") == "step.started",
+                  let key = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) else { return }
+            key.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(getpid()) + 1)
+            _ = gate.observe(type: .keyDown, event: key)
+        }
+        let wasOff = lab.subscribe.state == .off
+        executor.receive(command(window: lab.windowID, plan: "background-choice", [
+            ["do": "toggle", "target": target("checkbox", "Subscribe to updates"), "on": true],
+        ]))
+        let background = try await sink.next()
+        sink.onEvent = nil
+        out["background_input"] = gate.inputStamp != stamp
+        out["background_toggle"] = background.string("status")
+        out["background_changed"] = wasOff && lab.subscribe.state == .on
+
         // The visible subset reports a field, but the full list is unavailable.
         // A picture must fail before reaching the Screen Recording check.
         let group = IncompleteGroup(frame: NSRect(x: 12, y: 12, width: 160, height: 28))

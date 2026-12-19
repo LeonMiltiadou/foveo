@@ -570,6 +570,8 @@ struct HandsTests {
         #expect(outline.contains("palette \"Tools\""), "\(outline)")
         #expect(outline.contains("button \"Pen\" [g"), "\(outline)")
         #expect(run.string("palette_toggle") == "done" && run["snap_on"] as? Bool == true, "\(run)")
+        #expect(run["background_input"] as? Bool == true && run["background_changed"] as? Bool == true, "\(run)")
+        #expect(run.string("background_toggle") == "done", "\(run)")
         #expect(outline.contains("\nwindow content\n"), "\(outline)")
         // The window's close button has no title: its subrole names it.
         #expect(outline.lowercased().contains("button \"close"), "\(outline)")

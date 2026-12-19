@@ -1095,8 +1095,14 @@ export class HandsHub {
 
   async createPlan(body: unknown, options: { wait: boolean; agent?: string }): Promise<PlanResponse> {
     const input = parseOrThrow(RunInputSchema, body);
+    for (const [id, entry] of this.requests) {
+      if (Date.now() - entry.at < REQUEST_TTL_MS) break;
+      this.requests.delete(id);
+    }
+    // A cached result belongs to the original executor even if the default has changed.
+    const seen = input.mode !== 'preview' && input.request_id ? this.requests.get(input.request_id) : undefined;
     if (input.finish_find !== undefined && (!input.finish_find.trim() || input.finish !== 'look' ||
-        this.surfaceFor(input.target, input.surface) !== 'mac')) {
+        (!seen && this.surfaceFor(input.target, input.surface) !== 'mac'))) {
       throw new HandsError(400, 'invalid_request', 'finish_find needs a Mac target, finish look and nonblank text.');
     }
     // Hash, preview, approval and dispatch all refer to the same effective shortcut.
@@ -1123,11 +1129,6 @@ export class HandsHub {
     // How a run reports (finish, finish_find, failure_context) is not part of what it does: a replay that differs only there
     // returns the earlier result, saying so.
     const bodyHash = requestBodyHash(input);
-    for (const [id, entry] of this.requests) {
-      if (Date.now() - entry.at < REQUEST_TTL_MS) break;
-      this.requests.delete(id);
-    }
-    const seen = this.requests.get(input.request_id);
     if (seen) {
       if (seen.bodyHash !== bodyHash) throw new HandsError(409, 'conflict', 'This request_id was already used with a different plan.');
       const earlier = this.plans.get(seen.plan_id);
