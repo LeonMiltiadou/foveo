@@ -566,12 +566,14 @@ struct HandsBrowserInputTests {
         </table>
         <div role="alertdialog" aria-label="Notice"><button>Close</button></div>
         <script>
-        sessionStorage.loads = Number(sessionStorage.loads || 0) + 1;
-        // The script runs before Chrome finishes presenting the first page.
-        // Observe the actual focus transfer as well as the next document load.
+        // Keep the receipt local to this document. The original page getting
+        // focus again cannot stand in for a navigation to the requested URL.
+        const loadNumber = Number(sessionStorage.loads || 0) + 1;
+        sessionStorage.loads = loadNumber;
+        const view = location.search === '?view=orders' ? 'orders' : 'initial';
         function record() {
-          document.title = 'TEST_MARKERloaded' + sessionStorage.loads + '|' +
-            (document.hasFocus() ? 'page' : 'away');
+          document.title = 'TEST_MARKERloaded' + loadNumber + '|' +
+            (document.hasFocus() ? 'page' : 'away') + '|' + view;
         }
         addEventListener('load', () => requestAnimationFrame(() => {
           addEventListener('focus', record);
@@ -633,11 +635,31 @@ struct HandsBrowserInputTests {
             let address = try #require(HandsAX.node(focus))
             let inToolbar = HandsMacExecutor.browserChrome(address, bundle: "com.google.Chrome")
             try #require(inToolbar)
-            let local = address.valueText?.hasSuffix("input.html") == true
-            try #require(local)
+            // Give Return a distinct destination instead of relying on how
+            // Chrome handles accepting the current, unedited URL.
+            guard let original = address.valueText, let url = URL(string: original), url.isFileURL,
+                  let page = chrome.arguments?.last, let launched = URL(string: page), launched.isFileURL,
+                  url.standardizedFileURL.resolvingSymlinksInPath() == launched.standardizedFileURL.resolvingSymlinksInPath(),
+                  url.query == nil, url.fragment == nil else {
+                Issue.record("The address bar did not contain the disposable page")
+                return
+            }
+            try await sendOnce("end-selection", key: "ArrowRight")
+            let atEnd = HandsAX.focusedElement(pid: chrome.processIdentifier).map { CFEqual($0, focus) } == true
+                && HandsAX.string(focus, kAXValueAttribute) == original
+                && HandsMacExecutor.selectedRange(focus) == "\(original.utf16.count):0"
+            try #require(atEnd)
+            let suffix = "?view=orders"
+            let typed = try await perform("destination", ["do": "type", "text": suffix])
+            let reason = typed.string("reason")
+            try #require(typed.string("status") == "done", "Address edit failed (\(reason))")
+            try await check("loaded1|away|initial")
+            let ready = HandsAX.focusedElement(pid: chrome.processIdentifier).map { CFEqual($0, focus) } == true
+                && HandsAX.string(focus, kAXValueAttribute) == original + suffix
+            try #require(ready, "Refusing Return without the exact local destination")
             try await sendOnce("return", key: "Enter")
             #expect(questions.value == 1)
-            try await check("loaded2|")
+            try await check("loaded2|page|orders")
         }
     }
 
