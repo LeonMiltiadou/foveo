@@ -948,16 +948,30 @@ struct HandsBrowserInputTests {
     /// reports focus in the editor underneath it.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
                        ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
-          .timeLimit(.minutes(1)))
-    func contextMenuKeepsInputOutOfTheDraftUntilEscape() async throws {
+          .timeLimit(.minutes(1)), arguments: ["native", "page"])
+    func contextMenuKeepsInputOutOfTheDraftUntilEscape(_ kind: String) async throws {
         let start = "0|0||"
         try await withChrome(initial: start, html: """
         <!doctype html><input autofocus aria-label="Draft" style="width:240px;height:40px">
+        <div role=menu hidden><button role=menuitem>Sample option</button></div>
         <script>
-        const field = document.querySelector('input');
+        const field = document.querySelector('input'), menu = document.querySelector('[role=menu]');
         let opened = 0, unwanted = 0;
         function record() { document.title = 'TEST_MARKER' + [opened, unwanted, field.value, ''].join('|'); }
-        field.oncontextmenu = () => { opened++; record(); };
+        field.oncontextmenu = event => {
+          if ('\(kind)' === 'page') {
+            event.preventDefault();
+            menu.hidden = false;
+            menu.firstElementChild.focus();
+          }
+          opened++;
+          record();
+        };
+        menu.onclick = () => { unwanted++; record(); };
+        menu.onkeydown = event => {
+          if (event.key === 'Escape') { menu.hidden = true; field.focus(); }
+          else { unwanted++; record(); }
+        };
         field.oncut = field.onpaste = field.oncopy = () => { unwanted++; record(); };
         field.oninput = record;
         record();
@@ -976,7 +990,7 @@ struct HandsBrowserInputTests {
                                         "finish": "none", "steps": [step]]
                 executor.receive(["id": id, "kind": "run", "plan_id": id, "approval": "builtin", "plan": plan])
                 let reply = try await sink.next()
-                print("Context menu journey", step.string("do"), reply.string("status"), reply.string("reason"),
+                print("Context menu journey", kind, step.string("do"), reply.string("status"), reply.string("reason"),
                       "menus", HandsAX.openMenus(pid: pid).count)
                 return reply
             }
@@ -998,11 +1012,13 @@ struct HandsBrowserInputTests {
                 let refused = try await run(step)
                 try #require(refused.string("reason") == "focus_elsewhere")
                 let context = refused.string("context")
-                #expect(context.contains("menu") && context.contains("window:"))
+                #expect(context.contains("Menu source:") && context.contains("Owning window:"))
+                #expect(!context.contains("Fresh refs:") && !context.contains("Sample option"))
                 try await check("1|0||")
             }
             let escape = try await run(["do": "key", "key": "Escape"])
             try #require((escape["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+            try #require(HandsAX.focusedElement(pid: pid).map { CFEqual(field, $0) } == true)
             let typed = try await run(["do": "type", "text": "tea"])
             #expect(typed.string("status") == "done")
             try await check("1|0|tea|")
@@ -1015,10 +1031,13 @@ struct HandsBrowserInputTests {
                        ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
           .timeLimit(.minutes(1)), arguments: ["dismiss", "tab", "window"])
     func typingAfterAnAttachmentMenu(_ mode: String) async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        // Keep the column view shallow, with the whole unique name visible.
+        let folder = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("Sample-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appendingPathComponent(UUID().uuidString + ".txt")
+        let file = folder.appendingPathComponent(String(UUID().uuidString.prefix(8)) + ".txt")
         try "sample attachment".write(to: file, atomically: true, encoding: .utf8)
         let start = "Attachment|empty|closed|0|0"
         try await withChrome(initial: start, html: """
@@ -1113,7 +1132,7 @@ struct HandsBrowserInputTests {
             try #require(HandsAX.isInside(field, picker))
             // Navigate to a folder containing only the synthetic file.
             // Verify its own row before selecting it, even with hidden extensions.
-            let path = folder.resolvingSymlinksInPath().path
+            let path = folder.resolvingSymlinksInPath().path + "/"
             let filled = AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, path as CFString)
             try #require(filled == .success)
             try await wait("sample folder") { HandsAX.string(field, kAXValueAttribute) == path }
@@ -1126,23 +1145,31 @@ struct HandsBrowserInputTests {
                 var found: (HandsNode, Bool)?
                 HandsAX.walk(panel, budget: 0.4, includeOffscreen: true) { item, _, parents in
                     guard found == nil else { return false }
-                    guard labels.contains(item.name) || labels.contains(item.valueText ?? "") else { return true }
-                    guard let row = ([item] + Array(parents.reversed())).first(where: {
-                        ["AXRow", "AXCell", "AXGroup"].contains($0.axRole) && $0.frame != nil
+                    guard parents.contains(where: { $0.axRole == "AXBrowser" || $0.axRole == "AXTable" }),
+                          labels.contains(item.name) || labels.contains(item.valueText ?? "") ||
+                            labels.contains(item.said) else { return true }
+                    let chain = [item] + Array(parents.reversed())
+                    guard let row = chain.first(where: { node in
+                        guard let frame = node.frame else { return false }
+                        return frame.width > 0 && frame.height > 0 && frame.height < 80
                     }) else { return true }
-                    found = (row, item.selected || parents.contains(where: { $0.selected }))
+                    found = (row, chain.contains(where: { $0.selected }))
                     return false
                 }
                 return found
             }
             try await Task.sleep(for: .milliseconds(400))
             if sample() == nil {
-                var roles = [String: Int]()
-                HandsAX.walk(panel, budget: 0.4, includeOffscreen: true) { item, _, _ in
-                    roles[item.axRole, default: 0] += 1
+                var columns = [Int](), matched = [String](), destination = false
+                let partial = HandsAX.walk(panel, budget: 1, includeOffscreen: true) { item, _, parents in
+                    if item.axRole == "AXList" { columns.append(item.children.count) }
+                    let label = [item.name, item.valueText ?? "", item.said].joined(separator: " ")
+                    if label.contains(folder.lastPathComponent) { destination = true }
+                    if label.contains(labels[1]) { matched.append((parents.last?.axRole ?? "") + "/" + item.axRole) }
                     return true
                 }
-                print("Attachment picker", mode, "roles", roles)
+                print("Attachment picker", mode, "columns", columns, "destination", destination,
+                      "matching roles", matched, "partial", partial)
             }
             try await wait("sample row") { sample() != nil }
             let entry = try #require(sample())
@@ -1166,7 +1193,8 @@ struct HandsBrowserInputTests {
             let denied = try await run(first, [["do": "type", "text": "x"]])
             #expect(denied.string("reason") == "focus_elsewhere")
             let detail = denied.string("context")
-            #expect(detail.contains("menu") && detail.contains("window:"))
+            #expect(detail.contains("Menu source:") && detail.contains("Owning window:"))
+            #expect(!detail.contains("View attachment") && !detail.contains("Delete attachment"))
             print("Attachment menu", mode, "reported", detail.contains("menu"), "active", HandsAX.openMenus(pid: pid).count)
             try await check("Attachment|exact|open|0|0")
             if mode == "dismiss" {

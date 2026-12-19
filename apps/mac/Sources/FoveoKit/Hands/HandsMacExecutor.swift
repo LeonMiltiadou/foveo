@@ -1464,6 +1464,66 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
     }
 
+    /// A native menu can capture input even if the previous editor still
+    /// reports focus. Only a page menu with a proven inactive owner can be
+    /// disregarded. A frame or the age of a notification proves neither.
+    private func keyboardMenu(_ bound: Bound, observedOnly: Bool = false) -> Outcome? {
+        guard Self.webBrowsers.contains(bound.bundle) else { return nil }
+        var menus = menuWatch.menus(pid: bound.pid).map { ($0.menu, "notification") }
+        if !observedOnly {
+            for menu in HandsAX.openMenus(pid: bound.pid) { menus.append((menu, "accessibility")) }
+        }
+        for (menu, source) in menus {
+            let owner = HandsAX.related(menu, kAXWindowAttribute)
+            let id = owner.flatMap(HandsAX.windowID)
+            let page = Self.inWebArea(menu)
+            if page, let owner, let id, HandsAX.pid(owner) == bound.pid,
+               HandsAX.string(owner, kAXSubroleAttribute) == "AXStandardWindow",
+               HandsAX.isInside(menu, owner), let editor = keyboardFocus(bound),
+               !HandsAX.isInside(editor, menu), let field = HandsAX.node(editor),
+               field.focused, !field.secure, !field.refuses, ["textbox", "searchbox", "combobox"].contains(field.role) {
+                if id != bound.id, HandsWindows.respondingWindows(bound.pid)?.contains(where: { CFEqual($0, owner) }) == true {
+                    continue
+                }
+                if CFEqual(owner, bound.window), inactivePageMenu(menu, editor: editor, in: bound) { continue }
+            }
+            let window = id.map { "window:\($0)" } ?? "unknown"
+            let kind = page ? "page" : "native or unresolved"
+            return Outcome(status: "failed", stop: "focus_elsewhere",
+                           detail: "A menu may take keyboard input. Menu source: \(source) (\(kind)). Owning window: \(window). Target window:\(bound.id).",
+                           blockedByMenu: true)
+        }
+        return nil
+    }
+
+    /// The focused editor must be in the only exposed page. A different
+    /// frame in that page is still active. A partial read cannot clear a menu.
+    private func inactivePageMenu(_ menu: AXUIElement, editor: AXUIElement, in bound: Bound) -> Bool {
+        var pages = [AXUIElement]()
+        var tabs = 0, selected = 0
+        let partial = HandsAX.walk(bound.window, budget: 0.2, strict: true, includeOffscreen: true) { item, _, _ in
+            if item.axRole == "AXWebArea" { pages.append(item.element); return false }
+            if item.role == "tab" {
+                tabs += 1
+                if item.selected { selected += 1 }
+            }
+            return true
+        }
+        guard !partial, tabs > 1, selected == 1, pages.count == 1, let active = pages.first,
+              HandsAX.isInside(editor, active), !HandsAX.isInside(menu, active) else { return false }
+        // Confirm the chain through a separate web area all the way to
+        // this window. A missing parent must never imply an inactive tab.
+        var current = HandsAX.parent(menu)
+        var page = false
+        for _ in 0..<48 {
+            guard let here = current, !CFEqual(here, active) else { return false }
+            if CFEqual(here, bound.window) { return page }
+            if HandsAX.string(here, kAXRoleAttribute) == "AXWebArea" { page = true }
+            current = HandsAX.parent(here)
+        }
+        return false
+    }
+
     /// Reading or pressing a menu still requires ownership by this window,
     /// its sheets or its palettes.
     private func menusNow(_ bound: Bound) -> [AXUIElement] {
@@ -2159,6 +2219,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var stop: String?
         var detail: String?
         var interrupted = false
+        var blockedByMenu = false
         /// What Foveo read that confirms the step (with effect confirmed).
         var evidence: String?
         /// What the observation can prove, independently of successful dispatch.
@@ -2398,6 +2459,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let initialPauses = gate.observe().pauses
         var cursor = 0
         var stop: (status: String, reason: String, detail: String?, candidates: [String])?
+        var blockedByMenu = false
         var pausedAt: Date?
         /// While paused: the pill offers Resume (said once), for at most nine minutes, then carrying on. False when
         /// the pause ran out and stopped the plan.
@@ -2769,6 +2831,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     }
                     guard let focused = keyboardFocus(bound, matching: node == nil || verb == "menu" ? focusIntent : nil,
                                                       afterReturn: waitingForEditor && gate.observe().pauses == initialPauses ? returnRow : nil) else {
+                        if step.string("key") != "Escape", let menu = keyboardMenu(bound) { return menu }
                         return focusFailure(bound)
                     }
                     if verb == "menu", let node {
@@ -2834,6 +2897,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     return nil
                 }
                 if let issue, let reason = issue.stop {
+                    blockedByMenu = issue.blockedByMenu
                     results[index] = ["i": n, "status": "failed", "reason": reason]
                     stop = ("stopped", reason, issue.detail, [])
                     handback = reason == "secure_field"
@@ -3221,6 +3285,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 continue
             }
             if let reason = outcome.stop {
+                blockedByMenu = outcome.blockedByMenu
                 stop = ("stopped", reason, outcome.detail, [])
                 stopNode = node
                 if reason == "secure_field" || reason == "secure_input" { handback = true }
@@ -3295,8 +3360,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let valueCheck = ["assert_failed", "expect_failed"].contains(stop.reason) && steps.indices.contains(cursor)
                 && (steps[cursor]["expect"] as? JSONObject)?["value"] != nil
             let changedAfterApproval = stop.reason == "target_changed" && approvedPages[cursor + 1] != nil
-            let intro = valueCheck ? "The field check failed." : changedAfterApproval ? "Check the page again before requesting approval."
-                : (Self.reasonText[stop.reason] ?? "Stopped: \(stop.reason).")
+            let intro: String
+            if blockedByMenu { intro = "Dismiss the active menu and check the field before typing." }
+            else if valueCheck { intro = "The field check failed." }
+            else if changedAfterApproval { intro = "Check the page again before requesting approval." }
+            else { intro = Self.reasonText[stop.reason] ?? "Stopped: \(stop.reason)." }
             var parts = [stop.detail ?? "", intro]
             if !stop.candidates.isEmpty { parts.append(stop.candidates.joined(separator: "\n")) }
             else if intro.hasSuffix("Fresh refs:") || intro.hasSuffix("these refs:") {
@@ -4577,11 +4645,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         // An open menu can consume text as commands even when the page still
         // reports the previous editor as focused. Keep Escape available.
-        if ["fill", "type", "key"].contains(verb), step.string("key") != "Escape",
-           Self.webBrowsers.contains(bound.bundle),
-           !HandsAX.openMenus(pid: bound.pid).isEmpty || !menuWatch.menus(pid: bound.pid).isEmpty {
-            return focusFailure(bound, "A menu is open. Dismiss it and check the field before typing.")
-        }
+        if ["fill", "type", "key", "select_text", "menu"].contains(verb), step.string("key") != "Escape",
+           let menu = keyboardMenu(bound) { return menu }
         if let panel = bound.panel, verb != "wait", verb != "assert" {
             guard keyboardWindow(bound), !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
             if verb == "press" {
@@ -4760,7 +4825,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if let item = destination.item, !item.selected(in: bound) {
                 return focusFailure(bound, "The Finder selection changed. Nothing was sent.")
             }
-            guard Self.selectedRange(focusedBefore) == range, readyForInput(focusedBefore, bound) else { return focusFailure(bound) }
+            guard Self.selectedRange(focusedBefore) == range,
+                  readyForInput(focusedBefore, bound, escape: key == "Escape") else { return focusFailure(bound) }
             if key == "Escape", let panel = bound.panel, panel.location == nil {
                 // AppKit can direct a posted Escape to the document behind a remote
                 // panel. Invoke exactly its Cancel button, once, and observe dismissal.
@@ -5183,7 +5249,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     /// Check the exact editor again at each dispatch, including every fallback chunk.
-    private func readyForInput(_ element: AXUIElement, _ bound: Bound) -> Bool {
+    private func readyForInput(_ element: AXUIElement, _ bound: Bound, escape: Bool = false) -> Bool {
+        // Recheck newly observed menus between chunks without walking every
+        // window in the process for each character.
+        if !escape, keyboardMenu(bound, observedOnly: true) != nil { return false }
         guard let node = HandsAX.node(element), !node.secure, !node.refuses,
               let now = keyboardFocus(bound), CFEqual(element, now) else { return false }
         return !HandsGuard.secureInputOn && gate.isRunning
@@ -5950,8 +6019,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return children.count == 1 ? children[0] : nil
         }
         guard let start = control() else { return focusFailure(bound) }
-        guard menusNow(bound).isEmpty, HandsAX.openMenus(pid: bound.pid).isEmpty,
-              !start.children.contains(where: shown),
+        if let blocked = keyboardMenu(bound) { return blocked }
+        guard menusNow(bound).isEmpty, !start.children.contains(where: shown),
               HandsAX.attribute(node.element, kAXExpandedAttribute) as? Bool != true else {
             return Outcome(status: "failed", stop: "target_changed", detail: "A list or menu was already open. Dismiss it before choosing.")
         }
@@ -5973,7 +6042,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard let focused = awaitFocus(node.element, bound: bound, settle: settle), CFEqual(focused, node.element),
                   let current = control(), current.valueText == start.valueText, current.focused,
                   HandsAX.attribute(node.element, kAXExpandedAttribute) as? Bool != true,
-                  HandsAX.openMenus(pid: bound.pid).isEmpty, menusNow(bound).isEmpty,
+                  keyboardMenu(bound) == nil, menusNow(bound).isEmpty,
                   readyForInput(node.element, bound), active(), !gate.recentInput else { return focusFailure(bound) }
             post(down, pid: bound.pid)
             post(up, pid: bound.pid)
