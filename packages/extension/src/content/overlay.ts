@@ -2133,6 +2133,9 @@ class FoveoOverlay {
         if (!res?.dataUrl) throw new Error('No screenshot');
         return await (await fetch(res.dataUrl)).blob();
       })();
+      // Chrome can read the image late or reject the write without reading it.
+      // Observe rejection now. ClipboardItem still needs the original promise to fail.
+      void image.catch(() => undefined);
       try {
         await navigator.clipboard.write([new ClipboardItem({
           'text/plain': new Blob([promptFor(true)], { type: 'text/plain' }),
