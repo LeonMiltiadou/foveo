@@ -157,11 +157,12 @@ class Loopback {
         }
         // An open on the Mac reports the window it brought forward; later steps act there.
         const target = this.surface === 'mac' && step.do === 'open' ? { target: 'window:77' } : {};
-        const observed = step.do === 'fill' ? { verification: 'editor_only' } : {};
+        const observed = this.receipt ? { effect: this.receipt.effect }
+          : step.do === 'fill' ? { verification: 'editor_only' } : {};
         results[index] = { i: index + 1, status: 'ok', effect: 'confirmed', ms: 3, ...target, ...observed };
         await this.post('event', { kind: 'step.finished', plan_id: cmd.plan_id, step: index + 1, do: step.do, status: 'ok', effect: 'confirmed', ms: 3, ...target, ...observed });
       }
-      await this.post('result', { command_id: cmd.id, ok: true, result: { status: 'done', steps: results } });
+      await this.post('result', { command_id: cmd.id, ok: true, result: { status: this.receipt?.status ?? 'done', steps: results } });
     } else if (cmd.kind === 'stop') {
       this.stops.push(cmd.plan_id);
       this.release?.();
@@ -516,6 +517,23 @@ try {
   const runSchema = listed.tools.find((t) => t.name === 'hands_run').inputSchema;
   assert.equal(runSchema.properties.steps.items.$ref, '#/$defs/Step');
   assert.ok(runSchema.$defs.Target && JSON.stringify(runSchema).length < 20000);
+  // A Mac executor can be paired to either hub. A legacy completion must
+  // preserve the same uncertainty as an explicit terminal receipt.
+  for (const [status, effect] of [['done', 'unverified'], ['done', 'sent'], ['unconfirmed', 'sent']]) {
+    const count = mac.runs;
+    mac.receipt = { status, effect };
+    const plan = desktop([{ do: 'key', key: 'Meta+s' }], { mode: 'run', request_id: 'r-save-' + status + effect });
+    const first = await api('POST', '/v1/hands/plans?wait=1', tokens.run, plan);
+    assert.equal(first.body.status, 'unconfirmed', JSON.stringify(first.body));
+    assert.equal(first.body.ok, false);
+    assert.equal(first.body.reason, 'effect_unconfirmed');
+    assert.equal((await toolStatus({})).plan.status, 'unconfirmed');
+    const again = await api('POST', '/v1/hands/plans?wait=1', tokens.run, plan);
+    assert.equal(again.body.plan_id, first.body.plan_id);
+    assert.equal(again.body.status, 'unconfirmed');
+    assert.equal(mac.runs, count + 1);
+  }
+  mac.receipt = undefined;
   const beforePassword = mac.runs;
   const password = [{ do: 'fill', target: { role: 'textbox', name: 'Password' }, text: 'unused' }];
   const refused = await api('POST', '/v1/hands/plans?wait=1', tokens.run, desktop(password, { mode: 'run', request_id: 'r-password' }));

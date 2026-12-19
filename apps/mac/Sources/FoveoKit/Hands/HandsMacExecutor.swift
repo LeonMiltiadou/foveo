@@ -4168,7 +4168,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     } else if settable(item.row, kAXSelectedAttribute) {
                         AXUIElementSetAttributeValue(item.row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
                     } else {
-                        let attempt = click(node, bound: bound, settle: settle, quiet: settleTime)
+                        let attempt = click(node, bound: bound, settle: settle, quiet: settleTime, webPauses: nil)
                         guard attempt.status == "ok" else { return attempt }
                     }
                     settle.wait(quiet: settleTime)

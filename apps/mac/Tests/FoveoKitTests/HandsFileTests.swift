@@ -11,11 +11,13 @@ struct HandsFileTests {
     private let files = FileManager.default
     private let executor = HandsMacExecutor(liveInput: true)
     private let sink = HandsLabHarness.Sink()
+    private let bar = HandsSession()
 
     init() {
         executor.tidies = false
         executor.personPace = { "fast" }
         executor.sink = sink
+        executor.session = bar
         sink.onEvent = { [weak executor] event in
             if event.string("kind") == "decision.request" {
                 executor?.receive(["kind": "decide", "plan_id": event.string("plan_id"),
@@ -287,9 +289,9 @@ struct HandsFileTests {
             #expect(try Data(contentsOf: source) == original)
         } else if operation == "duplicate" {
             let result = try await run(window, [press, key("Meta+d")], ask: [2])
-            if (result["steps"] as? [JSONObject])?.contains(where: { ["sent", "unverified"].contains($0.string("effect")) }) == true {
-                #expect(result.string("status") != "done")
-            }
+            #expect(result.string("status") == "unconfirmed")
+            try await wait { bar.snapshot.unconfirmed }
+            #expect(bar.snapshot.title == "Result unconfirmed")
             try await wait { (try? names().count) == 3 }
             let copy = try #require(try names().first { $0 != "Original.txt" && $0 != "Neighbour.txt" })
             try await Task.sleep(for: .milliseconds(400))

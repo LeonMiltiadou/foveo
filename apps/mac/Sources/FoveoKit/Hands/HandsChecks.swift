@@ -77,7 +77,13 @@ struct HandsReturnContext: Equatable {
             // A browser toolbar has no relationship to submit buttons inside the page.
             // Still inspect the focused control and the native default button.
             if HandsMacExecutor.browserChrome(node, bundle: bundle) {
-                context.focusRole = "searchbox"
+                var parent = HandsAX.parent(focused)
+                for _ in 0..<12 {
+                    guard let next = parent, let role = HandsAX.string(next, kAXRoleAttribute) else { break }
+                    if role == "AXToolbar" { context.focusRole = "searchbox"; break }
+                    if ["AXWebArea", "AXSheet", "AXWindow"].contains(role) { break }
+                    parent = HandsAX.parent(next)
+                }
             }
             // A field in a sheet answers to the sheet's buttons.
             var element: AXUIElement? = focused

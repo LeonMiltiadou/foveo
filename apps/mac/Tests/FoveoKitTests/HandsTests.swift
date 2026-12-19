@@ -675,6 +675,7 @@ struct HandsTests {
         #expect(run["switch_ask"] as? Bool == true && run["switch_front"] as? Bool == true, "\(run)")
         #expect(run.string("switch_reason") == "focus_elsewhere" && run["switch_selection"] as? Int == 0, "\(run)")
         #expect(run["switch_returned"] as? Bool == false, "\(run)")
+        #expect(!run.string("return_reason").isEmpty)
         #expect(run["panel_in_front"] as? Bool == true, "\(run)")
         #expect(run["document"] as? Bool == true && run["after_open"] as? Bool == true, "\(run)")
         #expect(run["lost"] as? Bool == false && run["no_substitute"] as? Bool == true, "\(run)")

@@ -42,4 +42,15 @@ jobs:
       - run: swift build -c release
       # One test at a time: CI's few cores leave many tests queued for the main thread at once, and a time
       # limit counts that wait too. Serially, each limit measures only its own test.
+      - run: mkdir -p "$RUNNER_TEMP/bar-proofs"
       - run: swift test --no-parallel
+        env:
+          FOVEO_BAR_PROOFS: ${{ runner.temp }}/bar-proofs
+      # Only the rendered test bar. No desktop screenshots or application data.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hands-bar
+          path: ${{ runner.temp }}/bar-proofs/*unconfirmed-*.png
+          retention-days: 1
+          if-no-files-found: warn

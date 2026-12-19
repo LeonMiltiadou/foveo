@@ -1687,7 +1687,10 @@ package enum HandsLabHarness {
         var out: JSONObject = [:]
         func end() async throws -> Bool {
             executor.receive(["id": "end", "kind": "session", "op": "end"])
-            return try await sink.next()["returned"] as? Bool == true
+            let reply = try await sink.next()
+            let returned = reply["returned"] as? Bool == true
+            if !returned { out["return_reason"] = reply.string("return_reason") }
+            return returned
         }
         func run(_ name: String, ask: Bool) {
             var steps: [JSONObject] = [["do": "open", "app": "Sample"]]
