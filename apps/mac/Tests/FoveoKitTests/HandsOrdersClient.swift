@@ -53,8 +53,9 @@ struct HandsOrdersClient {
             answer.uncertain = "New tab not confirmed"
             return answer
         }
-        let typed = try await run("Enter the supplied address", [key("Meta+l"), key("Meta+a"),
-                                                                    ["do": "type", "text": address.absoluteString]])
+        // Location already selects the address. A second Select All on
+        // a blank tab adds a keyboard transition without selecting more.
+        let typed = try await run("Enter the supplied address", [key("Meta+l"), ["do": "type", "text": address.absoluteString]])
         guard receipts(typed).last?.string("effect") == "confirmed" else {
             answer.uncertain = "Address not confirmed"
             return answer

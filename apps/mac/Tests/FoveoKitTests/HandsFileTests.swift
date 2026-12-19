@@ -41,6 +41,14 @@ struct HandsFileTests {
 
     private func key(_ name: String) -> JSONObject { ["do": "key", "key": name] }
 
+    private static func reportGuard(_ result: JSONObject) {
+        if result.string("reason") == "focus_elsewhere" {
+            let detail = result.string("context")
+            print("Keyboard guard", ["a menu", "selection", "field", "already sent", "during typing", "same window", "focus moved", "starting window", "different identities"]
+                .filter { detail.localizedCaseInsensitiveContains($0) })
+        }
+    }
+
     @discardableResult
     private func run(_ window: AXUIElement, _ steps: [JSONObject], ask: [Int] = [], finish: String = "none", find: String? = nil) async throws -> JSONObject {
         let id = try #require(HandsAX.windowID(window))
@@ -51,11 +59,7 @@ struct HandsFileTests {
                           "approval": "builtin", "ask": ask, "plan": plan])
         let result = try await sink.next()
         let effects = (result["steps"] as? [JSONObject] ?? []).map { $0.string("effect") }
-        if result.string("reason") == "focus_elsewhere" {
-            let detail = result.string("context")
-            print("Keyboard guard", ["a menu", "selection", "field", "already sent", "during typing", "same window", "focus moved", "starting window", "different identities"]
-                .filter { detail.localizedCaseInsensitiveContains($0) })
-        }
+        Self.reportGuard(result)
         if result.string("reason") == "target_changed" {
             let context = result.string("context")
             print("Identity guard", ["more than one", "press point", "before the press", "replacement", "original control"]
@@ -362,6 +366,11 @@ struct HandsFileTests {
                 let toolbar = HandsAX.parent(entry.menu).flatMap { HandsAX.parent($0) }
                 let editor = HandsAX.focusedElement(pid: pid).flatMap { HandsAX.node($0) }
                 let same = toolbar.flatMap { bar in editor.map { HandsAX.isInside($0.element, bar) } }
+                let group = HandsAX.parent(entry.menu)
+                print("Address container", group.flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
+                      toolbar.flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
+                      "same id", HandsAX.windowID(entry.menu) == id,
+                      "children", image.children.prefix(4).compactMap { HandsAX.string($0, kAXRoleAttribute) })
                 print("Address surface", image.axRole, image.selected, image.focused, image.childrenFailed,
                       HandsAX.belongs(entry.menu, to: window), "same toolbar", same == true,
                       "field", editor?.axRole ?? "none", editor?.focused == true)
@@ -623,6 +632,7 @@ struct HandsFileTests {
             let text = (result["content"] as? [JSONObject])?.first?.string("text") ?? ""
             if name == "hands_run" {
                 let body = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? JSONObject ?? [:]
+                Self.reportGuard(body)
                 print("Browser MCP", body.string("status"), body.string("reason"), body.string("error"),
                       (body["steps"] as? [JSONObject] ?? []).map { $0.string("effect") },
                       "returned", body["returned"] as? Bool == true,
