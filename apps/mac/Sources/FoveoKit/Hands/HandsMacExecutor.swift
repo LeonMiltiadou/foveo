@@ -3937,16 +3937,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         // The old checkbox can answer AX reads while Chrome publishes the
         // new tree. Give a still-live original more time to be replaced.
-        // Compare complete observations across a quiet interval.
+        // App-wide notifications can extend the wait up to the cap, but
+        // only observations of this page can confirm or refute the change.
         var previous: HandsNode?
-        var revision = settle.revision
         for attempt in 0..<5 {
             if attempt > 0 {
                 let original = previous.map { CFEqual($0.element, node.element) } == true
                 settle.wait(quiet: original ? 0.2 : 0.08, cap: 0.25)
             }
             guard uninterrupted(), HandsAX.isInside(page, bound.window) else { break }
-            let observed = settle.revision
             let after = matching(page)
             if after.matches.count > 1 { return changed("More than one control now has that name and role.", sent: true) }
             guard !after.partial, let one = after.matches.first, one.fingerprint == node.fingerprint,
@@ -3956,13 +3955,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 previous = nil
                 continue
             }
-            if let prior = previous, CFEqual(prior.element, verified.element), prior.checked == verified.checked,
-               revision == observed, observed == settle.revision {
+            if let prior = previous, CFEqual(prior.element, verified.element), prior.checked == verified.checked {
                 guard let desired else { return sent }
                 if verified.checked == desired { return Outcome(effect: "confirmed", evidence: "checked_changed") }
             }
             previous = verified
-            revision = observed
         }
         return changed("The replacement did not confirm a unique identity and requested state.", sent: true)
     }
@@ -7095,7 +7092,6 @@ final class HandsSettle {
     }
 
     var changed: Bool { count > mark }
-    var revision: Int { count }
 
     private func pump(_ seconds: TimeInterval) {
         CFRunLoopRunInMode(.defaultMode, max(0, seconds), true)

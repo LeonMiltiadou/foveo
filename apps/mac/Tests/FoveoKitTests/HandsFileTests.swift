@@ -529,14 +529,15 @@ struct HandsFileTests {
         #expect(Array(records().dropFirst()) == expected)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["stock", "ambiguous", "full", "full-ambiguous", "full-delayed-ambiguous", "full-retained-ambiguous"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["stock", "ambiguous", "full", "full-ambiguous",
+                                               "full-delayed-ambiguous", "full-retained-ambiguous", "full-sibling"])
     func replacedBrowserFilter(_ mode: String) async throws {
         let ambiguous = mode.hasSuffix("ambiguous")
         let folder = try fixture()
         defer { try? files.removeItem(at: folder) }
         let page = try ordersPage(in: folder)
         var url = URLComponents(url: page, resolvingAgainstBaseURL: false)
-        url?.fragment = ambiguous ? mode.replacingOccurrences(of: "full-", with: "") : "pending"
+        url?.fragment = mode.hasPrefix("full-") ? String(mode.dropFirst(5)) : (ambiguous ? "ambiguous" : "pending")
         let chrome = try HandsBrowserInputTests.launchChrome(folder: folder, page: try #require(url?.url), fullTree: mode.hasPrefix("full"))
         defer {
             if chrome.isRunning { chrome.terminate() }
@@ -549,6 +550,28 @@ struct HandsFileTests {
             return HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|false|0|0|") == true
         }
         let window = try #require(HandsAX.focusedWindow(pid: pid))
+        var sibling: AXUIElement?
+        func tick(_ other: AXUIElement, changes: Int) -> Int? {
+            guard let title = HandsAX.string(other, kAXTitleAttribute), title.hasPrefix("Status|\(changes)|"),
+                  let index = title.lastIndex(of: "|") else { return nil }
+            return Int(title[title.index(after: index)...].prefix(while: { $0.isNumber }))
+        }
+        if mode == "full-sibling" {
+            let original = try #require(HandsAX.windowID(window))
+            _ = try await look(window)
+            try await run(window, [["do": "press", "target": ["role": "button", "name": "Open status window"]]])
+            try await wait("separate updating status window") {
+                sibling = HandsWindows.respondingWindows(pid)?.first { other in
+                    guard let id = HandsAX.windowID(other), id != original else { return false }
+                    return tick(other, changes: 0) != nil
+                }
+                return sibling != nil
+            }
+            try #require(AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success)
+            try await wait("orders window in front") {
+                HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true
+            }
+        }
         let lines = try await look(window)
         let filter = lines.first { $0.contains("checkbox") && $0.contains("Pending only") }
         let line = try #require(filter)
@@ -563,6 +586,8 @@ struct HandsFileTests {
         }
         let readable = line.contains(" unchecked")
         if mode.hasPrefix("full") { try #require(readable) }
+        let before = sibling.flatMap { tick($0, changes: 0) }
+        if sibling != nil { try #require(before != nil) }
         let result: JSONObject
         if readable {
             result = try await run(window, [["do": "toggle", "target": try ref(line), "on": true]],
@@ -582,6 +607,14 @@ struct HandsFileTests {
         }
         try await wait("one change without a submission") {
             HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|true|1|0|") == true
+        }
+        if let sibling, let before {
+            try await wait("status window still updating after the change") {
+                guard let after = tick(sibling, changes: 1) else { return false }
+                return after > before + 1
+            }
+            let front = HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true
+            #expect(front)
         }
         let step = try #require((result["steps"] as? [JSONObject])?.first)
         if ambiguous {
