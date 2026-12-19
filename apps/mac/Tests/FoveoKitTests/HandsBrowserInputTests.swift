@@ -484,10 +484,15 @@ struct HandsBrowserInputTests {
         <input type="radio" aria-label="Express" id="delivery">
         <input type="range" min="0" max="100" step="1" value="10" aria-label="Volume" id="volume">
         <input type="date" value="2026-03-04" aria-label="Departure" id="departure">
+        <input aria-label="Next field">
         <canvas aria-label="Note pad" width="36" height="28"></canvas>
         <script>
+        let tabs = 0;
+        departure.addEventListener('keydown', event => {
+          if (event.isTrusted && event.key === 'Tab') tabs++;
+        });
         function record() {
-          document.title = 'TEST_MARKER' + [delivery.checked, volume.value, departure.value].join('|');
+          document.title = 'TEST_MARKER' + [delivery.checked, volume.value, departure.value, tabs].join('|');
           requestAnimationFrame(record);
         }
         record();
@@ -514,9 +519,15 @@ struct HandsBrowserInputTests {
             // Run independently so a refusal on one control cannot hide a failure on another.
             for (index, step) in steps.enumerated() {
                 let planID = "form-\(index)"
+                let editingDate = index == 2
+                let actions: [JSONObject] = editingDate ? [step, ["do": "key", "key": "Tab"]] : [step]
                 executor.receive(["id": planID, "kind": "run", "plan_id": planID, "approval": "builtin", "ask": [Int](),
-                                  "plan": ["target": target, "intent": "Edit the form", "finish": "none", "steps": [step]] as JSONObject])
+                                  "plan": ["target": target, "intent": "Edit the form", "finish": "none", "steps": actions] as JSONObject])
                 let result = try await sink.next()
+                if editingDate {
+                    let statuses = (result["steps"] as? [JSONObject] ?? []).map { $0.string("status") }
+                    #expect(statuses == ["ok", "ok"])
+                }
                 print("Native control", index, result.string("status"), result.string("reason"), receipt())
                 if index == 1 { #expect(result.string("status") == "done") }
                 if result.string("status") == "stopped" {
@@ -534,7 +545,7 @@ struct HandsBrowserInputTests {
                     }
                 }
             }
-            try await check("true|62|2027-05-16")
+            try await check("true|62|2027-05-16|1")
             executor.receive(["id": "readback", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
             let after = try await sink.next().string("outline")
             #expect(after.components(separatedBy: "\n").contains {

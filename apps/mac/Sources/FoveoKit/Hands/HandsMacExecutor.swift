@@ -1345,20 +1345,24 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
     }
 
-    /// The app's open menus that opened over this window (or one of its sheets and palettes). Another
-    /// window's menu is never this plan's to read or press, so a menu whose owner cannot be told is left out.
-    /// Found three ways, so an app that lists its menu nowhere (Freeform) still shows it: the menus the watch saw
-    /// open, the menu under the point Foveo last right-clicked, and the menus the app lists.
-    private func menusNow(_ bound: Bound) -> [AXUIElement] {
+    /// Record every visible candidate before dispatch, including ones whose
+    /// owner is unclear. A later ownership check cannot make an old menu new.
+    private func visibleMenuCandidates(_ bound: Bound) -> [AXUIElement] {
         var candidates = [AXUIElement]()
         func add(_ menu: AXUIElement) { if !candidates.contains(where: { CFEqual($0, menu) }) { candidates.append(menu) } }
         menuWatch.menus(pid: bound.pid).forEach { add($0.menu) }
         if let pressed = menuWatch.menuAtLastPress(pid: bound.pid) { add(pressed) }
         HandsAX.openMenus(pid: bound.pid).forEach(add)
-        let showing = candidates.filter { menu in
+        return candidates.filter { menu in
             guard let size = HandsAX.size(HandsAX.attribute(menu, kAXSizeAttribute)) else { return false }
             return size.width >= 1 && size.height >= 1
         }
+    }
+
+    /// Reading or pressing a menu still requires ownership by this window,
+    /// its sheets or its palettes.
+    private func menusNow(_ bound: Bound) -> [AXUIElement] {
+        let showing = visibleMenuCandidates(bound)
         guard !showing.isEmpty else { return [] }
         let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
         let windows = Self.menuWindows(rows, pid: bound.pid)
@@ -2894,18 +2898,19 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             gate.acting.value = 1
             gate.pointerInFlight.value = pointer ? 1 : 0
             let sheetsBefore = bound.map(modalCount) ?? 0
-            // The menus already open over this window, so the one a menu step opens is told from them.
-            let menusBefore = Self.opensMenu(step, node) ? bound.map { current in Self.onOwner(current.pid) { menusNow(current) } } ?? [] : []
             // The app's windows before the step, so a window it brings up after closing a dialog is known as new.
             let windowsBefore = bound.map { current in Set(HandsWindows.list().filter { $0.pid == current.pid }.map(\.id)) } ?? []
             if let bound, let settle { Self.onOwner(bound.pid) { settle.begin() } }
+            if let bound { menuWatch.noteStep(window: bound.id) }
+            let menusBefore = Self.opensMenu(step, node) ? bound.map { current in
+                Self.onOwner(current.pid) { visibleMenuCandidates(current) }
+            } ?? [] : []
             guard gate.isRunning else {
                 gate.acting.value = 0
                 gate.pointerInFlight.value = 0
                 if let bound, let settle { Self.onOwner(bound.pid) { settle.end() } }
                 continue
             }
-            if let bound { menuWatch.noteStep(window: bound.id) }
             var outcome: Outcome
             var rebound: Bound??
             if verb == "open" {
@@ -3910,7 +3915,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// may now hold something else. Anything different stops the step with target_changed.
     private func reopenAndChoose(_ item: String, bound: Bound, opener: MenuOpener, pace: String, settle: HandsSettle) -> Outcome {
         let changed = { (detail: String) in Outcome(status: "failed", stop: "target_changed", detail: detail) }
-        let menusBefore = Self.onOwner(bound.pid) { menusNow(bound) }
+        let menusBefore = Self.onOwner(bound.pid) { visibleMenuCandidates(bound) }
         let quiet = Self.settleQuiet(pace: pace)
         var reopened: Outcome
         var control: HandsNode?
@@ -5137,7 +5142,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard valid(field), let value = HandsAX.node(field)?.valueText, let actual = Int(value),
                   let wanted = values[name], actual == Int(wanted) else { return refused }
         }
-        return Outcome(effect: "confirmed", evidence: "value_changed", verification: "editor_only")
+        // The last digit can advance focus to another component of this date.
+        // Pin only a field we just verified, never an arbitrary new responder.
+        guard let focus = keyboardFocus(bound), fields.values.contains(where: { CFEqual($0, focus) }),
+              valid(focus), readyForInput(focus, bound) else { return refused }
+        return Outcome(effect: "confirmed", evidence: "value_changed", verification: "editor_only", focus: focus)
     }
 
     /// Chromium can advertise a writable slider with zero for both limits and

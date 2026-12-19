@@ -1310,7 +1310,9 @@ package enum HandsLabHarness {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.01) { [weak self] in self?.scheduleOpen() }
                     return
                 }
-                self.pending = false
+                // A second press while the popup is tracking cannot open a
+                // second instance of that same menu.
+                defer { self.pending = false }
                 self.opened += 1
                 let host = self.host ?? self
                 let corner = host === self ? CGPoint(x: 0, y: self.bounds.height + 2) : CGPoint(x: self.frame.minX, y: self.frame.minY - 2)
@@ -1423,10 +1425,18 @@ package enum HandsLabHarness {
             let unrelated = try sink.nextBlocking()
             out["separate_status"] = unrelated.string("status")
             out["separate_effects"] = effects(unrelated)
-            out["separate_menu"] = HandsMacExecutor.onOwner(getpid()) {
-                let showing = !HandsAX.openMenus(pid: getpid()).isEmpty
-                menu.cancelTracking()
-                return showing
+            let previous = HandsMacExecutor.onOwner(getpid()) { HandsAX.openMenus(pid: getpid()).first }
+            out["separate_menu"] = previous != nil
+            // The same menu is already at Actions, exactly where a new one
+            // would appear. Its continued presence cannot confirm the press.
+            executor.receive(command(window: board, plan: "p_existing", [opener]))
+            let existing = try sink.nextBlocking()
+            out["existing_status"] = existing.string("status")
+            out["existing_effects"] = effects(existing)
+            out["existing_menu"] = HandsMacExecutor.onOwner(getpid()) {
+                defer { menu.cancelTracking() }
+                guard let previous else { return false }
+                return HandsAX.openMenus(pid: getpid()).contains { CFEqual($0, previous) }
             }
             Thread.sleep(forTimeInterval: 0.3)
             // 1. Open the menu and choose Delete: one question, at the opener, then Delete without another.
