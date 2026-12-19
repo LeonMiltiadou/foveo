@@ -101,6 +101,10 @@ In the Mac CI lab, preview a button in one document. Look at a second window and
 
 On the Mac CI runner only, start a fresh system Calculator. Target its exact window. Send the digit 1 as a key, type 23+4, then send Enter. Read the actual display separately and require 127. Try typing 45w and verify that the rejected expression leaves the display untouched. Never retry an uncertain press.
 
+### Browser toolbar and page actions on a hosted Mac
+
+Open a local page in a disposable Chrome profile without an extension. Give three named rows identical Delete buttons and put a Close button in an alert. Check that the outline distinguishes each row and the alert from the window. Request a drag and deny it after checking that the approval names both endpoints. With the page in focus, press Command-L once. Wait for the page to lose focus and confirm the toolbar has the local file address. Press Return once. Check both keyboard receipts and the page's independent load count. Require exactly one reload and no Delete approval.
+
 ### Native file outcomes on a fresh hosted Mac
 
 Use a disposable folder and no browser extension. Run the built executor with live input. Keep all documents, names and contents synthetic. Let the apps perform every action. Use a separate observer to read the directory, file identities and bytes.

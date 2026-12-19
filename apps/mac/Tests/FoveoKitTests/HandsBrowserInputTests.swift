@@ -546,7 +546,7 @@ struct HandsBrowserInputTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
           .timeLimit(.minutes(1)))
     func scopeBrowserActionsToTheControl() async throws {
-        try await withChrome(initial: "loaded1", fullTree: true, html: """
+        try await withChrome(initial: "loaded1|page", fullTree: true, html: """
         <!doctype html><meta charset="utf-8">
         <table aria-label="Orders">
           <tr aria-label="Apricot"><td>Apricot</td><td><button>Delete</button></td></tr>
@@ -556,10 +556,20 @@ struct HandsBrowserInputTests {
         <div role="alertdialog" aria-label="Notice"><button>Close</button></div>
         <script>
         sessionStorage.loads = Number(sessionStorage.loads || 0) + 1;
-        document.title = 'TEST_MARKERloaded' + sessionStorage.loads;
+        // The script runs before Chrome finishes presenting the first page.
+        // Observe the actual focus transfer as well as the next document load.
+        function record() {
+          document.title = 'TEST_MARKERloaded' + sessionStorage.loads + '|' +
+            (document.hasFocus() ? 'page' : 'away');
+        }
+        addEventListener('load', () => requestAnimationFrame(() => {
+          addEventListener('focus', record);
+          addEventListener('blur', record);
+          record();
+        }));
         </script>
         """) { chrome, executor, sink, receipt, check in
-            let (window, id) = try await listedWindow(chrome, initial: "loaded1", receipt: receipt)
+            let (window, id) = try await listedWindow(chrome, initial: "loaded1|page", receipt: receipt)
             routeInput(chrome, window: window, executor: executor, receipt: receipt)
             let target = "window:\(id)"
             executor.receive(["id": "rows", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
@@ -597,16 +607,26 @@ struct HandsBrowserInputTests {
             let denied = try await perform("drag", ["do": "drag", "from": [0.25, 0.5], "to": [0.75, 0.5]], ask: [1])
             #expect(denied.string("status") == "denied")
             #expect(described.value == 1)
-            _ = try await perform("address", ["do": "key", "key": "Meta+l"])
+            func sendOnce(_ name: String, key: String) async throws {
+                let result = try await perform(name, ["do": "key", "key": key])
+                let steps = result["steps"] as? [JSONObject] ?? []
+                let step = steps.first ?? [:]
+                let effect = step.string("effect")
+                let reason = step.string("reason").isEmpty ? result.string("reason") : step.string("reason")
+                let dispatched = steps.count == 1 && step.string("status") == "ok" && ["sent", "confirmed"].contains(effect)
+                try #require(dispatched, "Expected one \(name) dispatch, got \(result.string("status")) \(reason) \(effect)")
+            }
+            try await sendOnce("address", key: "Meta+l")
+            try await check("loaded1|away")
             let focus = try #require(HandsAX.focusedElement(pid: chrome.processIdentifier))
             let address = try #require(HandsAX.node(focus))
             let inToolbar = HandsMacExecutor.browserChrome(address, bundle: "com.google.Chrome")
             try #require(inToolbar)
             let local = address.valueText?.hasSuffix("input.html") == true
             try #require(local)
-            _ = try await perform("return", ["do": "key", "key": "Enter"])
+            try await sendOnce("return", key: "Enter")
             #expect(questions.value == 1)
-            try await check("loaded2")
+            try await check("loaded2|")
         }
     }
 
