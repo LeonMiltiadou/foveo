@@ -309,9 +309,23 @@ try {
   assert.equal(retried.body.status, 'done');
   assert.equal(retried.body.context, initialRead.body.context);
   assert.equal(retried.body.returned, true);
-  const changed = await api('POST', '/v1/hands/plans', tokens.run, { ...implicit, intent: 'Another read' });
+  // The caller can change just finish, leaving a now-unused query on the request.
+  for (const extra of [{ finish: 'none' }, { finish_find: '\u200B' }]) {
+    const replay = await api('POST', '/v1/hands/plans?wait=1', tokens.run, { ...implicit, ...extra });
+    assert.equal(replay.status, 200, JSON.stringify(replay.body));
+    assert.equal(replay.body.plan_id, initialRead.body.plan_id);
+    assert.equal(replay.body.note, 'finish_ignored_on_replay');
+    assert.equal(replay.body.context, initialRead.body.context);
+  }
+  const changed = await api('POST', '/v1/hands/plans', tokens.run, { ...implicit, finish: 'none', intent: 'Another read' });
   assert.equal(changed.status, 409);
   for (const mode of ['run', 'preview']) {
+    for (const finish_find of ['\u200B', '\u061C \u200D\u202E\u2069\uFEFF\u00A0']) {
+      const blank = await api('POST', '/v1/hands/plans', tokens.run,
+        { ...implicit, mode, target: 'mac', request_id: 'blank-read', finish_find });
+      assert.equal(blank.status, 400, JSON.stringify(blank.body));
+      assert.equal(blank.body.error, 'invalid_request');
+    }
     const fresh = await api('POST', '/v1/hands/plans', tokens.run, { ...implicit, mode, request_id: 'new-read' });
     assert.equal(fresh.status, 400);
     assert.equal(fresh.body.error, 'invalid_request');

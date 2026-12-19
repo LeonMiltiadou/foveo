@@ -378,13 +378,16 @@ struct HandsFileTests {
         let pid = app.processIdentifier
         try await wait("active browser window") { app.isActive && HandsAX.focusedWindow(pid: pid) != nil }
         try await wait("original document") {
-            guard app.isActive, let window = HandsAX.focusedWindow(pid: pid) else { return false }
+            guard app.isActive, let window = HandsBrowserInputTests.listedDocument(pid) else { return false }
+            // Stock Chrome publishes the title before Hands wakes the page
+            // tree. Only use it to identify when to request the first look.
+            if chrome != nil { return HandsAX.string(window, kAXTitleAttribute)?.contains("|true|0|0") == true }
             return intactDraft(window) != nil
         }
         let window = try #require(HandsAX.focusedWindow(pid: pid))
         let id = try #require(HandsAX.windowID(window))
-        let marker = try #require(intactDraft(window))
         let startingLook = try await look(window)
+        let marker = try #require(intactDraft(window))
         let originalVisible = startingLook.contains { $0.contains(marker) }
         try #require(originalVisible)
         try await wait("one original tab") { tabCount(window, browser: browser) == 1 }
@@ -408,7 +411,7 @@ struct HandsFileTests {
                       "children", image.children.prefix(4).compactMap { HandsAX.string($0, kAXRoleAttribute) })
                 var blockers = Set<String>()
                 let partial = HandsAX.walk(entry.menu, budget: 0.2, maxNodes: 96, strict: true, includeOffscreen: true) { item, _, _ in
-                    if item.focused || item.selected || !item.selectedChildren.isEmpty ||
+                    if item.focusOrSelectionFailed || item.focused || item.selected || !item.selectedChildren.isEmpty ||
                         ["AXMenu", "AXMenuItem", "AXWebArea"].contains(item.axRole) {
                         blockers.insert(item.axRole)
                     }

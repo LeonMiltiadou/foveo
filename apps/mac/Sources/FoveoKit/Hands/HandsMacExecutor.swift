@@ -340,9 +340,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Tells the bar. The person's End holds agents back at the hub, which refuses their work and wakes no bar;
     /// here, what a plan or look that began before the latest End still reports (a step already under way)
     /// never brings the bar back.
-    func report(_ fact: HandsSessionFact) {
+    func report(_ fact: HandsSessionFact, during sessionGeneration: Int? = nil) {
         // Queued under the lock, so the bar hears facts and ends in the order they happened.
         stateLock.withLock {
+            if let sessionGeneration, sessionGeneration != ends { return }
             let from: Int
             switch fact {
             case .planEnded(_, _, let handback):
@@ -533,13 +534,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return false
     }
 
-    private func returnForReading() -> Bool {
+    private func returnForReading(since pauses: Int64, input: Int64) -> Bool {
         let (origin, work) = stateLock.withLock { (sessionBackTo, sessionWork) }
         guard let origin, let work else { return false }
-        let pauses = gate.observe().pauses
         return transfer(from: work, to: origin) {
             let now = self.gate.observe()
-            return (now.state == .running || now.state == .asking) && now.pauses == pauses &&
+            return (now.state == .running || now.state == .asking) && now.pauses == pauses && self.gate.inputStamp == input &&
                 !self.gate.recentInput && self.stateLock.withLock { self.planEnds == self.ends && self.mayReturn }
         }
     }
@@ -617,7 +617,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if let id = command["plan_id"] as? String, stateLock.withLock({ current }) != id { return }
             mailbox.decide(command["step"] as? Int ?? 0, id: command["question_id"] as? String, command.string("decision"))
         case "look":
-            lookQueue.async { [self] in reply(id) { try look(command["input"] as? JSONObject ?? [:], agent: command["agent"] as? String) } }
+            let session = stateLock.withLock { ends }
+            lookQueue.async { [self] in
+                reply(id) { try look(command["input"] as? JSONObject ?? [:], agent: command["agent"] as? String, session: session) }
+            }
         case "preview":
             lookQueue.async { [self] in reply(id) { try preview(command["plan"] as? JSONObject ?? [:], agent: command["agent"] as? String) } }
         case "run":
@@ -1255,7 +1258,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let title = HandsAX.string(bound.window, kAXTitleAttribute) ?? bound.title
         var header = "window \"\(HandsAX.clean(title, 80))\" (\(bound.app)) [window:\(bound.id)]"
         if let size = sizeNow(bound) { header += " \(Int(size.width.rounded()))×\(Int(size.height.rounded())) pt" }
-        let want = find.flatMap { HandsText.normalize($0).isEmpty ? nil : $0 }
+        if let find, HandsText.normalize(find).isEmpty {
+            return Outline(text: "(nothing matches)", partial: false, size: sizeNow(bound))
+        }
+        let want = find
         let owner = HandsAX.focusedElement(pid: bound.pid)
         let focus = owner.flatMap { owns($0, in: bound) ? (Self.inlineEditor($0) ?? $0) : nil }
         let state = OutlineState(focused: focus, browser: Self.webBrowsers.contains(bound.bundle), match: match)
@@ -1501,9 +1507,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return found
     }
 
-    private func look(_ input: JSONObject, agent: String? = nil, retrying previous: Bound? = nil) throws -> JSONObject {
-        report(.touch(agent: agent))
-        let session = stateLock.withLock { ends }
+    private func look(_ input: JSONObject, agent: String?, session: Int, retrying previous: Bound? = nil) throws -> JSONObject {
+        guard stateLock.withLock({ ends == session }) else { throw Failure(code: "session_ended") }
+        if previous == nil { report(.touch(agent: agent), during: session) }
         var bound = try bind(input["target"] as? String, bringForward: false, reading: input["menu_path"] == nil)
         if let previous, previous.pid != bound.pid || previous.id != bound.id || !CFEqual(previous.window, bound.window) {
             throw Failure(code: "window_changed")
@@ -1521,8 +1527,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
         }
         noteUse(bound, acting: false)
-        report(.looking(app: bound.app, planning: false, agent: agent))
-        defer { report(.lookDone) }
+        if previous == nil { report(.looking(app: bound.app, planning: false, agent: agent), during: session) }
+        defer { if previous == nil { report(.lookDone, during: session) } }
         var scope: AXUIElement?
         if let ref = input["scope"] as? String {
             switch Self.onOwner(bound.pid, { resolveRefNow(ref, in: bound) }) {
@@ -1588,7 +1594,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if previous == nil, request == nil, input["menu_path"] == nil {
                 var same = input
                 same["target"] = "window:\(bound.id)"
-                return try look(same, agent: agent, retrying: bound)
+                return try look(same, agent: agent, session: session, retrying: bound)
             }
             throw Failure(code: afterSize == nil ? "window_not_visible" : "window_resized")
         }
@@ -2385,14 +2391,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return out
             }
             // Never chase a person who has moved on, including at session end.
-            if permitted, !isFront(origin) { _ = returnForReading() }
+            if permitted, !isFront(origin) { _ = returnForReading(since: initialPauses, input: initialInput) }
             stateLock.withLock { if ends == planEnds { mayReturn = false } }
             if isFront(origin) {
                 out["returned"] = true
                 out["return_reason"] = nil
             } else if handback {
                 out["return_reason"] = "The work window was left for the person to take over."
-            } else if !safe || gate.recentInput || gate.inputStamp != initialInput {
+            } else if !safe || gate.observe().pauses != initialPauses || gate.recentInput || gate.inputStamp != initialInput {
                 out["return_reason"] = "Focus was left alone after a pause, stop or change of activity."
             } else if !permitted {
                 out["return_reason"] = "Foveo could not safely monitor changes of focus."
@@ -2866,7 +2872,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     }
                     // Listening for the answer before anyone hears the question, so none is ever lost.
                     guard gate.ask() else { continue }
-                    let switched = returnForReading()
+                    let switched = returnForReading(since: gate.observe().pauses, input: gate.inputStamp)
                     let beforeDecision = gate.inputStamp
                     let question = mailbox.beginAsk()
                     var asking: JSONObject = ["kind": "step.asking", "plan_id": planId, "step": n, "do": verb]
@@ -3249,10 +3255,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         } else if let live, plan.string("finish") == "look" || (moved && plan.string("finish") == "diff") {
             // A plan that opened another window reports that window, not a diff against the first one.
             let find = plan["finish_find"] as? String
+            let beforeRead = gate.observe()
+            let input = gate.inputStamp
             let size = windowFrame(live)?.size
             let fresh = outline(live, find: find, maxChars: 4800)
             if let size, size == windowFrame(live)?.size, !gone(live),
-               gate.isRunning, !gate.recentInput, stateLock.withLock({ ends == planEnds }) {
+               stateLock.withLock({ ends == planEnds }), beforeRead.state == .running,
+               !gate.recentInput, gate.inputStamp == input, gate.observe() == beforeRead {
                 context = (moved ? "Now in \(live.app) [window:\(live.id)].\n" : "") + fresh.text
                 if fresh.partial { context += "\nThe final look was partial. Missing controls may still be present." }
             } else {
@@ -4250,7 +4259,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         // Listening for the answer before anyone hears the question, so none is ever lost.
         guard gate.ask() else { return .paused }
-        let switched = returnForReading()
+        let switched = returnForReading(since: gate.observe().pauses, input: gate.inputStamp)
         let beforeDecision = gate.inputStamp
         let question = mailbox.beginAsk()
         let why = HandsGuard.askFirst(bundle: bundle)

@@ -394,7 +394,11 @@ package enum HandsLabHarness {
         required init?(coder: NSCoder) { nil }
         override func isAccessibilityElement() -> Bool { true }
         override func accessibilityRole() -> NSAccessibility.Role? { .cell }
-        override func accessibilityLabel() -> String? { title }
+        var onLabelRead: (() -> Void)?
+        override func accessibilityLabel() -> String? {
+            onLabelRead?()
+            return title
+        }
         override func isAccessibilityEnabled() -> Bool { tileEnabled }
         override func accessibilityPerformPress() -> Bool { presses += 1; return true }
     }
@@ -2128,6 +2132,39 @@ package enum HandsLabHarness {
             out["image_click_hit"] = (firstStep(clicked)["hit"] as? JSONObject)?.string("name") ?? ""
         }
 
+        // Interrupt the final outline from a real control's Accessibility
+        // read, after the last step. No timer or input delivery override.
+        let tile = Tile("Read marker", enabled: true, frame: CGRect(x: 24, y: 32, width: 110, height: 28))
+        content.addSubview(tile)
+        let armed = HandsAtomic(0)
+        tile.onLabelRead = {
+            guard armed.value == 1, HandsMacExecutor.ownerDepth.value > 0 else { return }
+            armed.value = 2
+            executor.pausePressed()
+            executor.resumePressed()
+        }
+        func finishRead(_ name: String, query: String) async throws -> String {
+            var request = command(window: id, plan: name, [["do": "wait", "ms": 10]])
+            var plan = request["plan"] as? JSONObject ?? [:]
+            plan["finish"] = "look"
+            plan["finish_find"] = query
+            request["plan"] = plan
+            executor.receive(request)
+            return try await sink.next().string("context")
+        }
+        let blank = try await finishRead("scope_empty", query: "\u{200B}")
+        out["empty_scope"] = blank == "(nothing matches)"
+        let scoped = try await finishRead("scope_ready", query: "Far right")
+        out["scoped_read"] = scoped.contains("Far right") && !scoped.contains("Final subject")
+        sink.onEvent = { event in
+            if event.string("kind") == "step.finished" { armed.value = 1 }
+        }
+        let interrupted = try await finishRead("scope_paused", query: "Far right")
+        sink.onEvent = nil
+        tile.onLabelRead = nil
+        tile.removeFromSuperview()
+        out["interrupted_read"] = armed.value == 2 && !interrupted.contains("Far right") && interrupted.contains("final look")
+
         // 30% of the window off the right edge of its display: the picture is of the part that shows.
         if let screen = window.screen ?? NSScreen.main {
             var frame = window.frame
@@ -2141,6 +2178,15 @@ package enum HandsLabHarness {
             out["clipped_meta"] = clipped["image_meta"] ?? NSNull()
             out["clipped_note"] = clipped.string("outline").split(separator: "\n").last.map(String.init) ?? ""
         }
+        // The executor needs the main run loop to inspect this window. End
+        // before yielding it, including for the second look still in the queue.
+        for key in ["ending", "queued"] {
+            executor.receive(["id": key, "kind": "look", "input": ["target": "window:\(id)"] as JSONObject])
+        }
+        executor.endSession(by: .handsOff)
+        let ending = try await sink.next()
+        let queued = try await sink.next()
+        out["ended_reads"] = [ending, queued].allSatisfy { $0.string("error") == "session_ended" && $0["outline"] == nil }
         return out
     }
 

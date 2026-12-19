@@ -764,6 +764,9 @@ struct HandsTests {
         #expect(look["select_steps"] as? [String] == ["ok", "ok"], "\(look)")
         #expect(look.string("select_evidence") == "selection_changed", "\(look)")
         #expect(look.string("select_text_after") == "Dear Sam,\nThanks again for . 👩‍💻", "\(look)")
+        for key in ["empty_scope", "scoped_read", "interrupted_read", "ended_reads"] {
+            #expect(look[key] as? Bool == true, "\(key) did not preserve the read boundary")
+        }
         for key in ["early_pixels", "scoped_preview", "new_generation"] { #expect(look[key] as? Bool == true, "\(look)") }
         if look["screen_recording"] as? Bool == true {
             #expect(look["proof_point"] as? Bool == true && look["invalid_stroke"] as? Bool == true, "\(look)")

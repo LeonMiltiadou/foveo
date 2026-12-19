@@ -27,6 +27,9 @@ struct HandsNode {
     /// Selection is independent of keyboard focus and checkbox state.
     var selected = false
     var selectedChildren: [AXUIElement] = []
+    /// A failed read cannot establish that a suggestion is passive. Unsupported
+    /// attributes and absent values are normal on non-selectable elements.
+    var focusOrSelectionFailed = false
 
     /// AppKit can put a static label inside an unclassified wrapper that mirrors
     /// its value. Follow the child for a name, never the wrapper's raw value.
@@ -314,6 +317,7 @@ enum HandsAX {
         node.visibleSubset = useVisible && (at(12) as? [AXUIElement])?.count != children.count
         node.selected = at(16) as? Bool == true || (node.role == "tab" && (node.value as? NSNumber)?.intValue == 1)
         node.selectedChildren = (at(17) as? [AXUIElement] ?? []) + (at(18) as? [AXUIElement] ?? [])
+        node.focusOrSelectionFailed = readFailed(7) || readFailed(16) || readFailed(17) || readFailed(18)
         // A missing subrole on an unreadable text field can hide AXSecureTextField.
         node.childrenFailed = childrenFailed || (axRole == "AXTextField" && readFailed(1))
         return node

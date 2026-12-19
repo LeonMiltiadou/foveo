@@ -1101,8 +1101,11 @@ export class HandsHub {
     }
     // A cached result belongs to the original executor even if the default has changed.
     const seen = input.mode !== 'preview' && input.request_id ? this.requests.get(input.request_id) : undefined;
-    if (input.finish_find !== undefined && (!input.finish_find.trim() || input.finish !== 'look' ||
-        (!seen && this.surfaceFor(input.target, input.surface) !== 'mac'))) {
+    // Reporting options never affect a replay or a request ID conflict.
+    // Match HandsText's compatibility, whitespace and invisible mark rules.
+    if (!seen && input.finish_find !== undefined && (input.finish !== 'look' ||
+        !input.finish_find.normalize('NFKC').replace(/[\p{White_Space}\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu, '') ||
+        this.surfaceFor(input.target, input.surface) !== 'mac')) {
       throw new HandsError(400, 'invalid_request', 'finish_find needs a Mac target, finish look and nonblank text.');
     }
     // Hash, preview, approval and dispatch all refer to the same effective shortcut.

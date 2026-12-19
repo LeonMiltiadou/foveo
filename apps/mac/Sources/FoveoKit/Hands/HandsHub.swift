@@ -1057,9 +1057,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
         // A cached result belongs to the original executor even if the default has changed.
         let seen = input.string("mode") == "preview" ? nil : (input["request_id"] as? String).flatMap { requests[$0] }
-        if let find = input["finish_find"] as? String,
-           find.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || input.string("finish") != "look" ||
-           (seen == nil && surface(for: input["target"] as? String, wanted: input["surface"] as? String) != "mac") {
+        // Reporting options never affect a replay or a request ID conflict.
+        if seen == nil, let find = input["finish_find"] as? String,
+           HandsText.normalize(find).isEmpty || input.string("finish") != "look" ||
+           surface(for: input["target"] as? String, wanted: input["surface"] as? String) != "mac" {
             return done(.failure(HandsError(400, "invalid_request", "finish_find needs a Mac target, finish look and nonblank text.")))
         }
         // Hash, preview, approval and dispatch all refer to the same effective shortcut.
