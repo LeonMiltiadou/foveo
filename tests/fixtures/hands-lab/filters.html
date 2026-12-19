@@ -22,10 +22,17 @@
   const orders = document.querySelector('#orders');
   if (location.hash === '#ambiguous') filters.querySelector('input').removeAttribute('id');
   let changes = 0, submissions = 0;
+  let reported = Promise.resolve();
   function report() {
     const checked = filters.querySelector('input').checked;
     orders.textContent = checked ? 'Showing orders (pending): Apricot' : 'Showing orders (all): Apricot, Mango';
     document.title = ['Orders', checked, changes, submissions, location.hash || 'start'].join('|');
+    // The local observer can follow the page even when the browser displays
+    // a different window title. File-based journeys stay entirely offline.
+    if (location.hostname === '127.0.0.1' && location.protocol === 'http:') {
+      const body = JSON.stringify(document.title);
+      reported = reported.then(() => fetch('/api/orders', { method: 'POST', body }));
+    }
   }
   document.querySelector('form').onsubmit = event => {
     event.preventDefault();

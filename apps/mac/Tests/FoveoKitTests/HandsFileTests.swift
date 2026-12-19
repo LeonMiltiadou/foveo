@@ -287,7 +287,33 @@ struct HandsFileTests {
     func browserTabRoundTrip(_ browser: String) async throws {
         let folder = try fixture()
         defer { try? files.removeItem(at: folder) }
-        let page = try ordersPage(in: folder)
+        // Use the existing loopback site so opening the second page needs
+        // no access to a sibling file. Its event log survives tab closure.
+        let log = folder.appendingPathComponent("observations.txt")
+        try Data().write(to: log)
+        let output = try FileHandle(forWritingTo: log)
+        defer { try? output.close() }
+        let site = Process()
+        site.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        site.currentDirectoryURL = DevApp.root.appendingPathComponent("../../tests/fixtures/hands-lab").standardizedFileURL
+        site.arguments = ["node", "--experimental-strip-types", "--input-type=module", "--eval", """
+        import { startHandsLab } from './server.ts';
+        const lab = await startHandsLab('sample', ({route, body}) => {
+          if (route === '/api/orders' && typeof body === 'string') console.log(body);
+        });
+        console.log(lab.url('filters.html'));
+        """]
+        site.standardOutput = output
+        try site.run()
+        defer { if site.isRunning { site.terminate(); site.waitUntilExit() } }
+        func records() -> [String] {
+            let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+            return text.components(separatedBy: "\n").dropLast().map { $0 }
+        }
+        try await wait("local site") { !records().isEmpty }
+        let addressLine = try #require(records().first)
+        let page = try #require(URL(string: addressLine))
+        try #require(page.scheme == "http" && page.host == "127.0.0.1" && page.port != nil && page.path == "/filters.html")
         let original = folder.appendingPathComponent("original.html")
         try """
         <!doctype html><title>Original \(UUID().uuidString)</title><button>Keep this page</button>
@@ -342,7 +368,7 @@ struct HandsFileTests {
             }
         }
         func at(_ title: String) -> Bool {
-            HandsAX.windowID(window) != nil && HandsAX.string(window, kAXTitleAttribute)?.hasPrefix(title) == true
+            HandsAX.windowID(window) == id && records().last == title
         }
         func receipt(_ result: JSONObject) -> JSONObject {
             (result["steps"] as? [JSONObject])?.last ?? [:]
@@ -386,7 +412,8 @@ struct HandsFileTests {
         inspectAddressOwner("fragment")
         try #require(receipt(edit).string("status") == "ok")
         let destination = HandsAX.focusedElement(pid: pid).flatMap { HandsAX.string($0, kAXValueAttribute) }
-        let correct = destination == page.absoluteString + "#pending"
+        let expectedAddress = page.absoluteString + "#pending"
+        let correct = destination == expectedAddress || destination.map { "http://" + $0 == expectedAddress } == true
         try #require(correct)
         let submit = try await run(window, [key("Enter")])
         #expect(receipt(submit).string("effect") == "sent")
@@ -438,6 +465,9 @@ struct HandsFileTests {
         let again = try await look(window)
         let intact = again.contains { $0.contains("Keep this page") }
         #expect(intact && reader.isActive)
+        let expected = ["Orders|false|0|0|start", "Orders|false|0|0|#pending",
+                        "Orders|true|1|0|#pending", "Orders|false|2|0|#pending"]
+        #expect(Array(records().dropFirst()) == expected)
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: ["stock", "ambiguous", "full", "full-ambiguous"])
