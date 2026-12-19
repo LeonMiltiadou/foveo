@@ -56,6 +56,14 @@ struct HandsBrowserInputTests {
                     #expect(outline.split(separator: "\n").contains { $0.contains(label) && $0.contains("secure field") })
                 }
             }
+            let summary = try await look(["detail": "full"])
+            let groups = summary.split(separator: "\n").filter { $0.contains("tablist \"Tabs\"") }
+            let count = groups.compactMap { line -> Int? in
+                guard let part = line.split(separator: "(", maxSplits: 1).last,
+                      let number = part.split(separator: " ").first else { return nil }
+                return Int(number)
+            }.reduce(0, +)
+            #expect(count == 4)
             let requested = try await look(["find": pins[0]])
             #expect(requested.contains(pins[0]) && !requested.contains(pins[1]))
             let hidden = try await look(["find": "sample-"])
@@ -232,12 +240,14 @@ struct HandsBrowserInputTests {
                 try #require(result.string("status") == "done",
                              "\(label) \(receipt()) \(reason) \(statuses) \(result.string("context").prefix(480))")
             }
-            // Require a second read of the named result after the button settles.
+            // Focus the button first so a focus change can't stand in for the
+            // delayed edit. Require the exact value and the final event to agree.
+            try await plan("prepare-update", [["do": "focus", "target": ["role": "button", "name": "Update"]]])
             let update: JSONObject = ["do": "press", "target": ["role": "button", "name": "Update"],
                                       "expect": ["target": ["role": "textbox", "name": "Result"],
                                                  "value": "ready", "match": "exact"] as JSONObject]
             try await plan("update", [update])
-            #expect(sink.lastFinished.string("effect") == "confirmed")
+            #expect(sink.lastFinished.string("evidence") == "value_changed")
             executor.receive(["id": "again", "kind": "run", "plan_id": "again", "approval": "builtin", "ask": [Int](),
                               "plan": ["target": target, "intent": "Check the same result", "finish": "none",
                                        "steps": [update]] as JSONObject])
@@ -828,6 +838,9 @@ struct HandsBrowserInputTests {
                 let reason = step.string("reason").isEmpty ? result.string("reason") : step.string("reason")
                 let dispatched = steps.count == 1 && step.string("status") == "ok" && ["sent", "confirmed"].contains(effect)
                 try #require(dispatched, "Expected one \(name) dispatch, got \(result.string("status")) \(reason) \(effect)")
+                if key == "Meta+l" {
+                    #expect(effect == "confirmed" && step.string("evidence") == "focus_changed")
+                }
                 if key == "Enter" {
                     #expect(effect == "sent" && step.string("verification") == "dispatch_only")
                     #expect(result.string("status") == "unconfirmed")

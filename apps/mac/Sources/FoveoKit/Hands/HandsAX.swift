@@ -49,7 +49,12 @@ struct HandsNode {
         return false
     }
 
-    var secure: Bool { subrole == "AXSecureTextField" || axRole == "AXSecureTextField" }
+    var sensitiveLabel = false
+    var secure: Bool { sensitiveLabel || Self.secureRole(axRole, subrole) }
+
+    static func secureRole(_ role: String, _ subrole: String) -> Bool {
+        role == "AXSecureTextField" || subrole == "AXSecureTextField"
+    }
 
     var valueText: String? {
         guard !secure else { return nil }
@@ -170,7 +175,8 @@ enum HandsAX {
         case "AXSheet": return "dialog"
         case "AXWindow": return subrole == "AXDialog" || subrole == "AXSystemDialog" ? "dialog" : "window"
         case "AXToolbar": return "toolbar"
-        case "AXTabGroup": return "tablist"
+        case "AXTab": return "tab"
+        case "AXTabGroup", "AXTabList": return "tablist"
         case "AXGroup", "AXSplitGroup", "AXRadioGroup": return "group"
         case "AXList": return "list"
         case "AXTable": return "table"
@@ -265,6 +271,20 @@ enum HandsAX {
         return read(children, depth: 0)
     }
 
+    // Match field metadata only. Treat separators in developer identifiers like spaces.
+    // A word like "card" in a page title or on a button must not hide the page.
+    private static let privateField = try! NSRegularExpression(pattern:
+        #"(?i)pass\W*(?:word|code|phrase)|one\W*time|[2m]\W*fa|(?:^|\W)t?otp(?:\b|code)|(?:verification|security|auth(?:entication)?)\W*code|"# +
+        #"\b(?:pin|iban|ssn|pan|cv[cv]2?|csc|card|expiry|expiration|expires)\b|card\W*(?:holder|number|num|no\b|exp|code)|"# +
+        #"\bcc\W*(?:num|name|exp|csc|cv[cv])|(?:exp|expiry|expiration)\W*(?:date|month|year)|\bmm\W*yy(?:yy)?\b|^\s*(?:mm|yy|yyyy)\s*$"#)
+
+    private static func privateHint(_ hint: String) -> Bool {
+        let text = hint.replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: #"([a-z])([A-Z])"#, with: "$1 $2", options: .regularExpression)
+            .replacingOccurrences(of: #"([A-Z])([A-Z][a-z])"#, with: "$1 $2", options: .regularExpression)
+        return privateField.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
     private static func node(_ element: AXUIElement, includeOffscreen: Bool, deriveLabel: Bool = true) -> HandsNode? {
         var values: CFArray?
         let result = AXUIElementCopyMultipleAttributeValues(element, attributes as CFArray, [], &values)
@@ -276,8 +296,23 @@ enum HandsAX {
         let useVisible = !includeOffscreen && visible?.isEmpty == false
         let children = (useVisible ? visible : at(12) as? [AXUIElement]) ?? []
         let titleElement = at(13).flatMap { CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
-        let titled = [at(2) as? String, at(3) as? String].contains { !($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        let titleText = titled ? nil : titleElement.flatMap { string($0, kAXValueAttribute) ?? string($0, kAXTitleAttribute) }
+        var mappedRole = role(axRole, subrole)
+        if ["button", "radio", "row"].contains(mappedRole),
+           let description = (at(15) as? String)?.lowercased(), ["tab", "pinned tab"].contains(description) {
+            mappedRole = "tab"
+        }
+        let field = ["textbox", "searchbox", "combobox", "spinbutton", "date"].contains(mappedRole)
+        // A field with its own title can still have a separate, more specific label.
+        // Never borrow another editor's value as the name.
+        var labels = [String]()
+        if let titleElement, !CFEqual(titleElement, element), field || (at(2) as? String ?? "").isEmpty {
+            if string(titleElement, kAXRoleAttribute) == "AXStaticText",
+               let text = string(titleElement, kAXValueAttribute) { labels.append(text) }
+            if let title = string(titleElement, kAXTitleAttribute) { labels.append(title) }
+            if let description = string(titleElement, kAXDescriptionAttribute) { labels.append(description) }
+        }
+        let titleText = labels.first
+        let sensitive = field && ([2, 3, 5, 10, 14, 15].compactMap { at($0) as? String } + labels).contains(where: privateHint)
         var name = label(title: at(2) as? String, description: at(3) as? String, titleText: titleText, value: at(4),
                          placeholder: at(5) as? String, help: at(14) as? String, axRole: axRole, subrole: subrole,
                          identifier: at(10) as? String ?? "", roleDescription: at(15) as? String)
@@ -288,7 +323,7 @@ enum HandsAX {
             guard let origin = point(at(8)), let size = size(at(9)) else { return nil }
             return CGRect(origin: origin, size: size)
         }()
-        let secure = subrole == "AXSecureTextField" || axRole == "AXSecureTextField"
+        let secure = sensitive || HandsNode.secureRole(axRole, subrole)
         let said = [at(2), at(3), at(14)].compactMap { $0 as? String }.joined(separator: " ")
         // A visible subset cannot vouch for a failed full read. Leaves can legitimately
         // omit children, but a visible child contradicts an empty full list.
@@ -305,15 +340,19 @@ enum HandsAX {
         // A renderer may omit the control value from a batch as the page
         // becomes accessible. Ask that control directly before giving up.
         var value = at(4)
-        if ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole),
+        if !secure, ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole),
            value == nil || value is NSNull || value as? String == "" {
             value = attribute(element, kAXValueAttribute) ?? value
         }
+        // A picker can echo its current value in its accessible name.
+        if secure, let raw = value as? String ?? (value as? NSNumber)?.stringValue, !clean(raw).isEmpty,
+           name.contains(clean(raw)) { name = "" }
         var node = HandsNode(
-            element: element, axRole: axRole, subrole: subrole, role: role(axRole, subrole),
+            element: element, axRole: axRole, subrole: subrole, role: mappedRole,
             name: name, value: secure ? nil : value, enabled: (at(6) as? Bool) ?? true,
             focused: (at(7) as? Bool) ?? false, frame: frame, identifier: at(10) as? String ?? "",
-            children: children, titleElement: titleElement, said: said)
+            // Rich editors and pickers can repeat the value as static children.
+            children: secure ? [] : children, titleElement: titleElement, said: secure ? name : said, sensitiveLabel: sensitive)
         node.visibleSubset = useVisible && (at(12) as? [AXUIElement])?.count != children.count
         node.selected = at(16) as? Bool == true || (node.role == "tab" && (node.value as? NSNumber)?.intValue == 1)
         node.selectedChildren = (at(17) as? [AXUIElement] ?? []) + (at(18) as? [AXUIElement] ?? [])
@@ -674,7 +713,7 @@ enum HandsWindows {
     static let browsers: Set<String> = [
         "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
         "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.edgemac", "company.thebrowser.Browser",
-        "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
+        "company.thebrowser.dia", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
     ]
 
     struct Info {

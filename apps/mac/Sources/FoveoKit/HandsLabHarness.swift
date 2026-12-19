@@ -2446,8 +2446,9 @@ package enum HandsLabHarness {
         defer { if appQuestion { calculators().forEach { _ = $0.terminate() } } }
         var steps = [JSONObject]()
         if mode == "move" {
-            // Keep the dispatch-only shortcut in the approval history, but
-            // close the address suggestions before looking for the form.
+            // The first shortcut moves focus. The second leaves the selected
+            // address unchanged and must still warn before the approval.
+            steps.append(["do": "key", "key": "Meta+l"])
             steps.append(["do": "key", "key": "Meta+l"])
             steps.append(["do": "key", "key": "Escape"])
         }

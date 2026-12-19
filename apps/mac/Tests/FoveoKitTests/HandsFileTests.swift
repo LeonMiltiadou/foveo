@@ -471,7 +471,12 @@ struct HandsFileTests {
         let receipts = (edit["steps"] as? [JSONObject]) ?? []
         print("Address edit", receipts.map { [$0.string("status"), $0.string("reason"), $0.string("verification")] })
         try #require(receipts.count == 3 && receipts.allSatisfy { $0.string("status") == "ok" })
-        #expect(receipts.first?.string("verification") == "dispatch_only")
+        let addressStep = try #require(receipts.first)
+        if addressStep.string("effect") == "confirmed" {
+            #expect(["focus_changed", "selection_changed"].contains(addressStep.string("evidence")))
+        } else {
+            #expect(addressStep.string("effect") == "sent" && addressStep.string("verification") == "dispatch_only")
+        }
         let destination = HandsAX.focusedElement(pid: pid).flatMap { HandsAX.string($0, kAXValueAttribute) }
         let expectedAddress = page.absoluteString + "#pending"
         let correct = destination == expectedAddress || destination.map { "http://" + $0 == expectedAddress } == true
