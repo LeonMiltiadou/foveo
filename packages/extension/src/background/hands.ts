@@ -1781,7 +1781,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         // Only a selection made by the preceding step of this plan can turn append into replacement.
         const selectionId = step.do === 'select_text' ? `${active.planId}:${index}`
           : actsOnFocus && active.steps[index - 1]?.do === 'select_text' ? `${active.planId}:${index - 1}` : undefined;
-        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, selectionId, ref: localRef, fingerprint, expectedEditor: follow?.editor, pace: active.pace, since, viewport, image }, deadline, actDoc);
+        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, background: !current.active, selectionId, ref: localRef, fingerprint, expectedEditor: follow?.editor, pace: active.pace, since, viewport, image }, deadline, actDoc);
         let raced = await Promise.race([acting, dialogSeen]);
         if (raced === 'signal' && !active.dialog) raced = await withTimeout(acting, active.is('stopped') ? 1500 : deadline) as typeof raced;
         if (raced === 'replaced') {
@@ -2012,6 +2012,15 @@ async function resolveStep(tabId: number, target: Target): Promise<Resolution> {
 }
 
 // ---------- wiring ----------
+
+/** Time one short interval for a running step, only while its document is still armed. */
+export async function handsDelay(sender: chrome.runtime.MessageSender, ms: number): Promise<boolean> {
+  const active = plan;
+  const port = sender.documentId && livePorts.get(sender.documentId);
+  if (!active?.is('running') || sender.tab?.id !== active.tabId || !sender.documentId || !port) return false;
+  await sleep(Math.min(140, Math.max(0, ms)));
+  return plan === active && active.is('running') && livePorts.get(sender.documentId) === port;
+}
 
 function onPort(port: chrome.runtime.Port): void {
   if (port.name !== 'foveo-hands') return;

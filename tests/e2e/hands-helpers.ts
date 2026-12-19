@@ -31,7 +31,7 @@ export interface HandsRig {
   close: () => Promise<void>;
 }
 
-export async function startHandsRig(name: string): Promise<HandsRig> {
+export async function startHandsRig(name: string, nativeBackground = false): Promise<HandsRig> {
   const canary = `canary${randomBytes(6).toString('hex')}`;
   const home = makeTempDir(`foveo-${name}-`);
   // Undo whatever started if a later step fails, newest first, so a failed set-up leaks nothing.
@@ -45,7 +45,7 @@ export async function startHandsRig(name: string): Promise<HandsRig> {
     cleanup.push(() => daemon.stop());
     const lab = await startHandsLab(canary);
     cleanup.push(() => lab.close());
-    const browser = await launchChromiumWithExtension(path.join(home, 'chrome'));
+    const browser = await launchChromiumWithExtension(path.join(home, 'chrome'), 1, undefined, false, [], undefined, nativeBackground);
     cleanup.push(() => browser.close());
     // Pair this browser with the hub the way the pairing tab would.
     await browser.serviceWorker.evaluate(async ({ serverUrl, token }) => {

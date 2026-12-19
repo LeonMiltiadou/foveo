@@ -4,7 +4,7 @@
 import type { Evidence, Expect, Near, Point, PointTarget, Space, Step, Target } from '../generated';
 import { regexOf, textMatches, withinOf } from '../match';
 import { checkedOf, composedParent, deepActive, fingerprint, isDisabled, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
-import { humanSeq, lastHumanAt } from './guard';
+import { humanSeq, interruptNow, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, valuePreview, type Resolved } from './refs';
 import { bracket, ripple } from './ui';
 
@@ -13,6 +13,7 @@ interface EditorIdentity { ref: string; fingerprint: string }
 
 export interface ActArgs {
   expectedEditor?: EditorIdentity;
+  background: boolean;
   selectionId?: string;
   step: Step;
   viewport?: { width: number; height: number };
@@ -71,8 +72,27 @@ export function opensOf(el: Element): boolean {
   return willNavigate(el, { do: 'press', target: { ref: '' } });
 }
 
-const frames = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// Chrome can batch hidden timers seconds apart. Keep the same pace using the worker's clock.
+async function delay(ms: number, background: boolean): Promise<void> {
+  if (!background && !document.hidden) return sleep(ms);
+  const running = await chrome.runtime.sendMessage({ type: 'HANDS_DELAY', ms }).catch(() => false);
+  if (running !== true) interruptNow();
+}
+
+// A tab can become hidden between frames. Don't leave a suspended callback holding the step open.
+function visibleFrames(): Promise<void> {
+  return new Promise(resolve => {
+    const finish = () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange', finish);
+      resolve();
+    };
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(finish); });
+    document.addEventListener('visibilitychange', finish);
+  });
+}
 
 /** Watch the page (and every shadow root on the way to the target) for changes during an action. */
 class Watch {
@@ -84,7 +104,7 @@ class Watch {
   readonly active = deepActive();
   readonly modals = openModals();
 
-  constructor(private readonly el?: Element) {
+  constructor(private readonly background: boolean, private readonly el?: Element) {
     const roots = new Set<Node>([document]);
     for (let n: Node | null = el ?? null; n; ) {
       const root = n.getRootNode();
@@ -113,11 +133,14 @@ class Watch {
   async settle(pace: 'calm' | 'fast', position?: () => string): Promise<boolean> {
     const quiet = pace === 'fast' ? 60 : 140;
     const cap = pace === 'fast' ? 900 : 1500;
+    const seq = humanSeq;
     const start = performance.now();
     let stationarySince = start;
     let lastPosition = position?.();
-    await frames();
+    // Hidden tabs need the same quiet window and final readback, but may never paint.
+    if (!this.background && !document.hidden) await visibleFrames();
     for (;;) {
+      if (humanSeq !== seq) return false;
       const now = performance.now();
       const current = position?.();
       if (current !== lastPosition) {
@@ -126,7 +149,8 @@ class Watch {
       }
       if (now - this.last >= quiet && now - stationarySince >= quiet) return true;
       if (now - start >= cap) return now - stationarySince >= quiet;
-      await sleep(25);
+      const remaining = Math.min(cap - (now - start), quiet - (now - Math.max(this.last, stationarySince)));
+      await delay(position ? Math.min(25, remaining) : remaining, this.background);
     }
   }
 
@@ -598,13 +622,13 @@ export async function act(args: ActArgs): Promise<ActOut> {
   const el = resolved?.ok ? resolved.el : undefined;
   if (el && isFoveo(el)) return { status: 'not_run', stop: 'foveo_ui', acted: false };
   // The control must still be the one that was resolved (and approved): same role, name and kind.
-  const changed = () => Boolean(el && args.fingerprint && fingerprint(el) !== args.fingerprint);
+  const changed = () => Boolean(el && (!el.isConnected || (args.fingerprint && fingerprint(el) !== args.fingerprint)));
   if (changed()) return { status: 'not_run', stop: 'stale_ref', detail: 'The control changed before Foveo acted.', acted: false };
 
   if (el) {
     if (step.do !== 'scroll' || step.by) inView(el);
     bracket(el);
-    if (pace === 'calm') await sleep(140);
+    if (pace === 'calm') await delay(140, args.background);
     if (humanSeq !== seq) return { status: 'not_run', acted: false, interrupted: true };
     if (changed()) return { status: 'not_run', stop: 'stale_ref', detail: 'The control changed before Foveo acted.', acted: false };
   }
@@ -623,7 +647,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
   clearSelection();
   const focused = step.do === 'key' && !el ? deepActive() : null;
   const control = el ?? (focused && editable(focused) ? focused : undefined);
-  const watch = new Watch(control);
+  const watch = new Watch(args.background, control);
   // What the step's own control said before it acted, so a change there can be named as evidence.
   const before: { checked?: boolean | null; value?: string } = control
     ? { checked: checkedOf(control), value: isSecure(control) ? undefined : currentValue(control) } : {};
@@ -750,7 +774,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
             if (!ready()) return { status: 'failed', stop: 'focus_elsewhere', acted };
             insertText(target, chars.slice(i, i + 20).join(''), 'append');
             acted = true;
-            if (pace === 'calm' && chars.length > 20) await sleep(16);
+            if (pace === 'calm' && chars.length > 20) await delay(16, args.background);
           }
         }
         // Let a deferred formatter finish before a change handler sees the raw text.
@@ -815,9 +839,6 @@ export async function act(args: ActArgs): Promise<ActOut> {
         if (!step.on && roleOf(el) === 'radio') return { status: 'failed', stop: 'not_toggle', detail: 'A radio button is turned off by choosing another one.', acted: false };
         press(el);
         acted = true;
-        await watch.settle(pace);
-        effect = checkedOf(el) === step.on ? 'confirmed' : 'noop';
-        if (effect === 'confirmed') evidence = 'checked_changed';
         break;
       }
       case 'scroll': {
@@ -976,6 +997,12 @@ export async function act(args: ActArgs): Promise<ActOut> {
 
   const interrupted = humanSeq !== seq;
   const modal = watch.newModal();
+  // Use the common settle once, then read the live control, never a detached checkbox.
+  if (acted && !interrupted && step.do === 'toggle' && el) {
+    if (changed()) return { status: 'failed', stop: 'target_changed', acted };
+    effect = checkedOf(el) === step.on ? 'confirmed' : 'noop';
+    if (effect === 'confirmed') evidence = 'checked_changed';
+  }
   if (acted && !edit && step.do !== 'scroll' && effect === 'unverified') {
     if (step.do === 'press' || step.do === 'select' || step.do === 'key') {
       // A native value or checked state can change without a DOM mutation. Focus alone proves neither.
