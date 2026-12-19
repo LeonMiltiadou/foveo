@@ -759,7 +759,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// The window a target names, or the front window. A window on another Space is brought forward first
     /// only for a run. Neither a look nor a preview moves windows.
-    private func bind(_ target: String?, bringForward: Bool, reading: Bool = false, allowed: () -> Bool = { true }) throws -> Bound {
+    private func bind(_ target: String?, bringForward: Bool, reading: Bool = false, keyboardOnly: Bool = false, allowed: () -> Bool = { true }) throws -> Bound {
         let windows = allWindows()
         let chrome = chromeHands
         let info: HandsWindows.Info
@@ -802,7 +802,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // The app may already be awake while a new tab or window still has no renderer tree.
         if readingPage, let (element, _) = found,
            isChromium(info.pid) || Self.webBrowsers.contains(HandsWindows.bundleID(info.pid)) {
-            waitForWebArea(element, pid: info.pid, allowed: allowed)
+            // The address bar on a blank tab is ready before any web page.
+            // Avoid waiting on a renderer that this keyboard plan never uses.
+            let inToolbar = keyboardOnly && HandsAX.focusedElement(pid: info.pid).flatMap { HandsAX.node($0) }.map {
+                $0.focused && HandsAX.belongs($0.element, to: element) && Self.browserToolbar($0, bundle: HandsWindows.bundleID(info.pid))
+            } == true
+            if !inToolbar { waitForWebArea(element, pid: info.pid, allowed: allowed) }
         }
         guard let (element, title) = found else {
             if minimized != nil { throw Failure(code: "window_parked") }
@@ -2404,7 +2409,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             do {
                 // A hidden window has no current geometry to check. Never unpark
                 // or switch Spaces to investigate a stale picture.
-                bound = try bind(plan["target"] as? String, bringForward: !usesPicture, allowed: { [gate] in gate.isRunning })
+                let keyboardOnly = steps.allSatisfy { ["type", "key"].contains($0.string("do")) && $0["target"] == nil }
+                bound = try bind(plan["target"] as? String, bringForward: !usesPicture, keyboardOnly: keyboardOnly,
+                                 allowed: { [gate] in gate.isRunning })
             }
             catch let failure as Failure {
                 let status = ["foveo_ui", "system_security", "browser_window", "password_manager"].contains(failure.code) ? "denied" : "error"
@@ -2565,7 +2572,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     self.gate.inputStamp == initialInput && !self.gate.recentInput &&
                     self.stateLock.withLock { self.planEnds == self.ends }
                 }) else {
-                    stop = ("stopped", "focus_elsewhere", focusFailure(bound).detail, [])
+                    stop = ("stopped", "focus_elsewhere",
+                            focusFailure(bound, "The starting window changed or the switch could not be verified. No input was sent.").detail, [])
                     break
                 }
             }
@@ -3325,12 +3333,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let selected: Element?
         let group: Element?
         let singleTitle: String?
+        /// Safari can keep the same native tab container when its tab button
+        /// disappears. Capture only direct children of the native tab group.
+        var containers = [Element: Element]()
+        var singleContainer: Element?
 
         static func read(_ bound: Bound) -> BrowserTabs? {
             var members = [Element: String]()
             var active = Set<Element>()
             var groups = [HandsNode]()
             var parentsOfTabs = Set<Element>()
+            var containers = [Element: Element]()
             let partial = HandsAX.walk(bound.window, budget: 0.22, maxNodes: 750, strict: true, includeOffscreen: true) { item, _, parents in
                 if ["AXWebArea", "AXSheet", "AXMenu", "AXPopover"].contains(item.axRole) { return false }
                 if item.axRole == "AXTabGroup" { groups.append(item) }
@@ -3338,8 +3351,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 let key = Element(element: item.element)
                 members[key] = item.name
                 if item.selected { active.insert(key) }
-                if let group = parents.last(where: { $0.axRole == "AXTabGroup" }) {
-                    parentsOfTabs.insert(Element(element: group.element))
+                if let index = parents.lastIndex(where: { $0.axRole == "AXTabGroup" }) {
+                    parentsOfTabs.insert(Element(element: parents[index].element))
+                    if index + 1 < parents.count {
+                        containers[key] = Element(element: parents[index + 1].element)
+                    }
                 }
                 return false
             }
@@ -3350,11 +3366,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if bound.bundle == "com.apple.Safari", groups.count == 1, let group = groups.first,
                members.isEmpty, group.children.count == 1,
                let title = HandsAX.string(bound.window, kAXTitleAttribute), !title.isEmpty {
-                return BrowserTabs(members: [:], selected: nil, group: Element(element: group.element), singleTitle: title)
+                return BrowserTabs(members: [:], selected: nil, group: Element(element: group.element), singleTitle: title,
+                                   singleContainer: Element(element: group.children[0]))
             }
             guard active.count == 1, let selected = active.first else { return nil }
             return BrowserTabs(members: members, selected: selected,
-                               group: parentsOfTabs.count == 1 ? parentsOfTabs.first : nil, singleTitle: nil)
+                               group: parentsOfTabs.count == 1 ? parentsOfTabs.first : nil, singleTitle: nil, containers: containers)
         }
 
         func confirms(_ after: BrowserTabs, opening: Bool) -> Bool {
@@ -3363,8 +3380,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard let selected = larger.selected else { return false }
             if let title = smaller.singleTitle {
                 guard let group = smaller.group, larger.group == group, larger.members.count == 2,
-                      larger.members[selected] != title else { return false }
-                return larger.members.contains { $0.key != selected && $0.value == title }
+                      let survivor = larger.members.keys.first(where: { $0 != selected }) else { return false }
+                if let container = smaller.singleContainer, larger.containers[survivor] == container,
+                   let current = larger.containers[selected], current != container { return true }
+                return larger.members[selected] != title && larger.members[survivor] == title
             }
             return larger.members.count == smaller.members.count + 1 &&
                 Set(larger.members.keys).subtracting([selected]) == Set(smaller.members.keys)
@@ -3516,7 +3535,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Re-rendering a checkbox can destroy the AX object synchronously.
     /// A replacement is evidence only, never a new destination for input.
     private func changeChoice(_ node: HandsNode, to desired: Bool?, in bound: Bound,
-                              settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+                              settle: HandsSettle, quiet: TimeInterval, pointer: Bool = false) -> Outcome {
         let stamp = gate.inputStamp
         let pauses = gate.observe().pauses
         func changed(_ message: String, sent: Bool) -> Outcome {
@@ -3548,9 +3567,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
               gate.isRunning, !gate.recentInput, gate.inputStamp == stamp, gate.observe().pauses == pauses else {
             return changed("The control, its state or focus changed before the press.", sent: false)
         }
-        let result = AXUIElementPerformAction(fresh.element, kAXPressAction as CFString)
-        guard axDone(result) else { return Outcome(status: "failed", stop: "step_failed") }
-        settle.wait(quiet: quiet)
+        if pointer {
+            // Some browsers expose no AXPress. Use the existing guarded click
+            // once, then verify the choice rather than the old node vanishing.
+            let attempt = click(fresh, bound: bound, settle: settle, quiet: quiet, webPauses: pauses)
+            guard attempt.status == "ok", !attempt.interrupted else { return attempt }
+        } else {
+            let result = AXUIElementPerformAction(fresh.element, kAXPressAction as CFString)
+            guard axDone(result) else { return Outcome(status: "failed", stop: "step_failed") }
+            settle.wait(quiet: quiet)
+        }
         guard gate.isRunning, !gate.recentInput, gate.inputStamp == stamp, gate.observe().pauses == pauses else {
             return changed("Input was interrupted before the state could be checked.", sent: true)
         }
@@ -4797,6 +4823,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             gate.backgroundWork(in: nil)
             if gate.recentInput, gate.pauseByYou(.pointer) { return Outcome(status: "not_run", interrupted: true) }
+            if web, ["checkbox", "switch"].contains(node.role) {
+                guard gate.observe().pauses == pauses else { return Outcome(status: "failed", stop: "target_changed") }
+                return changeChoice(node, to: node.checked.map { !$0 }, in: bound, settle: settle, quiet: settleTime, pointer: true)
+            }
             return click(node, bound: bound, settle: settle, quiet: settleTime, webPauses: web ? pauses : nil)
         case "fill":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
@@ -5646,6 +5676,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if let webPauses {
                 guard keyboardWindow(bound), pageHit(node, bound: bound, system: true),
                       gate.observe().pauses == webPauses else { return false }
+                if ["checkbox", "switch"].contains(node.role) {
+                    guard let current = currentChoice(node, in: bound), current.checked == node.checked else { return false }
+                }
             }
             guard HandsAX.node(node.element)?.frame == frame, !gate.pillContains(point) else { return false }
             let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
@@ -5675,6 +5708,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         Thread.sleep(forTimeInterval: 0.03)
         if let up = synthetic.mouse(.leftMouseUp, at: point) { post(up) }
         settle.wait(quiet: quiet)
+        if webPauses != nil, ["checkbox", "switch"].contains(node.role) {
+            return Outcome(effect: "sent", interrupted: !gate.isRunning, verification: "dispatch_only")
+        }
         let gone = HandsAX.isGone(node.element)
         let after = HandsObserved.read(pid: bound.pid, window: bound.window)
         return Outcome.read(gone ? "element_gone" : HandsObserved.evidence(before: before, after: after), interrupted: !gate.isRunning)
