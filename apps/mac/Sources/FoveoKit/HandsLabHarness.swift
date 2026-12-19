@@ -2461,8 +2461,7 @@ package enum HandsLabHarness {
                 try await Task.sleep(for: .milliseconds(350))
                 let title = mode == "stop" ? "Stop" : "Allow"
                 guard let number = service.hud.windowNumbers.first,
-                      let panel = NSApp.windows.first(where: { $0.windowNumber == number }) as? HandsPanel,
-                      let window = HandsWindows.element(for: CGWindowID(number), pid: getpid()) else { return ["error": "panel"] }
+                      let panel = NSApp.windows.first(where: { $0.windowNumber == number }) as? HandsPanel else { return ["error": "panel"] }
                 if mode == "move", let path = ProcessInfo.processInfo.environment["FOVEO_BAR_PROOFS"] {
                     guard question.headsUp != nil, let view = panel.contentView,
                           let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return ["error": "proof"] }
@@ -2472,11 +2471,21 @@ package enum HandsLabHarness {
                     try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("approval-unconfirmed-before.png"))
                 }
                 var matches = [CGRect]()
-                HandsAX.walk(window, budget: 0.6) { node, _, _ in
-                    if node.role == "button", node.name == title, let frame = node.frame { matches.append(frame) }
-                    return true
+                // Activation can transiently remove the panel's AX children.
+                // Wait for this question's button, then click at most once.
+                var partial = true
+                try await waitFor(1.5) {
+                    matches.removeAll()
+                    guard service.hud.snapshot.asking?.questionID == question.questionID,
+                          executor.gate.current == .asking, panel.windowNumber == number else { return true }
+                    guard let window = HandsWindows.element(for: CGWindowID(number), pid: getpid()) else { return false }
+                    partial = HandsAX.walk(window, budget: 0.6, strict: true) { node, _, _ in
+                        if node.role == "button", node.name == title, let frame = node.frame { matches.append(frame) }
+                        return true
+                    }
+                    return matches.count > 1 || (!partial && matches.count == 1)
                 }
-                guard matches.count == 1, let frame = matches.first else { return ["error": "button", "matches": matches.count] }
+                guard !partial, matches.count == 1, let frame = matches.first else { return ["error": "button", "matches": matches.count] }
                 let point = CGPoint(x: frame.midX, y: frame.midY)
                 guard service.hud.snapshot.asking?.questionID == question.questionID, executor.gate.current == .asking,
                       HandsHUD.topLeft(panel.frame).contains(point), click(panel, point) else { return ["error": "click"] }

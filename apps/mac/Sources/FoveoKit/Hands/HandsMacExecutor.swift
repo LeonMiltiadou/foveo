@@ -3689,11 +3689,20 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private func tabResult(_ bound: Bound, opening: Bool, before: BrowserTabs?, previous: AXUIElement) -> Outcome {
         var result = Outcome(effect: "sent", verification: "dispatch_only", focus: previous)
-        let end = ProcessInfo.processInfo.systemUptime + 0.9
+        let end = ProcessInfo.processInfo.systemUptime + 1.4
+        let stamp = gate.inputStamp
         repeat {
-            guard gate.isRunning, !gate.recentInput, keyboardWindow(bound) else { break }
+            guard gate.isRunning, !gate.recentInput, gate.inputStamp == stamp,
+                  !liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid else { break }
+            // The focused window may briefly be unreadable while a tab
+            // attaches. A different window is a definite ownership change.
+            guard let focused = HandsAX.focusedWindow(pid: bound.pid) else {
+                Thread.sleep(forTimeInterval: 0.04)
+                continue
+            }
+            guard CFEqual(focused, bound.window), keyboardWindow(bound) else { break }
             if let before, let after = BrowserTabs.read(bound), before.confirms(after, opening: opening),
-               keyboardWindow(bound), gate.isRunning, !gate.recentInput {
+               keyboardWindow(bound), gate.isRunning, !gate.recentInput, gate.inputStamp == stamp {
                 result = Outcome(effect: "confirmed", evidence: opening ? "tab_opened" : "tab_closed", focus: previous)
             }
             // Only a new tab's own address field can become the next
@@ -3889,7 +3898,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // A browser may publish the role without a checked value. An explicit
         // press can still be dispatched once, but disappearance is not proof.
         let sent = Outcome(effect: "sent", verification: "dispatch_only")
-        if let current = currentChoice(node, in: bound) {
+        if !canVerifyReplacement, let current = currentChoice(node, in: bound) {
             guard let desired, let checked = current.checked else { return sent }
             return checked == desired ? Outcome(effect: "confirmed", evidence: "checked_changed")
                 : Outcome(effect: "noop", stop: "noop")
@@ -3897,18 +3906,28 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         guard let page, canVerifyReplacement, HandsAX.isInside(page, bound.window) else {
             return changed("The original control disappeared or no longer has a unique identity in this document.", sent: true)
         }
-        let after = matching(page)
-        if after.matches.count > 1 { return changed("More than one control now has that name and role.", sent: true) }
-        guard !after.partial, let one = after.matches.first, one.fingerprint == node.fingerprint,
-              let owner = Self.webArea(of: one.element), CFEqual(owner, page),
-              let verified = currentChoice(one, in: bound), uninterrupted() else {
-            return changed("The replacement did not confirm the same identity and requested state.", sent: true)
+        // Chrome may report the old checkbox as checked while publishing
+        // its replacements. Require a stable, unique page match across two
+        // complete observations, even if the original object still answers.
+        var previous: HandsNode?
+        for attempt in 0..<4 {
+            if attempt > 0 { settle.wait(quiet: 0.065, cap: 0.12) }
+            guard uninterrupted(), HandsAX.isInside(page, bound.window) else { break }
+            let after = matching(page)
+            if after.matches.count > 1 { return changed("More than one control now has that name and role.", sent: true) }
+            guard !after.partial, let one = after.matches.first, one.fingerprint == node.fingerprint,
+                  let owner = Self.webArea(of: one.element), CFEqual(owner, page),
+                  let verified = currentChoice(one, in: bound), uninterrupted() else {
+                previous = nil
+                continue
+            }
+            if let prior = previous, CFEqual(prior.element, verified.element), prior.checked == verified.checked {
+                guard let desired else { return sent }
+                if verified.checked == desired { return Outcome(effect: "confirmed", evidence: "checked_changed") }
+            }
+            previous = verified
         }
-        guard let desired else { return sent }
-        guard verified.checked == desired else {
-            return changed("The replacement did not confirm the requested state.", sent: true)
-        }
-        return Outcome(effect: "confirmed", evidence: "checked_changed")
+        return changed("The replacement did not confirm a unique identity and requested state.", sent: true)
     }
 
     /// An inactive application's menu describes its current document, not every
@@ -5176,12 +5195,20 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let chord = HandsRules.chord(key)
             let openingTab = chord == HandsRules.chord("Meta+t")
             let tabKey = Self.webBrowsers.contains(bound.bundle) && (openingTab || chord == HandsRules.chord("Meta+w"))
-            var tabsBefore = tabKey ? BrowserTabs.read(bound) : nil
-            // Re-read an incomplete strip once before dispatch. The first
-            // page can still be attaching its controls after activation.
-            if tabKey, tabsBefore == nil, gate.isRunning, !gate.recentInput, keyboardWindow(bound) {
-                settle.wait(quiet: 0.04, cap: 0.1)
-                tabsBefore = BrowserTabs.read(bound)
+            var tabsBefore: BrowserTabs?
+            if tabKey {
+                // Safari can attach its first tab group after activation.
+                // Wait only for observation, never repeat a shortcut.
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+                let stamp = gate.inputStamp
+                repeat {
+                    guard gate.isRunning, !gate.recentInput, gate.inputStamp == stamp, keyboardWindow(bound) else {
+                        return focusFailure(bound, "Input changed while reading the tab strip. Nothing was sent.")
+                    }
+                    tabsBefore = BrowserTabs.read(bound)
+                    if tabsBefore != nil { break }
+                    settle.wait(quiet: 0.04, cap: 0.1)
+                } while ProcessInfo.processInfo.systemUptime < deadline
             }
             let range = Self.selectedRange(focusedBefore)
             var before = HandsObserved.read(pid: bound.pid, window: bound.window)
@@ -5235,7 +5262,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             post(down, pid: recipient)
             // A press already sent gets its release, whatever happens in between.
             post(up, pid: recipient)
-            settle.wait(quiet: settleTime)
+            // Safari rebuilds the suggestion list when a selection
+            // collapses. Let that finish before checking the next step.
+            let movesCaret = bound.bundle == "com.apple.Safari" && key == "ArrowRight" &&
+                Self.browserToolbar(field, bundle: bound.bundle)
+            settle.wait(quiet: movesCaret ? max(settleTime, 0.15) : settleTime)
             if let (entry, page) = dismissing { checkDismissal(entry, page: page, in: bound) }
             if let mark = destination.panelShortcut, HandsRules.chord(key) == SavePanel.goToFolder {
                 observeFolderPicker(bound, input: mark.input, pauses: mark.pauses, settle: settle)
@@ -5536,7 +5567,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     /// Fall back to keys only when the editor cannot accept a native replacement.
     /// A partially delivered string must never be replayed.
-    private func postText(_ text: String, editor: AXUIElement, bound: Bound) -> Outcome? {
+    private func postText(_ text: String, editor: AXUIElement, bound: Bound, toolbar: ToolbarEdit? = nil) -> Outcome? {
         // Chromium handles a lone LF as a keypress and can drop it. A CRLF is one
         // grapheme but two UTF-16 units, so it takes the text composition path.
         // Never send a Return shortcut or replace the surrounding rich text.
@@ -5546,6 +5577,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return Outcome(status: "failed", stop: "not_supported",
                            detail: "This field does not expose a multiline editor. No text was sent.")
         }
+        var progress = toolbar
         var started = false
         for chunk in HandsSynthetic.chunks(text) {
             let units: [UniChar] = chromiumText && (chunk == [10] || chunk == [13]) ? [13, 10] : chunk
@@ -5556,9 +5588,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             var sent = [UniChar](repeating: 0, count: units.count), count = 0
             down.keyboardGetUnicodeString(maxStringLength: sent.count, actualStringLength: &count, unicodeString: &sent)
             guard count == units.count, sent == units else { return Outcome(status: "failed", stop: "fill_unverified") }
-            if let failure = inputBlocker(editor, bound, partial: started) { return failure }
+            if let failure = inputBlocker(editor, bound, partial: started, toolbar: progress) { return failure }
             post(down, pid: bound.pid)
             post(up, pid: bound.pid)
+            progress?.written += units.count
             started = true
             Thread.sleep(forTimeInterval: 0.002)
         }
@@ -5570,9 +5603,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let element = field.element
         // One selection replacement, in the app's own undo history. Never repeat a write the app accepted.
         let before = Self.readBack(element)
-        let initialRange = Self.selectedRange(element)
+        let selection = Self.selectionRange(element)
+        let initialRange = selection.map { "\($0.location):\($0.length)" }
         var expected: String?
-        if let before, let range = Self.selectionRange(element), range.location >= 0, range.length >= 0,
+        if let before, let range = selection, range.location >= 0, range.length >= 0,
            range.location <= before.utf16.count, range.length <= before.utf16.count - range.location {
             expected = (before as NSString).replacingCharacters(in: NSRange(location: range.location, length: range.length), with: text)
         }
@@ -5602,9 +5636,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if HandsGuard.secureInputOn { return Outcome(status: "not_run", stop: "secure_input") }
         guard Self.selectedRange(element) == initialRange else { return focusFailure(bound, "The selection changed before typing.") }
         if keyboardEdit, Self.readBack(element) != before { return focusFailure(bound, "The editor changed before typing.") }
-        if let stopped = postText(text, editor: element, bound: bound) { return stopped }
+        var progress: ToolbarEdit?
+        if toolbar, let before, let selection, expected != nil {
+            progress = ToolbarEdit(before: before, range: selection, text: text,
+                                   stamp: gate.inputStamp, pauses: gate.observe().pauses)
+        }
+        if let stopped = postText(text, editor: element, bound: bound, toolbar: progress) { return stopped }
         settle.wait(quiet: quiet)
-        if let failure = inputBlocker(element, bound, partial: true) { return failure }
+        progress?.written = text.utf16.count
+        if let failure = inputBlocker(element, bound, partial: true, toolbar: progress) { return failure }
         if let expected {
             let after = keyboardEdit ? settledEdit(element, editor: element, bound: bound, settle: settle,
                                             expected: expected, before: before, formatted: formatted) : Self.readBack(element)
@@ -5621,25 +5661,78 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return Outcome.read("value_changed")
     }
 
+    /// Only used to corroborate a transiently unreadable toolbar editor.
+    /// No text or selections leave this dispatch.
+    private struct ToolbarEdit {
+        let before: String
+        let range: CFRange
+        let text: String
+        let stamp: Int64
+        let pauses: Int64
+        var written = 0
+
+        func matches(_ element: AXUIElement) -> Bool {
+            let prefix = String(decoding: text.utf16.prefix(written), as: UTF16.self)
+            let expected = (before as NSString).replacingCharacters(
+                in: NSRange(location: range.location, length: range.length), with: prefix)
+            guard let actual = HandsMacExecutor.readBack(element), actual.utf8.elementsEqual(expected.utf8),
+                  let caret = HandsMacExecutor.selectionRange(element) else { return false }
+            return caret.location == range.location + written && caret.length == 0
+        }
+    }
+
     /// Check the exact editor again at each dispatch, including every fallback chunk.
-    private func inputBlocker(_ element: AXUIElement, _ bound: Bound, escape: Bool = false, partial: Bool = false) -> Outcome? {
-        // A notification can arrive between characters. If focus moved,
-        // consult the direct menu list too, even before the notification.
-        let node = HandsAX.node(element)
-        let ready = node?.secure == false && node?.refuses == false &&
-            keyboardFocus(bound).map { CFEqual(element, $0) } == true && !HandsGuard.secureInputOn
-        if !escape, var blocked = keyboardMenu(bound, observedOnly: ready) {
-            if partial {
-                blocked.detail = (blocked.detail ?? "") + " Check for a partial edit before retrying."
-                blocked.effect = "sent"
-                blocked.verification = "dispatch_only"
+    private func inputBlocker(_ element: AXUIElement, _ bound: Bound, escape: Bool = false,
+                              partial: Bool = false, toolbar: ToolbarEdit? = nil) -> Outcome? {
+        func stopped(_ failure: Outcome) -> Outcome {
+            guard partial else { return failure }
+            var result = failure
+            result.detail = (failure.detail ?? "") + " Check for a partial edit before continuing."
+            result.effect = "sent"
+            result.verification = "dispatch_only"
+            return result
+        }
+        var observing = false
+        let end = ProcessInfo.processInfo.systemUptime + 0.15
+        repeat {
+            let node = HandsAX.node(element)
+            let focus = keyboardFocus(bound)
+            let ready = node?.secure == false && node?.refuses == false &&
+                focus.map { CFEqual(element, $0) } == true && !HandsGuard.secureInputOn
+            // A notification can arrive between characters. On uncertainty,
+            // consult the direct menu list too, even before the notification.
+            if !escape, let menu = keyboardMenu(bound, observedOnly: ready && !observing) { return stopped(menu) }
+            guard gate.isRunning else { return stopped(focusFailure(bound)) }
+            if let toolbar, gate.inputStamp != toolbar.stamp || gate.observe().pauses != toolbar.pauses || gate.recentInput {
+                return stopped(focusFailure(bound, "Input changed during the address edit."))
             }
-            return blocked
-        }
-        guard ready, gate.isRunning else {
-            return partial ? focusFailure(bound, "Typing stopped. Check for a partial edit.") : focusFailure(bound)
-        }
-        return nil
+            if ready {
+                if observing, let toolbar {
+                    guard let node, node.focused, Self.browserToolbar(node, bundle: bound.bundle), toolbar.matches(element),
+                          keyboardFocus(bound).map({ CFEqual($0, element) }) == true, !HandsGuard.secureInputOn else {
+                        return stopped(focusFailure(bound, "The address or caret could not be verified."))
+                    }
+                    if let menu = keyboardMenu(bound) { return stopped(menu) }
+                    guard gate.isRunning, gate.inputStamp == toolbar.stamp, gate.observe().pauses == toolbar.pauses else {
+                        return stopped(focusFailure(bound, "Input changed during the address edit."))
+                    }
+                }
+                return nil
+            }
+            // A missing AX reply during a toolbar update is not evidence
+            // of a different owner. Never wait through an observed change,
+            // a disabled field, a menu, or an interruption. No key is replayed.
+            guard partial, toolbar != nil, node?.secure != true, node?.refuses != true,
+                  focus.map({ CFEqual($0, element) }) ?? true, !HandsGuard.secureInputOn,
+                  keyboardWindow(bound), HandsAX.focusedElement(pid: bound.pid).map({ CFEqual($0, element) }) == true,
+                  ProcessInfo.processInfo.systemUptime < end else {
+                let issue = focus.map { CFEqual($0, element) ? "The field is unavailable." : "A different editor has focus." }
+                    ?? "Keyboard ownership is unreadable."
+                return stopped(focusFailure(bound, issue))
+            }
+            observing = true
+            Thread.sleep(forTimeInterval: 0.025)
+        } while true
     }
 
     private func readyForInput(_ element: AXUIElement, _ bound: Bound) -> Bool {

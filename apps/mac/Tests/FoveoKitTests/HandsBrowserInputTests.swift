@@ -664,6 +664,7 @@ struct HandsBrowserInputTests {
             let suffix = "?view=orders"
             let typed = try await perform("destination", ["do": "type", "text": suffix])
             let reason = typed.string("reason")
+            HandsFileTests.reportGuard(typed)
             try #require(typed.string("status") == "done", "Address edit failed (\(reason))")
             let edit = try #require((typed["steps"] as? [JSONObject])?.first)
             #expect(edit.string("verification") == "editor_only")
