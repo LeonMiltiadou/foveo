@@ -1496,6 +1496,32 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return nil
     }
 
+    /// Only reconcile an Escape for a specific page menu that held keyboard
+    /// focus. Native menus can keep focus in the editor even while capturing keys.
+    private func focusedPageMenu(_ focus: AXUIElement, in bound: Bound) -> (HandsMenuWatch.Opened, AXUIElement)? {
+        guard Self.webBrowsers.contains(bound.bundle),
+              let entry = menuWatch.menus(pid: bound.pid).first(where: {
+                  HandsAX.string($0.menu, kAXRoleAttribute) == "AXMenu" && HandsAX.isInside(focus, $0.menu)
+              }), let page = Self.webArea(bound.window), HandsAX.isInside(entry.menu, page) else { return nil }
+        return (entry, page)
+    }
+
+    private func checkDismissal(_ entry: HandsMenuWatch.Opened, page: AXUIElement, in bound: Bound) {
+        guard let focus = keyboardFocus(bound), HandsAX.isInside(focus, page),
+              !HandsAX.isInside(focus, entry.menu), HandsAX.openMenus(pid: bound.pid).isEmpty,
+              Self.webArea(bound.window).map({ CFEqual($0, page) }) == true else { return }
+        // An absent close notification, a focus change or a partial read
+        // alone cannot establish that the menu actually left the document.
+        var foundFocus = false, foundMenu = false
+        let partial = HandsAX.walk(page, budget: 0.2, strict: true, includeOffscreen: true) { item, _, _ in
+            if CFEqual(item.element, focus) { foundFocus = true }
+            if item.axRole == "AXMenu" || CFEqual(item.element, entry.menu) { foundMenu = true }
+            return !foundMenu
+        }
+        guard !partial, foundFocus, !foundMenu, keyboardFocus(bound).map({ CFEqual($0, focus) }) == true else { return }
+        menuWatch.dismissed(entry)
+    }
+
     /// The focused editor must be in the only exposed page. A different
     /// frame in that page is still active. A partial read cannot clear a menu.
     private func inactivePageMenu(_ menu: AXUIElement, editor: AXUIElement, in bound: Bound) -> Bool {
@@ -4814,6 +4840,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // Return can hand focus back to the original page and change its
             // title even when the edited address never loaded.
             let toolbarReturn = key == "Enter" && Self.browserToolbar(field, bundle: bound.bundle)
+            let dismissing = key == "Escape" ? focusedPageMenu(focusedBefore, in: bound) : nil
             let range = Self.selectedRange(focusedBefore)
             var before = HandsObserved.read(pid: bound.pid, window: bound.window)
             // The number of windows in the process can change for unrelated reasons.
@@ -4865,6 +4892,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // A press already sent gets its release, whatever happens in between.
             post(up, pid: recipient)
             settle.wait(quiet: settleTime)
+            if let (entry, page) = dismissing { checkDismissal(entry, page: page, in: bound) }
             if let mark = destination.panelShortcut, HandsRules.chord(key) == SavePanel.goToFolder {
                 observeFolderPicker(bound, input: mark.input, pauses: mark.pauses, settle: settle)
             }

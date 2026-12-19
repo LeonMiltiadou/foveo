@@ -100,6 +100,14 @@ final class HandsMenuWatch: @unchecked Sendable {
         }
     }
 
+    /// A browser can retain the menu object and its old frame after
+    /// dismissal. Never remove a subsequent opening of the same element.
+    func dismissed(_ entry: Opened) {
+        lock.withLock {
+            opened.removeAll { $0.at == entry.at && $0.pid == entry.pid && CFEqual($0.menu, entry.menu) }
+        }
+    }
+
     /// A menu the watch saw open within two seconds of a step Foveo started in this window.
     func openedByStep(_ menu: AXUIElement, window: CGWindowID) -> Bool {
         lock.withLock {
