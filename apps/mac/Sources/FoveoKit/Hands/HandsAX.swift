@@ -462,8 +462,20 @@ enum HandsAX {
     /// that must see everything (the password fields to black out).
     @discardableResult
     static func walk(_ root: AXUIElement, budget: TimeInterval = 0.25, maxNodes: Int = 4000, strict: Bool = false, includeOffscreen: Bool = false, searchRows: Bool = false,
+                     prioritizing focus: AXUIElement? = nil,
                      visit: (HandsNode, _ depth: Int, _ parents: [HandsNode]) -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(budget)
+        // Reorder only children already exposed by the window. An incomplete
+        // parent chain leaves the normal traversal order intact.
+        var path = [AXUIElement]()
+        if let focus {
+            var next: AXUIElement? = focus
+            while let element = next, !CFEqual(element, root), path.count < 16, Date() < deadline {
+                path.append(element)
+                next = parent(element)
+            }
+            if let next, CFEqual(next, root) { path.reverse() } else { path.removeAll() }
+        }
         var stack: [(AXUIElement, Int, [HandsNode])] = [(root, 0, [])]
         var count = 0
         var missed = false
@@ -486,6 +498,11 @@ enum HandsAX {
                 var seen = Set(children.prefix(maxNodes).map { HandsRefs.AXElementKey(element: $0) })
                 children += rows.prefix(maxNodes).filter { seen.insert(HandsRefs.AXElementKey(element: $0)).inserted }
                 if rows.count > maxNodes { missed = true }
+            }
+            if depth < path.count, (depth == 0 || CFEqual(path[depth - 1], element)),
+               let index = children.firstIndex(where: { CFEqual($0, path[depth]) }), index > 0 {
+                let first = children.remove(at: index)
+                children.insert(first, at: 0)
             }
             for child in children.reversed() { stack.append((child, depth + 1, chain)) }
         }
