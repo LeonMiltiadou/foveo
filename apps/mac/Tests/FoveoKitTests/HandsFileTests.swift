@@ -75,18 +75,47 @@ struct HandsFileTests {
     private func editor(_ folder: URL, expanded: Bool = false) async throws -> NSRunningApplication {
         let file = folder.appendingPathComponent("Seed.txt")
         try "seed".write(to: file, atomically: true, encoding: .utf8)
+        // Process-local defaults only. Check the actual sheet before saving.
+        return try await openTextEdit(file, arguments: [
+            "-NSNavLastRootDirectory", folder.path, "-NSNavLastCurrentDirectory", folder.path,
+            "-NSNavPanelExpandedStateForSaveMode", expanded ? "YES" : "NO", "-RichText", "NO"
+        ])
+    }
+
+    private func openTextEdit(_ file: URL, arguments: [String] = []) async throws -> NSRunningApplication {
         let options = NSWorkspace.OpenConfiguration()
         options.createsNewApplicationInstance = true
         options.addsToRecentItems = false
-        // Process-local defaults only. Check the actual sheet before saving.
-        options.arguments = ["-NSNavLastRootDirectory", folder.path, "-NSNavLastCurrentDirectory", folder.path,
-                             "-NSNavPanelExpandedStateForSaveMode", expanded ? "YES" : "NO", "-RichText", "NO"]
+        options.arguments = arguments
         let bundle = "com.apple.TextEdit"
         let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).map(\.processIdentifier)
         let app = try await NSWorkspace.shared.open([file], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
                                                     configuration: options)
         try #require(app.bundleIdentifier == bundle && !existing.contains(app.processIdentifier))
         return app
+    }
+
+    private func verifyReopened(_ file: URL, original: NSRunningApplication, text: String) async throws {
+        // Discard the writer and its unsaved buffers before a fresh process reads the URL.
+        let writer = original.processIdentifier
+        _ = original.forceTerminate()
+        try await wait { original.isTerminated }
+        try #require(try Data(contentsOf: file) == Data(text.utf8))
+        let reader = try await openTextEdit(file)
+        defer { _ = reader.forceTerminate() }
+        let pid = reader.processIdentifier
+        try #require(pid != writer)
+        let expected = file.resolvingSymlinksInPath().standardizedFileURL.path
+        try await wait {
+            guard reader.isActive, let window = HandsAX.focusedWindow(pid: pid),
+                  let raw = HandsAX.string(window, "AXDocument"),
+                  let loaded = (raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : URL(string: raw)),
+                  loaded.isFileURL, loaded.resolvingSymlinksInPath().standardizedFileURL.path == expected,
+                  let editor = HandsAX.focusedElement(pid: pid), HandsAX.belongs(editor, to: window),
+                  HandsAX.string(editor, kAXRoleAttribute) == "AXTextArea",
+                  let value = HandsAX.string(editor, kAXValueAttribute) else { return false }
+            return value.utf8.elementsEqual(text.utf8)
+        }
     }
 
     private func finder(_ folder: URL) async throws -> AXUIElement {
@@ -279,13 +308,15 @@ struct HandsFileTests {
         let targetFile = folder.appendingPathComponent("SampleName.txt")
         if !cancel {
             try await wait { (try? Data(contentsOf: targetFile)) == Data(sample.utf8) }
-            #expect(try String(contentsOf: targetFile, encoding: .utf8) == sample)
+            try #require(try String(contentsOf: targetFile, encoding: .utf8) == sample)
+            try await verifyReopened(targetFile, original: app, text: sample)
+            #expect(try Data(contentsOf: targetFile) == Data(sample.utf8))
         }
         try await Task.sleep(for: .milliseconds(300))
         let created = try files.contentsOfDirectory(atPath: folder.path).filter { $0 != ".DS_Store" }.sorted()
         let expected = cancel ? ["Seed.txt"] : ["SampleName.txt", "Seed.txt"]
         #expect(created == expected)
-        #expect(try String(contentsOf: folder.appendingPathComponent("Seed.txt"), encoding: .utf8) == "seed")
+        #expect(try Data(contentsOf: folder.appendingPathComponent("Seed.txt")) == Data("seed".utf8))
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: ["duplicate", "rename", "fill", "cancel", "unselected"])
@@ -313,12 +344,18 @@ struct HandsFileTests {
         if operation == "unselected" {
             let result = try await run(window, [key("Meta+d")], ask: [1])
             #expect(result.string("status") == "stopped")
+            let refused = try #require((result["steps"] as? [JSONObject])?.first)
+            #expect(refused["effect"] == nil)
+            #expect(result.string("reason") == "focus_elsewhere")
             try await Task.sleep(for: .milliseconds(400))
             #expect(try names() == ["Neighbour.txt", "Original.txt"])
             #expect(try Data(contentsOf: source) == original)
         } else if operation == "duplicate" {
             let result = try await run(window, [press, key("Meta+d")], ask: [2])
             #expect(result.string("status") == "unconfirmed")
+            let duplicateStep = try #require((result["steps"] as? [JSONObject])?.last)
+            #expect(duplicateStep.string("effect") == "sent")
+            #expect(duplicateStep.string("verification") == "dispatch_only")
             try await wait { bar.snapshot.unconfirmed }
             #expect(bar.snapshot.title == "Result unconfirmed")
             try await wait { (try? names().count) == 3 }
@@ -363,6 +400,7 @@ struct HandsFileTests {
             print("Finder editor", roles, "listed", draft.contains { $0.contains("Original") && $0.contains("focused") })
             try #require((opening["steps"] as? [JSONObject])?.last?.string("status") == "ok")
             let field = try #require(draft.first { $0.contains("textbox") && $0.contains("focused") && $0.contains("Original") })
+            let inline = try #require(HandsAX.focusedElement(pid: pid))
             let newName = field.contains("Original.txt") ? "Renamed.txt" : "Renamed"
             if operation == "fill" {
                 try await run(window, [["do": "fill", "target": try ref(field), "text": newName]])
@@ -372,11 +410,39 @@ struct HandsFileTests {
             let changed = try await look(window)
             try #require(changed.contains { $0.contains("focused") && $0.contains("Renamed") })
             try #require(HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true)
-            try await run(window, [key(operation == "cancel" ? "Escape" : "Enter")])
+            try #require(HandsAX.focusedElement(pid: pid).map { CFEqual($0, inline) } == true)
+            try #require(HandsAX.string(inline, kAXValueAttribute) == newName)
+            let cancel = operation == "cancel"
+            let finish = try await run(window, [key(cancel ? "Escape" : "Enter")])
+            let dispatch = try #require((finish["steps"] as? [JSONObject])?.first)
+            try #require(dispatch.string("status") == "ok" && dispatch.string("effect") == "sent")
+            try #require(dispatch.string("verification") == "dispatch_only")
+            #expect(finish.string("status") == "unconfirmed")
+            // Prove the editor closed by observing focus back on this window's
+            // list and its one selected item, even if the draft vanished from a look.
+            let name = cancel ? "Original.txt" : "Renamed.txt"
+            try await wait {
+                guard HandsAX.focusedWindow(pid: pid).map({ CFEqual($0, window) }) == true,
+                      let list = HandsAX.focusedElement(pid: pid), !CFEqual(list, inline),
+                      HandsAX.belongs(list, to: window),
+                      let role = HandsAX.string(list, kAXRoleAttribute), ["AXTable", "AXOutline", "AXList"].contains(role),
+                      let rows = HandsAX.attribute(list, kAXSelectedRowsAttribute) as? [AXUIElement],
+                      rows.count == 1, let row = rows.first, HandsAX.isInside(row, list),
+                      HandsAX.isGone(inline) || HandsAX.attribute(inline, kAXFocusedAttribute) as? Bool == false
+                else { return false }
+                var matched = false
+                HandsAX.walk(row, budget: 0.1, maxNodes: 80) { node, _, _ in
+                    if ["AXStaticText", "AXTextField"].contains(node.axRole), !node.secure {
+                        let label = node.valueText ?? node.name
+                        if label == name || label == (name as NSString).deletingPathExtension { matched = true }
+                    }
+                    return !matched
+                }
+                return matched
+            }
             try await Task.sleep(for: .milliseconds(400))
             let committed = try await look(window)
-            #expect(!committed.contains { $0.contains("focused") && $0.contains("Renamed") && $0.contains("textbox") })
-            let name = operation == "cancel" ? "Original.txt" : "Renamed.txt"
+            #expect(!committed.contains { $0.contains("focused") && $0.contains("textbox") })
             try await wait { (try? names()) == ["Neighbour.txt", name] }
             #expect(try Data(contentsOf: folder.appendingPathComponent(name)) == original)
         }
