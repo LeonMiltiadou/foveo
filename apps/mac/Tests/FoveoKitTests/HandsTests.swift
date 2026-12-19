@@ -415,6 +415,37 @@ struct HandsTests {
 
     // MARK: Real Accessibility on a real native window
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)), arguments: ["allow", "move", "replace", "form", "activity", "other", "expire", "stop"])
+    func clickTheQuestionOnARealForm(_ mode: String) async throws {
+        let scenario = "question-" + mode
+        let results = try await lab([scenario])
+        let result = try #require(results[scenario])
+        print("Form question", mode, result)
+        try #require(result["tap"] as? Bool == true && result["reader"] as? Bool == true && result["away"] as? Bool == true)
+        #expect(result["activity"] as? Bool == (mode == "activity"))
+        if mode == "allow" || mode == "move" {
+            if mode == "move" { #expect(result["moved"] as? Bool == true) }
+            #expect(result["once"] as? Bool == true)
+            #expect(result["back"] as? Bool == true)
+            #expect(["confirmed", "unverified", "sent"].contains(result.string("effect")))
+        } else {
+            #expect(result["untouched"] as? Bool == true)
+            #expect(result.string("effect").isEmpty)
+            let reason = result.string("reason")
+            switch mode {
+            case "activity": #expect(reason == "input_during_approval")
+            case "other":
+                #expect(reason == "approval_focus_changed")
+                #expect(result["other"] as? Bool == true)
+            case "expire": #expect(reason == "timeout")
+            case "stop": #expect(reason == "stopped_by_user")
+            default: #expect(reason == "target_changed")
+            }
+        }
+    }
+
     /// Runs the sample-form scenarios in the `foveo-hands-lab` host: a launched app, which is what macOS
     /// needs before it serves a process's own Accessibility tree. One line of JSON per scenario.
     private func lab(_ scenarios: [String] = []) async throws -> [String: JSONObject] {

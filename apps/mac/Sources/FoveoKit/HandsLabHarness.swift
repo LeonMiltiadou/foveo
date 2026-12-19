@@ -2247,8 +2247,118 @@ package enum HandsLabHarness {
         return out
     }
 
+    #if DEBUG
+    @MainActor package static var questionBrowser: ((URL, String) throws -> Process)?
+    @MainActor package static var clickTestPanel: ((NSWindow, CGPoint) -> Bool)?
+
+    /// Live input belongs only to a child of the hosted Mac test runner.
+    /// The bar, gate, executor and foreground transfer are production code.
+    @MainActor
+    private static func hostedQuestion(_ mode: String) async throws -> JSONObject {
+        guard ["allow", "move", "replace", "form", "activity", "other", "expire", "stop"].contains(mode),
+              let launch = questionBrowser, let click = clickTestPanel else { throw Missing() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let chrome = try launch(folder, mode)
+        defer {
+            if chrome.isRunning { chrome.terminate() }
+            chrome.waitUntilExit()
+        }
+        let pid = chrome.processIdentifier
+        try await waitFor(10) {
+            guard let window = HandsAX.focusedWindow(pid: pid) else { return false }
+            return HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Sample|ready|0|0") == true
+        }
+        let browser = try require_(HandsAX.focusedWindow(pid: pid))
+        let id = try require_(HandsAX.windowID(browser))
+        func at(_ marker: String) -> Bool {
+            chrome.isRunning && HandsAX.string(browser, kAXTitleAttribute)?.hasPrefix("Sample|" + marker) == true
+        }
+        guard at("ready|0|0") else { return ["error": "page"] }
+        let reader = try await lab()
+        defer { reader.close() }
+        NSApp.activate(ignoringOtherApps: true)
+        reader.show(activate: true)
+        try await waitFor { NSApp.isActive && reader.window.isKeyWindow }
+        guard reader.window.isKeyWindow else { return ["error": "reader"] }
+        let service = HandsService(directory: folder, liveInput: true)
+        let executor = service.executor
+        executor.tidies = false
+        executor.personPace = { "fast" }
+        let sink = Sink()
+        executor.sink = sink
+        defer { service.hud.hideNow() }
+        let steps: [JSONObject] = [
+            ["do": "focus", "target": target("textbox", "Quantity")],
+            ["do": "press", "target": target("button", "Record sample")],
+        ]
+        var request = command(window: id, plan: "sample", steps)
+        request["approval"] = "external"
+        request["ask"] = [2]
+        request["decision_timeout_ms"] = mode == "expire" ? 1600 : 10000
+        executor.receive(request)
+        try await waitFor(5) { service.hud.snapshot.asking != nil }
+        guard let question = service.hud.snapshot.asking, executor.gate.current == .asking else {
+            return ["error": "question", "result": try await sink.next().string("reason")]
+        }
+        let stamp = executor.gate.inputStamp
+        let first = try require_(service.hud.pillFrame)
+        try await waitFor(0.7) { at("away|0|0") }
+        var result: JSONObject = ["reader": reader.window.isKeyWindow, "away": at("away|0|0"),
+                                  "tap": executor.takeover.isActive]
+        var other: HandsLab?
+        defer { other?.close() }
+        if mode == "move" {
+            _ = service.hud.dodge([first])
+            result["moved"] = service.hud.pillFrame?.origin != first.origin
+        } else if mode == "other" {
+            other = try await lab()
+            other?.show(activate: true)
+            try await waitFor { other?.window.isKeyWindow == true }
+        } else if mode == "activity" {
+            let frame = HandsHUD.topLeft(reader.window.frame)
+            let point = CGPoint(x: frame.minX + 12, y: frame.maxY - 12)
+            guard !executor.gate.pillContains(point), click(reader.window, point) else { return ["error": "reader click"] }
+            try await waitFor(1) { executor.gate.inputStamp != stamp }
+        }
+        if mode != "expire" {
+            try await Task.sleep(for: .milliseconds(350))
+            let title = mode == "stop" ? "Stop" : "Allow"
+            guard let number = service.hud.windowNumbers.first,
+                  let panel = NSApp.windows.first(where: { $0.windowNumber == number }) as? HandsPanel,
+                  let window = HandsWindows.element(for: CGWindowID(number), pid: getpid()) else { return ["error": "panel"] }
+            var matches = [CGRect]()
+            HandsAX.walk(window, budget: 0.6) { node, _, _ in
+                if node.role == "button", node.name == title, let frame = node.frame { matches.append(frame) }
+                return true
+            }
+            guard matches.count == 1, let frame = matches.first else { return ["error": "button", "matches": matches.count] }
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            guard service.hud.snapshot.asking?.questionID == question.questionID, executor.gate.current == .asking,
+                  HandsHUD.topLeft(panel.frame).contains(point), click(panel, point) else { return ["error": "click"] }
+        }
+        let reply = try await sink.next()
+        try await Task.sleep(for: .milliseconds(250))
+        result["status"] = reply.string("status")
+        result["reason"] = reply.string("reason")
+        result["activity"] = executor.gate.inputStamp != stamp
+        result["once"] = at("away|1|1")
+        result["untouched"] = at("away|0|0")
+        result["other"] = other?.window.isKeyWindow == true
+        result["back"] = reader.window.isKeyWindow
+        result["effect"] = (reply["steps"] as? [JSONObject])?.last?.string("effect")
+        return result
+    }
+    #endif
+
     @MainActor
     private static func body(_ scenario: String) async throws -> [String: Any] {
+        #if DEBUG
+        if scenario.hasPrefix("question-") {
+            return try await hostedQuestion(String(scenario.dropFirst("question-".count)))
+        }
+        #endif
         if scenario == "rehearsal" { return try await rehearsal(trusted: true) }
         if scenario == "rehearsal-untrusted" { return try await rehearsal(trusted: false) }
         let lab = try await lab()

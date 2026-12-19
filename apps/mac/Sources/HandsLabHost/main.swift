@@ -46,6 +46,66 @@ if arguments.first == "--serve-web", arguments.count == 2 {
     withExtendedLifetime(served) {}
 }
 
+#if DEBUG
+// Only the disposable test host can create the form or send an untagged
+// mouse event. The product has no route for answering a question this way.
+if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+   ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted" {
+    MainActor.assumeIsolated {
+        HandsLabHarness.questionBrowser = { folder, mode in
+            let page = folder.appendingPathComponent("sample.html")
+            try """
+            <!doctype html><title>Sample</title>
+            <form aria-label="Sample request">
+              <label>Quantity <input value="1"></label>
+              <button>Record sample</button>
+            </form>
+            <script>
+              const form = document.querySelector('form');
+              const field = form.querySelector('input');
+              let clicks = 0, submits = 0, armed = false, change = 'ready';
+              function record() { document.title = ['Sample', change, clicks, submits].join('|'); }
+              form.onclick = event => { if (event.target.tagName === 'BUTTON') { clicks++; record(); } };
+              form.onsubmit = event => { event.preventDefault(); submits++; record(); };
+              field.onfocus = () => { armed = true; };
+              window.onblur = () => {
+                if (!armed || change !== 'ready') return;
+                if ('\(mode)' === 'form') field.value = '7';
+                if ('\(mode)' === 'replace') {
+                  const button = form.querySelector('button');
+                  button.replaceWith(button.cloneNode(true));
+                }
+                change = 'away';
+                record();
+              };
+              record();
+            </script>
+            """.write(to: page, atomically: true, encoding: .utf8)
+            let chrome = Process()
+            chrome.executableURL = URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+            chrome.arguments = ["--user-data-dir=\(folder.appendingPathComponent("profile").path)", "--no-first-run",
+                                "--no-default-browser-check", "--disable-background-networking", "--disable-sync",
+                                "--disable-extensions", "--use-mock-keychain", page.absoluteString]
+            chrome.standardOutput = FileHandle.nullDevice
+            chrome.standardError = FileHandle.nullDevice
+            try chrome.run()
+            return chrome
+        }
+        HandsLabHarness.clickTestPanel = { panel, point in
+            guard panel.isVisible, !panel.ignoresMouseEvents,
+                  NSWindow.windowNumber(at: NSPoint(x: point.x, y: (NSScreen.screens.first?.frame.height ?? 0) - point.y),
+                                        belowWindowWithWindowNumber: 0) == panel.windowNumber,
+                  let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+                  let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+            else { return false }
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+            return true
+        }
+    }
+}
+#endif
+
 let names = arguments.isEmpty ? HandsLabHarness.scenarios : arguments
 // The safety-fill page needs a web view; WebKit stays out of FoveoKit, so the host makes it.
 MainActor.assumeIsolated {

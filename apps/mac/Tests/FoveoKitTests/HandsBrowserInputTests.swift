@@ -798,6 +798,61 @@ struct HandsBrowserInputTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)))
+    func repeatedChoicesAndLongAnswer() async throws {
+        let prefix = "Canary heading " + String(repeating: "sample ", count: 260)
+        try await withChrome(initial: "untouched", html: """
+        <!doctype html><meta charset="utf-8"><title>TEST_MARKERuntouched</title>
+        <div role="radiogroup" aria-label="Gift wrap">
+          <label><input type="radio" name="wrap">Yes</label><label><input type="radio" name="wrap">No</label>
+        </div>
+        <div role="radiogroup" aria-label="Printed receipt">
+          <label><input type="radio" name="receipt">Yes</label><label><input type="radio" name="receipt">No</label>
+        </div>
+        <textarea aria-label="Notes">\(prefix)final</textarea>
+        <script>document.oninput = () => document.title = 'TEST_MARKERchanged';</script>
+        """) { chrome, executor, sink, receipt, check in
+            let (_, id) = try await listedWindow(chrome, initial: "untouched", receipt: receipt)
+            let window = "window:\(id)"
+            executor.receive(["id": "choices", "kind": "look", "input": ["target": window] as JSONObject])
+            let lines = try await sink.next().string("outline").components(separatedBy: "\n")
+            for name in ["Yes", "No"] {
+                let choices = lines.filter { $0.contains("radio \"\(name)\"") }
+                #expect(choices.count == 2)
+                for group in ["Gift wrap", "Printed receipt"] {
+                    let matched = choices.filter { $0.contains(group) }.count
+                    #expect(matched == 1)
+                }
+            }
+            func perform(_ step: JSONObject) async throws -> JSONObject {
+                let plan: JSONObject = ["target": window, "intent": "Review sample choices", "finish": "none", "steps": [step]]
+                executor.receive(["id": UUID().uuidString, "kind": "run", "plan_id": UUID().uuidString,
+                                  "approval": "builtin", "plan": plan])
+                return try await sink.next()
+            }
+            let duplicate = try await perform(["do": "press", "target": ["role": "radio", "name": "Yes"]])
+            #expect(duplicate.string("reason") == "ambiguous_target")
+            let options = duplicate.string("context")
+            let grouped = options.contains("Gift wrap") && options.contains("Printed receipt")
+            #expect(grouped)
+            for suffix in ["FINAL", "other"] {
+                let check: JSONObject = ["target": ["role": "textbox", "name": "Notes"],
+                                         "match": "exact", "value": prefix + suffix, "within_ms": 0]
+                let reply = try await perform(["do": "assert", "expect": check])
+                if suffix == "FINAL" {
+                    #expect(reply.string("status") == "done")
+                } else {
+                    #expect(reply.string("reason") == "assert_failed")
+                }
+                let privateResult = !reply.string("context").contains("Canary heading") && !reply.string("context").contains("sample sample")
+                #expect(privateResult)
+            }
+            try await check("untouched")
+        }
+    }
+
     private struct BrowserNotReady: Error { let details: String }
 
     private func listedWindow(_ chrome: Process, initial: String, receipt: () -> String) async throws -> (AXUIElement, CGWindowID) {
