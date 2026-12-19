@@ -961,7 +961,7 @@ struct HandsBrowserInputTests {
                   "focused inside", focused.map { HandsAX.isInside($0, item) } == true,
                   "window", owner.flatMap(HandsAX.windowID) != nil,
                   "page", HandsMacExecutor.inWebArea(item),
-                  "direct", direct.contains { CFEqual($0, item) })
+                  "direct", direct.contains { CFEqual($0, item) }, "owned", entry.owner != nil, "tab", entry.owner?.tab != nil)
         }
     }
 
@@ -1329,14 +1329,19 @@ struct HandsBrowserInputTests {
                 try await run(first, [button("Open draft")])
                 try await check("Draft||")
             }
-            let (_, second) = try await listedWindow(chrome, initial: "Draft||", receipt: receipt)
+            let (draftWindow, second) = try await listedWindow(chrome, initial: "Draft||", receipt: receipt)
             try #require((first == second) == (mode != "window"))
             let draft: JSONObject = ["role": "textbox", "name": "Draft"]
             let typed = try await run(second, [["do": "focus", "target": draft],
                                                ["do": "type", "text": "tea"],
                                                ["do": "assert", "expect": ["target": draft, "value": "tea", "match": "exact"]]])
             #expect(typed.string("reason").isEmpty || typed.string("reason") == "effect_unconfirmed")
-            try await check("Draft|tea|")
+            // The plan can already have returned focus to the first
+            // window. Read the identified draft, never whichever is front.
+            try await wait("edit in the intended draft") {
+                HandsAX.windowID(draftWindow) == second &&
+                    HandsAX.string(draftWindow, kAXTitleAttribute)?.contains("|Draft|tea|") == true
+            }
             let expected = mode == "dismiss" ? "Attachment|exact|closed|0|0" : "Attachment|exact|open|0|0"
             try await wait("original attachment and event counts") {
                 var untouched = false
