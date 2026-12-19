@@ -818,7 +818,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // inaccessible window alone does not establish a Space change.
             guard parked?.parked == .space else {
                 if NSRunningApplication(processIdentifier: info.pid)?.isHidden == true {
-                    throw Failure(code: "window_hidden")
+                    throw Failure(code: "app_hidden")
                 }
                 throw Failure(code: "window_not_visible")
             }
@@ -1964,7 +1964,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             do {
                 bound = try bind(plan["target"] as? String, bringForward: false)
                 binding = bound!.binding
-            } catch let failure as Failure where ["other_space", "window_parked", "window_hidden", "window_not_visible"].contains(failure.code) {
+            } catch let failure as Failure where ["other_space", "window_parked", "app_hidden", "window_not_visible"].contains(failure.code) {
                 // On another Space: the run brings it forward. Its refs resolve then.
                 if let target = plan["target"] as? String, let number = UInt32(target.dropFirst(7)),
                    let info = allWindows().first(where: { $0.id == number }) {
@@ -2128,7 +2128,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         "no_window": "That step needs a window. Open an app first, or pass a window: target from hands_status.",
         "window_parked": "The window is still tucked away. Check the desktop limit and open dialogs, or ask the person to use Show.",
         "other_space": "Hands parked this window on another Space. Use Show to bring it back before reading it.",
-        "window_hidden": "The app is hidden. Show the app before looking at this window.",
+        "app_hidden": "The app is hidden. Show the app before looking at this window.",
         "window_not_visible": "The window is not visible. It may be minimized, on another Space or still switching. Check hands_status before continuing.",
         "password_manager": "Hands never drives a password manager or Keychain Access. The person uses it.",
         "app_not_found": "Check the name in hands_status, or use the app's bundle id.",
