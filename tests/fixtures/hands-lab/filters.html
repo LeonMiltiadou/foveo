@@ -20,7 +20,8 @@
 <script>
   const filters = document.querySelector('section');
   const orders = document.querySelector('#orders');
-  if (location.hash === '#ambiguous') filters.querySelector('input').removeAttribute('id');
+  const delayed = location.hash === '#delayed-ambiguous';
+  if (delayed || location.hash === '#ambiguous') filters.querySelector('input').removeAttribute('id');
   let changes = 0, submissions = 0;
   let reported = Promise.resolve();
   function report() {
@@ -43,12 +44,14 @@
     changes++;
     const next = event.target.parentElement.cloneNode(true);
     next.querySelector('input').checked = event.target.checked;
-    filters.replaceChildren(next);
-    if (location.hash === '#ambiguous') {
-      const copy = next.cloneNode(true);
-      filters.append(copy);
+    function replace() {
+      filters.replaceChildren(next);
+      if (delayed || location.hash === '#ambiguous') filters.append(next.cloneNode(true));
+      report();
     }
-    report();
+    // Leave the original checked control readable during the first observation.
+    if (delayed) setTimeout(replace, 65);
+    else replace();
   };
   addEventListener('hashchange', report);
   report();

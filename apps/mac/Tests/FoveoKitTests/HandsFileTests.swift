@@ -41,11 +41,13 @@ struct HandsFileTests {
 
     private func key(_ name: String) -> JSONObject { ["do": "key", "key": name] }
 
-    private static func reportGuard(_ result: JSONObject) {
+    static func reportGuard(_ result: JSONObject) {
         if result.string("reason") == "focus_elsewhere" {
             let detail = result.string("context")
             print("Keyboard guard", ["a menu", "selection", "field", "already sent", "during typing", "same window", "focus moved",
-                                     "starting window", "different identities", "before the step", "before dispatch", "did not settle", "partial edit"]
+                                     "starting window", "different identities", "before the step", "before dispatch", "did not settle", "partial edit",
+                                     "address suggestions updating", "native or unresolved", "notification", "accessibility",
+                                     "ownership is unreadable", "field is unavailable", "different editor", "address or caret", "input changed"]
                 .filter { detail.localizedCaseInsensitiveContains($0) })
         }
     }
@@ -527,14 +529,14 @@ struct HandsFileTests {
         #expect(Array(records().dropFirst()) == expected)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["stock", "ambiguous", "full", "full-ambiguous"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["stock", "ambiguous", "full", "full-ambiguous", "full-delayed-ambiguous"])
     func replacedBrowserFilter(_ mode: String) async throws {
         let ambiguous = mode.hasSuffix("ambiguous")
         let folder = try fixture()
         defer { try? files.removeItem(at: folder) }
         let page = try ordersPage(in: folder)
         var url = URLComponents(url: page, resolvingAgainstBaseURL: false)
-        url?.fragment = ambiguous ? "ambiguous" : "pending"
+        url?.fragment = mode == "full-delayed-ambiguous" ? "delayed-ambiguous" : (ambiguous ? "ambiguous" : "pending")
         let chrome = try HandsBrowserInputTests.launchChrome(folder: folder, page: try #require(url?.url), fullTree: mode.hasPrefix("full"))
         defer {
             if chrome.isRunning { chrome.terminate() }

@@ -46,6 +46,94 @@ if arguments.first == "--serve-web", arguments.count == 2 {
     withExtendedLifetime(served) {}
 }
 
+#if DEBUG
+// Only the disposable test host can create the form or send an untagged
+// mouse event. The product has no route for answering a question this way.
+if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+   ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted" {
+    MainActor.assumeIsolated {
+        HandsLabHarness.questionBrowser = { folder, mode in
+            let page = folder.appendingPathComponent("sample.html")
+            try """
+            <!doctype html><title>Sample</title>
+            <form id="request" aria-label="Sample request">
+              <label>Quantity <input value="1"></label>
+              <button>Record sample</button>
+            </form>
+            <script>
+              const form = document.querySelector('form');
+              const field = form.querySelector('input');
+              let clicks = 0, submits = 0, armed = false, change = 'ready';
+              function record() {
+                const name = location.hash === '#sibling' ? 'Sibling' : 'Sample';
+                document.title = [name, change, clicks, submits].join('|');
+              }
+              const button = form.querySelector('button');
+              if ('\(mode)' === 'linked') {
+                button.setAttribute('form', form.id);
+                form.after(button);
+              }
+              if ('\(mode)' === 'reveal') {
+                button.style.cssText = 'position:absolute;top:calc(100vh - 6px);left:20px;height:40px';
+                addEventListener('scroll', () => {
+                  if (change !== 'away' || scrollY === 0) return;
+                  field.value = '7';
+                  change = 'scrolled';
+                  record();
+                });
+              }
+              document.onclick = event => { if (event.target.tagName === 'BUTTON') { clicks++; record(); } };
+              form.onsubmit = event => { event.preventDefault(); submits++; record(); };
+              field.onfocus = () => { armed = true; };
+              window.onblur = () => {
+                if (!armed || change !== 'ready') return;
+                if (['form', 'linked'].includes('\(mode)')) field.value = '7';
+                if ('\(mode)' === 'replace') {
+                  button.replaceWith(button.cloneNode(true));
+                }
+                change = 'away';
+                record();
+              };
+              record();
+            </script>
+            """.write(to: page, atomically: true, encoding: .utf8)
+            let chrome = Process()
+            chrome.executableURL = URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+            chrome.arguments = ["--user-data-dir=\(folder.appendingPathComponent("profile").path)", "--no-first-run",
+                                "--no-default-browser-check", "--disable-background-networking", "--disable-sync",
+                                "--disable-extensions", "--use-mock-keychain", page.absoluteString]
+            if mode == "tab" { chrome.arguments?.append(page.absoluteString + "#sibling") }
+            chrome.standardOutput = FileHandle.nullDevice
+            chrome.standardError = FileHandle.nullDevice
+            try chrome.run()
+            return chrome
+        }
+        HandsLabHarness.readerActivity = { point in
+            // A navigation key in a disposable reader, while the cursor is over the bar.
+            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: false) else { return false }
+            for event in [down, up] {
+                event.flags = []
+                event.location = point
+                event.post(tap: .cghidEventTap)
+            }
+            return true
+        }
+        HandsLabHarness.clickTestPanel = { panel, point in
+            guard panel.isVisible, !panel.ignoresMouseEvents,
+                  NSWindow.windowNumber(at: NSPoint(x: point.x, y: (NSScreen.screens.first?.frame.height ?? 0) - point.y),
+                                        belowWindowWithWindowNumber: 0) == panel.windowNumber,
+                  let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+                  let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+            else { return false }
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+            return true
+        }
+    }
+}
+#endif
+
 let names = arguments.isEmpty ? HandsLabHarness.scenarios : arguments
 // The safety-fill page needs a web view; WebKit stays out of FoveoKit, so the host makes it.
 MainActor.assumeIsolated {

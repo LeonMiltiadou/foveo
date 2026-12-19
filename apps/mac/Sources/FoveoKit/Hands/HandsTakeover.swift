@@ -42,10 +42,13 @@ final class HandsGate: @unchecked Sendable {
     let acting = HandsAtomic(0)
     let lastEsc = HandsAtomic(0)
     private let lastInput = HandsAtomic(0)
+    // Resume clears the pause grace check, never the history an Allow
+    // must compare against before dispatch.
+    private let resumedThrough = HandsAtomic(0)
     var inputStamp: Int64 { lastInput.value }
     var recentInput: Bool {
         let last = lastInput.value
-        return last > 0 && HandsClockNs.now() - last < 2_000_000_000
+        return last > resumedThrough.value && HandsClockNs.now() - last < 2_000_000_000
     }
     /// Why it last paused or stopped, as a small code (see `Reason`).
     let reason = HandsAtomic(0)
@@ -192,8 +195,9 @@ final class HandsGate: @unchecked Sendable {
     /// Only the person's Resume (a pill button) comes back from a pause.
     @discardableResult
     func resume() -> Bool {
+        let before = lastInput.value
         guard move(from: [.pausedByYou, .pausedByAgent], to: .running, counted: true) else { return false }
-        lastInput.value = 0
+        resumedThrough.value = before
         // Resume is a pill button: moving off it is not a takeover.
         pillGrace()
         return true
@@ -245,7 +249,10 @@ final class HandsGate: @unchecked Sendable {
         if HandsSynthetic.isOurs(event, now: now) { return .ours }
         let current = self.current
         guard current != .idle, current != .stoppedByYou, current != .stoppedByAgent else { return .ignored }
-        if !pillContains(event.location), [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel].contains(type) {
+        // The pointer can be over Allow while the person types in the
+        // reader. Only a left click can be a button on the bar.
+        if type == .keyDown || type == .scrollWheel || type == .rightMouseDown || type == .otherMouseDown ||
+            (type == .leftMouseDown && !pillContains(event.location)) {
             lastInput.value = now
         }
         let verdict = classify(type: type, event: event, now: now, current: current)

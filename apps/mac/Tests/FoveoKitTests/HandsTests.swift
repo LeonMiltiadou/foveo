@@ -415,6 +415,49 @@ struct HandsTests {
 
     // MARK: Real Accessibility on a real native window
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)), arguments: ["allow", "move", "replace", "form", "linked", "reveal", "scroll-activity",
+                                             "tab", "activity", "other", "minimized", "expire", "stop",
+                                             "app", "app-activity", "app-other"])
+    func clickTheQuestionOnARealForm(_ mode: String) async throws {
+        let scenario = "question-" + mode
+        let results = try await lab([scenario])
+        let result = try #require(results[scenario])
+        print("Form question", mode, result)
+        try #require(result["tap"] as? Bool == true && result["reader"] as? Bool == true && result["away"] as? Bool == true)
+        #expect(result["activity"] as? Bool == mode.hasSuffix("activity"))
+        if mode.hasPrefix("app") { #expect(result["opened"] as? Int == (mode == "app" ? 1 : 0)) }
+        if mode == "app" {
+            #expect(result["untouched"] as? Bool == true)
+            #expect(result["back"] as? Bool == true)
+        } else if mode == "allow" || mode == "move" {
+            if mode == "move" { #expect(result["moved"] as? Bool == true) }
+            #expect(result["once"] as? Bool == true)
+            #expect(result["back"] as? Bool == true)
+            #expect(["confirmed", "unverified", "sent"].contains(result.string("effect")))
+        } else {
+            #expect(result["untouched"] as? Bool == true)
+            #expect(result.string("effect").isEmpty)
+            let reason = result.string("reason")
+            switch mode {
+            case "activity", "app-activity", "scroll-activity": #expect(reason == "input_during_approval")
+            case "other", "app-other":
+                #expect(reason == "approval_focus_changed")
+                #expect(result["other"] as? Bool == true)
+            case "tab":
+                #expect(result.string("status") == "stopped")
+                #expect(["target_changed", "approval_focus_changed"].contains(reason))
+            case "minimized":
+                #expect(reason == "approval_resume_failed")
+                #expect(result["back"] as? Bool == true && result["minimized"] as? Bool == true)
+            case "expire": #expect(reason == "timeout")
+            case "stop": #expect(reason == "stopped_by_user")
+            default: #expect(reason == "target_changed")
+            }
+        }
+    }
+
     /// Runs the sample-form scenarios in the `foveo-hands-lab` host: a launched app, which is what macOS
     /// needs before it serves a process's own Accessibility tree. One line of JSON per scenario.
     private func lab(_ scenarios: [String] = []) async throws -> [String: JSONObject] {
@@ -691,7 +734,7 @@ struct HandsTests {
         #expect(run.string("allow_status") == "done" && run["allow_selection"] as? Int == 4, "\(run)")
         #expect(run["allow_returned"] as? Bool == true && run["work_only"] as? Bool == true, "\(run)")
         #expect(run["switch_ask"] as? Bool == true && run["switch_front"] as? Bool == true, "\(run)")
-        #expect(run.string("switch_reason") == "focus_elsewhere" && run["switch_selection"] as? Int == 0, "\(run)")
+        #expect(run.string("switch_reason") == "approval_focus_changed" && run["switch_selection"] as? Int == 0, "\(run)")
         #expect(run["allow_plan_returned"] as? Bool == true)
         #expect(run.string("allow_plan_return_reason").isEmpty)
         #expect(run["switch_plan_returned"] as? Bool == false)

@@ -281,6 +281,112 @@ struct HandsBrowserInputTests {
         }
     }
 
+    /// The page counts real clicks, releases, selected options and follow-up
+    /// actions separately from the executor's own dispatch receipts.
+    @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                  ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted",
+                  "Only the hosted disposable browser"), .timeLimit(.minutes(1)),
+          arguments: ["stable", "changed", "double"])
+    func approvalCoversTheLastBrowserDispatch(_ mode: String) async throws {
+        let start = "small|0|0|0|0|0|0"
+        try await withChrome(initial: start, fullTree: true, html: """
+        <!doctype html><meta charset="utf-8">
+        <style>body { margin: 110px; } button, select { font: 20px system-ui; padding: 14px; }</style>
+        <form aria-label="Sample">
+          <input aria-label="Quantity" value="1">
+          <select aria-label="Size"><option value="small">Small</option><option value="large">Large</option></select>
+          <button type="button" id="sample">Record sample</button>
+          <button type="button" id="next">Continue</button>
+        </form>
+        <script>
+        const size = document.querySelector('select'), quantity = document.querySelector('input');
+        const sample = document.querySelector('#sample');
+        let choices = 0, downs = 0, ups = 0, clicks = 0, extra = 0;
+        function record() {
+          document.title = 'TEST_MARKER' + [size.value, choices, downs, ups, clicks, extra, +(quantity.value !== '1')].join('|');
+        }
+        function change() { quantity.value = '2'; record(); }
+        if ('\(mode)' === 'changed') {
+          function watch() {
+            if (size.matches(':open')) change();
+            else requestAnimationFrame(watch);
+          }
+          requestAnimationFrame(watch);
+        }
+        size.onchange = () => { choices++; record(); };
+        sample.onmousedown = () => { downs++; record(); };
+        sample.onmouseup = () => { ups++; record(); };
+        sample.onclick = () => { clicks++; change(); };
+        document.querySelector('#next').onclick = () => { extra++; record(); };
+        document.querySelector('form').onsubmit = e => { e.preventDefault(); extra++; record(); };
+        record();
+        </script>
+        """) { chrome, _, _, receipt, check in
+            let (window, number) = try await listedWindow(chrome, initial: start, receipt: receipt)
+            let executor = HandsMacExecutor(liveInput: true)
+            executor.tidies = false
+            let sink = HandsLabHarness.Sink()
+            executor.sink = sink
+            sink.onEvent = { [weak executor] event in
+                guard event.string("kind") == "decision.request" else { return }
+                executor?.receive(["kind": "decide", "plan_id": event.string("plan_id"),
+                                   "step": event["step"] ?? 1, "decision": "allow"])
+            }
+            let target = "window:\(number)"
+            executor.receive(["id": "sample", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
+            let outline = try await sink.next().string("outline")
+            try #require(outline.contains("Record sample") && outline.contains("Size") && outline.contains("Quantity"))
+            // On a refused stable picker, distinguish a new menu subtree
+            // from a changed field without printing the form's contents.
+            func formShape() -> [String] {
+                var roles = [String]()
+                HandsAX.walk(window, budget: 0.6, includeOffscreen: true) { item, _, parents in
+                    if parents.contains(where: { $0.axRole == "AXWebArea" }) {
+                        roles.append(item.axRole + (item.selected ? " selected" : "") + (item.childrenFailed ? " partial" : ""))
+                    }
+                    return roles.count < 24
+                }
+                return roles
+            }
+            let initialShape = mode == "stable" ? formShape() : []
+            var steps: [JSONObject] = []
+            if mode == "double" {
+                var buttons = [CGRect]()
+                HandsAX.walk(window, budget: 0.6) { node, _, _ in
+                    if node.role == "button", node.name == "Record sample", let rect = node.frame { buttons.append(rect) }
+                    return true
+                }
+                try #require(buttons.count == 1)
+                let rect = try #require(buttons.first)
+                let frame = try #require(HandsAX.node(window)?.frame)
+                steps.append(["do": "click_at", "space": "window", "clicks": 2,
+                              "x": Double(rect.midX - frame.minX), "y": Double(rect.midY - frame.minY)])
+            } else {
+                steps.append(["do": "select", "target": ["role": "combobox", "name": "Size"], "option": "Large"])
+            }
+            if mode != "stable" { steps.append(["do": "press", "target": ["role": "button", "name": "Continue"]]) }
+            let plan: JSONObject = ["target": target, "intent": "Check sample controls", "pace": "fast",
+                                    "finish": "none", "steps": steps]
+            executor.receive(["id": mode, "kind": "run", "plan_id": mode, "approval": "builtin", "ask": [1], "plan": plan])
+            let result = try await sink.next()
+            let entries = try #require(result["steps"] as? [JSONObject])
+            let first = try #require(entries.first)
+            print("Approved browser dispatch", mode, result.string("status"), result.string("reason"), first.string("effect"), receipt())
+            #expect(sink.kinds.filter { $0 == "decision.request" }.count == 1)
+            if mode == "stable" {
+                if result.string("status") != "done" { print("Picker structure", initialShape, formShape()) }
+                #expect(result.string("status") == "done" && first.string("evidence") == "value_changed")
+                try await check("large|1|0|0|0|0|0")
+            } else {
+                #expect(result.string("status") == "stopped" && first.string("reason") == "target_changed")
+                #expect(first.string("effect") == "sent" && first.string("verification") == "dispatch_only")
+                #expect(entries.count == 2 && entries.last?.string("status") == "not_run")
+                if mode == "double" { #expect(result.string("context").contains("One click was sent")) }
+                try await check(mode == "double" ? "small|0|1|1|1|0|1" : "small|0|0|0|0|0|1")
+            }
+        }
+    }
+
     // This separate fixture requires readable state so a refusal can never
     // stand in for proving both the unchanged and the changed result.
     @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
@@ -664,6 +770,7 @@ struct HandsBrowserInputTests {
             let suffix = "?view=orders"
             let typed = try await perform("destination", ["do": "type", "text": suffix])
             let reason = typed.string("reason")
+            HandsFileTests.reportGuard(typed)
             try #require(typed.string("status") == "done", "Address edit failed (\(reason))")
             let edit = try #require((typed["steps"] as? [JSONObject])?.first)
             #expect(edit.string("verification") == "editor_only")
@@ -797,6 +904,575 @@ struct HandsBrowserInputTests {
             let background = try await menu(reader)
             #expect(background.contains(pair[first]), "\(background)")
             #expect(NSWorkspace.shared.frontmostApplication?.processIdentifier == front)
+        }
+    }
+
+    private static let notePrefix = "Canary heading " + String(repeating: "sample ", count: 800)
+    private static let initialChoices = "none|none|0|0|0|0|true"
+
+    private func choicesForm(reversed: Bool) -> String {
+        let groups = [("Gift wrap", "wrap"), ("Printed receipt", "receipt")]
+        let ordered = reversed ? Array(groups.reversed()) : groups
+        let markup = ordered.map { title, name in
+            """
+            <div role="radiogroup" aria-label="\(title)">
+              <label><input type="radio" name="\(name)" value="Yes">Yes</label>
+              <label><input type="radio" name="\(name)" value="No">No</label>
+            </div>
+            <p id="\(name)">\(title) selection: none</p>
+            """
+        }.joined()
+        return """
+        <!doctype html><meta charset="utf-8"><form>
+        \(markup)
+        <textarea aria-label="Notes">\(Self.notePrefix)final</textarea>
+        <input aria-label="Other field" value="keep"><button>Submit</button></form>
+        <script>
+        const form = document.querySelector('form');
+        const counts = {wrap: 0, receipt: 0};
+        let edits = 0, submissions = 0;
+        function record() {
+          const selected = id => form.elements.namedItem(id).value || 'none';
+          document.getElementById('wrap').textContent = 'Gift wrap selection: ' + selected('wrap');
+          document.getElementById('receipt').textContent = 'Printed receipt selection: ' + selected('receipt');
+          const intact = [...form.querySelectorAll('textarea,input:not([type=radio])')].every(e => e.value === e.defaultValue);
+          document.title = 'TEST_MARKER' + [selected('wrap'), selected('receipt'), counts.wrap,
+            counts.receipt, edits, submissions, intact].join('|');
+        }
+        form.oninput = event => {
+          if (event.target.type !== 'radio') edits++;
+          record();
+        };
+        form.onchange = event => {
+          if (event.target.type === 'radio') counts[event.target.name]++;
+          record();
+        };
+        form.onsubmit = event => { event.preventDefault(); submissions++; record(); };
+        record();
+        </script>
+        """
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)), arguments: ["original", "reversed", "different"])
+    func compareNoteAndChooseOverMCP(_ variant: String) async throws {
+        let initial = Self.initialChoices
+        try await withChrome(initial: initial, html: choicesForm(reversed: variant != "original")) { chrome, _, _, receipt, check in
+            let (_, id) = try await listedWindow(chrome, initial: initial, receipt: receipt)
+            let hub = try await HandsTestHub()
+            let local = HandsLocalSink(hub: hub.hands)
+            defer { hub.stop(); withExtendedLifetime(local) {} }
+            try hub.policy(["enabled": true])
+            let executor = HandsMacExecutor(liveInput: true)
+            executor.personPace = { "fast" }
+            executor.tidies = false
+            executor.sink = local
+            hub.hands.attach(executor)
+            var seen = [String]()
+            func privateText(_ text: String) -> Bool {
+                !text.contains("Canary heading") && !text.contains("sample sample") && !text.contains("sample fin")
+            }
+            let client = HandsChoicesClient { name, args in
+                let result = try await hub.inbox.tool(name, args)
+                let reply = (result["content"] as? [JSONObject])?.first?.string("text") ?? ""
+                let redacted = privateText(reply)
+                #expect(redacted)
+                if name == "hands_run" { seen.append(receipt()) }
+                return reply
+            }
+            let goal = """
+            If the Notes match my reference, select No for Gift wrap and Yes for Printed receipt. Leave the rest untouched. Don’t send the form. Tell me which choices you verified without quoting my note. If the note differs, leave everything as you found it.
+            """
+            let reference = Self.notePrefix + (variant == "different" ? "finax" : "final")
+            let report = try await client.apply(goal, form: "window:\(id)", reference: reference)
+            let privateSummary = privateText(report.comparison + report.verified.joined())
+            #expect(privateSummary)
+            #expect(!report.uncertain)
+            let log = try String(contentsOf: hub.hands.policy.logFile, encoding: .utf8)
+            let safeLog = !log.isEmpty && privateText(log)
+            #expect(safeLog)
+            if variant == "different" {
+                #expect(report.comparison == "Different after normalization")
+                #expect(report.verified.isEmpty)
+                #expect(seen.count == 1)
+                try await check(initial)
+            } else {
+                #expect(report.comparison == "Matched after normalization")
+                #expect(report.verified == ["Gift wrap selection: No", "Printed receipt selection: Yes"])
+                let first = seen.contains { $0.hasPrefix("No|none|1|0|0|0|true") }
+                #expect(first)
+                try await check("No|Yes|1|1|0|0|true")
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)))
+    func repeatedChoicesAndLongAnswer() async throws {
+        let prefix = Self.notePrefix
+        try await withChrome(initial: Self.initialChoices, html: choicesForm(reversed: false)) { chrome, executor, sink, receipt, check in
+            let (_, id) = try await listedWindow(chrome, initial: Self.initialChoices, receipt: receipt)
+            let window = "window:\(id)"
+            executor.receive(["id": "choices", "kind": "look", "input": ["target": window] as JSONObject])
+            let lines = try await sink.next().string("outline").components(separatedBy: "\n")
+            for name in ["Yes", "No"] {
+                let choices = lines.filter { $0.contains("radio \"\(name)\"") }
+                #expect(choices.count == 2)
+                for group in ["Gift wrap", "Printed receipt"] {
+                    let matched = choices.filter { $0.contains(group) }.count
+                    #expect(matched == 1)
+                }
+            }
+            func perform(_ step: JSONObject) async throws -> JSONObject {
+                let plan: JSONObject = ["target": window, "intent": "Review sample choices", "finish": "none",
+                                        "failure_context": "full", "steps": [step]]
+                executor.receive(["id": UUID().uuidString, "kind": "run", "plan_id": UUID().uuidString,
+                                  "approval": "builtin", "plan": plan])
+                return try await sink.next()
+            }
+            let duplicate = try await perform(["do": "press", "target": ["role": "radio", "name": "Yes"]])
+            #expect(duplicate.string("reason") == "ambiguous_target")
+            let options = duplicate.string("context")
+            let grouped = options.contains("Gift wrap") && options.contains("Printed receipt")
+            #expect(grouped)
+            for suffix in ["FINAL", "other"] {
+                let check: JSONObject = ["target": ["role": "textbox", "name": "Notes"],
+                                         "match": "exact", "value": prefix + suffix, "within_ms": 0]
+                let reply = try await perform(["do": "assert", "expect": check])
+                if suffix == "FINAL" {
+                    #expect(reply.string("status") == "done")
+                } else {
+                    #expect(reply.string("reason") == "assert_failed")
+                }
+                let privateResult = !reply.string("context").contains("Canary heading") && !reply.string("context").contains("sample sample")
+                #expect(privateResult)
+            }
+            try await check(Self.initialChoices)
+        }
+    }
+
+    /// Record the source of a block without printing menu labels or editor content.
+    private nonisolated func inspectMenu(_ executor: HandsMacExecutor, pid: pid_t, reply: JSONObject) {
+        let focused = HandsAX.focusedElement(pid: pid)
+        let context = reply.string("context")
+        let watched = executor.menuWatch.menus(pid: pid)
+        let direct = HandsAX.openMenus(pid: pid)
+        print("Menu state", "direct", direct.count, "observed", watched.count,
+              "failure", ["notification", "accessibility", "native or unresolved", "page", "selection",
+                          "keyboard focus", "during typing"].filter { context.contains($0) })
+        for entry in watched.prefix(2) {
+            let item = entry.menu
+            let owner = HandsAX.related(item, kAXWindowAttribute)
+            print("Menu observation", HandsAX.string(item, kAXRoleAttribute) ?? "none",
+                  "parent", HandsAX.parent(item).flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
+                  "focused inside", focused.map { HandsAX.isInside($0, item) } == true,
+                  "window", owner.flatMap(HandsAX.windowID) != nil,
+                  "page", HandsMacExecutor.inWebArea(item),
+                  "direct", direct.contains { CFEqual($0, item) }, "owned", entry.owner != nil, "tab", entry.owner?.tab != nil)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)))
+    func menuInterruptsTypingWithoutEchoingThePage() async throws {
+        try await withChrome(initial: "draft|0|0", html: """
+        <!doctype html><input autofocus aria-label="Draft"><div role=menu hidden>
+        <button role=menuitem>Private option</button></div>
+        <script>
+        const field = document.querySelector('input'), menu = document.querySelector('div');
+        let actions = 0;
+        function record() { document.title = 'TEST_MARKERdraft|' + field.value.length + '|' + actions; }
+        menu.onclick = () => { actions++; record(); };
+        field.oninput = () => { menu.hidden = false; menu.firstElementChild.focus(); record(); };
+        record();
+        </script>
+        """) { chrome, _, _, receipt, _ in
+            let pid = chrome.processIdentifier
+            let (_, number) = try await listedWindow(chrome, initial: "draft|0|0", receipt: receipt)
+            let executor = HandsMacExecutor(liveInput: true)
+            executor.tidies = false
+            let sink = HandsLabHarness.Sink()
+            executor.sink = sink
+            let target = "window:\(number)"
+            executor.receive(["id": "field", "kind": "look", "input": ["target": target] as JSONObject])
+            let outline = try await sink.next().string("outline")
+            try #require(outline.contains("textbox \"Draft\""))
+            let text = String(repeating: "a", count: 100)
+            let plan: JSONObject = ["target": target, "intent": "Edit a draft", "pace": "fast",
+                                    "finish": "none", "failure_context": "full", "steps": [["do": "type", "text": text]]]
+            executor.receive(["id": "type", "kind": "run", "plan_id": "draft", "approval": "builtin", "plan": plan])
+            let reply = try await sink.next()
+            inspectMenu(executor, pid: pid, reply: reply)
+            let context = reply.string("context")
+            #expect(reply.string("reason") == "focus_elsewhere")
+            #expect(context.contains("Menu source:") && context.contains("partial edit"))
+            #expect(!context.contains("Fresh refs:") && !context.contains("Private option"))
+            let fields = receipt().split(separator: "|")
+            try #require(fields.count == 3)
+            let length = try #require(Int(fields[1]))
+            #expect(length > 0 && length < text.count && fields[2].hasPrefix("0"))
+        }
+    }
+
+    /// A native context menu may consume commands while Chrome still
+    /// reports focus in the editor underneath it.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)), arguments: ["native", "page", "retained", "manual"])
+    func contextMenuKeepsInputOutOfTheDraftUntilEscape(_ kind: String) async throws {
+        let start = "0|0||closed"
+        try await withChrome(initial: start, html: """
+        <!doctype html><input autofocus aria-label="Draft" style="width:240px;height:40px">
+        <div role=menu hidden><button role=menuitem>Sample option</button></div>
+        <script>
+        const field = document.querySelector('input'), menu = document.querySelector('[role=menu]');
+        let opened = 0, unwanted = 0;
+        function record() { document.title = 'TEST_MARKER' + [opened, unwanted, field.value, menu.hidden ? 'closed' : 'open'].join('|'); }
+        field.oncontextmenu = event => {
+          if ('\(kind)' !== 'native') {
+            event.preventDefault();
+            menu.hidden = false;
+            menu.firstElementChild.focus();
+          }
+          opened++;
+          record();
+        };
+        menu.onclick = () => { unwanted++; record(); };
+        document.onkeydown = event => {
+          if (menu.hidden) return;
+          if (event.key === 'Escape') {
+            if ('\(kind)' !== 'retained') menu.hidden = true;
+            field.focus();
+          } else {
+            event.preventDefault();
+            unwanted++;
+          }
+          record();
+        };
+        field.oncut = field.onpaste = field.oncopy = () => { unwanted++; record(); };
+        field.oninput = record;
+        record();
+        </script>
+        """) { chrome, _, _, receipt, check in
+            let pid = chrome.processIdentifier
+            let (window, number) = try await listedWindow(chrome, initial: start, receipt: receipt)
+            let executor = HandsMacExecutor(liveInput: true)
+            executor.tidies = false
+            let sink = HandsLabHarness.Sink()
+            executor.sink = sink
+            let target = "window:\(number)"
+            func run(_ step: JSONObject) async throws -> JSONObject {
+                let id = UUID().uuidString
+                let plan: JSONObject = ["target": target, "intent": "Check the draft", "pace": "fast",
+                                        "finish": "none", "steps": [step]]
+                executor.receive(["id": id, "kind": "run", "plan_id": id, "approval": "builtin", "plan": plan])
+                let reply = try await sink.next()
+                print("Context menu journey", kind, step.string("do"), reply.string("status"), reply.string("reason"),
+                      "menus", HandsAX.openMenus(pid: pid).count)
+                inspectMenu(executor, pid: pid, reply: reply)
+                return reply
+            }
+            executor.receive(["id": "field", "kind": "look", "input": ["target": target] as JSONObject])
+            let outline = try await sink.next().string("outline")
+            try #require(outline.contains("textbox \"Draft\""))
+            let field = try #require(HandsAX.focusedElement(pid: pid))
+            let rect = try #require(HandsAX.node(field)?.frame)
+            let frame = try #require(HandsAX.node(window)?.frame)
+            try #require(HandsAX.node(field)?.name == "Draft" && HandsAX.isInside(field, window))
+            let opened = try await run(["do": "click_at", "space": "window", "button": "right",
+                                        "x": Double(rect.midX - frame.minX), "y": Double(rect.midY - frame.minY)])
+            try #require((opened["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+            try await check("1|0||")
+            let entry: JSONObject = ["role": "textbox", "name": "Draft"]
+            let attempts: [JSONObject] = [["do": "type", "text": "x"], ["do": "key", "key": "x"],
+                                          ["do": "fill", "target": entry, "text": "x"]]
+            for step in attempts {
+                let refused = try await run(step)
+                try #require(refused.string("reason") == "focus_elsewhere")
+                let context = refused.string("context")
+                #expect(context.contains("Menu source:") && context.contains("Owning window:"))
+                #expect(!context.contains("Fresh refs:") && !context.contains("Sample option"))
+                try await check("1|0||")
+            }
+            if kind == "manual" {
+                // A separate input while the executor has no active plan.
+                let down = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true))
+                let up = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: false))
+                try #require(NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
+                try #require(HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true)
+                down.postToPid(pid)
+                up.postToPid(pid)
+                try await check("1|0||closed")
+            } else {
+                let escape = try await run(["do": "key", "key": "Escape"])
+                try #require((escape["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+            }
+            try #require(HandsAX.focusedElement(pid: pid).map { CFEqual(field, $0) } == true)
+            let retained = kind == "retained"
+            try await check(retained ? "1|0||open" : "1|0||closed")
+            let typed = try await run(["do": "type", "text": "tea"])
+            if retained {
+                // Focus alone cannot establish that the menu stopped taking keys.
+                #expect(typed.string("reason") == "focus_elsewhere")
+                try await check("1|0||open")
+            } else {
+                #expect(typed.string("status") == "done")
+                try await check("1|0|tea|closed")
+            }
+        }
+    }
+
+    /// Attach through Chrome's real Open panel. This fixture has no network
+    /// endpoint. Both documents report their own events independently.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)), arguments: ["dismiss", "tab", "window"])
+    func typingAfterAnAttachmentMenu(_ mode: String) async throws {
+        // Keep the column view shallow, with the whole unique name visible.
+        let folder = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("Sample-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent(String(UUID().uuidString.prefix(8)) + ".txt")
+        try "sample attachment".write(to: file, atomically: true, encoding: .utf8)
+        let start = "Attachment|empty|closed|0|0"
+        try await withChrome(initial: start, html: """
+        <!doctype html><meta charset="utf-8">
+        <script>
+        if (location.hash === '#draft') {
+          document.addEventListener('DOMContentLoaded', () => {
+            document.body.innerHTML = '<input aria-label="Draft"><select aria-label="Size"><option>Small</option><option>Large</option></select>';
+            const field = document.querySelector('input'), size = document.querySelector('select');
+            let choices = 0;
+            size.onchange = () => { choices++; record(); };
+            function record() { document.title = 'TEST_MARKERDraft|' + field.value + '|' + size.value + '|' + choices; }
+            field.oninput = record;
+            field.focus();
+            record();
+          });
+        }
+        </script>
+        <input type=file hidden>
+        <button id=attach>Attach sample</button>
+        <button id=actions>Attachment options</button>
+        <div role=menu hidden>
+          <button role=menuitem>View attachment</button>
+          <button role=menuitem>Delete attachment</button>
+        </div>
+        <button id=draft>Open draft</button>
+        <script>
+        if (!location.hash) {
+          const menu = document.querySelector('[role=menu]'), file = document.querySelector('input');
+          let attached = 'empty', actionsTaken = 0, characters = 0;
+          function record() {
+            document.title = 'TEST_MARKER' + ['Attachment', attached, menu.hidden ? 'closed' : 'open',
+              actionsTaken, characters].join('|');
+          }
+          attach.onclick = () => file.click();
+          file.onchange = async () => {
+            if (file.files.length === 1 && file.files[0].name === '\(file.lastPathComponent)' &&
+                await file.files[0].text() === 'sample attachment') attached = 'exact';
+            record();
+          };
+          actions.onclick = () => { menu.hidden = false; menu.firstElementChild.focus(); record(); };
+          menu.onclick = () => { actionsTaken++; record(); };
+          document.onkeydown = event => {
+            if (event.key === 'Escape') { menu.hidden = true; actions.focus(); }
+            else if (event.key.length === 1) characters++;
+            record();
+          };
+          draft.onclick = () => window.open(location.href + '#draft', '_blank',
+            '\(mode)' === 'window' ? 'popup,width=560,height=450' : '');
+          record();
+        }
+        </script>
+        """) { chrome, _, _, receipt, check in
+            let pid = chrome.processIdentifier
+            let (window, first) = try await listedWindow(chrome, initial: start, receipt: receipt)
+            let executor = HandsMacExecutor(liveInput: true)
+            executor.tidies = false
+            let sink = HandsLabHarness.Sink()
+            executor.sink = sink
+            func wait(_ label: String, _ test: () -> Bool) async throws {
+                let deadline = Date().addingTimeInterval(4)
+                while chrome.isRunning, Date() < deadline, !test() { try await Task.sleep(for: .milliseconds(50)) }
+                try #require(test(), "Attachment journey stopped at \(label)")
+            }
+            @discardableResult
+            func run(_ number: CGWindowID, _ steps: [JSONObject]) async throws -> JSONObject {
+                let id = UUID().uuidString
+                let plan: JSONObject = ["target": "window:\(number)", "intent": "Edit a local draft", "pace": "fast",
+                                        "finish": "none", "steps": steps]
+                executor.receive(["id": id, "kind": "run", "plan_id": id, "approval": "builtin", "plan": plan])
+                let reply = try await sink.next()
+                print("Attachment journey", mode, steps.last?.string("do") ?? "", reply.string("status"), reply.string("reason"))
+                inspectMenu(executor, pid: pid, reply: reply)
+                return reply
+            }
+            func button(_ name: String) -> JSONObject { ["do": "press", "target": ["role": "button", "name": name]] }
+            try await run(first, [button("Attach sample")])
+            try await wait("Open panel") { HandsWindows.sheetElements(of: window).count == 1 }
+            let panel = try #require(HandsWindows.sheetElements(of: window).first)
+            func panelKey(_ chord: String, owner: AXUIElement) throws {
+                let (code, flags) = try #require(HandsSynthetic.parse(chord))
+                let source = executor.synthetic
+                let down = try #require(source.key(code, down: true, flags: flags))
+                let up = try #require(source.key(code, down: false, flags: flags))
+                try #require(chrome.isRunning && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
+                let active = try #require(HandsAX.focusedWindow(pid: pid))
+                try #require(CFEqual(active, owner))
+                source.post(down)
+                source.post(up)
+            }
+            try panelKey("Meta+Shift+g", owner: panel)
+            try await wait("Go to Folder") { HandsWindows.sheetElements(of: panel).count == 1 }
+            let picker = try #require(HandsWindows.sheetElements(of: panel).first)
+            let field = try #require(HandsAX.focusedElement(pid: pid))
+            try #require(HandsAX.isInside(field, picker))
+            // Navigate to a folder containing only the synthetic file.
+            // Verify its own row before selecting it, even with hidden extensions.
+            let path = folder.resolvingSymlinksInPath().path + "/"
+            let filled = AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, path as CFString)
+            try #require(filled == .success)
+            try await wait("sample folder") { HandsAX.string(field, kAXValueAttribute) == path }
+            try await Task.sleep(for: .milliseconds(500))
+            try #require(HandsAX.string(field, kAXValueAttribute) == path)
+            try panelKey("Enter", owner: picker)
+            try await wait("picker dismissal") { HandsWindows.sheetElements(of: panel).isEmpty }
+            let labels = [file.lastPathComponent, file.deletingPathExtension().lastPathComponent]
+            func sample() -> (node: HandsNode, selected: Bool)? {
+                var found: (HandsNode, Bool)?
+                HandsAX.walk(panel, budget: 0.4, includeOffscreen: true) { item, _, parents in
+                    guard found == nil else { return false }
+                    guard parents.contains(where: { $0.axRole == "AXBrowser" || $0.axRole == "AXTable" }),
+                          labels.contains(item.name) || labels.contains(item.valueText ?? "") ||
+                            labels.contains(item.said) else { return true }
+                    let chain = [item] + Array(parents.reversed())
+                    guard let row = chain.first(where: { node in
+                        guard let frame = node.frame else { return false }
+                        return frame.width > 0 && frame.height > 0 && frame.height < 80
+                    }) else { return true }
+                    found = (row, chain.contains(where: { $0.selected }))
+                    return false
+                }
+                return found
+            }
+            try await Task.sleep(for: .milliseconds(400))
+            if sample() == nil {
+                var columns = [Int](), matched = [String](), destination = false
+                let partial = HandsAX.walk(panel, budget: 1, includeOffscreen: true) { item, _, parents in
+                    if item.axRole == "AXList" { columns.append(item.children.count) }
+                    let label = [item.name, item.valueText ?? "", item.said].joined(separator: " ")
+                    if label.contains(folder.lastPathComponent) { destination = true }
+                    if label.contains(labels[1]) { matched.append((parents.last?.axRole ?? "") + "/" + item.axRole) }
+                    return true
+                }
+                print("Attachment picker", mode, "columns", columns, "destination", destination,
+                      "matching roles", matched, "partial", partial)
+            }
+            try await wait("sample row") { sample() != nil }
+            let entry = try #require(sample())
+            if !entry.selected {
+                let frame = try #require(entry.node.frame)
+                let point = CGPoint(x: frame.midX, y: frame.midY)
+                let active = try #require(HandsAX.focusedWindow(pid: pid))
+                try #require(chrome.isRunning && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
+                try #require(CFEqual(active, panel) && HandsAX.isInside(entry.node.element, panel))
+                let source = executor.synthetic
+                let down = try #require(source.mouse(.leftMouseDown, at: point, clickState: 1))
+                let up = try #require(source.mouse(.leftMouseUp, at: point, clickState: 1))
+                source.post(down)
+                source.post(up)
+            }
+            try await wait("sample selected") { sample()?.selected == true }
+            try panelKey("Enter", owner: panel)
+            try await check("Attachment|exact|closed|0|0")
+            // Prepare the background cases before opening a capturing menu.
+            // Hands must not click through that menu to reach a page button.
+            func switchTo(_ destination: AXUIElement, title: String) async throws {
+                if mode == "window" {
+                    try #require(HandsAX.pid(destination) == pid && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
+                    let raised = AXUIElementPerformAction(destination, kAXRaiseAction as CFString)
+                    try #require(raised == .success)
+                } else {
+                    var tabs = [HandsNode]()
+                    let partial = HandsAX.walk(window, budget: 0.6) { item, _, _ in
+                        if item.role == "tab", item.name.contains(title) { tabs.append(item) }
+                        return item.axRole != "AXWebArea"
+                    }
+                    try #require(!partial && tabs.count == 1)
+                    let step: JSONObject = ["do": "press", "target": ["role": "tab", "name": tabs[0].name]]
+                    let result = try await run(first, [step])
+                    try #require((result["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+                }
+                try await check(title)
+                try #require(HandsAX.focusedWindow(pid: pid).map { CFEqual($0, destination) } == true)
+            }
+            var prepared: AXUIElement?
+            if mode != "dismiss" {
+                try await run(first, [button("Open draft")])
+                try await check("Draft||")
+                let (draft, number) = try await listedWindow(chrome, initial: "Draft||", receipt: receipt)
+                try #require((number == first) == (mode == "tab"))
+                prepared = draft
+                try await switchTo(window, title: "Attachment|exact|closed|0|0")
+            }
+            try await run(first, [button("Attachment options")])
+            try await check("Attachment|exact|open|0|0")
+            let denied = try await run(first, [["do": "type", "text": "x"]])
+            #expect(denied.string("reason") == "focus_elsewhere")
+            let detail = denied.string("context")
+            #expect(detail.contains("Menu source:") && detail.contains("Owning window:"))
+            #expect(!detail.contains("View attachment") && !detail.contains("Delete attachment"))
+            print("Attachment menu", mode, "reported", detail.contains("menu"), "active", HandsAX.openMenus(pid: pid).count)
+            try await check("Attachment|exact|open|0|0")
+            if mode == "dismiss" {
+                try await run(first, [["do": "key", "key": "Escape"]])
+                try await check("Attachment|exact|closed|0|0")
+            }
+            if let prepared {
+                try await switchTo(prepared, title: "Draft||")
+            } else {
+                try await run(first, [button("Open draft")])
+                try await check("Draft||")
+            }
+            let (draftWindow, second) = try await listedWindow(chrome, initial: "Draft||", receipt: receipt)
+            try #require((first == second) == (mode != "window"))
+            let draft: JSONObject = ["role": "textbox", "name": "Draft"]
+            let typed = try await run(second, [["do": "focus", "target": draft],
+                                               ["do": "type", "text": "tea"],
+                                               ["do": "assert", "expect": ["target": draft, "value": "tea", "match": "exact"]]])
+            #expect(typed.string("reason").isEmpty || typed.string("reason") == "effect_unconfirmed")
+            // The plan can already have returned focus to the first
+            // window. Read the identified draft, never whichever is front.
+            try await wait("edit in the intended draft") {
+                HandsAX.windowID(draftWindow) == second &&
+                    HandsAX.string(draftWindow, kAXTitleAttribute)?.contains("|Draft|tea|") == true
+            }
+            if mode == "tab" {
+                let choice = try await run(second, [["do": "select", "target": ["role": "combobox", "name": "Size"], "option": "Large"]])
+                #expect(choice.string("status") == "done")
+                try await wait("one choice in the active tab") {
+                    HandsAX.string(draftWindow, kAXTitleAttribute)?.contains("|Draft|tea|Large|1") == true
+                }
+            }
+            let expected = mode == "dismiss" ? "Attachment|exact|closed|0|0" : "Attachment|exact|open|0|0"
+            try await wait("original attachment and event counts") {
+                var tabs = [HandsNode]()
+                let partial = HandsAX.walk(window, budget: 0.3, strict: true, includeOffscreen: true) { node, _, _ in
+                    if node.role == "tab" { tabs.append(node) }
+                    return node.axRole != "AXWebArea"
+                }
+                guard !partial, let attachment = tabs.first(where: { $0.name.contains(expected) }) else { return false }
+                if mode == "window" { return true }
+                let selected = tabs.filter { $0.selected }
+                return tabs.count == 2 && !tabs.contains(where: \.focusOrSelectionFailed) && !attachment.selected &&
+                    selected.count == 1 && selected.first?.name.contains("Draft|tea|") == true
+            }
         }
     }
 
