@@ -1119,7 +1119,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// The outline's lines for one subtree, each indented under its nearest listed ancestor. `skip` leaves a
     /// node and everything under it out (it is shown elsewhere).
     private func lines(_ root: AXUIElement, want: String?, full: Bool, budget: TimeInterval, state: OutlineState,
-                       skip: (HandsNode, Int) -> Bool = { _, _ in false }) -> (lines: [String], partial: Bool) {
+                       prioritizing focus: AXUIElement? = nil, skip: (HandsNode, Int) -> Bool = { _, _ in false }) -> (lines: [String], partial: Bool) {
         /// Each listed line, with what a compact look needs to leave it out.
         struct Entry { let text: String; let key: HandsRefs.AXElementKey; let droppable: Bool }
         var entries = [Entry]()
@@ -1129,7 +1129,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let compact = want == nil && !full
         var seen = Set<HandsRefs.AXElementKey>()
         let expand = state.browser && (full || want != nil)
-        let partial = HandsAX.walk(root, budget: budget, includeOffscreen: expand, searchRows: want != nil) { node, depth, parents in
+        let partial = HandsAX.walk(root, budget: budget, includeOffscreen: expand, searchRows: want != nil,
+                                   prioritizing: focus) { node, depth, parents in
             if skip(node, depth) || !seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted { return false }
             if node.axRole == "AXWebArea", !node.children.isEmpty,
                HandsAX.attribute(node.element, "AXLoaded") as? Bool != false { state.pageReady = true }
@@ -1245,7 +1246,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if state.browser { state.windowOrigin = HandsAX.point(HandsAX.attribute(bound.window, kAXPositionAttribute)) }
         var overlays = [AXUIElement]()
         let menus = scope == nil ? Array(menusNow(bound).prefix(2)) : []
-        let main = lines(scope ?? bound.window, want: want, full: full, budget: 0.25, state: state) { node, depth in
+        // A long Finder sidebar can exhaust a compact look before the first file.
+        // Prefer the owned list without changing scoped looks or selector order.
+        var fileList: AXUIElement?
+        if bound.bundle == "com.apple.finder", scope == nil, want == nil, !full,
+           let focus, let list = HandsAX.node(focus),
+           ["AXTable", "AXOutline", "AXList"].contains(list.axRole), !Self.isSidebar(list) {
+            fileList = focus
+        }
+        let main = lines(scope ?? bound.window, want: want, full: full, budget: 0.25, state: state,
+                         prioritizing: fileList) { node, depth in
             // An open menu can also sit inside the window's own tree: it is shown once, in its own section.
             if depth > 0, menus.contains(where: { CFEqual($0, node.element) }) { return true }
             guard scope == nil, depth > 0, Self.overlayRoles.contains(node.axRole) else { return false }

@@ -484,18 +484,29 @@ struct HandsFileTests {
         try Data("untouched".utf8).write(to: other)
         let window = try await finder(folder)
         try await run(window, [key("Meta+2")])
-        try await Task.sleep(for: .milliseconds(400))
-        let lines = try await look(window)
-        let item = try #require(lines.first { $0.contains("Original") && $0.contains("[g") })
-        HandsAX.walk(window, budget: 0.4) { node, _, parents in
-            if node.axRole == "AXTextField" || node.axRole == "AXStaticText",
-               node.valueText?.hasPrefix("Original") == true || node.name.hasPrefix("Original") {
-                print("Original label", node.axRole, "exact", node.valueText == "Original", node.valueText == "Original.txt",
-                      "row", parents.contains { $0.axRole == "AXRow" })
+        let finderPID = try #require(HandsAX.pid(window))
+        try await wait("both files in the focused Finder list") {
+            guard let front = HandsAX.focusedWindow(pid: finderPID), CFEqual(front, window),
+                  let list = HandsAX.focusedElement(pid: finderPID), HandsAX.belongs(list, to: window),
+                  let role = HandsAX.string(list, kAXRoleAttribute), ["AXTable", "AXOutline", "AXList"].contains(role)
+            else { return false }
+            var labels = Set<String>()
+            HandsAX.walk(list, budget: 0.2, maxNodes: 96) { node, _, parents in
+                if !node.secure, ["AXTextField", "AXStaticText"].contains(node.axRole),
+                   parents.contains(where: { $0.axRole == "AXRow" }) {
+                    labels.insert(node.valueText ?? node.name)
+                }
+                return true
             }
-            return true
+            return !labels.isDisjoint(with: ["Original", "Original.txt"])
+                && !labels.isDisjoint(with: ["Neighbour", "Neighbour.txt"])
         }
-        print("Finder item role", item.split(separator: " ").first.map(String.init) ?? "none")
+        let lines = try await look(window)
+        let rows = lines.filter { $0.split(separator: " ").first == "row" && $0.contains("[g") }.prefix(4)
+        let originalRow = rows.first { $0.contains("Original") }
+        let neighbourVisible = rows.contains { $0.contains("Neighbour") }
+        try #require(neighbourVisible)
+        let item = try #require(originalRow)
         let press: JSONObject = ["do": "press", "target": try ref(item)]
         func names() throws -> [String] {
             try files.contentsOfDirectory(atPath: folder.path).filter { $0 != ".DS_Store" }.sorted()
