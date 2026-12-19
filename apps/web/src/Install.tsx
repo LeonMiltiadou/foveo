@@ -23,7 +23,7 @@ function useOs(): [Os, (os: Os) => void] {
 
 // Foveo has no content script on this site, so the only honest signal is the extension's own
 // Pin Mode toolbar appearing here: present once someone opens it, paired when its hub is up.
-type Presence = 'absent' | 'present' | 'paired';
+type Presence = 'absent' | 'present' | 'offline' | 'paired';
 function useExtensionPresence(): Presence {
   const [presence, setPresence] = useState<Presence>('absent');
   useEffect(() => {
@@ -31,9 +31,15 @@ function useExtensionPresence(): Presence {
     let watched: ShadowRoot | null = null;
     const read = () => {
       const shadow = document.getElementById('foveo-root')?.shadowRoot ?? null;
-      if (!shadow) return;
+      if (!shadow) {
+        inner?.disconnect();
+        watched = null;
+        setPresence(previous => previous === 'absent' ? 'absent' : 'present');
+        return;
+      }
       const dock = shadow.querySelector<HTMLElement>('.fvo-dock');
-      setPresence(p => dock?.dataset.bridge === 'connected' ? 'paired' : p === 'paired' ? p : 'present');
+      const state = dock?.dataset.bridge;
+      setPresence(state === 'connected' ? 'paired' : state === 'offline' ? 'offline' : 'present');
       if (shadow !== watched) {
         inner?.disconnect();
         watched = shadow;
@@ -49,8 +55,8 @@ function useExtensionPresence(): Presence {
   return presence;
 }
 
-function Fold({ summary, children, className = '' }: { summary: ReactNode; children: ReactNode; className?: string }) {
-  return <details className={'fold ' + className}>
+function Fold({ summary, children }: { summary: ReactNode; children: ReactNode }) {
+  return <details className="fold">
     <summary>{summary}<I name="chev" className="chev"/></summary>
     <div className="fb">{children}</div>
   </details>;
@@ -94,11 +100,11 @@ function CopyCommand() {
 export function Install() {
   const [os, setOs] = useOs();
   const presence = useExtensionPresence();
-  const [downloaded, setDownloaded] = useState({ mac: false, zip: false, cmd: false, link: false });
-  const mark = (key: keyof typeof downloaded) => setDownloaded(d => ({ ...d, [key]: true }));
+  const shortcut = os === 'macos' ? chromeShortcut.mac : chromeShortcut.other;
   const status = {
-    absent: { text: `Press ${chromeShortcut.other} on this page to check`, cls: '' },
-    present: { text: 'Extension detected · not paired yet', cls: 'half' },
+    absent: { text: `Press ${shortcut} on this page to check`, cls: '' },
+    present: { text: 'Extension detected · Copy is ready', cls: 'half' },
+    offline: { text: 'Hub offline · Copy still works', cls: 'half' },
     paired: { text: 'Extension detected · paired', cls: 'ok' },
   }[presence];
 
@@ -113,81 +119,72 @@ export function Install() {
       <div className="sec-h">
         <div>
           <div className="eyebrow"><i/>Install</div>
-          <h2>Running in <em>60 seconds.</em></h2>
-          <p className="os-mac">One app with a built-in MCP hub. Your agent sees your pins the moment you send them.</p>
-          <p className="os-linux">The Chrome extension plus one command. The CLI finds your agents and pairs them.</p>
-          <p className="os-mobile">Foveo pins things on desktop screens. Play with the demo here, then send yourself the link.</p>
+          <h2>Copy your first <em>screenshot.</em></h2>
+          <p className="os-mac">Use Chrome for web pages or the Mac app for your whole screen. Both work without an agent.</p>
+          <p className="os-linux">Start with Chrome. No account, Node.js or agent needed for Copy.</p>
+          <p className="os-mobile">Try the demo here, then open Foveo on a desktop to capture a page.</p>
         </div>
         {osSwitch}
       </div>
 
+      {os !== 'mobile' && <div className="chrome-setup">
+        <div className="steps">
+          <Step n={1} done={presence !== 'absent'} title="Add Foveo to Chrome">
+            <p>Unzip and keep the folder. In <code>chrome://extensions</code>, turn on <b>Developer mode</b>. Choose <b>Load unpacked</b> and select the folder with <code>manifest.json</code>.</p>
+            <div className="act">
+              <a className="btn btn-primary" href={extensionZip} download="foveo-extension.zip">
+                <I name="down"/>Get the Chrome extension
+              </a>
+              <span className="meta">ZIP · No account required</span>
+            </div>
+          </Step>
+          <Step n={2} title="Pin a note">
+            <p>On a regular web page, open Foveo and choose <b>Start Pin Mode</b>. Click an element, type a note and press Enter.</p>
+            <div className="act">
+              <div className={'status ' + status.cls} role="status"><span className="d"/><span className="st">{status.text}</span></div>
+            </div>
+          </Step>
+          <Step n={3} title="Copy and paste">
+            <p>Cover private details with <b>Redact</b>, then choose <b>Copy</b>. Paste into your chat or document.</p>
+            <p>Look for <b>Copied prompt + screenshot</b>. Text only? On an HTTPS page, pin again and copy before scrolling.</p>
+          </Step>
+        </div>
+      </div>}
+
+      <div className="track os-linux cli-setup">
+        <Fold summary={<><I name="send"/>Optional · Send directly to a coding agent</>}>
+          <div className="pair-steps">
+            <div>
+              <p>With Node.js 20 or later, run this in a terminal to set up detected agents using <a href={npmPackage}>foveo</a> from npm.</p>
+              <CopyCommand/>
+            </div>
+            <div>
+              <p>Open the private link in this Chrome profile within 5 minutes. Restart your agent to start the hub. No agent detected? Add the printed MCP entry to your client first.</p>
+              <EditorLinks links={cliLinks} className="cli-links"/>
+            </div>
+          </div>
+        </Fold>
+      </div>
+
       <div className="track os-mac mac-setup">
         <div className="steps">
-          <Step n={1} done={downloaded.mac} title="Download Foveo for Mac">
-            <p>Drag it to Applications and open it. Foveo lives in your menu bar.</p>
+          <Step n={1} title="Capture your Mac screen">
+            <p>Drag Foveo to Applications and open it. Allow Screen Recording when prompted.</p>
             <div className="act">
-              <a className="btn btn-primary" href={macDownload} onClick={() => mark('mac')}><I name="down"/>Download for Mac</a>
+              <a className="btn btn-primary" href={macDownload}><I name="down"/>Download for Mac</a>
               <span className="meta">{macMeta} · macOS 14+</span>
             </div>
           </Step>
-          <Step n={2} title="Switch on your agent">
-            <p>Built-in local MCP hub - no Node or CLI required. In <b>Settings → Connections</b>, switch on your agents and Foveo writes their MCP config.</p>
-            <div className="act">
-              <div className="toggles" aria-hidden="true">
-                {[['CC', 'Claude Code', true], ['Cu', 'Cursor', true], ['VS', 'VS Code', false]].map(([ab, name, on]) =>
-                  <div className="tg" key={name as string} data-on={on}><span className="ai">{ab}</span>{name}<span className="sw"/></div>)}
-              </div>
-              <EditorLinks links={macLinks} className="mac-links"/>
-            </div>
-          </Step>
-          <Step n={3} title="Press it, point at it">
-            <p>Capture any window or region, pin what's wrong, hit Send.</p>
+          <Step n={2} title="Capture and pin">
+            <p>Select a region, click a spot and type a note. Press Return to save it.</p>
             <div className="act">
               <div className="keys" aria-label="Control Shift A">{macShortcut.map(k => <kbd className="k" key={k}>{k}</kbd>)}</div>
               <span className="meta">Capture &amp; Pin · change it in Settings</span>
             </div>
           </Step>
-        </div>
-        <Fold summary={<><I name="ext"/>Want pins on web pages too? Add the Chrome extension <span className="pend">Chrome Web Store review pending</span></>}>
-          <ol>
-            <li>Download the extension and unzip it. Keep the folder where it is.</li>
-            <li>Open <code>chrome://extensions</code> and turn on <b>Developer mode</b>.</li>
-            <li>Choose <b>Load unpacked</b>, pick the folder, then press <code>{chromeShortcut.mac}</code> on any page.</li>
-          </ol>
-          <a className="btn btn-ghost btn-sm" href={extensionZip} download="foveo-extension.zip"><I name="down"/>foveo-extension.zip</a>
-        </Fold>
-      </div>
-
-      <div className="track os-linux cli-setup">
-        <div className="steps">
-          <Step n={1} done={downloaded.zip || presence !== 'absent'} title="Add the Chrome extension">
-            <p>Pin elements or drag across any page. <b>Copy</b> works on its own, no pairing.</p>
-            <div className="act">
-              <a className="btn btn-primary" href={extensionZip} download="foveo-extension.zip" onClick={() => mark('zip')}>
-                <I name="down"/>Get the Chrome extension
-              </a>
-              <Fold className="inline" summary={<span className="pend">Chrome Web Store review pending</span>}>
-                <ol>
-                  <li>Unzip it and keep the folder in place.</li>
-                  <li>Open <code>chrome://extensions</code>, turn on <b>Developer mode</b>.</li>
-                  <li><b>Load unpacked</b> and pick the folder.</li>
-                </ol>
-              </Fold>
-            </div>
-          </Step>
-          <Step n={2} done={downloaded.cmd} title="Run one command">
-            <p>Needs Node.js 20 or later. It finds Claude Code, Cursor, VS Code, Codex and more, and sets them up. <a className="pkg" href={npmPackage}>foveo</a> on npm.</p>
-            <div className="act" onClick={e => { if ((e.target as Element).closest('.cmd button')) mark('cmd'); }}>
-              <CopyCommand/>
-              <span className="meta">Local only · nothing leaves your machine</span>
-              <EditorLinks links={cliLinks} className="cli-links"/>
-            </div>
-          </Step>
-          <Step n={3} done={presence === 'paired'} title="Pair and point">
-            <p>Open the printed link in this Chrome profile within 5 minutes, then press <code>{chromeShortcut.other}</code> on any page.</p>
-            <div className="act">
-              <div className={'status ' + status.cls} role="status"><span className="d"/><span className="st">{status.text}</span></div>
-            </div>
+          <Step n={3} title="Optional · Connect an agent">
+            <p>Built-in local MCP hub - no Node or CLI required. In <b>Settings → Connections</b>, enable your agent and restart it. For Chrome, choose <b>Pair Browser</b>.</p>
+            <EditorLinks links={macLinks} className="mac-links"/>
           </Step>
         </div>
       </div>
@@ -195,15 +192,15 @@ export function Install() {
       <div className="track os-mobile">
         <div className="steps">
           <Step n={1} title="Try it right here">
-            <p>The demo above is the real thing. Tap anything on the checkout page.</p>
+            <p>Tap a problem on the sample checkout and copy a text prompt.</p>
             <div className="act"><a className="btn btn-primary" href="#demo"><I name="play"/>Play the demo</a></div>
           </Step>
-          <Step n={2} done={downloaded.link} title="Send it to your desktop">
-            <p>Foveo pins things on your Mac, Linux or Windows screen.</p>
-            <div className="act"><button type="button" className="btn btn-ghost" onClick={() => { copyDesktopLink(); mark('link'); }}><I name="link"/>Copy desktop link</button></div>
+          <Step n={2} title="Send it to your desktop">
+            <p>Open the link in Chrome on your Mac, Linux or Windows computer.</p>
+            <div className="act"><button type="button" className="btn btn-ghost" onClick={copyDesktopLink}><I name="link"/>Copy desktop link</button></div>
           </Step>
-          <Step n={3} title="Install there in a minute">
-            <p>The Mac app, or the Chrome extension plus one command on Linux and Windows.</p>
+          <Step n={3} title="Choose your desktop">
+            <p>Use Chrome on any desktop, or the Mac app for desktop capture.</p>
             <div className="act row">
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => setOs('macos')}>Mac steps</button>
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => setOs('linux')}>Linux / Windows steps</button>
@@ -213,8 +210,8 @@ export function Install() {
       </div>
 
       <div className="steps-foot">
-        <span>Stuck? Setup and pairing help lives in the README.</span>
-        <a href={repo + '#local-setup'} target="_blank" rel="noopener">Setup help<I name="ur"/></a>
+        <span>Hands needs matching source builds. The 0.1.2 Mac and npm releases don’t include it.</span>
+        <a href={repo + '#local-setup'} target="_blank" rel="noopener">Setup &amp; compatibility<I name="ur"/></a>
       </div>
     </div>
   </section>;
