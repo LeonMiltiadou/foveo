@@ -1586,12 +1586,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private func pageTabs(_ bound: Bound) -> (page: AXUIElement, tabs: [HandsNode])? {
         var pages = [AXUIElement](), tabs = [HandsNode]()
+        // A failed selection read is not evidence that the old tab is inactive.
+        var unreadableSelection = false
         let partial = HandsAX.walk(bound.window, budget: 0.3, strict: true, includeOffscreen: true) { item, _, _ in
             if item.axRole == "AXWebArea" { pages.append(item.element); return false }
+            if (item.role == "tab" || item.axRole == "AXTabGroup") && item.focusOrSelectionFailed {
+                unreadableSelection = true
+            }
             if item.role == "tab" { tabs.append(item) }
             return true
         }
-        guard !partial, pages.count == 1, let active = pages.first else { return nil }
+        guard !partial, !unreadableSelection, pages.count == 1, let active = pages.first else { return nil }
         return (active, tabs)
     }
 

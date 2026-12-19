@@ -1346,12 +1346,16 @@ struct HandsBrowserInputTests {
             }
             let expected = mode == "dismiss" ? "Attachment|exact|closed|0|0" : "Attachment|exact|open|0|0"
             try await wait("original attachment and event counts") {
-                var untouched = false
-                HandsAX.walk(window, budget: 0.3) { node, _, _ in
-                    if node.role == "tab", node.name.contains(expected) { untouched = true }
+                var tabs = [HandsNode]()
+                let partial = HandsAX.walk(window, budget: 0.3, strict: true, includeOffscreen: true) { node, _, _ in
+                    if node.role == "tab" { tabs.append(node) }
                     return node.axRole != "AXWebArea"
                 }
-                return untouched
+                guard !partial, let attachment = tabs.first(where: { $0.name.contains(expected) }) else { return false }
+                if mode == "window" { return true }
+                let selected = tabs.filter { $0.selected }
+                return tabs.count == 2 && !tabs.contains(where: \.focusOrSelectionFailed) && !attachment.selected &&
+                    selected.count == 1 && selected.first?.name.contains("Draft|tea|") == true
             }
         }
     }
