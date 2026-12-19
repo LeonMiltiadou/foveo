@@ -319,7 +319,9 @@ test('a remote Inbox distinguishes a copied link from browser delivery after res
     }
     const status = (link: { browserReceipt: string }, auth = token) =>
       post('/pair/status', { browserReceipt: link.browserReceipt }, auth);
-    expect((await status(opened)).state).toBe('sent');
+    const delivered = await status(opened);
+    expect(delivered).toMatchObject({ state: 'sent', batchId: '#2' });
+    expect(Math.abs(delivered.receivedAtMs - Date.now())).toBeLessThan(90_000);
     expect((await status(copied)).state).toBe('pending');
     await sendBrowserNote(browser, app.url, url, 'This must stay offline', undefined, () => { offline = true; });
     const check = await browser.context.newPage();
@@ -331,7 +333,7 @@ test('a remote Inbox distinguishes a copied link from browser delivery after res
     await check.reload();
     await expect(check.locator('#status-badge')).toHaveText('Hub ready');
     await check.close();
-    expect(await status(opened)).toMatchObject({ state: 'sent', batchId: '#2' });
+    expect(await status(opened)).toEqual(delivered);
     expect((await status(copied)).state).toBe('missing');
     const wrong = await startBuiltDaemon({ homeDir: home, storeDir: join(home, 'elsewhere'), port: await getFreePort() });
     try {

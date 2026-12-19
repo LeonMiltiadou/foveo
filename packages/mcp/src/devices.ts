@@ -6,7 +6,7 @@ import type { PinStore } from './store.js';
 export interface BrowserLink {
   owner: string;
   receipt: string;
-  receivedAt?: string;
+  receivedAtMs?: number;
   batchId?: string;
 }
 
@@ -55,7 +55,11 @@ export class Devices {
     });
   }
 
-  authenticate(token?: string): string | false {
+  authenticate(token?: string): boolean {
+    return Boolean(this.authenticatedId(token));
+  }
+
+  authenticatedId(token?: string): string | false {
     if (!token || !/^[a-f0-9]{64}$/.test(token)) return false;
     const hash = Buffer.from(tokenHash(token), 'hex');
     return this.store.withLock(() => {
@@ -75,8 +79,8 @@ export class Devices {
   browserStatus(owner: string, receipt: string) {
     const device = this.read().find(d => d.browser?.owner === owner && d.browser.receipt === receipt);
     if (!device) return { state: 'missing' };
-    const receivedAt = device.browser?.receivedAt;
-    if (receivedAt) return { state: 'sent', receivedAt, batchId: device.browser?.batchId };
+    const receivedAtMs = device.browser?.receivedAtMs;
+    if (receivedAtMs) return { state: 'sent', receivedAtMs, batchId: device.browser?.batchId };
     return { state: device.lastUsedAt ? 'verified' : 'redeemed' };
   }
 
@@ -86,7 +90,7 @@ export class Devices {
       const browser = devices.find(d => d.id === id)?.browser;
       if (!browser) return;
       browser.batchId = batchId;
-      browser.receivedAt = new Date().toISOString();
+      browser.receivedAtMs = Date.now();
       this.save(devices);
     });
   }

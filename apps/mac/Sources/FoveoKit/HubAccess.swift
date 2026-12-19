@@ -203,7 +203,9 @@ final class HubDevices {
         for device in try read() {
             guard let browser = device["browser"] as? JSONObject,
                   browser.string("owner") == owner, browser.string("receipt") == receipt else { continue }
-            if let date = browser["receivedAt"] as? String { return ["state": "sent", "receivedAt": date, "batchId": browser.string("batchId")] }
+            if let timestamp = browser["receivedAtMs"] as? NSNumber {
+                return ["state": "sent", "receivedAtMs": timestamp, "batchId": browser.string("batchId")]
+            }
             return ["state": device["lastUsedAt"] is String ? "verified" : "redeemed"]
         }
         return ["state": "missing"]
@@ -215,7 +217,7 @@ final class HubDevices {
             guard let index = devices.firstIndex(where: { $0.string("id") == id }),
                   var browser = devices[index]["browser"] as? JSONObject else { return }
             browser["batchId"] = batch
-            browser["receivedAt"] = Self.now()
+            browser["receivedAtMs"] = Int64(Date().timeIntervalSince1970 * 1000)
             devices[index]["browser"] = browser
             try write(devices)
         }

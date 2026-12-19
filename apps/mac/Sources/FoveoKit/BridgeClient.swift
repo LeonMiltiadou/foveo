@@ -288,7 +288,7 @@ extension BridgeClient {
         struct Reply: Decodable {
             let ok: Bool
             let state: String
-            var receivedAt: String?
+            var receivedAtMs: Int64?
             var batchId: String?
         }
         let data = try JSONEncoder().encode(["browserReceipt": receipt])
@@ -299,9 +299,11 @@ extension BridgeClient {
         case "redeemed": return .redeemed
         case "verified": return .verified
         case "sent":
-            guard let date = BatchSummary.parseISO8601(reply.receivedAt), let batch = reply.batchId,
-                  batch.range(of: "^#[1-9][0-9]{0,15}$", options: .regularExpression) != nil else { return .unavailable }
-            return .sent(batch, date)
+            guard let timestamp = reply.receivedAtMs, timestamp > 0,
+                  let batch = reply.batchId, batch.first == "#",
+                  let number = Int(batch.dropFirst()), number > 0,
+                  batch == "#\(number)" else { return .unavailable }
+            return .sent(batch, Date(timeIntervalSince1970: Double(timestamp) / 1000))
         case "missing": return .missing
         default: return .unavailable
         }

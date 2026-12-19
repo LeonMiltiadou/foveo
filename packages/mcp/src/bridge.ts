@@ -351,7 +351,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
   const publicOrigin = options.publicUrl && new URL(options.publicUrl).origin;
   function authenticateDevice(provided?: string) {
     try {
-      return devices.authenticate(provided);
+      return devices.authenticatedId(provided);
     } catch {
       return false;
     }

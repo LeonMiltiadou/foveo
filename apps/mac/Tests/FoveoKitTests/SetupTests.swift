@@ -253,6 +253,17 @@ struct SetupTests {
         let marked = content.contains { $0.string("type") == "image" && $0.string("data").count > 5000 }
         try #require(noted && marked)
         print("Browser delivery verified through native MCP")
+        let receipt = try #require(BrowserLink.read(record)?.receipt)
+        let wire = try await inbox.call("pair/status", ["browserReceipt": receipt])
+        #expect(wire.string("state") == "sent")
+        #expect(wire.string("batchId") == "#1")
+        #expect(wire["receivedAtMs"] is NSNumber)
+        let decoded = try await inbox.client.browserStatus(receipt)
+        if case .sent("#1", let date) = decoded {
+            #expect(abs(date.timeIntervalSinceNow) < 120)
+        } else {
+            Issue.record("Unexpected delivery state: \(decoded.title)")
+        }
         await setup.browser.refresh(hub: setup.saved, record: record, client: inbox.client)
         let labels = try connectionLabels(defaults, hub: setup.saved, using: setup, proof: "delivered")
         #expect(labels.contains { $0.contains("Browser pin received") })
