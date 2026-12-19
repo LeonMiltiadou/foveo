@@ -4597,7 +4597,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             if verb == "type" {
                 if let blocked = Self.componentGuard(node ?? field) { return blocked }
-                var typed = insert(step.string("text"), into: focusedBefore, bound: bound, settle: settle, quiet: settleTime,
+                var typed = insert(step.string("text"), into: field, bound: bound, settle: settle, quiet: settleTime,
                                    formatted: expectedEdit(step, editor: focusedBefore, bound: bound))
                 typed.focus = focusedBefore
                 return editorResult(typed, field: field, in: bound)
@@ -4607,6 +4607,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                   let down = synthetic.key(code, down: true, flags: flags),
                   let up = synthetic.key(code, down: false, flags: flags) else { return Outcome(status: "failed", stop: "step_failed") }
             guard canPost else { return Outcome(status: "failed", stop: "needs_accessibility") }
+            // Return can hand focus back to the original page and change its
+            // title even when the edited address never loaded.
+            let toolbarReturn = key == "Enter" && Self.browserToolbar(field, bundle: bound.bundle)
             let range = Self.selectedRange(focusedBefore)
             var before = HandsObserved.read(pid: bound.pid, window: bound.window)
             // The number of windows in the process can change for unrelated reasons.
@@ -4729,7 +4732,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                    save || HandsAX.focusedWindow(pid: bound.pid).map({ !CFEqual($0, bound.window) }) == true {
                     return movedAfterDispatch()
                 }
-                var sent = Outcome(effect: "sent", verification: save ? "dispatch_only" : nil)
+                var sent = Outcome(effect: "sent", verification: save || toolbarReturn ? "dispatch_only" : nil)
                 sent.focus = focusedBefore
                 return sent
             }
@@ -4744,7 +4747,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                                detail: "\(key) \(lost). Undo may bring it back.", interrupted: !gate.isRunning)
             }
             if CFEqual(nextFocus, focusedBefore) { after.selection = Self.selectedRange(nextFocus) }
-            var out = save ? Outcome(effect: "sent", verification: "dispatch_only")
+            var out = save || toolbarReturn ? Outcome(effect: "sent", verification: "dispatch_only")
                 : Outcome.read(HandsObserved.evidence(before: before, after: after), interrupted: !gate.isRunning)
             // Do not adopt another document (or another selection) as the next key's destination.
             // Tab and Return can intentionally move focus within this same window.
@@ -4984,8 +4987,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return nil
     }
 
-    private func insert(_ text: String, into element: AXUIElement, bound: Bound, settle: HandsSettle, quiet: TimeInterval,
+    private func insert(_ text: String, into field: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval,
                         formatted: String?) -> Outcome {
+        let element = field.element
         // One selection replacement, in the app's own undo history. Never repeat a write the app accepted.
         let before = Self.readBack(element)
         let initialRange = Self.selectedRange(element)
@@ -4994,13 +4998,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
            range.location <= before.utf16.count, range.length <= before.utf16.count - range.location {
             expected = (before as NSString).replacingCharacters(in: NSRange(location: range.location, length: range.length), with: text)
         }
-        // Web renderers can acknowledge AXSelectedText without implementing the edit.
-        // Choose keyboard insertion up front to preserve rich text and input handlers.
-        let web = Self.inWebArea(element)
-        if web, expected == nil {
+        // Browser editors can display an AXSelectedText edit without
+        // running their input handlers. Choose keys up front, as with fill.
+        let toolbar = Self.browserToolbar(field, bundle: bound.bundle)
+        if toolbar, text.utf8.contains(where: { $0 < 32 || $0 == 127 }) {
+            return Outcome(status: "failed", stop: "not_supported", detail: "Use a separate key step for browser commands.")
+        }
+        let keyboardEdit = toolbar || Self.inWebArea(element)
+        if keyboardEdit, expected == nil {
             return Outcome(status: "failed", stop: "fill_unverified", detail: "The insertion point is unreadable. No text was sent.")
         }
-        if !web, settable(element, kAXSelectedTextAttribute) {
+        if !keyboardEdit, settable(element, kAXSelectedTextAttribute) {
             guard Self.selectedRange(element) == initialRange, readyForInput(element, bound) else { return focusFailure(bound) }
             let write = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
             settle.wait(quiet: quiet)
@@ -5015,12 +5023,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         guard canPost else { return Outcome(status: "failed", stop: "not_editable") }
         if HandsGuard.secureInputOn { return Outcome(status: "not_run", stop: "secure_input") }
         guard Self.selectedRange(element) == initialRange else { return focusFailure(bound, "The selection changed before typing.") }
-        if web, Self.readBack(element) != before { return focusFailure(bound, "The editor changed before typing.") }
+        if keyboardEdit, Self.readBack(element) != before { return focusFailure(bound, "The editor changed before typing.") }
         if let stopped = postText(text, editor: element, bound: bound) { return stopped }
         settle.wait(quiet: quiet)
         guard readyForInput(element, bound) else { return focusFailure(bound, "Focus changed during typing. Check the result.") }
         if let expected {
-            let after = web ? settledEdit(element, editor: element, bound: bound, settle: settle,
+            let after = keyboardEdit ? settledEdit(element, editor: element, bound: bound, settle: settle,
                                             expected: expected, before: before, formatted: formatted) : Self.readBack(element)
             guard verifiedEdit(after, expected: expected, before: before, formatted: formatted) else {
                 return Outcome(status: "failed", stop: "fill_unverified")
@@ -5056,6 +5064,20 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// A browser's own text field (its address or search bar), outside any page.
     static func browserChrome(_ node: HandsNode, bundle: String) -> Bool {
         webBrowsers.contains(bundle) && ["textbox", "searchbox", "combobox"].contains(node.role) && !inWebArea(node.element)
+    }
+
+    /// Only browser-owned fields in a native toolbar. A sheet or a toolbar
+    /// inside a page must keep its own input and approval rules.
+    static func browserToolbar(_ node: HandsNode, bundle: String) -> Bool {
+        guard browserChrome(node, bundle: bundle) else { return false }
+        var parent = HandsAX.parent(node.element)
+        for _ in 0..<12 {
+            guard let next = parent, let role = HandsAX.string(next, kAXRoleAttribute) else { break }
+            if role == "AXToolbar" { return true }
+            if ["AXWebArea", "AXSheet", "AXWindow"].contains(role) { break }
+            parent = HandsAX.parent(next)
+        }
+        return false
     }
 
     /// A successful editor read is local to that editor. Finder may keep showing a

@@ -570,7 +570,7 @@ struct HandsBrowserInputTests {
         // focus again cannot stand in for a navigation to the requested URL.
         const loadNumber = Number(sessionStorage.loads || 0) + 1;
         sessionStorage.loads = loadNumber;
-        const view = location.search === '?view=orders' ? 'orders' : 'initial';
+        const view = !location.search ? 'initial' : location.search === '?view=orders' ? 'orders' : 'other';
         function record() {
           document.title = 'TEST_MARKERloaded' + loadNumber + '|' +
             (document.hasFocus() ? 'page' : 'away') + '|' + view;
@@ -628,12 +628,16 @@ struct HandsBrowserInputTests {
                 let reason = step.string("reason").isEmpty ? result.string("reason") : step.string("reason")
                 let dispatched = steps.count == 1 && step.string("status") == "ok" && ["sent", "confirmed"].contains(effect)
                 try #require(dispatched, "Expected one \(name) dispatch, got \(result.string("status")) \(reason) \(effect)")
+                if key == "Enter" {
+                    #expect(effect == "sent" && step.string("verification") == "dispatch_only")
+                    #expect(result.string("status") == "unconfirmed")
+                }
             }
             try await sendOnce("address", key: "Meta+l")
             try await check("loaded1|away")
             let focus = try #require(HandsAX.focusedElement(pid: chrome.processIdentifier))
             let address = try #require(HandsAX.node(focus))
-            let inToolbar = HandsMacExecutor.browserChrome(address, bundle: "com.google.Chrome")
+            let inToolbar = HandsMacExecutor.browserToolbar(address, bundle: "com.google.Chrome")
             try #require(inToolbar)
             // Give Return a distinct destination instead of relying on how
             // Chrome handles accepting the current, unedited URL.
@@ -645,14 +649,22 @@ struct HandsBrowserInputTests {
                 return
             }
             try await sendOnce("end-selection", key: "ArrowRight")
-            let atEnd = HandsAX.focusedElement(pid: chrome.processIdentifier).map { CFEqual($0, focus) } == true
-                && HandsAX.string(focus, kAXValueAttribute) == original
-                && HandsMacExecutor.selectedRange(focus) == "\(original.utf16.count):0"
-            try #require(atEnd)
+            func atEndOfOriginal() -> Bool {
+                HandsAX.focusedElement(pid: chrome.processIdentifier).map { CFEqual($0, focus) } == true
+                    && HandsAX.string(focus, kAXValueAttribute) == original
+                    && HandsMacExecutor.selectedRange(focus) == "\(original.utf16.count):0"
+            }
+            try #require(atEndOfOriginal())
+            // A line break must not become an implicit navigation command.
+            let blocked = try await perform("newline", ["do": "type", "text": "\n"])
+            try #require(blocked.string("reason") == "not_supported")
+            try #require(atEndOfOriginal())
             let suffix = "?view=orders"
             let typed = try await perform("destination", ["do": "type", "text": suffix])
             let reason = typed.string("reason")
             try #require(typed.string("status") == "done", "Address edit failed (\(reason))")
+            let edit = try #require((typed["steps"] as? [JSONObject])?.first)
+            #expect(edit.string("verification") == "editor_only")
             try await check("loaded1|away|initial")
             let ready = HandsAX.focusedElement(pid: chrome.processIdentifier).map { CFEqual($0, focus) } == true
                 && HandsAX.string(focus, kAXValueAttribute) == original + suffix
