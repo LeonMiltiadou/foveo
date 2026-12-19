@@ -945,7 +945,7 @@ struct HandsBrowserInputTests {
     }
 
     /// Record the source of a block without printing menu labels or editor content.
-    private func inspectMenu(_ executor: HandsMacExecutor, pid: pid_t, reply: JSONObject) {
+    private nonisolated func inspectMenu(_ executor: HandsMacExecutor, pid: pid_t, reply: JSONObject) {
         let focused = HandsAX.focusedElement(pid: pid)
         let context = reply.string("context")
         let watched = executor.menuWatch.menus(pid: pid)
