@@ -798,23 +798,113 @@ struct HandsBrowserInputTests {
         }
     }
 
+    private static let notePrefix = "Canary heading " + String(repeating: "sample ", count: 800)
+    private static let initialChoices = "none|none|0|0|0|0|true"
+
+    private func choicesForm(reversed: Bool) -> String {
+        let groups = [("Gift wrap", "wrap"), ("Printed receipt", "receipt")]
+        let ordered = reversed ? Array(groups.reversed()) : groups
+        let markup = ordered.map { title, name in
+            """
+            <div role="radiogroup" aria-label="\(title)">
+              <label><input type="radio" name="\(name)" value="Yes">Yes</label>
+              <label><input type="radio" name="\(name)" value="No">No</label>
+            </div>
+            <p id="\(name)">\(title) selection: none</p>
+            """
+        }.joined()
+        return """
+        <!doctype html><meta charset="utf-8"><form>
+        \(markup)
+        <textarea aria-label="Notes">\(Self.notePrefix)final</textarea>
+        <input aria-label="Other field" value="keep"><button>Submit</button></form>
+        <script>
+        const form = document.querySelector('form');
+        const counts = {wrap: 0, receipt: 0};
+        let edits = 0, submissions = 0;
+        function record() {
+          const selected = id => form.elements.namedItem(id).value || 'none';
+          document.getElementById('wrap').textContent = 'Gift wrap selection: ' + selected('wrap');
+          document.getElementById('receipt').textContent = 'Printed receipt selection: ' + selected('receipt');
+          const intact = [...form.querySelectorAll('textarea,input:not([type=radio])')].every(e => e.value === e.defaultValue);
+          document.title = 'TEST_MARKER' + [selected('wrap'), selected('receipt'), counts.wrap,
+            counts.receipt, edits, submissions, intact].join('|');
+        }
+        form.oninput = event => {
+          if (event.target.type !== 'radio') edits++;
+          record();
+        };
+        form.onchange = event => {
+          if (event.target.type === 'radio') counts[event.target.name]++;
+          record();
+        };
+        form.onsubmit = event => { event.preventDefault(); submissions++; record(); };
+        record();
+        </script>
+        """
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)), arguments: ["original", "reversed", "different"])
+    func compareNoteAndChooseOverMCP(_ variant: String) async throws {
+        let initial = Self.initialChoices
+        try await withChrome(initial: initial, html: choicesForm(reversed: variant != "original")) { chrome, _, _, receipt, check in
+            let (_, id) = try await listedWindow(chrome, initial: initial, receipt: receipt)
+            let hub = try await HandsTestHub()
+            let local = HandsLocalSink(hub: hub.hands)
+            defer { hub.stop(); withExtendedLifetime(local) {} }
+            try hub.policy(["enabled": true])
+            let executor = HandsMacExecutor(liveInput: true)
+            executor.personPace = { "fast" }
+            executor.tidies = false
+            executor.sink = local
+            hub.hands.attach(executor)
+            var seen = [String]()
+            func privateText(_ text: String) -> Bool {
+                !text.contains("Canary heading") && !text.contains("sample sample") && !text.contains("sample fin")
+            }
+            let client = HandsChoicesClient { name, args in
+                let result = try await hub.inbox.tool(name, args)
+                let reply = (result["content"] as? [JSONObject])?.first?.string("text") ?? ""
+                let redacted = privateText(reply)
+                #expect(redacted)
+                if name == "hands_run" { seen.append(receipt()) }
+                return reply
+            }
+            let goal = """
+            If the Notes match my reference, select No for Gift wrap and Yes for Printed receipt. Leave the rest untouched. Don’t send the form. Tell me which choices you verified without quoting my note. If the note differs, leave everything as you found it.
+            """
+            let reference = Self.notePrefix + (variant == "different" ? "finax" : "final")
+            let report = try await client.apply(goal, form: "window:\(id)", reference: reference)
+            let privateSummary = privateText(report.comparison + report.verified.joined())
+            #expect(privateSummary)
+            #expect(!report.uncertain)
+            let log = try String(contentsOf: hub.hands.policy.logFile, encoding: .utf8)
+            let safeLog = !log.isEmpty && privateText(log)
+            #expect(safeLog)
+            if variant == "different" {
+                #expect(report.comparison == "Different after normalization")
+                #expect(report.verified.isEmpty)
+                #expect(seen.count == 1)
+                try await check(initial)
+            } else {
+                #expect(report.comparison == "Matched after normalization")
+                #expect(report.verified == ["Gift wrap selection: No", "Printed receipt selection: Yes"])
+                let first = seen.contains { $0.hasPrefix("No|none|1|0|0|0|true") }
+                #expect(first)
+                try await check("No|Yes|1|1|0|0|true")
+            }
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
                        ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
           .timeLimit(.minutes(1)))
     func repeatedChoicesAndLongAnswer() async throws {
-        let prefix = "Canary heading " + String(repeating: "sample ", count: 260)
-        try await withChrome(initial: "untouched", html: """
-        <!doctype html><meta charset="utf-8"><title>TEST_MARKERuntouched</title>
-        <div role="radiogroup" aria-label="Gift wrap">
-          <label><input type="radio" name="wrap">Yes</label><label><input type="radio" name="wrap">No</label>
-        </div>
-        <div role="radiogroup" aria-label="Printed receipt">
-          <label><input type="radio" name="receipt">Yes</label><label><input type="radio" name="receipt">No</label>
-        </div>
-        <textarea aria-label="Notes">\(prefix)final</textarea>
-        <script>document.oninput = () => document.title = 'TEST_MARKERchanged';</script>
-        """) { chrome, executor, sink, receipt, check in
-            let (_, id) = try await listedWindow(chrome, initial: "untouched", receipt: receipt)
+        let prefix = Self.notePrefix
+        try await withChrome(initial: Self.initialChoices, html: choicesForm(reversed: false)) { chrome, executor, sink, receipt, check in
+            let (_, id) = try await listedWindow(chrome, initial: Self.initialChoices, receipt: receipt)
             let window = "window:\(id)"
             executor.receive(["id": "choices", "kind": "look", "input": ["target": window] as JSONObject])
             let lines = try await sink.next().string("outline").components(separatedBy: "\n")
@@ -849,7 +939,7 @@ struct HandsBrowserInputTests {
                 let privateResult = !reply.string("context").contains("Canary heading") && !reply.string("context").contains("sample sample")
                 #expect(privateResult)
             }
-            try await check("untouched")
+            try await check(Self.initialChoices)
         }
     }
 
