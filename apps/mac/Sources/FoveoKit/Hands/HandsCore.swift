@@ -339,17 +339,27 @@ final class HandsPolicyStore: @unchecked Sendable {
     @discardableResult
     func write(_ patch: JSONObject, store: LocalInboxStore) throws -> JSONObject {
         try store.locked {
-            lock.withLock { cached = nil }
-            let current = read()
-            if let error = current.error { throw HandsError(409, "policy_invalid", "Fix \(file.path) first: \(error)") }
-            var next = current.policy
-            for (key, value) in patch { next[key] = value }
-            let checked = try HandsValidator.object("Policy", next)
-            let data = try JSONSerialization.data(withJSONObject: checked, options: [.prettyPrinted, .sortedKeys])
-            try PrivateFile.write(data + Data("\n".utf8), to: file)
-            lock.withLock { cached = nil }
-            return checked
+            let update = try prepareLocked(patch)
+            try commitLocked(update.data)
+            return update.policy
         }
+    }
+
+    /// The caller holds the shared inbox lock across preparation and commit.
+    fileprivate func prepareLocked(_ patch: JSONObject) throws -> (policy: JSONObject, data: Data) {
+        lock.withLock { cached = nil }
+        let current = read()
+        if let error = current.error { throw HandsError(409, "policy_invalid", "Fix \(file.path) first: \(error)") }
+        var next = current.policy
+        for (key, value) in patch { next[key] = value }
+        let checked = try HandsValidator.object("Policy", next)
+        let data = try JSONSerialization.data(withJSONObject: checked, options: [.prettyPrinted, .sortedKeys])
+        return (checked, data + Data("\n".utf8))
+    }
+
+    fileprivate func commitLocked(_ data: Data) throws {
+        try PrivateFile.write(data, to: file)
+        lock.withLock { cached = nil }
     }
 
     /// Appends one redacted event to the audit log (0600, 7 days). Best effort: never stops a plan or a stop.
@@ -416,7 +426,11 @@ final class HandsTokens: @unchecked Sendable {
 
     /// Only a missing file is empty. Anything unreadable stops here, so it is never overwritten.
     private func read() throws -> [JSONObject] {
-        guard let data = try PrivateFile.read(policy.tokensFile) else { return [] }
+        try decode(PrivateFile.read(policy.tokensFile))
+    }
+
+    private func decode(_ contents: Data?) throws -> [JSONObject] {
+        guard let data = contents else { return [] }
         guard let parsed = try JSONSerialization.jsonObject(with: data) as? [JSONObject],
               parsed.allSatisfy({ token in
                   token["id"] is String && token["tokenHash"] is String && token["expiresAt"] is String &&
@@ -430,29 +444,55 @@ final class HandsTokens: @unchecked Sendable {
         try PrivateFile.write(data + Data("\n".utf8), to: policy.tokensFile)
     }
 
-    /// The ids of the tokens with this label, as `create(…, replacing: true)` would revoke them.
-    func ids(label: String) throws -> [String] {
-        try store.locked { try read().filter { $0.string("label") == label }.map { $0.string("id") } }
+    /// Enrollment replaces the prior browser only after reading both files.
+    /// Keep the same store lock for the entire change, including recovery if
+    /// publishing the policy fails after writing the new records.
+    func enroll(extensionId: String, ttlMs: Int, label: String) throws -> (created: JSONObject, replaced: [String]) {
+        do {
+            return try store.locked {
+                let original = try PrivateFile.read(policy.tokensFile)
+                let existing = try decode(original)
+                let replaced = existing.filter { $0.string("label") == label }.map { $0.string("id") }
+                let update = try policy.prepareLocked(["enabled": true, "pinnedExtensionId": extensionId])
+                let created = try createLocked(scopes: [HubScope.handsExecutor.rawValue], ttlMs: ttlMs,
+                                               label: label, replacing: true, existing: existing)
+                do {
+                    try policy.commitLocked(update.data)
+                } catch {
+                    if let original { try PrivateFile.write(original, to: policy.tokensFile) }
+                    else { try FileManager.default.removeItem(at: policy.tokensFile) }
+                    throw error
+                }
+                return (created, replaced)
+            }
+        } catch let error as HandsError {
+            throw error
+        } catch {
+            throw HandsError(503, "unavailable", "Hands could not save the browser connection.")
+        }
     }
 
-    /// Mints a token. `replacing` revokes earlier tokens with the same label first (the Mac app's own
-    /// executor token is minted fresh each launch and never piles up).
+    /// Mints a token. Replacing revokes earlier tokens with the same label.
     func create(scopes: [String], ttlMs: Int, label: String, replacing: Bool = false) throws -> JSONObject {
-        let unique = scopes.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        return try store.locked {
-            let token = "fvh_" + (try randomHex(32))
-            let now = Date()
-            let id = "ht_" + (try randomHex(6))
-            let expires = HandsClock.now(now.addingTimeInterval(Double(ttlMs) / 1000))
-            let record: JSONObject = ["id": id, "label": label, "scopes": unique, "tokenHash": HubDevices.hash(token),
-                                      "createdAt": HandsClock.now(now), "expiresAt": expires]
-            let kept = try read().filter { existing in
-                guard let expiry = HandsClock.parse(existing.string("expiresAt")), expiry > now else { return false }
-                return !(replacing && existing.string("label") == label)
-            }
-            try save(kept + [record])
-            return ["id": id, "token": token, "label": label, "scopes": unique, "expires_at": expires]
+        try store.locked {
+            try createLocked(scopes: scopes, ttlMs: ttlMs, label: label, replacing: replacing, existing: read())
         }
+    }
+
+    private func createLocked(scopes: [String], ttlMs: Int, label: String, replacing: Bool, existing: [JSONObject]) throws -> JSONObject {
+        let unique = scopes.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        let token = "fvh_" + (try randomHex(32))
+        let now = Date()
+        let id = "ht_" + (try randomHex(6))
+        let expires = HandsClock.now(now.addingTimeInterval(Double(ttlMs) / 1000))
+        let record: JSONObject = ["id": id, "label": label, "scopes": unique, "tokenHash": HubDevices.hash(token),
+                                  "createdAt": HandsClock.now(now), "expiresAt": expires]
+        let kept = existing.filter { entry in
+            guard let expiry = HandsClock.parse(entry.string("expiresAt")), expiry > now else { return false }
+            return !(replacing && entry.string("label") == label)
+        }
+        try save(kept + [record])
+        return ["id": id, "token": token, "label": label, "scopes": unique, "expires_at": expires]
     }
 
     /// Nil for an unknown or expired token. Throws when the store cannot be read, so that is never

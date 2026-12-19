@@ -135,15 +135,24 @@ struct HandsTests {
         let origin = "chrome-extension://\(next)"
         try hub.policy(["enabled": false, "pinnedExtensionId": previous])
         let original = try Data(contentsOf: policy.file)
-        for invalid in [Data("{".utf8), Data("[{}]".utf8)] {
-            try PrivateFile.write(invalid, to: policy.tokensFile)
+        func unavailable() async throws {
             let result = try await hub.inbox.call("v1/hands/executor/enroll", [:], status: 503, origin: origin)
             #expect(result.string("error") == "unavailable")
-            #expect(result["token"] == nil)
+            let issued = result["token"] != nil
+            #expect(!issued)
             let policyUnchanged = try Data(contentsOf: policy.file) == original
+            #expect(policyUnchanged && !policy.enabled)
+            #expect(HandsOrigin.pinnedExtensionID(in: policy.directory) == previous)
+        }
+        // A directory forces a real read error even for a privileged runner.
+        try FileManager.default.createDirectory(at: policy.tokensFile, withIntermediateDirectories: true)
+        try await unavailable()
+        try FileManager.default.removeItem(at: policy.tokensFile)
+        for invalid in [Data("{".utf8), Data("[{}]".utf8)] {
+            try PrivateFile.write(invalid, to: policy.tokensFile)
+            try await unavailable()
             let recordsUnchanged = try Data(contentsOf: policy.tokensFile) == invalid
-            #expect(policyUnchanged && recordsUnchanged)
-            #expect(!policy.enabled && HandsOrigin.pinnedExtensionID(in: policy.directory) == previous)
+            #expect(recordsUnchanged)
         }
         try FileManager.default.removeItem(at: policy.tokensFile)
         let connected = try await hub.inbox.call("v1/hands/executor/enroll", [:], status: 201, origin: origin)
