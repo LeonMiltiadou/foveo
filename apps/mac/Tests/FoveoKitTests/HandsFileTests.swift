@@ -325,9 +325,19 @@ struct HandsFileTests {
             executor.receive(["id": "picture", "kind": "look",
                               "input": ["target": documentTarget, "detail": "image"] as JSONObject])
             _ = try await sink.next()
-            let navigate = try await run(document, [key("Shift+Meta+G")])
+            // The folder picker takes focus, but the original Save field is
+            // still attached. A failed expectation must retain its dispatch.
+            let fieldLine = try #require(lines.first { $0.contains("textbox") && $0.contains("focused") })
+            let originalField = try ref(fieldLine)
+            var shortcut = key("Shift+Meta+G")
+            shortcut["expect"] = ["gone": originalField, "within_ms": 400] as JSONObject
+            let navigate = try await run(document, [shortcut])
             let go = try #require((navigate["steps"] as? [JSONObject])?.first)
             try #require(go.string("effect") == "sent" && go.string("verification") == "dispatch_only")
+            try #require(go.string("status") == "failed" && go.string("reason") == "expect_failed")
+            for key in ["status", "reason", "effect", "verification"] {
+                #expect(sink.lastFinished.string(key) == go.string(key))
+            }
             try await wait("the folder picker's own keyboard focus") {
                 let children = HandsWindows.sheetElements(of: sheet)
                 guard children.count == 1, let active = HandsAX.focusedWindow(pid: pid), CFEqual(active, children[0]),
@@ -335,6 +345,10 @@ struct HandsFileTests {
                       let field = HandsAX.node(focus) else { return false }
                 return field.focused && field.axRole == "AXTextField"
             }
+            let stillThere = try await run(document, [
+                ["do": "assert", "expect": ["visible": originalField] as JSONObject]
+            ])
+            try #require(stillThere.string("status") == "done")
             let location = try await look(document)
             let focus = try #require(HandsAX.focusedElement(pid: pid))
             let children = HandsWindows.sheetElements(of: sheet)

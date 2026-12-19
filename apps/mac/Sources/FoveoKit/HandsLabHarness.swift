@@ -62,6 +62,7 @@ package enum HandsLabHarness {
             return true
         }
 
+        var lastFinished: JSONObject { lock.withLock { events.last { $0.string("kind") == "step.finished" } ?? [:] } }
         var lastQuestion: JSONObject { lock.withLock { events.last { $0.string("kind") == "step.asking" } ?? [:] } }
         var kinds: [String] { lock.withLock { events.map { $0.string("kind") } } }
 
@@ -1281,6 +1282,7 @@ package enum HandsLabHarness {
         var notes = [String]()
         /// The view the menu opens in, as the audit lab's does: the window's content.
         weak var host: NSView?
+        weak var otherOpener: LabMenuButton?
         private var pending = false
         override func accessibilityRole() -> NSAccessibility.Role? { .menuButton }
         override func accessibilityPerformPress() -> Bool {
@@ -1294,6 +1296,7 @@ package enum HandsLabHarness {
         /// settle pumps the run loop) it would hold that step until it closed. Opens once that work returned.
         private func openWhenFree() {
             presses += 1
+            if let otherOpener { otherOpener.clicked(); return }
             guard !pending else { return }
             pending = true
             scheduleOpen()
@@ -1338,6 +1341,15 @@ package enum HandsLabHarness {
         button.setAccessibilityLabel("Actions")
         button.frame = CGRect(x: 20, y: 260, width: 120, height: 32)
         content.addSubview(button)
+        // The requested control does nothing while a different button opens
+        // its own real menu elsewhere on the same board.
+        let unrelated = LabMenuButton(title: "Separate", target: nil, action: nil)
+        unrelated.setAccessibilityLabel("Separate")
+        unrelated.target = unrelated
+        unrelated.action = #selector(LabMenuButton.clicked)
+        unrelated.frame = CGRect(x: 305, y: 30, width: 120, height: 32)
+        unrelated.otherOpener = button
+        content.addSubview(unrelated)
         let board = try await window("Board", content, size: content.frame.size)
         defer { dismiss(board) }
         // The transparent helper layer, in front of the board and wider than it, at the normal window layer.
@@ -1405,6 +1417,17 @@ package enum HandsLabHarness {
         }
         let opener: JSONObject = ["do": "press", "target": ["role": "button", "name": "Actions"]]
         do {
+            let separate: JSONObject = ["do": "press", "target": ["role": "button", "name": "Separate"]]
+            executor.receive(command(window: board, plan: "p_separate", [separate]))
+            let unrelated = try sink.nextBlocking()
+            out["separate_status"] = unrelated.string("status")
+            out["separate_effects"] = effects(unrelated)
+            out["separate_menu"] = HandsMacExecutor.onOwner(getpid()) {
+                let showing = !HandsAX.openMenus(pid: getpid()).isEmpty
+                menu.cancelTracking()
+                return showing
+            }
+            Thread.sleep(forTimeInterval: 0.3)
             // 1. Open the menu and choose Delete: one question, at the opener, then Delete without another.
             executor.receive(command(window: board, plan: "p_choose", [opener, ["do": "press", "target": ["role": "menuitem", "name": "Delete"]]]))
             let chosen = try sink.nextBlocking()
@@ -1420,7 +1443,9 @@ package enum HandsLabHarness {
 
             // Where the open menu's items are, from a plan that only opens it.
             executor.receive(command(window: board, plan: "p_open", [opener]))
-            out["open_status"] = try sink.nextBlocking().string("status")
+            let opened = try sink.nextBlocking()
+            out["open_status"] = opened.string("status")
+            out["open_evidence"] = (opened["steps"] as? [JSONObject])?.first?.string("evidence") ?? ""
             var items = [(name: String, frame: CGRect)]()
             let deadline = Date().addingTimeInterval(3)
             while items.isEmpty, Date() < deadline {

@@ -106,7 +106,16 @@ final class HandsMenuWatch: @unchecked Sendable {
             guard let step = lastStep, step.window == window,
                   let entry = opened.first(where: { CFEqual($0.menu, menu) }) else { return false }
             let delay = entry.at.timeIntervalSince(step.at)
-            return delay >= -0.05 && delay <= 2
+            return delay >= 0 && delay <= 2
+        }
+    }
+
+    /// Only a pointer down from this step can anchor its context menu.
+    func pressPoint(pid: pid_t, window: CGWindowID) -> CGPoint? {
+        lock.withLock {
+            guard let step = lastStep, step.window == window, let press = lastPress,
+                  press.pid == pid, press.at >= step.at else { return nil }
+            return press.point
         }
     }
 
@@ -131,7 +140,8 @@ final class HandsMenuWatch: @unchecked Sendable {
     func waitForMenu(before: [AXUIElement], timeout: TimeInterval, menus: () -> [AXUIElement]) -> AXUIElement? {
         let end = Date().addingTimeInterval(timeout)
         repeat {
-            if let found = menus().first(where: { menu in !before.contains { CFEqual($0, menu) } }) { return found }
+            let found = menus().filter { menu in !before.contains { CFEqual($0, menu) } }
+            if !found.isEmpty { return found.count == 1 ? found[0] : nil }
             Thread.sleep(forTimeInterval: 0.03)
         } while Date() < end
         return nil

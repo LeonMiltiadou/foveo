@@ -1476,9 +1476,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let session = stateLock.withLock { ends }
         var bound = try bind(input["target"] as? String, bringForward: false, reading: input["menu_path"] == nil)
         let inspectPanel = input["menu_path"] == nil && input.string("detail") != "image" && input["scope"] == nil
+        var pendingSheet: AXUIElement?
         if inspectPanel {
             let previous = stateLock.withLock { observations[bound.id]?.matching(bound)?.panel }
             bound.panel = Self.onOwner(bound.pid) { SavePanel.read(bound, previous: previous) }
+            // A look may race the picker opening. Preserve the same parent
+            // for the next look, without permitting input into an unknown child.
+            if bound.panel == nil, let previous, previous.location == nil,
+               Self.onOwner(bound.pid, { previous.attached(bound) && !HandsWindows.sheetElements(of: previous.sheet).isEmpty }) {
+                pendingSheet = previous.sheet
+            }
         }
         noteUse(bound, acting: false)
         report(.looking(app: bound.app, planning: false, agent: agent))
@@ -1534,9 +1541,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard session == ends else { throw Failure(code: "session_ended") }
             let old = observations[bound.id]?.matching(bound)
             let kept = request == nil && old?.size == afterSize ? old?.picture : nil
+            var panel = inspectPanel ? bound.panel : old?.panel
+            if let pendingSheet, var parent = old?.panel, CFEqual(parent.sheet, pendingSheet), parent.location == nil {
+                parent.needsLook = true
+                panel = parent
+            }
             observations[bound.id] = Observation(pid: bound.pid, window: bound.window, size: stable ? afterSize : .zero,
-                generation: generation, picture: stable ? captured.map { Picture(map: $0.map) } ?? kept : nil,
-                panel: inspectPanel ? bound.panel : old?.panel)
+                generation: generation, picture: stable ? captured.map { Picture(map: $0.map) } ?? kept : nil, panel: panel)
         }
         if !stable { throw Failure(code: "window_resized") }
         if let overlay = overlay(bound) { out["overlays"] = [overlay] }
@@ -1825,6 +1836,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private func presenceNow(_ target: JSONObject, _ bound: Bound) -> Presence {
         if let ref = target["ref"] as? String {
+            if let panel = bound.panel, refsLock.withLock({ refs.names(ref, panel.field) }) {
+                // A child sheet can take keyboard focus without removing the
+                // original editor. Do not turn a failed AX read into absence.
+                if panel.dismissed(bound) { return .absent }
+                guard panel.attached(bound), case .success = refsLock.withLock({ refs.resolve(ref) }) else { return .unknown }
+                return .present
+            }
             if case .success = resolveRefNow(ref, in: bound) { return .present }
             return .absent
         }
@@ -2759,7 +2777,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     // A click on an item of an open menu: the menu would close while the pill asks. Foveo closes it
                     // itself and says so, and on Allow opens it again the way the plan did and presses that item.
                     var note = why
-                    if verb == "click_at", let bound, menuOpener != nil, let hit = pointerAt?.hits.first, hit.inMenu, let menu = hit.menu,
+                    if verb == "click_at", let bound, let opener = menuOpener, let hit = pointerAt?.hits.first, hit.inMenu,
+                       let menu = hit.menu, CFEqual(menu, opener.menu),
                        let item = hit.node, item.axRole == "AXMenuItem", !item.name.isEmpty {
                         closeMenu(menu, bound: bound)
                         closedMenuItem = item.name
@@ -2872,7 +2891,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 break
             }
             let started = Date()
-            if let bound { menuWatch.noteStep(window: bound.id) }
             gate.acting.value = 1
             gate.pointerInFlight.value = pointer ? 1 : 0
             let sheetsBefore = bound.map(modalCount) ?? 0
@@ -2887,6 +2905,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if let bound, let settle { Self.onOwner(bound.pid) { settle.end() } }
                 continue
             }
+            if let bound { menuWatch.noteStep(window: bound.id) }
             var outcome: Outcome
             var rebound: Bound??
             if verb == "open" {
@@ -2954,18 +2973,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 outcome.stop = nil
             }
             // A step that opens a menu: the menu it opened, for the step that chooses in it.
-            var openedMenu = false
             if outcome.status == "ok", Self.opensMenu(step, node), let current = bound {
-                let menu = menuWatch.waitForMenu(before: menusBefore, timeout: 0.5) { Self.onOwner(current.pid) { menusNow(current) } }
-                if let menu {
-                    openedMenu = true
+                menuOpener = nil
+                if let menu = openedMenu(in: current, before: menusBefore, control: node, timeout: 0.5) {
                     menuOpenedBy[n] = menu
-                    menuOpener = MenuOpener(step: step, fingerprint: node?.fingerprint, pointer: pointerAt)
+                    menuOpener = MenuOpener(step: step, menu: menu, fingerprint: node?.fingerprint, pointer: pointerAt)
+                    outcome.effect = "confirmed"
+                    outcome.evidence = "menu_opened"
+                } else {
+                    outcome.effect = "unverified"
+                    outcome.evidence = nil
                 }
-            }
-            if openedMenu {
-                outcome.effect = "confirmed"
-                outcome.evidence = "menu_opened"
             }
             // Where the plan's keys go next, and whether a selection there is the plan's own.
             if outcome.status == "ok", let current = bound {
@@ -3044,9 +3062,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if let newTarget { entry["target"] = newTarget }
             results[index] = entry
             if HandsRules.unconfirmed(step, result: entry, mac: true) { unverified.append(n) }
-            var finished: JSONObject = ["kind": "step.finished", "plan_id": planId, "step": n, "do": verb]
-            for (key, value) in entry where key != "i" { finished[key] = value }
-            sink?.event(finished)
+            // Emit exactly once, after any inline expectation and its pause
+            // handling have settled the receipt. Never redispatch the action.
+            defer {
+                var finished: JSONObject = ["kind": "step.finished", "plan_id": planId, "step": n, "do": verb]
+                for (key, value) in results[index] where key != "i" { finished[key] = value }
+                sink?.event(finished)
+            }
             if outcome.status == "ok", outcome.effect == "confirmed", let frame {
                 acting(intent, description, n, of: steps.count, target: frame, ripple: verb == "press",
                        change: change ? description : nil)
@@ -3356,6 +3378,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // Remember the transition, without making the new field addressable
         // until a separate semantic look confirms it is still the active one.
         var openedPicker: (sheet: AXUIElement, field: AXUIElement)?
+        var needsLook = false
 
         static let goToFolder = HandsRules.chord("Meta+Shift+g")
         static let allowedKeys: Set<String> = ["Escape", "Enter", "Meta+a", goToFolder]
@@ -3448,7 +3471,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return child
         }
 
+        func attached(_ bound: Bound) -> Bool {
+            guard HandsAX.windowID(bound.window) == bound.id, HandsAX.pid(sheet) == bound.pid,
+                  HandsWindows.sheetElements(of: bound.window).contains(where: { CFEqual($0, sheet) }),
+                  HandsAX.pid(field) == bound.pid, HandsAX.isInside(field, location ?? sheet),
+                  HandsAX.string(field, kAXRoleAttribute) != nil else { return false }
+            guard let location else { return true }
+            return HandsWindows.sheetElements(of: sheet).contains(where: { CFEqual($0, location) })
+        }
+
         func current(_ bound: Bound) -> Bool {
+            guard !needsLook else { return false }
             let sheets = HandsWindows.sheetElements(of: bound.window)
             guard sheets.count == 1, let now = sheets.first, CFEqual(now, sheet),
                   HandsAX.windowID(bound.window) == bound.id, HandsAX.pid(sheet) == bound.pid,
@@ -3755,6 +3788,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// The step that opened the menu a later step chooses in, to open it again the same way.
     struct MenuOpener {
         let step: JSONObject
+        let menu: AXUIElement
         /// The control it pressed, if it pressed one by target.
         let fingerprint: String?
         let pointer: PointerRead?
@@ -3779,6 +3813,33 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "press": return ["AXMenuButton", "AXPopUpButton"].contains(node?.axRole ?? "")
         default: return false
         }
+    }
+
+    /// A menu elsewhere in the window may belong to another actor. Only the
+    /// menu at this button or actual pointer down can carry a choice forward.
+    private func openedMenu(in bound: Bound, before: [AXUIElement], control: HandsNode?, timeout: TimeInterval) -> AXUIElement? {
+        let anchor: CGRect
+        if let control {
+            guard let frame = control.frame, !frame.isEmpty else { return nil }
+            anchor = frame
+        } else {
+            guard let point = menuWatch.pressPoint(pid: bound.pid, window: bound.id) else { return nil }
+            anchor = CGRect(origin: point, size: .zero)
+        }
+        let nearby = anchor.insetBy(dx: -12, dy: -16)
+        let found = menuWatch.waitForMenu(before: before, timeout: timeout) {
+            Self.onOwner(bound.pid) {
+                menusNow(bound).filter { menu in
+                    // In-process menus have no AX observer. They must still be
+                    // new since the pre-dispatch snapshot and at this anchor.
+                    guard HandsAX.pid(menu) == bound.pid,
+                          bound.pid == getpid() || menuWatch.openedByStep(menu, window: bound.id),
+                          let frame = HandsAX.node(menu)?.frame, !frame.isEmpty else { return false }
+                    return frame.intersects(nearby)
+                }
+            }
+        }
+        return gate.isRunning ? found : nil
     }
 
     /// Never read a selection from whichever document happens to be in front.
@@ -3826,10 +3887,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let menusBefore = Self.onOwner(bound.pid) { menusNow(bound) }
         let quiet = Self.settleQuiet(pace: pace)
         var reopened: Outcome
+        var control: HandsNode?
         if let target = opener.step["target"] as? JSONObject {
             guard case .node(let found, _) = resolve(target, in: bound), found.fingerprint == opener.fingerprint else {
                 return changed("The control that opened the menu is gone or changed.")
             }
+            control = found
             reopened = Self.onOwner(bound.pid) {
                 let action = actions(found.element).contains(kAXShowMenuAction as String) && !actions(found.element).contains(kAXPressAction as String)
                     ? kAXShowMenuAction : kAXPressAction
@@ -3846,7 +3909,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         guard reopened.status == "ok", gate.isRunning else {
             return reopened.interrupted ? reopened : changed("The menu could not be opened again.")
         }
-        guard let menu = menuWatch.waitForMenu(before: menusBefore, timeout: 1.0, menus: { Self.onOwner(bound.pid) { menusNow(bound) } }) else {
+        guard let menu = openedMenu(in: bound, before: menusBefore, control: control, timeout: 1.0) else {
             return changed("The menu did not open again.")
         }
         let want = HandsText.key(item)
@@ -5127,6 +5190,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             if before == value { return Outcome(effect: "confirmed") }
             if web, low == 0, high == 0 {
+                // With no usable bounds, restrict key-based edits to whole
+                // percentages. Never probe arbitrary distances or fractions.
+                guard (0...100).contains(before), (0...100).contains(value),
+                      before.rounded() == before, value.rounded() == value else {
+                    return Outcome(status: "failed", stop: "not_supported",
+                                   detail: "The slider did not expose a range. Check its limits and step before editing.")
+                }
                 return adjustSlider(current, from: before, to: value, bound: bound, settle: settle, quiet: quiet)
             }
             guard low < high, low <= value, value <= high else {

@@ -499,6 +499,13 @@ struct HandsBrowserInputTests {
             executor.receive(["id": "inspect", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
             let outline = try await sink.next().string("outline")
             #expect(outline.components(separatedBy: "\n").contains { $0.contains("Note pad") && $0.contains("window_pt=") })
+            // An out-of-range request must not walk the slider to its limit.
+            let invalid: JSONObject = ["do": "fill", "target": ["role": "slider", "name": "Volume"], "text": "300"]
+            executor.receive(["id": "invalid", "kind": "run", "plan_id": "invalid", "approval": "builtin", "ask": [Int](),
+                              "plan": ["target": target, "intent": "Check the range", "finish": "none", "steps": [invalid]] as JSONObject])
+            let refused = try await sink.next()
+            #expect(refused.string("reason") == "not_supported")
+            try await check(start)
             let steps: [JSONObject] = [
                 ["do": "press", "target": ["role": "radio", "name": "Express"]],
                 ["do": "fill", "target": ["role": "slider", "name": "Volume"], "text": "62"],

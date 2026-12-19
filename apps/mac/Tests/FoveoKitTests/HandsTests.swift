@@ -801,6 +801,9 @@ struct HandsTests {
         let menu = try #require(results["safety-menu"])
         #expect(menu["error"] == nil, "\(menu)")
         #expect(menu["helper_alpha_zero"] as? Bool == true, "\(menu)")
+        #expect(menu["separate_menu"] as? Bool == true, "\(menu)")
+        #expect(menu.string("separate_status") == "unconfirmed" && hasUncertainEffect(menu, "separate_effects"), "\(menu)")
+        #expect(menu.string("open_status") == "done" && menu.string("open_evidence") == "menu_opened", "\(menu)")
         // Open the menu and choose Delete: asked once, before the menu opened, and Delete chosen in it.
         #expect(menu.string("choose_status") == "unconfirmed" && hasUncertainEffect(menu, "choose_effects"), "\(menu)")
         #expect(menu["choose_steps"] as? [String] == ["ok", "ok"], "\(menu)")
