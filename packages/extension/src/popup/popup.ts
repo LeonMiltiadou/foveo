@@ -29,7 +29,7 @@ const setupCopy = document.getElementById('setup-copy')!;
 const optMac = document.getElementById('opt-mac') as HTMLDetailsElement;
 const optCli = document.getElementById('opt-cli') as HTMLDetailsElement;
 const mac = isMacOS();
-let supported = false;
+let supported: boolean | undefined;
 const serverUrlInput = document.getElementById('server-url') as HTMLInputElement;
 const codeFields = document.getElementById('code-fields')!;
 const tokenFields = document.getElementById('token-fields')!;
@@ -49,10 +49,11 @@ const handsLiveText = document.getElementById('hands-live-text')!;
 const handsLiveSwitch = document.getElementById('hands-live-switch') as HTMLInputElement;
 const handsStop = document.getElementById('hands-stop') as HTMLButtonElement;
 interface HandsView { enabled: boolean; connected: boolean; hubOff?: boolean; error?: string; plan?: { intent: string; step: number; total: number; mode: string } }
-let hands: HandsView = { enabled: false, connected: false };
+let hands: HandsView | undefined;
 let lastStatus: BridgeHealthResult['status'] | undefined;
 let settingsOpen = false;
 let healthRequest = 0;
+let checkingHealth = false;
 const tailscale = document.getElementById('tailscale')!;
 const actions = document.querySelector<HTMLElement>('.actions')!;
 let connectedUrl: string | undefined;
@@ -67,7 +68,17 @@ const { cursorInstall, vscodeInstall } = getEditorInstallLinks(false);
 document.querySelector<HTMLAnchorElement>('#cursor')!.href = cursorInstall;
 document.querySelector<HTMLAnchorElement>('#vscode')!.href = vscodeInstall;
 optMac.hidden = !mac;
-document.getElementById('shortcut')!.textContent = mac ? '⌥⇧P' : 'Alt+Shift+P';
+// Chrome can leave a suggested key unassigned, or the user can change it.
+void chrome.commands.getAll().then(commands => {
+  const key = commands.find(command => command.name === 'toggle-pin-mode')?.shortcut;
+  if (!key) return;
+  const shortcut = document.getElementById('shortcut')!;
+  shortcut.textContent = key;
+  shortcut.hidden = false;
+}).catch(() => { /* The toolbar button always works without a shortcut. */ });
+document.getElementById('manage-shortcuts')!.addEventListener('click', () => {
+  void chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
+});
 document.getElementById('version')!.textContent = `v${chrome.runtime.getManifest().version}`;
 
 interface Receipt {
@@ -217,7 +228,7 @@ function syncView(): void {
   foot.hidden = inConfig;
   current.hidden = !connected;
   // A notice (such as an Off the hub has not heard yet) stays in view even while the hub is unreachable.
-  handsBox.hidden = !connected && !hands.enabled && !hands.error;
+  handsBox.hidden = !hands || (!connected && !hands.enabled && !hands.error);
   handsNote.hidden = handsBox.hidden || !handsNote.textContent;
   setupCopy.textContent = connected ? 'Add another agent:' : 'Pins go straight to your agent. Copy keeps working either way.';
 }
@@ -248,6 +259,12 @@ function disarm(): void {
 }
 
 function renderHint(): void {
+  if (lastStatus === undefined && !offlineRow.hidden) {
+    hintText.textContent = 'Reopen Foveo if this continues.';
+    connectLink.hidden = true;
+    return;
+  }
+  if (supported === undefined) return;
   if (!supported) {
     hintText.textContent = 'Open a regular web page or localhost tab to start pinning.';
     connectLink.hidden = true;
@@ -262,18 +279,21 @@ function renderHint(): void {
       : status === 'offline' ? '' : 'Works now with Copy.';
 }
 
-function renderHealth(health: BridgeHealthResult): void {
-  const connected = health.status === 'connected';
+function renderHealth(health?: BridgeHealthResult): void {
+  const status = health?.status;
+  const connected = health?.status === 'connected';
   connectedUrl = connected ? health.serverUrl : undefined;
   if (method === 'connected' || method === 'tailscale') {
     setMethod(connectedUrl === parseServerUrl(serverUrlInput.value) ? 'connected' : 'tailscale');
   }
-  statusChip.className = `chip is-${health.status}`;
-  statusBadge.textContent = {
+  statusChip.className = `chip is-${status ?? 'offline'}`;
+  statusBadge.textContent = status ? {
     connected: 'Hub ready', unauthorized: 'Pair again', unconfigured: 'Not connected', offline: 'Hub offline',
-  }[health.status];
-  offlineRow.hidden = health.status !== 'offline';
-  const agents = [...new Set((health.clients ?? []).map(agentName))];
+  }[status] : 'Check failed';
+  offlineRow.hidden = !!status && status !== 'offline';
+  document.getElementById('offline-label')!.hidden = !status;
+  document.getElementById('failed-label')!.hidden = !!status;
+  const agents = [...new Set((health?.clients ?? []).map(agentName))];
   footText.replaceChildren();
   if (connected && agents.length) {
     const who = document.createElement('b');
@@ -289,20 +309,36 @@ function renderHealth(health: BridgeHealthResult): void {
     currentSub.textContent = `Connected through ${host}`;
   }
 
-  lastStatus = health.status;
+  lastStatus = status;
   renderHint();
   syncView();
   if (!connected) renderReceipts([]);
 }
 
+// An older worker can leave an unfamiliar message unanswered after an
+// unpacked update. Limit the wait, and never read a transport error as a revoked pairing.
 async function refreshHealth(): Promise<void> {
   const request = ++healthRequest;
-  const health = await chrome.runtime.sendMessage({ type: 'BRIDGE_HEALTH' });
-  if (request !== healthRequest || !health) return;
+  checkingHealth = true;
+  let timer: number | undefined;
+  let health: BridgeHealthResult | undefined;
+  try {
+    health = await Promise.race([
+      chrome.runtime.sendMessage({ type: 'BRIDGE_HEALTH' }),
+      new Promise<undefined>(resolve => { timer = window.setTimeout(resolve, 4500); }),
+    ]);
+  } catch {
+    // The worker may have restarted while checking.
+  } finally {
+    window.clearTimeout(timer);
+    if (request === healthRequest) checkingHealth = false;
+  }
+  if (request !== healthRequest) return;
   renderHealth(health);
-  if (health.status === 'connected') {
-    const rows = await chrome.runtime.sendMessage({ type: 'RECENT_BATCHES' });
-    if (request === healthRequest) renderReceipts(rows ?? []);
+  if (health?.status === 'connected') {
+    void chrome.runtime.sendMessage({ type: 'RECENT_BATCHES' }).then(rows => {
+      if (request === healthRequest) renderReceipts(Array.isArray(rows) ? rows : []);
+    }).catch(() => { /* A missing receipt must not change the hub status. */ });
   }
 }
 
@@ -349,7 +385,23 @@ handsStop.addEventListener('click', async () => {
   await refreshHands();
 });
 
+// Poll separately and keep at most one outstanding Hands read. A pre-Hands
+// worker may never answer this message, even while pin delivery is healthy.
+async function pollHands(): Promise<void> {
+  try {
+    await refreshHands();
+  } catch {
+    // The next poll can reach a restarted worker.
+  }
+  window.setTimeout(() => void pollHands(), 1000);
+}
+
 async function init(): Promise<void> {
+  const initialHealth = refreshHealth();
+  void pollHands();
+  window.setInterval(() => {
+    if (!saveBtn.disabled && !checkingHealth) void refreshHealth();
+  }, 4000);
   const [serverUrl, tabState, flags] = await Promise.all([
     chrome.runtime.sendMessage({ type: 'GET_BRIDGE_URL' }) as Promise<string>,
     chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TAB_STATE' }),
@@ -369,10 +421,7 @@ async function init(): Promise<void> {
     toggleLabel.textContent = 'Stop Pin Mode';
   }
   renderHint();
-  await refreshHands();
-  await refreshHealth();
-  // Hands state is local to this browser: reading it asks the service worker, never the network.
-  window.setInterval(() => void refreshHands(), 1000);
+  await initialHealth;
   // Pin Mode's "Connect agent" lands straight on the connect choices.
   const asked = Number(flags?.[OPEN_CONNECT_KEY]) || 0;
   if (location.hash === '#connect' || Date.now() - asked < 15_000) {
@@ -380,9 +429,6 @@ async function init(): Promise<void> {
     // Offline keeps the main view: its Retry row is the next step, not pairing again.
     if (lastStatus === 'unconfigured' || lastStatus === 'unauthorized') openSettings();
   }
-  window.setInterval(() => {
-    if (!saveBtn.disabled) void refreshHealth();
-  }, 4000);
 }
 
 function setMethod(next: Method) {
@@ -457,9 +503,12 @@ connectLink.addEventListener('click', () => openSettings(connectLink.matches(':f
 retryBtn.addEventListener('click', async () => {
   retryBtn.disabled = true;
   retryBtn.textContent = 'Checking';
-  await refreshHealth();
-  retryBtn.disabled = false;
-  retryBtn.textContent = 'Retry';
+  try {
+    await refreshHealth();
+  } finally {
+    retryBtn.disabled = false;
+    retryBtn.textContent = 'Retry';
+  }
 });
 document.getElementById('cli-copy')!.addEventListener('click', async (event) => {
   const button = event.currentTarget as HTMLButtonElement;
@@ -482,6 +531,8 @@ disconnectBtn.addEventListener('click', async () => {
   disarm();
   const result = await chrome.runtime.sendMessage({ type: 'DISCONNECT' }) as { health?: BridgeHealthResult };
   if (result?.health) {
+    ++healthRequest;
+    checkingHealth = false;
     renderReceipts([]);
     renderHealth(result.health);
   }
@@ -539,6 +590,7 @@ form.addEventListener('submit', async (event) => {
   }
 
   ++healthRequest;
+  checkingHealth = false;
   serverUrlInput.disabled = saveBtn.disabled = switchMethod.disabled = true;
   saveFeedback.className = '';
   saveFeedback.textContent = 'Checking…';
@@ -575,4 +627,6 @@ form.addEventListener('submit', async (event) => {
   }
 });
 
-void init();
+void init().catch(() => {
+  hintText.textContent = 'Reopen Foveo to check this tab.';
+});

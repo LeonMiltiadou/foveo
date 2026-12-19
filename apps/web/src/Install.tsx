@@ -1,7 +1,7 @@
 import { getEditorInstallLinks } from '../../../packages/extension/src/shared/install';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { I } from './icons';
-import { chromeShortcut, extensionZip, macDownload, macMeta, macShortcut, npmPackage, repo, setupCommand } from './links';
+import { extensionZip, macDownload, macMeta, macShortcut, npmPackage, repo, setupCommand } from './links';
 import { copyDesktopLink, copyText } from './toast';
 
 type Os = 'macos' | 'linux' | 'mobile';
@@ -100,9 +100,8 @@ function CopyCommand() {
 export function Install() {
   const [os, setOs] = useOs();
   const presence = useExtensionPresence();
-  const shortcut = os === 'macos' ? chromeShortcut.mac : chromeShortcut.other;
   const status = {
-    absent: { text: `Press ${shortcut} on this page to check`, cls: '' },
+    absent: { text: 'Try Pin Mode on this page', cls: '' },
     present: { text: 'Extension detected · Copy is ready', cls: 'half' },
     offline: { text: 'Hub offline · Copy still works', cls: 'half' },
     paired: { text: 'Extension detected · paired', cls: 'ok' },
@@ -140,6 +139,7 @@ export function Install() {
           </Step>
           <Step n={2} title="Pin a note">
             <p>On a regular web page, open Foveo and choose <b>Start Pin Mode</b>. Click an element, type a note and press Enter.</p>
+            <p>Want a shortcut? Set one in <code>chrome://extensions/shortcuts</code>.</p>
             <div className="act">
               <div className={'status ' + status.cls} role="status"><span className="d"/><span className="st">{status.text}</span></div>
             </div>

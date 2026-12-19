@@ -15,7 +15,7 @@ import {
   resolveTargetsUrl,
 } from './config.js';
 import { configuredAgents, configureAgents, formatInitSummary, installedSkills, nextAgentLabel, openUrlInBrowser, serverEntry, upsertCodexTomlText } from './init.js';
-import { box, header, pad, paint, shortcutLabel, SYMBOL } from './terminal.js';
+import { box, header, pad, paint, SYMBOL } from './terminal.js';
 import { DEFAULT_CODE_TTL_MS, DEFAULT_PAIR_TTL_MS, isSourceCheckout, pairCommand, pairingTarget, PairingManager } from './pairing.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -370,7 +370,7 @@ async function main(): Promise<void> {
       `  ${ok ? p.emerald(SYMBOL.on) : warn ? p.coral(SYMBOL.off) : p.dim(SYMBOL.off)} ${pad(p.dim(label), 10)}${pad(p.bold(value), 14)}${p.dim(detail)}`;
     const next = !config ? 'run npx foveo init'
       : stats.openBatchCount ? 'ask your agent to “check my Foveo pins”'
-      : `press ${shortcutLabel()} on any page to pin something`;
+      : 'open Foveo in Chrome and choose Start Pin Mode';
     process.stdout.write([
       header(p, 'Foveo', 'status'),
       '',
@@ -426,9 +426,9 @@ async function main(): Promise<void> {
       port,
       noOpen,
     });
-    // End on one next step: the agent to reload and the shortcut to press.
+    // End on one next step: the agent to reload and the Chrome action to use.
     const agent = nextAgentLabel(results);
-    const then = agent ? `reload ${agent}, then press ${shortcutLabel()} on any page` : `press ${shortcutLabel()} on any page`;
+    const then = `${agent ? `reload ${agent}, then ` : ''}open Foveo in Chrome and choose Start Pin Mode`;
     if (paired === 'paired') {
       process.stdout.write(`\n${p.emerald(SYMBOL.ok)} Paired Chrome ${p.dim('·')} ${then[0].toUpperCase() + then.slice(1)}\n${hubNote}\n`);
     } else if (paired === 'shown') {

@@ -29,10 +29,10 @@
         <svg class="pin" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg>
         <span class="stopsq" aria-hidden="true"></span>
         <span id="toggle-label">Start Pin Mode</span>
-        <kbd id="shortcut">Alt+Shift+P</kbd>
+        <kbd id="shortcut" hidden></kbd>
       </button>
       <div id="offline-row" class="offrow" hidden>
-        <i class="cdot"></i><span><b>Hub offline.</b> Copy still works.</span>
+        <i class="cdot"></i><span id="offline-label"><b>Hub offline.</b> Copy still works.</span><span id="failed-label" hidden>Foveo didn’t respond.</span>
         <button id="retry-btn" type="button" class="sbtn">Retry</button>
       </div>
       <p id="page-hint" class="lead"><span id="hint-text">Click to pin, drag for a region.</span> <button id="connect-link" type="button" class="go" hidden>Connect an agent to send directly →</button></p>
@@ -105,7 +105,7 @@
           <div id="save-feedback" role="status"></div>
         </form>
       </details>
-      <p class="setup-foot">Stuck? <a href="https://usefoveo.com/#install" target="_blank" rel="noopener noreferrer">Setup guide ↗</a></p>
+      <p class="setup-foot"><button id="manage-shortcuts" class="linkbtn" type="button">Keyboard shortcuts</button> · <a href="https://usefoveo.com/#install" target="_blank" rel="noopener noreferrer">Setup guide ↗</a></p>
     </section>
 
     <footer id="foot">
