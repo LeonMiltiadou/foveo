@@ -2249,14 +2249,15 @@ package enum HandsLabHarness {
 
     #if DEBUG
     @MainActor package static var questionBrowser: ((URL, String) throws -> Process)?
-    @MainActor package static var readerActivity: ((CGPoint) -> Void)?
+    @MainActor package static var readerActivity: ((CGPoint) -> Bool)?
     @MainActor package static var clickTestPanel: ((NSWindow, CGPoint) -> Bool)?
 
     /// Live input belongs only to a child of the hosted Mac test runner.
     /// The bar, gate, executor and foreground transfer are production code.
     @MainActor
     private static func hostedQuestion(_ mode: String) async throws -> JSONObject {
-        guard ["allow", "move", "replace", "form", "tab", "activity", "other", "minimized", "expire", "stop",
+        guard ["allow", "move", "replace", "form", "linked", "reveal", "scroll-activity",
+                                             "tab", "activity", "other", "minimized", "expire", "stop",
                "app", "app-activity", "app-other"].contains(mode),
               let launch = questionBrowser, let click = clickTestPanel else { throw Missing() }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -2333,64 +2334,98 @@ package enum HandsLabHarness {
         request["approval"] = appQuestion ? "builtin" : "external"
         if !appQuestion { request["ask"] = [steps.count] }
         request["decision_timeout_ms"] = mode == "expire" ? 1600 : 10000
-        executor.receive(request)
-        try await waitFor(5) { service.hud.snapshot.asking != nil }
-        guard let question = service.hud.snapshot.asking, executor.gate.current == .asking else {
-            return ["error": "question", "result": try await sink.next().string("reason")]
+        if mode == "scroll-activity" {
+            sink.onEvent = { [weak executor] event in
+                guard event.string("kind") == "step.started", event.string("do") == "press",
+                      let gate = executor?.gate,
+                      let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                           wheel1: 1, wheel2: 0, wheel3: 0) else { return }
+                let point = CGPoint(x: 1, y: 1)
+                guard !gate.inScrollZone(point), !gate.pillContains(point) else { return }
+                let before = gate.inputStamp
+                scroll.location = point
+                scroll.post(tap: .cghidEventTap)
+                let end = Date().addingTimeInterval(0.5)
+                while gate.inputStamp == before && Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+            }
         }
-        let stamp = executor.gate.inputStamp
-        let first = try require_(service.hud.pillFrame)
-        try await waitFor(0.7) { at("away|0|0") }
-        var result: JSONObject = ["reader": readingNow(), "away": at("away|0|0"),
-                                  "tap": executor.takeover.isActive]
+        executor.receive(request)
+        var stamp = executor.gate.inputStamp
         var other: HandsLab?
         defer { other?.close() }
-        if mode == "move" {
-            _ = service.hud.dodge([first])
-            result["moved"] = service.hud.pillFrame?.origin != first.origin
-        } else if mode == "tab" {
-            let siblings = tabs().filter { $0.name.hasPrefix("Sibling|ready|0|0") && !$0.selected }
-            guard siblings.count == 1, let sibling = siblings.first,
-                  AXUIElementPerformAction(sibling.element, kAXPressAction as CFString) == .success
-            else { return ["error": "tab"] }
-            try await waitFor { siblingActive() }
-        } else if mode == "minimized" {
-            guard readingNow(), chrome.isRunning, HandsAX.windowID(browser) == id,
-                  AXUIElementSetAttributeValue(browser, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success
-            else { return ["error": "minimize"] }
-            try await waitFor { HandsAX.attribute(browser, kAXMinimizedAttribute) as? Bool == true }
-        } else if mode.hasSuffix("other") {
-            other = try await lab()
-            NSApp.activate(ignoringOtherApps: true)
-            other?.show(activate: true)
-            try await waitFor { other?.window.isKeyWindow == true }
-        } else if mode.hasSuffix("activity") {
-            guard readingNow(), let activity = readerActivity else { return ["error": "reader input"] }
-            activity(CGPoint(x: first.midX, y: first.midY))
-            try await waitFor(1) { executor.gate.inputStamp != stamp }
+        @MainActor func answer() async throws -> JSONObject {
+            try await waitFor(5) { service.hud.snapshot.asking != nil }
+            guard let question = service.hud.snapshot.asking, executor.gate.current == .asking else {
+                return ["error": "question"]
+            }
+            stamp = executor.gate.inputStamp
+            let first = try require_(service.hud.pillFrame)
+            try await waitFor(0.7) { at("away|0|0") }
+            var result: JSONObject = ["reader": readingNow(), "away": at("away|0|0"),
+                                      "tap": executor.takeover.isActive]
+            if mode == "move" {
+                _ = service.hud.dodge([first])
+                result["moved"] = service.hud.pillFrame?.origin != first.origin
+            } else if mode == "tab" {
+                let siblings = tabs().filter { $0.name.hasPrefix("Sibling|ready|0|0") && !$0.selected }
+                guard siblings.count == 1, let sibling = siblings.first,
+                      AXUIElementPerformAction(sibling.element, kAXPressAction as CFString) == .success
+                else { return ["error": "tab"] }
+                try await waitFor { siblingActive() }
+            } else if mode == "minimized" {
+                guard readingNow(), chrome.isRunning, HandsAX.windowID(browser) == id,
+                      AXUIElementSetAttributeValue(browser, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success
+                else { return ["error": "minimize"] }
+                try await waitFor { HandsAX.attribute(browser, kAXMinimizedAttribute) as? Bool == true }
+            } else if mode.hasSuffix("other") {
+                other = try await lab()
+                NSApp.activate(ignoringOtherApps: true)
+                other?.show(activate: true)
+                try await waitFor { other?.window.isKeyWindow == true }
+            } else if mode == "activity" || mode == "app-activity" {
+                guard readingNow(), let activity = readerActivity,
+                      activity(CGPoint(x: first.midX, y: first.midY)) else { return ["error": "reader input"] }
+                try await waitFor(1) { executor.gate.inputStamp != stamp }
+            }
+            if mode != "expire" {
+                try await Task.sleep(for: .milliseconds(350))
+                let title = mode == "stop" ? "Stop" : "Allow"
+                guard let number = service.hud.windowNumbers.first,
+                      let panel = NSApp.windows.first(where: { $0.windowNumber == number }) as? HandsPanel,
+                      let window = HandsWindows.element(for: CGWindowID(number), pid: getpid()) else { return ["error": "panel"] }
+                if mode == "move", let path = ProcessInfo.processInfo.environment["FOVEO_BAR_PROOFS"] {
+                    guard question.headsUp != nil, let view = panel.contentView,
+                          let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return ["error": "proof"] }
+                    // Capture only the test bar's warning about the unconfirmed previous step.
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    let png = try require_(rep.representation(using: .png, properties: [:]))
+                    try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("approval-unconfirmed-before.png"))
+                }
+                var matches = [CGRect]()
+                HandsAX.walk(window, budget: 0.6) { node, _, _ in
+                    if node.role == "button", node.name == title, let frame = node.frame { matches.append(frame) }
+                    return true
+                }
+                guard matches.count == 1, let frame = matches.first else { return ["error": "button", "matches": matches.count] }
+                let point = CGPoint(x: frame.midX, y: frame.midY)
+                guard service.hud.snapshot.asking?.questionID == question.questionID, executor.gate.current == .asking,
+                      HandsHUD.topLeft(panel.frame).contains(point), click(panel, point) else { return ["error": "click"] }
+            }
+            return result
         }
-        if mode != "expire" {
-            try await Task.sleep(for: .milliseconds(350))
-            let title = mode == "stop" ? "Stop" : "Allow"
-            guard let number = service.hud.windowNumbers.first,
-                  let panel = NSApp.windows.first(where: { $0.windowNumber == number }) as? HandsPanel,
-                  let window = HandsWindows.element(for: CGWindowID(number), pid: getpid()) else { return ["error": "panel"] }
-            if mode == "move", question.headsUp != nil, let path = ProcessInfo.processInfo.environment["FOVEO_BAR_PROOFS"],
-               let view = panel.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-                // Capture only the test bar's warning about the unconfirmed previous step.
-                view.cacheDisplay(in: view.bounds, to: rep)
-                let png = try require_(rep.representation(using: .png, properties: [:]))
-                try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("approval-unconfirmed-before.png"))
-            }
-            var matches = [CGRect]()
-            HandsAX.walk(window, budget: 0.6) { node, _, _ in
-                if node.role == "button", node.name == title, let frame = node.frame { matches.append(frame) }
-                return true
-            }
-            guard matches.count == 1, let frame = matches.first else { return ["error": "button", "matches": matches.count] }
-            let point = CGPoint(x: frame.midX, y: frame.midY)
-            guard service.hud.snapshot.asking?.questionID == question.questionID, executor.gate.current == .asking,
-                  HandsHUD.topLeft(panel.frame).contains(point), click(panel, point) else { return ["error": "click"] }
+        let cancel: JSONObject = ["kind": "stop", "plan_id": "sample", "action": "stop"]
+        var result: JSONObject
+        do {
+            result = try await answer()
+        } catch {
+            executor.receive(cancel)
+            _ = try? await sink.next()
+            throw error
+        }
+        if result["error"] != nil {
+            executor.receive(cancel)
+            result["result"] = try await sink.next().string("reason")
+            return result
         }
         let reply = try await sink.next()
         try await Task.sleep(for: .milliseconds(250))
@@ -2398,7 +2433,9 @@ package enum HandsLabHarness {
         result["reason"] = reply.string("reason")
         result["activity"] = executor.gate.inputStamp != stamp
         result["once"] = at("away|1|1")
-        if mode == "tab" {
+        if mode == "reveal" {
+            result["untouched"] = at("scrolled|0|0")
+        } else if mode == "tab" {
             let strip = tabs()
             result["untouched"] = siblingActive() && strip.count == 2 &&
                 strip.contains { !$0.selected && $0.name.hasPrefix("Sample|away|0|0") } &&

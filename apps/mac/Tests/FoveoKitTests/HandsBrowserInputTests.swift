@@ -965,11 +965,54 @@ struct HandsBrowserInputTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)))
+    func menuInterruptsTypingWithoutEchoingThePage() async throws {
+        try await withChrome(initial: "draft|0|0", html: """
+        <!doctype html><input autofocus aria-label="Draft"><div role=menu hidden>
+        <button role=menuitem>Private option</button></div>
+        <script>
+        const field = document.querySelector('input'), menu = document.querySelector('div');
+        let actions = 0;
+        function record() { document.title = 'TEST_MARKERdraft|' + field.value.length + '|' + actions; }
+        menu.onclick = () => { actions++; record(); };
+        field.oninput = () => { menu.hidden = false; menu.firstElementChild.focus(); record(); };
+        record();
+        </script>
+        """) { chrome, _, _, receipt, _ in
+            let pid = chrome.processIdentifier
+            let (_, number) = try await listedWindow(chrome, initial: "draft|0|0", receipt: receipt)
+            let executor = HandsMacExecutor(liveInput: true)
+            executor.tidies = false
+            let sink = HandsLabHarness.Sink()
+            executor.sink = sink
+            let target = "window:\(number)"
+            executor.receive(["id": "field", "kind": "look", "input": ["target": target] as JSONObject])
+            let outline = try await sink.next().string("outline")
+            try #require(outline.contains("textbox \"Draft\""))
+            let text = String(repeating: "a", count: 100)
+            let plan: JSONObject = ["target": target, "intent": "Edit a draft", "pace": "fast",
+                                    "finish": "none", "failure_context": "full", "steps": [["do": "type", "text": text]]]
+            executor.receive(["id": "type", "kind": "run", "plan_id": "draft", "approval": "builtin", "plan": plan])
+            let reply = try await sink.next()
+            inspectMenu(executor, pid: pid, reply: reply)
+            let context = reply.string("context")
+            #expect(reply.string("reason") == "focus_elsewhere")
+            #expect(context.contains("Menu source:") && context.contains("partial edit"))
+            #expect(!context.contains("Fresh refs:") && !context.contains("Private option"))
+            let fields = receipt().split(separator: "|")
+            try #require(fields.count == 3)
+            let length = try #require(Int(fields[1]))
+            #expect(length > 0 && length < text.count && fields[2].hasPrefix("0"))
+        }
+    }
+
     /// A native context menu may consume commands while Chrome still
     /// reports focus in the editor underneath it.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
                        ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
-          .timeLimit(.minutes(1)), arguments: ["native", "page", "retained"])
+          .timeLimit(.minutes(1)), arguments: ["native", "page", "retained", "manual"])
     func contextMenuKeepsInputOutOfTheDraftUntilEscape(_ kind: String) async throws {
         let start = "0|0||closed"
         try await withChrome(initial: start, html: """
@@ -1045,8 +1088,19 @@ struct HandsBrowserInputTests {
                 #expect(!context.contains("Fresh refs:") && !context.contains("Sample option"))
                 try await check("1|0||")
             }
-            let escape = try await run(["do": "key", "key": "Escape"])
-            try #require((escape["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+            if kind == "manual" {
+                // A separate input while the executor has no active plan.
+                let down = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true))
+                let up = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: false))
+                try #require(NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
+                try #require(HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true)
+                down.postToPid(pid)
+                up.postToPid(pid)
+                try await check("1|0||closed")
+            } else {
+                let escape = try await run(["do": "key", "key": "Escape"])
+                try #require((escape["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+            }
             try #require(HandsAX.focusedElement(pid: pid).map { CFEqual(field, $0) } == true)
             let retained = kind == "retained"
             try await check(retained ? "1|0||open" : "1|0||closed")

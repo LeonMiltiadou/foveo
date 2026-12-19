@@ -56,7 +56,7 @@ if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
             let page = folder.appendingPathComponent("sample.html")
             try """
             <!doctype html><title>Sample</title>
-            <form aria-label="Sample request">
+            <form id="request" aria-label="Sample request">
               <label>Quantity <input value="1"></label>
               <button>Record sample</button>
             </form>
@@ -68,14 +68,27 @@ if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
                 const name = location.hash === '#sibling' ? 'Sibling' : 'Sample';
                 document.title = [name, change, clicks, submits].join('|');
               }
-              form.onclick = event => { if (event.target.tagName === 'BUTTON') { clicks++; record(); } };
+              const button = form.querySelector('button');
+              if ('\(mode)' === 'linked') {
+                button.setAttribute('form', form.id);
+                form.after(button);
+              }
+              if ('\(mode)' === 'reveal') {
+                button.style.cssText = 'position:absolute;top:calc(100vh - 6px);left:20px;height:40px';
+                addEventListener('scroll', () => {
+                  if (change !== 'away' || scrollY === 0) return;
+                  field.value = '7';
+                  change = 'scrolled';
+                  record();
+                });
+              }
+              document.onclick = event => { if (event.target.tagName === 'BUTTON') { clicks++; record(); } };
               form.onsubmit = event => { event.preventDefault(); submits++; record(); };
               field.onfocus = () => { armed = true; };
               window.onblur = () => {
                 if (!armed || change !== 'ready') return;
-                if ('\(mode)' === 'form') field.value = '7';
+                if (['form', 'linked'].includes('\(mode)')) field.value = '7';
                 if ('\(mode)' === 'replace') {
-                  const button = form.querySelector('button');
                   button.replaceWith(button.cloneNode(true));
                 }
                 change = 'away';
@@ -97,12 +110,14 @@ if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
         }
         HandsLabHarness.readerActivity = { point in
             // A navigation key in a disposable reader, while the cursor is over the bar.
-            for down in [true, false] {
-                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: down) else { return }
+            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: false) else { return false }
+            for event in [down, up] {
                 event.flags = []
                 event.location = point
                 event.post(tap: .cghidEventTap)
             }
+            return true
         }
         HandsLabHarness.clickTestPanel = { panel, point in
             guard panel.isVisible, !panel.ignoresMouseEvents,
