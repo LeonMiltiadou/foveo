@@ -47,7 +47,8 @@ struct HandsFileTests {
             print("Keyboard guard", ["a menu", "selection", "field", "already sent", "during typing", "same window", "focus moved",
                                      "starting window", "different identities", "before the step", "before dispatch", "did not settle", "partial edit",
                                      "address suggestions updating", "native or unresolved", "notification", "accessibility",
-                                     "ownership is unreadable", "field is unavailable", "different editor", "address or caret", "input changed"]
+                                     "address window", "focused editor is unreadable", "ownership is unreadable", "field is unavailable",
+                                     "different editor", "address or caret", "input changed"]
                 .filter { detail.localizedCaseInsensitiveContains($0) })
         }
     }
@@ -729,6 +730,11 @@ struct HandsFileTests {
         """
         let answer = try await client.compare(goal, address: address, browser: "window:\(browserID)", reader: "window:\(readingID)")
         print("Order comparison", answer.uncertain ?? "compared", "pending visible", pendingSeen)
+        // A replayed suffix can still load the right file with a different
+        // fragment. Require the exact destination before either filter action.
+        let first = String((observed.first ?? "").prefix(while: { !$0.isWhitespace }))
+        let arrived = first == "Orders|false|0|0|#" + (ambiguous ? "ambiguous" : "pending")
+        #expect(arrived)
         let intermediate = observed.contains { $0.hasPrefix("Orders|true|1|0|") }
         #expect(intermediate && pendingSeen)
         #expect(!tabCounts.isEmpty && tabCounts.allSatisfy { $0 == 2 })

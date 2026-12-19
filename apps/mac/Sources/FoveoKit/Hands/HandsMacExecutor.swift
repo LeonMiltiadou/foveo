@@ -5726,8 +5726,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             result.verification = "dispatch_only"
             return result
         }
-        var observing = false
-        let end = ProcessInfo.processInfo.systemUptime + 0.15
+        // An AX request can itself take 250 ms to time out. Start the
+        // observation budget only once we know a fresh read is needed.
+        var observationEnd: TimeInterval?
         repeat {
             let node = HandsAX.node(element)
             let focus = keyboardFocus(bound)
@@ -5735,11 +5736,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 focus.map { CFEqual(element, $0) } == true && !HandsGuard.secureInputOn
             // A notification can arrive between characters. On uncertainty,
             // consult the direct menu list too, even before the notification.
-            if !escape, let menu = keyboardMenu(bound, observedOnly: ready && !observing) {
+            if !escape, let menu = keyboardMenu(bound, observedOnly: ready && observationEnd == nil) {
                 // Safari can publish a toolbar scroll area before its list.
                 // Wait only inside this edit, with no input, until the same
                 // surface is positively passive or has been destroyed.
-                guard !observing, partial, ready, let toolbar, let surface = menu.updatingAddress else { return stopped(menu) }
+                guard observationEnd == nil, partial, ready, let toolbar, let surface = menu.updatingAddress else { return stopped(menu) }
+                let end = ProcessInfo.processInfo.systemUptime + 0.15
+                observationEnd = end
                 repeat {
                     guard gate.isRunning, !gate.recentInput, gate.inputStamp == toolbar.stamp,
                           gate.observe().pauses == toolbar.pauses, !HandsGuard.secureInputOn,
@@ -5752,7 +5755,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     if state == .passive { break }
                 } while true
                 // Recheck the full menu list, focus, exact text and caret.
-                observing = true
                 continue
             }
             guard gate.isRunning else { return stopped(focusFailure(bound)) }
@@ -5760,13 +5762,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return stopped(focusFailure(bound, "Input changed during the address edit."))
             }
             if ready {
-                if observing, let toolbar {
+                if observationEnd != nil, let toolbar {
                     guard let node, node.focused, Self.browserToolbar(node, bundle: bound.bundle), toolbar.matches(element),
                           keyboardFocus(bound).map({ CFEqual($0, element) }) == true, !HandsGuard.secureInputOn else {
                         return stopped(focusFailure(bound, "The address or caret could not be verified."))
                     }
                     if let menu = keyboardMenu(bound) { return stopped(menu) }
-                    guard gate.isRunning, gate.inputStamp == toolbar.stamp, gate.observe().pauses == toolbar.pauses else {
+                    guard gate.isRunning, !gate.recentInput, gate.inputStamp == toolbar.stamp, gate.observe().pauses == toolbar.pauses else {
                         return stopped(focusFailure(bound, "Input changed during the address edit."))
                     }
                 }
@@ -5776,14 +5778,26 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // of a different owner. Never wait through an observed change,
             // a disabled field, a menu, or an interruption. No key is replayed.
             guard partial, toolbar != nil, node?.secure != true, node?.refuses != true,
-                  focus.map({ CFEqual($0, element) }) ?? true, !HandsGuard.secureInputOn,
-                  keyboardWindow(bound), HandsAX.focusedElement(pid: bound.pid).map({ CFEqual($0, element) }) == true,
-                  ProcessInfo.processInfo.systemUptime < end else {
+                  focus.map({ CFEqual($0, element) }) ?? true, !HandsGuard.secureInputOn else {
                 let issue = focus.map { CFEqual($0, element) ? "The field is unavailable." : "A different editor has focus." }
                     ?? "Keyboard ownership is unreadable."
                 return stopped(focusFailure(bound, issue))
             }
-            observing = true
+            guard keyboardWindow(bound) else {
+                return stopped(focusFailure(bound, "The address window could not be verified."))
+            }
+            guard let owner = HandsAX.focusedElement(pid: bound.pid) else {
+                return stopped(focusFailure(bound, "The focused editor is unreadable."))
+            }
+            guard CFEqual(owner, element) else {
+                return stopped(focusFailure(bound, "A different editor has focus."))
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            let end = observationEnd ?? (now + 0.15)
+            guard now < end else {
+                return stopped(focusFailure(bound, "The address field did not settle."))
+            }
+            observationEnd = end
             Thread.sleep(forTimeInterval: 0.025)
         } while true
     }
