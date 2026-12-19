@@ -871,8 +871,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard let found = usable.first(where: { $0.pid == front }) ?? usable.first else { throw Failure(code: "no_window") }
             info = found
         }
-        // Hard stops before anything comes forward.
-        if let stop = HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
+        // Use the same application identity for the safety checks and the
+        // keyboard route. A fresh lookup can omit the bundle during navigation.
+        let initialApp = NSRunningApplication(processIdentifier: info.pid)
+        let initialBundle = initialApp?.bundleIdentifier ?? ""
+        if let stop = HandsGuard.stop(bundle: initialBundle, own: info.pid == getpid(), window: info.id,
+                                      title: info.title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
         // A window the session tucked away comes back before anything else (a preview never moves anything).
         let parked = desktop.window(info.id).flatMap { $0.pid == info.pid && $0.tidy ? $0 : nil }
         if reading, !bringForward, let state = parked?.parked, !info.onScreen {
@@ -933,16 +937,23 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             throw Failure(code: "other_space")
         }
-        if let stop = HandsGuard.stop(pid: info.pid, window: info.id, title: title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
+        let app = NSRunningApplication(processIdentifier: info.pid)
+        let currentBundle = app?.bundleIdentifier ?? ""
+        guard initialApp?.isTerminated != true, app?.isTerminated != true,
+              initialBundle.isEmpty || currentBundle.isEmpty || currentBundle == initialBundle else {
+            throw Failure(code: "window_changed")
+        }
+        let bundle = currentBundle.isEmpty ? initialBundle : currentBundle
+        if let stop = HandsGuard.stop(bundle: bundle, own: info.pid == getpid(), window: info.id,
+                                      title: title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
         if !info.onScreen, bringForward {
             _ = activateWindow(pid: info.pid, window: info.id, element: element, allowed: allowed)
         }
         if bringForward, desktop.window(info.id)?.parked != nil, windowIsVisible(info.id, pid: info.pid) {
             desktop.shown(info.id)
         }
-        let app = NSRunningApplication(processIdentifier: info.pid)
         return Bound(id: info.id, pid: info.pid, window: element, app: app?.localizedName ?? info.app,
-                     bundle: app?.bundleIdentifier ?? "", title: title)
+                     bundle: bundle, title: title)
     }
 
     private func windowIsVisible(_ id: CGWindowID, pid: pid_t) -> Bool {
@@ -3883,22 +3894,26 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         // Establish uniqueness on the original page before the press. A ref
         // still identifies a specific duplicate, but never a replacement for it.
+        let grade = HandsTargets.grader(["role": node.role, "name": node.name, "match": "exact"])
+        let pageChoice = page != nil && grade != nil && ["checkbox", "switch"].contains(node.role)
         func matching(_ page: AXUIElement) -> (matches: [HandsNode], partial: Bool) {
             var matches = [HandsNode]()
             var seen = Set<HandsRefs.AXElementKey>()
             let partial = HandsAX.walk(page, budget: 0.18, strict: true, includeOffscreen: true) { item, depth, _ in
                 guard matches.count < 2, seen.insert(.init(element: item.element)).inserted else { return false }
                 if depth > 0, item.axRole == "AXWebArea" { return false }
-                if item.role == node.role, item.name == node.name { matches.append(item) }
+                if grade?(item) == .exact { matches.append(item) }
                 return true
             }
             return (matches, partial)
         }
-        let canVerifyReplacement: Bool
-        if let page, !node.name.isEmpty, ["checkbox", "switch"].contains(node.role) {
+        var uniqueBefore = false
+        var duplicateBefore = false
+        if pageChoice, let page {
             let before = matching(page)
-            canVerifyReplacement = !before.partial && before.matches.count == 1 && CFEqual(before.matches[0].element, node.element)
-        } else { canVerifyReplacement = false }
+            duplicateBefore = before.matches.count > 1
+            uniqueBefore = !before.partial && before.matches.count == 1 && CFEqual(before.matches[0].element, node.element)
+        }
 
         guard let fresh = currentChoice(node, in: bound), fresh.checked == node.checked, uninterrupted() else {
             return changed("The control, its state or focus changed before the press.", sent: false)
@@ -3921,24 +3936,31 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // A browser may publish the role without a checked value. An explicit
         // press can still be dispatched once, but disappearance is not proof.
         let sent = Outcome(effect: "sent", verification: "dispatch_only")
-        if !canVerifyReplacement, let current = currentChoice(node, in: bound) {
+        // An explicitly addressed duplicate can only vouch for itself.
+        // An incomplete search is never evidence that this is such a ref.
+        if !pageChoice || duplicateBefore, let current = currentChoice(node, in: bound) {
             guard let desired, let checked = current.checked else { return sent }
             return checked == desired ? Outcome(effect: "confirmed", evidence: "checked_changed")
                 : Outcome(effect: "noop", stop: "noop")
         }
-        guard let page, canVerifyReplacement, HandsAX.isInside(page, bound.window) else {
+        guard let page, pageChoice, !duplicateBefore, HandsAX.isInside(page, bound.window) else {
             return changed("The original control disappeared or no longer has a unique identity in this document.", sent: true)
         }
-        // Chrome may report the old checkbox as checked while publishing
-        // its replacements. Require a stable, unique page match across two
-        // complete observations, even if the original object still answers.
+        // The old checkbox can answer AX reads while Chrome publishes the
+        // new tree. Give a still-live original more time to be replaced.
+        // App-wide notifications can extend the wait up to the cap, but
+        // only observations of this page can confirm or refute the change.
         var previous: HandsNode?
-        for attempt in 0..<4 {
-            if attempt > 0 { settle.wait(quiet: 0.065, cap: 0.12) }
+        for attempt in 0..<5 {
+            if attempt > 0 {
+                let original = previous.map { CFEqual($0.element, node.element) } == true
+                settle.wait(quiet: original ? 0.2 : 0.08, cap: 0.25)
+            }
             guard uninterrupted(), HandsAX.isInside(page, bound.window) else { break }
             let after = matching(page)
             if after.matches.count > 1 { return changed("More than one control now has that name and role.", sent: true) }
             guard !after.partial, let one = after.matches.first, one.fingerprint == node.fingerprint,
+                  uniqueBefore || CFEqual(one.element, node.element),
                   let owner = Self.webArea(of: one.element), CFEqual(owner, page),
                   let verified = currentChoice(one, in: bound), uninterrupted() else {
                 previous = nil
@@ -5047,9 +5069,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard owns(node.element, in: bound) else { return focusFailure(bound) }
             if bound.panel == nil, !HandsWindows.sheetElements(of: bound.window).isEmpty { return Outcome(status: "failed", stop: "dialog") }
         }
-        if let node, ["fill", "select_text", "focus", "type"].contains(verb), Self.inWebArea(node.element) {
+        func revealForAction(_ node: HandsNode) -> Outcome? {
             let shown = reveal(node, in: bound, settle: settle, quiet: settleTime)
-            guard shown.status == "ok" else { return shown }
+            // Scrolling can change the approved form or remove the control.
+            // Report that before suggesting another scroll. Preserve takeover
+            // and interruption results, and never retry the action.
+            if shown.stop == "not_visible", let failure = checkApproval() { return failure }
+            return shown.status == "ok" ? nil : shown
+        }
+        if let node, ["fill", "select_text", "focus", "type"].contains(verb), Self.inWebArea(node.element) {
+            if let failure = revealForAction(node) { return failure }
             guard gate.isRunning, let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
                   !fresh.secure, !fresh.refuses else { return Outcome(status: "failed", stop: "target_changed") }
         }
@@ -5131,8 +5160,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let web = Self.inWebArea(node.element)
             let pauses = gate.observe().pauses
             if web {
-                let shown = reveal(node, in: bound, settle: settle, quiet: settleTime)
-                guard shown.status == "ok" else { return shown }
+                if let failure = revealForAction(node) { return failure }
                 guard let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
                       !fresh.secure, !fresh.refuses, gate.observe().pauses == pauses else {
                     return Outcome(status: "failed", stop: "target_changed")
@@ -5715,8 +5743,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             result.verification = "dispatch_only"
             return result
         }
-        var observing = false
-        let end = ProcessInfo.processInfo.systemUptime + 0.15
+        // An AX request can itself take 250 ms to time out. Start the
+        // observation budget only once we know a fresh read is needed.
+        var observationEnd: TimeInterval?
         repeat {
             let node = HandsAX.node(element)
             let focus = keyboardFocus(bound)
@@ -5724,11 +5753,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 focus.map { CFEqual(element, $0) } == true && !HandsGuard.secureInputOn
             // A notification can arrive between characters. On uncertainty,
             // consult the direct menu list too, even before the notification.
-            if !escape, let menu = keyboardMenu(bound, observedOnly: ready && !observing) {
+            if !escape, let menu = keyboardMenu(bound, observedOnly: ready && observationEnd == nil) {
                 // Safari can publish a toolbar scroll area before its list.
                 // Wait only inside this edit, with no input, until the same
                 // surface is positively passive or has been destroyed.
-                guard !observing, partial, ready, let toolbar, let surface = menu.updatingAddress else { return stopped(menu) }
+                guard observationEnd == nil, partial, ready, let toolbar, let surface = menu.updatingAddress else { return stopped(menu) }
+                let end = ProcessInfo.processInfo.systemUptime + 0.15
+                observationEnd = end
                 repeat {
                     guard gate.isRunning, !gate.recentInput, gate.inputStamp == toolbar.stamp,
                           gate.observe().pauses == toolbar.pauses, !HandsGuard.secureInputOn,
@@ -5741,7 +5772,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     if state == .passive { break }
                 } while true
                 // Recheck the full menu list, focus, exact text and caret.
-                observing = true
                 continue
             }
             guard gate.isRunning else { return stopped(focusFailure(bound)) }
@@ -5749,13 +5779,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return stopped(focusFailure(bound, "Input changed during the address edit."))
             }
             if ready {
-                if observing, let toolbar {
+                if observationEnd != nil, let toolbar {
                     guard let node, node.focused, Self.browserToolbar(node, bundle: bound.bundle), toolbar.matches(element),
                           keyboardFocus(bound).map({ CFEqual($0, element) }) == true, !HandsGuard.secureInputOn else {
                         return stopped(focusFailure(bound, "The address or caret could not be verified."))
                     }
                     if let menu = keyboardMenu(bound) { return stopped(menu) }
-                    guard gate.isRunning, gate.inputStamp == toolbar.stamp, gate.observe().pauses == toolbar.pauses else {
+                    guard gate.isRunning, !gate.recentInput, gate.inputStamp == toolbar.stamp, gate.observe().pauses == toolbar.pauses else {
                         return stopped(focusFailure(bound, "Input changed during the address edit."))
                     }
                 }
@@ -5765,14 +5795,26 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // of a different owner. Never wait through an observed change,
             // a disabled field, a menu, or an interruption. No key is replayed.
             guard partial, toolbar != nil, node?.secure != true, node?.refuses != true,
-                  focus.map({ CFEqual($0, element) }) ?? true, !HandsGuard.secureInputOn,
-                  keyboardWindow(bound), HandsAX.focusedElement(pid: bound.pid).map({ CFEqual($0, element) }) == true,
-                  ProcessInfo.processInfo.systemUptime < end else {
+                  focus.map({ CFEqual($0, element) }) ?? true, !HandsGuard.secureInputOn else {
                 let issue = focus.map { CFEqual($0, element) ? "The field is unavailable." : "A different editor has focus." }
                     ?? "Keyboard ownership is unreadable."
                 return stopped(focusFailure(bound, issue))
             }
-            observing = true
+            guard keyboardWindow(bound) else {
+                return stopped(focusFailure(bound, "The address window could not be verified."))
+            }
+            guard let owner = HandsAX.focusedElement(pid: bound.pid) else {
+                return stopped(focusFailure(bound, "The focused editor is unreadable."))
+            }
+            guard CFEqual(owner, element) else {
+                return stopped(focusFailure(bound, "A different editor has focus."))
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            let end = observationEnd ?? (now + 0.15)
+            guard now < end else {
+                return stopped(focusFailure(bound, "The address field did not settle."))
+            }
+            observationEnd = end
             Thread.sleep(forTimeInterval: 0.025)
         } while true
     }

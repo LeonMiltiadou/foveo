@@ -47,7 +47,8 @@ struct HandsFileTests {
             print("Keyboard guard", ["a menu", "selection", "field", "already sent", "during typing", "same window", "focus moved",
                                      "starting window", "different identities", "before the step", "before dispatch", "did not settle", "partial edit",
                                      "address suggestions updating", "native or unresolved", "notification", "accessibility",
-                                     "ownership is unreadable", "field is unavailable", "different editor", "address or caret", "input changed"]
+                                     "address window", "focused editor is unreadable", "ownership is unreadable", "field is unavailable",
+                                     "different editor", "address or caret", "input changed"]
                 .filter { detail.localizedCaseInsensitiveContains($0) })
         }
     }
@@ -467,7 +468,10 @@ struct HandsFileTests {
         // Navigate again with a real submit button in the document behind the toolbar.
         let edit = try await run(window, [key("Meta+l"), key("ArrowRight"), ["do": "type", "text": "#pending"]])
         inspectAddressOwner("fragment")
-        try #require(receipt(edit).string("status") == "ok")
+        let receipts = (edit["steps"] as? [JSONObject]) ?? []
+        print("Address edit", receipts.map { [$0.string("status"), $0.string("reason"), $0.string("verification")] })
+        try #require(receipts.count == 3 && receipts.allSatisfy { $0.string("status") == "ok" })
+        #expect(receipts.first?.string("verification") == "dispatch_only")
         let destination = HandsAX.focusedElement(pid: pid).flatMap { HandsAX.string($0, kAXValueAttribute) }
         let expectedAddress = page.absoluteString + "#pending"
         let correct = destination == expectedAddress || destination.map { "http://" + $0 == expectedAddress } == true
@@ -529,14 +533,15 @@ struct HandsFileTests {
         #expect(Array(records().dropFirst()) == expected)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["stock", "ambiguous", "full", "full-ambiguous", "full-delayed-ambiguous"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["stock", "ambiguous", "full", "full-ambiguous",
+                                               "full-delayed-ambiguous", "full-retained-ambiguous", "full-sibling"])
     func replacedBrowserFilter(_ mode: String) async throws {
         let ambiguous = mode.hasSuffix("ambiguous")
         let folder = try fixture()
         defer { try? files.removeItem(at: folder) }
         let page = try ordersPage(in: folder)
         var url = URLComponents(url: page, resolvingAgainstBaseURL: false)
-        url?.fragment = mode == "full-delayed-ambiguous" ? "delayed-ambiguous" : (ambiguous ? "ambiguous" : "pending")
+        url?.fragment = mode.hasPrefix("full-") ? String(mode.dropFirst(5)) : (ambiguous ? "ambiguous" : "pending")
         let chrome = try HandsBrowserInputTests.launchChrome(folder: folder, page: try #require(url?.url), fullTree: mode.hasPrefix("full"))
         defer {
             if chrome.isRunning { chrome.terminate() }
@@ -549,6 +554,28 @@ struct HandsFileTests {
             return HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|false|0|0|") == true
         }
         let window = try #require(HandsAX.focusedWindow(pid: pid))
+        var sibling: AXUIElement?
+        func tick(_ other: AXUIElement, changes: Int) -> Int? {
+            guard let title = HandsAX.string(other, kAXTitleAttribute), title.hasPrefix("Status|\(changes)|"),
+                  let index = title.lastIndex(of: "|") else { return nil }
+            return Int(title[title.index(after: index)...].prefix(while: { $0.isNumber }))
+        }
+        if mode == "full-sibling" {
+            let original = try #require(HandsAX.windowID(window))
+            _ = try await look(window)
+            try await run(window, [["do": "press", "target": ["role": "button", "name": "Open status window"]]])
+            try await wait("separate updating status window") {
+                sibling = HandsWindows.respondingWindows(pid)?.first { other in
+                    guard let id = HandsAX.windowID(other), id != original else { return false }
+                    return tick(other, changes: 0) != nil
+                }
+                return sibling != nil
+            }
+            try #require(AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success)
+            try await wait("orders window in front") {
+                HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true
+            }
+        }
         let lines = try await look(window)
         let filter = lines.first { $0.contains("checkbox") && $0.contains("Pending only") }
         let line = try #require(filter)
@@ -563,6 +590,8 @@ struct HandsFileTests {
         }
         let readable = line.contains(" unchecked")
         if mode.hasPrefix("full") { try #require(readable) }
+        let before = sibling.flatMap { tick($0, changes: 0) }
+        if sibling != nil { try #require(before != nil) }
         let result: JSONObject
         if readable {
             result = try await run(window, [["do": "toggle", "target": try ref(line), "on": true]],
@@ -582,6 +611,14 @@ struct HandsFileTests {
         }
         try await wait("one change without a submission") {
             HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|true|1|0|") == true
+        }
+        if let sibling, let before {
+            try await wait("status window still updating after the change") {
+                guard let after = tick(sibling, changes: 1) else { return false }
+                return after > before + 1
+            }
+            let front = HandsAX.focusedWindow(pid: pid).map { CFEqual($0, window) } == true
+            #expect(front)
         }
         let step = try #require((result["steps"] as? [JSONObject])?.first)
         if ambiguous {
@@ -696,6 +733,11 @@ struct HandsFileTests {
         """
         let answer = try await client.compare(goal, address: address, browser: "window:\(browserID)", reader: "window:\(readingID)")
         print("Order comparison", answer.uncertain ?? "compared", "pending visible", pendingSeen)
+        // A replayed suffix can still load the right file with a different
+        // fragment. Require the exact destination before either filter action.
+        let first = String((observed.first ?? "").prefix(while: { !$0.isWhitespace }))
+        let arrived = first == "Orders|false|0|0|#" + (ambiguous ? "ambiguous" : "pending")
+        #expect(arrived)
         let intermediate = observed.contains { $0.hasPrefix("Orders|true|1|0|") }
         #expect(intermediate && pendingSeen)
         #expect(!tabCounts.isEmpty && tabCounts.allSatisfy { $0 == 2 })

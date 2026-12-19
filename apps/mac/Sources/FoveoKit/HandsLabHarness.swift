@@ -2326,7 +2326,7 @@ package enum HandsLabHarness {
     /// The bar, gate, executor and foreground transfer are production code.
     @MainActor
     private static func hostedQuestion(_ mode: String) async throws -> JSONObject {
-        guard ["allow", "move", "replace", "form", "linked", "reveal", "scroll-activity",
+        guard ["allow", "move", "replace", "form", "linked", "reveal", "reveal-hidden", "scroll-activity",
                                              "tab", "activity", "other", "minimized", "expire", "stop",
                "app", "app-activity", "app-other"].contains(mode),
               let launch = questionBrowser, let click = clickTestPanel else { throw Missing() }
@@ -2379,6 +2379,18 @@ package enum HandsLabHarness {
             HandsAX.string(browser, kAXTitleAttribute)?.hasPrefix("Sibling|ready|0|0") == true
         }
         guard at("ready|0|0") else { return ["error": "page"] }
+        if mode == "tab" {
+            // The first title can appear while Chrome is still opening its
+            // other tab. Establish both documents before opening the reader.
+            func readyPair() -> Bool {
+                let strip = tabs()
+                return strip.count == 2 &&
+                    strip.contains { $0.selected && $0.name.hasPrefix("Sample|ready|0|0") } &&
+                    strip.contains { !$0.selected && $0.name.hasPrefix("Sibling|ready|0|0") }
+            }
+            try await waitFor(5) { readyPair() }
+            guard readyPair() else { return ["error": "initial tabs"] }
+        }
         // The reader must be a different app from both Chrome and the bar.
         let file = folder.appendingPathComponent("Reading.txt")
         try "Sample text".write(to: file, atomically: true, encoding: .utf8)
@@ -2396,7 +2408,15 @@ package enum HandsLabHarness {
         func readingNow() -> Bool {
             reader.isActive && HandsAX.focusedWindow(pid: readerPID).map { CFEqual($0, reading) } == true
         }
-        guard readingNow() else { return ["error": "reader"] }
+        // An active app may still be publishing its first document window.
+        func readerReady() -> Bool {
+            guard readingNow(), NSWorkspace.shared.frontmostApplication?.processIdentifier == readerPID,
+                  let number = HandsAX.windowID(reading),
+                  HandsAX.string(reading, kAXSubroleAttribute) == "AXStandardWindow" else { return false }
+            return HandsWindows.list().contains { $0.id == number && $0.pid == readerPID && $0.onScreen }
+        }
+        try await waitFor { readerReady() }
+        guard readerReady() else { return ["error": "reader"] }
         let service = HandsService(directory: folder, liveInput: true)
         let executor = service.executor
         executor.tidies = false
@@ -2415,7 +2435,12 @@ package enum HandsLabHarness {
         }
         defer { if appQuestion { calculators().forEach { _ = $0.terminate() } } }
         var steps = [JSONObject]()
-        if mode == "move" { steps.append(["do": "key", "key": "Meta+l"]) }
+        if mode == "move" {
+            // Keep the dispatch-only shortcut in the approval history, but
+            // close the address suggestions before looking for the form.
+            steps.append(["do": "key", "key": "Meta+l"])
+            steps.append(["do": "key", "key": "Escape"])
+        }
         steps.append(["do": "focus", "target": target("textbox", "Quantity")])
         steps.append(appQuestion ? ["do": "open", "app": "Calculator"]
                      : ["do": "press", "target": target("button", "Record sample")])
@@ -2522,7 +2547,12 @@ package enum HandsLabHarness {
         }
         if result["error"] != nil {
             executor.receive(cancel)
-            result["result"] = try await sink.next().string("reason")
+            let stopped = try await sink.next()
+            result["result"] = stopped.string("reason")
+            result["steps"] = (stopped["steps"] as? [JSONObject])?.map { $0.string("status") }.joined(separator: ",")
+            let detail = stopped.string("context")
+            result["switch"] = ["different identities", "starting window", "same window", "before the step"]
+                .filter { detail.localizedCaseInsensitiveContains($0) }.joined(separator: ",")
             return result
         }
         let reply = try await sink.next()
@@ -2531,8 +2561,8 @@ package enum HandsLabHarness {
         result["reason"] = reply.string("reason")
         result["activity"] = executor.gate.inputStamp != stamp
         result["once"] = at("away|1|1")
-        if mode == "reveal" {
-            result["untouched"] = at("scrolled|0|0")
+        if mode == "reveal" || mode == "reveal-hidden" {
+            result["untouched"] = at(mode == "reveal" ? "scrolled|0|0" : "hidden|0|0")
         } else if mode == "tab" {
             let strip = tabs()
             result["untouched"] = siblingActive() && strip.count == 2 &&

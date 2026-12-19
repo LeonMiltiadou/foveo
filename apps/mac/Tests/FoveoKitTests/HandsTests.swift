@@ -417,7 +417,7 @@ struct HandsTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
                        ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
-          .timeLimit(.minutes(1)), arguments: ["allow", "move", "replace", "form", "linked", "reveal", "scroll-activity",
+          .timeLimit(.minutes(1)), arguments: ["allow", "move", "replace", "form", "linked", "reveal", "reveal-hidden", "scroll-activity",
                                              "tab", "activity", "other", "minimized", "expire", "stop",
                                              "app", "app-activity", "app-other"])
     func clickTheQuestionOnARealForm(_ mode: String) async throws {
