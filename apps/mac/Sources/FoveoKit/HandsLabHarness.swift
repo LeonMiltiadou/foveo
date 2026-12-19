@@ -797,6 +797,7 @@ package enum HandsLabHarness {
         try await front(first, a)
         let saveKey: JSONObject = ["do": "key", "key": "Meta+S"]
         let saving = try await run("save_upper", [saveKey])
+        out["save_status"] = saving.string("status")
         out["save_scope"] = firstStep(saving).string("verification")
         out["save_effect"] = firstStep(saving).string("effect")
         out["saved"] = try? String(contentsOf: saved, encoding: .utf8)

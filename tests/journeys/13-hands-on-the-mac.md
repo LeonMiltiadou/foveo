@@ -98,3 +98,13 @@ In the Mac CI lab, preview a button in one document. Look at a second window and
 ## Calculator without a text field
 
 On the Mac CI runner only, start a fresh system Calculator. Target its exact window. Send the digit 1 as a key, type 23+4, then send Enter. Read the actual display separately and require 127. Try typing 45w and verify that the rejected expression leaves the display untouched. Never retry an uncertain press.
+
+### Native file outcomes on a fresh hosted Mac
+
+Use a disposable folder and no browser extension. Run the built executor with live input. Keep all documents, names and contents synthetic. Let the apps perform every action. Use a separate observer to read the directory, file identities and bytes.
+
+1. Open a seed document in TextEdit. Create a new document with Command-N. Check that the returned window number belongs to the new document. Put Finder in front, explicitly target the new document, then type a unique line. Verify the seed and Finder stayed unchanged. Repeat with a focus change while an approval is pending. Hands must leave the new foreground window alone.
+2. Open Save. Inspect both compact and expanded sheets, with enough files to truncate the listing. Locate the name, Save and Cancel from a normal look. Fill the filename and save into the disposable directory. Reopen the result independently and compare the entire text. Count the files. Repeat with Cancel, then Escape. Neither should create a file. Try a ref from a dismissed sheet on a second document and check both documents for stray edits.
+3. Put two files with different contents side by side in Finder list view. Choose the first by ref and approve Duplicate once. Expect exactly one new file with the same bytes and a different file identity. Compare both originals. Try again with no selection, then change the selection while approval is pending. Neither should create a copy.
+4. Rename from the inline field by filling its ref, then in a fresh fixture with Return, Select All and typing. Check the draft before committing. After Return, confirm the editor has gone, the old path is absent, the full new name includes the intended extension and the contents match. Cancel another rename with Escape. Check every other path and file again.
+5. Compare the bar with the plan result, the agent reply and compact status. A dispatched shortcut alone should report unconfirmed. Tell the person what remains uncertain and inspect the actual destination. Never repeat an action to find out if it worked. End the session and check the exact starting window or the explanation for leaving focus alone.

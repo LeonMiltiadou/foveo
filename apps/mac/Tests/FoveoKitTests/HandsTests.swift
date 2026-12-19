@@ -817,10 +817,10 @@ struct HandsTests {
         #expect(keys.string("key_step_reason") == "would_replace_selection", "\(keys)")
         #expect(keys["text_kept"] as? Bool == true)
         // A stroke on a canvas that changed nothing readable is sent, never confirmed.
-        #expect(keys.string("stroke_status") == "done" && keys.string("stroke_effect") == "sent", "\(keys)")
+        #expect(keys.string("stroke_status") == "unconfirmed" && keys.string("stroke_effect") == "sent", "\(keys)")
         #expect(keys["stroke_evidence"] as? Bool == false)
         // A click_at says what was under the point.
-        #expect(keys.string("click_status") == "done" && keys.string("click_effect") == "sent", "\(keys)")
+        #expect(keys.string("click_status") == "unconfirmed" && keys.string("click_effect") == "sent", "\(keys)")
         #expect(keys.string("click_hit_role") == "button" && keys.string("click_hit_name") == "Save", "\(keys)")
     }
 
@@ -839,8 +839,9 @@ struct HandsTests {
         #expect(docs.string("typed_scope") == "editor_only" && docs.string("draft_scope") == "editor_only", "\(docs)")
         #expect(docs["draft_kept"] as? Bool == true && docs["readback"] as? Bool == true, "\(docs)")
         #expect(docs.string("select_evidence") == "selection_changed", "\(docs)")
+        #expect(docs.string("save_status") == "unconfirmed")
         #expect(docs.string("save_scope") == "dispatch_only" && docs.string("save_effect") == "sent", "\(docs)")
-        #expect(docs.string("move_status") == "done" && docs.string("move_effect") == "sent", "\(docs)")
+        #expect(docs.string("move_status") == "unconfirmed" && docs.string("move_effect") == "sent", "\(docs)")
         #expect(docs.string("move_scope") == "focus_moved" && docs["move_disk"] as? Bool == true, "\(docs)")
         #expect(docs["next_status"] as? [String] == ["ok", "not_run"] && docs.string("next_reason") == "focus_elsewhere", "\(docs)")
         #expect(docs["save_count"] as? Int == 2, "\(docs)")

@@ -475,6 +475,43 @@ struct HandsBrowserInputTests {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)))
+    func nativeBrowserControls() async throws {
+        let start = "false|10|2026-03-04"
+        try await withChrome(initial: start, html: """
+        <!doctype html><meta charset="utf-8">
+        <input type="radio" aria-label="Express" id="delivery">
+        <input type="range" min="0" max="100" step="1" value="10" aria-label="Volume" id="volume">
+        <input type="date" value="2026-03-04" aria-label="Departure" id="departure">
+        <canvas aria-label="Note pad" width="36" height="28"></canvas>
+        <script>
+        function record() {
+          document.title = 'TEST_MARKER' + [delivery.checked, volume.value, departure.value].join('|');
+          requestAnimationFrame(record);
+        }
+        record();
+        </script>
+        """) { chrome, executor, sink, receipt, check in
+            let (window, id) = try await listedWindow(chrome, initial: start, receipt: receipt)
+            routeInput(chrome, window: window, executor: executor, receipt: receipt)
+            let target = "window:\(id)"
+            executor.receive(["id": "inspect", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
+            let outline = try await sink.next().string("outline")
+            #expect(outline.components(separatedBy: "\n").contains { $0.contains("Note pad") && $0.contains("window_pt=") })
+            let steps: [JSONObject] = [
+                ["do": "press", "target": ["role": "radio", "name": "Express"]],
+                ["do": "fill", "target": ["role": "slider", "name": "Volume"], "text": "62"],
+                ["do": "fill", "target": ["role": "date", "name": "Departure"], "text": "2027-05-16"]
+            ]
+            executor.receive(["id": "form", "kind": "run", "plan_id": "form", "approval": "builtin", "ask": [Int](),
+                              "plan": ["target": target, "intent": "Edit the form", "finish": "none", "steps": steps] as JSONObject])
+            let result = try await sink.next()
+            print("Native controls", result.string("status"), result.string("reason"), receipt())
+            try await check("true|62|2027-05-16")
+        }
+    }
+
     /// Restrict native test input to this exact disposable browser and page.
     private func routeInput(_ chrome: Process, window: AXUIElement, executor: HandsMacExecutor,
                             pointer: Bool = false, wheel: Bool = false, receipt: @escaping () -> String) {

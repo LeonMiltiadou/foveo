@@ -256,7 +256,7 @@ export function previewVerdict(verdict: Verdict | undefined, steps: readonly Pre
 
 // ---------- state ----------
 
-const TERMINAL = new Set<PlanStatus>(['done', 'stopped', 'stopped_by_user', 'denied', 'error', 'previewed']);
+const TERMINAL = new Set<PlanStatus>(['done', 'unconfirmed', 'stopped', 'stopped_by_user', 'denied', 'error', 'previewed']);
 const POLL_PARK_MS = HANDS_RULES.limits.pollParkMs;
 const EXECUTOR_STALE_MS = POLL_PARK_MS + 10_000;
 const COMMAND_TIMEOUT_MS = 10_000;
@@ -1218,13 +1218,21 @@ export class HandsHub {
       }, RUN_TIMEOUT_MS) as z.output<typeof RunResultSchema>;
       for (const step of result.steps) plan.steps[step.i - 1] = step;
       plan.context = result.context;
-      if (plan.stopping !== 'stop' && plan.input.proof === (result.status === 'done' ? 'final' : 'on_stop')) {
+      if (plan.stopping !== 'stop' && plan.input.proof === (['done', 'unconfirmed'].includes(result.status) ? 'final' : 'on_stop')) {
         this.lastProof = { id: plan.plan_id, fields: result.image
           ? { image: result.image, image_meta: result.image_meta }
           : { proof_error: result.proof_error ?? 'The executor returned no picture.' } };
       }
-      const status = plan.stopping === 'stop' && !['stopped_by_user', 'error'].includes(result.status) ? 'stopped' : result.status;
-      this.finish(plan, status, result.reason);
+      let status = plan.stopping === 'stop' && !['stopped_by_user', 'error'].includes(result.status) ? 'stopped' : result.status;
+      // Preserve the limits of older executor receipts, even on a cached retry.
+      if (status === 'done' && plan.input.steps.some((step, index) => {
+        const receipt = plan.steps[index];
+        if (receipt.effect === 'sent') return true;
+        if (plan.binding?.surface !== 'mac' || HANDS_RULES.verbTiers[step.do] === 'read') return false;
+        return receipt.status !== 'ok' || ['dispatch_only', 'focus_moved', 'component_only'].includes(receipt.verification ?? '') ||
+          HANDS_RULES.uncertainEffects.some((effect) => effect === receipt.effect);
+      })) status = 'unconfirmed';
+      this.finish(plan, status, status === 'unconfirmed' ? 'effect_unconfirmed' : result.reason);
     } catch (error) {
       // A restart or a lost executor kills the plan. A step already started stays unknown, never replayed.
       const code = error instanceof HandsError ? error.code : 'executor_error';

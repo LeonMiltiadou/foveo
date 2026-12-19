@@ -91,7 +91,7 @@ enum HandsAX {
 
     static let interactive: Set<String> = [
         "button", "link", "textbox", "searchbox", "checkbox", "switch", "radio", "combobox", "slider", "tab",
-        "menuitem", "spinbutton", "row", "cell", "disclosure", "colorwell",
+        "menuitem", "spinbutton", "date", "row", "cell", "disclosure", "colorwell",
     ]
     static let context: Set<String> = ["window", "dialog", "toolbar", "tablist", "group", "list", "table", "tree", "heading", "menu", "document"]
 
@@ -155,6 +155,7 @@ enum HandsAX {
         case "AXSecureTextField": return "textbox"
         case "AXTextArea": return "textbox"
         case "AXLink": return "link"
+        case "AXDateField", "AXDateTimeArea": return "date"
         case "AXSlider": return "slider"
         case "AXIncrementor": return "spinbutton"
         case "AXMenuItem", "AXMenuBarItem": return "menuitem"
@@ -174,7 +175,7 @@ enum HandsAX {
         case "AXHeading": return "heading"
         case "AXWebArea": return "document"
         case "AXStaticText": return "text"
-        case "AXImage": return "img"
+        case "AXImage", "AXCanvas": return "img"
         default: return ""
         }
     }
@@ -606,8 +607,11 @@ final class HandsRefs {
         guard let seen = fingerprints[gen]?[number] else {
             // Its look was let go: the same element, alive and saying what that look saw it say, is still that
             // control. Anything else (renamed since, or a look too old to remember) is stale.
-            // The current look already lists it under its own ref: that look's record stands, and this ref is stale.
-            guard fingerprints[gen] == nil, fingerprints[generation]?[number] == nil, let then = archived[gen]?[number],
+            // A newer look can repeat the identical control. Never overwrite
+            // a conflicting identity or revive a control observed to have changed.
+            guard fingerprints[gen] == nil, let then = archived[gen]?[number],
+                  !fingerprints.values.contains(where: { $0[number].map { $0 != then } == true }),
+                  !archived.contains(where: { $0.key > gen && $0.value[number].map { $0 != then } == true }),
                   let node = read(element), node.fingerprint == then else {
                 return .failure(.staleRef)
             }

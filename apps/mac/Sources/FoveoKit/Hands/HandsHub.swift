@@ -267,7 +267,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
     }
 
-    private static let terminal: Set<String> = ["done", "stopped", "stopped_by_user", "denied", "error", "previewed"]
+    private static let terminal: Set<String> = ["done", "unconfirmed", "stopped", "stopped_by_user", "denied", "error", "previewed"]
 
     static func newId(_ prefix: String) -> String { "\(prefix)_\((try? randomHex(6)) ?? UUID().uuidString.prefix(12).lowercased())" }
 
@@ -1215,14 +1215,18 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     if let i = step["i"] as? Int, i >= 1, i <= plan.steps.count { plan.steps[i - 1] = step }
                 }
                 plan.context = run["context"] as? String
-                if plan.stopping != "stop", plan.input.string("proof") == (run.string("status") == "done" ? "final" : "on_stop") {
+                if plan.stopping != "stop", plan.input.string("proof") == (["done", "unconfirmed"].contains(run.string("status")) ? "final" : "on_stop") {
                     var proof = run.filter { ["image", "image_meta", "proof_error"].contains($0.key) }
                     if proof["image"] == nil, proof["proof_error"] == nil { proof["proof_error"] = "The executor returned no picture." }
                     self.lastProof = (plan.planId, proof)
                 }
-                let status = run.string("status")
+                var status = run.string("status")
+                // An older executor can report completion after only sending input.
+                if status == "done", zip(plan.inputSteps, plan.steps).contains(where: {
+                    HandsRules.unconfirmed($0.0, result: $0.1, mac: plan.binding?.string("surface") == "mac")
+                }) { status = "unconfirmed" }
                 let final = plan.stopping == "stop" && !["stopped_by_user", "error"].contains(status) ? "stopped" : status
-                self.finish(plan, final, run["reason"] as? String)
+                self.finish(plan, final, final == "unconfirmed" ? "effect_unconfirmed" : run["reason"] as? String)
             case .failure(let error):
                 // A restart or a lost executor kills the plan. A step already started stays unknown, never replayed.
                 self.finish(plan, plan.stopping == "stop" ? "stopped" : "error", error.code)

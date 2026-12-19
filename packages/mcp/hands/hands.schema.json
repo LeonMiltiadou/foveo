@@ -4,7 +4,7 @@
   "title": "Foveo Hands protocol",
   "description": "The one source for Hands: MCP tools, the closed step grammar, refs, targets, risk tiers, the local driver routes and the executor channel. scripts/generate-hands.mjs turns it into TypeScript (zod), the extension's step union and Swift. Edit this file, then run npm run hands.",
   "x-protocol": 1,
-  "x-capabilities": ["look", "plans", "preview", "plan_hash", "stop", "events", "decisions", "request_id", "driver_only", "session", "tidy", "select_text", "match", "image_space", "failure_context", "menu"],
+  "x-capabilities": ["look", "plans", "preview", "plan_hash", "stop", "events", "decisions", "request_id", "driver_only", "session", "tidy", "select_text", "match", "image_space", "failure_context", "menu", "unconfirmed"],
   "x-scopes": {
     "hands:read": "Status, look and the event stream",
     "hands:run": "Plans and stop",
@@ -13,6 +13,7 @@
   },
   "x-rules": {
     "tierOrder": ["read", "navigate", "write", "submit", "blocked"],
+    "uncertainEffects": ["sent", "unverified"],
     "verbTiers": {
       "press": "write",
       "menu": "submit",
@@ -106,7 +107,7 @@
     {
       "name": "hands_run",
       "title": "Run a short plan",
-      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Open Mac apps with an open step so Hands can tidy new windows. Reuse targets. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. Use the latest look or proof picture for image coordinates. After opening a target, get a picture before pointing at pixels. An effect of \"sent\" means real pointer or key input went out without confirmation. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. While waiting, use hands_look or preview for independent work. Check status before another run. On paused_by_user wait for the person.",
+      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Open Mac apps with an open step so Hands can tidy new windows. Reuse targets. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. Use the latest look or proof picture for image coordinates. After opening a target, get a picture before pointing at pixels. An effect of \"sent\" means real pointer or key input went out without confirmation. An unconfirmed result is terminal with ok false. Tell the person what is unproven. Check the actual outcome before continuing and never replay uncertain input. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. While waiting, use hands_look or preview for independent work. Check status before another run. On paused_by_user wait for the person.",
       "input": "RunInput",
       "scope": "hands:run"
     },
@@ -164,12 +165,12 @@
     },
     "PlanStatus": {
       "type": "string",
-      "enum": ["previewed", "waiting", "running", "paused", "stopping", "done", "stopped", "paused_by_user", "stopped_by_user", "denied", "error"]
+      "enum": ["previewed", "waiting", "running", "paused", "stopping", "done", "unconfirmed", "stopped", "paused_by_user", "stopped_by_user", "denied", "error"]
     },
     "FinalStatus": {
-      "description": "How an executor ends a run. Pauses are reported as events; the plan stays active until one of these.",
+      "description": "How an executor ends a run. unconfirmed means input may have taken effect. Verify independently before acting again. Pauses are reported as events; the plan stays active until one of these.",
       "type": "string",
-      "enum": ["done", "stopped", "stopped_by_user", "denied", "error"]
+      "enum": ["done", "unconfirmed", "stopped", "stopped_by_user", "denied", "error"]
     },
     "StepStatus": {
       "type": "string",
@@ -188,7 +189,7 @@
     "Evidence": {
       "description": "What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction.",
       "type": "string",
-      "enum": ["value_changed", "focus_changed", "title_changed", "window_opened", "sheet_opened", "element_created_in_path", "element_gone", "checked_changed", "window_closed", "selection_changed", "display_changed", "target_visible", "scroll_changed"]
+      "enum": ["value_changed", "focus_changed", "title_changed", "window_opened", "sheet_opened", "menu_opened", "element_created_in_path", "element_gone", "checked_changed", "window_closed", "selection_changed", "display_changed", "target_visible", "scroll_changed"]
     },
     "Hit": {
       "description": "What a pointer step landed on, read just before it pressed.",
@@ -988,6 +989,7 @@
         "started_at": { "type": "string", "maxLength": 40 },
         "agent_windows": { "type": "integer", "minimum": 0 },
         "hidden": { "type": "integer", "minimum": 0, "description": "Windows of the session the end tucked away" },
+        "return_reason": { "type": "string", "maxLength": 200, "description": "Why the original Mac window could not be confirmed at session end" },
         "returned": { "type": "boolean", "description": "True only if the exact window active before Mac work is frontmost at session end" }
       },
       "required": ["state"],
