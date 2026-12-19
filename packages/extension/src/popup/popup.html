@@ -14,12 +14,12 @@
         <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><path d="M6 21V13Q6 6 13 6H21M43 6H51Q58 6 58 13V21M58 43V51Q58 58 51 58H43M21 58H13Q6 58 6 51V43"/><circle cx="32" cy="32" r="13" class="ring"/><circle cx="32" cy="32" r="10.5" class="dot"/></svg>
         <h1>Foveo</h1>
       </div>
-      <button id="back-btn" type="button" hidden>
+      <button id="back-btn" type="button" aria-label="Back" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-        <span id="back-label">Connect an agent</span>
       </button>
+      <h1 id="settings-heading" hidden>Settings</h1>
       <span class="chip" role="status"><i id="status-dot"></i><span id="status-badge">Checking…</span></span>
-      <button id="settings-btn" type="button" aria-label="Connections" title="Connections">
+      <button id="settings-btn" type="button" aria-label="Settings and shortcuts" title="Settings and shortcuts">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
       </button>
     </header>
@@ -48,6 +48,7 @@
     </div>
 
     <section id="config" hidden>
+      <p class="settings-links"><button id="manage-shortcuts" class="linkbtn" type="button">Keyboard shortcuts</button> <a href="https://usefoveo.com/#install" target="_blank" rel="noopener noreferrer">Setup guide ↗</a></p>
       <div id="current" class="cur" hidden>
         <span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M15 10a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg></span>
         <span class="mt"><b id="current-name">Foveo hub</b><span id="current-sub">Connected on this device</span></span>
@@ -59,7 +60,7 @@
         <label class="switch" title="Hands"><input id="hands-switch" type="checkbox" role="switch" aria-label="Hands" /><i></i></label>
       </div>
       <p id="hands-note" class="hands-note" role="status" hidden></p>
-      <p id="setup-copy" class="intro">Pins go straight to your agent. Copy keeps working either way.</p>
+      <p id="setup-copy" class="intro"></p>
       <div id="setup" class="opts">
         <details id="opt-mac" name="connect">
           <summary><span class="tile"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><span class="mt"><b>Mac app <span class="rec">Easiest</span></b><span>One click from Foveo for Mac</span></span><svg class="cv" viewBox="0 0 24 24" aria-hidden="true"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"/></svg></summary>
@@ -105,7 +106,6 @@
           <div id="save-feedback" role="status"></div>
         </form>
       </details>
-      <p class="setup-foot"><button id="manage-shortcuts" class="linkbtn" type="button">Keyboard shortcuts</button> · <a href="https://usefoveo.com/#install" target="_blank" rel="noopener noreferrer">Setup guide ↗</a></p>
     </section>
 
     <footer id="foot">

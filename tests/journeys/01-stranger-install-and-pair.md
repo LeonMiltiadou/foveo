@@ -16,8 +16,10 @@ You are a developer who just discovered Foveo. You have never configured it befo
    - With an HTTP page active, open the Chrome toolbar popup.
    - Take a screenshot.
    - Check for **Not connected**, the coral **Start Pin Mode** button and **Works now with Copy**.
-   - Open the gear and use **Keyboard shortcuts**. In Chrome assign an unused shortcut to **Toggle Foveo overlay**. Return to the page and check the popup shows the exact assignment. Clear it in Chrome and reopen the popup. Neither the button nor the toolbar title should advertise a key. Start Pin Mode using the button and copy a note before pairing.
-   - Finish pinning, reopen the popup and click **Connect an agent**. Check **Mac app** on a Mac, **CLI setup** with `npx foveo init` and a Copy button, **Cursor** with both Cursor and VS Code buttons, and the setup guide link. Open **Advanced** and verify **Pair & connect** fits without scrolling. Choose **Use token instead** and verify **Save & test** fits too. Check **Show** and **Hide** with a dummy value. Close the popup.
+   - You only want Copy. Find and change your shortcut without connecting an agent. Start with the keyboard and record any label that makes setup sound required.
+   - Check the gear's tooltip and accessible name are **Settings and shortcuts**. Press Enter. Expect a **Settings** heading, focus on **Back**, and collapsed agent setup. One Tab should reach **Keyboard shortcuts**. Escape should return focus to the gear. Repeat and press Enter on **Keyboard shortcuts**. Confirm Chrome opens `chrome://extensions/shortcuts`.
+   - In Chrome assign an unused shortcut to **Toggle Foveo overlay**. Return to the page and check the popup shows the exact assignment. Clear it in Chrome and reopen the popup. Neither the button nor the toolbar title should advertise a key. Start Pin Mode using the button and copy a note before pairing.
+   - Finish pinning, reopen the popup and choose **Connect an agent**. Verify the recommended setup instructions expand automatically. Activate **Back** from the keyboard, check focus returns to the connection link, then reopen it. Check **Mac app** on a Mac, **CLI setup** with `npx foveo init` and a Copy button, **Cursor** with both Cursor and VS Code buttons, and the setup guide link. Open **Advanced** and verify **Pair & connect** fits without scrolling. Choose **Use token instead** and verify **Save & test** fits too. Check **Show** and **Hide** with a dummy value. Close the popup.
 2. **Run universal `init`:**
    - Preview with `init --dry-run`, then run `init --no-skill --no-pair` on the isolated port. Check that neither creates a skill.
    - Run `node packages/mcp/dist/cli.js init --local --no-open --port <PORT>` inside the isolated `HOME` and `FOVEO_DIR`.
@@ -37,7 +39,7 @@ You are a developer who just discovered Foveo. You have never configured it befo
 5. **Confirm the connection in the popup:**
    - Reopen the toolbar popup and take a screenshot.
    - Verify the chip says **Hub ready** with a dot and the main view shows no setup choices.
-   - Open settings from the gear. Check the current connection row and **Disconnect** (it asks twice and turns red only on the second press). Open **Advanced** and check the Bridge URL matches `http://127.0.0.1:<PORT>` and the code field is empty.
+   - Repeat the keyboard route to Chrome’s shortcuts with the hub connected. Check the same heading and shortcut position, no scrolling and no second pairing. Return to the regular page, reopen the gear and check the current connection row and **Disconnect** (it asks twice and turns red only on the second press). Open **Advanced** and check the Bridge URL matches `http://127.0.0.1:<PORT>` and the code field is empty.
    - Choose **Use token instead**. The token field should stay empty even when you click **Show**. Confirm the chip still says **Hub ready** without pasting anything.
 
 6. **Check a real upgrade in a second disposable profile.**

@@ -9,7 +9,7 @@ const backBtn = document.getElementById('back-btn') as HTMLButtonElement;
 const settingsBtn = document.getElementById('settings-btn') as HTMLButtonElement;
 const mainView = document.getElementById('main-view')!;
 const configSection = document.getElementById('config')!;
-const backLabel = document.getElementById('back-label')!;
+const settingsHeading = document.getElementById('settings-heading')!;
 const statusBadge = document.getElementById('status-badge') as HTMLSpanElement;
 const statusChip = statusBadge.parentElement!;
 const toggleBtn = document.getElementById('toggle-btn') as HTMLButtonElement;
@@ -51,7 +51,7 @@ const handsStop = document.getElementById('hands-stop') as HTMLButtonElement;
 interface HandsView { enabled: boolean; connected: boolean; hubOff?: boolean; error?: string; plan?: { intent: string; step: number; total: number; mode: string } }
 let hands: HandsView | undefined;
 let lastStatus: BridgeHealthResult['status'] | undefined;
-let settingsOpen = false;
+let settingsSource: HTMLButtonElement | undefined;
 let healthRequest = 0;
 let checkingHealth = false;
 const tailscale = document.getElementById('tailscale')!;
@@ -217,11 +217,11 @@ function renderReceipts(rows: Receipt[]) {
 
 function syncView(): void {
   const connected = lastStatus === 'connected';
-  const inConfig = settingsOpen;
+  const inConfig = Boolean(settingsSource);
   app.classList.toggle('is-settings', inConfig);
   brand.hidden = inConfig;
   backBtn.hidden = !inConfig;
-  backLabel.textContent = connected ? 'Connections' : 'Connect an agent';
+  settingsHeading.hidden = !inConfig;
   settingsBtn.hidden = inConfig;
   mainView.hidden = inConfig;
   configSection.hidden = !inConfig;
@@ -230,27 +230,31 @@ function syncView(): void {
   // A notice (such as an Off the hub has not heard yet) stays in view even while the hub is unreachable.
   handsBox.hidden = !hands || (!connected && !hands.enabled && !hands.error);
   handsNote.hidden = handsBox.hidden || !handsNote.textContent;
-  setupCopy.textContent = connected ? 'Add another agent:' : 'Pins go straight to your agent. Copy keeps working either way.';
+  setupCopy.textContent = connected ? 'Add another agent' : 'Copy works without an agent. Connect one to send pins directly.';
 }
 
-function openSettings(moveFocus = false): void {
-  settingsOpen = true;
+function openSettings(source = settingsBtn): void {
+  const moveFocus = source.matches(':focus-visible');
+  settingsSource = source;
   connection.open = false;
   disarm();
-  if (!optMac.open && !optCli.open) (mac ? optMac : optCli).open = lastStatus !== 'connected';
+  // Only an explicit connection request should expand pairing instructions.
+  document.querySelectorAll<HTMLDetailsElement>('#setup details[open]').forEach(option => { option.open = false; });
+  if (source === connectLink) (mac ? optMac : optCli).open = true;
   syncView();
   if (moveFocus) backBtn.focus({ preventScroll: true });
 }
 
 function closeSettings(moveFocus = false): void {
-  if (!settingsOpen) return;
-  settingsOpen = false;
+  if (!settingsSource) return;
+  const source = settingsSource;
+  settingsSource = undefined;
   connection.open = false;
   tokenInput.type = 'password';
   revealBtn.textContent = 'Show';
   disarm();
   syncView();
-  if (moveFocus && !settingsBtn.hidden) settingsBtn.focus({ preventScroll: true });
+  if (moveFocus) (source.hidden ? settingsBtn : source).focus({ preventScroll: true });
 }
 
 function disarm(): void {
@@ -371,7 +375,7 @@ async function setHands(enabled: boolean): Promise<void> {
     const next = await chrome.runtime.sendMessage({ type: 'HANDS_SET', enabled }) as HandsView | undefined;
     if (next) renderHands(next);
     // The switch on the main view hides with Hands off; a notice about that Off shows in Settings.
-    if (next && !next.enabled && next.error && !settingsOpen) openSettings();
+    if (next && !next.enabled && next.error && !settingsSource) openSettings();
   } finally {
     handsSwitch.disabled = false;
     handsLiveSwitch.disabled = false;
@@ -427,7 +431,7 @@ async function init(): Promise<void> {
   if (location.hash === '#connect' || Date.now() - asked < 15_000) {
     void chrome.storage.local.remove(OPEN_CONNECT_KEY);
     // Offline keeps the main view: its Retry row is the next step, not pairing again.
-    if (lastStatus === 'unconfigured' || lastStatus === 'unauthorized') openSettings();
+    if (lastStatus === 'unconfigured' || lastStatus === 'unauthorized') openSettings(connectLink);
   }
 }
 
@@ -498,8 +502,8 @@ connection.addEventListener('toggle', () => {
   }
 });
 
-settingsBtn.addEventListener('click', () => openSettings(settingsBtn.matches(':focus-visible')));
-connectLink.addEventListener('click', () => openSettings(connectLink.matches(':focus-visible')));
+settingsBtn.addEventListener('click', () => openSettings());
+connectLink.addEventListener('click', () => openSettings(connectLink));
 retryBtn.addEventListener('click', async () => {
   retryBtn.disabled = true;
   retryBtn.textContent = 'Checking';
@@ -539,7 +543,7 @@ disconnectBtn.addEventListener('click', async () => {
 });
 backBtn.addEventListener('click', () => closeSettings(backBtn.matches(':focus-visible')));
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && settingsOpen && !event.isComposing) {
+  if (event.key === 'Escape' && settingsSource && !event.isComposing) {
     event.preventDefault();
     closeSettings(true);
   }

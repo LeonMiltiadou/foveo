@@ -48,10 +48,25 @@ export async function inspectPopup(cdp: CDPSession, extensionId: string) {
   }
   return {
     evaluate,
+    // Inspect the toolbar's own accessibility tree, including Chrome's computed names.
+    async accessible(role: string, name: string, focused = false) {
+      const { nodes } = await send('Accessibility.getFullAXTree');
+      return nodes.some((node: { role?: { value: string }; name?: { value: string };
+        properties?: { name: string; value: { value: boolean } }[] }) =>
+        node.role?.value === role && node.name?.value === name &&
+        (!focused || node.properties?.some(p => p.name === 'focused' && p.value.value)));
+    },
+    async press(key: 'Tab' | 'Enter' | 'Escape', closesPopup = false) {
+      const windowsVirtualKeyCode = { Tab: 9, Enter: 13, Escape: 27 }[key];
+      const event = { key, code: key, windowsVirtualKeyCode };
+      await send('Input.dispatchKeyEvent', { ...event, type: 'keyDown', text: key === 'Enter' ? '\r' : '' });
+      // Enter can open a Chrome tab and destroy the popup before keyup.
+      if (!closesPopup) await send('Input.dispatchKeyEvent', { ...event, type: 'keyUp' });
+    },
     async fits(name: string) {
       await expect.poll(() => evaluate(`(() => {
         const root = document.documentElement;
-        const fits = [...document.querySelectorAll('button, summary, input, code')].every(el => {
+        const fits = [...document.querySelectorAll('button, summary, input, code, a, h1')].every(el => {
           const r = el.getBoundingClientRect();
           return !el.checkVisibility() || !r.width || (r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight);
         });
