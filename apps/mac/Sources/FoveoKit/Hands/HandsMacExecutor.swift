@@ -2724,7 +2724,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     }
                     guard let focused = keyboardFocus(bound, matching: node == nil || verb == "menu" ? focusIntent : nil,
                                                       afterReturn: waitingForEditor && gate.observe().pauses == initialPauses ? returnRow : nil) else {
-                        return focusFailure(bound)
+                        return focusFailure(bound, "The keyboard destination changed before the step. Check which field is active.")
                     }
                     if verb == "menu", let node {
                         guard let editor = HandsAX.node(focused), !editor.secure, !HandsGuard.secureInputOn else {
@@ -3354,16 +3354,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return false
             }
             guard !partial else { return nil }
-            // Safari hides the buttons for a single page. With two tabs it
-            // publishes the buttons outside the group and rebuilds the group's
-            // children. Require both native counts in the same persistent group.
+            // Safari hides the buttons for a single page. With two tabs the
+            // native buttons are outside the group. The group can contain
+            // just the loaded page even when both buttons remain visible.
             var group: Element?
             if bound.bundle == "com.apple.Safari", groups.count == 1, let strip = groups.first,
                !strip.visibleSubset, !strip.childrenFailed {
                 if members.isEmpty, strip.children.count == 1 {
                     return BrowserTabs(members: [], selected: nil, safariGroup: Element(element: strip.element))
                 }
-                if strip.children.count == members.count { group = Element(element: strip.element) }
+                if members.count == 2, (1...2).contains(strip.children.count) {
+                    group = Element(element: strip.element)
+                }
             }
             guard active.count == 1, let selected = active.first else { return nil }
             return BrowserTabs(members: members, selected: selected, safariGroup: group)
@@ -4833,7 +4835,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "type", "key":
             guard let destination, let current = keyboardFocus(bound), CFEqual(current, destination.focused),
                   owns(destination.target, in: bound), Self.selectedRange(destination.target) == destination.range,
-                  node.map({ CFEqual($0.element, destination.target) }) ?? true else { return focusFailure(bound) }
+                  node.map({ CFEqual($0.element, destination.target) }) ?? true else {
+                return focusFailure(bound, "The field or selection changed before dispatch. Nothing was sent for this step.")
+            }
             let element = destination.target
             if node != nil, !CFEqual(current, element) {
                 guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
@@ -4865,7 +4869,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let chord = HandsRules.chord(key)
             let openingTab = chord == HandsRules.chord("Meta+t")
             let tabKey = Self.webBrowsers.contains(bound.bundle) && (openingTab || chord == HandsRules.chord("Meta+w"))
-            let tabsBefore = tabKey ? BrowserTabs.read(bound) : nil
+            var tabsBefore = tabKey ? BrowserTabs.read(bound) : nil
+            // Re-read an incomplete strip once before dispatch. The first
+            // page can still be attaching its controls after activation.
+            if tabKey, tabsBefore == nil, gate.isRunning, !gate.recentInput, keyboardWindow(bound) {
+                settle.wait(quiet: 0.04, cap: 0.1)
+                tabsBefore = BrowserTabs.read(bound)
+            }
             let range = Self.selectedRange(focusedBefore)
             var before = HandsObserved.read(pid: bound.pid, window: bound.window)
             // The number of windows in the process can change for unrelated reasons.
@@ -4940,19 +4950,27 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
             if Self.webBrowsers.contains(bound.bundle), chord == HandsRules.chord("Meta+l") {
-                // Safari can focus a tab group before publishing the new address
-                // field. Observe the same window, never bring it back or resend.
+                // A new tab can publish a temporary field before its toolbar
+                // settles. Pin the same editor and insertion range across two
+                // reads. Never refocus a window or send the shortcut again.
                 let end = ProcessInfo.processInfo.systemUptime + 0.9
+                var previous: (element: AXUIElement, range: String)?
                 repeat {
                     guard gate.isRunning, !gate.recentInput, keyboardWindow(bound) else { break }
                     if let focus = keyboardFocus(bound), let address = HandsAX.node(focus),
-                       Self.browserChrome(address, bundle: bound.bundle), !address.secure {
-                        var tab = Outcome(effect: "sent", verification: "dispatch_only")
-                        tab.focus = focus
-                        return tab
-                    }
-                    Thread.sleep(forTimeInterval: 0.025)
+                       Self.browserToolbar(address, bundle: bound.bundle), !address.secure, !address.refuses,
+                       let range = Self.selectedRange(focus) {
+                        if let previous, CFEqual(previous.element, focus), previous.range == range {
+                            return Outcome(effect: "sent", verification: "dispatch_only", focus: focus)
+                        }
+                        previous = (focus, range)
+                    } else { previous = nil }
+                    Thread.sleep(forTimeInterval: 0.05)
                 } while ProcessInfo.processInfo.systemUptime < end
+                var moved = focusFailure(bound, "The address shortcut was sent but the toolbar field did not settle. Check the address bar before typing.")
+                moved.effect = "sent"
+                moved.verification = "focus_moved"
+                return moved
             }
             let nextFocus = keyboardFocus(bound)
             if bound.bundle == "com.apple.finder", chord == HandsRules.chord("Meta+2"),

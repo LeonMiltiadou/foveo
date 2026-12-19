@@ -44,7 +44,8 @@ struct HandsFileTests {
     private static func reportGuard(_ result: JSONObject) {
         if result.string("reason") == "focus_elsewhere" {
             let detail = result.string("context")
-            print("Keyboard guard", ["a menu", "selection", "field", "already sent", "during typing", "same window", "focus moved", "starting window", "different identities"]
+            print("Keyboard guard", ["a menu", "selection", "field", "already sent", "during typing", "same window", "focus moved",
+                                     "starting window", "different identities", "before the step", "before dispatch", "did not settle", "partial edit"]
                 .filter { detail.localizedCaseInsensitiveContains($0) })
         }
     }
@@ -276,8 +277,8 @@ struct HandsFileTests {
     /// strip separately, without making tab names part of the test log.
     private func inspectTabs(_ window: AXUIElement, _ phase: String) {
         var roles = [String]()
-        let partial = HandsAX.walk(window, budget: 0.6) { node, _, parents in
-            if node.axRole == "AXWebArea" { return false }
+        let partial = HandsAX.walk(window, budget: 0.6, strict: true, includeOffscreen: true) { node, _, parents in
+            if ["AXWebArea", "AXSheet", "AXMenu", "AXPopover"].contains(node.axRole) { return false }
             if node.role == "tab" || node.role == "tablist" || node.role == "radio" || node.subrole.contains("Tab") {
                 let owner = parents.last?.axRole ?? ""
                 roles.append("\(owner)/\(node.axRole)/\(node.subrole)/\(node.selected)/\(node.children.count)")
@@ -370,7 +371,18 @@ struct HandsFileTests {
                 print("Address container", group.flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
                       toolbar.flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
                       "same id", HandsAX.windowID(entry.menu) == id,
+                      "owner", HandsAX.related(entry.menu, kAXWindowAttribute).map { CFEqual($0, window) } == true,
+                      "subset", image.visibleSubset,
                       "children", image.children.prefix(4).compactMap { HandsAX.string($0, kAXRoleAttribute) })
+                var blockers = Set<String>()
+                let partial = HandsAX.walk(entry.menu, budget: 0.2, maxNodes: 96, strict: true, includeOffscreen: true) { item, _, _ in
+                    if item.focused || item.selected || !item.selectedChildren.isEmpty ||
+                        ["AXMenu", "AXMenuItem", "AXWebArea"].contains(item.axRole) {
+                        blockers.insert(item.axRole)
+                    }
+                    return true
+                }
+                print("Address descendants", "partial", partial, "blocking roles", blockers.sorted())
                 print("Address surface", image.axRole, image.selected, image.focused, image.childrenFailed,
                       HandsAX.belongs(entry.menu, to: window), "same toolbar", same == true,
                       "field", editor?.axRole ?? "none", editor?.focused == true)

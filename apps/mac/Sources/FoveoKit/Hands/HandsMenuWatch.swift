@@ -111,11 +111,18 @@ final class HandsMenuWatch: @unchecked Sendable {
               let toolbar = HandsAX.parent(group), HandsAX.string(toolbar, kAXRoleAttribute) == "AXToolbar",
               let window = HandsAX.focusedWindow(pid: pid),
               let parent = HandsAX.parent(toolbar), CFEqual(parent, window), HandsAX.belongs(element, to: window),
-              let id = HandsAX.windowID(window), HandsAX.windowID(element) == id,
+              let id = HandsAX.windowID(window), HandsAX.pid(element) == pid,
               let field = HandsAX.focusedElement(pid: pid), HandsAX.belongs(field, to: window),
               HandsAX.isInside(field, toolbar), let editor = HandsAX.node(field),
               editor.axRole == "AXTextField", editor.focused, !editor.secure, !editor.refuses else { return false }
-        if surface.axRole == "AXImage" { return surface.children.isEmpty }
+        if surface.axRole == "AXImage" {
+            return surface.children.isEmpty && HandsAX.windowID(element) == id
+        }
+        // The suggestion list can float in a separate backing window. Use
+        // the document ownership and exact toolbar ancestry above. Only a
+        // single list is eligible, never an arbitrary scrollable panel.
+        guard !surface.visibleSubset, surface.children.count == 1, let list = surface.children.first,
+              HandsAX.string(list, kAXRoleAttribute) == "AXList" else { return false }
         // A selected suggestion or a real command menu may consume Return.
         // Leave the notification in place on an incomplete or uncertain read.
         var captures = false
