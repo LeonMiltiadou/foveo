@@ -160,8 +160,8 @@ enum HandsAX {
         case "AXIncrementor": return "spinbutton"
         case "AXMenuItem", "AXMenuBarItem": return "menuitem"
         case "AXMenu": return "menu"
-        case "AXRow": return "row"
-        case "AXCell", "AXLayoutItem": return "cell"
+        case "AXRow", "AXLayoutRow": return "row"
+        case "AXCell", "AXLayoutItem", "AXLayoutCell": return "cell"
         case "AXDisclosureTriangle": return "disclosure"
         case "AXColorWell": return "colorwell"
         case "AXSheet": return "dialog"
@@ -244,7 +244,7 @@ enum HandsAX {
 
     /// A row's first descriptive cell often contains the only name macOS exposes.
     /// Follow only a short chain of passive labels. Never lift an editor value into a name.
-    private static func listLabel(_ children: [AXUIElement]) -> String? {
+    static func listLabel(_ children: [AXUIElement]) -> String? {
         var remaining = 10
         func read(_ items: [AXUIElement], depth: Int) -> String? {
             guard depth < 4 else { return nil }

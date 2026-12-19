@@ -520,8 +520,8 @@ struct HandsBrowserInputTests {
                         _ = AXUIElementIsAttributeSettable(node.element, kAXValueAttribute as CFString, &settable)
                         print("Form field", node.axRole, node.role, node.name, node.valueText ?? "nil",
                               "settable", settable.boolValue, "focused", node.focused,
-                              "limits", HandsAX.attribute(node.element, kAXMinValueAttribute) != nil,
-                              HandsAX.attribute(node.element, kAXMaxValueAttribute) != nil)
+                              "limits", String(describing: HandsAX.attribute(node.element, kAXMinValueAttribute)),
+                              String(describing: HandsAX.attribute(node.element, kAXMaxValueAttribute)))
                         return true
                     }
                 }
@@ -553,6 +553,15 @@ struct HandsBrowserInputTests {
             let lines = try await sink.next().string("outline").components(separatedBy: "\n")
             let buttons = lines.filter { $0.contains("button \"Delete\"") }
             #expect(buttons.count == 3)
+            if buttons.contains(where: { !$0.contains("in row") }) {
+                HandsAX.walk(window, budget: 0.6) { node, _, parents in
+                    if node.role == "button", node.name == "Delete", HandsMacExecutor.inWebArea(node.element) {
+                        print("Button ancestors", parents.suffix(4).map { [$0.axRole, $0.subrole,
+                              HandsAX.string($0.element, "AXARIARole") ?? "", $0.name.isEmpty ? "unnamed" : "named"] })
+                    }
+                    return true
+                }
+            }
             for name in ["Apricot", "Mango", "Peach"] {
                 #expect(buttons.filter { $0.contains("in row") && $0.contains(name) }.count == 1)
             }

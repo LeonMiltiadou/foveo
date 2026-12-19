@@ -1186,8 +1186,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
             }
             if node.role == "button" {
-                if let row = parents.last(where: { $0.role == "row" }), !row.secure, !row.name.isEmpty, row.name != node.name {
-                    text += " in row \"\(HandsAX.escaped(HandsAX.clean(row.name, 50)))\""
+                if let row = parents.last(where: { parent in
+                    parent.role == "row" || ["AXTableRow", "AXLayoutRow"].contains(parent.subrole) ||
+                        (page && parent.role == "group" && HandsAX.string(parent.element, "AXARIARole") == "row")
+                }), !row.secure {
+                    let label = row.name.isEmpty || row.name == node.name ? HandsAX.listLabel(row.children) ?? "" : row.name
+                    if !label.isEmpty, label != node.name {
+                        text += " in row \"\(HandsAX.escaped(HandsAX.clean(label, 50)))\""
+                    }
                 } else if parents.contains(where: { $0.role == "dialog" ||
                     ["AXSystemDialog", "AXApplicationAlertDialog", "AXApplicationDialog", "AXApplicationAlert"].contains($0.subrole)
                 }) {
@@ -1252,7 +1258,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 var first = [String]()
                 var priority = [AXUIElement]()
                 if let panel = bound.panel, CFEqual(overlay, panel.sheet), want == nil {
-                    priority = [panel.field, panel.save, panel.cancel]
+                    priority = panel.location == nil ? [panel.field, panel.save, panel.cancel] : [panel.field]
                     for item in priority {
                         guard let control = HandsAX.node(item) else { continue }
                         first.append("  " + line(control, ref: refs.register(control), focused: CFEqual(item, panel.field),
@@ -1414,6 +1420,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// number of its own), or one of its companions.
     /// A window number that cannot be read proves nothing: then only the element's place in the tree counts.
     private func belongs(_ element: AXUIElement, to bound: Bound) -> Bool {
+        if let panel = bound.panel, CFEqual(element, panel.field) { return panel.current(bound) }
         if let match = isFinderEditor(element, in: bound) { return match }
         let window = HandsAX.windowID(element)
         if window == bound.id { return true }
@@ -1457,7 +1464,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let session = stateLock.withLock { ends }
         var bound = try bind(input["target"] as? String, bringForward: false, reading: input["menu_path"] == nil)
         if input["menu_path"] == nil, input.string("detail") != "image", input["scope"] == nil {
-            bound.panel = Self.onOwner(bound.pid) { SavePanel.read(bound) }
+            let previous = stateLock.withLock { observations[bound.id]?.matching(bound)?.panel }
+            bound.panel = Self.onOwner(bound.pid) { SavePanel.read(bound, previous: previous) }
         }
         noteUse(bound, acting: false)
         report(.looking(app: bound.app, planning: false, agent: agent))
@@ -3313,8 +3321,20 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let save: AXUIElement
         let cancel: AXUIElement
 
-        static func read(_ bound: Bound) -> SavePanel? {
+        var location: AXUIElement?
+
+        static func read(_ bound: Bound, previous: SavePanel?) -> SavePanel? {
             let sheets = HandsWindows.sheetElements(of: bound.window)
+            // Go to Folder has its own focused field. Only a new look at the
+            // single child sheet of the previously identified Save panel may bind it.
+            if let previous, sheets.count == 1, let sheet = sheets.first, CFEqual(sheet, previous.sheet),
+               let child = folderSheet(sheet), HandsAX.pid(child) == bound.pid,
+               let field = HandsAX.focusedElement(pid: bound.pid), HandsAX.isInside(field, child),
+               let node = HandsAX.node(field), ["textbox", "combobox"].contains(node.role),
+               node.focused, !node.secure, !node.refuses {
+                let panel = SavePanel(sheet: sheet, field: field, save: previous.save, cancel: previous.cancel, location: child)
+                return panel.current(bound) ? panel : nil
+            }
             guard sheets.count == 1, let sheet = sheets.first, HandsAX.pid(sheet) == bound.pid,
                   let field = HandsAX.focusedElement(pid: bound.pid), HandsAX.isInside(field, sheet),
                   let node = HandsAX.node(field), node.axRole == "AXTextField", node.role == "textbox",
@@ -3337,18 +3357,33 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             return SavePanel(sheet: sheet, field: field, save: save, cancel: cancel)
         }
 
+        private static func folderSheet(_ sheet: AXUIElement) -> AXUIElement? {
+            let nested = HandsWindows.sheetElements(of: sheet)
+            guard nested.count == 1, let child = nested.first,
+                  HandsWindows.sheetElements(of: child).isEmpty else { return nil }
+            var identified = false
+            HandsAX.walk(child, budget: 0.1, maxNodes: 48) { node, _, _ in
+                let label = node.name.lowercased()
+                if label == "go to folder" || label.hasPrefix("go to the folder") ||
+                    node.identifier.lowercased().contains("gotofolder") { identified = true }
+                return !identified && !["AXTable", "AXScrollArea"].contains(node.axRole)
+            }
+            return identified ? child : nil
+        }
+
         func current(_ bound: Bound) -> Bool {
             let sheets = HandsWindows.sheetElements(of: bound.window)
             guard sheets.count == 1, let now = sheets.first, CFEqual(now, sheet),
                   HandsAX.windowID(bound.window) == bound.id, HandsAX.pid(sheet) == bound.pid,
-                  HandsWindows.sheetElements(of: sheet).isEmpty,
                   let active = HandsAX.focusedWindow(pid: bound.pid),
-                  CFEqual(active, bound.window) || CFEqual(active, sheet),
+                  CFEqual(active, bound.window) || CFEqual(active, sheet) || location.map({ CFEqual(active, $0) }) == true,
                   let owner = HandsAX.focusedElement(pid: bound.pid), CFEqual(owner, field),
-                  HandsAX.isInside(field, sheet), HandsAX.pid(field) == bound.pid,
+                  HandsAX.isInside(field, location ?? sheet), HandsAX.pid(field) == bound.pid,
                   let node = HandsAX.node(field), node.focused, !node.secure, !node.refuses,
-                  HandsAX.isInside(save, sheet), HandsAX.isInside(cancel, sheet) else { return false }
-            return true
+                  HandsAX.isInside(save, sheet), HandsAX.isInside(cancel, sheet),
+                  HandsAX.node(save)?.name == "Save", HandsAX.node(cancel)?.name == "Cancel" else { return false }
+            if let location { return Self.folderSheet(sheet).map { CFEqual($0, location) } == true }
+            return HandsWindows.sheetElements(of: sheet).isEmpty
         }
     }
 
@@ -3431,11 +3466,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func beginRename(_ item: FinderItem, in bound: Bound) -> Outcome {
         let deadline = ProcessInfo.processInfo.systemUptime + 0.6
         repeat {
-            guard gate.isRunning, !gate.recentInput, keyboardWindow(bound) else { break }
-            if let focus = HandsAX.focusedElement(pid: bound.pid), !CFEqual(focus, item.list) {
+            guard gate.isRunning, !gate.recentInput,
+                  !liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid else { break }
+            if keyboardWindow(bound), let focus = HandsAX.focusedElement(pid: bound.pid), !CFEqual(focus, item.list) {
                 let edit = FinderEditor(item: item, field: focus)
                 if edit.current(bound), let value = HandsAX.string(focus, kAXValueAttribute),
-                   value == item.name || (value as NSString).deletingPathExtension == item.name,
+                   !value.isEmpty, value == item.name || (value as NSString).deletingPathExtension == item.name
+                    || (item.name as NSString).deletingPathExtension == value,
                    gate.isRunning, !gate.recentInput {
                     stateLock.withLock { finderEditor = edit }
                     var result = Outcome(effect: "confirmed", evidence: "focus_changed")
@@ -4176,7 +4213,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if let panel = bound.panel {
             guard keyboardWindow(bound), !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
             if verb == "press" {
-                guard let node, HandsAX.isInside(node.element, panel.sheet) else { return Outcome(status: "failed", stop: "dialog") }
+                guard panel.location == nil, let node, HandsAX.isInside(node.element, panel.sheet) else { return Outcome(status: "failed", stop: "dialog") }
             } else if verb == "key", !["Escape", "Enter", "Meta+a", "Meta+Shift+g"].contains(step.string("key")) {
                 return Outcome(status: "failed", stop: "dialog")
             }
@@ -4218,12 +4255,28 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if node.checked == nil {
                     guard let current = currentChoice(node, in: bound), current.role == "radio",
                           gate.isRunning, !gate.recentInput else { return Outcome(status: "failed", stop: "target_changed") }
-                    guard axDone(AXUIElementPerformAction(current.element, kAXPressAction as CFString)) else {
+                    if Self.inWebArea(current.element) {
+                        // Stock Chromium sometimes acknowledges AXPress without
+                        // selecting the radio. Choose one native action up front.
+                        guard canPost, keyboardWindow(bound), !HandsGuard.secureInputOn,
+                              let (code, flags) = HandsSynthetic.parse("Space"),
+                              let down = synthetic.key(code, down: true, flags: flags),
+                              let up = synthetic.key(code, down: false, flags: flags) else { return focusFailure(bound) }
+                        let pauses = gate.observe().pauses
+                        _ = AXUIElementSetAttributeValue(current.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                        settle.wait(quiet: settleTime)
+                        guard let focused = awaitFocus(current.element, bound: bound, settle: settle),
+                              CFEqual(focused, current.element), currentChoice(node, in: bound)?.role == "radio",
+                              readyForInput(focused, bound), !gate.recentInput, gate.observe().pauses == pauses
+                        else { return focusFailure(bound) }
+                        post(down, pid: bound.pid)
+                        post(up, pid: bound.pid)
+                    } else if !axDone(AXUIElementPerformAction(current.element, kAXPressAction as CFString)) {
                         return Outcome(status: "failed", stop: "step_failed")
                     }
                     settle.wait(quiet: settleTime)
                     return currentChoice(node, in: bound)?.checked == true
-                        ? Outcome(effect: "confirmed", evidence: "value_changed") : Outcome(effect: "sent")
+                        ? Outcome(effect: "confirmed", evidence: "checked_changed") : Outcome(effect: "sent")
                 }
                 return perform(["do": "toggle", "on": true], node: node, destination: nil, bound: bound, pace: pace, settle: settle)
             }
@@ -4330,6 +4383,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return focusFailure(bound, "The Finder selection changed. Nothing was sent.")
             }
             guard Self.selectedRange(focusedBefore) == range, readyForInput(focusedBefore, bound) else { return focusFailure(bound) }
+            if key == "Escape", let panel = bound.panel, panel.location == nil {
+                // AppKit can direct a posted Escape to the document behind a remote
+                // panel. Invoke exactly its Cancel button, once, and observe dismissal.
+                guard let cancel = HandsAX.node(panel.cancel), !cancel.refuses,
+                      gate.isRunning, !gate.recentInput, keyboardWindow(bound) else { return focusFailure(bound) }
+                _ = AXUIElementPerformAction(panel.cancel, kAXPressAction as CFString)
+                settle.wait(quiet: settleTime)
+                return HandsWindows.sheetElements(of: bound.window).isEmpty
+                    ? Outcome(effect: "confirmed", evidence: "window_closed")
+                    : Outcome(effect: "sent", verification: "dispatch_only")
+            }
             post(down, pid: bound.pid)
             // A press already sent gets its release, whatever happens in between.
             post(up, pid: bound.pid)
@@ -4339,7 +4403,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if bound.bundle == "com.apple.finder", HandsRules.chord(key) == HandsRules.chord("Meta+d") {
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
-            if bound.panel != nil, key == "Enter" { return Outcome(effect: "sent", verification: "dispatch_only") }
+            if bound.panel != nil, ["Enter", "Meta+Shift+g"].contains(key) {
+                return Outcome(effect: "sent", verification: "dispatch_only")
+            }
             if bound.panel != nil, key == "Escape", HandsWindows.sheetElements(of: bound.window).isEmpty {
                 return Outcome(effect: "confirmed", evidence: "window_closed")
             }
@@ -4348,13 +4414,29 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 stateLock.withLock { finderEditor = nil }
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
+            let chord = HandsRules.chord(key)
+            if Self.webBrowsers.contains(bound.bundle), chord == HandsRules.chord("Meta+t") || chord == HandsRules.chord("Meta+l") {
+                // Safari can focus a tab group before publishing the new address
+                // field. Observe the same window, never bring it back or resend.
+                let end = ProcessInfo.processInfo.systemUptime + 0.9
+                repeat {
+                    guard gate.isRunning, !gate.recentInput, keyboardWindow(bound) else { break }
+                    if let focus = keyboardFocus(bound), let address = HandsAX.node(focus),
+                       Self.browserChrome(address, bundle: bound.bundle), !address.secure {
+                        var tab = Outcome(effect: "sent", verification: "dispatch_only")
+                        tab.focus = focus
+                        return tab
+                    }
+                    Thread.sleep(forTimeInterval: 0.025)
+                } while ProcessInfo.processInfo.systemUptime < end
+            }
             let nextFocus = keyboardFocus(bound)
-            if HandsRules.chord(key) == HandsRules.chord("Meta+t"), Self.webBrowsers.contains(bound.bundle),
-               let nextFocus, let address = HandsAX.node(nextFocus), Self.browserChrome(address, bundle: bound.bundle),
-               !address.secure, !CFEqual(nextFocus, focusedBefore) {
-                var tab = Outcome(effect: "sent", verification: "dispatch_only")
-                tab.focus = nextFocus
-                return tab
+            if bound.bundle == "com.apple.finder", chord == HandsRules.chord("Meta+2"),
+               let nextFocus, let role = HandsAX.string(nextFocus, kAXRoleAttribute),
+               ["AXTable", "AXOutline", "AXList"].contains(role) {
+                var list = Outcome(effect: "sent", verification: "dispatch_only")
+                list.focus = nextFocus
+                return list
             }
             // A Save can replace the editor or move focus. The key has already gone out.
             // Neither a changed title nor a new responder proves persistence on disk.
@@ -4804,16 +4886,23 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let web = Self.inWebArea(element)
         if node.role == "date", web { return fillDate(text, node: node, bound: bound, settle: settle, quiet: quiet) }
         if node.role == "slider" {
+            func limit(_ attribute: String) -> Double? {
+                let raw = HandsAX.attribute(element, attribute)
+                if let string = raw as? String { return Double(string) }
+                return HandsValidator.number(raw)
+            }
             guard let value = Double(text), value.isFinite,
-                  let low = (HandsAX.attribute(element, kAXMinValueAttribute) as? NSNumber)?.doubleValue,
-                  let high = (HandsAX.attribute(element, kAXMaxValueAttribute) as? NSNumber)?.doubleValue,
+                  let low = limit(kAXMinValueAttribute), let high = limit(kAXMaxValueAttribute),
                   low <= value, value <= high, settable(element, kAXValueAttribute),
                   let current = currentChoice(node, in: bound), let before = current.valueText.flatMap(Double.init) else {
                 return Outcome(status: "failed", stop: "not_supported", detail: "Check the slider's range and current value.")
             }
             if before == value { return Outcome(effect: "confirmed") }
             guard gate.isRunning, !gate.recentInput, editableWindow(bound), owns(element, in: bound) else { return focusFailure(bound) }
-            _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, NSNumber(value: value))
+            let requested: CFTypeRef
+            if current.value is String { requested = text as CFString }
+            else { requested = NSNumber(value: value) }
+            _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, requested)
             settle.wait(quiet: quiet)
             guard currentChoice(node, in: bound)?.valueText.flatMap(Double.init) == value else {
                 return Outcome(status: "failed", stop: "fill_unverified", detail: "The slider did not confirm the requested value.")
