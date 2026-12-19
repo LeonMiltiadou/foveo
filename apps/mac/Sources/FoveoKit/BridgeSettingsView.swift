@@ -272,7 +272,7 @@ struct BridgeControls: View {
     }
 
     private var browserSection: some View {
-        let hub = setup.saved == BridgeSettings.defaultURL ? "This Mac" : BrowserLink.address(setup.saved)
+        let hub = setup.usingLocal ? "This Mac" : BrowserLink.address(setup.saved)
         let online = studio.map { $0.destination == setup.saved && $0.online } ?? setup.connected
         let status = browser.status(hub: setup.saved, record: lastBrowserLink, online: online)
         return VStack(alignment: .leading, spacing: 7) {
@@ -296,22 +296,29 @@ struct BridgeControls: View {
                         Spacer(minLength: 0)
                         Button("Check") {
                             let address = setup.saved
-                            checkedDestination = nil
+                            checkedDestination = address
                             Task {
                                 await setup.refresh()
                                 guard setup.connected, address == setup.saved else { return }
                                 await checkBrowser()
-                                if address == setup.saved { checkedDestination = address }
                             }
                         }
                         .buttonStyle(StudioButton(small: true))
                     }
-                    if checkedDestination == setup.saved && (status == .unknown || status == .unavailable) {
-                        Text("Hub reachable. Only the extension can confirm this profile.")
-                            .font(.system(size: 12, weight: .medium))
-                    }
                     Text(status.detail(hub)).font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if checkedDestination == setup.saved {
+                        Hairline()
+                        Text("In the extension, open Settings → Advanced. Compare Bridge URL with this address. If they differ, use Copy to keep your note.")
+                            .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Text(verbatim: BrowserLink.address(setup.saved))
+                                .font(MacChrome.mono).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Button("Hide address") { checkedDestination = nil }
+                                .buttonStyle(.link).font(.system(size: 11))
+                        }
+                    }
                     HStack(spacing: 8) {
                         Button("Pair Browser") { Task { await setup.pairBrowser() } }
                             .buttonStyle(StudioButton(primary: status == .unknown, small: true))
@@ -333,6 +340,7 @@ struct BridgeControls: View {
         .task(id: [setup.saved, lastBrowserLink ?? "", String(setup.connected)]) {
             if studio == nil { await checkBrowser() }
         }
+        .onChange(of: setup.saved) { checkedDestination = nil }
         .onChange(of: status) {
             if status.linked || status == .missing { setup.clearBrowserNotice() }
         }

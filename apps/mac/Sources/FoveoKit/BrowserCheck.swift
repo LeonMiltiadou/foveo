@@ -67,19 +67,19 @@ enum BrowserStatus: Sendable, Equatable {
     }
 
     func detail(_ destination: String) -> String {
-        let verify = "Check that the extension shows \(destination). Send a test pin and look for it in AI Inbox."
+        let verify = "Click Check to compare Hub addresses. If they match, send a test pin and look for it in AI Inbox."
         switch self {
         case .unknown: return "Already paired? " + verify
         case .otherHub(let other): return "Last link was for \(other). " + verify
         case .checking: return "Asking \(destination) about the last link."
-        case .pending: return "The last link for \(destination) is unused. Open it in your browser profile within five minutes."
+        case .pending: return "The last link for \(destination) is unused. Already paired? Click Check to compare Hub addresses."
         case .redeemed: return "A browser used the link for \(destination). Open the extension to check its access."
         case .verified: return "A browser used this link to reach \(destination). Send a test pin to confirm delivery."
         case .sent(let batch, let date):
             return "\(destination) received \(batch) from this link on \(date.formatted(date: .abbreviated, time: .shortened)). Missing a newer pin? Check the Hub in that browser profile."
         case .missing: return "\(destination) no longer recognizes the last link. Check the extension and pair again if it asks."
         case .unavailable: return "No receipt for this link. " + verify
-        case .offline: return "Check your connection to \(destination), then try again. Keep your browser pairing."
+        case .offline: return "Use Copy to keep your note. Check your connection to \(destination) before trying again."
         }
     }
 }

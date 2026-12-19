@@ -195,7 +195,7 @@ struct SetupTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
                        ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
-          .timeLimit(.minutes(1)))
+          .timeLimit(.minutes(2)))
     func browserDeliveryInSettings() async throws {
         Outside.makeInert()
         let inbox = try await TestInbox()
@@ -216,6 +216,16 @@ struct SetupTests {
         await setup.browser.refresh(hub: setup.saved, record: record, client: inbox.client)
         let pending = try connectionLabels(defaults, hub: setup.saved, using: setup, proof: "pending")
         #expect(pending.contains { $0.contains("Waiting for browser") })
+        // Preserve the original receipt while another profile's invitation remains unused.
+        let copied = try TestPreferences.make()
+        defer { copied.remove() }
+        await setup.copyPairLink(defaults: copied.defaults) { _ in true }
+        let unused = try #require(copied.defaults.string(forKey: BrowserLink.key))
+        let legacy = try await inbox.call("pair/create", [:], status: 201)
+        let other = try await TestInbox()
+        defer { other.hub.stop() }
+        let elsewhere = try await other.client.browserLink()
+        let invitations = [link.absoluteString, legacy.string("pairUrl"), elsewhere.url.absoluteString]
         let process = Process()
         process.currentDirectoryURL = DevApp.root.appendingPathComponent("../..").standardizedFileURL
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -226,10 +236,17 @@ struct SetupTests {
         process.standardError = FileHandle.nullDevice
         try process.run()
         defer { if process.isRunning { process.terminate() } }
-        input.fileHandleForWriting.write(Data(link.absoluteString.utf8))
+        input.fileHandleForWriting.write(try JSONEncoder().encode(invitations))
         try input.fileHandleForWriting.close()
-        while process.isRunning { try await Task.sleep(for: .milliseconds(50)) }
+        let until = Date().addingTimeInterval(90)
+        while process.isRunning && Date() < until { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(!process.isRunning)
         try #require(process.terminationStatus == 0)
+        try await verifyBooking(inbox, other: other)
+        await setup.browser.refresh(hub: setup.saved, record: unused, client: inbox.client)
+        #expect(setup.browser.status(hub: setup.saved, record: unused, online: true) == .pending)
+        #expect(setup.browser.status(hub: setup.saved, record: setup.saved, online: true) == .unavailable)
+        setup.clearBrowserNotice()
         let result = try await inbox.tool("get_pins", ["batchId": "#1", "includeScreenshot": true])
         let content = try #require(result["content"] as? [JSONObject])
         let noted = content.contains { $0.string("text").contains("Move the plan button beside its heading") }
@@ -253,6 +270,44 @@ struct SetupTests {
             .frame(width: StudioRail.width - 20)
         let studio = try renderLabels(card, size: CGSize(width: StudioRail.width, height: 150), proof: "studio")
         #expect(studio.joined(separator: " ").contains("Browser pin received"))
+    }
+
+    private func verifyBooking(_ inbox: TestInbox, other: TestInbox) async throws {
+        let expected = try await inbox.client.batches()
+        let elsewhere = try await other.client.batches()
+        #expect(expected.count == 2 && expected.allSatisfy { $0.pinCount == 1 })
+        #expect(elsewhere.isEmpty)
+        let localDevices = try await inbox.call("devices")
+        let otherDevices = try await other.call("devices")
+        #expect((localDevices["devices"] as? [JSONObject])?.count == 2)
+        #expect((otherDevices["devices"] as? [JSONObject])?.count == 1)
+
+        let result = try await inbox.tool("get_pins", ["batchId": "#2", "includeScreenshot": true])
+        let info = try #require(result["structuredContent"] as? JSONObject)
+        let pins = try #require(info["pins"] as? [JSONObject])
+        try #require(pins.count == 1)
+        #expect(pins[0].string("note") == "Show the time zone here")
+        let element = try #require(pins[0]["element"] as? JSONObject)
+        #expect(element.string("selector") == "#choose")
+        #expect(element.string("text") == "Choose a time")
+        let content = try #require(result["content"] as? [JSONObject])
+        let images = content.filter { $0.string("mimeType") == "image/png" }
+        try #require(images.count == 1)
+        let data = try #require(Data(base64Encoded: images[0].string("data")))
+        let png = try #require(NSBitmapImageRep(data: data))
+        try #require(png.pixelsWide >= 800 && png.pixelsHigh >= 500)
+        // The unmarked fixture contains only white, black and blue. Check for the
+        // numbered coral marker at the chosen point on the blue button.
+        var coral = 0
+        for y in 155...181 {
+            for x in 155...181 {
+                let px = x * png.pixelsWide / 1280
+                let py = y * png.pixelsHigh / 820
+                guard let color = png.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) else { continue }
+                if color.redComponent > 0.75 && color.greenComponent < 0.5 && color.blueComponent < 0.5 { coral += 1 }
+            }
+        }
+        #expect(coral > 100)
     }
 
     private func connectionLabels(_ defaults: UserDefaults, hub: String = BridgeSettings.defaultURL,

@@ -1,6 +1,14 @@
 # Keep the browser paired after an update
 
-Goal for an independent check: “I use two Inboxes. Leave my working browser profile paired. Show me which Inbox received my new marked screenshot, and how I can tell whether the other browser finished setup. If you can’t verify something, say so. Don’t forward either pin.”
+Independent goal for an agent
+
+> Check whether my existing Chrome profile points to the same Inbox as the Mac, without pairing again. Tell me what you know before sending. On the booking page mark **Choose a time** with “Show the time zone here” and send it once if the destination matches. Report what actually arrived. If unsure, keep the note unsent and explain how to preserve it.
+
+Give the agent only the goal, the booking page and access to the disposable apps. The automated browser client in the hosted test is scripted. Record a separate agent trial only when an agent actually drives the apps.
+
+## Observer checks
+
+Use two isolated Hubs. Keep a working profile from before the update and a different profile pointed elsewhere, with a copied but unused invitation for the selected Hub. Have an unrelated browser send a pin. Check that the old profile shows no receipt before sending, the unused invitation stays pending, and the unrelated browser keeps its own receipt. A matching address and successful health check establish a destination, not delivery. Inspect both Inboxes independently. Expect a single booking pin on the intended Hub, its note, button target and marked PNG via MCP, no send on mismatch and no additional pairing. Check that the note can still be edited and copied.
 
 Act as someone who already sends web pins to a Hub. Use disposable homes, stores, browser profiles and free loopback ports. Never install over a personal app, use a real profile or open a pairing link outside the test browser. Keep links, codes and tokens out of screenshots and reports.
 
