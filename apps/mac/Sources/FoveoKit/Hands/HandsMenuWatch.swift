@@ -7,10 +7,17 @@ import ApplicationServices
 /// last pressed and when its last step started, so a menu that opened right there, right then, is known to
 /// be the plan's own.
 final class HandsMenuWatch: @unchecked Sendable {
+    struct PageOwner {
+        let window: AXUIElement
+        let page: AXUIElement
+        let tab: AXUIElement?
+    }
+
     struct Opened {
         let menu: AXUIElement
         let pid: pid_t
         let at: Date
+        var owner: PageOwner?
     }
 
     private let lock = NSLock()
@@ -97,6 +104,24 @@ final class HandsMenuWatch: @unchecked Sendable {
         return candidates.filter { entry in
             guard !HandsAX.isGone(entry.menu), let size = HandsAX.size(HandsAX.attribute(entry.menu, kAXSizeAttribute)) else { return false }
             return size.width >= 1 && size.height >= 1 && !addressSuggestions(entry.menu, pid: pid)
+        }
+    }
+
+    func remember(_ owner: PageOwner, for entry: Opened) {
+        lock.withLock {
+            guard let index = opened.firstIndex(where: { $0.at == entry.at && CFEqual($0.menu, entry.menu) }),
+                  opened[index].owner == nil else { return }
+            opened[index].owner = owner
+        }
+    }
+
+    /// A browser can retain the menu object and its old frame after
+    /// dismissal. Never remove a subsequent opening of the same element.
+    @discardableResult
+    func dismissed(_ entry: Opened) -> Bool {
+        lock.withLock {
+            opened.removeAll { $0.at == entry.at && $0.pid == entry.pid && CFEqual($0.menu, entry.menu) }
+            return !opened.contains { CFEqual($0.menu, entry.menu) }
         }
     }
 

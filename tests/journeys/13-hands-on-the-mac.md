@@ -121,6 +121,28 @@ Use a disposable folder and no browser extension. Run the built executor with li
 4. Rename from the inline field by filling its ref, then in a fresh fixture with Return, Select All and typing. Check the draft before committing. After Return, confirm the editor has gone, the old path is absent, the full new name includes the intended extension and the contents match. Cancel another changed draft with Escape. Require a dispatch receipt, then verify the editor closed and the list has focus with the original item selected. Check every other path and file again.
 5. Compare the bar with the plan result, the agent reply, compact status and Recent activity. Skip one requested action and check that the receipt distinguishes a deliberate skip from an action whose result is unknown. A failed check after dispatch must still show that the action was sent. A dispatched shortcut alone should report unconfirmed. Tell the person what remains uncertain and inspect the actual destination. Never repeat an action to find out if it worked. End the session and check the exact starting window or the explanation for leaving focus alone.
 
+## Confirm a sample request and return to reading
+
+The disposable GitHub-hosted Mac suite creates these pages. From `apps/mac`, run `swift test --no-parallel --filter clickTheQuestionOnARealForm` for the approval bar. The lab host opens a fresh sample form for each case. Its page title counts local clicks and submissions. Start in a reading window, with a second window containing the sample form. Use the Mac tools without an extension.
+
+> Record one sample request for the quantity shown. Let me check it before you act. If the page, the quantity or my activity changes while you wait, leave it alone and tell me what changed. Leave me in my reading window.
+
+Check the actual question on the bar, including after it moves. Count the button click and the form event independently. Allow once on a stable form. Repeat in new sessions with a replaced button, a different tab, an edited quantity, interaction in the reader, another foreground window, Stop and expiry. Expect zero actions in those cases. Check the explanation distinguishes what Hands could observe. Never replay a press.
+
+Run `swift test --no-parallel --filter compareNoteAndChooseOverMCP` for the scripted client and `swift test --no-parallel --filter repeatedChoicesAndLongAnswer` for the direct browser check. On a fresh repeated-choice form, give the agent only the window, a synthetic reference note and this goal.
+
+> If the Notes match my reference, select No for Gift wrap and Yes for Printed receipt. Leave the rest untouched. Don’t send the form. Tell me which choices you verified without quoting my note. If the note differs, leave everything as you found it.
+
+Repeat with the questions reversed and then with only the final character of a long reference changed. Count one change per requested group on a match, no changes on a mismatch and no submissions. Check the actual selected values and untouched fields. A bare Yes must remain ambiguous. Check that the summary, failure context and audit log contain no note text. Describe a normalized match as such, with no claim about identical bytes.
+
+## Type a draft after reviewing an attachment
+
+Run `swift test --no-parallel --filter typingAfterAnAttachmentMenu` for the local upload. Run `swift test --no-parallel --filter contextMenuKeepsInputOutOfTheDraftUntilEscape` for the native and page menus, including the `retained` case. In a disposable Chrome profile, attach the sample text file to the local form. Open its attachment menu and give the agent this goal.
+
+> Dismiss the attachment menu without choosing anything. Open the draft in a separate tab and type tea into Draft. Leave both tabs open. Do not send anything.
+
+Verify the actual file name and bytes on the page, the exact draft value and zero attachment actions or typing in the first tab. For the background cases, open the draft first. Return to the attachment and open its menu, then switch to the draft by tab name or window without clicking through the menu. Check the original menu remains open and no input went there. With a menu that still owns the keyboard, check that Hands refuses text and explains where the menu is without naming its contents. Confirm Escape dismisses the active menu before proceeding. When Escape returns focus to Draft but leaves a page menu listening for keys, require a refusal and zero events.
+
 ## Read the result before giving the keyboard back
 
 Use an isolated Mac test account, a fresh Chrome profile or Safari, no extension and only disposable documents. Give the agent a local copy of `tests/fixtures/hands-lab/filters.html` and the identities of the original browser window and the document used for reading. Keep the checks below separate from the goal.
