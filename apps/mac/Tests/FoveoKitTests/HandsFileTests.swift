@@ -342,20 +342,34 @@ struct HandsFileTests {
             let active = HandsAX.focusedElement(pid: pid)
             let samePicker = HandsAX.focusedWindow(pid: pid).map { CFEqual($0, picker) } == true
             let sameField = active.map { CFEqual($0, focus) } == true
-            print("Folder entry", "same picker", samePicker, "same field", sameField,
-                  "active role", active.flatMap { HandsAX.node($0)?.axRole } ?? "none",
-                  "field focused", HandsAX.node(focus)?.focused == true,
-                  "in picker", HandsAX.isInside(focus, picker),
-                  "parent sheets", HandsWindows.sheetElements(of: document).count,
-                  "child sheets", HandsWindows.sheetElements(of: sheet).count)
             try #require(fill.string("status") == "done" && samePicker && sameField)
+            let exact = HandsAX.string(focus, kAXValueAttribute) == path
+            try #require(exact && HandsAX.isInside(focus, picker))
             let navigateResult = try await run(document, [key("Enter")])
             let dispatch = try #require((navigateResult["steps"] as? [JSONObject])?.first)
-            try #require(dispatch.string("effect") == "sent")
+            try #require(dispatch.string("effect") == "sent" && dispatch.string("verification") == "dispatch_only")
+            #expect(navigateResult.string("status") == "unconfirmed")
             try await Task.sleep(for: .milliseconds(600))
             print("Navigated panel", layout(), "child sheets", HandsWindows.sheetElements(of: sheet).count)
+            if !layout().destination {
+                HandsAX.walk(sheet, budget: 0.4) { node, _, _ in
+                    if node.name == folder.lastPathComponent || node.valueText == folder.lastPathComponent {
+                        print("Destination role", node.axRole, node.role)
+                    }
+                    if node.axRole == "AXTable", HandsAX.isInside(node.element, picker) {
+                        print("Folder suggestions", node.children.count, "selected", node.selectedChildren.count)
+                    }
+                    return !["AXBrowser", "AXOutline", "AXTable"].contains(node.axRole)
+                }
+            }
             try await wait("folder picker dismissal") { HandsWindows.sheetElements(of: sheet).isEmpty }
             try await wait("selected folder in the Save panel") { layout().destination }
+            // The picker is gone. A stale Return must never fall through to Save.
+            let staleReturn = try await run(document, [key("Enter")])
+            try #require(staleReturn.string("reason") == "focus_elsewhere")
+            try #require(HandsWindows.sheetElements(of: document).first.map { CFEqual($0, sheet) } == true)
+            let beforeSave = try files.contentsOfDirectory(atPath: folder.path).filter { $0 != ".DS_Store" }
+            try #require(beforeSave == ["Seed.txt"])
             // Navigation can expand a compact panel. Check both the actual layout
             // and selected destination again before the only Save press.
             lines = try await inspectLayout()
@@ -387,7 +401,7 @@ struct HandsFileTests {
             let response = try await run(document, [["do": "press", "target": try ref(button)]])
             if !cancel { #expect(response.string("status") == "unconfirmed") }
         }
-        try await wait { HandsWindows.sheetElements(of: document).isEmpty }
+        try await wait("Save panel dismissal") { HandsWindows.sheetElements(of: document).isEmpty }
         let targetFile = folder.appendingPathComponent("SampleName.txt")
         if cancel {
             let stale = try await run(document, [["do": "type", "text": "Unexpected edit"]])
@@ -403,6 +417,9 @@ struct HandsFileTests {
                 #expect(values == [expected])
             }
         } else {
+            let entries = try files.contentsOfDirectory(atPath: folder.path).filter { $0 != ".DS_Store" }
+            print("Saved samples", entries.count, "expected name", entries.contains(targetFile.lastPathComponent),
+                  "rich text", entries.contains("SampleName.rtf"), "no extension", entries.contains("SampleName"))
             try await wait("exact saved file and bytes") { (try? Data(contentsOf: targetFile)) == Data(sample.utf8) }
             try #require(try String(contentsOf: targetFile, encoding: .utf8) == sample)
             try await verifyReopened(targetFile, original: app, text: sample)

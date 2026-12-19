@@ -2673,10 +2673,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         }
                     } else {
                         var destination = KeyboardDestination(focused: focused, target: target, range: range, row: row, item: item)
-                        if tapOn, let panel = bound.panel, panel.location == nil,
-                           HandsRules.chord(key) == SavePanel.goToFolder,
-                           HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, panel.sheet) }) == true {
-                            destination.panelShortcut = (initialInput, initialPauses)
+                        if let panel = bound.panel, panel.routesFolderKey(key) {
+                            guard tapOn, HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, panel.location ?? panel.sheet) }) == true else {
+                                return focusFailure(bound, "Check the active Save panel before navigating.")
+                            }
+                            var folder: String?
+                            if panel.location != nil {
+                                guard let path = Self.readBack(panel.field), !path.isEmpty else {
+                                    return focusFailure(bound, "Check the path in Go to Folder before pressing Return.")
+                                }
+                                folder = path
+                            }
+                            destination.panelShortcut = (initialInput, initialPauses, folder)
                         }
                         destinations[n] = destination
                     }
@@ -3303,7 +3311,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let range: String?
         var row: AXUIElement?
         var item: FinderItem?
-        var panelShortcut: (input: Int64, pauses: Int64)?
+        var panelShortcut: (input: Int64, pauses: Int64, folder: String?)?
     }
 
     private func owns(_ element: AXUIElement, in bound: Bound) -> Bool {
@@ -3348,6 +3356,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
         static let goToFolder = HandsRules.chord("Meta+Shift+g")
         static let allowedKeys: Set<String> = ["Escape", "Enter", "Meta+a", goToFolder]
+
+        func routesFolderKey(_ key: String) -> Bool {
+            location == nil ? HandsRules.chord(key) == Self.goToFolder : key == "Enter"
+        }
 
         /// A failed AX read and a dismissed sheet can both yield an empty list.
         /// Require a live document and positive evidence the old sheet went away.
@@ -4466,19 +4478,27 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     ? Outcome(effect: "confirmed", evidence: "window_closed")
                     : Outcome(effect: "sent", verification: "dispatch_only")
             }
-            // Remote Save panels route Go to Folder through the frontmost
-            // responder chain. Only this non-text shortcut may take that route.
-            // Text, Return and other keys stay addressed to the bound process.
+            // AppKit routes both opening Go to Folder and accepting its path
+            // through the front responder chain. Never use this for text or
+            // Return in the parent Save sheet. Do not retry via another route.
             var recipient: pid_t? = bound.pid
-            if let mark = destination.panelShortcut {
-                guard let panel = bound.panel, panel.location == nil,
-                      HandsRules.chord(key) == SavePanel.goToFolder, keyboardWindow(bound),
-                      HandsAX.openMenus(pid: bound.pid).isEmpty,
-                      HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, panel.sheet) }) == true,
+            if let panel = bound.panel, panel.routesFolderKey(key) {
+                guard let mark = destination.panelShortcut, keyboardWindow(bound),
+                      HandsAX.openMenus(pid: bound.pid).isEmpty, menuWatch.menus(pid: bound.pid).isEmpty else {
+                    return focusFailure(bound)
+                }
+                if panel.location != nil {
+                    guard let path = mark.folder, let now = Self.readBack(panel.field),
+                          now.utf8.elementsEqual(path.utf8), Self.selectedRange(panel.field) == destination.range else {
+                        return focusFailure(bound, "The folder path or selection changed. Nothing was sent.")
+                    }
+                }
+                guard HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, panel.location ?? panel.sheet) }) == true,
                       HandsAX.focusedElement(pid: bound.pid).map({ CFEqual($0, panel.field) }) == true,
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid,
+                      takeover.isActive, !HandsGuard.secureInputOn,
                       gate.inputStamp == mark.input, gate.observe().pauses == mark.pauses,
-                      gate.isRunning, !gate.recentInput, !HandsGuard.secureInputOn,
-                      NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid else { return focusFailure(bound) }
+                      gate.isRunning, !gate.recentInput else { return focusFailure(bound) }
                 recipient = nil
             }
             post(down, pid: recipient)
