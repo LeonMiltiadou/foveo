@@ -826,15 +826,7 @@ struct HandsBrowserInputTests {
         return listed
     }
 
-    private func withChrome(initial: String, fullTree: Bool = false, html: String, run: @MainActor (
-        Process, HandsMacExecutor, HandsLabHarness.Sink, @escaping () -> String, (String) async throws -> Void
-    ) async throws -> Void) async throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let page = folder.appendingPathComponent("input.html")
-        let marker = "Receipt-\(UUID().uuidString.prefix(8))|"
-        try html.replacingOccurrences(of: "TEST_MARKER", with: marker).write(to: page, atomically: true, encoding: .utf8)
+    static func launchChrome(folder: URL, page: URL, fullTree: Bool = false) throws -> Process {
         let chrome = Process()
         chrome.executableURL = URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
         chrome.arguments = ["--user-data-dir=\(folder.appendingPathComponent("profile").path)", "--no-first-run",
@@ -844,6 +836,19 @@ struct HandsBrowserInputTests {
         chrome.standardOutput = FileHandle.nullDevice
         chrome.standardError = FileHandle.nullDevice
         try chrome.run()
+        return chrome
+    }
+
+    private func withChrome(initial: String, fullTree: Bool = false, html: String, run: @MainActor (
+        Process, HandsMacExecutor, HandsLabHarness.Sink, @escaping () -> String, (String) async throws -> Void
+    ) async throws -> Void) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let page = folder.appendingPathComponent("input.html")
+        let marker = "Receipt-\(UUID().uuidString.prefix(8))|"
+        try html.replacingOccurrences(of: "TEST_MARKER", with: marker).write(to: page, atomically: true, encoding: .utf8)
+        let chrome = try Self.launchChrome(folder: folder, page: page, fullTree: fullTree)
         defer {
             if chrome.isRunning { chrome.terminate() }
             chrome.waitUntilExit()
