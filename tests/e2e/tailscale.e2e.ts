@@ -1,3 +1,6 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { sendBrowserNote } from './browser-inbox.js';
 import { once } from 'node:events';
 import http from 'node:http';
 import https from 'node:https';
@@ -254,6 +257,79 @@ test('Chrome connects in one click through HTTPS and falls back when Serve denie
     await browser.close();
     proxy.close();
     await app.close();
+    await close();
+  }
+});
+
+test('a remote Inbox distinguishes a copied link from browser delivery after restart', async () => {
+  test.setTimeout(90_000);
+  const { home, daemon, headers, url, pair, externalPort, close } = await startTailnet();
+  const { tls, fingerprint } = testCertificate(home);
+  let redemptions = 0;
+  const proxy = https.createServer(tls, (req, res) => {
+    if (req.url === '/pair/redeem') redemptions++;
+    const upstream = http.request(daemon.baseUrl + req.url, {
+      method: req.method, headers: { ...req.headers, ...headers },
+    }, reply => {
+      res.writeHead(reply.statusCode!, reply.headers);
+      reply.pipe(res);
+    });
+    upstream.on('error', () => res.destroy());
+    req.pipe(upstream);
+  });
+  proxy.listen(externalPort, '127.0.0.1');
+  await once(proxy, 'listening');
+  const app = await startSampleAppServer();
+  const profile = join(home, 'disposable');
+  let browser = await launchChromiumWithExtension(profile, 1, fingerprint);
+  const agent = new Client({ name: 'Inbox reader', version: '1' });
+  try {
+    const token = (await (await pair()).json()).token;
+    expect(Boolean(token && token !== daemon.token)).toBe(true);
+    const post = async (path: string, body: unknown, auth = token) => {
+      const response = await fetch(daemon.baseUrl + path, { method: 'POST',
+        headers: { 'X-Foveo-Token': auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      return response.json();
+    };
+    const create = () => post('/pair/create', { browser: true });
+    const copied = await create();
+    const opened = await create();
+    await agent.connect(new StreamableHTTPClientTransport(new URL(daemon.baseUrl + '/mcp'), {
+      requestInit: { headers: { Authorization: 'Bearer ' + token } },
+    }));
+    const first = 'Align this invoice with the blue heading';
+    const second = 'Leave a margin for the printed copy';
+    await sendBrowserNote(browser, app.url, url, first, url + '/pair#' + opened.nonce);
+    await browser.close();
+    browser = await launchChromiumWithExtension(profile, 1, fingerprint);
+    await sendBrowserNote(browser, app.url, url, second);
+    expect(redemptions).toBe(1);
+    for (const [index, note] of [first, second].entries()) {
+      const reply = await agent.callTool({ name: 'get_pins', arguments: { batchId: '#' + (index + 1), includeScreenshot: true } });
+      const parts = reply.content as Array<{ type: string; text?: string; data?: string }>;
+      expect(parts.some(p => p.type === 'text' && p.text?.includes(note))).toBe(true);
+      expect(parts.some(p => p.type === 'image' && (p.data?.length ?? 0) > 5000)).toBe(true);
+    }
+    const status = (link: { browserReceipt: string }, auth = token) =>
+      post('/pair/status', { browserReceipt: link.browserReceipt }, auth);
+    expect((await status(opened)).state).toBe('sent');
+    expect((await status(copied)).state).toBe('pending');
+    expect((await status(opened, (await (await pair()).json()).token)).state).toBe('missing');
+    const admin = { 'X-Foveo-Token': daemon.token };
+    const list = await (await fetch(daemon.baseUrl + '/devices', { headers: admin })).json();
+    const devices = list.devices.filter((d: { label: string }) => d.label === 'Browser');
+    expect(devices.length).toBe(1);
+    expect((await fetch(daemon.baseUrl + '/devices/' + devices[0].id, { method: 'DELETE', headers: admin })).ok).toBe(true);
+    expect((await status(opened)).state).toBe('missing');
+    const popup = await browser.context.newPage();
+    await popup.goto('chrome-extension://' + browser.extensionId + '/popup.html');
+    await expect(popup.locator('#status-badge')).toHaveText('Pair again');
+    expect(redemptions).toBe(1);
+  } finally {
+    await agent.close();
+    await browser.close();
+    await app.close();
+    proxy.close();
     await close();
   }
 });

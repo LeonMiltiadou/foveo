@@ -191,8 +191,52 @@ struct SetupTests {
         #expect(switched.contains { $0.contains("Last link was for This Mac") })
     }
 
-    private func connectionLabels(_ defaults: UserDefaults, hub: String = BridgeSettings.defaultURL) throws -> [String] {
-        let setup = BridgeSetup(saved: hub)
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)))
+    func browserDeliveryInSettings() async throws {
+        Outside.makeInert()
+        let inbox = try await TestInbox()
+        defer { inbox.hub.stop() }
+        let preferences = try TestPreferences.make()
+        defer { preferences.remove() }
+        let defaults = preferences.defaults
+        let setup = BridgeSetup(saved: inbox.url.absoluteString)
+        setup.connected = true
+        setup.client = inbox.client
+        var opened: URL?
+        await setup.pairBrowser(defaults: defaults) { opened = $0; return true }
+        guard let link = opened, link.host == "127.0.0.1" else {
+            Issue.record("No local browser link")
+            return
+        }
+        let process = Process()
+        process.currentDirectoryURL = DevApp.root.appendingPathComponent("../..").standardizedFileURL
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["node", "--experimental-strip-types", "tests/e2e/native-browser.mjs"]
+        process.environment = ProcessInfo.processInfo.environment.merging(["FOVEO_E2E_HEADLESS": "1"]) { _, new in new }
+        let input = Pipe()
+        process.standardInput = input
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        input.fileHandleForWriting.write(Data(link.absoluteString.utf8))
+        try input.fileHandleForWriting.close()
+        while process.isRunning { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(process.terminationStatus == 0)
+        let result = try await inbox.tool("get_pins", ["batchId": "#1", "includeScreenshot": true])
+        let content = try #require(result["content"] as? [JSONObject])
+        let noted = content.contains { $0.string("text").contains("Move the plan button beside its heading") }
+        let marked = content.contains { $0.string("type") == "image" && $0.string("data").count > 5000 }
+        try #require(noted && marked)
+        print("Browser delivery verified through native MCP")
+        let labels = try connectionLabels(defaults, hub: setup.saved, using: setup, proof: "delivered")
+        #expect(labels.contains { $0.contains("Browser pin received") })
+    }
+
+    private func connectionLabels(_ defaults: UserDefaults, hub: String = BridgeSettings.defaultURL,
+                                  using model: BridgeSetup? = nil, proof: String? = nil) throws -> [String] {
+        let setup = model ?? BridgeSetup(saved: hub)
         setup.connected = true
         if setup.usingLocal { setup.status = "Ready on this Mac" }
 
@@ -214,6 +258,10 @@ struct SetupTests {
         rep.size = size
         host.cacheDisplay(in: CGRect(origin: .zero, size: size), to: rep)
         let cgImage = try #require(rep.cgImage)
+        if let proof, let output = ProcessInfo.processInfo.environment["FOVEO_INBOX_PROOFS"] {
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: output).appendingPathComponent("browser-\(proof).png"))
+        }
 
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
