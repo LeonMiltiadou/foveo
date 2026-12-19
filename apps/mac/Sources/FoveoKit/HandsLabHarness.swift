@@ -2334,10 +2334,29 @@ package enum HandsLabHarness {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let chrome = try launch(folder, mode)
-        defer {
-            if chrome.isRunning { chrome.terminate() }
-            chrome.waitUntilExit()
+        let result: Result<JSONObject, Error>
+        do {
+            result = .success(try await exerciseQuestion(mode, folder: folder, chrome: chrome, click: click))
+        } catch { result = .failure(error) }
+
+        // Do not block the bar's main actor or outlive the host watchdog.
+        // Only the child launched for this disposable profile is ours.
+        if chrome.isRunning {
+            let child = NSRunningApplication(processIdentifier: chrome.processIdentifier)
+            chrome.terminate()
+            try? await waitFor(2) { !chrome.isRunning }
+            if chrome.isRunning, let child, child.processIdentifier == chrome.processIdentifier, !child.isTerminated {
+                _ = child.forceTerminate()
+                try? await waitFor(1) { !chrome.isRunning }
+            }
         }
+        guard !chrome.isRunning else { return ["error": "fixture browser did not exit"] }
+        return try result.get()
+    }
+
+    @MainActor
+    private static func exerciseQuestion(_ mode: String, folder: URL, chrome: Process,
+                                         click: (NSWindow, CGPoint) -> Bool) async throws -> JSONObject {
         let pid = chrome.processIdentifier
         try await waitFor(10) {
             guard let window = HandsAX.focusedWindow(pid: pid) else { return false }

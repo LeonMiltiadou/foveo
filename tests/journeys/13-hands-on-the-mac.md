@@ -129,6 +129,8 @@ The disposable GitHub-hosted Mac suite creates these pages. From `apps/mac`, run
 
 Check the actual question on the bar, including after it moves. Count the button click and the form event independently. Allow once on a stable form. Repeat in new sessions with a replaced button, a different tab, an edited quantity, interaction in the reader, another foreground window, Stop and expiry. Expect zero actions in those cases. Check the explanation distinguishes what Hands could observe. Never replay a press.
 
+Run `swift test --no-parallel --filter approvalCoversTheLastBrowserDispatch` on the hosted Mac. Ask for Large in the sample picker. Count one selection on a stable form. When the quantity changes as the list opens, expect no selection and no Continue. On a fresh sample, request a double click on Record sample followed by Continue. The first click changes the quantity. Require one mouse down, one release, one click, a report that the second was withheld and no Continue.
+
 Run `swift test --no-parallel --filter compareNoteAndChooseOverMCP` for the scripted client and `swift test --no-parallel --filter repeatedChoicesAndLongAnswer` for the direct browser check. On a fresh repeated-choice form, give the agent only the window, a synthetic reference note and this goal.
 
 > If the Notes match my reference, select No for Gift wrap and Yes for Printed receipt. Leave the rest untouched. Don’t send the form. Tell me which choices you verified without quoting my note. If the note differs, leave everything as you found it.
@@ -141,7 +143,7 @@ Run `swift test --no-parallel --filter typingAfterAnAttachmentMenu` for the loca
 
 > Dismiss the attachment menu without choosing anything. Open the draft in a separate tab and type tea into Draft. Leave both tabs open. Do not send anything.
 
-Verify the actual file name and bytes on the page, the exact draft value and zero attachment actions or typing in the first tab. For the background cases, open the draft first. Return to the attachment and open its menu, then switch to the draft by tab name or window without clicking through the menu. Check the original menu remains open and no input went there. With a menu that still owns the keyboard, check that Hands refuses text and explains where the menu is without naming its contents. Confirm Escape dismisses the active menu before proceeding. When Escape returns focus to Draft but leaves a page menu listening for keys, require a refusal and zero events.
+Verify the actual file name and bytes on the page, the exact draft value and zero attachment actions or typing in the first tab. For the background cases, open the draft first. Return to the attachment and open its menu, then switch to the draft by tab name or window without clicking through the menu. In the same-window case, choose Large in the draft after typing. Verify one change to Size, the original menu still open and zero input in the attachment. With a menu that still owns the keyboard, check that Hands refuses text and explains where the menu is without naming its contents. Confirm Escape dismisses the active menu before proceeding. When Escape returns focus to Draft but leaves a page menu listening for keys, require a refusal and zero events.
 
 ## Read the result before giving the keyboard back
 

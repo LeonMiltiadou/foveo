@@ -281,6 +281,98 @@ struct HandsBrowserInputTests {
         }
     }
 
+    /// The page counts real clicks, releases, selected options and follow-up
+    /// actions separately from the executor's own dispatch receipts.
+    @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                  ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted",
+                  "Only the hosted disposable browser"), .timeLimit(.minutes(1)),
+          arguments: ["stable", "changed", "double"])
+    func approvalCoversTheLastBrowserDispatch(_ mode: String) async throws {
+        let start = "small|0|0|0|0|0|0"
+        try await withChrome(initial: start, fullTree: true, html: """
+        <!doctype html><meta charset="utf-8">
+        <style>body { margin: 110px; } button, select { font: 20px system-ui; padding: 14px; }</style>
+        <form aria-label="Sample">
+          <input aria-label="Quantity" value="1">
+          <select aria-label="Size"><option value="small">Small</option><option value="large">Large</option></select>
+          <button type="button" id="sample">Record sample</button>
+          <button type="button" id="next">Continue</button>
+        </form>
+        <script>
+        const size = document.querySelector('select'), quantity = document.querySelector('input');
+        const sample = document.querySelector('#sample');
+        let choices = 0, downs = 0, ups = 0, clicks = 0, extra = 0;
+        function record() {
+          document.title = 'TEST_MARKER' + [size.value, choices, downs, ups, clicks, extra, +(quantity.value !== '1')].join('|');
+        }
+        function change() { quantity.value = '2'; record(); }
+        if ('\(mode)' === 'changed') {
+          function watch() {
+            if (size.matches(':open')) change();
+            else requestAnimationFrame(watch);
+          }
+          requestAnimationFrame(watch);
+        }
+        size.onchange = () => { choices++; record(); };
+        sample.onmousedown = () => { downs++; record(); };
+        sample.onmouseup = () => { ups++; record(); };
+        sample.onclick = () => { clicks++; change(); };
+        document.querySelector('#next').onclick = () => { extra++; record(); };
+        document.querySelector('form').onsubmit = e => { e.preventDefault(); extra++; record(); };
+        record();
+        </script>
+        """) { chrome, _, _, receipt, check in
+            let (window, number) = try await listedWindow(chrome, initial: start, receipt: receipt)
+            let executor = HandsMacExecutor(liveInput: true)
+            executor.tidies = false
+            let sink = HandsLabHarness.Sink()
+            executor.sink = sink
+            sink.onEvent = { [weak executor] event in
+                guard event.string("kind") == "decision.request" else { return }
+                executor?.receive(["kind": "decide", "plan_id": event.string("plan_id"),
+                                   "step": event["step"] ?? 1, "decision": "allow"])
+            }
+            let target = "window:\(number)"
+            executor.receive(["id": "sample", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
+            let outline = try await sink.next().string("outline")
+            try #require(outline.contains("Record sample") && outline.contains("Size") && outline.contains("Quantity"))
+            var steps: [JSONObject] = []
+            if mode == "double" {
+                var buttons = [CGRect]()
+                HandsAX.walk(window, budget: 0.6) { node, _, _ in
+                    if node.role == "button", node.name == "Record sample", let rect = node.frame { buttons.append(rect) }
+                    return true
+                }
+                try #require(buttons.count == 1)
+                let rect = try #require(buttons.first)
+                let frame = try #require(HandsAX.node(window)?.frame)
+                steps.append(["do": "click_at", "space": "window", "clicks": 2,
+                              "x": Double(rect.midX - frame.minX), "y": Double(rect.midY - frame.minY)])
+            } else {
+                steps.append(["do": "select", "target": ["role": "combobox", "name": "Size"], "option": "Large"])
+            }
+            if mode != "stable" { steps.append(["do": "press", "target": ["role": "button", "name": "Continue"]]) }
+            let plan: JSONObject = ["target": target, "intent": "Check sample controls", "pace": "fast",
+                                    "finish": "none", "steps": steps]
+            executor.receive(["id": mode, "kind": "run", "plan_id": mode, "approval": "builtin", "ask": [1], "plan": plan])
+            let result = try await sink.next()
+            let entries = try #require(result["steps"] as? [JSONObject])
+            let first = try #require(entries.first)
+            print("Approved browser dispatch", mode, result.string("status"), result.string("reason"), first.string("effect"), receipt())
+            #expect(sink.kinds.filter { $0 == "decision.request" }.count == 1)
+            if mode == "stable" {
+                #expect(result.string("status") == "done" && first.string("evidence") == "value_changed")
+                try await check("large|1|0|0|0|0|0")
+            } else {
+                #expect(result.string("status") == "stopped" && first.string("reason") == "target_changed")
+                #expect(first.string("effect") == "sent" && first.string("verification") == "dispatch_only")
+                #expect(entries.count == 2 && entries.last?.string("status") == "not_run")
+                if mode == "double" { #expect(result.string("context").contains("One click was sent")) }
+                try await check(mode == "double" ? "small|0|1|1|1|0|1" : "small|0|0|0|0|0|1")
+            }
+        }
+    }
+
     // This separate fixture requires readable state so a refusal can never
     // stand in for proving both the unchanged and the changed result.
     @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
@@ -1139,9 +1231,11 @@ struct HandsBrowserInputTests {
         <script>
         if (location.hash === '#draft') {
           document.addEventListener('DOMContentLoaded', () => {
-            document.body.innerHTML = '<input aria-label="Draft">';
-            const field = document.querySelector('input');
-            function record() { document.title = 'TEST_MARKERDraft|' + field.value + '|'; }
+            document.body.innerHTML = '<input aria-label="Draft"><select aria-label="Size"><option>Small</option><option>Large</option></select>';
+            const field = document.querySelector('input'), size = document.querySelector('select');
+            let choices = 0;
+            size.onchange = () => { choices++; record(); };
+            function record() { document.title = 'TEST_MARKERDraft|' + field.value + '|' + size.value + '|' + choices; }
             field.oninput = record;
             field.focus();
             record();
@@ -1344,6 +1438,13 @@ struct HandsBrowserInputTests {
             try await wait("edit in the intended draft") {
                 HandsAX.windowID(draftWindow) == second &&
                     HandsAX.string(draftWindow, kAXTitleAttribute)?.contains("|Draft|tea|") == true
+            }
+            if mode == "tab" {
+                let choice = try await run(second, [["do": "select", "target": ["role": "combobox", "name": "Size"], "option": "Large"]])
+                #expect(choice.string("status") == "done")
+                try await wait("one choice in the active tab") {
+                    HandsAX.string(draftWindow, kAXTitleAttribute)?.contains("|Draft|tea|Large|1") == true
+                }
             }
             let expected = mode == "dismiss" ? "Attachment|exact|closed|0|0" : "Attachment|exact|open|0|0"
             try await wait("original attachment and event counts") {
