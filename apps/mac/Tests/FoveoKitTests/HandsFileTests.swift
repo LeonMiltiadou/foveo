@@ -154,11 +154,30 @@ struct HandsFileTests {
         try #require(app.bundleIdentifier == bundle)
         defer { app.terminate() }
         let pid = app.processIdentifier
-        try await wait {
-            guard let front = HandsAX.focusedWindow(pid: pid) else { return false }
-            return HandsAX.string(front, kAXTitleAttribute)?.contains("Canvas fixture") == true
-        }
+        try await wait { app.isActive && HandsAX.focusedWindow(pid: pid) != nil }
         let window = try #require(HandsAX.focusedWindow(pid: pid))
+        func hasFixture() -> Bool {
+            var found = false
+            HandsAX.walk(window, budget: 0.4) { node, _, _ in
+                if node.name == "Note pad" { found = true }
+                return !found
+            }
+            return found
+        }
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline, !hasFixture() { try await Task.sleep(for: .milliseconds(200)) }
+        if !hasFixture() {
+            var roles = [String]()
+            HandsAX.walk(window, budget: 0.5) { node, _, _ in
+                if roles.count < 50 { roles.append(node.axRole) }
+                if node.role == "button", ["Continue", "Get Started", "Not Now", "Done"].contains(node.name) {
+                    print("Safari setup button", node.name)
+                }
+                return true
+            }
+            print("Safari layout", roles, "sheets", HandsWindows.sheetElements(of: window).count,
+                  "fixture title", HandsAX.string(window, kAXTitleAttribute)?.contains("Canvas fixture") == true)
+        }
         let id = try #require(HandsAX.windowID(window))
         let request: JSONObject = ["target": "window:\(id)", "image": true, "detail": "full"]
         executor.receive(["id": "layout", "kind": "look", "input": request])
@@ -168,10 +187,14 @@ struct HandsFileTests {
         let privateValueExposed = result.string("outline").contains("hidden-sample")
         #expect(!privateValueExposed)
         let positioned = lines.contains { $0.contains("Note pad") && $0.contains("window_pt=") }
-        #expect(positioned)
+        try #require(positioned)
         let tab = try await run(window, [key("Meta+t")])
         #expect(tab.string("reason") != "focus_elsewhere")
-        try await wait { HandsAX.focusedWindow(pid: pid).flatMap { HandsAX.string($0, kAXTitleAttribute) } != "Canvas fixture" }
+        try #require((tab["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+        try await wait {
+            guard let focus = HandsAX.focusedElement(pid: pid), let role = HandsAX.node(focus)?.role else { return false }
+            return ["textbox", "searchbox", "combobox"].contains(role) && !hasFixture()
+        }
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -201,10 +224,12 @@ struct HandsFileTests {
         try await wait { app.isActive && HandsAX.focusedWindow(pid: pid) != nil }
         let seed = try #require(HandsAX.focusedWindow(pid: pid))
         let opened = try await run(seed, [key("Meta+n")])
-        try await wait { HandsAX.focusedWindow(pid: pid).map { !CFEqual($0, seed) } == true }
-        let document = try #require(HandsAX.focusedWindow(pid: pid))
-        let number = try #require(HandsAX.windowID(document))
-        #expect((opened["steps"] as? [JSONObject])?.first?.string("target") == "window:\(number)")
+        // A plan can return focus to the previous document for reading.
+        // Use the window it actually opened, never whichever document has focus.
+        let target = try #require((opened["steps"] as? [JSONObject])?.first?["target"] as? String)
+        let number = try #require(UInt32(target.dropFirst("window:".count)))
+        let document = try #require(HandsWindows.element(for: number, pid: pid))
+        try #require(!CFEqual(document, seed) && HandsAX.windowID(document) == number)
         let sample = "Sample 123"
         try await run(document, [["do": "type", "text": sample], key("Meta+s")])
         try await wait { !HandsWindows.sheetElements(of: document).isEmpty }
@@ -219,6 +244,9 @@ struct HandsFileTests {
               "document key", keyboard.map { CFEqual(document, $0) } ?? false, "sheet key", keyboard.map { CFEqual(sheet, $0) } ?? false)
         var folderVisible = false, fileBrowser = false
         HandsAX.walk(sheet, budget: 1) { node, _, _ in
+            if node.name == folder.lastPathComponent || node.valueText == folder.lastPathComponent {
+                print("Save folder match", node.axRole)
+            }
             if node.role == "combobox", node.name == folder.lastPathComponent || node.valueText == folder.lastPathComponent {
                 folderVisible = true
             }
@@ -304,19 +332,35 @@ struct HandsFileTests {
             #expect(attributes[.systemFileNumber] as? NSNumber != before[.systemFileNumber] as? NSNumber)
         } else {
             let opening = try await run(window, [press, key("Enter")])
-            try #require((opening["steps"] as? [JSONObject])?.last?.string("status") == "ok")
             let pid = try #require(HandsAX.pid(window))
             try await Task.sleep(for: .milliseconds(300))
             let draft = try await look(window)
             var roles = [String]()
             if let focus = HandsAX.focusedElement(pid: pid) {
+                if let node = HandsAX.node(focus) {
+                    print("Rename field", node.focused, "original", node.valueText?.hasPrefix("Original") == true,
+                          "frame", node.frame != nil, "range", HandsAX.attribute(focus, kAXSelectedTextRangeAttribute) != nil,
+                          "window", HandsAX.belongs(focus, to: window), "id", HandsAX.windowID(focus) == HandsAX.windowID(window))
+                }
                 var current: AXUIElement? = focus
                 while let element = current, roles.count < 6 {
                     roles.append(HandsAX.string(element, kAXRoleAttribute) ?? "?")
                     current = HandsAX.parent(element)
                 }
             }
+            if let focus = HandsAX.focusedElement(pid: pid), let rect = HandsAX.node(focus)?.frame {
+                HandsAX.walk(window, budget: 0.6) { node, _, _ in
+                    if node.axRole == "AXRow", node.frame?.intersects(rect) == true {
+                        let selected = HandsAX.parent(node.element).flatMap {
+                            HandsAX.attribute($0, kAXSelectedRowsAttribute) as? [AXUIElement]
+                        }
+                        print("Rename row", node.selected, selected?.count ?? -1, "named", node.name.hasPrefix("Original"))
+                    }
+                    return true
+                }
+            }
             print("Finder editor", roles, "listed", draft.contains { $0.contains("Original") && $0.contains("focused") })
+            try #require((opening["steps"] as? [JSONObject])?.last?.string("status") == "ok")
             let field = try #require(draft.first { $0.contains("textbox") && $0.contains("focused") && $0.contains("Original") })
             let newName = field.contains("Original.txt") ? "Renamed.txt" : "Renamed"
             if operation == "fill" {

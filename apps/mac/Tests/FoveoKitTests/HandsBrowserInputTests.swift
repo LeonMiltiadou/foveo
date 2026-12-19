@@ -504,11 +504,87 @@ struct HandsBrowserInputTests {
                 ["do": "fill", "target": ["role": "slider", "name": "Volume"], "text": "62"],
                 ["do": "fill", "target": ["role": "date", "name": "Departure"], "text": "2027-05-16"]
             ]
-            executor.receive(["id": "form", "kind": "run", "plan_id": "form", "approval": "builtin", "ask": [Int](),
-                              "plan": ["target": target, "intent": "Edit the form", "finish": "none", "steps": steps] as JSONObject])
-            let result = try await sink.next()
-            print("Native controls", result.string("status"), result.string("reason"), receipt())
+            // Run independently so a refusal on one control cannot hide a failure on another.
+            for (index, step) in steps.enumerated() {
+                let planID = "form-\(index)"
+                executor.receive(["id": planID, "kind": "run", "plan_id": planID, "approval": "builtin", "ask": [Int](),
+                                  "plan": ["target": target, "intent": "Edit the form", "finish": "none", "steps": [step]] as JSONObject])
+                let result = try await sink.next()
+                print("Native control", index, result.string("status"), result.string("reason"), receipt())
+                if result.string("status") == "stopped" {
+                    HandsAX.walk(window, budget: 0.6) { node, _, _ in
+                        guard HandsMacExecutor.inWebArea(node.element), !node.secure,
+                              ["AXSlider", "AXIncrementor", "AXDateTimeArea", "AXDateField", "AXRadioButton"].contains(node.axRole)
+                                || node.name.contains("Departure") else { return true }
+                        var settable = DarwinBoolean(false)
+                        _ = AXUIElementIsAttributeSettable(node.element, kAXValueAttribute as CFString, &settable)
+                        print("Form field", node.axRole, node.role, node.name, node.valueText ?? "nil",
+                              "settable", settable.boolValue, "focused", node.focused,
+                              "limits", HandsAX.attribute(node.element, kAXMinValueAttribute) != nil,
+                              HandsAX.attribute(node.element, kAXMaxValueAttribute) != nil)
+                        return true
+                    }
+                }
+            }
             try await check("true|62|2027-05-16")
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)))
+    func scopeBrowserActionsToTheControl() async throws {
+        try await withChrome(initial: "loaded1", fullTree: true, html: """
+        <!doctype html><meta charset="utf-8">
+        <table aria-label="Orders">
+          <tr aria-label="Apricot"><td>Apricot</td><td><button>Delete</button></td></tr>
+          <tr aria-label="Mango"><td>Mango</td><td><button>Delete</button></td></tr>
+          <tr aria-label="Peach"><td>Peach</td><td><button>Delete</button></td></tr>
+        </table>
+        <div role="alertdialog" aria-label="Notice"><button>Close</button></div>
+        <script>
+        sessionStorage.loads = Number(sessionStorage.loads || 0) + 1;
+        document.title = 'TEST_MARKERloaded' + sessionStorage.loads;
+        </script>
+        """) { chrome, executor, sink, receipt, check in
+            let (window, id) = try await listedWindow(chrome, initial: "loaded1", receipt: receipt)
+            routeInput(chrome, window: window, executor: executor, receipt: receipt)
+            let target = "window:\(id)"
+            executor.receive(["id": "rows", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
+            let lines = try await sink.next().string("outline").components(separatedBy: "\n")
+            let buttons = lines.filter { $0.contains("button \"Delete\"") }
+            #expect(buttons.count == 3)
+            for name in ["Apricot", "Mango", "Peach"] {
+                #expect(buttons.filter { $0.contains("in row") && $0.contains(name) }.count == 1)
+            }
+            #expect(lines.contains { $0.contains("button \"Close\"") && $0.contains("in dialog") })
+            let questions = HandsAtomic(0)
+            let described = HandsAtomic(0)
+            sink.onEvent = { [weak executor] event in
+                guard event.string("kind") == "decision.request" else { return }
+                questions.value += 1
+                let wording = event.string("what")
+                if wording.contains("drag from (0.25, 0.50) to (0.75, 0.50)") { described.value += 1 }
+                executor?.receive(["kind": "decide", "plan_id": event.string("plan_id"),
+                                   "step": event["step"] ?? 1, "decision": "deny"])
+            }
+            func perform(_ name: String, _ step: JSONObject, ask: [Int] = []) async throws -> JSONObject {
+                executor.receive(["id": name, "kind": "run", "plan_id": name, "approval": "builtin", "ask": ask,
+                                  "plan": ["target": target, "intent": "Check the page", "finish": "none", "steps": [step]] as JSONObject])
+                return try await sink.next()
+            }
+            let denied = try await perform("drag", ["do": "drag", "from": [0.25, 0.5], "to": [0.75, 0.5]], ask: [1])
+            #expect(denied.string("status") == "denied")
+            #expect(described.value == 1)
+            _ = try await perform("address", ["do": "key", "key": "Meta+l"])
+            let focus = try #require(HandsAX.focusedElement(pid: chrome.processIdentifier))
+            let address = try #require(HandsAX.node(focus))
+            let inToolbar = HandsMacExecutor.browserChrome(address, bundle: "com.google.Chrome")
+            try #require(inToolbar)
+            let local = address.valueText?.hasSuffix("input.html") == true
+            try #require(local)
+            _ = try await perform("return", ["do": "key", "key": "Enter"])
+            #expect(questions.value == 1)
+            try await check("loaded2")
         }
     }
 

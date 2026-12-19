@@ -151,6 +151,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private var current: String?
     private var earlyStop = [String: String]()
     private let stateLock = NSLock()
+    private var finderEditor: FinderEditor?
     private var chromeHandsCheck: (@Sendable () -> Bool)?
     private var policyStore: HandsPolicyStore?
 
@@ -397,6 +398,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             holdNext.value = 0
             handingBack = false
             ends += 1
+            finderEditor = nil
             sessionMirror = ["state": "ended"]
             allowedApps.removeAll()
             DispatchQueue.main.async { [weak self] in self?.session?.report(.end(by: by)) }
@@ -1186,7 +1188,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if node.role == "button" {
                 if let row = parents.last(where: { $0.role == "row" }), !row.secure, !row.name.isEmpty, row.name != node.name {
                     text += " in row \"\(HandsAX.escaped(HandsAX.clean(row.name, 50)))\""
-                } else if parents.contains(where: { $0.role == "dialog" || $0.subrole == "AXSystemDialog" }) {
+                } else if parents.contains(where: { $0.role == "dialog" ||
+                    ["AXSystemDialog", "AXApplicationAlertDialog", "AXApplicationDialog", "AXApplicationAlert"].contains($0.subrole)
+                }) {
                     text += " in dialog"
                 } else if node.subrole == "AXCloseButton" {
                     text += " (window control)"
@@ -1287,7 +1291,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // An inline field editor can be the app's exact AX focus without being in
         // the list's visible children. Keep its own ref, even in a long outline.
         if scope == nil, !state.listedFocus, let focus = state.focused, owns(focus, in: bound),
-           let editor = HandsAX.node(focus), editor.role == "textbox", editor.focused,
+           let editor = HandsAX.node(focus), editor.role == "textbox",
+           editor.focused || isFinderEditor(focus, in: bound) == true,
            want.map({ HandsText.matches(editor.name, $0, mode: match) || HandsText.matches(editor.valueText ?? "", $0, mode: match) }) ?? true {
             add("  " + line(editor, ref: refs.register(editor), focused: true, full: full, truncated: &state.truncated))
         }
@@ -1409,6 +1414,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// number of its own), or one of its companions.
     /// A window number that cannot be read proves nothing: then only the element's place in the tree counts.
     private func belongs(_ element: AXUIElement, to bound: Bound) -> Bool {
+        if let match = isFinderEditor(element, in: bound) { return match }
         let window = HandsAX.windowID(element)
         if window == bound.id { return true }
         guard HandsAX.pid(element) == bound.pid else { return false }
@@ -2104,8 +2110,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let what = (name ?? "").isEmpty ? "a control" : "\"\(HandsAX.clean(name ?? "", 40))\""
             if step.string("do") == "drag" {
                 func endpoint(_ key: String) -> String {
-                    if let point = step[key] as? [NSNumber], point.count == 2 {
-                        return String(format: "(%.2f, %.2f)", point[0].doubleValue, point[1].doubleValue)
+                    if let (x, y) = HandsPointer.coordinates(step[key]) {
+                        return String(format: "(%.2f, %.2f)", x, y)
                     }
                     guard let target = step[key] as? JSONObject else { return "unknown" }
                     return HandsAX.clean((target["name"] ?? target["text"] ?? target["ref"]) as? String ?? "control", 35)
@@ -2445,7 +2451,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if index == 0, !attemptedSwitch, let bound,
                ["key", "type", "menu", "focus"].contains(verb)
                 || (Self.webBrowsers.contains(bound.bundle) && (verb == "select" || Self.pagesDocument(step))),
-               let source = initialWindow, !source.same(as: ReturnWindow(bound)),
+               bound.panel == nil, let source = initialWindow, !source.same(as: ReturnWindow(bound)),
                source.pid == bound.pid || plan.string("target") == "window:\(bound.id)",
                !isFront(ReturnWindow(bound)) {
                 attemptedSwitch = true
@@ -3271,6 +3277,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     private func owns(_ element: AXUIElement, in bound: Bound) -> Bool {
         if let panel = bound.panel { return CFEqual(element, panel.field) && panel.current(bound) }
+        if let match = isFinderEditor(element, in: bound) { return match }
         return HandsAX.windowID(bound.window) == bound.id && HandsAX.belongs(element, to: bound.window)
     }
 
@@ -3390,6 +3397,58 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                   HandsAX.isInside(label, row), let current = HandsAX.node(label), !current.secure else { return false }
             return (current.valueText ?? current.name) == name
         }
+    }
+
+    /// Finder can attach its temporary name editor directly to AXApplication.
+    /// Only bind it in response to our Return on one verified item. The field
+    /// must overlap that row and initially contain exactly its visible name.
+    private struct FinderEditor {
+        let item: FinderItem
+        let field: AXUIElement
+
+        func current(_ bound: Bound) -> Bool {
+            guard HandsAX.pid(field) == bound.pid, HandsAX.windowID(bound.window) == bound.id,
+                  HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, bound.window) }) == true,
+                  HandsWindows.sheetElements(of: bound.window).isEmpty,
+                  HandsAX.focusedElement(pid: bound.pid).map({ CFEqual($0, field) }) == true,
+                  HandsAX.belongs(item.list, to: bound.window),
+                  HandsMacExecutor.selectedRow(item.list) == item.row,
+                  let row = HandsAX.node(item.row)?.frame, let editor = HandsAX.node(field),
+                  editor.axRole == "AXTextField", editor.role == "textbox", !editor.refuses, !editor.secure,
+                  let frame = editor.frame, !frame.isEmpty, frame.intersects(row),
+                  HandsMacExecutor.selectedRange(field) != nil else { return false }
+            return HandsAX.isInside(field, item.row) ||
+                HandsAX.parent(field).flatMap { HandsAX.string($0, kAXRoleAttribute) } == "AXApplication"
+        }
+    }
+
+    private func isFinderEditor(_ element: AXUIElement, in bound: Bound) -> Bool? {
+        guard bound.bundle == "com.apple.finder", let editor = stateLock.withLock({ finderEditor }),
+              CFEqual(element, editor.field) else { return nil }
+        return editor.current(bound)
+    }
+
+    private func beginRename(_ item: FinderItem, in bound: Bound) -> Outcome {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.6
+        repeat {
+            guard gate.isRunning, !gate.recentInput, keyboardWindow(bound) else { break }
+            if let focus = HandsAX.focusedElement(pid: bound.pid), !CFEqual(focus, item.list) {
+                let edit = FinderEditor(item: item, field: focus)
+                if edit.current(bound), let value = HandsAX.string(focus, kAXValueAttribute),
+                   value == item.name || (value as NSString).deletingPathExtension == item.name,
+                   gate.isRunning, !gate.recentInput {
+                    stateLock.withLock { finderEditor = edit }
+                    var result = Outcome(effect: "confirmed", evidence: "focus_changed")
+                    result.focus = focus
+                    return result
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.025)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        var issue = focusFailure(bound, "Return was sent. Check the selected item and its name field before editing.")
+        issue.effect = "sent"
+        issue.verification = "focus_moved"
+        return issue
     }
 
     /// Some lists keep AX focus while a single selected row owns the inline editor.
@@ -4154,6 +4213,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "press":
             guard var node else { return Outcome(status: "failed", stop: "not_found") }
             if node.role == "radio" {
+                // A direct press is explicit even when the browser omits AXValue.
+                // Never infer that the selection changed from dispatch alone.
+                if node.checked == nil {
+                    guard let current = currentChoice(node, in: bound), current.role == "radio",
+                          gate.isRunning, !gate.recentInput else { return Outcome(status: "failed", stop: "target_changed") }
+                    guard axDone(AXUIElementPerformAction(current.element, kAXPressAction as CFString)) else {
+                        return Outcome(status: "failed", stop: "step_failed")
+                    }
+                    settle.wait(quiet: settleTime)
+                    return currentChoice(node, in: bound)?.checked == true
+                        ? Outcome(effect: "confirmed", evidence: "value_changed") : Outcome(effect: "sent")
+                }
                 return perform(["do": "toggle", "on": true], node: node, destination: nil, bound: bound, pace: pace, settle: settle)
             }
             if let item = FinderItem.read(node.element, in: bound) {
@@ -4269,7 +4340,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
             if bound.panel != nil, key == "Enter" { return Outcome(effect: "sent", verification: "dispatch_only") }
-            if bound.bundle == "com.apple.finder", key == "Enter", field.role == "textbox" {
+            if bound.panel != nil, key == "Escape", HandsWindows.sheetElements(of: bound.window).isEmpty {
+                return Outcome(effect: "confirmed", evidence: "window_closed")
+            }
+            if key == "Enter", let item = destination.item { return beginRename(item, in: bound) }
+            if bound.bundle == "com.apple.finder", ["Enter", "Escape"].contains(key), field.role == "textbox" {
+                stateLock.withLock { finderEditor = nil }
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
             let nextFocus = keyboardFocus(bound)
@@ -5329,13 +5405,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         func dismiss(_ outcome: Outcome) -> Outcome {
             guard stillOpen(), active() else { return changed }
             closeMenu(menu, bound: bound, stillOwned: stillOpen)
-            settle.wait(quiet: max(quiet, 0.08))
-            guard let current = control(), popup(current) == nil,
-                  HandsAX.attribute(node.element, kAXExpandedAttribute) as? Bool != true, active() else {
-                let reason = outcome.detail ?? "The choice could not be completed."
-                return Outcome(status: "failed", stop: "target_changed", detail: reason + " Check the open list and dismiss it before typing.")
-            }
-            return outcome
+            // The native menu and the renderer publish dismissal separately.
+            // Observe the same field only, without sending a second Escape.
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.6
+            repeat {
+                settle.wait(quiet: max(quiet, 0.08))
+                guard let current = control() else { break }
+                if popup(current) == nil, HandsAX.attribute(node.element, kAXExpandedAttribute) as? Bool != true,
+                   active() { return outcome }
+            } while ProcessInfo.processInfo.systemUptime < deadline
+            let reason = outcome.detail ?? "The choice could not be completed."
+            return Outcome(status: "failed", stop: "target_changed", detail: reason + " Check the open list and dismiss it before typing.")
         }
         func matches(_ value: String) -> Bool { HandsAX.clean(value).caseInsensitiveCompare(wanted) == .orderedSame }
         guard let children = HandsAX.attribute(menu, kAXChildrenAttribute) as? [AXUIElement],

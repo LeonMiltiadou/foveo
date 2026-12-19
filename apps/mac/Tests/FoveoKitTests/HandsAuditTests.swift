@@ -259,7 +259,8 @@ struct HandsAuditTests {
         executor.receive(onMac("finder", [["do": "open", "app": "Finder"]]))
         let result = try await sink.next()
         #expect(reopened.value == 1, "\(result)")
-        #expect(result.string("status") == "done")
+        #expect(result.string("status") == "unconfirmed")
+        #expect(result.string("reason") == "effect_unconfirmed")
     }
 
     @Test(.timeLimit(.minutes(1))) func aColdLaunchIsNeverAskedToReopen() async throws {
