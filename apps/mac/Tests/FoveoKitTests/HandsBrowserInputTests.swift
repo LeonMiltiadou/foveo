@@ -944,15 +944,82 @@ struct HandsBrowserInputTests {
         }
     }
 
+    /// A native context menu may consume commands while Chrome still
+    /// reports focus in the editor underneath it.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
+                       ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(1)))
+    func contextMenuKeepsInputOutOfTheDraftUntilEscape() async throws {
+        let start = "0|0||"
+        try await withChrome(initial: start, html: """
+        <!doctype html><input autofocus aria-label="Draft" style="width:240px;height:40px">
+        <script>
+        const field = document.querySelector('input');
+        let opened = 0, unwanted = 0;
+        function record() { document.title = 'TEST_MARKER' + [opened, unwanted, field.value, ''].join('|'); }
+        field.oncontextmenu = () => { opened++; record(); };
+        field.oncut = field.onpaste = field.oncopy = () => { unwanted++; record(); };
+        field.oninput = record;
+        record();
+        </script>
+        """) { chrome, _, _, receipt, check in
+            let pid = chrome.processIdentifier
+            let (window, number) = try await listedWindow(chrome, initial: start, receipt: receipt)
+            let executor = HandsMacExecutor(liveInput: true)
+            executor.tidies = false
+            let sink = HandsLabHarness.Sink()
+            executor.sink = sink
+            let target = "window:\(number)"
+            func run(_ step: JSONObject) async throws -> JSONObject {
+                let id = UUID().uuidString
+                let plan: JSONObject = ["target": target, "intent": "Check the draft", "pace": "fast",
+                                        "finish": "none", "steps": [step]]
+                executor.receive(["id": id, "kind": "run", "plan_id": id, "approval": "builtin", "plan": plan])
+                let reply = try await sink.next()
+                print("Context menu journey", step.string("do"), reply.string("status"), reply.string("reason"),
+                      "menus", HandsAX.openMenus(pid: pid).count)
+                return reply
+            }
+            executor.receive(["id": "field", "kind": "look", "input": ["target": target] as JSONObject])
+            let outline = try await sink.next().string("outline")
+            try #require(outline.contains("textbox \"Draft\""))
+            let field = try #require(HandsAX.focusedElement(pid: pid))
+            let rect = try #require(HandsAX.node(field)?.frame)
+            let frame = try #require(HandsAX.node(window)?.frame)
+            try #require(HandsAX.node(field)?.name == "Draft" && HandsAX.isInside(field, window))
+            let opened = try await run(["do": "click_at", "space": "window", "button": "right",
+                                        "x": Double(rect.midX - frame.minX), "y": Double(rect.midY - frame.minY)])
+            try #require((opened["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+            try await check("1|0||")
+            let entry: JSONObject = ["role": "textbox", "name": "Draft"]
+            let attempts: [JSONObject] = [["do": "type", "text": "x"], ["do": "key", "key": "x"],
+                                          ["do": "fill", "target": entry, "text": "x"]]
+            for step in attempts {
+                let refused = try await run(step)
+                try #require(refused.string("reason") == "focus_elsewhere")
+                let context = refused.string("context")
+                #expect(context.contains("menu") && context.contains("window:"))
+                try await check("1|0||")
+            }
+            let escape = try await run(["do": "key", "key": "Escape"])
+            try #require((escape["steps"] as? [JSONObject])?.first?.string("status") == "ok")
+            let typed = try await run(["do": "type", "text": "tea"])
+            #expect(typed.string("status") == "done")
+            try await check("1|0|tea|")
+        }
+    }
+
     /// Attach through Chrome's real Open panel. This fixture has no network
     /// endpoint. Both documents report their own events independently.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
                        ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
           .timeLimit(.minutes(1)), arguments: ["dismiss", "tab", "window"])
     func typingAfterAnAttachmentMenu(_ mode: String) async throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent(UUID().uuidString + ".txt")
         try "sample attachment".write(to: file, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: file) }
         let start = "Attachment|empty|closed|0|0"
         try await withChrome(initial: start, html: """
         <!doctype html><meta charset="utf-8">
@@ -1044,32 +1111,63 @@ struct HandsBrowserInputTests {
             let picker = try #require(HandsWindows.sheetElements(of: panel).first)
             let field = try #require(HandsAX.focusedElement(pid: pid))
             try #require(HandsAX.isInside(field, picker))
-            let path = file.resolvingSymlinksInPath().path
+            // Navigate to a folder containing only the synthetic file.
+            // Verify its own row before selecting it, even with hidden extensions.
+            let path = folder.resolvingSymlinksInPath().path
             let filled = AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, path as CFString)
             try #require(filled == .success)
-            try await wait("sample path") { HandsAX.string(field, kAXValueAttribute) == path }
-            try await Task.sleep(for: .milliseconds(400))
+            try await wait("sample folder") { HandsAX.string(field, kAXValueAttribute) == path }
+            try await Task.sleep(for: .milliseconds(500))
             try #require(HandsAX.string(field, kAXValueAttribute) == path)
             try panelKey("Enter", owner: picker)
-            try await wait("sample selected") {
-                if receipt().hasPrefix("Attachment|exact|") { return true }
-                guard HandsWindows.sheetElements(of: panel).isEmpty else { return false }
-                var matched = false
-                HandsAX.walk(panel, budget: 0.3) { node, _, parents in
-                    if node.name == file.lastPathComponent || node.valueText == file.lastPathComponent,
-                       node.selected || parents.contains(where: { $0.selected }) { matched = true }
-                    return !matched
+            try await wait("picker dismissal") { HandsWindows.sheetElements(of: panel).isEmpty }
+            let labels = [file.lastPathComponent, file.deletingPathExtension().lastPathComponent]
+            func sample() -> (node: HandsNode, selected: Bool)? {
+                var found: (HandsNode, Bool)?
+                HandsAX.walk(panel, budget: 0.4, includeOffscreen: true) { item, _, parents in
+                    guard found == nil else { return false }
+                    guard labels.contains(item.name) || labels.contains(item.valueText ?? "") else { return true }
+                    guard let row = ([item] + Array(parents.reversed())).first(where: {
+                        ["AXRow", "AXCell", "AXGroup"].contains($0.axRole) && $0.frame != nil
+                    }) else { return true }
+                    found = (row, item.selected || parents.contains(where: { $0.selected }))
+                    return false
                 }
-                return matched
+                return found
             }
-            if HandsWindows.sheetElements(of: window).contains(where: { CFEqual($0, panel) }) {
-                try panelKey("Enter", owner: panel)
+            try await Task.sleep(for: .milliseconds(400))
+            if sample() == nil {
+                var roles = [String: Int]()
+                HandsAX.walk(panel, budget: 0.4, includeOffscreen: true) { item, _, _ in
+                    roles[item.axRole, default: 0] += 1
+                    return true
+                }
+                print("Attachment picker", mode, "roles", roles)
             }
+            try await wait("sample row") { sample() != nil }
+            let entry = try #require(sample())
+            if !entry.selected {
+                let frame = try #require(entry.node.frame)
+                let point = CGPoint(x: frame.midX, y: frame.midY)
+                let active = try #require(HandsAX.focusedWindow(pid: pid))
+                try #require(chrome.isRunning && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
+                try #require(CFEqual(active, panel) && HandsAX.isInside(entry.node.element, panel))
+                let source = executor.synthetic
+                let down = try #require(source.mouse(.leftMouseDown, at: point, clickState: 1))
+                let up = try #require(source.mouse(.leftMouseUp, at: point, clickState: 1))
+                source.post(down)
+                source.post(up)
+            }
+            try await wait("sample selected") { sample()?.selected == true }
+            try panelKey("Enter", owner: panel)
             try await check("Attachment|exact|closed|0|0")
             try await run(first, [button("Attachment options")])
             try await check("Attachment|exact|open|0|0")
             let denied = try await run(first, [["do": "type", "text": "x"]])
             #expect(denied.string("reason") == "focus_elsewhere")
+            let detail = denied.string("context")
+            #expect(detail.contains("menu") && detail.contains("window:"))
+            print("Attachment menu", mode, "reported", detail.contains("menu"), "active", HandsAX.openMenus(pid: pid).count)
             try await check("Attachment|exact|open|0|0")
             if mode == "dismiss" {
                 try await run(first, [["do": "key", "key": "Escape"]])

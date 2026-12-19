@@ -417,7 +417,7 @@ struct HandsTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
                        ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
-          .timeLimit(.minutes(1)), arguments: ["allow", "move", "replace", "form", "tab", "activity", "other", "expire", "stop",
+          .timeLimit(.minutes(1)), arguments: ["allow", "move", "replace", "form", "tab", "activity", "other", "hidden", "expire", "stop",
                                              "app", "app-activity", "app-other"])
     func clickTheQuestionOnARealForm(_ mode: String) async throws {
         let scenario = "question-" + mode
@@ -445,6 +445,9 @@ struct HandsTests {
                 #expect(reason == "approval_focus_changed")
                 #expect(result["other"] as? Bool == true)
             case "tab": #expect(["target_changed", "approval_focus_changed"].contains(reason))
+            case "hidden":
+                #expect(reason == "approval_resume_failed")
+                #expect(result["back"] as? Bool == true && result["hidden"] as? Bool == true)
             case "expire": #expect(reason == "timeout")
             case "stop": #expect(reason == "stopped_by_user")
             default: #expect(reason == "target_changed")

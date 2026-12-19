@@ -2256,7 +2256,7 @@ package enum HandsLabHarness {
     /// The bar, gate, executor and foreground transfer are production code.
     @MainActor
     private static func hostedQuestion(_ mode: String) async throws -> JSONObject {
-        guard ["allow", "move", "replace", "form", "tab", "activity", "other", "expire", "stop",
+        guard ["allow", "move", "replace", "form", "tab", "activity", "other", "hidden", "expire", "stop",
                "app", "app-activity", "app-other"].contains(mode),
               let launch = questionBrowser, let click = clickTestPanel else { throw Missing() }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -2354,6 +2354,11 @@ package enum HandsLabHarness {
                   AXUIElementPerformAction(sibling.element, kAXPressAction as CFString) == .success
             else { return ["error": "tab"] }
             try await waitFor { siblingActive() }
+        } else if mode == "hidden" {
+            guard readingNow(), let app = NSRunningApplication(processIdentifier: pid), app.hide() else {
+                return ["error": "hide"]
+            }
+            try await waitFor { app.isHidden }
         } else if mode.hasSuffix("other") {
             other = try await lab()
             NSApp.activate(ignoringOtherApps: true)
@@ -2404,6 +2409,7 @@ package enum HandsLabHarness {
         result["other"] = other?.window.isKeyWindow == true
         result["back"] = readingNow()
         if appQuestion { result["opened"] = calculators().count }
+        if mode == "hidden" { result["hidden"] = NSRunningApplication(processIdentifier: pid)?.isHidden == true }
         result["effect"] = (reply["steps"] as? [JSONObject])?.last?.string("effect")
         return result
     }

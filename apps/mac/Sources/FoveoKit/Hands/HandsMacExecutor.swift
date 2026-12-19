@@ -2535,7 +2535,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var stopNear = [JSONObject]()
         /// What the person (or the decider) already allowed, by step: a Pause before that step ran never asks
         /// again about the same action, but a step that now resolves to something else asks afresh.
-        var allowed = [Int: String]()
+        struct Grant: Equatable {
+            let action: String
+            let element: HandsRefs.AXElementKey?
+        }
+        var allowed = [Int: Grant]()
         var approvedPages = [Int: ApprovalPage]()
         /// Steps whose effect Foveo could not confirm (unverified or sent), shown with the next question asked.
         var unverified = [Int]()
@@ -2880,7 +2884,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             /// An item of an open menu Foveo closed itself to ask: on Allow, opened again and pressed by name.
             var closedMenuItem: String?
             let approvalTarget = node?.element ?? pointerAt?.hits.first?.node?.element ?? destinations[n]?.target
-            if asks, allowed[n] != action {
+            let grant = Grant(action: action, element: approvalTarget.map { .init(element: $0) })
+            if asks, allowed[n] != grant {
                 if let bound, Self.webBrowsers.contains(bound.bundle), let approvalTarget,
                    pointerAt?.hits.first?.inMenu != true, node?.axRole != "AXMenuItem" {
                     approvedPages[n] = Self.onOwner(bound.pid) { ApprovalPage.read(approvalTarget, in: bound.window) }
@@ -2898,7 +2903,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     break
                 }
                 if decision != "ask_human" {
-                    allowed[n] = action
+                    allowed[n] = grant
                     askedNow = true
                 }
                 if decision == "ask_human" {
@@ -2934,14 +2939,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         stop = ("stopped", "target_changed", "Foveo closed the menu to ask, and the plan was paused before it could open it again.", [])
                         break
                     }
-                    if answer == "paused" || gate.isPaused { continue }
+                    // Pause decides nothing. An answer received first remains
+                    // valid for this exact control, subject to all the same
+                    // focus, page and state checks before dispatch.
+                    if answer == "paused" { continue }
                     if answer == "allow" {
                         if let reason = approvalFailure(focus, resume: bound != nil) {
                             results[index] = ["i": n, "status": "failed", "reason": reason]
                             stop = ("stopped", reason, nil, [])
                             break
                         }
-                        allowed[n] = action
+                        allowed[n] = grant
                         askedNow = true
                     }
                     if answer == "skip" {
@@ -2952,7 +2960,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     }
                 }
             }
-            if let menuChoice, allowed[n] == action { menuChosen[n + 1] = menuChoice }
+            if let menuChoice, allowed[n] == grant { menuChosen[n + 1] = menuChoice }
             if closedMenuItem != nil, !gate.isRunning {
                 results[index] = ["i": n, "status": "failed", "reason": "target_changed"]
                 stop = ("stopped", "target_changed", "Foveo closed the menu to ask, and the plan was paused before it could open it again.", [])
