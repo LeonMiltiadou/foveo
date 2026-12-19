@@ -75,7 +75,7 @@ struct HandsFileTests {
         let result = try await sink.next()
         let lines = result.string("outline").components(separatedBy: "\n")
         // Keep paths, titles, document text and the contents of the sidebar out of logs.
-        print("Outline", result["partial"] as? Bool == true ? "partial" : "complete",
+        print("Outline", result.string("error"), result["partial"] as? Bool == true ? "partial" : "complete",
               lines.filter { $0.contains("[g") }.map { String($0.split(separator: " ").first ?? "") }.prefix(50))
         return lines
     }
@@ -326,46 +326,19 @@ struct HandsFileTests {
         inspectTabs(window, "initial")
         let id = try #require(HandsAX.windowID(window))
         func inspectAddressOwner(_ phase: String) {
-            let entries = HandsWindows.respondingWindows(pid)?.filter { HandsAX.windowID($0) == id } ?? []
-            let focus = HandsAX.focusedWindow(pid: pid)
-            let current = HandsWindows.element(for: id, pid: pid)
-            print("Address owner", phase, "active", app.isActive, "entries", entries.count,
-                  "first", entries.first.map { CFEqual($0, window) } == true,
-                  "listed", current.map { CFEqual($0, window) } == true,
-                  "focused", focus.map { CFEqual($0, window) } == true,
-                  "roles", entries.prefix(8).map { HandsAX.string($0, kAXRoleAttribute) ?? "none" })
             let direct = HandsAX.openMenus(pid: pid)
-            let observed = executor.menuWatch.menus(pid: pid).map { $0.menu }
-            guard !direct.isEmpty || !observed.isEmpty else { return }
-            print("Address menus", phase, "direct", direct.count, "observed", observed.count)
-            // Identify the keyboard surface without logging suggestions, titles or addresses.
-            for menu in Array(observed.prefix(1)) + Array(direct.prefix(2)) {
-                var chain = [String]()
-                var next: AXUIElement? = menu
-                for _ in 0..<8 {
-                    guard let here = next else { break }
-                    chain.append(HandsAX.string(here, kAXRoleAttribute) ?? "none")
-                    next = HandsAX.parent(here)
-                }
-                guard let node = HandsAX.node(menu), let rect = node.frame else {
-                    print("Address menu", phase, chain, "missing frame")
-                    continue
-                }
-                let center = CGPoint(x: rect.midX, y: rect.midY)
-                let hit = HandsAX.hit(at: center, in: pid)
-                let owner = HandsAX.related(menu, kAXWindowAttribute)
-                let field = HandsAX.focusedElement(pid: pid)
-                print("Address menu", phase, chain, "children", node.children.count,
-                      node.children.prefix(3).map { HandsAX.string($0, kAXRoleAttribute) ?? "none" },
-                      "owner", owner.map { CFEqual($0, window) } == true, "same id", HandsAX.windowID(menu) == id,
-                      "in field", field.map { HandsAX.isInside(menu, $0) } == true,
-                      "contains focus", field.map { HandsAX.isInside($0, menu) } == true)
-                let linked = field.flatMap { HandsAX.attribute($0, "AXLinkedUIElements") as? [AXUIElement] } ?? []
-                print("Address visibility", phase, "linked", linked.contains { CFEqual($0, menu) }, "center", hit.flatMap { HandsAX.string($0, kAXRoleAttribute) } ?? "none",
-                      "inside", hit.map { HandsAX.isInside($0, menu) } == true,
-                      "hidden", (HandsAX.attribute(menu, "AXHidden") as? Bool) as Any,
-                      "visible", (HandsAX.attribute(menu, "AXVisible") as? Bool) as Any,
-                      "selected", node.selectedChildren.count, "focused", node.focused)
+            let observed = executor.menuWatch.menus(pid: pid)
+            let listed = HandsWindows.element(for: id, pid: pid)
+            print("Address owner", phase, "document", listed.map { CFEqual($0, window) } == true,
+                  "direct", direct.count, "observed", observed.map { HandsAX.string($0.menu, kAXRoleAttribute) ?? "none" })
+            for entry in observed.prefix(1) {
+                guard let image = HandsAX.node(entry.menu) else { continue }
+                let toolbar = HandsAX.parent(entry.menu).flatMap { HandsAX.parent($0) }
+                let editor = HandsAX.focusedElement(pid: pid).flatMap { HandsAX.node($0) }
+                let same = toolbar.flatMap { bar in editor.map { HandsAX.isInside($0.element, bar) } }
+                print("Address surface", image.axRole, image.selected, image.focused, image.childrenFailed,
+                      HandsAX.belongs(entry.menu, to: window), "same toolbar", same == true,
+                      "field", editor?.axRole ?? "none", editor?.focused == true)
             }
         }
         func at(_ title: String) -> Bool {
@@ -400,22 +373,17 @@ struct HandsFileTests {
         let select = empty ? [] : [key("Meta+a")]
         let typed = try await run(window, select + [["do": "type", "text": page.absoluteString]])
         inspectAddressOwner("typed")
-        if typed.string("reason") == "focus_elsewhere", typed.string("context").lowercased().contains("a menu"),
-           app.isActive, HandsAX.focusedElement(pid: pid).map({ CFEqual($0, focus) }) == true {
-            // Compare the same disposable address field after dismissal. Leave
-            // the failed receipt intact and never send the text a second time.
-            _ = try await run(window, [key("Escape")])
-            inspectAddressOwner("dismissed")
-        }
         try #require(receipt(typed).string("status") == "ok")
         let exact = HandsAX.string(focus, kAXValueAttribute) == page.absoluteString
         try #require(exact)
         let navigation = try await run(window, [key("Enter")])
+        inspectAddressOwner("navigation")
         #expect(receipt(navigation).string("effect") == "sent")
         try await wait("orders document") { at("Orders|false|0|0|start") }
         inspectTabs(window, "orders")
         // Navigate again with a real submit button in the document behind the toolbar.
         let edit = try await run(window, [key("Meta+l"), key("ArrowRight"), ["do": "type", "text": "#pending"]])
+        inspectAddressOwner("fragment")
         try #require(receipt(edit).string("status") == "ok")
         let destination = HandsAX.focusedElement(pid: pid).flatMap { HandsAX.string($0, kAXValueAttribute) }
         let correct = destination == page.absoluteString + "#pending"
@@ -486,8 +454,9 @@ struct HandsFileTests {
             chrome.waitUntilExit()
         }
         let pid = chrome.processIdentifier
-        try await wait("orders") {
-            guard let window = HandsAX.focusedWindow(pid: pid) else { return false }
+        try await wait("listed orders window") {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  let window = HandsBrowserInputTests.listedDocument(pid) else { return false }
             return HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|false|0|0|") == true
         }
         let window = try #require(HandsAX.focusedWindow(pid: pid))

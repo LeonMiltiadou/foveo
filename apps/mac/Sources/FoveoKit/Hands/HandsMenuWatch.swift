@@ -96,8 +96,27 @@ final class HandsMenuWatch: @unchecked Sendable {
         let candidates = lock.withLock { opened.filter { $0.pid == pid }.reversed() as [Opened] }
         return candidates.filter { entry in
             guard !HandsAX.isGone(entry.menu), let size = HandsAX.size(HandsAX.attribute(entry.menu, kAXSizeAttribute)) else { return false }
-            return size.width >= 1 && size.height >= 1
+            return size.width >= 1 && size.height >= 1 && !addressImage(entry.menu, pid: pid)
         }
+    }
+
+    /// Safari announces its address suggestions with AXMenuOpened on an
+    /// image in the toolbar. Only discount that image while the same
+    /// toolbar's editor owns focus. Other notifications still block input.
+    private func addressImage(_ element: AXUIElement, pid: pid_t) -> Bool {
+        guard HandsAX.string(element, kAXRoleAttribute) == "AXImage",
+              HandsWindows.bundleID(pid) == "com.apple.Safari",
+              let image = HandsAX.node(element), !image.focused, !image.selected,
+              !image.childrenFailed, image.children.isEmpty,
+              let group = HandsAX.parent(element), HandsAX.string(group, kAXRoleAttribute) == "AXGroup",
+              let toolbar = HandsAX.parent(group), HandsAX.string(toolbar, kAXRoleAttribute) == "AXToolbar",
+              let window = HandsAX.focusedWindow(pid: pid),
+              let parent = HandsAX.parent(toolbar), CFEqual(parent, window), HandsAX.belongs(element, to: window),
+              let id = HandsAX.windowID(window), HandsAX.windowID(element) == id,
+              let field = HandsAX.focusedElement(pid: pid), HandsAX.belongs(field, to: window),
+              HandsAX.isInside(field, toolbar), let editor = HandsAX.node(field),
+              editor.axRole == "AXTextField", editor.focused, !editor.secure, !editor.refuses else { return false }
+        return true
     }
 
     /// A menu the watch saw open within two seconds of a step Foveo started in this window.

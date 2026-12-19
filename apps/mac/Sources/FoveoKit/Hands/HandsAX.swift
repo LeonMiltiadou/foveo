@@ -961,15 +961,14 @@ enum HandsWindows {
     static func element(for id: CGWindowID, pid: pid_t) -> AXUIElement? {
         guard let windows = respondingWindows(pid),
               let first = windows.first(where: { HandsAX.windowID($0) == id }) else { return nil }
-        // An address field can give Safari more than one AX entry for
-        // the same window number. Never raise a different entry in front
-        // of a focused document that already owns the keyboard.
-        if windows.count > 1, bundleID(pid) == "com.apple.Safari",
-           let focused = HandsAX.focusedWindow(pid: pid), !CFEqual(first, focused),
-           HandsAX.windowID(focused) == id, HandsAX.pid(focused) == pid,
-           HandsAX.string(focused, kAXSubroleAttribute) == "AXStandardWindow",
-           windows.contains(where: { CFEqual($0, focused) }) {
-            return focused
+        // Safari includes address suggestion images in AXWindows with
+        // the document's number. An image is never a window to raise.
+        if bundleID(pid) == "com.apple.Safari", HandsAX.string(first, kAXRoleAttribute) == "AXImage" {
+            let documents = windows.filter {
+                HandsAX.windowID($0) == id && HandsAX.string($0, kAXRoleAttribute) == "AXWindow"
+                    && HandsAX.string($0, kAXSubroleAttribute) == "AXStandardWindow" && HandsAX.pid($0) == pid
+            }
+            return documents.count == 1 ? documents.first : nil
         }
         return first
     }

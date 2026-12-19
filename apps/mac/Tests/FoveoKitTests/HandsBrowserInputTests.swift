@@ -802,6 +802,13 @@ struct HandsBrowserInputTests {
 
     private struct BrowserNotReady: Error { let details: String }
 
+    static func listedDocument(_ pid: pid_t) -> AXUIElement? {
+        guard let focused = HandsAX.focusedWindow(pid: pid), let number = HandsAX.windowID(focused),
+              HandsWindows.list().contains(where: { $0.pid == pid && $0.id == number && $0.onScreen }),
+              let document = HandsWindows.element(for: number, pid: pid), CFEqual(focused, document) else { return nil }
+        return focused
+    }
+
     private func listedWindow(_ chrome: Process, initial: String, receipt: () -> String) async throws -> (AXUIElement, CGWindowID) {
         let pid = chrome.processIdentifier
         // The page can publish its title before the window is listed. Require
@@ -810,9 +817,7 @@ struct HandsBrowserInputTests {
         let deadline = clock.now + .seconds(5)
         var listed: (AXUIElement, CGWindowID)?
         while chrome.isRunning, clock.now < deadline {
-            if let focused = HandsAX.focusedWindow(pid: pid), let number = HandsAX.windowID(focused),
-               HandsWindows.list().contains(where: { $0.pid == pid && $0.id == number && $0.onScreen }),
-               let document = HandsWindows.element(for: number, pid: pid), CFEqual(focused, document),
+            if let focused = Self.listedDocument(pid), let number = HandsAX.windowID(focused),
                receipt().hasPrefix(initial) {
                 listed = (focused, number)
                 break
