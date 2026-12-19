@@ -275,11 +275,40 @@ export function controlsAt(step: Step): Array<ReturnType<typeof inspect>> {
   return out;
 }
 
-function pointerAt(type: string, x: number, y: number, button: number, buttons: number, detail = 1): void {
+/** Synthetic pointer events don't move Chromium's native range thumb. Let the input itself
+ * clamp and snap values to its step. Only the slider under the original press can change. */
+function rangeGesture(el: Element | undefined) {
+  if (!(el instanceof HTMLInputElement) || el.type !== 'range' || isDisabled(el) || isSecure(el)) return;
+  const initial = el.value;
+  let last = initial;
+  const active = () => el.isConnected && el.type === 'range' && !isDisabled(el) && !isSecure(el) && el.value === last;
+  return {
+    move(x: number, y: number) {
+      if (!active() || elementAt(x, y) !== el) return;
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const vertical = style.writingMode.startsWith('vertical');
+      const fraction = vertical ? (y - rect.top) / rect.height : (x - rect.left) / rect.width;
+      const min = Number(el.min) || 0;
+      const max = el.max === '' ? 100 : Number(el.max);
+      const value = min + (max - min) * (style.direction === 'rtl' ? 1 - fraction : fraction);
+      if (!Number.isFinite(value) || max <= min) return;
+      el.valueAsNumber = value;
+      if (el.value === last) return;
+      last = el.value;
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    },
+    commit() {
+      if (last !== initial && active()) el.dispatchEvent(new Event('change', { bubbles: true }));
+    },
+  };
+}
+
+function pointerAt(type: string, x: number, y: number, button: number, buttons: number, detail = 1): boolean {
   const el = elementAt(x, y) ?? document.documentElement;
   const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window, button, buttons };
-  if (type.startsWith('pointer')) el.dispatchEvent(new PointerEvent(type, { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
-  else el.dispatchEvent(new MouseEvent(type, { ...base, detail }));
+  if (type.startsWith('pointer')) return el.dispatchEvent(new PointerEvent(type, { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true }));
+  return el.dispatchEvent(new MouseEvent(type, { ...base, detail }));
 }
 
 /** `count` positions spread evenly along the line through the points (by length), first and last included. */
@@ -314,8 +343,10 @@ async function pressAlong(path: Array<{ x: number; y: number }>, durationMs: num
   pointerAt('mousemove', last.x, last.y, 0, 0);
   const moved = drift();
   if (moved) return moved;
-  pointerAt('pointerdown', last.x, last.y, 0, 1);
-  pointerAt('mousedown', last.x, last.y, 0, 1);
+  const slider = rangeGesture(elementAt(last.x, last.y));
+  const down = pointerAt('pointerdown', last.x, last.y, 0, 1);
+  const moveSlider = pointerAt('mousedown', last.x, last.y, 0, 1) && down && slider;
+
   try {
     for (const point of path.slice(1)) {
       await sleep(wait);
@@ -324,12 +355,14 @@ async function pressAlong(path: Array<{ x: number; y: number }>, durationMs: num
       if (humanSeq !== seq) return 'interrupted';
       pointerAt('pointermove', point.x, point.y, 0, 1);
       pointerAt('mousemove', point.x, point.y, 0, 1);
+      if (moveSlider && humanSeq === seq) moveSlider.move(point.x, point.y);
       last = point;
     }
     return 'done';
   } finally {
     pointerAt('pointerup', last.x, last.y, 0, 0);
     pointerAt('mouseup', last.x, last.y, 0, 0);
+    if (moveSlider && humanSeq === seq) moveSlider.commit();
   }
 }
 
@@ -947,12 +980,15 @@ export async function act(args: ActArgs): Promise<ActOut> {
         for (let click = 1; click <= (step.clicks ?? 1); click += 1) {
           if (humanSeq !== seq) return { status: acted ? 'unknown' : 'not_run', acted, interrupted: true };
           if (resized() || pictureMoved() || elementAt(at.x, at.y) !== hit) return { status: 'failed', stop: resized() ? 'window_resized' : 'target_changed', acted };
-          pointerAt('pointerdown', at.x, at.y, button, button === 2 ? 2 : 1, click);
-          pointerAt('mousedown', at.x, at.y, button, button === 2 ? 2 : 1, click);
+          const slider = button === 0 ? rangeGesture(hit) : undefined;
+          const down = pointerAt('pointerdown', at.x, at.y, button, button === 2 ? 2 : 1, click);
+          const mouseDown = pointerAt('mousedown', at.x, at.y, button, button === 2 ? 2 : 1, click);
           const under = elementAt(at.x, at.y);
           if (click === 1 && under instanceof HTMLElement && under.tabIndex >= 0 && deepActive() !== under) under.focus({ preventScroll: true });
+          if (down && mouseDown && humanSeq === seq) slider?.move(at.x, at.y);
           pointerAt('pointerup', at.x, at.y, button, 0, click);
           pointerAt('mouseup', at.x, at.y, button, 0, click);
+          if (humanSeq === seq) slider?.commit();
           pointerAt(button === 2 ? 'contextmenu' : 'click', at.x, at.y, button, 0, click);
           acted = true;
         }

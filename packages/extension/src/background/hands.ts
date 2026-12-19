@@ -20,6 +20,7 @@ import {
   type StepResult,
   type Target,
 } from '../hands/generated';
+import { CONNECT_FROM_MAC, HANDS_OFF, LOCAL_ONLY, RELOAD_HANDS } from '../shared/handsRecovery';
 import { wantedOf, withinOf } from '../hands/match';
 import type { ActOut } from '../hands/page/actions';
 import type { HandsPageApi, ResolveOut } from '../hands/page/index';
@@ -46,7 +47,6 @@ const LEAVE_PENDING = 'Off here. The hub turns off too the next time this menu o
 const LEAVE_UNCONFIRMED = 'Off here. If the hub still has Hands on, run foveo hands config --disable.';
 // Hands always runs on this computer. When Eyes is paired elsewhere (or not yet), Foveo for Mac's Connect link
 // enrolls this browser with the local hub instead, and leaves the Eyes pairing exactly as it is.
-const CONNECT_FROM_MAC = 'Click Connect next to Foveo for Chrome in Foveo for Mac → Hands.';
 const CONNECT_ELSEWHERE = 'Screenshots go to another machine, and Hands runs on this one. ' + CONNECT_FROM_MAC;
 const CONNECT_UNPAIRED = 'Pair Foveo with your agent first, or ' + CONNECT_FROM_MAC.charAt(0).toLowerCase() + CONNECT_FROM_MAC.slice(1);
 // The hub parks a poll for up to 25 s. Chrome stops a worker whose fetch hangs past 30 s, so give up just before.
@@ -239,6 +239,57 @@ async function turnOff(): Promise<HandsState> {
   return handsState();
 }
 
+type Enrollment = { token: string } | { error: string };
+type Credentials = { nonce: string } | { token: string };
+
+const UNAVAILABLE = 'Hands is unavailable. Restart Foveo on this computer, then try again.';
+const OFFLINE = 'Can’t reach Foveo on this computer. Open Foveo and try again.';
+
+// Only show our own instructions. A hub's free-form message can contain local paths or other private data.
+function refusal(status: number, code: unknown, link: boolean): string {
+  const again = (hint: string) => link ? hint + ' ' + CONNECT_FROM_MAC : hint;
+  switch (code) {
+    case 'hands_off':
+    case 'hands_disabled': return HANDS_OFF + ' ' + CONNECT_FROM_MAC;
+    case 'unavailable': return again(UNAVAILABLE);
+    case 'policy_invalid': return again('Foveo can’t read its Hands settings. Fix hands.json on this computer, then try again.');
+    case 'origin_rejected':
+    case 'origin_refused': return 'Foveo didn’t recognize this extension. ' + RELOAD_HANDS;
+    case 'remote_refused': return LOCAL_ONLY;
+    case 'scope_insufficient':
+    case 'scope':
+    case 'forbidden': return CONNECT_FROM_MAC;
+    case 'link_expired':
+    case 'link_invalid': return 'This Connect link expired or was already used. ' + CONNECT_FROM_MAC;
+  }
+  if (status === 401) return link ? 'This Connect link expired or was already used. ' + CONNECT_FROM_MAC
+    : 'Foveo didn’t accept this pairing for Hands. ' + CONNECT_FROM_MAC;
+  if (status === 403) return CONNECT_FROM_MAC;
+  if (status === 404) return again('This hub doesn’t support Hands. Update Foveo on this computer and try again.');
+  if (status === 429) return again('Too many attempts. Wait a minute and try again.');
+  if (status >= 500) return again(UNAVAILABLE);
+  if (status === 400 || status === 413) return 'Foveo couldn’t read the request. ' + RELOAD_HANDS;
+  return RELOAD_HANDS;
+}
+
+async function enroll(serverUrl: string, credentials: Credentials): Promise<Enrollment> {
+  const link = 'nonce' in credentials;
+  try {
+    const response = await fetch(`${serverUrl}/v1/hands/executor/enroll`, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { 'Content-Type': 'application/json', ...(!link && { Authorization: `Bearer ${credentials.token}` }) },
+      body: JSON.stringify(link ? credentials : {}),
+    });
+    const data = await response.json().catch(() => null);
+    if (response.ok && data?.ok !== false && typeof data?.token === 'string' && /^fvh_[a-f0-9]{64}$/.test(data.token)) {
+      return { token: data.token };
+    }
+    return { error: refusal(response.status, data?.error ?? data?.message, link) };
+  } catch {
+    return { error: link ? OFFLINE + ' ' + CONNECT_FROM_MAC : OFFLINE };
+  }
+}
+
 async function turnOn(): Promise<HandsState> {
   const settings = await loadSettings();
   // Only a browser paired with Foveo on this computer turns Hands on from here. Anything else is one click
@@ -251,24 +302,9 @@ async function turnOn(): Promise<HandsState> {
     state.error = CONNECT_ELSEWHERE;
     return handsState();
   }
-  let response: Response;
-  try {
-    response = await fetch(`${settings.serverUrl}/v1/hands/executor/enroll`, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-      headers: { Authorization: `Bearer ${settings.token}`, 'Content-Type': 'application/json' }, body: '{}',
-    });
-  } catch {
-    state.error = 'Foveo is not running on this computer.';
-    return handsState();
-  }
-  const data = await response.json().catch(() => ({})) as { token?: string; error?: string };
-  if (!response.ok || typeof data.token !== 'string') {
-    state.error = response.status === 404
-      ? 'This Foveo hub has no Hands yet. Update with npx foveo@latest.'
-      : response.status === 401 ? 'Pair Foveo again, then turn Hands on.'
-        // This browser's pairing may hold only Eyes (Foveo for Mac pairs that way): the Connect link adds Hands.
-        : response.status === 403 ? CONNECT_FROM_MAC
-          : 'The hub did not turn Hands on.';
+  const data = await enroll(settings.serverUrl, { token: settings.token });
+  if ('error' in data) {
+    state.error = data.error;
     return handsState();
   }
   await adopt(settings.serverUrl, data.token);
@@ -313,26 +349,13 @@ export function connectHands(serverUrl: string, nonce: string): Promise<{ ok: bo
 /** The link's own outcome. A notice about an older hub's pending Off is not a failure to connect. */
 async function applyLink(serverUrl: string, nonce: string): Promise<{ ok: boolean; error?: string }> {
   const failed = (error: string) => {
-    state.error = error;
+    if (!state.connected) state.error = error;
     return { ok: false, error };
   };
   state.error = undefined;
-  if (!isLoopback(serverUrl)) return failed('Connect links work only with Foveo on this computer.');
-  let response: Response;
-  try {
-    response = await fetch(`${serverUrl}/v1/hands/executor/enroll`, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nonce }),
-    });
-  } catch {
-    return failed('Foveo is not running on this computer.');
-  }
-  const data = await response.json().catch(() => ({})) as { token?: string };
-  if (!response.ok || typeof data.token !== 'string') {
-    return failed(response.status === 401 ? 'This Connect link expired or was already used. Click Connect in Foveo again.'
-      : response.status === 404 ? 'This Foveo hub has no Hands yet. Update Foveo.'
-        : 'Foveo did not turn Hands on.');
-  }
+  if (!isLoopback(serverUrl)) return failed(LOCAL_ONLY);
+  const data = await enroll(serverUrl, { nonce });
+  if ('error' in data) return failed(data.error);
   // A plan still running reports to the hub that sent it before the browser moves to the new token.
   await finishPlan('reconnected');
   await adopt(serverUrl, data.token);
@@ -380,6 +403,7 @@ function startLoop(): void {
         if (!pending || state.loop !== loop) return;
         const fresh = !state.connected;
         state.connected = true;
+        state.error = undefined;
         state.hubOff = false;
         if (fresh) {
           watchTabs(true);
@@ -397,6 +421,8 @@ function startLoop(): void {
         if (state.loop !== loop) return;
         // Foveo restarting, the Mac waking up, a network blip: keep Hands on and try again, a little slower each time.
         state.connected = false;
+        state.hubOff = false;
+        state.error = OFFLINE;
         backoff = Math.min(backoff ? backoff * 2 : 500, 10_000);
         await sleep(backoff);
         continue;
@@ -409,7 +435,7 @@ function startLoop(): void {
       if (response.status === 401) {
         // Only the connection this poll was made with is dropped: a newer one saved meanwhile stays.
         if (state.loop !== loop) return;
-        state.error = 'The hub no longer accepts this browser. Turn Hands on again here.';
+        state.error = 'Foveo no longer recognizes this browser. Turn Hands on again here or use Connect in Foveo for Mac → Hands.';
         await save(({ token: dead, serverUrl: _url, ...rest }) => {
           void _url;
           return dead === saved.token ? { ...rest, enabled: false } : undefined;
@@ -417,18 +443,17 @@ function startLoop(): void {
         if (state.loop === loop) stopLoop();
         return;
       }
-      if (response.status === 403) {
-        // The hub has Hands off (foveo hands config --disable). Listen again shortly.
-        state.connected = false;
-        state.hubOff = true;
-        await sleep(5000);
-        continue;
-      }
       if (response.status !== 200 && response.status !== 204) {
+        const data = await response.json().catch(() => null);
+        if (state.loop !== loop) return;
+        const code = data?.error ?? data?.message;
         state.connected = false;
-        await sleep(2000);
+        state.hubOff = code === 'hands_off' || code === 'hands_disabled';
+        state.error = state.hubOff ? HANDS_OFF : refusal(response.status, code, false);
+        await sleep(response.status === 403 ? 5000 : 2000);
         continue;
       }
+      state.error = undefined;
       backoff = 0;
       const fresh = !state.connected;
       state.connected = true;
