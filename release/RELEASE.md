@@ -20,7 +20,7 @@ npm pack --workspace=packages/mcp --dry-run
 
 ## Coordinate the release
 
-Before cutting a new release, use a fresh version across `packages/mcp/package.json`, the bridge’s `SERVER_VERSION`, `packages/extension/package.json`, `packages/extension/public/manifest.json`, the workspace lockfile and Mac packaging. Check the versions reported by both hubs, including Mac health and MCP initialization. Run the rehearsal again and confirm both CI jobs pass on the release commit.
+Before cutting a new release, use a fresh version across `packages/mcp/package.json`, `packages/extension/package.json`, `packages/extension/public/manifest.json`, the workspace lockfile and Mac packaging. The Node bridge reads its version from its package. Verify the packed CLI’s `--version` matches the installed package, HTTP health and MCP initialization. Check Mac health and MCP initialization separately. Run the rehearsal again and confirm both CI jobs pass on the release commit.
 
 **Publishing a stable GitHub Release can publish to npm automatically.** Decide on the npm release before publishing the GitHub Release. A tag push can also trigger a signed [Mac release](../.github/workflows/release-mac.yml). Neither is a dry run.
 
