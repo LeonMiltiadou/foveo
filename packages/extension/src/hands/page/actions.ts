@@ -5,7 +5,7 @@ import type { Evidence, Expect, Near, Point, PointTarget, Space, Step, Target } 
 import { regexOf, textMatches, withinOf } from '../match';
 import { checkedOf, composedParent, deepActive, fingerprint, isDisabled, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
 import { humanSeq, lastHumanAt } from './guard';
-import { describe, register, refText, resolveTarget, type Resolved } from './refs';
+import { describe, register, refText, resolveTarget, valuePreview, type Resolved } from './refs';
 import { bracket, ripple } from './ui';
 
 /** Local identity only. The worker keeps this within one document and plan. */
@@ -13,6 +13,7 @@ interface EditorIdentity { ref: string; fingerprint: string }
 
 export interface ActArgs {
   expectedEditor?: EditorIdentity;
+  selectionId?: string;
   step: Step;
   viewport?: { width: number; height: number };
   image?: { href: string; sx: number; sy: number };
@@ -325,9 +326,30 @@ function currentValue(el: Element): string {
   return (el as HTMLElement).innerText ?? el.textContent ?? '';
 }
 
+// Only the isolated page keeps the original text. Never send it to the worker or the event log.
+interface FieldSelection {
+  id: string;
+  field: HTMLInputElement | HTMLTextAreaElement;
+  value: string;
+  start: number;
+  end: number;
+  identity: string;
+}
+
+let selection: FieldSelection | undefined;
+
+function selectionHeld({ field, start, end, value, identity }: FieldSelection): boolean {
+  return deepActive() === field && !isSecure(field) && fingerprint(field) === identity
+    && field.selectionStart === start && field.selectionEnd === end && field.value === value;
+}
+
+export function clearSelection(): void {
+  selection = undefined;
+}
+
 /** Insert text like a person typing: execCommand fires real beforeinput/input events and keeps undo. */
-function insertText(el: Element, text: string, replace: boolean): void {
-  if (replace) {
+function insertText(el: Element, text: string, mode: 'fill' | 'append' | 'selection'): void {
+  if (mode === 'fill') {
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.select();
     else {
       const range = document.createRange();
@@ -336,7 +358,7 @@ function insertText(el: Element, text: string, replace: boolean): void {
       sel?.removeAllRanges();
       sel?.addRange(range);
     }
-  } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  } else if (mode === 'append' && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) {
     try {
       const end = el.value.length;
       el.setSelectionRange(end, end);
@@ -508,7 +530,11 @@ export function checkExpect(expect: Expect | undefined, el?: Element): string | 
     }
     if (!el) return 'expected value: no target';
     if (isSecure(el)) return 'expected value: secure field';
-    if (!textMatches(valueText(el), expect.value, expect.match ?? 'contains')) return 'expected value differs';
+    const value = valueText(el);
+    if (!textMatches(value, expect.value, expect.match ?? 'contains')) {
+      return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+        ? `expected value differs, actual ${valuePreview(value)}` : 'expected value differs';
+    }
   }
   return undefined;
 }
@@ -588,9 +614,19 @@ export async function act(args: ActArgs): Promise<ActOut> {
       return { status: 'failed', stop: 'focus_elsewhere', acted: false };
     }
   }
-  const watch = new Watch(el);
+  const followsSelection = step.do !== 'select_text' && args.selectionId;
+  const selected = followsSelection ? selection : undefined;
+  if (followsSelection && (!selected || selected.id !== args.selectionId || (el && selected.field !== el)
+      || !selectionHeld(selected) || !canEdit(selected.field))) {
+    return { status: 'failed', stop: 'focus_elsewhere', acted: false, detail: 'The selection changed. Select the text again.' };
+  }
+  clearSelection();
+  const focused = step.do === 'key' && !el ? deepActive() : null;
+  const control = el ?? (focused && editable(focused) ? focused : undefined);
+  const watch = new Watch(control);
   // What the step's own control said before it acted, so a change there can be named as evidence.
-  const before: { checked?: boolean | null; value?: string } = el ? { checked: checkedOf(el), value: isSecure(el) ? undefined : currentValue(el) } : {};
+  const before: { checked?: boolean | null; value?: string } = control
+    ? { checked: checkedOf(control), value: isSecure(control) ? undefined : currentValue(control) } : {};
   let hit: Element | undefined;
   let acted = false;
   let effect: ActOut['effect'] = 'unverified';
@@ -667,7 +703,10 @@ export async function act(args: ActArgs): Promise<ActOut> {
         if (!el) bracket(target);
         const date = target instanceof HTMLInputElement && ['date', 'month', 'week', 'time', 'datetime-local'].includes(target.type);
         const initial = currentValue(target);
-        let expected = step.do === 'fill' ? step.text : initial + step.text;
+        const replace = selected && selected.start !== selected.end;
+        let expected = step.do === 'fill' ? step.text : replace
+          ? initial.slice(0, selected.start) + step.text + initial.slice(selected.end)
+          : initial + step.text;
         if (date) {
           // Invalid fragments clear a live date. Validate before focusing or changing it.
           const probe = document.createElement('input');
@@ -699,8 +738,9 @@ export async function act(args: ActArgs): Promise<ActOut> {
             acted = true;
             target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
           }
-        } else if (step.do === 'fill') {
-          insertText(target, step.text, true);
+        } else if (step.do === 'fill' || replace) {
+          // Replace in one edit so later chunks cannot land after the unselected suffix.
+          insertText(target, step.text, replace ? 'selection' : 'fill');
           acted = true;
         } else {
           // Recheck the same editor before every chunk, even after a page input handler.
@@ -708,7 +748,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
           for (let i = 0; i < chars.length; i += 20) {
             if (humanSeq !== seq) return { status: 'unknown', acted, interrupted: true };
             if (!ready()) return { status: 'failed', stop: 'focus_elsewhere', acted };
-            insertText(target, chars.slice(i, i + 20).join(''), false);
+            insertText(target, chars.slice(i, i + 20).join(''), 'append');
             acted = true;
             if (pace === 'calm' && chars.length > 20) await sleep(16);
           }
@@ -853,6 +893,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
         acted = true;
         // The same place holding the same text as before focus: a focus handler that rewrote the field is not
         // what was asked for.
+        if (isSecure(el)) return { status: 'not_run', stop: 'secure_field', acted };
         const kept = el.selectionStart === range.start && el.selectionEnd === range.start + range.length;
         const same = el.value.slice(range.start, range.start + range.length) === value.slice(range.start, range.start + range.length);
         effect = kept && same ? 'confirmed' : 'unverified';
@@ -860,6 +901,9 @@ export async function act(args: ActArgs): Promise<ActOut> {
           const detail = kept ? 'The field changed its text when it took focus; nothing was typed.' : 'The field did not keep the selection.';
           return { status: 'failed', stop: 'step_failed', detail, acted, interrupted: humanSeq !== seq };
         }
+        if (args.selectionId) selection = {
+          id: args.selectionId, field: el, value, start: range.start, end: range.start + range.length, identity: fingerprint(el),
+        };
         evidence = 'selection_changed';
         break;
       }
@@ -932,12 +976,16 @@ export async function act(args: ActArgs): Promise<ActOut> {
   const modal = watch.newModal();
   if (acted && !edit && step.do !== 'scroll' && effect === 'unverified') {
     if (step.do === 'press' || step.do === 'select' || step.do === 'key') {
-      effect = watch.changed() || modal ? 'confirmed' : 'noop';
-    } else if (watch.changed()) effect = 'confirmed';
-    if (effect === 'confirmed') evidence = watch.evidence(before);
+      // Native input values can change without a DOM mutation.
+      evidence = watch.evidence(before);
+      effect = (step.do === 'key' && evidence === 'value_changed') || watch.changed() || modal ? 'confirmed' : 'noop';
+    } else if (watch.changed()) {
+      effect = 'confirmed';
+      evidence = watch.evidence(before);
+    }
   }
   if (effect !== 'confirmed') evidence = undefined;
-  const failedExpect = 'expect' in step ? await pollExpect(step.expect, edit?.target ?? el, seq) : undefined;
+  const failedExpect = 'expect' in step ? await pollExpect(step.expect, edit?.target ?? control, seq) : undefined;
   // Read again after the check's wait: the person may have taken over meanwhile, which is a pause, not a failure.
   if (humanSeq !== seq) return { status: 'ok', effect, acted, interrupted: true };
   if (step.do === 'scroll' && !modal && !failedExpect) {
@@ -967,27 +1015,31 @@ export async function act(args: ActArgs): Promise<ActOut> {
     }
     effect = 'confirmed';
   }
+  if (step.do === 'select_text' && selection && !selectionHeld(selection)) {
+    return { status: 'failed', stop: 'focus_elsewhere', effect: 'unverified', acted, detail: 'The field did not keep the selection.' };
+  }
   if (choiceStillSelected && !choiceStillSelected()) return { status: 'failed', stop: 'target_changed', effect: 'unverified', acted };
-  if (failedExpect) return { status: 'failed', effect, stop: 'expect_failed', detail: failedExpect, acted, interrupted };
   // Only the settled editor itself can verify an edit. A changed status line is unrelated.
   let editor: EditorIdentity | undefined;
+  const failedCheck = failedExpect ? { status: 'failed', stop: 'expect_failed', detail: failedExpect, acted, interrupted } as const : undefined;
   if (edit && !modal) {
     const { target, initial, expected, date } = edit;
-    if (!canEdit(target)) return { status: 'failed', stop: 'fill_unverified', effect: 'unverified', acted };
+    if (!canEdit(target)) return failedCheck ?? { status: 'failed', stop: 'fill_unverified', effect: 'unverified', acted };
     const value = currentValue(target);
     const field = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
     if (!matchesEdit(target, expected, initial, date, 'expect' in step ? step.expect : undefined)
         || (acted && field && changeValue !== value)
         || (date && target instanceof HTMLInputElement && !target.validity.valid)) {
-      return { status: 'failed', stop: 'fill_unverified', effect: 'unverified', acted };
+      return failedCheck ?? { status: 'failed', stop: 'fill_unverified', effect: 'unverified', acted };
     }
     if (deepActive() !== target || fingerprint(target) !== edit.identity) {
-      return { status: 'failed', stop: 'focus_elsewhere', effect: 'unverified', acted };
+      return failedCheck ?? { status: 'failed', stop: 'focus_elsewhere', effect: 'unverified', acted };
     }
     editor = { ref: refText(register(target)), fingerprint: edit.identity };
     effect = 'confirmed';
     if (before.value !== value) evidence = 'value_changed';
   }
+  if (failedCheck) return { ...failedCheck, effect, evidence, editor };
   if (modal && !('expect' in step && step.expect)) {
     stop = 'dialog';
     detail = `A dialog opened: ${describe(modal, roleOf(modal) || 'dialog')}`;
