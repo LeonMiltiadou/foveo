@@ -246,6 +246,7 @@ export function formatStandalonePrompt(input: StandalonePromptInput): string {
   lines.push(`Page: ${input.title ? `${input.title} (${input.url})` : input.url}`);
   lines.push(`Viewport: ${input.viewport.width}x${input.viewport.height} @ ${input.viewport.dpr}x DPR`);
   if (input.screenshotAttached) lines.push('Screenshot: attached (numbered pins, redactions blacked out)');
+  else if (input.screenshotAttached === false) lines.push('Screenshot: unavailable (text only)');
   if (input.redactedAreas) {
     lines.push(`Redacted: ${input.redactedAreas} ${input.redactedAreas === 1 ? 'area' : 'areas'} (hidden text shows as [REDACTED])`);
   }

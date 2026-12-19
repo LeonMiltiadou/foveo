@@ -10,3 +10,13 @@ You are checking a billing page with cramped heading spacing and a hard-to-read 
 6. Inspect both PNGs. The heading region belongs in the first, the footer badge and unreadable key in the second. Check for stray badges, the editor or toolbar. Match each caption to its image. Check the region dimensions, page position and two element excerpts.
 7. Confirm the failed requests show methods, paths and statuses, including the network failure. Search the full response for the test token, query, fragment, headers and body values. Fail the journey if any appear.
 8. Clear the batch, then clear the pins from the pins menu (**Clear all**, then the red **Clear N marks**). Repeat with two nearby pins followed by four more widely spaced views. Confirm the warning, four images and all six notes.
+
+## Standalone Copy on a moving page
+
+Give a fresh tester only this goal in an unpaired Chromium profile with the built extension and a disposable long page.
+
+> I need a marked-up screenshot of the checkout button and my note in the clipboard. Start a region and cancel it. Pin Checkout, save a short note, and immediately go back to the headline to consider a second pin. Discard that second draft. Copy the first note with its picture. Keep the sample key covered and tell me what actually reached the clipboard.
+
+For the runner, check both clipboard formats independently. Read the text and decode the PNG. Compare the button, pin position and redacted pixels against the original view. The headline, discarded note and toolbar must stay out of the picture. Check whether Copy changed the scroll position. Record any recovery the tester needed.
+
+Also move the page during capture, then move or replace the pinned button before retrying. Verify that a missed or misaligned capture leaves only the prompt, with no attachment claim or old clipboard image. Return to the original view with the unchanged target and check that Copy can recover the picture without a second pin.
