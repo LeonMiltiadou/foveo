@@ -11,7 +11,7 @@ import {
 } from '../shared/types';
 import { normalizeServerUrl, parseServerUrl } from '../shared/url';
 import { compositeAnnotatedScreenshot, stackScreenshots } from './compositor';
-import { connectHands, handsState, initHands, setHandsEnabled, stopActivePlan } from './hands';
+import { connectHands, handsDelay, handsState, initHands, setHandsEnabled, stopActivePlan } from './hands';
 
 const STORAGE_KEY = 'foveoSettings';
 // Generous enough for a Tailscale link still waking up with the Mac, short enough that the popup never hangs.
@@ -611,6 +611,10 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         sendResponse({ ok: true });
         return;
       }
+
+      case 'HANDS_DELAY':
+        sendResponse(await handsDelay(sender, message.ms));
+        return;
 
       case 'HANDS_STATE':
         sendResponse(await handsState());

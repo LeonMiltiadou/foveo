@@ -172,6 +172,7 @@ export type RuntimeMessage =
   | { type: 'COMPOSITE_CAPTURES'; captures: SendPinsPayload['captures']; pins: SendPinsPayload['pins']; redactions: SendPinsPayload['redactions'] }
   | { type: 'CLOSE_PAIR_TAB' }
   | { type: 'DISCONNECT' }
+  | { type: 'HANDS_DELAY'; ms: number }
   | { type: 'HANDS_STATE' }
   | { type: 'HANDS_SET'; enabled: boolean }
   | { type: 'HANDS_CONNECT'; bridgeUrl: string; nonce: string }
