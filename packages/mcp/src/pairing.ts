@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { BrowserLink } from './devices.js';
 import { existsSync } from 'node:fs';
 import { DEFAULT_PORT } from './config.js';
 
@@ -26,6 +27,7 @@ export function pairingTarget(raw: string): string {
 }
 
 interface DeviceInvite {
+  browser?: BrowserLink;
   label: string;
   url: string;
   codeKey?: string;
@@ -112,11 +114,19 @@ export class PairingManager {
     return { code, nonce };
   }
 
-  public createBrowserInvite(label: string, url: string) {
+  public createBrowserInvite(label: string, url: string, owner?: string) {
     const created = this.createNonce();
-    const invite: DeviceInvite = { label, url, nonce: created.nonce };
-    this.nonces.get(created.nonce)!.invite = invite;
-    return created;
+    const browser = owner ? { owner, receipt: crypto.randomUUID() } : undefined;
+    this.nonces.get(created.nonce)!.invite = { label, url, nonce: created.nonce, browser };
+    return { ...created, browserReceipt: browser?.receipt };
+  }
+
+  pendingBrowser(owner: string, receipt: string): boolean {
+    this.pruneExpired(this.now());
+    for (const { invite } of this.nonces.values()) {
+      if (invite?.browser?.owner === owner && invite.browser.receipt === receipt) return true;
+    }
+    return false;
   }
 
   private consume(invite?: DeviceInvite) {

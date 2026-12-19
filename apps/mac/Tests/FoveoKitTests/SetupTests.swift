@@ -183,8 +183,10 @@ struct SetupTests {
         defaults.set(BridgeSettings.defaultURL, forKey: "chrome.pairedHub")
         let reopened = try connectionLabels(defaults)
         #expect(reopened.contains("Browser Extension"))
-        #expect(reopened.contains { $0.contains("Last pairing link") })
-        #expect(!reopened.contains { $0.contains("Pair Again") || $0.contains("Pair Browser") || $0.contains("Paired with") })
+        #expect(reopened.contains { $0.contains("Browser not verified") })
+        #expect(reopened.contains("Pair Browser"))
+        #expect(reopened.contains("Copy Link"))
+        #expect(reopened.contains("Check"))
 
         let switched = try connectionLabels(defaults, hub: "https://studio.example.test")
         #expect(switched.contains("Pair Browser"))
@@ -210,6 +212,10 @@ struct SetupTests {
             Issue.record("No local browser link")
             return
         }
+        let record = try #require(defaults.string(forKey: BrowserLink.key))
+        await setup.browser.refresh(hub: setup.saved, record: record, client: inbox.client)
+        let pending = try connectionLabels(defaults, hub: setup.saved, using: setup, proof: "pending")
+        #expect(pending.contains { $0.contains("Waiting for browser") })
         let process = Process()
         process.currentDirectoryURL = DevApp.root.appendingPathComponent("../..").standardizedFileURL
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -230,8 +236,23 @@ struct SetupTests {
         let marked = content.contains { $0.string("type") == "image" && $0.string("data").count > 5000 }
         try #require(noted && marked)
         print("Browser delivery verified through native MCP")
+        await setup.browser.refresh(hub: setup.saved, record: record, client: inbox.client)
         let labels = try connectionLabels(defaults, hub: setup.saved, using: setup, proof: "delivered")
         #expect(labels.contains { $0.contains("Browser pin received") })
+
+        let activity = InboxActivity()
+        activity.destination = setup.saved
+        activity.online = true
+        await activity.browser.refresh(hub: setup.saved, record: record, client: inbox.client)
+        let status = activity.browser.status(hub: setup.saved, record: record, online: activity.online)
+        guard case .sent("#1", _) = status else {
+            Issue.record("Studio did not find the browser batch after reopening")
+            return
+        }
+        let card = HubCard(status: HubStatus(activity), browser: status)
+            .frame(width: StudioRail.width - 20)
+        let studio = try renderLabels(card, size: CGSize(width: StudioRail.width, height: 150), proof: "studio")
+        #expect(studio.joined(separator: " ").contains("Browser pin received"))
     }
 
     private func connectionLabels(_ defaults: UserDefaults, hub: String = BridgeSettings.defaultURL,
@@ -240,9 +261,12 @@ struct SetupTests {
         setup.connected = true
         if setup.usingLocal { setup.status = "Ready on this Mac" }
 
-        let size = CGSize(width: 494, height: 500)
-        let host = NSHostingView(rootView: BridgeSettingsView(setup: setup)
-            .defaultAppStorage(defaults)
+        let view = BridgeSettingsView(setup: setup).defaultAppStorage(defaults)
+        return try renderLabels(view, size: CGSize(width: 494, height: 600), proof: proof)
+    }
+
+    private func renderLabels(_ view: some View, size: CGSize, proof: String?) throws -> [String] {
+        let host = NSHostingView(rootView: view
             .frame(width: size.width, height: size.height)
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.displayScale, 2))

@@ -346,22 +346,39 @@ extension BridgeTests {
             opened = url
             return true
         }
-        #expect(preferences.defaults.string(forKey: BrowserLink.key) == inbox.url.absoluteString)
+        #expect(BrowserLink.read(preferences.defaults.string(forKey: BrowserLink.key))?.hub == inbox.url.absoluteString)
         let link = try #require(opened)
         #expect(link.path == "/pair")
         #expect(setup.notice == "Finish in the browser tab that just opened. The link works for five minutes.")
         let nonce = try #require(link.fragment)
+        let record = try #require(preferences.defaults.string(forKey: BrowserLink.key))
+        let receipt = try #require(BrowserLink.read(record)?.receipt)
+        #expect(!record.contains(nonce))
+        #expect(try await inbox.client.browserStatus(receipt) == .pending)
         let redeemed = try await inbox.call("pair/redeem", ["nonce": nonce], auth: nil, origin: "chrome-extension://example")
+        #expect(try await inbox.client.browserStatus(receipt) == .redeemed)
         #expect(try await inbox.acceptsDeviceToken(redeemed.string("token")))
+        #expect(try await inbox.client.browserStatus(receipt) == .verified)
 
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         preferences.defaults.removeObject(forKey: BrowserLink.key)
         await setup.copyPairLink(defaults: preferences.defaults) { Clipboard.write(string: $0, to: board) }
         #expect(setup.notice == "Pairing link copied. Paste it into your browser within five minutes.")
-        #expect(preferences.defaults.string(forKey: BrowserLink.key) == inbox.url.absoluteString)
+        #expect(BrowserLink.read(preferences.defaults.string(forKey: BrowserLink.key))?.hub == inbox.url.absoluteString)
         let text = try #require(board.string(forType: .string))
         let copiedNonce = try #require(URL(string: text)?.fragment)
+        let next = try #require(preferences.defaults.string(forKey: BrowserLink.key))
+        let check = setup.browser
+        // Hold the real response while Settings switches to a new, unused link.
+        await check.refresh(hub: setup.saved, record: record, base: inbox.url) { id in
+            let delayed = try await inbox.client.browserStatus(id)
+            await check.refresh(hub: setup.saved, record: next, client: inbox.client)
+            return delayed
+        }
+        #expect(check.status(hub: setup.saved, record: next, online: true) == .pending)
+        #expect(check.status(hub: setup.saved, record: next, online: false) == .offline)
+        #expect(check.status(hub: "https://other.example.test", record: next, online: true) == .otherHub(inbox.url.absoluteString))
         let copied = try await inbox.call("pair/redeem", ["nonce": copiedNonce], auth: nil, origin: "chrome-extension://example")
         #expect(try await inbox.acceptsDeviceToken(copied.string("token")))
 

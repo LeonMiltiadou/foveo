@@ -50,7 +50,7 @@ struct HubPrincipal: Equatable, Sendable {
 enum HubAccess {
     private static let eyesPaths: Set<String> = [
         "/health", "/captures", "/pins", "/pins/resolve", "/batches", "/batches/thumbnail", "/batches/resolve",
-        "/batches/reopen", "/batches/clear-resolved", "/targets", "/pair/create", "/mcp"
+        "/batches/reopen", "/batches/clear-resolved", "/targets", "/pair/create", "/pair/status", "/mcp"
     ]
 
     static func requirement(method: String, path: String) -> HubRequirement {
@@ -158,13 +158,15 @@ final class HubDevices {
         Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true))
     }
 
-    func issue(label: String, scopes: [HubScope]) throws -> (token: String, deviceId: String) {
+    func issue(label: String, scopes: [HubScope], browser: [String: String]? = nil) throws -> (token: String, deviceId: String) {
         try store.locked {
             let token = try randomHex(32)
             let id = UUID().uuidString.lowercased()
             var devices = try read()
-            devices.append(["id": id, "label": label, "tokenHash": Self.hash(token), "createdAt": Self.now(),
-                            "lastUsedAt": NSNull(), "scopes": scopes.map(\.rawValue)])
+            var device: JSONObject = ["id": id, "label": label, "tokenHash": Self.hash(token), "createdAt": Self.now(),
+                                      "lastUsedAt": NSNull(), "scopes": scopes.map(\.rawValue)]
+            if let browser { device["browser"] = browser }
+            devices.append(device)
             try write(devices)
             return (token, id)
         }
@@ -193,6 +195,28 @@ final class HubDevices {
             var devices = try read()
             guard let index = devices.firstIndex(where: { $0.string("id") == id }) else { return }
             devices[index]["lastUsedAt"] = Self.now()
+            try write(devices)
+        }
+    }
+
+    func browserStatus(owner: String, receipt: String) throws -> JSONObject {
+        for device in try read() {
+            guard let browser = device["browser"] as? JSONObject,
+                  browser.string("owner") == owner, browser.string("receipt") == receipt else { continue }
+            if let date = browser["receivedAt"] as? String { return ["state": "sent", "receivedAt": date, "batchId": browser.string("batchId")] }
+            return ["state": device["lastUsedAt"] is String ? "verified" : "redeemed"]
+        }
+        return ["state": "missing"]
+    }
+
+    func browserReceived(_ id: String, batch: String) throws {
+        try store.locked {
+            var devices = try read()
+            guard let index = devices.firstIndex(where: { $0.string("id") == id }),
+                  var browser = devices[index]["browser"] as? JSONObject else { return }
+            browser["batchId"] = batch
+            browser["receivedAt"] = Self.now()
+            devices[index]["browser"] = browser
             try write(devices)
         }
     }

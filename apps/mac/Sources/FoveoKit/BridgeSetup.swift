@@ -9,6 +9,7 @@ final class BridgeSetup {
 
     private let connector = AgentConnector()
     var client: BridgeClient?
+    let browser = BrowserCheck()
     var enabled = Set<String>()
     var activeAgents = Set<String>()
     private var connectionGeneration = UUID()
@@ -154,6 +155,12 @@ final class BridgeSetup {
     var code = ""
     var useToken = false
     var notice: String?
+    private var browserNotice: String?
+
+    func clearBrowserNotice() {
+        if notice == browserNotice { notice = nil }
+        browserNotice = nil
+    }
     var failedConfigSnippet: (agent: String, snippet: String)?
     var snippetCopied = false
 
@@ -219,10 +226,11 @@ final class BridgeSetup {
         do {
             let active = try client ?? BridgeSettings.client()
             guard active.base == (try BridgeClient.endpoint(hub)) else { throw BridgeError.unreachable }
-            let link = try await active.browserPairURL()
+            let link = try await active.browserLink()
             guard !Task.isCancelled, generation == connectionGeneration, saved == hub else { return }
-            guard share(link) else { notice = failure; return }
-            BrowserLink.record(hub: hub, defaults: defaults)
+            guard share(link.url) else { notice = failure; return }
+            BrowserLink.record(hub: hub, defaults: defaults, receipt: link.receipt)
+            browserNotice = success
             notice = success
         } catch {
             guard !Task.isCancelled, generation == connectionGeneration, saved == hub else { return }
@@ -298,6 +306,7 @@ final class BridgeSetup {
     }
 
     func load(_ address: String) {
+        browser.reset()
         manualChoice = nil
         manualHint = nil
         rejectedLocalURL = nil
@@ -462,27 +471,4 @@ final class BridgeSetup {
 
 extension Notification.Name {
     static let bridgePaired = Notification.Name("FoveoBridgePaired")
-}
-
-/// Older builds used this same key when opening or copying a link. Only the extension
-/// knows whether it redeemed the link and whether its device still has access.
-enum BrowserLink {
-    static let key = "chrome.pairedHub"
-
-    enum History: Equatable {
-        case noLink
-        case sameHub
-        case otherHub(String)
-    }
-
-    @MainActor static func record(hub: String, defaults: UserDefaults) {
-        defaults.set(TargetMemory.hubKey(hub), forKey: key)
-    }
-
-    @MainActor static func history(current: String, lastLink: String?) -> History {
-        guard let lastLink, !lastLink.isEmpty else { return .noLink }
-        if TargetMemory.hubKey(current) == TargetMemory.hubKey(lastLink) { return .sameHub }
-        let host = BridgeSetup.isLocal(lastLink) ? "This Mac" : (URL(string: lastLink)?.host.map(InboxActivity.displayHost) ?? "another Hub")
-        return .otherHub(host)
-    }
 }

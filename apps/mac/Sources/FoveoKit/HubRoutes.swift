@@ -70,10 +70,10 @@ final class HubRoutes {
     }
 
     /// A paired device gets its own token, never the master one, and only the scopes pairing grants.
-    private func pairedToken(origin: String?) throws -> String {
+    private func pairedToken(origin: String?, link: [String: String]? = nil) throws -> String {
         let browser = origin?.hasPrefix("chrome-extension://") == true || origin?.hasPrefix("moz-extension://") == true
         return try devices.issue(label: browser ? "Browser extension" : "Paired device",
-                                 scopes: HubDevices.pairingScopes).token
+                                 scopes: HubDevices.pairingScopes, browser: browser ? link : nil).token
     }
 
     private enum Admission {
@@ -171,7 +171,9 @@ final class HubRoutes {
         case ("POST", "/pair/redeem"):
             let body = try request.json()
             guard body.count == 1 else { return .answered(.error(400)) }
+            let link: [String: String]?
             if let nonce = body["nonce"] as? String {
+                link = pairing.browserLinks[nonce]
                 guard origin != nil else { return .answered(.error(403)) }
                 guard pairing.consumeNonce(nonce) else {
                     return .answered(try .json(["ok": false, "error": "Pairing link expired"], 401))
@@ -181,7 +183,7 @@ final class HubRoutes {
                 guard status == 200 else { return .answered(try .json(["error": status == 429 ? "rate_limited" : "invalid"], status)) }
                 return .answered(try .json(["ok": true, "token": try pairedToken(origin: origin)]))
             } else { return .answered(.error(400)) }
-            return .answered(try .json(["ok": true, "token": try pairedToken(origin: origin), "bridgeUrl": base.absoluteString]))
+            return .answered(try .json(["ok": true, "token": try pairedToken(origin: origin, link: link), "bridgeUrl": base.absoluteString]))
         default: break
         }
 
@@ -286,6 +288,17 @@ final class HubRoutes {
         case ("DELETE", _) where path.hasPrefix("/devices/"):
             guard try devices.revoke(String(path.dropFirst("/devices/".count))) else { return .error(404) }
             return try .json(["ok": true])
+        case ("POST", "/pair/status"):
+            let id = try request.json().string("browserReceipt")
+            guard UUID(uuidString: id) != nil else { return .error(400) }
+            var status: JSONObject
+            if pairing.pendingBrowser(owner: principal.id, receipt: id) {
+                status = ["state": "pending"]
+            } else {
+                status = try devices.browserStatus(owner: principal.id, receipt: id)
+            }
+            status["ok"] = true
+            return try .json(status)
         case ("POST", "/pair/create"):
             let body = (try? request.json()) ?? [:]
             if let mode = body["mode"] {
@@ -299,15 +312,24 @@ final class HubRoutes {
                 return try .json(["ok": true, "mode": "hands", "nonce": nonce, "pairUrl": "\(base)/pair?mode=hands#\(nonce)",
                                   "expiresInMs": HubPairing.nonceTTLMs], 201)
             }
-            let nonce = try pairing.createNonce()
-            return try .json(["ok": true, "nonce": nonce, "pairUrl": "\(base)/pair#\(nonce)",
-                              "expiresInMs": HubPairing.nonceTTLMs], 201)
+            let nonce = try pairing.createNonce(browserOwner: body["browser"] as? Bool == true ? principal.id : nil)
+            var response: JSONObject = ["ok": true, "nonce": nonce, "pairUrl": "\(base)/pair#\(nonce)",
+                                        "expiresInMs": HubPairing.nonceTTLMs]
+            response["browserReceipt"] = pairing.browserLinks[nonce]?["receipt"]
+            return try .json(response, 201)
         case ("POST", "/pair/code"):
             let body = try request.json()
             guard body["ttlMs"] == nil || body["ttlMs"] is Int else { return .error(400) }
             return try .json(pairing.createCode(ttl: body["ttlMs"] as? Int ?? 300000))
         case ("POST", "/captures"), ("POST", "/pins"):
-            return try .json(store.submit(request.json()), 201)
+            let body = try request.json()
+            let submission = try store.submit(body)
+            if principal.kind == .device, body.string("source") == "browser",
+               let origin = request.allowedOrigin, origin.hasPrefix("chrome-extension://") || origin.hasPrefix("moz-extension://") {
+                // Receipt storage must never turn a completed send into a retry.
+                try? devices.browserReceived(principal.id, batch: submission.string("batchId"))
+            }
+            return try .json(submission, 201)
         case ("GET", "/pins"):
             let snapshot = try store.read()
             if !["all", "open", "resolved"].contains(query.string("status")) { query["status"] = "all" }
@@ -379,14 +401,27 @@ struct HubPairing {
         if pending.count >= 32, let oldest = pending.min(by: { $0.value < $1.value }) { pending[oldest.key] = nil }
     }
 
-    mutating func createNonce(now: Date = Date()) throws -> String {
+    private(set) var browserLinks = [String: [String: String]]()
+
+    func pendingBrowser(owner: String, receipt: String) -> Bool {
+        browserLinks.contains { key, link in
+            link["owner"] == owner && link["receipt"] == receipt && (nonces[key] ?? .distantPast) > Date()
+        }
+    }
+
+    mutating func createNonce(now: Date = Date(), browserOwner: String? = nil) throws -> String {
         Self.prune(&nonces, now: now)
+        browserLinks = browserLinks.filter { nonces[$0.key] != nil }
         let nonce = try randomHex(16)
+        if let browserOwner {
+            browserLinks[nonce] = ["owner": browserOwner, "receipt": UUID().uuidString.lowercased()]
+        }
         nonces[nonce] = now.addingTimeInterval(Self.nonceTTLSeconds)
         return nonce
     }
 
     mutating func consumeNonce(_ nonce: String, now: Date = Date()) -> Bool {
+        browserLinks[nonce] = nil
         guard let expiry = nonces.removeValue(forKey: nonce) else { return false }
         return now < expiry
     }

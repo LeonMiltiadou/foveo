@@ -62,6 +62,7 @@ extension AgentConnector {
 final class InboxActivity {
     var destination = BridgeSettings.defaultURL
     var online = false
+    let browser = BrowserCheck()
     var clients: [String] = []
     var configuredAgents: [String] = []
     var recent: [BatchSummary] = []
@@ -268,6 +269,7 @@ final class InboxActivity {
             recent = []
             receiptsUnavailable = false
         }
+        browser.reset()
         destination = address
         clients = []
         configuredAgents = []
@@ -291,12 +293,16 @@ final class InboxActivity {
                 } else {
                     configuredAgents = []
                 }
+                try Task.checkCancellation()
                 online = true
                 if showBatches {
                     await refreshReceipts { try await client.batches() }
+                    try Task.checkCancellation()
+                    await browser.refresh(hub: address, record: UserDefaults.standard.string(forKey: BrowserLink.key), client: client)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
+                browser.reset()
                 online = false
                 receiptsUnavailable = showBatches
                 clients = []

@@ -3,7 +3,7 @@ import type { ExtensionBrowserHandle } from './helpers.js';
 
 /** Exercise the installed extension without reading its token or replacing its settings. */
 export async function sendBrowserNote(browser: ExtensionBrowserHandle, pageURL: string, hub: string,
-  note: string, link?: string) {
+  note: string, link?: string, beforeOfflineSend?: () => void) {
   const { context, extensionId } = browser;
   if (link) {
     const pairing = await context.newPage();
@@ -32,8 +32,14 @@ export async function sendBrowserNote(browser: ExtensionBrowserHandle, pageURL: 
   await input.press('Enter');
   const send = page.locator('#foveo-root .fvo-send-btn');
   await expect(send).toBeEnabled();
+  beforeOfflineSend?.();
   await send.click();
-  await expect(send).toHaveAttribute('aria-label', 'Sent');
+  if (beforeOfflineSend) {
+    await expect(page.locator('#foveo-root').getByText('Hub offline · Copy still works')).toBeVisible();
+    await expect(send).not.toHaveAttribute('aria-label', 'Sent');
+  } else {
+    await expect(send).toHaveAttribute('aria-label', 'Sent');
+  }
   await page.close();
   await popup.close();
 }

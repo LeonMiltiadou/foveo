@@ -53,7 +53,12 @@ async function startTailnet(trustedLogin?: string) {
   local.listen(socket);
   await once(local, 'listening');
   const storeDir = join(home, 'store');
-  const daemon = await startBuiltDaemon({ homeDir: home, storeDir, port, tailscaleSocket: socket, trustedLogin });
+  const start = () => startBuiltDaemon({ homeDir: home, storeDir, port, tailscaleSocket: socket, trustedLogin });
+  const daemon = await start();
+  const restart = async () => {
+    await daemon.stop();
+    Object.assign(daemon, await start());
+  };
   const env = { HOME: home, USERPROFILE: home, FOVEO_DIR: storeDir, FOVEO_PORT: String(port) };
   const pair = (extra: Record<string, string> = {}, label?: string) =>
     fetch(daemon.baseUrl + '/pair/tailscale', {
@@ -70,7 +75,7 @@ async function startTailnet(trustedLogin?: string) {
     local.close();
     removeDirSafe(home);
   };
-  return { home, daemon, local, env, url, headers, pair, identify, peer, profile, handler, config, authority, externalPort, close };
+  return { home, daemon, restart, local, env, url, headers, pair, identify, peer, profile, handler, config, authority, externalPort, close };
 }
 
 test('Serve issues a scoped device, accepts a capture and honors CLI revocation immediately', async () => {
@@ -263,11 +268,13 @@ test('Chrome connects in one click through HTTPS and falls back when Serve denie
 
 test('a remote Inbox distinguishes a copied link from browser delivery after restart', async () => {
   test.setTimeout(90_000);
-  const { home, daemon, headers, url, pair, externalPort, close } = await startTailnet();
+  const { home, daemon, headers, url, pair, restart, externalPort, close } = await startTailnet();
   const { tls, fingerprint } = testCertificate(home);
   let redemptions = 0;
+  let offline = false;
   const proxy = https.createServer(tls, (req, res) => {
     if (req.url === '/pair/redeem') redemptions++;
+    if (offline) return res.destroy();
     const upstream = http.request(daemon.baseUrl + req.url, {
       method: req.method, headers: { ...req.headers, ...headers },
     }, reply => {
@@ -314,6 +321,28 @@ test('a remote Inbox distinguishes a copied link from browser delivery after res
       post('/pair/status', { browserReceipt: link.browserReceipt }, auth);
     expect((await status(opened)).state).toBe('sent');
     expect((await status(copied)).state).toBe('pending');
+    await sendBrowserNote(browser, app.url, url, 'This must stay offline', undefined, () => { offline = true; });
+    const check = await browser.context.newPage();
+    await check.goto('chrome-extension://' + browser.extensionId + '/popup.html');
+    await expect(check.locator('#status-badge')).toHaveText('Hub offline');
+    offline = false;
+    await agent.close();
+    await restart();
+    await check.reload();
+    await expect(check.locator('#status-badge')).toHaveText('Hub ready');
+    await check.close();
+    expect(await status(opened)).toMatchObject({ state: 'sent', batchId: '#2' });
+    expect((await status(copied)).state).toBe('missing');
+    const wrong = await startBuiltDaemon({ homeDir: home, storeDir: join(home, 'elsewhere'), port: await getFreePort() });
+    try {
+      const wrongHeaders = { 'X-Foveo-Token': wrong.token };
+      const reply = await fetch(wrong.baseUrl + '/pair/status', { method: 'POST', headers: wrongHeaders,
+        body: JSON.stringify({ browserReceipt: opened.browserReceipt }) });
+      expect((await reply.json()).state).toBe('missing');
+      const pins = await fetch(wrong.baseUrl + '/pins', { headers: wrongHeaders });
+      expect(pins.ok).toBe(true);
+      expect(await pins.text()).not.toContain(first);
+    } finally { await wrong.stop(); }
     expect((await status(opened, (await (await pair()).json()).token)).state).toBe('missing');
     const admin = { 'X-Foveo-Token': daemon.token };
     const list = await (await fetch(daemon.baseUrl + '/devices', { headers: admin })).json();

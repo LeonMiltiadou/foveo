@@ -3,7 +3,15 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PinStore } from './store.js';
 
+export interface BrowserLink {
+  owner: string;
+  receipt: string;
+  receivedAt?: string;
+  batchId?: string;
+}
+
 interface Device {
+  browser?: BrowserLink;
   id: string;
   label: string;
   tokenHash: string;
@@ -36,18 +44,18 @@ export class Devices {
     return this.read().map(({ id, label, createdAt, lastUsedAt }) => ({ id, label, createdAt, lastUsedAt }));
   }
 
-  issue(label: string) {
+  issue(label: string, browser?: BrowserLink) {
     return this.store.withLock(() => {
       const token = randomBytes(32).toString('hex');
       const deviceId = randomUUID();
       this.save([...this.read(), {
-        id: deviceId, label, tokenHash: tokenHash(token), createdAt: new Date().toISOString(), lastUsedAt: null,
+        id: deviceId, label, browser, tokenHash: tokenHash(token), createdAt: new Date().toISOString(), lastUsedAt: null,
       }]);
       return { token, deviceId };
     });
   }
 
-  authenticate(token?: string): boolean {
+  authenticate(token?: string): string | false {
     if (!token || !/^[a-f0-9]{64}$/.test(token)) return false;
     const hash = Buffer.from(tokenHash(token), 'hex');
     return this.store.withLock(() => {
@@ -60,7 +68,26 @@ export class Devices {
         device.lastUsedAt = new Date().toISOString();
         this.save(devices);
       }
-      return true;
+      return device.id;
+    });
+  }
+
+  browserStatus(owner: string, receipt: string) {
+    const device = this.read().find(d => d.browser?.owner === owner && d.browser.receipt === receipt);
+    if (!device) return { state: 'missing' };
+    const receivedAt = device.browser?.receivedAt;
+    if (receivedAt) return { state: 'sent', receivedAt, batchId: device.browser?.batchId };
+    return { state: device.lastUsedAt ? 'verified' : 'redeemed' };
+  }
+
+  browserReceived(id: string, batchId: string) {
+    this.store.withLock(() => {
+      const devices = this.read();
+      const browser = devices.find(d => d.id === id)?.browser;
+      if (!browser) return;
+      browser.batchId = batchId;
+      browser.receivedAt = new Date().toISOString();
+      this.save(devices);
     });
   }
 

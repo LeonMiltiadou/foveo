@@ -116,8 +116,8 @@ struct StudioRail: View {
                 }
                 .help("Settings ⌘,")
             }
-            let history = BrowserLink.history(current: activity.destination, lastLink: lastBrowserLink)
-            HubCard(status: HubStatus(activity), pairBrowser: history == .sameHub ? nil : pairBrowser) {
+            let browser = activity.browser.status(hub: activity.destination, record: lastBrowserLink, online: activity.online)
+            HubCard(status: HubStatus(activity), browser: browser, pairBrowser: browser == .unknown ? pairBrowser : nil) {
                 state.navigate(.settings(.connections))
             }
         }
@@ -231,7 +231,7 @@ struct StudioRail: View {
 
     /// Pairs the browser extension with the Hub this Mac uses, the same way Settings → Connections does.
     private func pairBrowser() {
-        guard activity.ready else { return state.navigate(.settings(.connections)) }
+        guard activity.online else { return state.navigate(.settings(.connections)) }
         Task {
             let setup = BridgeSetup()
             await setup.refresh()
@@ -246,6 +246,7 @@ struct StudioRail: View {
 /// and Connections buttons. The dot stays neutral ink; coral is for actions and emerald for resolved pins.
 struct HubCard: View {
     let status: HubStatus
+    var browser: BrowserStatus? = nil
     var pairBrowser: (() -> Void)? = nil
     /// Opens Settings → Connections in this window.
     var configure: () -> Void = { FoveoStudioWindow.showSettings(.connections) }
@@ -266,11 +267,11 @@ struct HubCard: View {
                 .accessibilityLabel("\(status.title), \(status.place)")
                 if let pairBrowser {
                     ChromeIconButton(symbol: "link", help: "Pair Browser", size: 23, action: pairBrowser)
-                        .disabled(status.state != .active)
+                        .disabled(status.state == .offline)
                 }
                 ChromeIconButton(symbol: "slider.horizontal.3", help: "Settings → Connections", size: 23, action: configure)
             }
-            Text(status.state == .setup ? "Connect one in Settings" : status.place)
+            Text(status.place)
                 .font(.system(size: 11)).foregroundStyle(FoveoTheme.secondary).lineLimit(1).truncationMode(.middle)
                 .padding(.leading, 17).padding(.top, 1)
                 .padding(.bottom, status.agents.isEmpty ? 0 : 8)
@@ -280,6 +281,15 @@ struct HubCard: View {
                     chips(Array(status.agents.prefix(2)), more: status.agents.count - 2)
                     chips(Array(status.agents.prefix(1)), more: status.agents.count - 1)
                 }
+            }
+            if let browser {
+                Button(action: configure) {
+                    Label(browser.title, systemImage: "globe")
+                        .font(.system(size: 11, weight: .medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .buttonStyle(.plain).padding(.top, 7)
+                .help(browser.detail(status.place))
             }
         }
         .padding(.leading, 10).padding(.trailing, 6).padding(.top, 7).padding(.bottom, 10)

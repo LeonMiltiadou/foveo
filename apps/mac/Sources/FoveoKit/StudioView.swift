@@ -63,6 +63,7 @@ struct StudioView: View {
             }
         }
         .studioChrome(MacChrome.window)
+        .environment(activity)
         .overlay(alignment: .bottom) {
             if let notice {
                 Text(notice.text).font(.system(size: 12.5, weight: .medium)).multilineTextAlignment(.center)

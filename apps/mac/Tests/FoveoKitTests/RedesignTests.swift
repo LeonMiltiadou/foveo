@@ -95,10 +95,10 @@ struct RedesignTests {
         #expect(BrowserLink.history(current: "https://studio.example.ts.net",
                                    lastLink: BridgeSettings.defaultURL) == .otherHub("This Mac"))
 
-        #expect(BridgeControls.browserStatus(.noLink, hub: "This Mac") == "Pin live web pages into the same Inbox.")
-        #expect(BridgeControls.browserStatus(.sameHub, hub: "studio").contains("Last pairing link was for studio"))
-        #expect(BridgeControls.browserStatus(.otherHub("This Mac"), hub: "studio")
-                == "Last link was for This Mac. Pair here to use studio.")
+        let browser = BrowserCheck()
+        #expect(browser.status(hub: BridgeSettings.defaultURL, record: nil, online: true) == .unknown)
+        #expect(browser.status(hub: "https://studio.example.ts.net", record: linkHub, online: true) == .unavailable)
+        #expect(browser.status(hub: BridgeSettings.defaultURL, record: linkHub, online: true) == .otherHub("studio"))
     }
 
     /// Recordings go to an agent as keyframes and open in Review; only GIFs stay file-only.
