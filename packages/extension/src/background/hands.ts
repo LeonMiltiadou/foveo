@@ -468,14 +468,12 @@ type Transport = { serverUrl: string; token: string };
 const issuers = new WeakMap<object, Transport>();
 
 /** True when the hub accepted the post. A post bound to a token holds that token's leave until it lands. */
-function hubPost(route: 'result' | 'event', body: unknown, via?: Transport): Promise<boolean> {
-  const sent = send(route, body, via);
-  return via ? track(via.token, sent) : sent;
+function hubPost(route: 'result' | 'event', body: unknown, via: Transport | undefined): Promise<boolean> {
+  if (!via) return Promise.resolve(false);
+  return track(via.token, send(route, body, via));
 }
 
-async function send(route: 'result' | 'event', body: unknown, via?: Transport): Promise<boolean> {
-  const target = via ?? await stored();
-  if (!target.token || !target.serverUrl) return false;
+async function send(route: 'result' | 'event', body: unknown, target: Transport): Promise<boolean> {
   const response = await fetch(`${target.serverUrl}/v1/hands/executor/${route}`, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
     headers: { Authorization: `Bearer ${target.token}`, 'Content-Type': 'application/json' },
@@ -535,6 +533,7 @@ let watchingTabs = false;
 function watchTabs(on: boolean): void {
   if (on === watchingTabs) return;
   watchingTabs = on;
+  if (!on) clearTimeout(tabTimer);
   const events = [chrome.tabs.onActivated, chrome.tabs.onRemoved, chrome.tabs.onCreated] as Array<chrome.events.Event<() => void>>;
   for (const event of events) on ? event.addListener(onTabsChanged) : event.removeListener(onTabsChanged);
   if (on) chrome.tabs.onRemoved.addListener(forgetTab);
@@ -552,13 +551,19 @@ function onTabUpdated(id: number, change: chrome.tabs.TabChangeInfo): void {
 }
 
 async function postTargets(): Promise<void> {
+  // A tab snapshot belongs to the connection that requested it. Drop it
+  // if Connect moved on during collection, or drain its POST before leaving.
+  const loop = state.loop;
+  const { enabled, serverUrl, token } = await stored();
+  if (!enabled || !serverUrl || !token || !watchingTabs || loop !== state.loop) return;
   const tabs = await chrome.tabs.query({});
   const focused = await chrome.windows.getLastFocused().catch(() => undefined);
   const targets: ControlTarget[] = tabs.filter((t) => t.id !== undefined && !blocked(t.url)).slice(0, 50).map((t) => ({
     id: `tab:${t.id}`, surface: 'browser', title: (t.title ?? '').slice(0, 300), origin: originOf(t.url),
     active: Boolean(t.active && t.windowId === focused?.id),
   }));
-  await hubPost('event', { kind: 'targets', targets });
+  if (!watchingTabs || loop !== state.loop) return;
+  await hubPost('event', { kind: 'targets', targets }, { serverUrl, token });
 }
 
 async function pickTab(target?: string): Promise<chrome.tabs.Tab> {
