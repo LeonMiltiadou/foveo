@@ -336,6 +336,19 @@ struct HandsBrowserInputTests {
             executor.receive(["id": "sample", "kind": "look", "input": ["target": target, "detail": "full"] as JSONObject])
             let outline = try await sink.next().string("outline")
             try #require(outline.contains("Record sample") && outline.contains("Size") && outline.contains("Quantity"))
+            // On a refused stable picker, distinguish a new menu subtree
+            // from a changed field without printing the form's contents.
+            func formShape() -> [String] {
+                var roles = [String]()
+                HandsAX.walk(window, budget: 0.6, includeOffscreen: true) { item, _, parents in
+                    if parents.contains(where: { $0.axRole == "AXWebArea" }) {
+                        roles.append(item.axRole + (item.selected ? " selected" : "") + (item.childrenFailed ? " partial" : ""))
+                    }
+                    return roles.count < 24
+                }
+                return roles
+            }
+            let initialShape = mode == "stable" ? formShape() : []
             var steps: [JSONObject] = []
             if mode == "double" {
                 var buttons = [CGRect]()
@@ -361,6 +374,7 @@ struct HandsBrowserInputTests {
             print("Approved browser dispatch", mode, result.string("status"), result.string("reason"), first.string("effect"), receipt())
             #expect(sink.kinds.filter { $0 == "decision.request" }.count == 1)
             if mode == "stable" {
+                if result.string("status") != "done" { print("Picker structure", initialShape, formShape()) }
                 #expect(result.string("status") == "done" && first.string("evidence") == "value_changed")
                 try await check("large|1|0|0|0|0|0")
             } else {

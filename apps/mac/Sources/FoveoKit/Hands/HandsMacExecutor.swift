@@ -601,7 +601,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case native, unreadable
         case page(HandsRefs.AXElementKey, HandsRefs.AXElementKey, Int)
 
-        static func read(_ target: AXUIElement, in window: AXUIElement) -> Self {
+        static func read(_ target: AXUIElement, in window: AXUIElement, selecting: Bool) -> Self {
             var next: AXUIElement? = target
             var form: AXUIElement?
             for _ in 0..<64 {
@@ -615,14 +615,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     // in the document, without depending on its changing title.
                     var unreadable = false, foundTarget = false
                     let partial = HandsAX.walk(form ?? current, budget: 0.3, maxNodes: 600, strict: true, includeOffscreen: true) { item, _, _ in
-                        if CFEqual(item.element, target) { foundTarget = true }
+                        let isTarget = CFEqual(item.element, target)
+                        if isTarget { foundTarget = true }
                         let valued = ["textbox", "searchbox", "combobox", "slider", "spinbutton", "date"].contains(item.role)
                         let choice = ["checkbox", "switch", "radio"].contains(item.role)
                         if item.secure || (valued && item.valueText == nil) || (choice && item.checked == nil) {
                             unreadable = true
                             return false
                         }
-                        if form != nil || valued || choice || CFEqual(item.element, target) {
+                        if form != nil || valued || choice || isTarget {
                             state.combine(HandsRefs.AXElementKey(element: item.element))
                             state.combine(item.enabled)
                             state.combine(item.name)
@@ -630,7 +631,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                             state.combine(item.selected)
                             state.combine(item.checked)
                         }
-                        return true
+                        // Opening a native select publishes temporary menu
+                        // children. Bind the button and its value here. The
+                        // picker checks the open menu, its exact membership
+                        // and the unique enabled option at dispatch.
+                        return !(selecting && isTarget && item.axRole == "AXPopUpButton")
                     }
                     guard !partial, !unreadable, foundTarget else { return .unreadable }
                     return .page(.init(element: current), .init(element: target), state.finalize())
@@ -1539,10 +1544,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if CFEqual(owner, bound.window), inactivePageMenu(menu, editor: editor, in: bound) { continue }
             }
             let window = id.map { "window:\($0)" } ?? "unknown"
-            let kind = page ? "page" : "native or unresolved"
+            let updating = menus.count == 1 && source == "notification" && observed.first?.updatingAddress == true
+            let kind = updating ? "address suggestions updating" : (page ? "page" : "native or unresolved")
             return Outcome(status: "failed", stop: "focus_elsewhere",
                            detail: "A menu may take keyboard input. Menu source: \(source) (\(kind)). Owning window: \(window). Target window:\(bound.id).",
-                           blockedByMenu: true)
+                           blockedByMenu: true, updatingAddress: updating ? menu : nil)
         }
         return nil
     }
@@ -2334,6 +2340,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var detail: String?
         var interrupted = false
         var blockedByMenu = false
+        var updatingAddress: AXUIElement?
         /// What Foveo read that confirms the step (with effect confirmed).
         var evidence: String?
         /// What the observation can prove, independently of successful dispatch.
@@ -3111,7 +3118,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 let page: ApprovalPage?
                 if let bound, Self.webBrowsers.contains(bound.bundle), let approvalTarget,
                    pointerAt?.hits.first?.inMenu != true, node?.axRole != "AXMenuItem" {
-                    page = Self.onOwner(bound.pid) { ApprovalPage.read(approvalTarget, in: bound.window) }
+                    page = Self.onOwner(bound.pid) {
+                        ApprovalPage.read(approvalTarget, in: bound.window, selecting: verb == "select")
+                    }
                 } else {
                     page = nil
                 }
@@ -3257,7 +3266,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if interrupted() { return Outcome(status: "failed", stop: "input_during_approval") }
                 if let page {
                     guard page != .unreadable, let bound, let approvalTarget,
-                          Self.onOwner(bound.pid, { ApprovalPage.read(approvalTarget, in: bound.window) }) == page else {
+                          Self.onOwner(bound.pid, {
+                              ApprovalPage.read(approvalTarget, in: bound.window, selecting: verb == "select")
+                          }) == page else {
                         return Outcome(status: "failed", stop: "target_changed",
                                        detail: "The approved page or form changed or could not be verified.")
                     }
@@ -5713,7 +5724,26 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 focus.map { CFEqual(element, $0) } == true && !HandsGuard.secureInputOn
             // A notification can arrive between characters. On uncertainty,
             // consult the direct menu list too, even before the notification.
-            if !escape, let menu = keyboardMenu(bound, observedOnly: ready && !observing) { return stopped(menu) }
+            if !escape, let menu = keyboardMenu(bound, observedOnly: ready && !observing) {
+                // Safari can publish a toolbar scroll area before its list.
+                // Wait only inside this edit, with no input, until the same
+                // surface is positively passive or has been destroyed.
+                guard !observing, partial, ready, let toolbar, let surface = menu.updatingAddress else { return stopped(menu) }
+                repeat {
+                    guard gate.isRunning, !gate.recentInput, gate.inputStamp == toolbar.stamp,
+                          gate.observe().pauses == toolbar.pauses, !HandsGuard.secureInputOn,
+                          keyboardFocus(bound).map({ CFEqual($0, element) }) == true,
+                          ProcessInfo.processInfo.systemUptime < end else { return stopped(menu) }
+                    Thread.sleep(forTimeInterval: 0.025)
+                    if HandsAX.isGone(surface) { break }
+                    let state = menuWatch.addressSuggestions(surface, pid: bound.pid)
+                    if state == .blocking { return stopped(menu) }
+                    if state == .passive { break }
+                } while true
+                // Recheck the full menu list, focus, exact text and caret.
+                observing = true
+                continue
+            }
             guard gate.isRunning else { return stopped(focusFailure(bound)) }
             if let toolbar, gate.inputStamp != toolbar.stamp || gate.observe().pauses != toolbar.pauses || gate.recentInput {
                 return stopped(focusFailure(bound, "Input changed during the address edit."))

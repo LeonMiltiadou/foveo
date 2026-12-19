@@ -46,6 +46,7 @@ struct HandsFileTests {
             let detail = result.string("context")
             print("Keyboard guard", ["a menu", "selection", "field", "already sent", "during typing", "same window", "focus moved",
                                      "starting window", "different identities", "before the step", "before dispatch", "did not settle", "partial edit",
+                                     "address suggestions updating", "native or unresolved", "notification", "accessibility",
                                      "ownership is unreadable", "field is unavailable", "different editor", "address or caret", "input changed"]
                 .filter { detail.localizedCaseInsensitiveContains($0) })
         }

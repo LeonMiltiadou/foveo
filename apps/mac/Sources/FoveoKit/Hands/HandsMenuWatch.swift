@@ -18,6 +18,7 @@ final class HandsMenuWatch: @unchecked Sendable {
         let pid: pid_t
         let at: Date
         var owner: PageOwner?
+        var updatingAddress = false
     }
 
     private let lock = NSLock()
@@ -101,9 +102,14 @@ final class HandsMenuWatch: @unchecked Sendable {
     /// Menus of this app the watch saw open and that are still showing, newest first.
     func menus(pid: pid_t) -> [Opened] {
         let candidates = lock.withLock { opened.filter { $0.pid == pid }.reversed() as [Opened] }
-        return candidates.filter { entry in
-            guard !HandsAX.isGone(entry.menu), let size = HandsAX.size(HandsAX.attribute(entry.menu, kAXSizeAttribute)) else { return false }
-            return size.width >= 1 && size.height >= 1 && !addressSuggestions(entry.menu, pid: pid)
+        return candidates.compactMap { entry in
+            guard !HandsAX.isGone(entry.menu), let size = HandsAX.size(HandsAX.attribute(entry.menu, kAXSizeAttribute)),
+                  size.width >= 1, size.height >= 1 else { return nil }
+            let state = addressSuggestions(entry.menu, pid: pid)
+            guard state != .passive, !HandsAX.isGone(entry.menu) else { return nil }
+            var result = entry
+            result.updatingAddress = state == .updating
+            return result
         }
     }
 
@@ -125,10 +131,12 @@ final class HandsMenuWatch: @unchecked Sendable {
         }
     }
 
+    enum AddressSurface { case blocking, updating, passive }
+
     /// Safari sends AXMenuOpened for the address suggestions, including
     /// their image on a blank tab and scroll area on a loaded page. Require
     /// the editor in that same native toolbar to still own the keyboard.
-    private func addressSuggestions(_ element: AXUIElement, pid: pid_t) -> Bool {
+    func addressSuggestions(_ element: AXUIElement, pid: pid_t) -> AddressSurface {
         guard HandsWindows.bundleID(pid) == "com.apple.Safari",
               let surface = HandsAX.node(element), ["AXImage", "AXScrollArea"].contains(surface.axRole),
               !surface.focusOrSelectionFailed, !surface.focused, !surface.selected,
@@ -140,26 +148,29 @@ final class HandsMenuWatch: @unchecked Sendable {
               let id = HandsAX.windowID(window), HandsAX.pid(element) == pid,
               let field = HandsAX.focusedElement(pid: pid), HandsAX.belongs(field, to: window),
               HandsAX.isInside(field, toolbar), let editor = HandsAX.node(field),
-              editor.axRole == "AXTextField", editor.focused, !editor.secure, !editor.refuses else { return false }
+              editor.axRole == "AXTextField", editor.focused, !editor.secure, !editor.refuses else { return .blocking }
         if surface.axRole == "AXImage" {
-            return surface.children.isEmpty && HandsAX.windowID(element) == id
+            return surface.children.isEmpty && HandsAX.windowID(element) == id ? .passive : .blocking
         }
         // The suggestion list can float in a separate backing window. Use
         // the document ownership and exact toolbar ancestry above. Only a
         // single list is eligible, never an arbitrary scrollable panel.
-        guard !surface.visibleSubset, surface.children.count == 1, let list = surface.children.first,
-              HandsAX.string(list, kAXRoleAttribute) == "AXList" else { return false }
+        if surface.children.isEmpty || surface.visibleSubset { return .updating }
+        guard surface.children.count == 1, let list = surface.children.first,
+              HandsAX.string(list, kAXRoleAttribute) == "AXList" else { return .blocking }
         // A selected suggestion or a real command menu may consume Return.
         // Leave the notification in place on an incomplete or uncertain read.
-        var captures = false
-        let partial = HandsAX.walk(element, budget: 0.06, maxNodes: 96, strict: true, includeOffscreen: true) { item, _, _ in
+        var captures = false, replaced = false
+        let partial = HandsAX.walk(element, budget: 0.12, maxNodes: 96, strict: true, includeOffscreen: true) { item, depth, _ in
+            if depth == 0 { replaced = item.children.count != 1 || !CFEqual(item.children[0], list) }
             if item.focusOrSelectionFailed || item.focused || item.selected || !item.selectedChildren.isEmpty ||
                 ["AXMenu", "AXMenuItem", "AXWebArea"].contains(item.axRole) {
                 captures = true
             }
             return !captures
         }
-        return !partial && !captures
+        if captures { return .blocking }
+        return partial || replaced ? .updating : .passive
     }
 
     /// A menu the watch saw open within two seconds of a step Foveo started in this window.
