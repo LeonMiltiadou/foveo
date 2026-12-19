@@ -1,40 +1,32 @@
 # Publishing Foveo (`npm` + Chrome Web Store)
 
-Everything required to publish `foveo` on npm and submit the Foveo Chrome extension to the Chrome Web Store is pre-built and verified in this folder.
+## Rehearse without publishing
 
----
-
-## Pre-flight (from a clean `main` checkout)
-
-Run the full build and test suite once before cutting a release:
+Use a clean checkout of the exact candidate. A successful build, a store ZIP and a published release are separate milestones. Record the commit and the digest of each archive you actually test.
 
 ```sh
-git checkout main && git pull --ff-only
 npm ci
-npm run build:all
+npm run hands:check
+npx playwright install chromium
+npm run test:e2e
 npm run build:cws
+npm pack --workspace=packages/mcp --dry-run
 ```
 
-If you are bumping the version number for a new release:
-- **npm (`foveo`):** update `"version"` in `packages/mcp/package.json`.
-- **Chrome Web Store (`Foveo`):** update `"version"` in both `packages/extension/public/manifest.json` and `packages/extension/package.json`, then re-run `npm run build:cws`.
+- The end-to-end suite builds all workspaces. On headless Linux install Xvfb. Run [the first visitor journey](../tests/journeys/06-try-before-setup.md) against the built site and its ZIP, including an older CLI, a missing client, a preserved pairing and a new MCP delivery. Check the **actual clipboard image** as well as the prompt.
+- Compare the unpacked contents of `apps/web/dist/foveo-extension.zip` and the store ZIP. Check manifest and package versions. The web build bundles the extension from this checkout, so a site deployment also changes the ZIP.
+- Verify the production DMG and its published SHA-256 against the [Mac release checklist](mac/MAC-RELEASE.md). Confirm the deployed appcast's version, build, enclosure URL and byte length. Verify signing, notarization and an update from the previous build separately on macOS. Reading XML or checking a hash cannot prove those.
+- Check the [feature requirements](../README.md#compatibility) against the actual artifacts. A source build can still carry the previous version number. Keep old download links and source-preview labels until their replacements are available.
 
----
+## Coordinate the release
 
-## Step 1: Deploy `/privacy` live to Vercel
+Before cutting a new release, use a fresh version across `packages/mcp/package.json`, the bridge’s `SERVER_VERSION`, `packages/extension/package.json`, `packages/extension/public/manifest.json`, the workspace lockfile and Mac packaging. Check the versions reported by both hubs, including Mac health and MCP initialization. Run the rehearsal again and confirm both CI jobs pass on the release commit.
 
-Chrome Web Store checks that the Privacy Policy URL responds with `200 OK` before accepting a submission.
+**Publishing a stable GitHub Release can publish to npm automatically.** Decide on the npm release before publishing the GitHub Release. A tag push can also trigger a signed [Mac release](../.github/workflows/release-mac.yml). Neither is a dry run.
 
-1. Deploy the latest `main` commit to production Vercel (since `git.deploymentEnabled` is `false` in `vercel.json`, trigger the production deploy explicitly).
-2. Open `https://usefoveo.com/privacy` and confirm the Privacy Policy page loads cleanly.
+## Publish the bridge on npm
 
----
-
-## Step 2: Publish `foveo` on npm via OIDC Trusted Publishing (`npx foveo`)
-
-`packages/mcp` is configured to publish as the unscoped `foveo` package (`dist/`, `SKILL.md`, `README.md`, `LICENSE`). When installed from npm (where `src/` is omitted), `foveo init` automatically registers `npx -y foveo` in detected coding agents.
-
-Publishing uses **npm OIDC Trusted Publishing** from GitHub Actions (`.github/workflows/publish-npm.yml`) with `--provenance`, so **Bypass 2FA stays OFF** and **zero long-lived `NPM_TOKEN` secrets** exist in GitHub or on developer machines.
+The [npm workflow](../.github/workflows/publish-npm.yml) uses OIDC Trusted Publishing with provenance. Confirm the trusted publisher configuration before the release.
 
 1. **One-time setup on npmjs.com (Trusted Publisher):**
    Open the `foveo` package settings on <https://www.npmjs.com>, go to **Publishing access → Trusted Publishers → GitHub Actions**, and add:
@@ -52,22 +44,26 @@ Publishing uses **npm OIDC Trusted Publishing** from GitHub Actions (`.github/wo
    cd packages/mcp
    npm pack --dry-run
    ```
-   Confirm the file list contains only `LICENSE`, `README.md`, `SKILL.md`, `package.json`, and `dist/*`.
+   Confirm the file list contains only `LICENSE`, `README.md`, `SKILL.md`, `package.json`, `hands/hands.schema.json` and `dist/*`.
 
 3. **Publish via GitHub Actions:**
    - **Automatic on manual GitHub Release:** publish a non-draft, non-prerelease GitHub Release tagged `v<version>` matching `packages/mcp/package.json`'s `"version"`. The `Publish npm package` workflow automatically builds `packages/mcp`, verifies metadata and tag parity, logs `npm pack --dry-run`, skips cleanly if `foveo@<version>` is already live, and runs `npm publish --provenance --access public`.
-   - **Manual trigger (or dry run):** go to **Actions → Publish npm package → Run workflow** on `main` (check **dry_run** to validate and inspect `npm pack --dry-run` without publishing, or leave it unchecked to publish the current `packages/mcp/package.json` version on demand). Note: GitHub Releases created automatically by `release-mac.yml` using `GITHUB_TOKEN` do not fire `release: [published]` in GitHub Actions, so run this workflow manually after a tag-triggered Mac release.
+   - **Manual trigger (or dry run):** go to **Actions → Publish npm package → Run workflow** on the intended release ref (check **dry_run** to validate and inspect `npm pack --dry-run` without publishing, or leave it unchecked to publish the current `packages/mcp/package.json` version on demand). Note: GitHub Releases created automatically by `release-mac.yml` using `GITHUB_TOKEN` do not fire `release: [published]` in GitHub Actions, so check for an existing publish run and, if needed, dispatch on the exact release ref. Dispatch defaults to a real publish and skips the release-event tag check. A skipped existing version does not replace its contents.
 
 4. **Smoke-test the live published package from outside the repo:**
    ```sh
-   cd /tmp
+   npm view foveo@latest version dist.integrity
    npx -y foveo@latest --help
-   npx -y foveo@latest status
+   npx -y foveo@latest init --dry-run
    ```
 
 ---
 
-## Step 3: Submit Foveo to the Chrome Web Store
+## Update the site and check the store separately
+
+After verifying the released downloads, update the signed feed, direct links, version labels and compatibility notes together. Deploy the tested site explicitly. Verify the served ZIP and `https://usefoveo.com/privacy` before submitting anything. Check the existing item and its status in the developer console. A local archive or listing draft provides no evidence of submission, review or approval.
+
+### Submit Foveo to the Chrome Web Store
 
 1. **Build the store-ready ZIP** (from the repository root):
    ```sh
@@ -80,7 +76,7 @@ Publishing uses **npm OIDC Trusted Publishing** from GitHub Actions (`.github/wo
    Open <https://chrome.google.com/webstore/devconsole>.
 
 3. **Upload the package:**
-   - Click **New Item** and upload `release/chrome-web-store/foveo-chrome-web-store.zip`.
+   - Open the existing item (use **New Item** only for the first submission) and upload `release/chrome-web-store/foveo-chrome-web-store.zip`.
 
 4. **Fill in the Store Listing tab** using [`release/chrome-web-store/LISTING.md`](chrome-web-store/LISTING.md):
    - Paste the **Detailed Description**, set **Category** to `Developer Tools`, and set **Language** to `English`.
@@ -98,7 +94,7 @@ Publishing uses **npm OIDC Trusted Publishing** from GitHub Actions (`.github/wo
    - Paste the **Single Purpose Description**.
    - Paste the exact justifications for `activeTab`, `scripting`, `storage`, `tabs`, and host permissions (`<all_urls>`).
    - Select **No, I am not using remote code**.
-   - Under **Data Usage**, select **No** for all data collection categories and check the 3 required certification boxes.
+   - Review the data usage disclosures and certifications against the exact package, including any optional Hands capabilities.
    - Set **Privacy Policy URL** to `https://usefoveo.com/privacy` in your Developer Account / Privacy tab.
 
 6. **Submit for Review:**

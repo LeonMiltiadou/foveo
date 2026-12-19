@@ -1,32 +1,30 @@
 # Foveo
 
-Visual context for humans and AI agents. Try the live interactive demo in your browser at **[usefoveo.com](https://usefoveo.com)** (no install or sign-up required).
+**[Get the Chrome ZIP](https://usefoveo.com/#install)** to copy an annotated screenshot without an account, Node.js or an agent. The [interactive demo](https://usefoveo.com/#demo) lets you try pinning and copy a text prompt before installing anything.
 
 ![Foveo Pin Mode showing numbered visual pins and note popover on a live web page](release/chrome-web-store/screenshots/01-pin-mode.png)
 ![Foveo irreversible pixel redaction masking API secrets alongside a pin note](release/chrome-web-store/screenshots/02-redaction.png)
 
-**How the pieces fit together:** **Foveo for Mac** is a standalone desktop capture app with a built-in MCP hub; **Foveo for Chrome** pins live web pages and works standalone via **Copy** or paired with Foveo for Mac / `npx foveo init`.
-
-Share a screenshot from your Mac or pin part of a page in Chrome. Use your notes to ask a question, get design feedback, request a feature, or report a bug. Paste the copied prompt (for example, `Check Foveo batch #1 (get_pins).`) into chat and your agent reads the annotated screenshot and notes straight from your local inbox.
+Use **Copy** for a chat or document. With **Send to agent**, Foveo saves your screenshot and notes in a paired inbox. Paste the short batch prompt into your connected agent to retrieve them.
 
 - **[Foveo for Mac](apps/mac)** freezes the screen, stacks screenshots, and picks up macOS screen recordings. Mark up a shot, cover sensitive pixels, add numbered notes, and send one image or a whole stack to your agent.
 - **[Foveo for Chrome](packages/extension)** captures elements and regions across scrolls with CSS selectors, framework component hints, computed styles, console errors, and failed requests. Copy a prompt without pairing, or send annotated PNGs over MCP.
 - **[Local MCP bridge & CLI](packages/mcp)** accepts both desktop shots/stacks and Chrome batches in one local `~/.foveo` inbox, and configures detected AI agents in one command.
-- **Foveo Hands (opt-in preview)** lets your agent click and type in a Chrome tab or a Mac app window while you watch. It is off until you turn it on in the Chrome popup's settings or in Foveo for Mac's Studio > Hands, any move you make pauses it, and passwords and card fields are always left to you. See [SECURITY.md](SECURITY.md).
-- **[Interactive demo](https://usefoveo.com)** ([source](apps/web)) plays itself once, then hands you a checkout page with three real bugs and a live API key: pin what's wrong, black out the key, **Copy** the prompt or choose **Send to agent** and watch a simulated agent read the pins, fix the code and resolve them.
+- **Foveo Hands** is an [opt-in source preview](#compatibility). The 0.1.2 downloads predate Hands.
 
 ## Install
 
-**Copy works without an agent or Node.js.**
+### Copy your first screenshot
 
-1. Choose **Get the Chrome extension** on [usefoveo.com](https://usefoveo.com/#install) and unzip the download. In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the folder containing `manifest.json`.
-2. On a regular web page, open Foveo and click **Start Pin Mode**. Click an element or drag a box, type a note, and press Enter. Choose **Copy** and paste the prompt and screenshot into any chat.
+1. Choose **Get the Chrome extension** on [usefoveo.com](https://usefoveo.com/#install) and unzip it into a folder you can keep. In Chrome, open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the folder containing `manifest.json`.
+2. On a regular web page, open Foveo and click **Start Pin Mode**. Click an element or drag a box, type a note, and press Enter. Cover sensitive details with **Redact**, then choose **Copy**.
+3. Look for **Copied prompt + screenshot**. Paste into a chat or document that accepts images. **Copied prompt** alone means text only. Try an HTTPS page, check clipboard access and copy the new pin before scrolling away. Some apps paste only one format.
 
 To build the extension yourself, use Node.js 20+ with npm. From the repository root, run `npm ci` and `npm run build:extension`, then load `packages/extension/dist` unpacked.
 
 ### Local setup
 
-**Already have Foveo for Mac in Applications?** Open **Pair an agent** in the Chrome popup to add Foveo to Cursor or VS Code. For a Node bridge configured in your editor, [ask your agent to pair a device](packages/mcp/README.md#from-chat). **Recent AI Inbox** shows when your agent reads or resolves each batch and lets you copy the prompt again.
+**Using Foveo for Mac?** In **Settings → Connections**, enable your agent, restart it and choose **Pair Browser** for Chrome. The Mac app includes the hub. Skip the Node setup below.
 
 **Pair an AI agent (MCP).** Install Node.js 20+ and load the Chrome extension first. Run the [`foveo` package on npm](https://www.npmjs.com/package/foveo) to configure detected agents and start pairing (add `--dry-run` to preview changes):
 
@@ -34,9 +32,17 @@ To build the extension yourself, use Node.js 20+ with npm. From the repository r
 npx foveo init
 ```
 
-1. Open the private link printed in the terminal in the Chrome profile with Foveo installed. It expires in 60 seconds. For a fresh link, run `npx foveo pair`.
-2. Open or reload your agent. If setup found no agents, add the printed MCP configuration to your client first.
+1. Open the private link printed in the terminal in the Chrome profile with Foveo installed. The local setup link lasts 5 minutes. For a fresh link, run `npx foveo pair`.
+2. Open or reload your agent. If setup found no agents, add the printed server entry in your client’s MCP settings first. The temporary pairing server closes after setup. Run your configured agent to start the hub and check it with `npx foveo status`.
 3. Save a pin, choose **Send to agent**, and paste the copied batch prompt into chat. A small receipt follows the batch, and the pins turn green when your agent calls `resolve_pins`. If the hub is offline, **Copy** still works.
+
+### Compatibility
+
+The released 0.1.2 [Mac app](#mac), Chrome ZIP and [npm package](https://www.npmjs.com/package/foveo) work together for pins. **Hands**, which lets an agent interact with a browser or Mac app, is off by default and needs compatible builds. See [the safeguards](SECURITY.md).
+
+- Check **About Foveo** on Mac, `chrome://extensions` in the profile you use and `npx foveo init --dry-run` for the CLI. A development build can still show the last release number.
+- For Hands, look for **Hands** in Chrome’s Foveo settings or in Foveo Studio on Mac. For a Node hub, check that the CLI your agent actually starts lists `foveo hands` in `--help`. A successful pin or a newer CLI elsewhere on your computer doesn’t prove the running hub supports Hands.
+- To update an unpacked extension, replace the files **in the same folder**, click **Reload** in `chrome://extensions`, then refresh your page. Keep the same Chrome profile and hub data. Restart your agent and send a test pin before pairing again.
 
 <details>
 <summary>From source (contributors)</summary>
@@ -45,15 +51,18 @@ Download the [Foveo source ZIP](https://github.com/LeonMiltiadou/foveo/archive/r
 
 ```sh
 npm ci
-npm run build:mcp
+npm run build:all
+node packages/mcp/dist/cli.js --help
 node packages/mcp/dist/cli.js init --local --no-open
 ```
+
+Load `packages/extension/dist` from that checkout and use the same revision for any [Mac build](#mac). Check your agent’s actual server command points to the built CLI. Existing Mac and HTTP entries can keep using their original hub. With the local hub running, `node packages/mcp/dist/cli.js hands status` checks support without enabling Hands.
 
 For a fresh pairing link from the same folder, run `node packages/mcp/dist/cli.js pair --no-open`.
 
 </details>
 
-**Using a remote bridge?** Open **Connection settings** in Chrome and enter its HTTPS address. Over [Tailscale Serve](packages/mcp/README.md#through-tailscale-serve), choose **Connect** to pair in one click. Otherwise [get a one-time code](packages/mcp/README.md#pair-another-device) on the bridge computer, enter it, and choose **Pair & Connect**.
+**Using a remote bridge?** Open **Connections → Advanced** in Chrome and enter its HTTPS address. Over [Tailscale Serve](packages/mcp/README.md#through-tailscale-serve), choose **Connect** to pair in one click. Otherwise [get a one-time code](packages/mcp/README.md#pair-another-device) on the bridge computer, enter it, and choose **Pair & Connect**.
 
 Setup supports Claude Code, Codex, Gemini, Cursor, VS Code, Windsurf, Claude Desktop, Antigravity, and Pi. See the [CLI guide](packages/mcp/README.md) for skill installation, pairing, the desktop payload, and optional webhooks.
 
@@ -84,7 +93,7 @@ Then open `build/Foveo.app`.
 
 </details>
 
-In Foveo for Mac, open **AI & Chrome** and choose where your agent runs.
+In Foveo for Mac, open **Settings → Connections** and choose where your agent runs.
 
 - **This Mac** lets you toggle on each installed agent. Restart the agent to load Foveo. To send from the Chrome extension too, click **Pair Browser**.
 - **Remote Machine** lists **Nearby & Tailscale Machines**. If your bridge uses [Tailscale Serve](packages/mcp/README.md#through-tailscale-serve), click **Connect** beside the computer to pair in one click.

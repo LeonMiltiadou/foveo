@@ -137,7 +137,7 @@ export function Demo() {
         <div>
           <div className="eyebrow"><i/>Live demo</div>
           <h2>Pin it. Black it out. <em>Send it.</em></h2>
-          <p>A checkout page with three real bugs and one live key. Click what's wrong, redact the secret, send it to your agent.</p>
+          <p>Try a pin on this sample checkout. Copy gives you a text prompt here. Send runs a simulated agent.</p>
         </div>
         <div className="demo-ctl">
           <button type="button" className="btn btn-ghost btn-sm replay"><I name="replay"/>Replay</button>

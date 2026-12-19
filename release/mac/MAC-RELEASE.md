@@ -60,16 +60,11 @@ For a fast local dry-run without Keychain signing or notarization:
 
 ## 4. Publish the GitHub Release
 
+Read the [release and npm trigger checklist](../RELEASE.md#coordinate-the-release) first. Publishing a stable GitHub Release manually can also publish the CLI. Keep the release, tag and signed assets on the same tested commit.
+
 ### Option A - From your Mac
 
-```sh
-gh release create v0.1.0 \
-  apps/mac/.build/release-dmg/Foveo-0.1.0.dmg \
-  apps/mac/.build/release-dmg/Foveo-0.1.0.dmg.sha256 \
-  --target "$(git rev-parse HEAD)" \
-  --title "Foveo v0.1.0" \
-  --generate-notes
-```
+Attach the notarized DMG and its matching SHA-256 file to the release for that exact commit, tagged `v<version>`. Verify the downloaded bytes before updating any links.
 
 ### Option B - Automated via GitHub Actions
 
@@ -84,16 +79,16 @@ Configure these five repository secrets in **Settings > Secrets and variables > 
 | `APPLE_APP_PASSWORD` | App-specific password generated at `account.apple.com` |
 | `SPARKLE_EDDSA_KEY` | Optional private EdDSA key from Sparkle's `generate_keys -x` for signing `appcast.xml` in CI (never commit this key) |
 
-Once those secrets exist, either push a tag (`git tag v0.1.0 && git push origin v0.1.0`) or run the **Release Mac DMG** workflow manually from the **Actions** tab with `version` set and `publish_release` enabled (leaving `publish_release` off builds, notarizes, and uploads workflow artifacts without creating or updating a GitHub Release).
+Once those secrets exist, either push the intended new `v<version>` tag or run the **Release Mac DMG** workflow manually from the **Actions** tab with `version` set and `publish_release` enabled (leaving `publish_release` off builds, notarizes, and uploads workflow artifacts without creating or updating a GitHub Release).
 
 ## 5. Update the Homebrew Cask
 
 Update `version` and `sha256` in `release/mac/foveo.rb` (and in your Homebrew tap's `Casks/foveo.rb`) using the checksum of the exact published DMG:
 
-- **Option A (local build):**
+- **Option A (local build):** set `VERSION` to the release version without its leading `v`.
 
 ```sh
-cat apps/mac/.build/release-dmg/Foveo-0.1.0.dmg.sha256
+cat "apps/mac/.build/release-dmg/Foveo-${VERSION}.dmg.sha256"
 ```
 
 - **Option B (GitHub Actions build):** copy the pre-rendered `foveo.rb` from the workflow run's `Foveo-<version>-macos` artifact (or read the `.dmg.sha256` asset attached to the GitHub Release), since CI stamps `github.run_number` as `CFBundleVersion` and produces its own DMG digest.
@@ -108,5 +103,5 @@ Whenever you publish a new Mac release version:
    Add the release notes as a `<description>` on the new item first; signing the same version again keeps them.
 2. Update the direct DMG download URLs (and file size if changed) in:
    - `README.md` (`### Mac` download link)
-   - `apps/web/src/App.tsx` (`macDownload` constant) and any other `apps/web/src/` DMG download references
-3. Redeploy `https://usefoveo.com` once merged so existing installs receive the 1-click Sparkle update prompt.
+   - `apps/web/src/links.ts` (`macDownload` and `macMeta`), the hero in `apps/web/src/App.tsx` and the first-run checks
+3. Confirm the feed points to the exact published DMG with the right byte length, Sparkle signature and a higher build number. After the site deployment, verify the served feed and test the actual update from a previous installation on an isolated Mac.
