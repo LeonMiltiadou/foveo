@@ -322,9 +322,13 @@ package enum HandsLabHarness {
         rebuilt.keyEquivalent = ""
 
         // A picture of the window, password field blacked out, or a plain note saying what to do.
+        lab.email.setAccessibilityHelp("Card security code")
+        lab.email.stringValue = "private-fixture"
         lab.password.stringValue = "hunter2"
         executor.receive(["id": "l3", "kind": "look", "input": ["target": "window:\(lab.windowID)", "image": true] as JSONObject])
         let pictured = try await sink.next()
+        out["payment_hidden"] = !pictured.string("outline").contains("private-fixture") &&
+            pictured.string("outline").split(separator: "\n").contains { $0.contains("Email") && $0.contains("secure field") }
         out["picture_screen_recording"] = CGPreflightScreenCaptureAccess()
         out["picture_note"] = pictured.string("outline").split(separator: "\n").last.map(String.init) ?? ""
         if let image = pictured["image"] as? String, let data = Data(base64Encoded: String(image.dropFirst("data:image/jpeg;base64,".count))),
@@ -336,10 +340,15 @@ package enum HandsLabHarness {
             let x = Int((field.midX) * scale)
             let y = Int((lab.window.frame.height - field.midY) * scale)
             out["password_brightness"] = brightness(decoded, x: x, y: y)
+            let payment = lab.email.convert(lab.email.bounds, to: nil)
+            out["payment_brightness"] = brightness(decoded, x: Int(payment.midX * scale),
+                                                   y: Int((lab.window.frame.height - payment.midY) * scale))
         } else {
             out["picture"] = false
         }
         lab.password.stringValue = ""
+        lab.email.stringValue = ""
+        lab.email.setAccessibilityHelp(nil)
 
         // Exercise the real AX checkbox with a concurrent key routed to a
         // different process. Feed only the event tap observation, never post
@@ -2326,7 +2335,8 @@ package enum HandsLabHarness {
     /// The bar, gate, executor and foreground transfer are production code.
     @MainActor
     private static func hostedQuestion(_ mode: String) async throws -> JSONObject {
-        guard ["allow", "move", "replace", "form", "linked", "reveal", "reveal-hidden", "scroll-activity",
+        guard ["allow", "move", "replace", "redraw", "redraw-change", "label", "shift", "check", "picker",
+                                             "form", "linked", "reveal", "reveal-hidden", "scroll-activity",
                                              "tab", "activity", "other", "minimized", "expire", "stop",
                "app", "app-activity", "app-other"].contains(mode),
               let launch = questionBrowser, let click = clickTestPanel else { throw Missing() }
@@ -2359,8 +2369,12 @@ package enum HandsLabHarness {
                                          click: (NSWindow, CGPoint) -> Bool) async throws -> JSONObject {
         let pid = chrome.processIdentifier
         try await waitFor(10) {
-            guard let window = HandsAX.focusedWindow(pid: pid) else { return false }
-            return HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Sample|ready|0|0") == true
+            guard let window = HandsAX.focusedWindow(pid: pid),
+                  HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Sample|ready|0|0") == true,
+                  let number = HandsAX.windowID(window),
+                  HandsWindows.list().contains(where: { $0.pid == pid && $0.id == number && $0.onScreen }),
+                  let document = HandsWindows.element(for: number, pid: pid) else { return false }
+            return CFEqual(window, document)
         }
         let browser = try require_(HandsAX.focusedWindow(pid: pid))
         let id = try require_(HandsAX.windowID(browser))
@@ -2415,8 +2429,16 @@ package enum HandsLabHarness {
                   HandsAX.string(reading, kAXSubroleAttribute) == "AXStandardWindow" else { return false }
             return HandsWindows.list().contains { $0.id == number && $0.pid == readerPID && $0.onScreen }
         }
-        try await waitFor { readerReady() }
+        // Chrome may publish its title before WindowServer finishes registering
+        // the document. Require the exact target to remain listed behind the reader.
+        func browserReady() -> Bool {
+            guard at("ready|0|0"), HandsWindows.list().contains(where: { $0.id == id && $0.pid == pid && $0.onScreen }),
+                  let listed = HandsWindows.element(for: id, pid: pid) else { return false }
+            return CFEqual(browser, listed)
+        }
+        try await waitFor { readerReady() && browserReady() }
         guard readerReady() else { return ["error": "reader"] }
+        guard browserReady() else { return ["error": "browser"] }
         let service = HandsService(directory: folder, liveInput: true)
         let executor = service.executor
         executor.tidies = false
@@ -2436,8 +2458,9 @@ package enum HandsLabHarness {
         defer { if appQuestion { calculators().forEach { _ = $0.terminate() } } }
         var steps = [JSONObject]()
         if mode == "move" {
-            // Keep the dispatch-only shortcut in the approval history, but
-            // close the address suggestions before looking for the form.
+            // The first shortcut moves focus. The second leaves the selected
+            // address unchanged and must still warn before the approval.
+            steps.append(["do": "key", "key": "Meta+l"])
             steps.append(["do": "key", "key": "Meta+l"])
             steps.append(["do": "key", "key": "Escape"])
         }
@@ -2477,6 +2500,10 @@ package enum HandsLabHarness {
             try await waitFor(0.7) { at("away|0|0") }
             var result: JSONObject = ["reader": readingNow(), "away": at("away|0|0"),
                                       "tap": executor.takeover.isActive]
+            if mode == "redraw" || mode == "redraw-change" {
+                try await waitFor(3) { at("away|0|0|redrawn") }
+                guard at("away|0|0|redrawn") else { return ["error": "no redraw"] }
+            }
             if mode == "move" {
                 _ = service.hud.dodge([first])
                 result["moved"] = service.hud.pillFrame?.origin != first.origin
@@ -2560,9 +2587,23 @@ package enum HandsLabHarness {
         result["status"] = reply.string("status")
         result["reason"] = reply.string("reason")
         result["activity"] = executor.gate.inputStamp != stamp
+        if mode == "redraw" {
+            // Read only. The renderer can publish the final title after
+            // the bar returns to the reader. Never send another press.
+            try await waitFor(2) { at("away|1|1") }
+            result["evidence"] = (reply["steps"] as? [JSONObject])?.last?.string("evidence")
+            let detail = reply.string("context")
+            result["failedCheck"] = ["approved control", "approved button", "approved page", "press point"]
+                .filter { detail.localizedCaseInsensitiveContains($0) }.joined(separator: ",")
+        }
         result["once"] = at("away|1|1")
         if mode == "reveal" || mode == "reveal-hidden" {
-            result["untouched"] = at(mode == "reveal" ? "scrolled|0|0" : "hidden|0|0")
+            // The scroll listener and Chrome's background window title may
+            // settle after the executor stops. Require the mutation AND zero events.
+            let expected = mode == "reveal" ? "scrolled|0|0" : "hidden|0|0"
+            try await waitFor(2) { at(expected) }
+            result["untouched"] = at(expected)
+            result["stillClipped"] = at("away|0|0")
         } else if mode == "tab" {
             let strip = tabs()
             result["untouched"] = siblingActive() && strip.count == 2 &&

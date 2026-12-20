@@ -599,9 +599,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// form contents, and never rely on a partial form to authorize dispatch.
     private enum ApprovalPage: Equatable {
         case native, unreadable
-        case page(HandsRefs.AXElementKey, HandsRefs.AXElementKey, Int)
+        case page(HandsRefs.AXElementKey, HandsRefs.AXElementKey?, Int)
 
-        static func read(_ target: AXUIElement, in window: AXUIElement, selecting: Bool) -> Self {
+        var permitsRedraw: Bool {
+            if case .page(_, nil, _) = self { return true }
+            return false
+        }
+
+        static func read(_ target: AXUIElement, in window: AXUIElement, verb: String) -> Self {
             var next: AXUIElement? = target
             var form: AXUIElement?
             for _ in 0..<64 {
@@ -609,22 +614,56 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if CFEqual(current, window) { return .native }
                 if role == "AXWebArea" {
                     guard HandsAX.isInside(current, window) else { return .unreadable }
+                    // Only a named button press can follow a remount. Keep the document,
+                    // form, other controls and all pointer/keyboard targets bound to AX.
+                    guard let button = HandsAX.node(target) else { return .unreadable }
+                    let redraw = verb == "press" && button.axRole == "AXButton" && button.role == "button"
+                        && !button.name.isEmpty && button.enabled && button.frame?.isEmpty == false
                     var state = Hasher()
+                    state.combine(form.map { HandsRefs.AXElementKey(element: $0) })
                     // HTML can associate a button with a form outside its
                     // ancestor chain. In that case bind the exposed controls
                     // in the document, without depending on its changing title.
                     var unreadable = false, foundTarget = false
-                    let partial = HandsAX.walk(form ?? current, budget: 0.3, maxNodes: 600, strict: true, includeOffscreen: true) { item, _, _ in
+                    let partial = HandsAX.walk(form ?? current, budget: 0.3, maxNodes: 600, strict: true, includeOffscreen: true) { item, depth, parents in
                         let isTarget = CFEqual(item.element, target)
-                        if isTarget { foundTarget = true }
+                        if isTarget {
+                            if foundTarget { unreadable = true }
+                            foundTarget = true
+                        }
                         let valued = ["textbox", "searchbox", "combobox", "slider", "spinbutton", "date"].contains(item.role)
                         let choice = ["checkbox", "switch", "radio"].contains(item.role)
                         if item.secure || (valued && item.valueText == nil) || (choice && item.checked == nil) {
                             unreadable = true
                             return false
                         }
-                        if form != nil || valued || choice || isTarget {
-                            state.combine(HandsRefs.AXElementKey(element: item.element))
+                        let buttonPart = redraw && (isTarget || parents.contains { CFEqual($0.element, target) })
+                        if form != nil || valued || choice || isTarget || buttonPart || (redraw && item.role == "button") {
+                            state.combine(depth)
+                            state.combine(isTarget)
+                            state.combine(item.axRole)
+                            state.combine(item.subrole)
+                            state.combine(item.identifier)
+                            if buttonPart {
+                                // A new button can also have a new static label child.
+                                // Reject moved buttons, nested controls or a different owner.
+                                guard isTarget || !HandsAX.interactive.contains(item.role) else {
+                                    unreadable = true
+                                    return false
+                                }
+                                state.combine(item.said)
+                                if isTarget {
+                                    guard let rect = item.frame, !rect.isEmpty, item.enabled,
+                                          let parent = parents.last else { unreadable = true; return false }
+                                    state.combine(HandsRefs.AXElementKey(element: parent.element))
+                                    state.combine(rect.minX)
+                                    state.combine(rect.minY)
+                                    state.combine(rect.width)
+                                    state.combine(rect.height)
+                                }
+                            } else {
+                                state.combine(HandsRefs.AXElementKey(element: item.element))
+                            }
                             state.combine(item.enabled)
                             state.combine(item.name)
                             state.combine(item.valueText)
@@ -635,10 +674,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         // children. Bind the button and its value here. The
                         // picker checks the open menu, its exact membership
                         // and the unique enabled option at dispatch.
-                        return !(selecting && isTarget && item.axRole == "AXPopUpButton")
+                        return !(verb == "select" && isTarget && item.axRole == "AXPopUpButton")
                     }
                     guard !partial, !unreadable, foundTarget else { return .unreadable }
-                    return .page(.init(element: current), .init(element: target), state.finalize())
+                    return .page(.init(element: current), redraw ? nil : .init(element: target), state.finalize())
                 }
                 if form == nil, role == "AXForm" || HandsAX.string(current, kAXSubroleAttribute) == "AXLandmarkForm"
                     || HandsAX.string(current, "AXARIARole") == "form" { form = current }
@@ -646,6 +685,35 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             return .unreadable
         }
+    }
+
+    /// Shared only by the synchronous checks for one press. A page may
+    /// replace its button even between pointer movement and mouse down.
+    private final class ApprovedButton {
+        let target: JSONObject
+        var current: HandsNode
+
+        init(target: JSONObject, current: HandsNode) {
+            self.target = target
+            self.current = current
+        }
+    }
+
+    private func matchesApproval(_ page: ApprovalPage, target: AXUIElement, button: ApprovedButton?,
+                                 in bound: Bound, verb: String) -> Bool {
+        guard page != .unreadable else { return false }
+        let element = button?.current.element ?? target
+        let live = ApprovalPage.read(element, in: bound.window, verb: verb)
+        if live == page { return true }
+        // Never retry a changed snapshot or a slow read of an existing
+        // control. Only a destroyed handle permits one new, complete read.
+        guard live == .unreadable, let button, page.permitsRedraw, HandsAX.isGone(element),
+              case .node(let fresh, _) = resolveNow(button.target, in: bound, includeOffscreen: true),
+              !CFEqual(fresh.element, element), fresh.enabled, !fresh.secure,
+              fresh.fingerprint == button.current.fingerprint, fresh.frame == button.current.frame,
+              ApprovalPage.read(fresh.element, in: bound.window, verb: verb) == page else { return false }
+        button.current = fresh
+        return true
     }
 
     func backPressed() {
@@ -1198,8 +1266,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var pageReady = false
         var visibleSubset = false
         var windowOrigin: CGPoint?
-        /// A web browser's window: its tab strip folds sooner.
         let browser: Bool
+        var scoped = false
         let match: HandsText.Mode
         var texts = 0
         var truncated = false
@@ -1229,13 +1297,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Web browsers on the Mac (Safari, Firefox and the Chromium family): their tab strips name every open page.
     static let webBrowsers: Set<String> = HandsWindows.browsers.union([
         "com.apple.Safari", "com.apple.SafariTechnologyPreview", "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition",
-        "org.mozilla.nightly", "company.thebrowser.dia", "com.kagi.kagimacOS", "app.zen-browser.zen",
+        "org.mozilla.nightly", "com.kagi.kagimacOS", "app.zen-browser.zen",
     ])
 
-    /// A tab strip folded to one line: more than 6 tabs in a browser window, or more than 20 anywhere. Each tab's
-    /// title would name a page the task may have nothing to do with (an inbox, a bank), so a look shows only how
-    /// many and which is active; look with scope on its ref, or find, to see them.
-    static func foldsTabs(count: Int, browser: Bool) -> Bool { count > (browser ? 6 : 20) }
+    /// Safari can put the document inside AXTabGroup and its buttons outside.
+    /// Keep walking to the document, but never print the strip's labels by default.
+    private static func browserStrip(_ node: HandsNode) -> Bool {
+        if node.role == "tablist" { return true }
+        guard ["group", "list", "toolbar", "tree", "table", ""].contains(node.role) else { return false }
+        let hint = (node.identifier + " " + node.name).lowercased().filter(\.isLetter)
+        return ["tabstrip", "tabbar", "tablist", "pinnedtabs", "pinnedtabgroup"].contains(where: { hint.contains($0) })
+            || ["tabs", "pinned", "pins"].contains(node.name.lowercased())
+    }
 
     /// The tabs in a tab strip (a tablist, or a group of tab buttons), one level of grouping deep, and the title
     /// of the active one. Nil when it holds no tabs.
@@ -1267,6 +1340,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         var namedBelow = Set<HandsRefs.AXElementKey>()
         let compact = want == nil && !full
         var seen = Set<HandsRefs.AXElementKey>()
+        let hideTabs = state.browser && want == nil && !state.scoped
+        var strips = [HandsRefs.AXElementKey: HandsNode]()
+        struct TabSummary {
+            let root: HandsNode
+            var tabs = 0
+            var otherItems = 0
+            var selected = [String]()
+        }
+        var summaries = [TabSummary]()
+        var stripIndex = [HandsRefs.AXElementKey: Int]()
         let expand = state.browser && (full || want != nil)
         let partial = HandsAX.walk(root, budget: budget, includeOffscreen: expand, searchRows: want != nil,
                                    prioritizing: focus) { node, depth, parents in
@@ -1274,13 +1357,39 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if node.axRole == "AXWebArea", !node.children.isEmpty,
                HandsAX.attribute(node.element, "AXLoaded") as? Bool != false { state.pageReady = true }
             if state.browser, node.visibleSubset { state.visibleSubset = true }
+            let page = parents.contains { $0.axRole == "AXWebArea" }
+            if hideTabs, !page, node.axRole != "AXWebArea" {
+                if Self.browserStrip(node) {
+                    strips[HandsRefs.AXElementKey(element: node.element)] = node
+                    return true
+                }
+                let strip = parents.reversed().lazy.compactMap { strips[HandsRefs.AXElementKey(element: $0.element)] }.first
+                // Some sidebars expose pinned pages as plain buttons or rows.
+                if node.role == "tab" || node.describedAsTab || (strip != nil && ["button", "radio", "row"].contains(node.role)) {
+                    let owner = strip ?? parents.last ?? node
+                    let key = HandsRefs.AXElementKey(element: owner.element)
+                    let index = stripIndex[key] ?? summaries.count
+                    if index == summaries.count {
+                        summaries.append(TabSummary(root: owner))
+                        stripIndex[key] = index
+                    }
+                    if node.role == "tab" || node.describedAsTab {
+                        summaries[index].tabs += 1
+                        if node.selected { summaries[index].selected.append(node.name) }
+                    } else {
+                        summaries[index].otherItems += 1
+                    }
+                    return false
+                }
+                if strip != nil { return true }
+            }
             if node.repeatsListLabel(in: parents), !node.secure { return true }
             if compact, !node.name.isEmpty || !(node.valueText ?? "").isEmpty {
                 for parent in parents { namedBelow.insert(HandsRefs.AXElementKey(element: parent.element)) }
             }
             // A long tab strip: one line, unless the look is scoped to it or finds a tab by name.
-            if want == nil, depth > 0, node.role == "tablist" || (node.children.count > 6 && ["group", "list", "toolbar"].contains(node.role)),
-               let strip = tabStrip(node), Self.foldsTabs(count: strip.count, browser: state.browser) {
+            if !state.browser, want == nil, depth > 0, node.role == "tablist" || (node.children.count > 6 && ["group", "list", "toolbar"].contains(node.role)),
+               let strip = tabStrip(node), strip.count > 20 {
                 let level = parents.reversed().lazy.compactMap { depthOf[HandsRefs.AXElementKey(element: $0.element)] }.first.map { $0 + 1 } ?? 0
                 let active = strip.active.map { HandsAX.clean($0, 60).replacingOccurrences(of: "'", with: "’").replacingOccurrences(of: "\"", with: "’") }
                 let text = String(repeating: "  ", count: min(level, 8) + 1)
@@ -1290,7 +1399,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             // Chromium exposes a canvas as an image. Keep a usable unnamed
             // surface in the outline without guessing its contents or taking pixels.
-            let page = parents.contains { $0.axRole == "AXWebArea" }
             let surface = node.role == "img" && page
                 && (node.frame.map { $0.width >= 1 && $0.height >= 1 } ?? false)
             let interactive = HandsAX.interactive.contains(node.role)
@@ -1367,7 +1475,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         // A compact look leaves out what says nothing, now that it is known what is named under each control, and
         // folds runs of identical lines.
-        let kept = entries.filter { !$0.droppable || namedBelow.contains($0.key) }.map(\.text)
+        let tabs = summaries.map { strip in
+            // Ignore auxiliary buttons (New Tab etc.) in a native strip.
+            let count = strip.tabs > 0 ? strip.tabs : strip.otherItems
+            let active = strip.selected.count == 1 ? "; active: '\(HandsAX.escaped(HandsAX.clean(strip.selected[0], 60)))'" : ""
+            return "  tablist \"Tabs\" (\(count) tabs\(active)) [\(refs.register(strip.root))]"
+        }
+        let kept = tabs + entries.filter { !$0.droppable || namedBelow.contains($0.key) }.map(\.text)
         return (compact ? HandsLookNoise.collapseRuns(kept) : kept, partial)
     }
 
@@ -1385,7 +1499,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let want = find
         let owner = HandsAX.focusedElement(pid: bound.pid)
         let focus = owner.flatMap { owns($0, in: bound) ? (Self.inlineEditor($0) ?? $0) : nil }
-        let state = OutlineState(focused: focus, browser: Self.webBrowsers.contains(bound.bundle), match: match)
+        let state = OutlineState(focused: focus, browser: Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid), match: match)
+        state.scoped = scope != nil
         if state.browser { state.windowOrigin = HandsAX.point(HandsAX.attribute(bound.window, kAXPositionAttribute)) }
         var overlays = [AXUIElement]()
         let menus = scope == nil ? Array(menusNow(bound).prefix(2)) : []
@@ -2031,13 +2146,24 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
               case .success(let roots) = rootsNow(target, in: bound) else { return (wanted, []) }
         let role = target["role"] as? String
         let byValue = target["value"] != nil
+        let hideStrips = role != "tab" && (Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid))
         let menus = menusNow(bound)
         var ranked = [(rank: Int, gap: Int, order: Int, node: HandsNode)]()
         var seen = Set<HandsRefs.AXElementKey>()
+        var strips = Set<HandsRefs.AXElementKey>()
         for root in roots {
             let inMenu = menus.contains { CFEqual($0, root) }
             HandsAX.walk(root, budget: 0.3, searchRows: true) { node, _, parents in
-                guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
+                let key = HandsRefs.AXElementKey(element: node.element)
+                guard seen.insert(key).inserted else { return false }
+                if (node.role == "tab" || node.describedAsTab) && role != "tab" { return false }
+                // A failed step must not suggest private titles from a sidebar
+                // of plain buttons. Safari can nest the page inside the strip.
+                if hideStrips, node.axRole != "AXWebArea", !parents.contains(where: { $0.axRole == "AXWebArea" }),
+                   Self.browserStrip(node) || parents.last.map({ strips.contains(.init(element: $0.element)) }) == true {
+                    strips.insert(key)
+                    return true
+                }
                 guard HandsAX.interactive.contains(node.role), !node.secure,
                       role == node.role || !node.repeatsListLabel(in: parents) else { return true }
                 let onTop = inMenu || parents.contains { Self.overlayRoles.contains($0.axRole) }
@@ -2080,7 +2206,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let ownElement = refElement.flatMap { belongs($0, to: bound) ? $0 : nil }
         let ownParent = refParent.flatMap { belongs($0, to: bound) ? $0 : nil }
         let placed = node != nil || ownElement != nil || ownParent != nil
-        if !placed, near.isEmpty {
+        // The neighbours of a stale browser ref may be unrelated tabs.
+        // Use the same privacy folding as an ordinary look.
+        if (!placed && near.isEmpty) || Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid) {
             let text = outlineNow(bound, scope: nil, find: nil, full: false, maxChars: limit).text
             return text.count <= limit ? text : String(text.prefix(limit))
         }
@@ -2376,7 +2504,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         "app_not_responding": "The app did not answer. Wait for it to respond, then look at the same window and check for any changes before continuing.",
         "not_visible": "The item is still outside the visible area or its position cannot be verified. Scroll the containing list and look again.",
         "dialog": "A dialog or sheet opened. The person can answer it; look again afterwards.",
-        "secure_field": "That is a password field. Foveo hands it to the person and never types there.",
+        "secure_field": "This field may hold a password, payment detail or verification code. Foveo leaves it to the person.",
         "secure_input": "Secure typing is on (a password prompt is open). Foveo hands it to the person and never types there.",
         "system_security": "Hands never acts on the login window, security prompts or privacy settings.",
         "foveo_ui": "That target is part of Foveo itself.",
@@ -2632,6 +2760,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let initialInput = gate.inputStamp
         let initialWindow = captureOrigin()
         var attemptedSwitch = false
+        let firstAction = steps.firstIndex { !["wait", "assert"].contains($0.string("do")) }
+        let needsKeyboard = steps.prefix { $0.string("do") != "open" }.contains { Self.typing.contains($0.string("do")) }
         var handback = false
         stateLock.withLock {
             if ends == planEnds {
@@ -2840,8 +2970,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             // A new plan may deliberately switch away from a different app.
             // Never chase focus after a pause, approval or human switch.
-            if index == 0, !attemptedSwitch, let bound,
+            // Reading first doesn't consume an explicit window switch. Do it
+            // before the first edit, including a selection or a multiline fill.
+            if index == firstAction, !attemptedSwitch, let bound,
                ["key", "type", "menu", "focus"].contains(verb)
+                || (plan.string("target") == "window:\(bound.id)" && needsKeyboard)
                 || (Self.webBrowsers.contains(bound.bundle) && (verb == "select" || Self.pagesDocument(step))),
                bound.panel == nil, !hasFinderEditor(bound),
                let source = initialWindow, !source.same(as: ReturnWindow(bound)),
@@ -2990,7 +3123,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 guard gate.isRunning else { continue }
                 let issue: Outcome? = Self.onOwner(bound.pid) {
                     if let input = HandsCalculator.input(step, in: bound) {
-                        guard focusIntent == nil, calculatorReady(bound), let pad = HandsCalculator.read(bound) else {
+                        guard focusIntent == nil, let pad = initialKeypad(bound) else {
                             return focusFailure(bound, "Check the Calculator window and its keypad before continuing.")
                         }
                         // Reject an unsupported suffix before the first press.
@@ -3127,10 +3260,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if asks, allowed[n]?.grant != grant {
                 let input = gate.inputStamp
                 let page: ApprovalPage?
-                if let bound, Self.webBrowsers.contains(bound.bundle), let approvalTarget,
+                if let bound, Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid), let approvalTarget,
                    pointerAt?.hits.first?.inMenu != true, node?.axRole != "AXMenuItem" {
                     page = Self.onOwner(bound.pid) {
-                        ApprovalPage.read(approvalTarget, in: bound.window, selecting: verb == "select")
+                        ApprovalPage.read(approvalTarget, in: bound.window, verb: verb)
                     }
                 } else {
                     page = nil
@@ -3222,7 +3355,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 } else if let target = step["target"] as? JSONObject {
                     switch resolve(target, in: bound, includeOffscreen: searchesOffscreen(step, in: bound)) {
                     case .node(let found, _):
-                        changed = found.fingerprint != node?.fingerprint || node.map { !CFEqual($0.element, found.element) } == true
+                        changed = found.fingerprint != node?.fingerprint ||
+                            (allowed[n]?.page?.permitsRedraw != true && node.map { !CFEqual($0.element, found.element) } == true)
                         if !changed { node = found }
                     case .failed: changed = true
                     }
@@ -3266,6 +3400,24 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // Recheck after the dwell and at dispatch after any reveal or focus wait.
             let stamps = [appInput[n], allowed[n]?.input].compactMap { $0 }
             let page = allowed[n]?.page
+            // The bar may dwell longer than a render cycle. The permission
+            // stays fixed even if the live button changes again after this lookup.
+            let approvedButton: ApprovedButton?
+            if page?.permitsRedraw == true {
+                guard let bound, let target = step["target"] as? JSONObject,
+                      case .node(let fresh, _) = resolve(target, in: bound, includeOffscreen: true),
+                      fresh.fingerprint == node?.fingerprint, fresh.enabled, !fresh.secure else {
+                    results[index] = ["i": n, "status": "failed", "reason": "target_changed"]
+                    stop = ("stopped", "target_changed", "The approved button could not be verified.", [])
+                    break
+                }
+                node = fresh
+                approvedButton = ApprovedButton(target: target, current: fresh)
+            } else {
+                approvedButton = nil
+            }
+            let dispatchTarget = node?.element ?? approvalTarget
+            let dispatchInput = gate.inputStamp
             let dispatchPauses = gate.observe().pauses
             let checkApproval: () -> Outcome? = { [gate, bound] in
                 guard !stamps.isEmpty else { return nil }
@@ -3276,10 +3428,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
                 if interrupted() { return Outcome(status: "failed", stop: "input_during_approval") }
                 if let page {
-                    guard page != .unreadable, let bound, let approvalTarget,
+                    guard let bound, let approvalTarget = dispatchTarget,
                           Self.onOwner(bound.pid, {
-                              ApprovalPage.read(approvalTarget, in: bound.window, selecting: verb == "select")
-                          }) == page else {
+                              self.matchesApproval(page, target: approvalTarget, button: approvedButton, in: bound, verb: verb)
+                          }) else {
                         return Outcome(status: "failed", stop: "target_changed",
                                        detail: "The approved page or form changed or could not be verified.")
                     }
@@ -3292,6 +3444,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 stop = ("stopped", reason, failure.detail, [])
                 break
             }
+            // An exact inline check can observe a delayed effect after the
+            // initial settle. Pin the field and require a transition, so an
+            // already-true assertion can never turn dispatch into proof.
+            let expectedChange: (element: AXUIElement, fingerprint: String)? = {
+                guard verb == "press", let bound, let expect = step["expect"] as? JSONObject,
+                      expect.string("match") == "exact", let wanted = expect["value"] as? String,
+                      let target = expect["target"] as? JSONObject,
+                      case .node(let field, _) = resolve(target, in: bound),
+                      let old = field.valueText, !HandsText.same(old, wanted) else { return nil }
+                return (field.element, field.fingerprint)
+            }()
             let started = Date()
             gate.acting.value = 1
             gate.pointerInFlight.value = pointer ? 1 : 0
@@ -3331,7 +3494,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 // the pill stays live while they run.
                 outcome = verb == "wait" || verb == "assert" || pointer
                     ? perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle, checkApproval: checkApproval)
-                    : Self.onOwner(current.pid) { perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle, checkApproval: checkApproval) }
+                    : Self.onOwner(current.pid) {
+                        perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle,
+                                checkApproval: checkApproval, approvedButton: approvedButton)
+                    }
             } else {
                 outcome = pause(ms: step["ms"] as? Int ?? 0)
             }
@@ -3521,6 +3687,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     stop = ("stopped", "expect_failed", failed, [])
                     stopNode = node
                     break
+                }
+                if let field = expectedChange, let bound, rebound == nil,
+                   outcome.status == "ok", outcome.verification == nil,
+                   ["unverified", "sent"].contains(entry.string("effect")),
+                   let target = expect["target"] as? JSONObject, let wanted = expect["value"] as? String,
+                   case .node(let fresh, _) = resolve(target, in: bound),
+                   CFEqual(field.element, fresh.element), field.fingerprint == fresh.fingerprint,
+                   HandsText.exact(fresh.valueText, wanted),
+                   gate.isRunning, gate.observe().pauses == dispatchPauses, gate.inputStamp == dispatchInput {
+                    results[index]["effect"] = "confirmed"
+                    results[index]["evidence"] = "value_changed"
+                    unverified.removeAll { $0 == n }
                 }
             }
             if step["expect"] == nil, rebound == nil, let bound, modalCount(bound) > sheetsBefore {
@@ -4356,6 +4534,21 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return Outcome(status: "failed", stop: "focus_elsewhere", detail: "\(location) \(issue)")
     }
 
+    /// During activation the focused window can be ready before its keypad.
+    /// Wait only for a complete read. Never send a probe key or steal focus.
+    private func initialKeypad(_ bound: Bound) -> HandsCalculator? {
+        let until = ContinuousClock.now + .milliseconds(500)
+        let stamp = gate.inputStamp
+        let pauses = gate.observe().pauses
+        repeat {
+            guard gate.isRunning, !gate.recentInput, gate.inputStamp == stamp,
+                  gate.observe().pauses == pauses, calculatorReady(bound) else { return nil }
+            if let pad = HandsCalculator.read(bound), pad.hasDigits { return pad }
+            Thread.sleep(forTimeInterval: 0.035)
+        } while ContinuousClock.now < until
+        return nil
+    }
+
     private func calculatorReady(_ bound: Bound) -> Bool {
         guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == bound.pid,
               app.bundleIdentifier == bound.bundle, app.bundleURL?.path == "/System/Applications/Calculator.app",
@@ -5014,8 +5207,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// A text field's whole value as it reads now: AXValue, or, where a web field leaves that empty, its
     /// characters read by range. Nil when neither can be read.
     static func readBack(_ element: AXUIElement) -> String? {
-        if let node = HandsAX.node(element), node.secure { return nil }
-        let value = HandsAX.string(element, kAXValueAttribute)
+        guard let node = HandsAX.node(element), !node.secure else { return nil }
+        let value = node.value as? String ?? HandsAX.string(element, kAXValueAttribute)
         if let value, !value.isEmpty { return value }
         if let count = (HandsAX.attribute(element, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue, count > 0 {
             var range = CFRange(location: 0, length: count)
@@ -5046,7 +5239,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func axDone(_ error: AXError) -> Bool { error == .success || error == .cannotComplete }
 
     private func perform(_ step: JSONObject, node: HandsNode?, destination: KeyboardDestination?, bound: Bound, pace: String,
-                         settle: HandsSettle, checkApproval: () -> Outcome?) -> Outcome {
+                         settle: HandsSettle, checkApproval: () -> Outcome?, approvedButton: ApprovedButton? = nil) -> Outcome {
         let settleTime = Self.settleQuiet(pace: pace)
         let verb = step.string("do")
         // A disabled control refuses; a gallery tile SwiftUI reports as disabled still selects and opens.
@@ -5157,10 +5350,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
                 return Outcome(effect: "confirmed", evidence: "selection_changed")
             }
-            let web = Self.inWebArea(node.element)
+            if let approvedButton {
+                if let failure = checkApproval() { return failure }
+                node = approvedButton.current
+            }
+            let web = approvedButton != nil || Self.inWebArea(node.element)
             let pauses = gate.observe().pauses
             if web {
                 if let failure = revealForAction(node) { return failure }
+                if let approvedButton, HandsAX.isGone(node.element) {
+                    if let failure = checkApproval() { return failure }
+                    node = approvedButton.current
+                }
                 guard let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
                       !fresh.secure, !fresh.refuses, gate.observe().pauses == pauses else {
                     return Outcome(status: "failed", stop: "target_changed")
@@ -5169,11 +5370,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             if actions(node.element).contains(kAXPressAction as String) {
                 let before = HandsObserved.read(pid: bound.pid, window: bound.window)
-                if web, !pageHit(node, bound: bound, system: false) || gate.observe().pauses != pauses {
+                let hit = !web || pageHit(node, bound: bound, system: false)
+                let input = gate.inputStamp
+                if let failure = checkApproval() { return failure }
+                if let fresh = approvedButton?.current, !CFEqual(node.element, fresh.element) {
+                    // A hit on the old button cannot authorize its replacement.
+                    guard pageHit(fresh, bound: bound, system: false) else { return Outcome(status: "failed", stop: "target_changed") }
+                    guard gate.inputStamp == input else { return Outcome(status: "failed", stop: "input_during_approval") }
+                    node = fresh
+                } else if !hit {
                     return Outcome(status: "failed", stop: "target_changed",
                                    detail: "The page no longer reports the same control at the press point. Nothing was pressed.")
                 }
-                if let failure = checkApproval() { return failure }
                 guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
                 if gate.observe().pauses != pauses { return Outcome(status: "failed", stop: "target_changed") }
                 if web, ["checkbox", "switch"].contains(node.role) {
@@ -5185,8 +5393,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 // because it was gone before the answer came: the view moving on is the proof it worked.
                 // Anything else counts only when it was read both times: a failed read is not a change, and an
                 // Accessibility notification alone is not proof.
-                let gone = HandsAX.isGone(node.element) || HandsAX.isGone(bound.window)
-                let evidence = gone ? "element_gone" : HandsObserved.evidence(before: before, after: HandsObserved.read(pid: bound.pid, window: bound.window))
+                // A web view replacing its button on a timer proves nothing
+                // about the press. Look for an independently observable change.
+                let gone = HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element))
+                let evidence = gone ? "element_gone" : HandsObserved.evidence(
+                    before: before, after: HandsObserved.read(pid: bound.pid, window: bound.window),
+                    includeFocus: !web || node.role != "button")
                 guard pressed || evidence != nil || settle.changed else { return Outcome(status: "failed", stop: "step_failed") }
                 if let panel = bound.panel, CFEqual(panel.save, node.element) || CFEqual(panel.cancel, node.element) {
                     if CFEqual(panel.cancel, node.element), panel.dismissed(bound) {
@@ -5202,7 +5414,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 guard gate.observe().pauses == pauses else { return Outcome(status: "failed", stop: "target_changed") }
                 return changeChoice(node, to: node.checked.map { !$0 }, in: bound, settle: settle, quiet: settleTime, pointer: true, checkApproval: checkApproval)
             }
-            return click(node, bound: bound, settle: settle, quiet: settleTime, webPauses: web ? pauses : nil, checkApproval: checkApproval)
+            return click(node, bound: bound, settle: settle, quiet: settleTime, webPauses: web ? pauses : nil,
+                         checkApproval: checkApproval, approvedButton: approvedButton)
         case "fill":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
             let filled = fill(step.string("text"), into: node, bound: bound, settle: settle, quiet: settleTime,
@@ -5354,6 +5567,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                        Self.browserToolbar(address, bundle: bound.bundle), !address.secure, !address.refuses,
                        let range = Self.selectedRange(focus) {
                         if let previous, CFEqual(previous.element, focus), previous.range == range {
+                            if !CFEqual(focusedBefore, focus) {
+                                return Outcome(effect: "confirmed", evidence: "focus_changed", focus: focus)
+                            }
+                            if let old = before.selection, old != range {
+                                return Outcome(effect: "confirmed", evidence: "selection_changed", focus: focus)
+                            }
                             return Outcome(effect: "sent", verification: "dispatch_only", focus: focus)
                         }
                         previous = (focus, range)
@@ -5619,19 +5838,31 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Fall back to keys only when the editor cannot accept a native replacement.
     /// A partially delivered string must never be replayed.
     private func postText(_ text: String, editor: AXUIElement, bound: Bound, toolbar: ToolbarEdit? = nil) -> Outcome? {
-        // Chromium handles a lone LF as a keypress and can drop it. A CRLF is one
-        // grapheme but two UTF-16 units, so it takes the text composition path.
-        // Never send a Return shortcut or replace the surrounding rich text.
+        // Web views can drop a lone LF as a keypress. Compose a line break
+        // with adjacent text where possible, and use CRLF for a break alone.
+        // Never send a Return command, which can submit a form.
         let multiline = text.utf8.contains(10) || text.utf8.contains(13)
-        let chromiumText = multiline && isChromium(bound.pid) && Self.inWebArea(editor)
-        if chromiumText, HandsAX.string(editor, kAXRoleAttribute) != "AXTextArea" {
+        let webLines = multiline && Self.inWebArea(editor)
+        if webLines, HandsAX.string(editor, kAXRoleAttribute) != "AXTextArea",
+           HandsAX.attribute(editor, "AXMultiline") as? Bool != true {
             return Outcome(status: "failed", stop: "not_supported",
                            detail: "This field does not expose a multiline editor. No text was sent.")
         }
         var progress = toolbar
         var started = false
-        for chunk in HandsSynthetic.chunks(text) {
-            let units: [UniChar] = chromiumText && (chunk == [10] || chunk == [13]) ? [13, 10] : chunk
+        let chunks = HandsSynthetic.chunks(text)
+        var index = 0
+        while index < chunks.count {
+            var units = chunks[index]
+            index += 1
+            if webLines, units == [10] || units == [13] || units == [13, 10] {
+                if index < chunks.count, chunks[index].count == 1, chunks[index][0] >= 32 {
+                    units = [10] + chunks[index]
+                    index += 1
+                } else {
+                    units = [13, 10]
+                }
+            }
             guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
             guard let down = synthetic.unicode(units, down: true), let up = synthetic.unicode(units, down: false) else {
                 return Outcome(status: "failed", stop: "fill_unverified")
@@ -6203,10 +6434,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// A control that ignores AXPress: a real click, announced, from the pointer the person can see.
     /// Move, check the gate, down, up (the release always follows a press already sent).
     private func click(_ node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval, webPauses: Int64?,
-                       checkApproval: () -> Outcome? = { nil }) -> Outcome {
+                       checkApproval: () -> Outcome? = { nil }, approvedButton: ApprovedButton? = nil) -> Outcome {
         guard let frame = node.frame, canPost else { return Outcome(status: "failed", stop: "needs_accessibility") }
         let point = CGPoint(x: frame.midX, y: frame.midY)
-        func stillThere() -> Bool {
+        func stillThere(_ node: HandsNode) -> Bool {
             if let webPauses {
                 guard keyboardWindow(bound), pageHit(node, bound: bound, system: true),
                       gate.observe().pauses == webPauses else { return false }
@@ -6231,27 +6462,46 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if gate.pillContains(point) { return Outcome(status: "failed", stop: "occluded", detail: "Foveo's pill covers that control.") }
         guard gate.isRunning, let move = synthetic.move(to: point) else { return Outcome(status: "not_run", interrupted: true) }
         let before = HandsObserved.read(pid: bound.pid, window: bound.window)
-        guard stillThere() else { return Outcome(status: "failed", stop: "target_changed") }
+        func verifyPosition() -> Outcome? {
+            let candidate = approvedButton?.current ?? node
+            if stillThere(candidate) { return nil }
+            guard let approvedButton, HandsAX.isGone(candidate.element) else {
+                return Outcome(status: "failed", stop: "target_changed")
+            }
+            if let failure = checkApproval() { return failure }
+            guard stillThere(approvedButton.current) else { return Outcome(status: "failed", stop: "target_changed") }
+            return nil
+        }
+        if approvedButton != nil, let failure = checkApproval() { return failure }
+        if let failure = verifyPosition() { return failure }
         post(move)
         gate.anchor(point)
-        Thread.sleep(forTimeInterval: 0.03)
+        // Let hover handlers publish their replacement before the final
+        // approval and hit checks. No down event has been sent yet.
+        if approvedButton != nil { settle.wait(quiet: 0.08, cap: 0.2) }
+        else { Thread.sleep(forTimeInterval: 0.03) }
         let stamp = gate.inputStamp
         if let failure = checkApproval() { return failure }
-        guard stillThere() else { return Outcome(status: "failed", stop: "target_changed") }
+        if let failure = verifyPosition() { return failure }
+        if let webPauses, gate.observe().pauses != webPauses { return Outcome(status: "failed", stop: "target_changed") }
         guard gate.inputStamp == stamp else { return Outcome(status: "failed", stop: "input_during_approval") }
         guard gate.isRunning, let down = synthetic.mouse(.leftMouseDown, at: point),
               let up = synthetic.mouse(.leftMouseUp, at: point) else { return Outcome(status: "not_run", interrupted: true) }
         menuWatch.notePress(point, pid: bound.pid)
         post(down)
-        Thread.sleep(forTimeInterval: 0.03)
+        // A redraw between down and up cancels a browser click. Queue the
+        // pair together for approved buttons. Never replay either event.
+        if approvedButton == nil { Thread.sleep(forTimeInterval: 0.03) }
         post(up)
         settle.wait(quiet: quiet)
         if webPauses != nil, ["checkbox", "switch"].contains(node.role) {
             return Outcome(effect: "sent", interrupted: !gate.isRunning, verification: "dispatch_only")
         }
-        let gone = HandsAX.isGone(node.element)
+        let gone = webPauses == nil && HandsAX.isGone(node.element)
         let after = HandsObserved.read(pid: bound.pid, window: bound.window)
-        return Outcome.read(gone ? "element_gone" : HandsObserved.evidence(before: before, after: after), interrupted: !gate.isRunning)
+        let evidence = gone ? "element_gone" : HandsObserved.evidence(
+            before: before, after: after, includeFocus: webPauses == nil || node.role != "button")
+        return Outcome.read(evidence, interrupted: !gate.isRunning)
     }
 
     private static func imagePoints(_ step: JSONObject) -> [(Double, Double)] {

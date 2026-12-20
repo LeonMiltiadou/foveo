@@ -197,13 +197,15 @@ struct HandsObserved: Equatable {
 
     /// What changed between two reads, as the evidence a confirmed step carries, or nil when nothing read
     /// both times changed. A failed read is never a change.
-    static func evidence(before: HandsObserved?, after: HandsObserved?) -> String? {
+    static func evidence(before: HandsObserved?, after: HandsObserved?, includeFocus: Bool = true) -> String? {
         guard let before, let after else { return nil }
         func changed<T: Equatable>(_ a: T?, _ b: T?) -> Bool { a != nil && b != nil && a != b }
         if let a = before.windows, let b = after.windows, a != b { return b > a ? "window_opened" : "element_gone" }
         if let a = before.sheets, let b = after.sheets, a != b { return b > a ? "sheet_opened" : "element_gone" }
         if changed(before.title, after.title) { return "title_changed" }
-        if changed(before.focus, after.focus) { return "focus_changed" }
+        // Browser buttons can take focus on mouse down, even when a redraw
+        // prevents the click. Keep looking for an independent change.
+        if includeFocus, changed(before.focus, after.focus) { return "focus_changed" }
         if let focus = before.focus, focus == after.focus {
             if changed(before.value, after.value) { return "value_changed" }
             if changed(before.selection, after.selection) { return "selection_changed" }

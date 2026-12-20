@@ -126,6 +126,55 @@ struct HandsTests {
         return ((response as? HTTPURLResponse)?.statusCode ?? 0, json)
     }
 
+    @Test(.timeLimit(.minutes(1))) func enrollmentKeepsPolicyWhenTokenStorageIsUnreadable() async throws {
+        let hub = try await HandsTestHub()
+        defer { hub.stop() }
+        let policy = hub.hands.policy
+        let previous = String(repeating: "a", count: 32)
+        let next = String(repeating: "b", count: 32)
+        let origin = "chrome-extension://\(next)"
+        try hub.policy(["enabled": false, "pinnedExtensionId": previous])
+        let original = try Data(contentsOf: policy.file)
+        func unavailable() async throws {
+            let result = try await hub.inbox.call("v1/hands/executor/enroll", [:], status: 503, origin: origin)
+            #expect(result.string("error") == "unavailable")
+            let issued = result["token"] != nil
+            #expect(!issued)
+            let policyUnchanged = try Data(contentsOf: policy.file) == original
+            #expect(policyUnchanged && !policy.enabled)
+            #expect(HandsOrigin.pinnedExtensionID(in: policy.directory) == previous)
+        }
+        // A directory forces a real read error even for a privileged runner.
+        try FileManager.default.createDirectory(at: policy.tokensFile, withIntermediateDirectories: true)
+        try await unavailable()
+        try FileManager.default.removeItem(at: policy.tokensFile)
+        for invalid in [Data("{".utf8), Data("[{}]".utf8)] {
+            try PrivateFile.write(invalid, to: policy.tokensFile)
+            try await unavailable()
+            let recordsUnchanged = try Data(contentsOf: policy.tokensFile) == invalid
+            #expect(recordsUnchanged)
+        }
+        try FileManager.default.removeItem(at: policy.tokensFile)
+        // Fail each publication separately. The prior browser can still
+        // authenticate after either failure. Never print tokens or records.
+        let token = try hub.hands.tokens.create(scopes: [HubScope.handsExecutor.rawValue], ttlMs: 60_000,
+                                                label: HandsHub.chromeLabel).string("token")
+        let records = try Data(contentsOf: policy.tokensFile)
+        for file in [policy.file, policy.tokensFile] {
+            try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: file.path)
+            defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file.path) }
+            try await unavailable()
+            let intact = try Data(contentsOf: policy.tokensFile) == records
+            let authenticated = try hub.hands.tokens.authenticate(token) != nil
+            #expect(intact && authenticated)
+        }
+        let connected = try await hub.inbox.call("v1/hands/executor/enroll", [:], status: 201, origin: origin)
+        let revoked = try hub.hands.tokens.authenticate(token) == nil
+        #expect(revoked)
+        #expect(connected.string("extension_id") == next)
+        #expect(policy.enabled && HandsOrigin.pinnedExtensionID(in: policy.directory) == next)
+    }
+
     /// Studio → Hands' Connect mints a one-time loopback link on this Mac's hub and opens it in the default browser.
     /// The extension spends it for an executor token only, so its Eyes pairing (here, a paired device) is untouched,
     /// and the row turns Connected once the browser is listening.
@@ -146,6 +195,11 @@ struct HandsTests {
         // A paired device can mint Eyes links but never a Hands link: only the person's admin token can.
         let (refused, _) = try await send(hub, "pair/create", body: ["mode": "hands"], headers: ["X-Foveo-Token": eyesToken])
         #expect(refused == 403)
+
+        let (direct, denial) = try await send(hub, "v1/hands/executor/enroll", body: [:],
+                                              headers: ["Origin": extensionOrigin, "Authorization": "Bearer \(eyesToken)"])
+        #expect(direct == 403 && denial.string("error") == "scope")
+        #expect(HandsOrigin.pinnedExtensionID(in: hub.inbox.hub.store.directory) == nil)
 
         // The button, with the real hub minting and the browser captured instead of opened.
         let model = HandsSettingsModel(snapshot: HandsSettingsSnapshot(enabled: true, accessibility: true, chrome: false))
@@ -417,7 +471,8 @@ struct HandsTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" &&
                        ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
-          .timeLimit(.minutes(1)), arguments: ["allow", "move", "replace", "form", "linked", "reveal", "reveal-hidden", "scroll-activity",
+          .timeLimit(.minutes(1)), arguments: ["allow", "move", "replace", "redraw", "redraw-change", "label", "shift", "check", "picker",
+                                             "form", "linked", "reveal", "reveal-hidden", "scroll-activity",
                                              "tab", "activity", "other", "minimized", "expire", "stop",
                                              "app", "app-activity", "app-other"])
     func clickTheQuestionOnARealForm(_ mode: String) async throws {
@@ -431,7 +486,7 @@ struct HandsTests {
         if mode == "app" {
             #expect(result["untouched"] as? Bool == true)
             #expect(result["back"] as? Bool == true)
-        } else if mode == "allow" || mode == "move" {
+        } else if ["allow", "move", "replace", "redraw"].contains(mode) {
             if mode == "move" { #expect(result["moved"] as? Bool == true) }
             #expect(result["once"] as? Bool == true)
             #expect(result["back"] as? Bool == true)
@@ -647,11 +702,13 @@ struct HandsTests {
         #expect(run["saves_after_send"] as? Int == 1)
         #expect(run["incomplete_refused"] as? Bool == true, "\(run)")
         // The picture: with Screen Recording, the password field is black; without it, a note says what to do.
+        #expect(run["payment_hidden"] as? Bool == true)
         if run["picture_screen_recording"] as? Bool == true {
             #expect(run["picture"] as? Bool == true, "\(run)")
             // -1 means the sample missed the picture: never taken for a black mask.
             let brightness = run["password_brightness"] as? Int ?? -1
             #expect(brightness >= 0 && brightness < 40, "\(run)")
+            #expect((0..<40).contains(run["payment_brightness"] as? Int ?? -1))
         } else {
             #expect(run["picture"] as? Bool == false)
             #expect(run.string("picture_note").contains("Screen Recording"), "\(run)")

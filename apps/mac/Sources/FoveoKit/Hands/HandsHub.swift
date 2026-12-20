@@ -1585,10 +1585,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 throw HandsError(403, "origin_refused", "Only Foveo for Chrome can turn Hands on this way.")
             }
             _ = try request.json()
-            try policy.write(["enabled": true, "pinnedExtensionId": extensionId], store: tokens.store)
-            let replaced = try tokens.ids(label: Self.chromeLabel)
-            let created = try tokens.create(scopes: [HubScope.handsExecutor.rawValue], ttlMs: Self.chromeTokenTtlMs,
-                                            label: Self.chromeLabel, replacing: true)
+            let (created, replaced) = try tokens.enroll(extensionId: extensionId, ttlMs: Self.chromeTokenTtlMs,
+                                                        label: Self.chromeLabel)
             // The browser it replaces stops listening now, so nothing new can reach a revoked token.
             forget(executorsOf: replaced)
             return .response(Self.response(201, ["ok": true, "token": created["token"] ?? "", "expires_at": created["expires_at"] ?? "",

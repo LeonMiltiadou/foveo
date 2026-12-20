@@ -63,10 +63,14 @@ if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
             <script>
               const form = document.querySelector('form');
               const field = form.querySelector('input');
+              let redrawn = false;
+              const variant = '\(mode)';
+              if (variant === 'check') form.insertAdjacentHTML('beforeend', '<label>Express <input type="checkbox"></label>');
+              if (variant === 'picker') form.insertAdjacentHTML('beforeend', '<select aria-label="Size"><option>Small</option><option>Large</option></select>');
               let clicks = 0, submits = 0, armed = false, change = 'ready';
               function record() {
                 const name = location.hash === '#sibling' ? 'Sibling' : 'Sample';
-                document.title = [name, change, clicks, submits].join('|');
+                document.title = [name, change, clicks, submits].join('|') + (redrawn ? '|redrawn' : '');
               }
               const button = form.querySelector('button');
               if ('\(mode)' === 'linked') {
@@ -89,13 +93,31 @@ if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
               window.onblur = () => {
                 if (!armed || change !== 'ready') return;
                 if (['form', 'linked'].includes('\(mode)')) field.value = '7';
-                if ('\(mode)' === 'replace') {
-                  button.replaceWith(button.cloneNode(true));
+                if (variant === 'replace') button.replaceWith(button.cloneNode(true));
+                if (variant === 'redraw' || variant === 'redraw-change') {
+                  function redraw() {
+                    const current = form.querySelector('button');
+                    current.replaceWith(current.cloneNode(true));
+                    if (variant === 'redraw-change') field.value = '7';
+                    redrawn = true;
+                    record();
+                  }
+                  setInterval(redraw, 700);
+                  // Also replace the button between a pointer move and mouse down.
+                  form.addEventListener('pointerover', event => {
+                    if (event.target.tagName === 'BUTTON') redraw();
+                  }, { once: true });
                 }
+                if (variant === 'label') button.textContent = 'Record all samples';
+                if (variant === 'shift') button.style.transform = 'translateY(60px)';
+                if (variant === 'check') form.querySelector('[type=checkbox]').checked = true;
+                if (variant === 'picker') form.querySelector('select').selectedIndex = 1;
                 change = 'away';
                 record();
               };
-              record();
+              // Begin only after the initial viewport and button layout have painted.
+              if (location.hash === '#sibling') record();
+              else requestAnimationFrame(() => requestAnimationFrame(record));
             </script>
             """.write(to: page, atomically: true, encoding: .utf8)
             let chrome = Process()

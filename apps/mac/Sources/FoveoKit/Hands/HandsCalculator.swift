@@ -8,7 +8,16 @@ struct HandsCalculator {
 
     static func input(_ step: JSONObject, in bound: Bound) -> String? {
         guard step["target"] == nil, bound.bundle == "com.apple.calculator" else { return nil }
-        if step.string("do") == "type" { return step.string("text") }
+        if step.string("do") == "type" {
+            // Accept printed arithmetic without turning separated digits
+            // into a different number or interpreting a newline as Equals.
+            let text = step.string("text")
+            guard text.range(of: #"[0-9.] +[0-9.]"#, options: .regularExpression) == nil else { return "" }
+            return text.replacingOccurrences(of: " ", with: "")
+                .replacingOccurrences(of: "×", with: "*")
+                .replacingOccurrences(of: "÷", with: "/")
+                .replacingOccurrences(of: "−", with: "-")
+        }
         guard step.string("do") == "key" else { return nil }
         let key = step.string("key")
         if key == "Enter" { return "=" }
@@ -24,6 +33,8 @@ struct HandsCalculator {
 
     let display: [String]
     private let buttons: [Character: [HandsNode]]
+
+    var hasDigits: Bool { "0123456789".allSatisfy { buttons[$0]?.count == 1 } }
 
     static func read(_ bound: Bound) -> HandsCalculator? {
         var display = [String]()

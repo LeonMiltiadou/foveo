@@ -49,7 +49,15 @@ struct HandsNode {
         return false
     }
 
-    var secure: Bool { subrole == "AXSecureTextField" || axRole == "AXSecureTextField" }
+    // A role description can be supplied by a web page. It can suggest what to
+    // hide in browser chrome, but must never override the role used for actions.
+    var describedAsTab = false
+    var sensitiveLabel = false
+    var secure: Bool { sensitiveLabel || Self.secureRole(axRole, subrole) }
+
+    static func secureRole(_ role: String, _ subrole: String) -> Bool {
+        role == "AXSecureTextField" || subrole == "AXSecureTextField"
+    }
 
     var valueText: String? {
         guard !secure else { return nil }
@@ -170,7 +178,8 @@ enum HandsAX {
         case "AXSheet": return "dialog"
         case "AXWindow": return subrole == "AXDialog" || subrole == "AXSystemDialog" ? "dialog" : "window"
         case "AXToolbar": return "toolbar"
-        case "AXTabGroup": return "tablist"
+        case "AXTab": return "tab"
+        case "AXTabGroup", "AXTabList": return "tablist"
         case "AXGroup", "AXSplitGroup", "AXRadioGroup": return "group"
         case "AXList": return "list"
         case "AXTable": return "table"
@@ -246,8 +255,9 @@ enum HandsAX {
     }
 
     /// A row's first descriptive cell often contains the only name macOS exposes.
-    /// Follow only a short chain of passive labels. Never lift an editor value into a name.
-    static func listLabel(_ children: [AXUIElement]) -> String? {
+    /// Only Finder uses an inline filename editor as the file row's label.
+    /// Elsewhere follow passive labels only, never editor values.
+    static func listLabel(_ children: [AXUIElement], finderRow: Bool = false) -> String? {
         var remaining = 10
         func read(_ items: [AXUIElement], depth: Int) -> String? {
             guard depth < 4 else { return nil }
@@ -255,14 +265,39 @@ enum HandsAX {
                 guard remaining > 0 else { return nil }
                 remaining -= 1
                 guard let part = node(child, includeOffscreen: false, deriveLabel: false), !part.secure else { continue }
+                if finderRow, part.axRole == "AXTextField", !part.childrenFailed, let filename = part.valueText, !filename.isEmpty {
+                    return clean(filename)
+                }
                 if ["AXStaticText", "AXHeading"].contains(part.axRole), !part.name.isEmpty { return part.name }
                 guard !part.childrenFailed, part.role == "cell" || part.wrapsListLabel else { continue }
-                if !part.role.isEmpty, !part.name.isEmpty { return part.name }
+                if !finderRow, !part.role.isEmpty, !part.name.isEmpty { return part.name }
                 if let label = read(part.children, depth: depth + 1) { return label }
             }
             return nil
         }
         return read(children, depth: 0)
+    }
+
+    // Match field metadata only. Treat separators in developer identifiers like spaces.
+    // A word like "card" in a page title or on a button must not hide the page.
+    private static let privateField = try! NSRegularExpression(pattern:
+        #"(?i)pass\W*(?:word|code|phrase)|one\W*time(?:\W*(?:code|password|passcode))?|[2m]\W*fa|(?:^|\W)t?otp(?:\b|code)|(?:verification|security|auth(?:entication)?)\W*code|"# +
+        #"\b(?:pin|iban|ssn|pan|cv[cv]2?|csc|card|expiry|expiration|expires)\b|card\W*(?:holder|number|num|no\b|exp|code)|"# +
+        #"\bcc\W*(?:num|name|exp|csc|cv[cv])|(?:exp|expiry|expiration)\W*(?:date|month|year)|\bmm\W*yy(?:yy)?\b|^\s*(?:mm|yy|yyyy)\s*$"#)
+
+    // If a value cannot be checked for an echo, only a field label in
+    // its entirety is safe. A label with extra text might include the value.
+    private static let privateLabel = try! NSRegularExpression(pattern: #"\A(?:"# + privateField.pattern + #")\z"#)
+
+    private static let wordBoundaries = [#"([a-z])([A-Z])"#, #"([A-Z])([A-Z][a-z])"#].map { try! NSRegularExpression(pattern: $0) }
+
+    private static func privateHint(_ hint: String) -> Bool {
+        guard !hint.isEmpty else { return false }
+        var text = hint.replacingOccurrences(of: "_", with: " ")
+        for boundary in wordBoundaries {
+            text = boundary.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: text.utf16.count), withTemplate: "$1 $2")
+        }
+        return privateField.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
     private static func node(_ element: AXUIElement, includeOffscreen: Bool, deriveLabel: Bool = true) -> HandsNode? {
@@ -276,19 +311,37 @@ enum HandsAX {
         let useVisible = !includeOffscreen && visible?.isEmpty == false
         let children = (useVisible ? visible : at(12) as? [AXUIElement]) ?? []
         let titleElement = at(13).flatMap { CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
-        let titled = [at(2) as? String, at(3) as? String].contains { !($0 ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        let titleText = titled ? nil : titleElement.flatMap { string($0, kAXValueAttribute) ?? string($0, kAXTitleAttribute) }
+        let mappedRole = role(axRole, subrole)
+        let field = ["textbox", "searchbox", "combobox", "spinbutton", "date"].contains(mappedRole)
+        // A field with its own title can still have a separate, more specific label.
+        // An editor's value is never a label for another field.
+        var labels = [String]()
+        let titled = [at(2), at(3)].contains { !(($0 as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if let titleElement, !CFEqual(titleElement, element), field || !titled {
+            let titleRole = string(titleElement, kAXRoleAttribute)
+            if titleRole == "AXStaticText", let text = string(titleElement, kAXValueAttribute) {
+                labels.append(text)
+            }
+            if let title = string(titleElement, kAXTitleAttribute) { labels.append(title) }
+            if let description = string(titleElement, kAXDescriptionAttribute) { labels.append(description) }
+        }
+        let titleText = labels.first
+        let sensitive = field && ([2, 3, 5, 10, 14, 15].compactMap { at($0) as? String } + labels).contains(where: privateHint)
         var name = label(title: at(2) as? String, description: at(3) as? String, titleText: titleText, value: at(4),
                          placeholder: at(5) as? String, help: at(14) as? String, axRole: axRole, subrole: subrole,
                          identifier: at(10) as? String ?? "", roleDescription: at(15) as? String)
-        if deriveLabel, name.isEmpty, ["AXRow", "AXCell", "AXLayoutItem"].contains(axRole) {
+        if deriveLabel, axRole == "AXRow", let owner = pid(element), HandsWindows.bundleID(owner) == "com.apple.finder" {
+            // The title element can belong to a nested cell instead of the row.
+            name = listLabel(children, finderRow: true) ?? name
+        } else if deriveLabel, name.isEmpty, ["AXRow", "AXCell", "AXLayoutItem"].contains(axRole) {
             name = listLabel(children) ?? ""
         }
         let frame: CGRect? = {
             guard let origin = point(at(8)), let size = size(at(9)) else { return nil }
             return CGRect(origin: origin, size: size)
         }()
-        let secure = subrole == "AXSecureTextField" || axRole == "AXSecureTextField"
+        let password = HandsNode.secureRole(axRole, subrole)
+        let secure = sensitive || password
         let said = [at(2), at(3), at(14)].compactMap { $0 as? String }.joined(separator: " ")
         // A visible subset cannot vouch for a failed full read. Leaves can legitimately
         // omit children, but a visible child contradicts an empty full list.
@@ -305,15 +358,30 @@ enum HandsAX {
         // A renderer may omit the control value from a batch as the page
         // becomes accessible. Ask that control directly before giving up.
         var value = at(4)
-        if ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole),
+        if !password, sensitive || ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole),
            value == nil || value is NSNull || value as? String == "" {
             value = attribute(element, kAXValueAttribute) ?? value
         }
+        if secure {
+            // Secure text controls may return bullets even if the name
+            // echoes the original text. Never compare a label against a mask.
+            let raw = clean(value as? String ?? (value as? NSNumber)?.stringValue ?? "")
+            if raw.isEmpty || password {
+                if privateLabel.firstMatch(in: name, range: NSRange(location: 0, length: name.utf16.count)) == nil {
+                    name = ""
+                }
+            } else if name.contains(raw) {
+                name = ""
+            }
+        }
         var node = HandsNode(
-            element: element, axRole: axRole, subrole: subrole, role: role(axRole, subrole),
+            element: element, axRole: axRole, subrole: subrole, role: mappedRole,
             name: name, value: secure ? nil : value, enabled: (at(6) as? Bool) ?? true,
             focused: (at(7) as? Bool) ?? false, frame: frame, identifier: at(10) as? String ?? "",
-            children: children, titleElement: titleElement, said: said)
+            // Rich editors and pickers can repeat the value as static children.
+            children: secure ? [] : children, titleElement: titleElement, said: secure ? name : said, sensitiveLabel: sensitive)
+        node.describedAsTab = ["button", "radio", "row"].contains(mappedRole) &&
+            ["tab", "pinned tab"].contains((at(15) as? String)?.lowercased() ?? "")
         node.visibleSubset = useVisible && (at(12) as? [AXUIElement])?.count != children.count
         node.selected = at(16) as? Bool == true || (node.role == "tab" && (node.value as? NSNumber)?.intValue == 1)
         node.selectedChildren = (at(17) as? [AXUIElement] ?? []) + (at(18) as? [AXUIElement] ?? [])
@@ -674,7 +742,7 @@ enum HandsWindows {
     static let browsers: Set<String> = [
         "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
         "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.edgemac", "company.thebrowser.Browser",
-        "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
+        "company.thebrowser.dia", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
     ]
 
     struct Info {
