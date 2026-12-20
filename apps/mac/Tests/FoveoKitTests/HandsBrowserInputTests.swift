@@ -9,9 +9,8 @@ import Testing
 struct HandsBrowserInputTests {
     @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
           .timeLimit(.minutes(2)))
-    func checkoutAndPinnedTabsStayPrivate() async throws {
-        let pins = ["PrivateMail", "PrivateCalendar", "PrivateTasks"]
-        try await withChrome(initial: "Checkout|0", fullTree: true, pinned: pins, html: """
+    func checkoutStaysPrivate() async throws {
+        try await withChrome(initial: "Checkout|0", fullTree: true, html: """
         <!doctype html><title>TEST_MARKERCheckout|0</title>
         <input aria-label="Card number" value="sample-number">
         <input aria-label="CVC" value="sample-cvc">
@@ -23,7 +22,7 @@ struct HandsBrowserInputTests {
         document.oninput = document.onchange = () => document.title = 'TEST_MARKERCheckout|1';
         </script>
         """) { chrome, executor, sink, receipt, check in
-            let (window, number) = try await listedWindow(chrome, initial: "Checkout|0", receipt: receipt)
+            let (_, number) = try await listedWindow(chrome, initial: "Checkout|0", receipt: receipt)
             let target = "window:\(number)"
             func look(_ options: JSONObject) async throws -> String {
                 var input = options
@@ -32,40 +31,13 @@ struct HandsBrowserInputTests {
                 executor.receive(["id": UUID().uuidString, "kind": "look", "input": input])
                 return try await sink.next().string("outline")
             }
-            // Require all three titles in real browser chrome before checking their absence.
-            var exposed = Set<String>()
-            let deadline = Date().addingTimeInterval(5)
-            repeat {
-                exposed.removeAll()
-                HandsAX.walk(window, budget: 0.6, includeOffscreen: true) { item, _, _ in
-                    if item.role == "tab" {
-                        for pin in pins where item.name.contains(pin) { exposed.insert(pin) }
-                    }
-                    return item.axRole != "AXWebArea"
-                }
-                if exposed.count == pins.count { break }
-                try await Task.sleep(for: .milliseconds(50))
-            } while Date() < deadline
-            try #require(exposed == Set(pins))
             for detail in ["compact", "full"] {
                 let outline = try await look(["detail": detail])
-                #expect(outline.contains("Checkout") && outline.contains("tablist"))
-                #expect(!outline.contains("Private"))
                 #expect(outline.contains("ordinary-note") && !outline.contains("sample-"))
                 for label in ["Card number", "CVC", "One-time code", "Validity", "Expiration month"] {
                     #expect(outline.split(separator: "\n").contains { $0.contains(label) && $0.contains("secure field") })
                 }
             }
-            let summary = try await look(["detail": "full"])
-            let groups = summary.split(separator: "\n").filter { $0.contains("tablist \"Tabs\"") }
-            let count = groups.compactMap { line -> Int? in
-                guard let part = line.split(separator: "(", maxSplits: 1).last,
-                      let number = part.split(separator: " ").first else { return nil }
-                return Int(number)
-            }.reduce(0, +)
-            #expect(count == 4)
-            let requested = try await look(["find": pins[0]])
-            #expect(requested.contains(pins[0]) && !requested.contains(pins[1]))
             let hidden = try await look(["find": "sample-"])
             #expect(!hidden.contains("sample-"))
             executor.inputOverride = { _, _ in Issue.record("Unexpected checkout input") }
@@ -87,6 +59,75 @@ struct HandsBrowserInputTests {
                 executor.resumePressed()
             }
             try await check("Checkout|0")
+        }
+    }
+
+    @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(2)))
+    func threePinnedTabsStayPrivate() async throws {
+        let pins = ["PrivateMail", "PrivateCalendar", "PrivateTasks"]
+        try await withChrome(initial: "Checkout|0", fullTree: true, pinned: pins, html: """
+        <!doctype html><title>TEST_MARKERCheckout|0</title><p>Active page</p>
+        """) { chrome, executor, sink, receipt, _ in
+            let (window, number) = try await listedWindow(chrome, initial: "Checkout|0", receipt: receipt)
+            let target = "window:\(number)"
+            func look(_ options: JSONObject) async throws -> String {
+                var input = options
+                input["target"] = target
+                input["max_tokens"] = 6000
+                executor.receive(["id": UUID().uuidString, "kind": "look", "input": input])
+                return try await sink.next().string("outline")
+            }
+            // Visit the restored tabs once so Chrome loads deferred pages,
+            // then return to the checkout. Only address this disposable process.
+            let pid = chrome.processIdentifier
+            let source = executor.synthetic
+            for (index, title) in (pins + ["Checkout|0"]).enumerated() {
+                let (code, flags) = try #require(HandsSynthetic.parse("Meta+\(index + 1)"))
+                let down = try #require(source.key(code, down: true, flags: flags))
+                let up = try #require(source.key(code, down: false, flags: flags))
+                try #require(chrome.isRunning && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
+                let active = try #require(HandsAX.focusedWindow(pid: pid))
+                try #require(CFEqual(active, window))
+                source.post(down, pid: pid)
+                source.post(up, pid: pid)
+                let end = Date().addingTimeInterval(4)
+                while HandsAX.string(window, kAXTitleAttribute)?.contains(title) != true, Date() < end {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                let loaded = HandsAX.string(window, kAXTitleAttribute)?.contains(title) == true
+                try #require(loaded, "Chrome did not load fixture tab \(index + 1)")
+            }
+            // Require all three titles in real browser chrome before checking their absence.
+            var exposed = Set<String>()
+            let deadline = Date().addingTimeInterval(5)
+            repeat {
+                exposed.removeAll()
+                HandsAX.walk(window, budget: 0.6, includeOffscreen: true) { item, _, _ in
+                    if item.role == "tab" || item.describedAsTab {
+                        for pin in pins where item.name.contains(pin) { exposed.insert(pin) }
+                    }
+                    return item.axRole != "AXWebArea"
+                }
+                if exposed.count == pins.count { break }
+                try await Task.sleep(for: .milliseconds(50))
+            } while Date() < deadline
+            try #require(exposed == Set(pins))
+            for detail in ["compact", "full"] {
+                let outline = try await look(["detail": detail])
+                #expect(outline.contains("Checkout") && outline.contains("tablist"))
+                #expect(!outline.contains("Private"))
+            }
+            let summary = try await look(["detail": "full"])
+            let groups = summary.split(separator: "\n").filter { $0.contains("tablist \"Tabs\"") }
+            let count = groups.compactMap { line -> Int? in
+                guard let part = line.split(separator: "(", maxSplits: 1).last,
+                      let number = part.split(separator: " ").first else { return nil }
+                return Int(number)
+            }.reduce(0, +)
+            #expect(count == 4)
+            let requested = try await look(["find": pins[0]])
+            #expect(requested.contains(pins[0]) && !requested.contains(pins[1]))
         }
     }
 
@@ -229,7 +270,7 @@ struct HandsBrowserInputTests {
             let outline = look.string("outline")
             try #require(outline.contains("textbox \"Draft\""), "\(look.string("error")) \(outline.suffix(750))")
             #expect(outline.contains("img \"Sketch\"") && outline.contains("window_pt="), "\(outline.suffix(500))")
-            routeInput(chrome, window: window, executor: executor, receipt: receipt)
+            routeInput(chrome, window: window, executor: executor, pointer: true, receipt: receipt)
             defer { executor.inputOverride = nil }
             func plan(_ label: String, _ steps: [JSONObject]) async throws {
                 executor.receive(["id": label, "kind": "run", "plan_id": label, "approval": "builtin", "ask": [Int](),
@@ -246,7 +287,19 @@ struct HandsBrowserInputTests {
             let update: JSONObject = ["do": "press", "target": ["role": "button", "name": "Update"],
                                       "expect": ["target": ["role": "textbox", "name": "Result"],
                                                  "value": "ready", "match": "exact"] as JSONObject]
-            try await plan("update", [update])
+            // Input in another process during the wait precedes this press.
+            // Observe it at the gate without posting a key to another app.
+            let gate = executor.gate
+            let stamp = gate.inputStamp
+            sink.onEvent = { event in
+                guard event.string("kind") == "step.started", event.string("do") == "wait",
+                      let key = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true) else { return }
+                key.setIntegerValueField(.eventTargetUnixProcessID, value: 1)
+                _ = gate.observe(type: .keyDown, event: key)
+            }
+            try await plan("update", [["do": "wait", "ms": 2200], update])
+            sink.onEvent = nil
+            #expect(gate.inputStamp != stamp)
             #expect(sink.lastFinished.string("evidence") == "value_changed")
             executor.receive(["id": "again", "kind": "run", "plan_id": "again", "approval": "builtin", "ask": [Int](),
                               "plan": ["target": target, "intent": "Check the same result", "finish": "none",
@@ -768,7 +821,7 @@ struct HandsBrowserInputTests {
         try await withChrome(initial: "loaded1|page", fullTree: true, html: """
         <!doctype html><meta charset="utf-8">
         <table aria-label="Orders">
-          <tr aria-label="Apricot"><td>Apricot</td><td><button>Delete</button></td></tr>
+          <tr aria-label="Apricot"><td>Apricot</td><td><button autofocus aria-roledescription="tab">Delete</button></td></tr>
           <tr aria-label="Mango"><td>Mango</td><td><button>Delete</button></td></tr>
           <tr aria-label="Peach"><td>Peach</td><td><button>Delete</button></td></tr>
         </table>
@@ -827,6 +880,12 @@ struct HandsBrowserInputTests {
                                   "plan": ["target": target, "intent": "Check the page", "finish": "none", "steps": [step]] as JSONObject])
                 return try await sink.next()
             }
+            // The description is page content. Return still targets a Delete button.
+            let focused = try #require(HandsAX.focusedElement(pid: chrome.processIdentifier))
+            try #require(HandsAX.node(focused)?.name == "Delete")
+            let deletion = try await perform("delete", ["do": "key", "key": "Enter"])
+            #expect(deletion.string("status") == "denied" && questions.value == 1)
+            questions.value = 0
             let denied = try await perform("drag", ["do": "drag", "from": [0.25, 0.5], "to": [0.75, 0.5]], ask: [1])
             #expect(denied.string("status") == "denied")
             #expect(described.value == 1)
@@ -1614,13 +1673,13 @@ struct HandsBrowserInputTests {
         return listed
     }
 
-    static func launchChrome(folder: URL, page: URL, fullTree: Bool = false) throws -> Process {
+    static func launchChrome(folder: URL, page: URL, fullTree: Bool = false, useStartupPages: Bool = false) throws -> Process {
         let chrome = Process()
         chrome.executableURL = URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
         chrome.arguments = ["--user-data-dir=\(folder.appendingPathComponent("profile").path)", "--no-first-run",
                             "--no-default-browser-check", "--disable-background-networking", "--disable-sync",
                             "--disable-extensions", "--use-mock-keychain"]
-            + (fullTree ? ["--force-renderer-accessibility"] : []) + [page.absoluteString]
+            + (fullTree ? ["--force-renderer-accessibility"] : []) + (useStartupPages ? [] : [page.absoluteString])
         chrome.standardOutput = FileHandle.nullDevice
         chrome.standardError = FileHandle.nullDevice
         try chrome.run()
@@ -1644,9 +1703,13 @@ struct HandsBrowserInputTests {
                 try "<title>\(title)</title>".write(to: url, atomically: true, encoding: .utf8)
                 return ["url": url.absoluteString]
             }
-            try JSONSerialization.data(withJSONObject: ["pinned_tabs": tabs]).write(to: profile.appendingPathComponent("Preferences"))
+            // Launch with the profile's startup pages. A command-line URL
+            // can skip session startup (including pinned pages) on macOS.
+            let session: JSONObject = ["restore_on_startup": 4, "startup_urls": [page.absoluteString]]
+            let preferences: JSONObject = ["pinned_tabs": tabs, "session": session]
+            try JSONSerialization.data(withJSONObject: preferences).write(to: profile.appendingPathComponent("Preferences"))
         }
-        let chrome = try Self.launchChrome(folder: folder, page: page, fullTree: fullTree)
+        let chrome = try Self.launchChrome(folder: folder, page: page, fullTree: fullTree, useStartupPages: !pinned.isEmpty)
         defer {
             if chrome.isRunning { chrome.terminate() }
             chrome.waitUntilExit()

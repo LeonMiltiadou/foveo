@@ -1336,7 +1336,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
                 let strip = parents.reversed().lazy.compactMap { strips[HandsRefs.AXElementKey(element: $0.element)] }.first
                 // Some sidebars expose pinned pages as plain buttons or rows.
-                if node.role == "tab" || (strip != nil && ["button", "radio", "row"].contains(node.role)) {
+                if node.role == "tab" || node.describedAsTab || (strip != nil && ["button", "radio", "row"].contains(node.role)) {
                     let owner = strip ?? parents.last ?? node
                     let key = HandsRefs.AXElementKey(element: owner.element)
                     let index = stripIndex[key] ?? summaries.count
@@ -1344,7 +1344,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                         summaries.append(TabSummary(root: owner))
                         stripIndex[key] = index
                     }
-                    if node.role == "tab" {
+                    if node.role == "tab" || node.describedAsTab {
                         summaries[index].tabs += 1
                         if node.selected { summaries[index].selected.append(node.name) }
                     } else {
@@ -2124,7 +2124,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             let inMenu = menus.contains { CFEqual($0, root) }
             HandsAX.walk(root, budget: 0.3, searchRows: true) { node, _, parents in
                 guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
-                if node.role == "tab" && role != "tab" { return false }
+                if (node.role == "tab" || node.describedAsTab) && role != "tab" { return false }
                 guard HandsAX.interactive.contains(node.role), !node.secure,
                       role == node.role || !node.repeatsListLabel(in: parents) else { return true }
                 let onTop = inMenu || parents.contains { Self.overlayRoles.contains($0.axRole) }
@@ -3374,6 +3374,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 node = fresh
             }
             let dispatchTarget = node?.element ?? approvalTarget
+            let dispatchInput = gate.inputStamp
             let dispatchPauses = gate.observe().pauses
             let checkApproval: () -> Outcome? = { [gate, bound] in
                 guard !stamps.isEmpty else { return nil }
@@ -3644,11 +3645,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 if let field = expectedChange, let bound, rebound == nil,
                    outcome.status == "ok", outcome.verification == nil,
                    ["unverified", "sent"].contains(entry.string("effect")),
-                   gate.inputStamp == initialInput, gate.observe().pauses == dispatchPauses,
                    let target = expect["target"] as? JSONObject, let wanted = expect["value"] as? String,
                    case .node(let fresh, _) = resolve(target, in: bound),
                    CFEqual(field.element, fresh.element), field.fingerprint == fresh.fingerprint,
-                   HandsText.exact(fresh.valueText, wanted) {
+                   HandsText.exact(fresh.valueText, wanted),
+                   gate.isRunning, gate.observe().pauses == dispatchPauses, gate.inputStamp == dispatchInput {
                     results[index]["effect"] = "confirmed"
                     results[index]["evidence"] = "value_changed"
                     unverified.removeAll { $0 == n }

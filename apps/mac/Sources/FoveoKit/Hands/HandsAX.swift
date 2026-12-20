@@ -49,6 +49,9 @@ struct HandsNode {
         return false
     }
 
+    // A role description can be supplied by a web page. It can suggest what to
+    // hide in browser chrome, but must never override the role used for actions.
+    var describedAsTab = false
     var sensitiveLabel = false
     var secure: Bool { sensitiveLabel || Self.secureRole(axRole, subrole) }
 
@@ -278,10 +281,14 @@ enum HandsAX {
         #"\b(?:pin|iban|ssn|pan|cv[cv]2?|csc|card|expiry|expiration|expires)\b|card\W*(?:holder|number|num|no\b|exp|code)|"# +
         #"\bcc\W*(?:num|name|exp|csc|cv[cv])|(?:exp|expiry|expiration)\W*(?:date|month|year)|\bmm\W*yy(?:yy)?\b|^\s*(?:mm|yy|yyyy)\s*$"#)
 
+    private static let wordBoundaries = [#"([a-z])([A-Z])"#, #"([A-Z])([A-Z][a-z])"#].map { try! NSRegularExpression(pattern: $0) }
+
     private static func privateHint(_ hint: String) -> Bool {
-        let text = hint.replacingOccurrences(of: "_", with: " ")
-            .replacingOccurrences(of: #"([a-z])([A-Z])"#, with: "$1 $2", options: .regularExpression)
-            .replacingOccurrences(of: #"([A-Z])([A-Z][a-z])"#, with: "$1 $2", options: .regularExpression)
+        guard !hint.isEmpty else { return false }
+        var text = hint.replacingOccurrences(of: "_", with: " ")
+        for boundary in wordBoundaries {
+            text = boundary.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: text.utf16.count), withTemplate: "$1 $2")
+        }
         return privateField.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
@@ -296,18 +303,22 @@ enum HandsAX {
         let useVisible = !includeOffscreen && visible?.isEmpty == false
         let children = (useVisible ? visible : at(12) as? [AXUIElement]) ?? []
         let titleElement = at(13).flatMap { CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
-        var mappedRole = role(axRole, subrole)
-        if ["button", "radio", "row"].contains(mappedRole),
-           let description = (at(15) as? String)?.lowercased(), ["tab", "pinned tab"].contains(description) {
-            mappedRole = "tab"
-        }
+        let mappedRole = role(axRole, subrole)
         let field = ["textbox", "searchbox", "combobox", "spinbutton", "date"].contains(mappedRole)
         // A field with its own title can still have a separate, more specific label.
-        // Never borrow another editor's value as the name.
+        // An editor's value is never a label for another field.
         var labels = [String]()
-        if let titleElement, !CFEqual(titleElement, element), field || (at(2) as? String ?? "").isEmpty {
-            if string(titleElement, kAXRoleAttribute) == "AXStaticText",
-               let text = string(titleElement, kAXValueAttribute) { labels.append(text) }
+        let titled = [at(2), at(3)].contains { !(($0 as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if let titleElement, !CFEqual(titleElement, element), field || !titled {
+            let titleRole = string(titleElement, kAXRoleAttribute)
+            if titleRole == "AXStaticText", let text = string(titleElement, kAXValueAttribute) {
+                labels.append(text)
+            } else if deriveLabel, ["row", "cell"].contains(mappedRole), titleRole == "AXTextField",
+                      let editor = node(titleElement, includeOffscreen: false, deriveLabel: false),
+                      !editor.secure, !editor.childrenFailed, let text = editor.valueText {
+                // Finder labels each file row with its inline rename field.
+                labels.append(text)
+            }
             if let title = string(titleElement, kAXTitleAttribute) { labels.append(title) }
             if let description = string(titleElement, kAXDescriptionAttribute) { labels.append(description) }
         }
@@ -353,6 +364,8 @@ enum HandsAX {
             focused: (at(7) as? Bool) ?? false, frame: frame, identifier: at(10) as? String ?? "",
             // Rich editors and pickers can repeat the value as static children.
             children: secure ? [] : children, titleElement: titleElement, said: secure ? name : said, sensitiveLabel: sensitive)
+        node.describedAsTab = ["button", "radio", "row"].contains(mappedRole) &&
+            ["tab", "pinned tab"].contains((at(15) as? String)?.lowercased() ?? "")
         node.visibleSubset = useVisible && (at(12) as? [AXUIElement])?.count != children.count
         node.selected = at(16) as? Bool == true || (node.role == "tab" && (node.value as? NSNumber)?.intValue == 1)
         node.selectedChildren = (at(17) as? [AXUIElement] ?? []) + (at(18) as? [AXUIElement] ?? [])
