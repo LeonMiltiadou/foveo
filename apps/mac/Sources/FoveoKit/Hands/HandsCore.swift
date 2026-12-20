@@ -426,11 +426,7 @@ final class HandsTokens: @unchecked Sendable {
 
     /// Only a missing file is empty. Anything unreadable stops here, so it is never overwritten.
     private func read() throws -> [JSONObject] {
-        try decode(PrivateFile.read(policy.tokensFile))
-    }
-
-    private func decode(_ contents: Data?) throws -> [JSONObject] {
-        guard let data = contents else { return [] }
+        guard let data = try PrivateFile.read(policy.tokensFile) else { return [] }
         guard let parsed = try JSONSerialization.jsonObject(with: data) as? [JSONObject],
               parsed.allSatisfy({ token in
                   token["id"] is String && token["tokenHash"] is String && token["expiresAt"] is String &&
@@ -439,29 +435,37 @@ final class HandsTokens: @unchecked Sendable {
         return parsed
     }
 
-    private func save(_ tokens: [JSONObject]) throws {
+    private func save(_ tokens: [JSONObject], to destination: URL) throws {
         let data = try JSONSerialization.data(withJSONObject: tokens, options: [.prettyPrinted, .sortedKeys])
-        try PrivateFile.write(data + Data("\n".utf8), to: policy.tokensFile)
+        try PrivateFile.write(data + Data("\n".utf8), to: destination)
     }
 
-    /// Enrollment replaces the prior browser only after reading both files.
-    /// Keep the same store lock for the entire change, including recovery if
-    /// publishing the policy fails after writing the new records.
+    /// Readers authenticate without the writer lock. Keep the old credential
+    /// live until the policy commits, then publish the staged records by rename.
+    /// A failed rename can restore the old policy without allocating another file.
     func enroll(extensionId: String, ttlMs: Int, label: String) throws -> (created: JSONObject, replaced: [String]) {
         do {
             return try store.locked {
-                let original = try PrivateFile.read(policy.tokensFile)
-                let existing = try decode(original)
+                let existing = try read()
                 let replaced = existing.filter { $0.string("label") == label }.map { $0.string("id") }
                 let update = try policy.prepareLocked(["enabled": true, "pinnedExtensionId": extensionId])
+                let staged = policy.handsDirectory.appendingPathComponent(UUID().uuidString)
                 let created = try createLocked(scopes: [HubScope.handsExecutor.rawValue], ttlMs: ttlMs,
-                                               label: label, replacing: true, existing: existing)
-                do {
-                    try policy.commitLocked(update.data)
-                } catch {
-                    if let original { try PrivateFile.write(original, to: policy.tokensFile) }
-                    else { try FileManager.default.removeItem(at: policy.tokensFile) }
-                    throw error
+                                               label: label, replacing: true, existing: existing, destination: staged)
+                defer { unlink(staged.path) }
+                let backup = policy.directory.appendingPathComponent(UUID().uuidString)
+                let hadPolicy = link(policy.file.path, backup.path) == 0
+                guard hadPolicy || errno == ENOENT else { throw InboxError.storage }
+                var keepBackup = false
+                defer { if hadPolicy && !keepBackup { unlink(backup.path) } }
+                try policy.commitLocked(update.data)
+                guard rename(staged.path, policy.tokensFile.path) == 0 else {
+                    if hadPolicy {
+                        keepBackup = rename(backup.path, policy.file.path) != 0
+                    } else {
+                        unlink(policy.file.path)
+                    }
+                    throw InboxError.storage
                 }
                 return (created, replaced)
             }
@@ -475,11 +479,13 @@ final class HandsTokens: @unchecked Sendable {
     /// Mints a token. Replacing revokes earlier tokens with the same label.
     func create(scopes: [String], ttlMs: Int, label: String, replacing: Bool = false) throws -> JSONObject {
         try store.locked {
-            try createLocked(scopes: scopes, ttlMs: ttlMs, label: label, replacing: replacing, existing: read())
+            try createLocked(scopes: scopes, ttlMs: ttlMs, label: label, replacing: replacing,
+                             existing: read(), destination: policy.tokensFile)
         }
     }
 
-    private func createLocked(scopes: [String], ttlMs: Int, label: String, replacing: Bool, existing: [JSONObject]) throws -> JSONObject {
+    private func createLocked(scopes: [String], ttlMs: Int, label: String, replacing: Bool,
+                              existing: [JSONObject], destination: URL) throws -> JSONObject {
         let unique = scopes.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         let token = "fvh_" + (try randomHex(32))
         let now = Date()
@@ -491,7 +497,7 @@ final class HandsTokens: @unchecked Sendable {
             guard let expiry = HandsClock.parse(entry.string("expiresAt")), expiry > now else { return false }
             return !(replacing && entry.string("label") == label)
         }
-        try save(kept + [record])
+        try save(kept + [record], to: destination)
         return ["id": id, "token": token, "label": label, "scopes": unique, "expires_at": expires]
     }
 
@@ -515,7 +521,7 @@ final class HandsTokens: @unchecked Sendable {
         try store.locked {
             let tokens = try read()
             let kept = tokens.filter { $0.string("id") != id }
-            if kept.count != tokens.count { try save(kept) }
+            if kept.count != tokens.count { try save(kept, to: policy.tokensFile) }
         }
     }
 }

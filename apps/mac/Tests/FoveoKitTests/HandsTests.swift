@@ -155,7 +155,22 @@ struct HandsTests {
             #expect(recordsUnchanged)
         }
         try FileManager.default.removeItem(at: policy.tokensFile)
+        // Fail each publication separately. The prior browser can still
+        // authenticate after either failure. Never print tokens or records.
+        let token = try hub.hands.tokens.create(scopes: [HubScope.handsExecutor.rawValue], ttlMs: 60_000,
+                                                label: HandsHub.chromeLabel).string("token")
+        let records = try Data(contentsOf: policy.tokensFile)
+        for file in [policy.file, policy.tokensFile] {
+            try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: file.path)
+            defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file.path) }
+            try await unavailable()
+            let intact = try Data(contentsOf: policy.tokensFile) == records
+            let authenticated = try hub.hands.tokens.authenticate(token) != nil
+            #expect(intact && authenticated)
+        }
         let connected = try await hub.inbox.call("v1/hands/executor/enroll", [:], status: 201, origin: origin)
+        let revoked = try hub.hands.tokens.authenticate(token) == nil
+        #expect(revoked)
         #expect(connected.string("extension_id") == next)
         #expect(policy.enabled && HandsOrigin.pinnedExtensionID(in: policy.directory) == next)
     }
