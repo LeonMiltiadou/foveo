@@ -255,8 +255,9 @@ enum HandsAX {
     }
 
     /// A row's first descriptive cell often contains the only name macOS exposes.
-    /// Follow only a short chain of passive labels. Never lift an editor value into a name.
-    static func listLabel(_ children: [AXUIElement]) -> String? {
+    /// Only Finder uses an inline filename editor as the file row's label.
+    /// Elsewhere follow passive labels only, never editor values.
+    static func listLabel(_ children: [AXUIElement], finderRow: Bool = false) -> String? {
         var remaining = 10
         func read(_ items: [AXUIElement], depth: Int) -> String? {
             guard depth < 4 else { return nil }
@@ -264,9 +265,12 @@ enum HandsAX {
                 guard remaining > 0 else { return nil }
                 remaining -= 1
                 guard let part = node(child, includeOffscreen: false, deriveLabel: false), !part.secure else { continue }
+                if finderRow, part.axRole == "AXTextField", !part.childrenFailed, let filename = part.valueText, !filename.isEmpty {
+                    return clean(filename)
+                }
                 if ["AXStaticText", "AXHeading"].contains(part.axRole), !part.name.isEmpty { return part.name }
                 guard !part.childrenFailed, part.role == "cell" || part.wrapsListLabel else { continue }
-                if !part.role.isEmpty, !part.name.isEmpty { return part.name }
+                if !finderRow, !part.role.isEmpty, !part.name.isEmpty { return part.name }
                 if let label = read(part.children, depth: depth + 1) { return label }
             }
             return nil
@@ -313,11 +317,6 @@ enum HandsAX {
             let titleRole = string(titleElement, kAXRoleAttribute)
             if titleRole == "AXStaticText", let text = string(titleElement, kAXValueAttribute) {
                 labels.append(text)
-            } else if deriveLabel, ["row", "cell"].contains(mappedRole), titleRole == "AXTextField",
-                      let editor = node(titleElement, includeOffscreen: false, deriveLabel: false),
-                      !editor.secure, !editor.childrenFailed, let text = editor.valueText {
-                // Finder labels each file row with its inline rename field.
-                labels.append(text)
             }
             if let title = string(titleElement, kAXTitleAttribute) { labels.append(title) }
             if let description = string(titleElement, kAXDescriptionAttribute) { labels.append(description) }
@@ -327,7 +326,10 @@ enum HandsAX {
         var name = label(title: at(2) as? String, description: at(3) as? String, titleText: titleText, value: at(4),
                          placeholder: at(5) as? String, help: at(14) as? String, axRole: axRole, subrole: subrole,
                          identifier: at(10) as? String ?? "", roleDescription: at(15) as? String)
-        if deriveLabel, name.isEmpty, ["AXRow", "AXCell", "AXLayoutItem"].contains(axRole) {
+        if deriveLabel, axRole == "AXRow", let owner = pid(element), HandsWindows.bundleID(owner) == "com.apple.finder" {
+            // The title element can belong to a nested cell instead of the row.
+            name = listLabel(children, finderRow: true) ?? name
+        } else if deriveLabel, name.isEmpty, ["AXRow", "AXCell", "AXLayoutItem"].contains(axRole) {
             name = listLabel(children) ?? ""
         }
         let frame: CGRect? = {

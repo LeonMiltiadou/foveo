@@ -78,41 +78,65 @@ struct HandsBrowserInputTests {
                 executor.receive(["id": UUID().uuidString, "kind": "look", "input": input])
                 return try await sink.next().string("outline")
             }
-            // Visit the restored tabs once so Chrome loads deferred pages,
-            // then return to the checkout. Only address this disposable process.
+            // Pin live tabs in this profile. Chrome on macOS can ignore
+            // pre-seeded Preferences on the first launch of a fresh profile.
             let pid = chrome.processIdentifier
-            let source = executor.synthetic
-            for (index, title) in (pins + ["Checkout|0"]).enumerated() {
-                let (code, flags) = try #require(HandsSynthetic.parse("Meta+\(index + 1)"))
-                let down = try #require(source.key(code, down: true, flags: flags))
-                let up = try #require(source.key(code, down: false, flags: flags))
-                try #require(chrome.isRunning && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
-                let active = try #require(HandsAX.focusedWindow(pid: pid))
-                try #require(CFEqual(active, window))
-                source.post(down, pid: pid)
-                source.post(up, pid: pid)
-                let end = Date().addingTimeInterval(4)
-                while HandsAX.string(window, kAXTitleAttribute)?.contains(title) != true, Date() < end {
-                    try await Task.sleep(for: .milliseconds(50))
-                }
-                let loaded = HandsAX.string(window, kAXTitleAttribute)?.contains(title) == true
-                try #require(loaded, "Chrome did not load fixture tab \(index + 1)")
-            }
-            // Require all three titles in real browser chrome before checking their absence.
-            var exposed = Set<String>()
-            let deadline = Date().addingTimeInterval(5)
-            repeat {
-                exposed.removeAll()
+            func tabs() -> [HandsNode] {
+                var found = [HandsNode]()
                 HandsAX.walk(window, budget: 0.6, includeOffscreen: true) { item, _, _ in
-                    if item.role == "tab" || item.describedAsTab {
-                        for pin in pins where item.name.contains(pin) { exposed.insert(pin) }
-                    }
+                    if item.role == "tab" || item.describedAsTab { found.append(item) }
                     return item.axRole != "AXWebArea"
                 }
-                if exposed.count == pins.count { break }
-                try await Task.sleep(for: .milliseconds(50))
-            } while Date() < deadline
-            try #require(exposed == Set(pins))
+                return found
+            }
+            func wait(_ condition: () -> Bool) async throws -> Bool {
+                let end = Date().addingTimeInterval(5)
+                repeat {
+                    if condition() { return true }
+                    try await Task.sleep(for: .milliseconds(50))
+                } while Date() < end
+                return false
+            }
+            func press(_ item: HandsNode) throws {
+                try #require(chrome.isRunning && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
+                let active = try #require(HandsAX.focusedWindow(pid: pid))
+                try #require(CFEqual(active, window) && HandsAX.pid(item.element) == pid)
+                let result = AXUIElementPerformAction(item.element, kAXPressAction as CFString)
+                try #require(result == .success)
+            }
+            let ready = try await wait {
+                let strip = tabs()
+                return strip.count == 4 && pins.allSatisfy { pin in strip.contains { $0.name.contains(pin) } }
+            }
+            try #require(ready, "All three fixture tabs must be loaded before pinning")
+            for title in pins {
+                let tab = try #require(tabs().first { $0.name.contains(title) })
+                let width = try #require(tab.frame?.width)
+                try press(tab)
+                let active = try await wait { HandsAX.string(window, kAXTitleAttribute)?.contains(title) == true }
+                try #require(active)
+                var command: HandsNode?
+                let available = try await wait {
+                    guard case .success(let items) = HandsApplicationMenu.choices(pid: pid, path: ["Tab"]) else { return false }
+                    command = items.first { $0.enabled && ["pin tab", "pin"].contains($0.name.lowercased()) }
+                    return command != nil
+                }
+                try #require(available, "Expected Chrome’s Pin Tab command in the Tab menu")
+                let pin = try #require(command)
+                try press(pin)
+                let pinned = try await wait {
+                    tabs().contains { $0.name.contains(title) && ($0.frame?.width ?? width) < width }
+                }
+                try #require(pinned, "The selected fixture tab must shrink to a pin")
+            }
+            let checkout = try #require(tabs().first { $0.name.contains("Checkout|0") })
+            try press(checkout)
+            let restored = try await wait { receipt().hasPrefix("Checkout|0") }
+            try #require(restored)
+            let strip = tabs()
+            for title in pins {
+                try #require(strip.contains { !$0.selected && $0.name.contains(title) })
+            }
             for detail in ["compact", "full"] {
                 let outline = try await look(["detail": detail])
                 #expect(outline.contains("Checkout") && outline.contains("tablist"))
@@ -1673,13 +1697,13 @@ struct HandsBrowserInputTests {
         return listed
     }
 
-    static func launchChrome(folder: URL, page: URL, fullTree: Bool = false, useStartupPages: Bool = false) throws -> Process {
+    static func launchChrome(folder: URL, page: URL, fullTree: Bool = false, extraPages: [URL] = []) throws -> Process {
         let chrome = Process()
         chrome.executableURL = URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
         chrome.arguments = ["--user-data-dir=\(folder.appendingPathComponent("profile").path)", "--no-first-run",
                             "--no-default-browser-check", "--disable-background-networking", "--disable-sync",
                             "--disable-extensions", "--use-mock-keychain"]
-            + (fullTree ? ["--force-renderer-accessibility"] : []) + (useStartupPages ? [] : [page.absoluteString])
+            + (fullTree ? ["--force-renderer-accessibility"] : []) + [page.absoluteString] + extraPages.map(\.absoluteString)
         chrome.standardOutput = FileHandle.nullDevice
         chrome.standardError = FileHandle.nullDevice
         try chrome.run()
@@ -1695,21 +1719,12 @@ struct HandsBrowserInputTests {
         let page = folder.appendingPathComponent("input.html")
         let marker = "Receipt-\(UUID().uuidString.prefix(8))|"
         try html.replacingOccurrences(of: "TEST_MARKER", with: marker).write(to: page, atomically: true, encoding: .utf8)
-        if !pinned.isEmpty {
-            let profile = folder.appendingPathComponent("profile/Default")
-            try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
-            let tabs = try pinned.enumerated().map { index, title in
-                let url = folder.appendingPathComponent("pin\(index).html")
-                try "<title>\(title)</title>".write(to: url, atomically: true, encoding: .utf8)
-                return ["url": url.absoluteString]
-            }
-            // Launch with the profile's startup pages. A command-line URL
-            // can skip session startup (including pinned pages) on macOS.
-            let session: JSONObject = ["restore_on_startup": 4, "startup_urls": [page.absoluteString]]
-            let preferences: JSONObject = ["pinned_tabs": tabs, "session": session]
-            try JSONSerialization.data(withJSONObject: preferences).write(to: profile.appendingPathComponent("Preferences"))
+        let extraPages = try pinned.enumerated().map { index, title in
+            let url = folder.appendingPathComponent("pin\(index).html")
+            try "<title>\(title)</title>".write(to: url, atomically: true, encoding: .utf8)
+            return url
         }
-        let chrome = try Self.launchChrome(folder: folder, page: page, fullTree: fullTree, useStartupPages: !pinned.isEmpty)
+        let chrome = try Self.launchChrome(folder: folder, page: page, fullTree: fullTree, extraPages: extraPages)
         defer {
             if chrome.isRunning { chrome.terminate() }
             chrome.waitUntilExit()

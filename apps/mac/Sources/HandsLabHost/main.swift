@@ -107,7 +107,9 @@ if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
                 change = 'away';
                 record();
               };
-              record();
+              // Begin only after the initial viewport and button layout have painted.
+              if (location.hash === '#sibling') record();
+              else requestAnimationFrame(() => requestAnimationFrame(record));
             </script>
             """.write(to: page, atomically: true, encoding: .utf8)
             let chrome = Process()

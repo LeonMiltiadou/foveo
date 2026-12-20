@@ -2369,8 +2369,12 @@ package enum HandsLabHarness {
                                          click: (NSWindow, CGPoint) -> Bool) async throws -> JSONObject {
         let pid = chrome.processIdentifier
         try await waitFor(10) {
-            guard let window = HandsAX.focusedWindow(pid: pid) else { return false }
-            return HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Sample|ready|0|0") == true
+            guard let window = HandsAX.focusedWindow(pid: pid),
+                  HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Sample|ready|0|0") == true,
+                  let number = HandsAX.windowID(window),
+                  HandsWindows.list().contains(where: { $0.pid == pid && $0.id == number && $0.onScreen }),
+                  let document = HandsWindows.element(for: number, pid: pid) else { return false }
+            return CFEqual(window, document)
         }
         let browser = try require_(HandsAX.focusedWindow(pid: pid))
         let id = try require_(HandsAX.windowID(browser))
@@ -2425,8 +2429,16 @@ package enum HandsLabHarness {
                   HandsAX.string(reading, kAXSubroleAttribute) == "AXStandardWindow" else { return false }
             return HandsWindows.list().contains { $0.id == number && $0.pid == readerPID && $0.onScreen }
         }
-        try await waitFor { readerReady() }
+        // Chrome may publish its title before WindowServer finishes registering
+        // the document. Require the exact target to remain listed behind the reader.
+        func browserReady() -> Bool {
+            guard at("ready|0|0"), HandsWindows.list().contains(where: { $0.id == id && $0.pid == pid && $0.onScreen }),
+                  let listed = HandsWindows.element(for: id, pid: pid) else { return false }
+            return CFEqual(browser, listed)
+        }
+        try await waitFor { readerReady() && browserReady() }
         guard readerReady() else { return ["error": "reader"] }
+        guard browserReady() else { return ["error": "browser"] }
         let service = HandsService(directory: folder, liveInput: true)
         let executor = service.executor
         executor.tidies = false
@@ -2577,7 +2589,12 @@ package enum HandsLabHarness {
         result["activity"] = executor.gate.inputStamp != stamp
         result["once"] = at("away|1|1")
         if mode == "reveal" || mode == "reveal-hidden" {
-            result["untouched"] = at(mode == "reveal" ? "scrolled|0|0" : "hidden|0|0")
+            // The scroll listener and Chrome's background window title may
+            // settle after the executor stops. Require the mutation AND zero events.
+            let expected = mode == "reveal" ? "scrolled|0|0" : "hidden|0|0"
+            try await waitFor(2) { at(expected) }
+            result["untouched"] = at(expected)
+            result["stillClipped"] = at("away|0|0")
         } else if mode == "tab" {
             let strip = tabs()
             result["untouched"] = siblingActive() && strip.count == 2 &&
