@@ -17,6 +17,8 @@ struct HandsBrowserInputTests {
         <input aria-label="One-time code" autofocus value="sample-otp">
         <input aria-label="Validity" placeholder="MM/YY" value="sample-exp">
         <select aria-label="Expiration month"><option>sample-month</option><option>June</option></select>
+        <input aria-label="Verification code sample-echo" value="">
+        <input aria-label="Security code sample-copy" value="sample-copy">
         <input aria-label="Notes" value="ordinary-note">
         <script>
         document.oninput = document.onchange = () => document.title = 'TEST_MARKERCheckout|1';
@@ -34,6 +36,8 @@ struct HandsBrowserInputTests {
             for detail in ["compact", "full"] {
                 let outline = try await look(["detail": detail])
                 #expect(outline.contains("ordinary-note") && !outline.contains("sample-"))
+                let masked = outline.split(separator: "\n").filter { $0.contains("secure field") }.count
+                #expect(masked >= 7)
                 for label in ["Card number", "CVC", "One-time code", "Validity", "Expiration month"] {
                     #expect(outline.split(separator: "\n").contains { $0.contains(label) && $0.contains("secure field") })
                 }
@@ -67,7 +71,7 @@ struct HandsBrowserInputTests {
     func threePinnedTabsStayPrivate() async throws {
         let pins = ["PrivateMail", "PrivateCalendar", "PrivateTasks"]
         try await withChrome(initial: "Checkout|0", fullTree: true, pinned: pins, html: """
-        <!doctype html><title>TEST_MARKERCheckout|0</title><p>Active page</p>
+        <!doctype html><title>TEST_MARKERCheckout|0</title><button>Review sample</button>
         """) { chrome, executor, sink, receipt, _ in
             let (window, number) = try await listedWindow(chrome, initial: "Checkout|0", receipt: receipt)
             let target = "window:\(number)"
@@ -150,6 +154,19 @@ struct HandsBrowserInputTests {
                 return Int(number)
             }.reduce(0, +)
             #expect(count == 4)
+            // The correction for a missing page button can suggest another
+            // page button, never the pinned pages or their child controls.
+            let miss: JSONObject = ["do": "press", "target": ["role": "button", "name": "Review samplx", "match": "exact"]]
+            executor.receive(["id": "miss", "kind": "run", "plan_id": "miss", "approval": "builtin", "ask": [Int](),
+                              "plan": ["target": target, "intent": "Find a page button", "steps": [miss]] as JSONObject])
+            let reply = try await sink.next()
+            try #require(reply.string("reason") == "not_found")
+            let entry = try #require((reply["steps"] as? [JSONObject])?.first)
+            let near = try #require(entry["near"] as? [JSONObject])
+            #expect(near.contains { $0.string("name") == "Review sample" })
+            let response = try JSONSerialization.data(withJSONObject: reply)
+            let exposed = pins.contains { response.range(of: Data($0.utf8)) != nil }
+            #expect(!exposed)
             let requested = try await look(["find": pins[0]])
             #expect(requested.contains(pins[0]) && !requested.contains(pins[1]))
         }

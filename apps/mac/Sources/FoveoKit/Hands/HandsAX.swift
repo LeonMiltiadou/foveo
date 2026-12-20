@@ -281,9 +281,13 @@ enum HandsAX {
     // Match field metadata only. Treat separators in developer identifiers like spaces.
     // A word like "card" in a page title or on a button must not hide the page.
     private static let privateField = try! NSRegularExpression(pattern:
-        #"(?i)pass\W*(?:word|code|phrase)|one\W*time|[2m]\W*fa|(?:^|\W)t?otp(?:\b|code)|(?:verification|security|auth(?:entication)?)\W*code|"# +
+        #"(?i)pass\W*(?:word|code|phrase)|one\W*time(?:\W*(?:code|password|passcode))?|[2m]\W*fa|(?:^|\W)t?otp(?:\b|code)|(?:verification|security|auth(?:entication)?)\W*code|"# +
         #"\b(?:pin|iban|ssn|pan|cv[cv]2?|csc|card|expiry|expiration|expires)\b|card\W*(?:holder|number|num|no\b|exp|code)|"# +
         #"\bcc\W*(?:num|name|exp|csc|cv[cv])|(?:exp|expiry|expiration)\W*(?:date|month|year)|\bmm\W*yy(?:yy)?\b|^\s*(?:mm|yy|yyyy)\s*$"#)
+
+    // If a value cannot be checked for an echo, only a field label in
+    // its entirety is safe. A label with extra text might include the value.
+    private static let privateLabel = try! NSRegularExpression(pattern: #"\A(?:"# + privateField.pattern + #")\z"#)
 
     private static let wordBoundaries = [#"([a-z])([A-Z])"#, #"([A-Z])([A-Z][a-z])"#].map { try! NSRegularExpression(pattern: $0) }
 
@@ -336,7 +340,8 @@ enum HandsAX {
             guard let origin = point(at(8)), let size = size(at(9)) else { return nil }
             return CGRect(origin: origin, size: size)
         }()
-        let secure = sensitive || HandsNode.secureRole(axRole, subrole)
+        let password = HandsNode.secureRole(axRole, subrole)
+        let secure = sensitive || password
         let said = [at(2), at(3), at(14)].compactMap { $0 as? String }.joined(separator: " ")
         // A visible subset cannot vouch for a failed full read. Leaves can legitimately
         // omit children, but a visible child contradicts an empty full list.
@@ -353,13 +358,22 @@ enum HandsAX {
         // A renderer may omit the control value from a batch as the page
         // becomes accessible. Ask that control directly before giving up.
         var value = at(4)
-        if !secure, ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole),
+        if !password, sensitive || ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole),
            value == nil || value is NSNull || value as? String == "" {
             value = attribute(element, kAXValueAttribute) ?? value
         }
-        // A picker can echo its current value in its accessible name.
-        if secure, let raw = value as? String ?? (value as? NSNumber)?.stringValue, !clean(raw).isEmpty,
-           name.contains(clean(raw)) { name = "" }
+        if secure {
+            // Secure text controls may return bullets even if the name
+            // echoes the original text. Never compare a label against a mask.
+            let raw = clean(value as? String ?? (value as? NSNumber)?.stringValue ?? "")
+            if raw.isEmpty || password {
+                if privateLabel.firstMatch(in: name, range: NSRange(location: 0, length: name.utf16.count)) == nil {
+                    name = ""
+                }
+            } else if name.contains(raw) {
+                name = ""
+            }
+        }
         var node = HandsNode(
             element: element, axRole: axRole, subrole: subrole, role: mappedRole,
             name: name, value: secure ? nil : value, enabled: (at(6) as? Bool) ?? true,

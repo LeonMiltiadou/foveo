@@ -2146,14 +2146,24 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
               case .success(let roots) = rootsNow(target, in: bound) else { return (wanted, []) }
         let role = target["role"] as? String
         let byValue = target["value"] != nil
+        let hideStrips = role != "tab" && (Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid))
         let menus = menusNow(bound)
         var ranked = [(rank: Int, gap: Int, order: Int, node: HandsNode)]()
         var seen = Set<HandsRefs.AXElementKey>()
+        var strips = Set<HandsRefs.AXElementKey>()
         for root in roots {
             let inMenu = menus.contains { CFEqual($0, root) }
             HandsAX.walk(root, budget: 0.3, searchRows: true) { node, _, parents in
-                guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
+                let key = HandsRefs.AXElementKey(element: node.element)
+                guard seen.insert(key).inserted else { return false }
                 if (node.role == "tab" || node.describedAsTab) && role != "tab" { return false }
+                // A failed step must not suggest private titles from a sidebar
+                // of plain buttons. Safari can nest the page inside the strip.
+                if hideStrips, node.axRole != "AXWebArea", !parents.contains(where: { $0.axRole == "AXWebArea" }),
+                   Self.browserStrip(node) || parents.last.map({ strips.contains(.init(element: $0.element)) }) == true {
+                    strips.insert(key)
+                    return true
+                }
                 guard HandsAX.interactive.contains(node.role), !node.secure,
                       role == node.role || !node.repeatsListLabel(in: parents) else { return true }
                 let onTop = inMenu || parents.contains { Self.overlayRoles.contains($0.axRole) }
