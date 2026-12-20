@@ -278,7 +278,7 @@ struct HandsBrowserInputTests {
         <!doctype html><meta charset="utf-8">
         <input aria-label="Draft" id="draft" value="old">
         <input aria-label="Code" id="code">
-        <button id="update" onclick="setTimeout(() => document.getElementById('result').value='ready', 300)">Update</button>
+        <button id="update" onclick="this.focus(); setTimeout(() => document.getElementById('result').value='ready', 300)">Update</button>
         <input aria-label="Result" id="result" value="waiting">
         <canvas width="180" height="120" aria-label="Sketch"></canvas>
         <textarea aria-label="Notes" id="notes"></textarea>
@@ -342,12 +342,17 @@ struct HandsBrowserInputTests {
             sink.onEvent = nil
             #expect(gate.inputStamp != stamp)
             #expect(sink.lastFinished.string("evidence") == "value_changed")
+            // The next press moves focus but leaves Result unchanged.
+            // Neither button focus nor an already-true check proves the edit.
+            let draft = ["role": "textbox", "name": "Draft", "match": "exact"]
+            try await plan("move-off-update", [["do": "focus", "target": draft]])
             executor.receive(["id": "again", "kind": "run", "plan_id": "again", "approval": "builtin", "ask": [Int](),
                               "plan": ["target": target, "intent": "Check the same result", "finish": "none",
                                        "steps": [update]] as JSONObject])
             let again = try await sink.next()
             #expect(again.string("status") == "unconfirmed" && sink.lastFinished.string("evidence").isEmpty)
-            let draft = ["role": "textbox", "name": "Draft", "match": "exact"]
+            let button = try #require(HandsAX.focusedElement(pid: chrome.processIdentifier))
+            #expect(HandsAX.node(button)?.name == "Update")
             try await plan("replace", [["do": "fill", "target": draft, "text": "abc"]])
             try await check("abc|3||0")
             try await plan("insert", [

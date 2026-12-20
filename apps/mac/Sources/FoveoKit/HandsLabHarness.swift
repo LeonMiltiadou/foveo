@@ -2588,6 +2588,10 @@ package enum HandsLabHarness {
         result["reason"] = reply.string("reason")
         result["activity"] = executor.gate.inputStamp != stamp
         if mode == "redraw" {
+            // Read only. The renderer can publish the final title after
+            // the bar returns to the reader. Never send another press.
+            try await waitFor(2) { at("away|1|1") }
+            result["evidence"] = (reply["steps"] as? [JSONObject])?.last?.string("evidence")
             let detail = reply.string("context")
             result["failedCheck"] = ["approved control", "approved button", "approved page", "press point"]
                 .filter { detail.localizedCaseInsensitiveContains($0) }.joined(separator: ",")

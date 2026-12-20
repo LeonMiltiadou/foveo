@@ -5396,7 +5396,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 // A web view replacing its button on a timer proves nothing
                 // about the press. Look for an independently observable change.
                 let gone = HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element))
-                let evidence = gone ? "element_gone" : HandsObserved.evidence(before: before, after: HandsObserved.read(pid: bound.pid, window: bound.window))
+                let evidence = gone ? "element_gone" : HandsObserved.evidence(
+                    before: before, after: HandsObserved.read(pid: bound.pid, window: bound.window),
+                    includeFocus: !web || node.role != "button")
                 guard pressed || evidence != nil || settle.changed else { return Outcome(status: "failed", stop: "step_failed") }
                 if let panel = bound.panel, CFEqual(panel.save, node.element) || CFEqual(panel.cancel, node.element) {
                     if CFEqual(panel.cancel, node.element), panel.dismissed(bound) {
@@ -6474,7 +6476,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if let failure = verifyPosition() { return failure }
         post(move)
         gate.anchor(point)
-        Thread.sleep(forTimeInterval: 0.03)
+        // Let hover handlers publish their replacement before the final
+        // approval and hit checks. No down event has been sent yet.
+        if approvedButton != nil { settle.wait(quiet: 0.08, cap: 0.2) }
+        else { Thread.sleep(forTimeInterval: 0.03) }
         let stamp = gate.inputStamp
         if let failure = checkApproval() { return failure }
         if let failure = verifyPosition() { return failure }
@@ -6484,7 +6489,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
               let up = synthetic.mouse(.leftMouseUp, at: point) else { return Outcome(status: "not_run", interrupted: true) }
         menuWatch.notePress(point, pid: bound.pid)
         post(down)
-        Thread.sleep(forTimeInterval: 0.03)
+        // A redraw between down and up cancels a browser click. Queue the
+        // pair together for approved buttons. Never replay either event.
+        if approvedButton == nil { Thread.sleep(forTimeInterval: 0.03) }
         post(up)
         settle.wait(quiet: quiet)
         if webPauses != nil, ["checkbox", "switch"].contains(node.role) {
@@ -6492,7 +6499,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         let gone = webPauses == nil && HandsAX.isGone(node.element)
         let after = HandsObserved.read(pid: bound.pid, window: bound.window)
-        return Outcome.read(gone ? "element_gone" : HandsObserved.evidence(before: before, after: after), interrupted: !gate.isRunning)
+        let evidence = gone ? "element_gone" : HandsObserved.evidence(
+            before: before, after: after, includeFocus: webPauses == nil || node.role != "button")
+        return Outcome.read(evidence, interrupted: !gate.isRunning)
     }
 
     private static func imagePoints(_ step: JSONObject) -> [(Double, Double)] {
