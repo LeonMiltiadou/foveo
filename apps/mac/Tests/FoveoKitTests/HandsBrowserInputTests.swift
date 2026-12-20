@@ -1509,8 +1509,11 @@ struct HandsBrowserInputTests {
             executor.sink = sink
             func wait(_ label: String, _ test: () -> Bool) async throws {
                 let deadline = Date().addingTimeInterval(4)
-                while chrome.isRunning, Date() < deadline, !test() { try await Task.sleep(for: .milliseconds(50)) }
-                try #require(test(), "Attachment journey stopped at \(label)")
+                repeat {
+                    if chrome.isRunning && test() { return }
+                    try await Task.sleep(for: .milliseconds(50))
+                } while chrome.isRunning && Date() < deadline
+                throw BrowserNotReady(details: "Attachment journey stopped at \(label)")
             }
             @discardableResult
             func run(_ number: CGWindowID, _ steps: [JSONObject]) async throws -> JSONObject {
@@ -1556,7 +1559,8 @@ struct HandsBrowserInputTests {
             let labels = [file.lastPathComponent, file.deletingPathExtension().lastPathComponent]
             func sample() -> (node: HandsNode, selected: Bool)? {
                 var found: (HandsNode, Bool)?
-                HandsAX.walk(panel, budget: 0.4, includeOffscreen: true) { item, _, parents in
+                HandsAX.walk(panel, budget: 1, includeOffscreen: true,
+                             prioritizing: HandsAX.focusedElement(pid: pid)) { item, _, parents in
                     guard found == nil else { return false }
                     guard parents.contains(where: { $0.axRole == "AXBrowser" || $0.axRole == "AXTable" }),
                           labels.contains(item.name) || labels.contains(item.valueText ?? "") ||
@@ -1571,21 +1575,17 @@ struct HandsBrowserInputTests {
                 }
                 return found
             }
-            try await Task.sleep(for: .milliseconds(400))
-            if sample() == nil {
-                var columns = [Int](), matched = [String](), destination = false
-                let partial = HandsAX.walk(panel, budget: 1, includeOffscreen: true) { item, _, parents in
-                    if item.axRole == "AXList" { columns.append(item.children.count) }
-                    let label = [item.name, item.valueText ?? "", item.said].joined(separator: " ")
-                    if label.contains(folder.lastPathComponent) { destination = true }
-                    if label.contains(labels[1]) { matched.append((parents.last?.axRole ?? "") + "/" + item.axRole) }
-                    return true
-                }
-                print("Attachment picker", mode, "columns", columns, "destination", destination,
-                      "matching roles", matched, "partial", partial)
+            // The destination is the last column. A busy Open panel can
+            // take several hundred milliseconds to expose it. Keep the exact
+            // matching row instead of starting another walk after success.
+            var match: (node: HandsNode, selected: Bool)?
+            try await wait("sample row") {
+                if let match, let frame = match.node.frame, HandsAX.isInside(match.node.element, panel),
+                   HandsAX.node(match.node.element)?.frame == frame { return true }
+                match = sample()
+                return false
             }
-            try await wait("sample row") { sample() != nil }
-            let entry = try #require(sample())
+            let entry = try #require(match)
             if !entry.selected {
                 let frame = try #require(entry.node.frame)
                 let point = CGPoint(x: frame.midX, y: frame.midY)
