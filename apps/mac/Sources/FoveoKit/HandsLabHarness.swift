@@ -2335,7 +2335,7 @@ package enum HandsLabHarness {
     /// The bar, gate, executor and foreground transfer are production code.
     @MainActor
     private static func hostedQuestion(_ mode: String) async throws -> JSONObject {
-        guard ["allow", "move", "replace", "redraw", "label", "shift", "check", "picker",
+        guard ["allow", "move", "replace", "redraw", "redraw-change", "label", "shift", "check", "picker",
                                              "form", "linked", "reveal", "reveal-hidden", "scroll-activity",
                                              "tab", "activity", "other", "minimized", "expire", "stop",
                "app", "app-activity", "app-other"].contains(mode),
@@ -2500,7 +2500,7 @@ package enum HandsLabHarness {
             try await waitFor(0.7) { at("away|0|0") }
             var result: JSONObject = ["reader": readingNow(), "away": at("away|0|0"),
                                       "tap": executor.takeover.isActive]
-            if mode == "redraw" {
+            if mode == "redraw" || mode == "redraw-change" {
                 try await waitFor(3) { at("away|0|0|redrawn") }
                 guard at("away|0|0|redrawn") else { return ["error": "no redraw"] }
             }
@@ -2587,6 +2587,11 @@ package enum HandsLabHarness {
         result["status"] = reply.string("status")
         result["reason"] = reply.string("reason")
         result["activity"] = executor.gate.inputStamp != stamp
+        if mode == "redraw" {
+            let detail = reply.string("context")
+            result["failedCheck"] = ["approved control", "approved button", "approved page", "press point"]
+                .filter { detail.localizedCaseInsensitiveContains($0) }.joined(separator: ",")
+        }
         result["once"] = at("away|1|1")
         if mode == "reveal" || mode == "reveal-hidden" {
             // The scroll listener and Chrome's background window title may

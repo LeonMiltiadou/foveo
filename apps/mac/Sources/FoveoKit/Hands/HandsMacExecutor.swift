@@ -687,6 +687,35 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
     }
 
+    /// Shared only by the synchronous checks for one press. A page may
+    /// replace its button even between pointer movement and mouse down.
+    private final class ApprovedButton {
+        let target: JSONObject
+        var current: HandsNode
+
+        init(target: JSONObject, current: HandsNode) {
+            self.target = target
+            self.current = current
+        }
+    }
+
+    private func matchesApproval(_ page: ApprovalPage, target: AXUIElement, button: ApprovedButton?,
+                                 in bound: Bound, verb: String) -> Bool {
+        guard page != .unreadable else { return false }
+        let element = button?.current.element ?? target
+        let live = ApprovalPage.read(element, in: bound.window, verb: verb)
+        if live == page { return true }
+        // Never retry a changed snapshot or a slow read of an existing
+        // control. Only a destroyed handle permits one new, complete read.
+        guard live == .unreadable, let button, page.permitsRedraw, HandsAX.isGone(element),
+              case .node(let fresh, _) = resolveNow(button.target, in: bound, includeOffscreen: true),
+              !CFEqual(fresh.element, element), fresh.enabled, !fresh.secure,
+              fresh.fingerprint == button.current.fingerprint, fresh.frame == button.current.frame,
+              ApprovalPage.read(fresh.element, in: bound.window, verb: verb) == page else { return false }
+        button.current = fresh
+        return true
+    }
+
     func backPressed() {
         if gate.isRunning { pausePressed() }
         sessionQueue.async { [self] in
@@ -3361,8 +3390,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             // Recheck after the dwell and at dispatch after any reveal or focus wait.
             let stamps = [appInput[n], allowed[n]?.input].compactMap { $0 }
             let page = allowed[n]?.page
-            // The bar may dwell longer than a render cycle. Resolve once more
-            // before dispatch, then bind every remaining check to this live element.
+            // The bar may dwell longer than a render cycle. The permission
+            // stays fixed even if the live button changes again after this lookup.
+            let approvedButton: ApprovedButton?
             if page?.permitsRedraw == true {
                 guard let bound, let target = step["target"] as? JSONObject,
                       case .node(let fresh, _) = resolve(target, in: bound, includeOffscreen: true),
@@ -3372,6 +3402,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     break
                 }
                 node = fresh
+                approvedButton = ApprovedButton(target: target, current: fresh)
+            } else {
+                approvedButton = nil
             }
             let dispatchTarget = node?.element ?? approvalTarget
             let dispatchInput = gate.inputStamp
@@ -3385,10 +3418,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
                 if interrupted() { return Outcome(status: "failed", stop: "input_during_approval") }
                 if let page {
-                    guard page != .unreadable, let bound, let approvalTarget = dispatchTarget,
+                    guard let bound, let approvalTarget = dispatchTarget,
                           Self.onOwner(bound.pid, {
-                              ApprovalPage.read(approvalTarget, in: bound.window, verb: verb)
-                          }) == page else {
+                              self.matchesApproval(page, target: approvalTarget, button: approvedButton, in: bound, verb: verb)
+                          }) else {
                         return Outcome(status: "failed", stop: "target_changed",
                                        detail: "The approved page or form changed or could not be verified.")
                     }
@@ -3451,7 +3484,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 // the pill stays live while they run.
                 outcome = verb == "wait" || verb == "assert" || pointer
                     ? perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle, checkApproval: checkApproval)
-                    : Self.onOwner(current.pid) { perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle, checkApproval: checkApproval) }
+                    : Self.onOwner(current.pid) {
+                        perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle,
+                                checkApproval: checkApproval, approvedButton: approvedButton)
+                    }
             } else {
                 outcome = pause(ms: step["ms"] as? Int ?? 0)
             }
@@ -5193,7 +5229,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     private func axDone(_ error: AXError) -> Bool { error == .success || error == .cannotComplete }
 
     private func perform(_ step: JSONObject, node: HandsNode?, destination: KeyboardDestination?, bound: Bound, pace: String,
-                         settle: HandsSettle, checkApproval: () -> Outcome?) -> Outcome {
+                         settle: HandsSettle, checkApproval: () -> Outcome?, approvedButton: ApprovedButton? = nil) -> Outcome {
         let settleTime = Self.settleQuiet(pace: pace)
         let verb = step.string("do")
         // A disabled control refuses; a gallery tile SwiftUI reports as disabled still selects and opens.
@@ -5304,10 +5340,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 }
                 return Outcome(effect: "confirmed", evidence: "selection_changed")
             }
-            let web = Self.inWebArea(node.element)
+            if let approvedButton {
+                if let failure = checkApproval() { return failure }
+                node = approvedButton.current
+            }
+            let web = approvedButton != nil || Self.inWebArea(node.element)
             let pauses = gate.observe().pauses
             if web {
                 if let failure = revealForAction(node) { return failure }
+                if let approvedButton, HandsAX.isGone(node.element) {
+                    if let failure = checkApproval() { return failure }
+                    node = approvedButton.current
+                }
                 guard let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
                       !fresh.secure, !fresh.refuses, gate.observe().pauses == pauses else {
                     return Outcome(status: "failed", stop: "target_changed")
@@ -5316,11 +5360,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             if actions(node.element).contains(kAXPressAction as String) {
                 let before = HandsObserved.read(pid: bound.pid, window: bound.window)
-                if web, !pageHit(node, bound: bound, system: false) || gate.observe().pauses != pauses {
+                let hit = !web || pageHit(node, bound: bound, system: false)
+                let input = gate.inputStamp
+                if let failure = checkApproval() { return failure }
+                if let fresh = approvedButton?.current, !CFEqual(node.element, fresh.element) {
+                    // A hit on the old button cannot authorize its replacement.
+                    guard pageHit(fresh, bound: bound, system: false) else { return Outcome(status: "failed", stop: "target_changed") }
+                    guard gate.inputStamp == input else { return Outcome(status: "failed", stop: "input_during_approval") }
+                    node = fresh
+                } else if !hit {
                     return Outcome(status: "failed", stop: "target_changed",
                                    detail: "The page no longer reports the same control at the press point. Nothing was pressed.")
                 }
-                if let failure = checkApproval() { return failure }
                 guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
                 if gate.observe().pauses != pauses { return Outcome(status: "failed", stop: "target_changed") }
                 if web, ["checkbox", "switch"].contains(node.role) {
@@ -5351,7 +5402,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 guard gate.observe().pauses == pauses else { return Outcome(status: "failed", stop: "target_changed") }
                 return changeChoice(node, to: node.checked.map { !$0 }, in: bound, settle: settle, quiet: settleTime, pointer: true, checkApproval: checkApproval)
             }
-            return click(node, bound: bound, settle: settle, quiet: settleTime, webPauses: web ? pauses : nil, checkApproval: checkApproval)
+            return click(node, bound: bound, settle: settle, quiet: settleTime, webPauses: web ? pauses : nil,
+                         checkApproval: checkApproval, approvedButton: approvedButton)
         case "fill":
             guard let node else { return Outcome(status: "failed", stop: "not_found") }
             let filled = fill(step.string("text"), into: node, bound: bound, settle: settle, quiet: settleTime,
@@ -6370,10 +6422,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// A control that ignores AXPress: a real click, announced, from the pointer the person can see.
     /// Move, check the gate, down, up (the release always follows a press already sent).
     private func click(_ node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval, webPauses: Int64?,
-                       checkApproval: () -> Outcome? = { nil }) -> Outcome {
+                       checkApproval: () -> Outcome? = { nil }, approvedButton: ApprovedButton? = nil) -> Outcome {
         guard let frame = node.frame, canPost else { return Outcome(status: "failed", stop: "needs_accessibility") }
         let point = CGPoint(x: frame.midX, y: frame.midY)
-        func stillThere() -> Bool {
+        func stillThere(_ node: HandsNode) -> Bool {
             if let webPauses {
                 guard keyboardWindow(bound), pageHit(node, bound: bound, system: true),
                       gate.observe().pauses == webPauses else { return false }
@@ -6398,13 +6450,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if gate.pillContains(point) { return Outcome(status: "failed", stop: "occluded", detail: "Foveo's pill covers that control.") }
         guard gate.isRunning, let move = synthetic.move(to: point) else { return Outcome(status: "not_run", interrupted: true) }
         let before = HandsObserved.read(pid: bound.pid, window: bound.window)
-        guard stillThere() else { return Outcome(status: "failed", stop: "target_changed") }
+        func verifyPosition() -> Outcome? {
+            let candidate = approvedButton?.current ?? node
+            if stillThere(candidate) { return nil }
+            guard let approvedButton, HandsAX.isGone(candidate.element) else {
+                return Outcome(status: "failed", stop: "target_changed")
+            }
+            if let failure = checkApproval() { return failure }
+            guard stillThere(approvedButton.current) else { return Outcome(status: "failed", stop: "target_changed") }
+            return nil
+        }
+        if approvedButton != nil, let failure = checkApproval() { return failure }
+        if let failure = verifyPosition() { return failure }
         post(move)
         gate.anchor(point)
         Thread.sleep(forTimeInterval: 0.03)
         let stamp = gate.inputStamp
         if let failure = checkApproval() { return failure }
-        guard stillThere() else { return Outcome(status: "failed", stop: "target_changed") }
+        if let failure = verifyPosition() { return failure }
+        if let webPauses, gate.observe().pauses != webPauses { return Outcome(status: "failed", stop: "target_changed") }
         guard gate.inputStamp == stamp else { return Outcome(status: "failed", stop: "input_during_approval") }
         guard gate.isRunning, let down = synthetic.mouse(.leftMouseDown, at: point),
               let up = synthetic.mouse(.leftMouseUp, at: point) else { return Outcome(status: "not_run", interrupted: true) }

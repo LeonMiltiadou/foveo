@@ -94,12 +94,20 @@ if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
                 if (!armed || change !== 'ready') return;
                 if (['form', 'linked'].includes('\(mode)')) field.value = '7';
                 if (variant === 'replace') button.replaceWith(button.cloneNode(true));
-                if (variant === 'redraw') setInterval(() => {
-                  const current = form.querySelector('button');
-                  current.replaceWith(current.cloneNode(true));
-                  redrawn = true;
-                  record();
-                }, 700);
+                if (variant === 'redraw' || variant === 'redraw-change') {
+                  function redraw() {
+                    const current = form.querySelector('button');
+                    current.replaceWith(current.cloneNode(true));
+                    if (variant === 'redraw-change') field.value = '7';
+                    redrawn = true;
+                    record();
+                  }
+                  setInterval(redraw, 700);
+                  // Also replace the button between a pointer move and mouse down.
+                  form.addEventListener('pointerover', event => {
+                    if (event.target.tagName === 'BUTTON') redraw();
+                  }, { once: true });
+                }
                 if (variant === 'label') button.textContent = 'Record all samples';
                 if (variant === 'shift') button.style.transform = 'translateY(60px)';
                 if (variant === 'check') form.querySelector('[type=checkbox]').checked = true;
