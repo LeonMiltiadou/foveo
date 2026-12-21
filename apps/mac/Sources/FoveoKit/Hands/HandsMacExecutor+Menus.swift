@@ -86,9 +86,9 @@ extension HandsMacExecutor {
 
     /// Only reconcile an Escape for a specific page menu that held keyboard
     /// focus. Native menus can keep focus in the editor even while capturing keys.
-    func focusedPageMenu(_ focus: AXUIElement, in bound: Bound) -> (HandsMenuWatch.Opened, AXUIElement)? {
-        guard Self.webBrowsers.contains(bound.bundle),
-              let entry = menuWatch.menus(pid: bound.pid).first(where: {
+    func focusedPageMenu(in menus: [HandsMenuWatch.Opened], focus: AXUIElement,
+                         bound: Bound) -> (HandsMenuWatch.Opened, AXUIElement)? {
+        guard let entry = menus.first(where: {
                   HandsAX.string($0.menu, kAXRoleAttribute) == "AXMenu" && HandsAX.isInside(focus, $0.menu)
               }), let page = Self.webArea(bound.window), HandsAX.isInside(entry.menu, page) else { return nil }
         return (entry, page)

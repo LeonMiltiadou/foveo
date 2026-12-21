@@ -244,7 +244,9 @@ extension HandsMacExecutor {
             // Return can hand focus back to the original page and change its
             // title even when the edited address never loaded.
             let toolbarReturn = key == "Enter" && Self.browserToolbar(field, bundle: bound.bundle)
-            let dismissing = key == "Escape" ? focusedPageMenu(focusedBefore, in: bound) : nil
+            let escapeMenus = key == "Escape" && Self.webBrowsers.contains(bound.bundle)
+                ? menuWatch.menus(pid: bound.pid) : []
+            let dismissing = focusedPageMenu(in: escapeMenus, focus: focusedBefore, bound: bound)
             let chord = HandsRules.chord(key)
             let openingTab = chord == HandsRules.chord("Meta+t")
             let tabKey = Self.webBrowsers.contains(bound.bundle) && (openingTab || chord == HandsRules.chord("Meta+w"))
@@ -321,6 +323,16 @@ extension HandsMacExecutor {
                 Self.browserToolbar(field, bundle: bound.bundle)
             settle.wait(quiet: movesCaret ? max(settleTime, 0.15) : settleTime)
             if let (entry, page) = dismissing { checkDismissal(entry, page: page, in: bound) }
+            if !escapeMenus.isEmpty {
+                // Chrome can retain the native menu's frame after Escape. Keep the
+                // observer alive for its close event before this plan tears it down.
+                // A timeout leaves the menu blocking input. Never resend Escape.
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+                while gate.isRunning, ProcessInfo.processInfo.systemUptime < deadline,
+                      menuWatch.stillOpen(escapeMenus) {
+                    settle.wait(quiet: 0.02, cap: 0.04)
+                }
+            }
             if let mark = destination.panelShortcut, HandsRules.chord(key) == SavePanel.goToFolder {
                 observeFolderPicker(bound, input: mark.input, pauses: mark.pauses, settle: settle)
             }

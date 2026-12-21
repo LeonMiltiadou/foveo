@@ -19,6 +19,10 @@ final class HandsMenuWatch: @unchecked Sendable {
         let at: Date
         var owner: PageOwner?
         var updatingAddress = false
+
+        func matches(_ other: Opened) -> Bool {
+            pid == other.pid && at == other.at && CFEqual(menu, other.menu)
+        }
     }
 
     private let lock = NSLock()
@@ -115,9 +119,15 @@ final class HandsMenuWatch: @unchecked Sendable {
 
     func remember(_ owner: PageOwner, for entry: Opened) {
         lock.withLock {
-            guard let index = opened.firstIndex(where: { $0.at == entry.at && CFEqual($0.menu, entry.menu) }),
+            guard let index = opened.firstIndex(where: entry.matches),
                   opened[index].owner == nil else { return }
             opened[index].owner = owner
+        }
+    }
+
+    func stillOpen(_ entries: [Opened]) -> Bool {
+        lock.withLock {
+            opened.contains { current in entries.contains(where: current.matches) }
         }
     }
 
@@ -126,7 +136,7 @@ final class HandsMenuWatch: @unchecked Sendable {
     @discardableResult
     func dismissed(_ entry: Opened) -> Bool {
         lock.withLock {
-            opened.removeAll { $0.at == entry.at && $0.pid == entry.pid && CFEqual($0.menu, entry.menu) }
+            opened.removeAll(where: entry.matches)
             return !opened.contains { CFEqual($0.menu, entry.menu) }
         }
     }
