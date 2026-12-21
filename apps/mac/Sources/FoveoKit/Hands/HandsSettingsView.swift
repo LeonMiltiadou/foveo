@@ -27,6 +27,8 @@ struct HandsSettingsSnapshot: Equatable {
     /// Tidy desktop, and how long a quiet session lasts.
     var desktop = HandsDesktopSettings()
     var idleEndMinutes = 10
+    /// Opt-in gentle ping when Asking or Your Turn fires while focused in another app (default OFF).
+    var soundOnAttention = false
 
     /// A brand-new person can paste this into their agent and watch Hands answer.
     var canCopyTestPrompt: Bool { enabled && accessibility && agents.contains { $0.state != .notConnected } }
@@ -120,6 +122,7 @@ final class HandsSettingsModel: ObservableObject {
         next.policyError = read.error
         next.desktop = HandsDesktopSettings(policy: read.policy)
         next.idleEndMinutes = read.policy["idle_end_minutes"] as? Int ?? 10
+        next.soundOnAttention = HandsAttentionPrefs.shouldPlaySound()
         next.accessibility = service.accessibilityGranted
         next.recent = HandsSettingsSnapshot.activity(from: service.policy.recent(limit: 200))
         next.eyesRemoteHost = service.eyesIsRemote ? (URL(string: service.eyesAddress())?.host ?? "another machine") : nil
@@ -259,6 +262,12 @@ final class HandsSettingsModel: ObservableObject {
         save(["trust_mode": valid])
     }
 
+    func setSoundOnAttention(_ on: Bool) {
+        snapshot.soundOnAttention = on
+        guard live else { return }
+        HandsAttentionPrefs.setPlaySound(on)
+    }
+
     private func save(_ patch: JSONObject) {
         guard live else { return }
         let service = HandsService.shared
@@ -333,6 +342,9 @@ struct HandsSettingsView: View {
                                 symbol: "cursorarrow.motionlines") { EmptyView() }
                     SettingsRow("Press Esc twice", detail: "Stops the plan", symbol: "escape") { Keycap("Esc Esc") }
                     SettingsRow("Stop shortcut", detail: "Works while a plan runs", symbol: "stop.circle") { Keycap(HandsStopHotKey.label) }
+                    SettingsToggle("Play gentle sound when Foveo asks or hands back",
+                                   detail: "Off by default. Plays a soft sound when Foveo needs you while you are focused in another app.",
+                                   isOn: Binding(get: { model.snapshot.soundOnAttention }, set: { model.setSoundOnAttention($0) }))
                     SettingsRow("Try it on a sample", detail: model.rehearsalNote ?? "A practice form fills itself in. Take over whenever you like.",
                                 symbol: "play.circle") {
                         Button(model.rehearsing ? "Running…" : "Try It") { model.rehearse() }

@@ -442,6 +442,17 @@ extension HandsMacExecutor {
             self?.post(event)
             gate.anchor(event.location)
         }
+        // Fire non-blocking visual trail asynchronously (0ms latency tax).
+        let cocoaAnchors = anchors.map { pt -> CGPoint in
+            let r = Self.cocoa(CGRect(origin: pt, size: .zero))
+            return r.origin
+        }
+        if verb == "click_at", let first = cocoaAnchors.first {
+            let chip = step["button"] as? String == "right" ? "Right-click" : (step["clicks"] as? Int == 2 ? "Double-click" : "Click")
+            emitTrail(HandsActionTrail(kind: .click(first), label: chip))
+        } else if cocoaAnchors.count >= 2 {
+            emitTrail(HandsActionTrail(kind: .drag(cocoaAnchors), label: verb == "drag" ? "Drag" : "Stroke"))
+        }
         var refused: Outcome?
         func event(_ type: CGEventType, _ point: CGPoint, _ count: Int = 0) -> CGEvent? {
             if type == .leftMouseDown || type == .rightMouseDown {

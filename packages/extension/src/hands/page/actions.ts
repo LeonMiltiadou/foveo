@@ -6,7 +6,7 @@ import { normalizeText, regexOf, textMatches, withinOf } from '../match';
 import { checkedOf, composedParent, deepActive, fingerprint, isDisabled, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, walk } from './dom';
 import { humanSeq, interruptNow, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, valuePreview, type Resolved } from './refs';
-import { bracket, ripple } from './ui';
+import { bracket, dodgePill, dragTrail, ripple, stepChip } from './ui';
 
 /** Local identity only. The worker keeps this within one document and plan. */
 interface EditorIdentity { ref: string; fingerprint: string }
@@ -422,7 +422,8 @@ async function pressAlong(path: Array<{ x: number; y: number }>, durationMs: num
 
 function press(el: Element): void {
   const { x, y } = center(el);
-  ripple(x, y);
+  const label = nameOf(el, 40);
+  ripple(x, y, label ? `Click “${label}”` : 'Click');
   pointerSequence(el, ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove', 'pointerdown', 'mousedown']);
   if (el instanceof HTMLElement && el.tabIndex >= 0 && deepActive() !== el) el.focus({ preventScroll: true });
   pointerSequence(el, ['pointerup', 'mouseup', 'click']);
@@ -877,6 +878,11 @@ export async function act(args: ActArgs): Promise<ActOut> {
         if (!ready() || currentValue(target) !== initial) return { status: 'failed', stop: 'focus_elsewhere', acted: false };
         edit = { target, initial, expected, date, identity };
         if (step.do === 'fill' && initial === expected) break;
+        if (!args.background && !document.hidden) {
+          const pt = center(target);
+          const fieldName = nameOf(target, 32);
+          stepChip(pt.x, pt.y, fieldName ? `${step.do === 'fill' ? 'Fill' : 'Type'} “${fieldName}”` : step.do === 'fill' ? 'Fill' : 'Type');
+        }
         const field = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
         if (field) {
           // Some formatters dispatch change themselves. Never notify the page twice.
@@ -1084,11 +1090,13 @@ export async function act(args: ActArgs): Promise<ActOut> {
         if (resized()) return { status: 'failed', stop: 'window_resized', acted: false };
         const at = toViewport([step.x, step.y], step.space ?? 'normalized');
         if (typeof at === 'string') return { status: 'failed', stop: at, acted: false };
+        dodgePill([at]);
         // Kept, so a click that lands on a link is known to navigate.
         hit = elementAt(at.x, at.y);
         if (!hit) return { status: 'failed', stop: 'occluded', acted: false };
         const button = step.button === 'right' ? 2 : 0;
-        ripple(at.x, at.y);
+        const chip = button === 2 ? 'Right-click' : (step.clicks ?? 1) === 2 ? 'Double-click' : 'Click';
+        ripple(at.x, at.y, chip);
         pointerAt('pointermove', at.x, at.y, 0, 0);
         pointerAt('mousemove', at.x, at.y, 0, 0);
         for (let click = 1; click <= (step.clicks ?? 1); click += 1) {
@@ -1117,17 +1125,24 @@ export async function act(args: ActArgs): Promise<ActOut> {
           return { status: 'failed', stop: 'window_resized', acted: false };
         }
         const points: Array<{ x: number; y: number }> = [];
+        const resolvedAnchors: Array<{ x: number; y: number; el?: Element }> = [];
         for (const anchor of anchors) {
           const at = toViewport(anchor, space);
           if (typeof at === 'string') return { status: 'failed', stop: at, acted: false };
+          resolvedAnchors.push(at);
+        }
+        dodgePill(resolvedAnchors);
+        for (const at of resolvedAnchors) {
           // A target counts only where it shows: an overlay on it takes the press instead.
           if (!shows(at)) return { status: 'failed', stop: 'occluded', acted: false };
           points.push({ x: at.x, y: at.y });
         }
         const duration = step.duration_ms ?? (step.do === 'drag' ? 400 : 600);
         const path = along(points, Math.max(points.length, Math.min(400, Math.round(duration / 12))));
+        dodgePill(path);
         // Every point on the way, not only the ends: Foveo's pill between two of them stops it before the press.
         if (path.some((p) => !elementAt(p.x, p.y))) return { status: 'failed', stop: 'occluded', acted: false };
+        dragTrail(points, step.do === 'drag' ? 'Drag' : 'Stroke');
         acted = true;
         const width = innerWidth, height = innerHeight;
         const result = await pressAlong(path, duration, seq, () =>

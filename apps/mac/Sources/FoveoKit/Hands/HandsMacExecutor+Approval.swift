@@ -184,14 +184,22 @@ extension HandsMacExecutor {
         return builtin && Date() < deadline ? "ask_human" : "timeout"
     }
 
-    func pillAnswer(planId: String, step: Int, deadline: Date) -> String {
+    func pillAnswerWithNote(planId: String, step: Int, deadline: Date) -> (answer: String, note: String?) {
         let answer = mailbox.waitAnswer(until: deadline, gate: gate)
+        let note = mailbox.takeAnswerNote()
+        if let note { stateLock.withLock { pendingUserNote = note } }
         gate.answered()
         if scopedQuestions {
             let outcome = gate.isStopped ? "cancelled" : answer == "deny" ? "skip" : answer
-            sink?.event(["kind": "step.answered", "plan_id": planId, "step": step, "outcome": outcome])
+            var event: JSONObject = ["kind": "step.answered", "plan_id": planId, "step": step, "outcome": outcome]
+            if let note { event["user_note"] = note }
+            sink?.event(event)
         }
-        return answer == "deny" ? "skip" : answer
+        return (answer == "deny" ? "skip" : answer, note)
+    }
+
+    func pillAnswer(planId: String, step: Int, deadline: Date) -> String {
+        pillAnswerWithNote(planId: planId, step: step, deadline: deadline).answer
     }
 
     /// The action an approval covers: what was asked about, why, the control it resolved to and the window.

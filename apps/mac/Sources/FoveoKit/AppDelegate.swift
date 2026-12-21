@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var watcher: ScreenshotWatcher?
     private var statusItem: NSStatusItem?
     private var statusMenu: StatusMenu?
+    private var pulseWork: DispatchWorkItem?
     private var bag = Set<AnyCancellable>()
     private var tidyTimer: Timer?
     /// The launch steps that ran, for the test that Dev skips the rest.
@@ -159,6 +160,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         self.statusMenu = statusMenu
         statusItem = item
+        NotificationCenter.default.publisher(for: .foveoHandsAttentionPulse)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.pulseStatusItem() }
+            .store(in: &bag)
+    }
+
+    private func pulseStatusItem() {
+        guard let button = statusItem?.button else { return }
+        pulseWork?.cancel()
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            button.contentTintColor = FoveoTheme.coralColor
+            let restore = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated { self?.statusItem?.button?.contentTintColor = nil }
+            }
+            pulseWork = restore
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: restore)
+            return
+        }
+        let delays: [(TimeInterval, Bool, CGFloat)] = [
+            (0.00, true, 1.0),
+            (0.28, true, 0.45),
+            (0.56, true, 1.0),
+            (0.84, true, 0.45),
+            (1.12, true, 1.0),
+            (1.50, false, 1.0),
+        ]
+        for (delay, tinted, alpha) in delays {
+            let step = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let btn = self?.statusItem?.button else { return }
+                    btn.contentTintColor = tinted ? FoveoTheme.coralColor : nil
+                    btn.alphaValue = alpha
+                }
+            }
+            if delay == 1.50 { pulseWork = step }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: step)
+        }
     }
 
     private func observeDockBadge() {

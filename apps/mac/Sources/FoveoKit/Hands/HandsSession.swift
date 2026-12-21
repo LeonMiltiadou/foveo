@@ -1,5 +1,63 @@
 import AppKit
 
+// MARK: Attention preferences & notifications
+
+extension Notification.Name {
+    /// Posted when Hands enters Asking or Your Turn while the user is focused in another app.
+    static let foveoHandsAttentionPulse = Notification.Name("foveo.hands.attentionPulse")
+}
+
+/// Opt-in HUD preferences stored in UserDefaults (default OFF for zero surprise).
+enum HandsAttentionPrefs {
+    static let soundKey = "hands.soundOnAttention"
+    static let pillAnchorKey = "hands.pillAnchor"
+
+    static func shouldPlaySound(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: soundKey)
+    }
+
+    static func setPlaySound(_ on: Bool, in defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: soundKey)
+    }
+
+    static func savedAnchor(in defaults: UserDefaults = .standard) -> HandsPillPlacement.Anchor {
+        defaults.string(forKey: pillAnchorKey).flatMap(HandsPillPlacement.Anchor.fromStorage) ?? .topCenter
+    }
+
+    static func saveAnchor(_ anchor: HandsPillPlacement.Anchor, in defaults: UserDefaults = .standard) {
+        if let raw = anchor.storageValue { defaults.set(raw, forKey: pillAnchorKey) }
+    }
+}
+
+/// Gentle attention signal (menu-bar pulse + opt-in sound) when Asking or Your Turn fires
+/// while the user is focused in another app.
+enum HandsAttentionNotifier {
+    @MainActor
+    static func notify(
+        for snapshot: HandsSessionSnapshot,
+        inOtherApp: Bool = NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid(),
+        defaults: UserDefaults = .standard,
+        postPulse: () -> Void = { NotificationCenter.default.post(name: .foveoHandsAttentionPulse, object: nil) },
+        playSound: () -> Void = { playGentleSound() }
+    ) {
+        guard snapshot.state == .asking || (snapshot.state == .paused && snapshot.handback) else { return }
+        guard inOtherApp else { return }
+        postPulse()
+        if HandsAttentionPrefs.shouldPlaySound(in: defaults) {
+            playSound()
+        }
+    }
+
+    @MainActor
+    static func playGentleSound() {
+        guard Outside.allows("sound") else { return }
+        if let sound = NSSound(named: NSSound.Name("Tink")) ?? NSSound(named: NSSound.Name("Pop")) {
+            sound.volume = 0.35
+            sound.play()
+        }
+    }
+}
+
 // MARK: What the bar shows
 
 // The session bar's states are the schema's `SessionState` (HandsGenerated.swift). One session runs from an
@@ -7,6 +65,42 @@ import AppKit
 
 enum HandsSessionEndedBy: String, Equatable {
     case person, agent, idle, handsOff = "hands_off"
+}
+
+/// The active window Hands is driving, in Cocoa global coordinates (bottom-left origin), for the coral halo and Jump.
+struct HandsActiveWindow: Equatable, Sendable {
+    var windowID: CGWindowID
+    var pid: pid_t
+    var app: String
+    var title: String
+    /// Window frame in Cocoa global points (bottom-left origin).
+    var frame: CGRect
+}
+
+/// One recent step shown inside the expandable Dynamic-Island live drawer.
+struct HandsStepLogItem: Identifiable, Equatable, Sendable {
+    enum Status: String, Equatable, Sendable { case running, ok, skipped, failed }
+    var id = UUID()
+    var index: Int?
+    var description: String
+    var status: Status
+    var durationMs: Int?
+    var startedAt = Date()
+}
+
+/// A fire-and-forget visual trail rendered asynchronously with zero step latency.
+struct HandsActionTrail: Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        /// Click ripple at a Cocoa screen point.
+        case click(CGPoint)
+        /// Drag or stroke path in Cocoa screen points.
+        case drag([CGPoint])
+        /// Subtle label chip anchored near a Cocoa screen point.
+        case step(CGPoint)
+    }
+    var id = UUID()
+    var kind: Kind
+    var label: String?
 }
 
 /// A step under way: what it does, how far the plan is, and the control it is about to use.
@@ -61,10 +155,19 @@ enum HandsSessionFact: Equatable {
     case holdNewPlans(Bool)
     /// The pointer is over the idle dot.
     case hover(Bool)
+    /// The active window Hands is driving (for the coral halo and Jump button).
+    case activeWindow(HandsActiveWindow?)
+    /// One step recorded for the live drawer (capped to the last 6).
+    case stepLog(HandsStepLogItem)
+    /// Toggle or explicitly set the expandable Dynamic-Island live drawer.
+    case toggleDrawer
+    case setDrawer(Bool)
 }
 
 /// Everything the bar draws, and nothing else.
 struct HandsSessionSnapshot: Equatable {
+    static let maxDrawerSteps = 6
+
     var state: HandsSessionState = .off
     /// Who is working: the MCP client's name, "Your agent" when it gave none.
     var agent = HandsSessionMachine.defaultAgent
@@ -86,6 +189,17 @@ struct HandsSessionSnapshot: Equatable {
     var endedBy: HandsSessionEndedBy?
     /// The idle dot opened under the pointer.
     var expanded = false
+    /// Active target window frame and identity (for the click-through coral halo and Jump button).
+    var activeWindow: HandsActiveWindow?
+    /// Last ~6 steps for the Dynamic-Island live drawer.
+    var recentSteps: [HandsStepLogItem] = []
+    /// Whether the Dynamic-Island live drawer is currently expanded.
+    var drawerOpen = false
+
+    /// Whether the click-through active-window coral halo should be visible.
+    var showsHalo: Bool {
+        activeWindow != nil && (state == .acting || state == .asking || state == .looking)
+    }
 
     var title: String {
         switch state {
@@ -155,6 +269,7 @@ struct HandsSessionMachine: Equatable {
         if state != .asking { snapshot.asking = nil }
         if state != .looking { lookingSince = nil; lookDone = false }
         if state != .paused { snapshot.handback = false }
+        if state == .off || state == .ended || state == .idle { snapshot.drawerOpen = false }
     }
 
     /// A session starts (or carries on): nothing comes back during the person's cooldown.
@@ -232,6 +347,8 @@ struct HandsSessionMachine: Equatable {
             snapshot.endedBy = by
             snapshot.detail = nil
             snapshot.backTo = nil
+            snapshot.activeWindow = nil
+            snapshot.recentSteps = []
             snapshot.holdNewPlans = false
         case .tucked(let count):
             snapshot.tucked = max(0, count)
@@ -243,6 +360,28 @@ struct HandsSessionMachine: Equatable {
             snapshot.holdNewPlans = on
         case .hover(let on):
             if snapshot.state == .idle { snapshot.expanded = on }
+        case .activeWindow(let window):
+            guard snapshot.state != .off, snapshot.state != .ended else { return }
+            snapshot.activeWindow = window
+        case .stepLog(let item):
+            guard snapshot.state != .off, snapshot.state != .ended else { return }
+            if let index = item.index, let last = snapshot.recentSteps.last, last.index == index, last.status == .running {
+                snapshot.recentSteps[snapshot.recentSteps.count - 1] = HandsStepLogItem(
+                    id: last.id, index: index, description: item.description, status: item.status,
+                    durationMs: item.durationMs, startedAt: last.startedAt
+                )
+            } else {
+                snapshot.recentSteps.append(item)
+                if snapshot.recentSteps.count > HandsSessionSnapshot.maxDrawerSteps {
+                    snapshot.recentSteps.removeFirst(snapshot.recentSteps.count - HandsSessionSnapshot.maxDrawerSteps)
+                }
+            }
+        case .toggleDrawer:
+            guard ![.off, .ended, .asking].contains(snapshot.state) else { return }
+            snapshot.drawerOpen.toggle()
+        case .setDrawer(let open):
+            guard ![.off, .ended, .asking].contains(snapshot.state) || !open else { return }
+            snapshot.drawerOpen = open
         }
     }
 
@@ -312,6 +451,15 @@ enum HandsPillPlacement {
         }
     }
 
+    /// Snaps a dragged pill's center (top-left global points) to the closest screen edge/corner anchor.
+    static func nearestAnchor(for center: CGPoint, screen: CGRect) -> Anchor {
+        let top = center.y <= screen.midY
+        let relX = screen.width > 0 ? (center.x - screen.minX) / screen.width : 0.5
+        if relX < 1.0 / 3.0 { return top ? .topLeft : .bottomLeft }
+        if relX > 2.0 / 3.0 { return top ? .topRight : .bottomRight }
+        return top ? .topCenter : .bottomCenter
+    }
+
     /// The areas a pointer step needs clear: the target with 24 pt around it, the pointer's path with 32 pt, and the
     /// window's top band when the target sits in its top 64 pt (a bar over a title bar hides tabs and toolbars).
     static func keepOut(target: CGRect?, path: [CGPoint], window: CGRect?) -> [CGRect] {
@@ -329,12 +477,15 @@ enum HandsPillPlacement {
 
     /// Stays put while clear; otherwise the first clear place in order; and when nothing is clear, a dot in the
     /// farthest clear corner from what must stay clear (the farthest corner when none is clear).
-    static func choose(screen: CGRect, size: CGSize, keepOut: [CGRect], current: Anchor?) -> Anchor {
+    /// When `preferred` is set and `keepOut` is empty, returns to the user's preferred edge/corner.
+    static func choose(screen: CGRect, size: CGSize, keepOut: [CGRect], current: Anchor?, preferred: Anchor? = nil) -> Anchor {
         func clear(_ anchor: Anchor) -> Bool {
             let frame = frame(anchor, screen: screen, size: anchor.isDot ? CGSize(width: dot, height: dot) : size)
             return !keepOut.contains { $0.intersects(frame) }
         }
+        if keepOut.isEmpty, let preferred, !preferred.isDot { return preferred }
         if let current, !current.isDot, clear(current) { return current }
+        if let preferred, !preferred.isDot, clear(preferred) { return preferred }
         if let found = order.first(where: clear) { return found }
         // The middle of what must stay clear: the average of the areas' centres.
         let middle = keepOut.isEmpty ? CGPoint(x: screen.midX, y: screen.midY)
@@ -348,11 +499,35 @@ enum HandsPillPlacement {
 
 extension HandsPillPlacement.Anchor {
     var isDot: Bool { if case .dot = self { return true } else { return false } }
+
+    var storageValue: String? {
+        switch self {
+        case .topCenter: "topCenter"
+        case .bottomCenter: "bottomCenter"
+        case .topRight: "topRight"
+        case .topLeft: "topLeft"
+        case .bottomRight: "bottomRight"
+        case .bottomLeft: "bottomLeft"
+        case .dot: nil
+        }
+    }
+
+    static func fromStorage(_ raw: String) -> Self? {
+        switch raw {
+        case "topCenter": .topCenter
+        case "bottomCenter": .bottomCenter
+        case "topRight": .topRight
+        case "topLeft": .topLeft
+        case "bottomRight": .bottomRight
+        case "bottomLeft": .bottomLeft
+        default: nil
+        }
+    }
 }
 
 // MARK: The session
 
-/// Draws the session: the bar and the brackets. `HandsHUD` in the app; a recorder in tests.
+/// Draws the session: the bar, the halo, the brackets, and action trails. `HandsHUD` in the app; a recorder in tests.
 @MainActor
 protocol HandsSessionPresenting: AnyObject {
     func render(_ snapshot: HandsSessionSnapshot)
@@ -361,6 +536,12 @@ protocol HandsSessionPresenting: AnyObject {
     func dodge(_ keepOut: [CGRect]) -> CGRect?
     /// The bar's frame in global display points (top-left origin), so clicks on it are not a takeover.
     var pillFrame: CGRect? { get }
+    /// Fires a non-blocking click ripple, drag trail, or step label chip with zero step latency.
+    func showTrail(_ trail: HandsActionTrail)
+}
+
+extension HandsSessionPresenting {
+    func showTrail(_ trail: HandsActionTrail) {}
 }
 
 /// The one source of truth for the session bar. The executor reports facts; the machine decides; the presenter
@@ -377,12 +558,18 @@ final class HandsSession {
     /// Minutes of quiet before a session ends on its own (0: never), from Settings.
     var idleEndMinutes: () -> Int = { 10 }
     var clock: () -> TimeInterval = { HandsSessionMachine.uptime }
+    /// Fires when entering Asking or Your Turn while the user is in another app.
+    var onAttention: (HandsSessionSnapshot) -> Void = { HandsAttentionNotifier.notify(for: $0) }
     private var timer: DispatchWorkItem?
 
     func report(_ fact: HandsSessionFact) {
         let before = machine
         machine.apply(fact, now: clock())
         changed(from: before)
+    }
+
+    func showTrail(_ trail: HandsActionTrail) {
+        presenter?.showTrail(trail)
     }
 
     func tick() {
@@ -399,6 +586,9 @@ final class HandsSession {
     private func changed(from before: HandsSessionMachine) {
         if before.snapshot != machine.snapshot { presenter?.render(machine.snapshot) }
         let now = machine.snapshot
+        let wasAttention = before.snapshot.state == .asking || (before.snapshot.state == .paused && before.snapshot.handback)
+        let isAttention = now.state == .asking || (now.state == .paused && now.handback)
+        if !wasAttention && isAttention { onAttention(now) }
         if before.snapshot.state != now.state {
             var event: JSONObject = ["kind": "session.state", "state": now.state.rawValue]
             if let started = now.startedAt, now.state != .off { event["started_at"] = HandsClock.now(started) }

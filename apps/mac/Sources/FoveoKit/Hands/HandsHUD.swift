@@ -2,21 +2,80 @@ import AppKit
 import SwiftUI
 
 /// What the bar's buttons do. Set by `HandsService`; the bar itself decides nothing. Every one is a real click:
-/// the bar never takes keyboard focus, so nothing here has a shortcut (least of all Allow).
+/// the bar never takes keyboard focus until the user explicitly opens the inline steer input, so nothing here has
+/// a shortcut (least of all Allow).
 struct HandsPillActions {
     var pause: () -> Void = {}
     var resume: () -> Void = {}
+    var resumeWithNote: (String?) -> Void = { _ in }
     var stop: () -> Void = {}
+    var stopWithNote: (String?) -> Void = { _ in }
     var end: () -> Void = {}
-    var answer: (String, UUID) -> Void = { _, _ in }
+    var answer: (String, UUID, String?) -> Void = { _, _, _ in }
+    var sendNote: (String) -> Void = { _ in }
     var back: () -> Void = {}
     var holdNewPlans: (Bool) -> Void = { _ in }
     var showTucked: () -> Void = {}
+    var jumpToWindow: () -> Void = {}
+    var toggleDrawer: () -> Void = {}
+    var closeDrawer: () -> Void = {}
     var hover: (Bool) -> Void = { _ in }
+    var editingNote: (Bool) -> Void = { _ in }
+    var dragChanged: () -> Void = {}
+    var dragEnded: () -> Void = {}
 }
 
-/// The session bar: one capsule for the whole session. A slow pulse while Foveo acts,
-/// plain ink once the person has control, a still soft dot while the agent thinks, and a card when it asks.
+/// Native macOS frosted glass backing (`.hudWindow` vibrancy).
+struct HandsVisualEffectView: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+    var state: NSVisualEffectView.State = .active
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
+        view.wantsLayer = true
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
+    }
+}
+
+/// Shared frosted glass surface with subtle top specular hairline and adaptive tint.
+struct HandsGlassBackground<S: InsettableShape>: View {
+    let shape: S
+    var accentBorder = false
+
+    var body: some View {
+        ZStack {
+            HandsVisualEffectView(material: .hudWindow)
+                .clipShape(shape)
+            shape.fill(Color(nsColor: FoveoTheme.glass).opacity(0.42))
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.45), FoveoTheme.line, Color.black.opacity(0.08)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 0.75
+            )
+            shape.strokeBorder(
+                accentBorder ? FoveoTheme.accent.opacity(0.48) : FoveoTheme.line,
+                lineWidth: accentBorder ? 1 : 0.75
+            )
+        }
+    }
+}
+
+/// The session bar: one frosted glass Dynamic-Island capsule for the whole session.
+/// Single Foveo coral accent throughout; clicking expands the live step drawer; Pause and Skip
+/// offer an inline 1-line steer note returned as `user_note`.
 struct HandsBarView: View {
     let snapshot: HandsSessionSnapshot
     var actions = HandsPillActions()
@@ -27,41 +86,82 @@ struct HandsBarView: View {
     private var width: CGFloat { min(490, max(260, availableWidth - 28)) }
     private var compact: Bool { width < 430 }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var noteDraft = ""
+    @State private var noteActive = false
+    @FocusState private var noteFocused: Bool
 
     static let spring = Animation.spring(response: 0.3, dampingFraction: 0.85)
 
     private var collapsed: Bool { dot || (snapshot.state == .idle && !snapshot.expanded) }
+    private var canExpandDrawer: Bool {
+        ![.off, .ended, .asking].contains(snapshot.state)
+            && (!snapshot.recentSteps.isEmpty || snapshot.activeWindow != nil || snapshot.tucked > 0)
+    }
 
     var body: some View {
         Group {
             if collapsed { dotView }
             else if snapshot.state == .asking { card }
-            else { capsule }
+            else { island }
         }
-        .compositingGroup()
-        .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
+        .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
         .padding(14)
         .fixedSize()
         .animation(reduceMotion ? nil : Self.spring, value: collapsed)
+        .animation(reduceMotion ? nil : Self.spring, value: snapshot.drawerOpen)
+        .onChange(of: snapshot.state) { _, next in
+            if next != .paused && next != .asking {
+                clearNoteEditor()
+            }
+        }
+        .onChange(of: snapshot.asking?.questionID) { _, _ in
+            clearNoteEditor()
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Foveo Hands")
+    }
+
+    private func clearNoteEditor() {
+        noteDraft = ""
+        if noteActive || noteFocused {
+            noteActive = false
+            noteFocused = false
+            actions.editingNote(false)
+        }
+    }
+
+    private func beginNoteEditing() {
+        noteActive = true
+        actions.editingNote(true)
+        DispatchQueue.main.async { noteFocused = true }
+    }
+
+    private func submitPausedNote() {
+        let trimmed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        clearNoteEditor()
+        actions.sendNote(trimmed)
     }
 
     // MARK: Dot
 
     private var dotView: some View {
         ZStack {
-            Circle().fill(FoveoTheme.card)
-            Circle().strokeBorder(FoveoTheme.line, lineWidth: 1)
+            HandsGlassBackground(shape: Circle())
             if snapshot.state == .acting || snapshot.state == .asking { HandsPulseDot() } else { HandsStillDot() }
         }
         .frame(width: HandsPillPlacement.dot, height: HandsPillPlacement.dot)
         .contentShape(Circle())
         .onHover { actions.hover($0) }
+        .gesture(
+            DragGesture(minimumDistance: 5)
+                .onChanged { _ in actions.dragChanged() }
+                .onEnded { _ in actions.dragEnded() }
+        )
         .accessibilityLabel(snapshot.title)
     }
 
-    // MARK: Capsule
+    // MARK: Capsule + expandable Dynamic-Island drawer
 
     // Keep the goal steady through bookkeeping. For a meaningful change, show the actual action.
     private var summary: String {
@@ -84,18 +184,64 @@ struct HandsBarView: View {
         return snapshot.detail ?? summary
     }
 
-    private var capsule: some View {
+    private var showsPausedSteerRow: Bool { snapshot.state == .paused && !snapshot.handback }
+
+    private var island: some View {
+        let expanded = snapshot.drawerOpen || showsPausedSteerRow
+        let corner: CGFloat = expanded ? 18 : 21
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
+            capsuleHeader
+                .frame(width: width, height: 42)
+            if showsPausedSteerRow {
+                Hairline().padding(.horizontal, 12)
+                pausedSteerRow
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .frame(width: width, height: 34)
+            }
+            if snapshot.drawerOpen {
+                Hairline().padding(.horizontal, 12)
+                drawerContent
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(width: width, alignment: .leading)
+            }
+        }
+        .foregroundStyle(FoveoTheme.ink)
+        .background(HandsGlassBackground(shape: shape))
+        .clipShape(shape)
+        .onHover { if snapshot.state == .idle { actions.hover($0) } }
+    }
+
+    private var capsuleHeader: some View {
         HStack(spacing: compact ? 5 : 8) {
-            indicator
-            Text(summary)
-                .font(.system(size: 13, weight: .medium))
-                .lineLimit(1).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .help(explanation)
-                .accessibilityHint(explanation)
+            HStack(spacing: compact ? 5 : 8) {
+                indicator
+                Text(summary)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(explanation)
+                    .accessibilityHint(explanation)
+                if canExpandDrawer {
+                    Image(systemName: snapshot.drawerOpen ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(FoveoTheme.tertiary)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if canExpandDrawer || snapshot.drawerOpen { actions.toggleDrawer() }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 5)
+                    .onChanged { _ in actions.dragChanged() }
+                    .onEnded { _ in actions.dragEnded() }
+            )
             if snapshot.state == .acting, let progress = snapshot.acting?.progress {
                 Text(progress).font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(FoveoTheme.secondary).fixedSize().accessibilityLabel("Step \(progress)")
+                    .foregroundStyle(FoveoTheme.accent).fixedSize().accessibilityLabel("Step \(progress)")
             }
             if snapshot.state == .thinking && !compact && !snapshot.unconfirmed { HandsElapsed(since: snapshot.since) }
             if snapshot.state != .ended {
@@ -112,25 +258,121 @@ struct HandsBarView: View {
             }
             controls.fixedSize()
         }
-        .foregroundStyle(FoveoTheme.ink)
         .padding(.leading, compact ? 9 : 13).padding(.trailing, 8)
-        .frame(width: width, height: 42)
-        .background(Capsule().fill(FoveoTheme.card))
-        .overlay(Capsule().strokeBorder(FoveoTheme.line, lineWidth: 1))
-        .clipShape(Capsule())
-        .onHover { if snapshot.state == .idle { actions.hover($0) } }
+    }
+
+    // MARK: Inline steer row (Paused)
+
+    private var pausedSteerRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "text.bubble")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(FoveoTheme.accent)
+            if noteActive {
+                TextField("Tell agent what to do instead…", text: $noteDraft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(FoveoTheme.ink)
+                    .focused($noteFocused)
+                    .onSubmit { submitPausedNote() }
+                    .onExitCommand { clearNoteEditor() }
+                    .accessibilityLabel("Tell agent what to do instead")
+                if !noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    HandsPillButton(title: "Send", kind: .primary, action: submitPausedNote)
+                        .help("Send note to agent and stop this plan")
+                }
+            } else {
+                Button(action: beginNoteEditing) {
+                    Text(noteDraft.isEmpty ? "Tell agent what to do instead…" : noteDraft)
+                        .font(.system(size: 12))
+                        .foregroundStyle(noteDraft.isEmpty ? FoveoTheme.secondary : FoveoTheme.ink)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Tell agent what to do instead")
+            }
+        }
+    }
+
+    // MARK: Expandable Dynamic-Island live drawer
+
+    private var drawerContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if snapshot.recentSteps.isEmpty {
+                Text(snapshot.detail ?? "No steps recorded yet.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(FoveoTheme.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(snapshot.recentSteps.suffix(HandsSessionSnapshot.maxDrawerSteps)) { item in
+                        HStack(spacing: 8) {
+                            stepStatusIcon(item.status)
+                                .frame(width: 14, height: 14)
+                            Text(item.description)
+                                .font(.system(size: 12, weight: item.status == .running ? .semibold : .regular))
+                                .foregroundStyle(item.status == .running ? FoveoTheme.ink : FoveoTheme.secondary)
+                                .lineLimit(1).truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let ms = item.durationMs {
+                                Text(Self.formatDuration(ms))
+                                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(FoveoTheme.tertiary)
+                            }
+                        }
+                    }
+                }
+            }
+            if snapshot.activeWindow != nil || snapshot.tucked > 0 {
+                HStack(spacing: 8) {
+                    if let active = snapshot.activeWindow {
+                        HandsPillButton(title: "Jump to \(active.app)", kind: .quiet, action: actions.jumpToWindow)
+                            .help("Bring \(active.app) to the front")
+                    }
+                    if snapshot.tucked > 0 {
+                        HandsPillButton(title: "Show tucked windows (\(snapshot.tucked))", kind: .quiet, action: actions.showTucked)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    @ViewBuilder private func stepStatusIcon(_ status: HandsStepLogItem.Status) -> some View {
+        switch status {
+        case .running:
+            Circle().fill(FoveoTheme.accent).frame(width: 7, height: 7)
+        case .ok:
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 12)).foregroundStyle(FoveoTheme.ready)
+        case .skipped:
+            Image(systemName: "forward.circle.fill").font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
+        case .failed:
+            Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(FoveoTheme.danger)
+        }
+    }
+
+    static func formatDuration(_ ms: Int) -> String {
+        ms < 1000 ? "\(ms)ms" : String(format: "%.1fs", Double(ms) / 1000.0)
     }
 
     @ViewBuilder private var indicator: some View {
         switch snapshot.state {
         case .acting: HandsPulseDot()
         case .thinking, .idle, .off, .looking: HandsStillDot()
-        case .asking: Image(systemName: "questionmark.circle.fill").foregroundStyle(.orange)
+        case .asking:
+            Image(systemName: "questionmark.circle.fill")
+                .foregroundStyle(FoveoTheme.accent)
         case .paused:
             Image(systemName: snapshot.handback ? "hand.raised.fill" : "pause.circle.fill")
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(FoveoTheme.ink).frame(width: 18, height: 18)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(snapshot.handback ? FoveoTheme.accent : FoveoTheme.ink)
+                .frame(width: 18, height: 18)
         case .ended:
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 15, weight: .semibold)).foregroundStyle(FoveoTheme.secondary)
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(FoveoTheme.ready)
                 .frame(width: 18, height: 18)
         }
     }
@@ -149,8 +391,16 @@ struct HandsBarView: View {
                 HandsPillButton(title: "Stop", kind: .quiet, action: actions.stop).help("Stop · Esc twice")
                 if !compact { HandsKeyHint(text: "Esc×2") }
             case .paused:
-                HandsPillButton(title: "Resume", kind: .primary, action: actions.resume)
-                HandsPillButton(title: "End", kind: .quiet, action: actions.end)
+                HandsPillButton(title: "Resume", kind: .primary) {
+                    let note = HandsRules.sanitizeUserNote(noteDraft)
+                    clearNoteEditor()
+                    if let note { actions.resumeWithNote(note) } else { actions.resume() }
+                }
+                HandsPillButton(title: "End", kind: .quiet) {
+                    let note = HandsRules.sanitizeUserNote(noteDraft)
+                    clearNoteEditor()
+                    if let note { actions.stopWithNote(note) } else { actions.end() }
+                }
             case .asking, .ended, .off:
                 EmptyView()
             }
@@ -161,6 +411,7 @@ struct HandsBarView: View {
 
     private var card: some View {
         let asking = snapshot.asking
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 indicator.font(.system(size: 19))
@@ -175,6 +426,12 @@ struct HandsBarView: View {
                 Spacer(minLength: 0)
                 if let asking { HandsCountdown(deadline: asking.deadline) }
             }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 5)
+                    .onChanged { _ in actions.dragChanged() }
+                    .onEnded { _ in actions.dragEnded() }
+            )
             if let why = asking?.why, !why.isEmpty {
                 Text(why).font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -191,29 +448,69 @@ struct HandsBarView: View {
                     .accessibilityLabel(headsUp)
             }
             HStack(spacing: 6) {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 11))
+                    .foregroundStyle(FoveoTheme.accent)
+                if noteActive {
+                    TextField("Tell agent what to do instead (on Skip/Stop)…", text: $noteDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(FoveoTheme.ink)
+                        .focused($noteFocused)
+                        .onExitCommand { clearNoteEditor() }
+                        .accessibilityLabel("Tell agent what to do instead")
+                } else {
+                    Button(action: beginNoteEditing) {
+                        Text(noteDraft.isEmpty ? "Tell agent what to do instead (optional on Skip)…" : noteDraft)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(noteDraft.isEmpty ? FoveoTheme.tertiary : FoveoTheme.ink)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Tell agent what to do instead")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(FoveoTheme.ink.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(FoveoTheme.line, lineWidth: 0.75))
+            HStack(spacing: 6) {
                 if let progress = asking?.progress {
                     Text("Step \(progress)").font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundStyle(FoveoTheme.tertiary)
                 }
                 Spacer(minLength: 0)
-                HandsPillButton(title: "Stop", kind: .quiet) { if let asking { actions.answer("stop", asking.questionID) } }
-                HandsPillButton(title: "Skip", kind: .quiet) { if let asking { actions.answer("skip", asking.questionID) } }
-                HandsPillButton(title: "Allow", kind: .primary) { if let asking { actions.answer("allow", asking.questionID) } }
+                HandsPillButton(title: "Stop", kind: .quiet) {
+                    let note = HandsRules.sanitizeUserNote(noteDraft)
+                    clearNoteEditor()
+                    if let asking { actions.answer("stop", asking.questionID, note) }
+                }
+                HandsPillButton(title: "Skip", kind: .quiet) {
+                    let note = HandsRules.sanitizeUserNote(noteDraft)
+                    clearNoteEditor()
+                    if let asking { actions.answer("skip", asking.questionID, note) }
+                }
+                HandsPillButton(title: "Allow", kind: .primary) {
+                    clearNoteEditor()
+                    if let asking { actions.answer("allow", asking.questionID, nil) }
+                }
             }
             .padding(.top, 2)
         }
         .padding(14)
         .frame(width: min(410, width), alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(FoveoTheme.card))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.orange.opacity(0.45), lineWidth: 1))
+        .background(HandsGlassBackground(shape: shape, accentBorder: true))
+        .clipShape(shape)
     }
 }
 
-/// The still, soft dot while the agent thinks.
+/// The still, soft coral dot while the agent thinks.
 struct HandsStillDot: View {
     var body: some View {
         ZStack {
-            Circle().fill(Color.teal.opacity(0.15)).frame(width: 14, height: 14)
-            Circle().fill(Color.teal.opacity(0.7)).frame(width: 7, height: 7)
+            Circle().fill(FoveoTheme.accent.opacity(0.16)).frame(width: 14, height: 14)
+            Circle().fill(FoveoTheme.accent.opacity(0.75)).frame(width: 7, height: 7)
         }
         .frame(width: 18, height: 18)
     }
@@ -248,7 +545,7 @@ struct HandsCountdown: View {
                 ZStack {
                     Circle().stroke(FoveoTheme.line, lineWidth: 2.5)
                     Circle().trim(from: 0, to: max(0, left) / 60)
-                        .stroke(Color.orange, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .stroke(left <= 10 ? FoveoTheme.danger : FoveoTheme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                     Text("\(max(0, Int(left.rounded(.up))))").font(.system(size: 9.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(FoveoTheme.secondary)
@@ -272,11 +569,15 @@ struct HandsPillButton: View {
             Text(title)
                 .lineLimit(1)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(FoveoTheme.ink)
+                .foregroundStyle(kind == .primary ? FoveoTheme.onAccent : FoveoTheme.ink)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(
-                    Capsule().fill(kind == .primary ? Color.teal.opacity(hover ? 0.32 : 0.19) : (hover ? FoveoTheme.inset : FoveoTheme.panel))
+                    Capsule().fill(
+                        kind == .primary
+                            ? (hover ? FoveoTheme.accentHover : FoveoTheme.accent)
+                            : FoveoTheme.ink.opacity(hover ? 0.13 : 0.06)
+                    )
                 )
         }
         .buttonStyle(.plain)
@@ -297,21 +598,97 @@ struct HandsKeyHint: View {
     }
 }
 
-/// A soft dot that breathes while Foveo acts. Still under Reduce Motion.
+/// A soft coral dot that breathes while Foveo acts. Still under Reduce Motion.
 struct HandsPulseDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var on = false
 
     var body: some View {
         ZStack {
-            Circle().fill(Color.teal.opacity(0.15)).frame(width: 18, height: 18).scaleEffect(on && !reduceMotion ? 1 : 0.7)
-            Circle().fill(Color.teal).frame(width: 9, height: 9)
+            Circle().fill(FoveoTheme.accent.opacity(0.22)).frame(width: 18, height: 18).scaleEffect(on && !reduceMotion ? 1 : 0.7)
+            Circle().fill(FoveoTheme.accent).frame(width: 9, height: 9)
         }
         .frame(width: 18, height: 18)
         .onAppear {
             guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.65).repeatForever(autoreverses: true)) { on = true }
         }
+    }
+}
+
+/// Calm click-through soft coral outline around the window Hands is driving.
+struct HandsHaloView: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(FoveoTheme.accent.opacity(0.68), lineWidth: 2.5)
+            .shadow(color: FoveoTheme.accent.opacity(0.28), radius: 5)
+            .padding(4)
+            .allowsHitTesting(false)
+    }
+}
+
+/// Non-blocking action trail: click ripple, drag stroke fade, and subtle step chip (0ms step latency).
+struct HandsTrailView: View {
+    let trail: HandsActionTrail
+    let box: CGRect
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var animate = false
+
+    private func localPoint(_ cocoaPoint: CGPoint) -> CGPoint {
+        CGPoint(x: cocoaPoint.x - box.minX, y: box.maxY - cocoaPoint.y)
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            switch trail.kind {
+            case .click(let point):
+                let local = localPoint(point)
+                if !reduceMotion {
+                    Circle()
+                        .stroke(FoveoTheme.accent, lineWidth: 2.5)
+                        .frame(width: 18, height: 18)
+                        .scaleEffect(animate ? 2.4 : 0.35)
+                        .opacity(animate ? 0 : 0.85)
+                        .position(local)
+                }
+                if let label = trail.label, !label.isEmpty {
+                    chip(label).position(x: local.x, y: max(18, local.y - 26))
+                }
+            case .drag(let points):
+                if points.count >= 2 {
+                    let mapped = points.map(localPoint)
+                    Path { path in
+                        path.move(to: mapped[0])
+                        for p in mapped.dropFirst() { path.addLine(to: p) }
+                    }
+                    .stroke(FoveoTheme.accent.opacity(animate ? 0 : 0.72), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                    if let last = mapped.last, let label = trail.label, !label.isEmpty {
+                        chip(label).position(x: last.x, y: max(18, last.y - 24))
+                    }
+                }
+            case .step(let point):
+                if let label = trail.label, !label.isEmpty {
+                    let local = localPoint(point)
+                    chip(label).position(x: local.x, y: max(18, local.y - 22))
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .onAppear {
+            withAnimation(.easeOut(duration: reduceMotion ? 0.2 : 0.55)) { animate = true }
+        }
+    }
+
+    private func chip(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(FoveoTheme.onAccent)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(FoveoTheme.accent.opacity(0.92)))
+            .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
+            .opacity(animate ? 0 : 1)
     }
 }
 
@@ -373,35 +750,74 @@ final class HandsHostingView<Content: View>: NSHostingView<Content> {
 }
 
 final class HandsPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    /// Enabled only while the user explicitly types into the inline steer note field.
+    var allowsKey = false
+    override var canBecomeKey: Bool { allowsKey }
     override var canBecomeMain: Bool { false }
 }
 
-/// The bar and the brackets: non-activating, on every Space, left out of screenshots and Foveo's own captures.
-/// The brackets never take a click. One hosting view for the whole session: a new snapshot updates it in place.
+/// Thread-safe registry of active HUD overlay window numbers so `HandsShot` always excludes them.
+private final class HandsOverlayRegistry: @unchecked Sendable {
+    static let shared = HandsOverlayRegistry()
+    private let lock = NSLock()
+    private var ids = Set<CGWindowID>()
+
+    func current() -> Set<CGWindowID> { lock.withLock { ids } }
+    func set(_ next: Set<CGWindowID>) { lock.withLock { ids = next } }
+    func clear() { lock.withLock { ids.removeAll() } }
+}
+
+/// The bar, active-window halo, brackets, and 0ms action trails: non-activating, on every Space,
+/// strictly excluded from screenshots, ScreenCaptureKit, and Foveo's own captures.
 @MainActor
 final class HandsHUD: HandsSessionPresenting {
     static let fade: TimeInterval = 0.35
     static let glide: TimeInterval = 0.22
 
+    nonisolated static func activeOverlayWindowIDs() -> Set<CGWindowID> {
+        HandsOverlayRegistry.shared.current()
+    }
+
+    private func syncOverlayRegistry() {
+        let ids = Set(windowNumbers.map { CGWindowID($0) })
+        HandsOverlayRegistry.shared.set(ids)
+    }
+
     var actions = HandsPillActions()
     /// Where the bar is now (top-left global points), for the takeover gate.
     var onFrame: (CGRect?) -> Void = { _ in }
+    private let defaults: UserDefaults
     private var pill: HandsPanel?
     private var pillView: HandsHostingView<HandsBarView>?
     private var brackets: HandsPanel?
+    private var halo: HandsPanel?
+    private var trailPanel: HandsPanel?
+    private var trailHideWork: DispatchWorkItem?
+    private var escapeMonitor: Any?
+    private var dragOrigin: NSPoint?
+    private var dragMouseStart: NSPoint?
     private var rippleCount = 0
     private var fading = false
     private(set) var snapshot = HandsSessionSnapshot()
-    private(set) var anchor: HandsPillPlacement.Anchor = .topCenter
+    private(set) var anchor: HandsPillPlacement.Anchor
+    private(set) var preferredAnchor: HandsPillPlacement.Anchor
     private var keepOut = [CGRect]()
     private var keepOutStep: String?
     /// Where the bar is going (Cocoa points): the gate uses it at once, not halfway through the glide.
     private var placed: CGRect?
 
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let saved = HandsAttentionPrefs.savedAnchor(in: defaults)
+        self.anchor = saved
+        self.preferredAnchor = saved
+    }
+
     /// For `CaptureController.excludedWindowNumbers`: always listed, since newer macOS versions no longer
     /// honour `sharingType` for every capture path.
-    var windowNumbers: [Int] { [pill, brackets].compactMap { $0?.windowNumber }.filter { $0 > 0 } }
+    var windowNumbers: [Int] {
+        [pill, brackets, halo, trailPanel].compactMap { $0?.windowNumber }.filter { $0 > 0 }
+    }
 
     var pillFrame: CGRect? {
         guard let pill, pill.isVisible, !fading, let placed else { return nil }
@@ -413,9 +829,9 @@ final class HandsHUD: HandsSessionPresenting {
         return CGRect(x: frame.minX, y: height - frame.maxY, width: frame.width, height: frame.height)
     }
 
-    private static func panel(clickThrough: Bool) -> HandsPanel {
+    private static func panel(clickThrough: Bool, level: NSWindow.Level = .statusBar) -> HandsPanel {
         let panel = HandsPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.configureAsOverlay(level: .statusBar, sharing: .none, ignoresMouse: clickThrough)
+        panel.configureAsOverlay(level: level, sharing: .none, ignoresMouse: clickThrough)
         // On every Space and over full-screen apps, never in Mission Control's window cycle, never moved by it.
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.hidesOnDeactivate = false
@@ -425,18 +841,83 @@ final class HandsHUD: HandsSessionPresenting {
         return panel
     }
 
+    private func wiredActions() -> HandsPillActions {
+        var wired = actions
+        wired.editingNote = { [weak self] editing in
+            self?.setEditingNote(editing)
+        }
+        wired.dragChanged = { [weak self] in
+            self?.handleDragChanged()
+        }
+        wired.dragEnded = { [weak self] in
+            self?.handleDragEnded()
+        }
+        return wired
+    }
+
+    func setEditingNote(_ editing: Bool) {
+        guard let pill else { return }
+        pill.allowsKey = editing
+        if editing {
+            pill.makeKey()
+        } else {
+            pill.resignKey()
+        }
+    }
+
+    private func handleDragChanged() {
+        guard let pill else { return }
+        let mouse = NSEvent.mouseLocation
+        if dragMouseStart == nil {
+            dragMouseStart = mouse
+            dragOrigin = pill.frame.origin
+        }
+        guard let startMouse = dragMouseStart, let startOrigin = dragOrigin else { return }
+        let nextOrigin = NSPoint(x: startOrigin.x + (mouse.x - startMouse.x), y: startOrigin.y + (mouse.y - startMouse.y))
+        pill.setFrameOrigin(nextOrigin)
+        placed = pill.frame
+        onFrame(pillFrame)
+    }
+
+    private func handleDragEnded() {
+        defer {
+            dragMouseStart = nil
+            dragOrigin = nil
+        }
+        guard let pill, let screen = screen() else { return }
+        let visible = Self.topLeft(screen.visibleFrame)
+        let currentTopLeft = Self.topLeft(pill.frame)
+        let center = CGPoint(x: currentTopLeft.midX, y: currentTopLeft.midY)
+        let snapped = HandsPillPlacement.nearestAnchor(for: center, screen: visible)
+        setPreferredAnchor(snapped)
+    }
+
+    /// Updates and persists the user's preferred screen edge/corner anchor and repositions the bar.
+    func setPreferredAnchor(_ next: HandsPillPlacement.Anchor) {
+        guard !next.isDot else { return }
+        preferredAnchor = next
+        anchor = next
+        HandsAttentionPrefs.saveAnchor(next, in: defaults)
+        if snapshot.state != .off { place() }
+    }
+
     func render(_ snapshot: HandsSessionSnapshot) {
         let ripple = snapshot.acting?.ripple == true && (self.snapshot.acting?.ripple != true || self.snapshot.acting?.target != snapshot.acting?.target)
         let fresh = self.snapshot.state == .off
         self.snapshot = snapshot
         guard snapshot.state != .off else { return fadeOut() }
-        if fresh { anchor = .topCenter }
+        if fresh { anchor = preferredAnchor }
+        if snapshot.state != .paused && snapshot.state != .asking {
+            setEditingNote(false)
+        }
+        updateEscapeMonitor(active: snapshot.drawerOpen)
         // A dodge holds for the step it was made for.
         if !keepOut.isEmpty, snapshot.state != .acting || snapshot.acting?.step != keepOutStep {
             keepOut = []
             keepOutStep = nil
         }
         place()
+        updateHalo()
         let target = snapshot.acting?.target ?? snapshot.asking?.target
         if let target, snapshot.state == .acting || snapshot.state == .asking {
             if ripple { rippleCount += 1 }
@@ -447,6 +928,63 @@ final class HandsHUD: HandsSessionPresenting {
             brackets.orderFrontRegardless()
         } else {
             brackets?.orderOut(nil)
+        }
+        syncOverlayRegistry()
+    }
+
+    private func updateHalo() {
+        guard snapshot.showsHalo, let active = snapshot.activeWindow, active.frame.width > 8, active.frame.height > 8 else {
+            halo?.orderOut(nil)
+            return
+        }
+        let halo = self.halo ?? Self.panel(clickThrough: true, level: .floating)
+        self.halo = halo
+        if halo.contentView == nil {
+            halo.contentView = NSHostingView(rootView: HandsHaloView())
+        }
+        let frame = active.frame.insetBy(dx: -5, dy: -5)
+        if halo.frame != frame { halo.setFrame(frame, display: true) }
+        if !halo.isVisible { halo.orderFrontRegardless() }
+    }
+
+    func showTrail(_ trail: HandsActionTrail) {
+        guard snapshot.state != .off else { return }
+        let points: [CGPoint]
+        switch trail.kind {
+        case .click(let pt): points = [pt]
+        case .drag(let pts): points = pts
+        case .step(let pt): points = [pt]
+        }
+        guard !points.isEmpty else { return }
+        var box = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+        box = box.insetBy(dx: -120, dy: -60)
+        guard box.width > 1, box.height > 1 else { return }
+        let panel = self.trailPanel ?? Self.panel(clickThrough: true, level: .statusBar)
+        self.trailPanel = panel
+        panel.contentView = NSHostingView(rootView: HandsTrailView(trail: trail, box: box))
+        panel.setFrame(box, display: true)
+        panel.orderFrontRegardless()
+        syncOverlayRegistry()
+        trailHideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.trailPanel?.orderOut(nil)
+            }
+        }
+        trailHideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.72, execute: work)
+    }
+
+    private func updateEscapeMonitor(active: Bool) {
+        if active && escapeMonitor == nil {
+            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard event.keyCode == 53, let self, self.snapshot.drawerOpen else { return event }
+                self.actions.closeDrawer()
+                return nil
+            }
+        } else if !active, let monitor = escapeMonitor {
+            NSEvent.removeMonitor(monitor)
+            escapeMonitor = nil
         }
     }
 
@@ -461,21 +999,22 @@ final class HandsHUD: HandsSessionPresenting {
     private func place() {
         let pill = self.pill ?? Self.panel(clickThrough: false)
         self.pill = pill
+        let wired = wiredActions()
         let view: HandsHostingView<HandsBarView>
         if let existing = pillView { view = existing } else {
-            view = HandsHostingView(rootView: HandsBarView(snapshot: snapshot, actions: actions))
+            view = HandsHostingView(rootView: HandsBarView(snapshot: snapshot, actions: wired))
             pillView = view
             pill.contentView = view
         }
         guard let screen = screen() else { return }
         let available = screen.visibleFrame.width - 2 * HandsPillPlacement.margin
-        view.rootView = HandsBarView(snapshot: snapshot, actions: actions, availableWidth: available)
+        view.rootView = HandsBarView(snapshot: snapshot, actions: wired, availableWidth: available)
         let full = view.fittingSize
         let visible = Self.topLeft(screen.visibleFrame)
-        anchor = HandsPillPlacement.choose(screen: visible, size: full, keepOut: keepOut, current: anchor)
+        anchor = HandsPillPlacement.choose(screen: visible, size: full, keepOut: keepOut, current: anchor, preferred: preferredAnchor)
         var size = full
         if anchor.isDot {
-            view.rootView = HandsBarView(snapshot: snapshot, actions: actions, dot: true)
+            view.rootView = HandsBarView(snapshot: snapshot, actions: wired, dot: true)
             size = view.fittingSize
         }
         let frame = Self.cocoa(HandsPillPlacement.frame(anchor, screen: visible, size: size))
@@ -511,7 +1050,7 @@ final class HandsHUD: HandsSessionPresenting {
 
     private func screen() -> NSScreen? {
         let points = keepOut.map { CGPoint(x: $0.midX, y: $0.midY) }
-        let cocoaTargets = [snapshot.acting?.target, snapshot.asking?.target].compactMap { $0 }
+        let cocoaTargets = [snapshot.acting?.target, snapshot.asking?.target, snapshot.activeWindow?.frame].compactMap { $0 }
         if let first = points.first, let found = NSScreen.screens.first(where: { Self.topLeft($0.frame).contains(first) }) { return found }
         if let target = cocoaTargets.first, let found = NSScreen.screens.first(where: { $0.frame.intersects(target) }) { return found }
         if let placed, let found = NSScreen.screens.first(where: { $0.frame.intersects(placed) }) { return found }
@@ -519,8 +1058,14 @@ final class HandsHUD: HandsSessionPresenting {
     }
 
     private func fadeOut() {
+        setEditingNote(false)
+        updateEscapeMonitor(active: false)
         brackets?.orderOut(nil)
+        halo?.orderOut(nil)
+        trailHideWork?.cancel()
+        trailPanel?.orderOut(nil)
         keepOut = []
+        syncOverlayRegistry()
         guard let pill, pill.isVisible else { return onFrame(nil) }
         fading = true
         onFrame(nil)
@@ -544,9 +1089,15 @@ final class HandsHUD: HandsSessionPresenting {
     func hideNow() {
         fading = false
         placed = nil
+        setEditingNote(false)
+        updateEscapeMonitor(active: false)
+        trailHideWork?.cancel()
         snapshot = HandsSessionSnapshot()
         pill?.orderOut(nil)
         brackets?.orderOut(nil)
+        halo?.orderOut(nil)
+        trailPanel?.orderOut(nil)
+        HandsOverlayRegistry.shared.clear()
         onFrame(nil)
     }
 }

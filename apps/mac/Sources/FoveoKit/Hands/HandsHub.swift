@@ -225,6 +225,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         var askAll = false
         var steps: [JSONObject]
         var context: String?
+        var userNote: String?
         var returned: Bool?
         var returnReason: String?
         var decisionId: String?
@@ -618,9 +619,16 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
         if kind == "step.answered" {
             guard let step = input["step"] as? Int, let outcome = input["outcome"] as? String else { throw HandsError(400, "invalid_request") }
-            emit("decision.made", ["plan_id": plan.planId, "step": step, "source": "\(ex.surface)_pill", "outcome": outcome])
+            var answered: JSONObject = ["plan_id": plan.planId, "step": step, "source": "\(ex.surface)_pill", "outcome": outcome]
+            if let note = HandsRules.sanitizeUserNote(input["user_note"] as? String) {
+                plan.userNote = note
+                answered["user_note"] = note
+            }
+            emit("decision.made", answered)
             return
         }
+        let eventNote = HandsRules.sanitizeUserNote(input["user_note"] as? String)
+        if let eventNote { plan.userNote = eventNote }
         // Only the person's Resume ends a pause. A step.started sent before the pause landed must not.
         if kind == "plan.resumed", ["paused", "paused_by_user"].contains(plan.status), plan.stopping != "stop" {
             plan.stopping = nil
@@ -645,6 +653,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if input["closed"] as? Bool == true { entry["closed"] = true }
             if (input.string("status") == "failed" || (input.string("status") == "not_run" && input.string("reason") == "skipped_by_user")),
                let reason = input["reason"] { entry["reason"] = reason }
+            if let eventNote { entry["user_note"] = eventNote }
             plan.steps[step - 1] = entry
         }
         if kind == "plan.paused" || kind == "human.took_over" { setStatus(plan, "paused_by_user", input["reason"] as? String) }
@@ -897,6 +906,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if let reason = plan.reason { out["reason"] = reason }
         if let returned = plan.returned { out["returned"] = returned }
         if let reason = plan.returnReason { out["return_reason"] = reason }
+        if let note = plan.userNote { out["user_note"] = note }
         if let id = plan.decisionId, plan.status == "waiting" { out["decision_id"] = id }
         if let asking = plan.asking, plan.status == "waiting" { out["asking"] = asking }
         return out
@@ -909,10 +919,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         out["updated_at"] = plan.updatedAt
         if let hash = plan.planHash { out["plan_hash"] = hash }
         if let binding = plan.binding { out["binding"] = binding }
-        if let context = plan.context {
-            out["context"] = context
-            out["note"] = HandsRules.note
-        }
+        if let context = plan.context { out["context"] = context }
+        if plan.context != nil || plan.userNote != nil { out["note"] = HandsRules.note }
         return out
     }
 
@@ -1219,6 +1227,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         var event: JSONObject = ["plan_id": plan.planId, "status": status, "steps": plan.steps]
         if let reason { event["reason"] = reason }
         if let origin = plan.binding?["origin"] { event["origin"] = origin }
+        if let note = plan.userNote { event["user_note"] = note }
         emit("plan.finished", event)
         setStatus(plan, status, reason)
         if active === plan { active = nil }
@@ -1277,8 +1286,16 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             switch result {
             case .success(let run):
                 for step in run["steps"] as? [JSONObject] ?? [] {
-                    if let i = step["i"] as? Int, i >= 1, i <= plan.steps.count { plan.steps[i - 1] = step }
+                    if let i = step["i"] as? Int, i >= 1, i <= plan.steps.count {
+                        var copy = step
+                        if let note = HandsRules.sanitizeUserNote(step["user_note"] as? String) {
+                            copy["user_note"] = note
+                            plan.userNote = note
+                        }
+                        plan.steps[i - 1] = copy
+                    }
                 }
+                if let note = HandsRules.sanitizeUserNote(run["user_note"] as? String) { plan.userNote = note }
                 plan.context = run["context"] as? String
                 if ex.surface == "mac" {
                     plan.returned = run["returned"] as? Bool

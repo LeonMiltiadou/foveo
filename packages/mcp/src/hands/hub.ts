@@ -83,6 +83,18 @@ export function canonicalJson(value: unknown): string {
 
 export const sha256 = (text: string) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
 
+/** Sanitize and cap an inline user steering note (Pause/Skip). Treat as untrusted user guidance. */
+export function sanitizeUserNote(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300)
+    .trim();
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 // ---------- redaction: typed text appears only as a length, never content ----------
 
 const REDACT = new Set<string>(HANDS_RULES.redactKeys);
@@ -336,6 +348,7 @@ interface Plan {
   askAll?: boolean;
   steps: StepResult[];
   context?: string;
+  user_note?: string;
   returned?: boolean;
   return_reason?: string;
   decision_id?: string;
@@ -764,9 +777,13 @@ export class HandsHub {
     }
     if (input.kind === 'step.answered') {
       if (!input.step || !input.outcome) throw new HandsError(400, 'invalid_request');
-      this.emit('decision.made', { plan_id: plan.plan_id, step: input.step, source: `${ex.surface}_pill`, outcome: input.outcome });
+      const note = sanitizeUserNote(input.user_note);
+      if (note) plan.user_note = note;
+      this.emit('decision.made', { plan_id: plan.plan_id, step: input.step, source: `${ex.surface}_pill`, outcome: input.outcome, ...(note ? { user_note: note } : {}) });
       return;
     }
+    const eventNote = sanitizeUserNote(input.user_note);
+    if (eventNote) plan.user_note = eventNote;
     // Only the person's Resume ends a pause. A step.started sent before the pause landed must not.
     if (input.kind === 'plan.resumed' && ['paused', 'paused_by_user'].includes(plan.status) && plan.stopping !== 'stop') {
       plan.stopping = undefined;
@@ -789,6 +806,7 @@ export class HandsHub {
         ...(input.ref_now ? { ref_now: input.ref_now } : {}),
         ...(input.closed ? { closed: true } : {}),
         ...((input.status === 'failed' || (input.status === 'not_run' && input.reason === 'skipped_by_user')) && input.reason ? { reason: input.reason } : {}),
+        ...(eventNote ? { user_note: eventNote } : {}),
       };
     }
     if (input.kind === 'plan.paused' || input.kind === 'human.took_over') this.setStatus(plan, 'paused_by_user', input.reason);
@@ -979,6 +997,7 @@ export class HandsHub {
       ...(plan.reason ? { reason: plan.reason } : {}),
       ...(plan.returned !== undefined ? { returned: plan.returned } : {}),
       ...(plan.return_reason ? { return_reason: plan.return_reason } : {}),
+      ...(plan.user_note ? { user_note: plan.user_note } : {}),
       intent: plan.intent,
       ...(plan.decision_id && plan.status === 'waiting' ? { decision_id: plan.decision_id } : {}),
       ...(plan.asking && plan.status === 'waiting' ? { asking: plan.asking } : {}),
@@ -991,7 +1010,8 @@ export class HandsHub {
       ...(plan.plan_hash ? { plan_hash: plan.plan_hash } : {}),
       ...(plan.binding ? { binding: plan.binding } : {}),
       steps: plan.steps,
-      ...(plan.context ? { context: plan.context, note: UNTRUSTED_NOTE } : {}),
+      ...(plan.context ? { context: plan.context } : {}),
+      ...(plan.context || plan.user_note ? { note: UNTRUSTED_NOTE } : {}),
       created_at: plan.created_at,
       updated_at: plan.updated_at,
     };
@@ -1235,7 +1255,7 @@ export class HandsHub {
     }
     this.setStatus(plan, status, reason);
     if (this.active === plan) this.active = undefined;
-    this.emit('plan.finished', { plan_id: plan.plan_id, status, reason, steps: plan.steps, origin: plan.binding?.origin });
+    this.emit('plan.finished', { plan_id: plan.plan_id, status, reason, steps: plan.steps, origin: plan.binding?.origin, ...(plan.user_note ? { user_note: plan.user_note } : {}) });
   }
 
   private async drive(plan: Plan): Promise<void> {
@@ -1279,7 +1299,13 @@ export class HandsHub {
         ...(plan.receivers ? { receivers: plan.receivers, run_deadline_ms: Date.now() + RUN_TIMEOUT_MS } : {}),
         approval: policy.approval, trust_mode: policy.trust_mode, ask, ...(plan.binding ? { binding: plan.binding } : {}), ...this.agentField(ex),
       }, RUN_TIMEOUT_MS) as z.output<typeof RunResultSchema>;
-      for (const step of result.steps) plan.steps[step.i - 1] = step;
+      for (const step of result.steps) {
+        const stepNote = sanitizeUserNote(step.user_note);
+        plan.steps[step.i - 1] = stepNote ? { ...step, user_note: stepNote } : step;
+        if (stepNote) plan.user_note = stepNote;
+      }
+      const runNote = sanitizeUserNote(result.user_note);
+      if (runNote) plan.user_note = runNote;
       plan.context = result.context;
       if (ex.surface === 'mac') {
         plan.returned = result.returned;

@@ -104,8 +104,8 @@ type HandsWindow = Window & { __foveoHands?: HandsPageApi };
 const win = window as HandsWindow;
 if (!win.__foveoHands) {
   win.__foveoHands = api;
-  setActionHandler((action, seq) => {
+  setActionHandler((action, seq, note) => {
     if (action === 'dismiss') setPill({ mode: 'hidden' });
-    post({ type: 'pill', action, ...(seq !== undefined ? { seq } : {}) });
+    post({ type: 'pill', action, ...(seq !== undefined ? { seq } : {}), ...(note ? { note } : {}) });
   });
 }

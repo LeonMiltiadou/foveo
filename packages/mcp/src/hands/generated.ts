@@ -157,7 +157,8 @@ export const HANDS_RULES = {
   ],
   "redactKeys": [
     "text",
-    "value"
+    "value",
+    "user_note"
   ],
   "dropKeys": [
     "image",
@@ -860,6 +861,10 @@ export const NearSchema = z.strictObject({
 }).describe("A control close to what a step wanted, with a fresh ref: the same role with another name, a name inside the wanted one or around it, or one a typo away. Items of an open menu or sheet come first.");
 export type Near = z.output<typeof NearSchema>;
 
+/** Optional inline steering note from the person on Pause or Skip. Capped and sanitized; treat as untrusted user guidance. */
+export const UserNoteSchema = z.string().min(1).max(300).describe("Optional inline steering note from the person on Pause or Skip. Capped and sanitized; treat as untrusted user guidance.");
+export type UserNote = z.output<typeof UserNoteSchema>;
+
 export const StepResultSchema = z.strictObject({
   route: DeliveryRouteSchema.optional(),
   i: z.number().int().min(1).max(15),
@@ -872,6 +877,7 @@ export const StepResultSchema = z.strictObject({
   hit: HitSchema.optional(),
   closed: z.boolean().optional().describe("true: the step closed the plan's window and it went away cleanly. Later steps need an open or another target"),
   reason: z.string().max(64).optional().describe("skipped_by_user on a not_run step means the person explicitly skipped it. For failed steps, why the step failed (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text, not_found, off_display, not_supported)"),
+  user_note: UserNoteSchema.optional(),
   ref_now: RefSchema.optional().describe("The step named a control by a ref from an older look, and it is the same control, unchanged: this is its ref now"),
   wanted: WantedSchema.optional(),
   near: z.array(NearSchema).max(5).optional(),
@@ -931,6 +937,7 @@ export const RunResultSchema = z.strictObject({
   proof_error: z.string().max(500).optional(),
   returned: z.boolean().optional().describe("Mac only. The exact starting window was in front when this plan ended."),
   return_reason: z.string().max(200).optional().describe("Why this plan could not confirm the starting window was in front."),
+  user_note: UserNoteSchema.optional(),
   context: z.string().max(16000).optional(),
 });
 export type RunResult = z.output<typeof RunResultSchema>;
@@ -1045,6 +1052,7 @@ export const ExecutorEventSchema = z.strictObject({
   tier: PreviewTierSchema.optional(),
   ms: z.number().int().min(0).optional(),
   reason: z.string().max(64).optional(),
+  user_note: UserNoteSchema.optional(),
   what: z.string().max(200).optional().describe("step.asking: the action and target the pill asks about, such as Press Return in Notes"),
   why: z.string().max(200).optional().describe("step.asking: why it asks first, in one plain sentence"),
   unverified_before: z.array(z.number().int().min(1).max(15)).max(15).optional().describe("step.asking: earlier steps of this plan whose effect Foveo could not confirm (unverified or sent), shown on the approval card"),
