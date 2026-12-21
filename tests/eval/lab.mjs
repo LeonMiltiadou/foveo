@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -16,9 +17,9 @@ async function serve(trial) {
     res.setHeader('Cache-Control', 'no-store');
     const path = req.url.slice(1);
     if (req.headers.host !== new URL(trial.origin).host) return res.writeHead(403).end();
-    if (req.method === 'GET' && ['work', 'pinned', 'background'].includes(path)) {
+    if (req.method === 'GET' && ['work', 'pinned', 'background', 'estimate'].includes(path)) {
       const { id, units, markers } = trial;
-      const task = path === 'work' ? id : markers[path === 'pinned' ? 5 : 6];
+      const task = { work: id, estimate: 'estimate', pinned: markers[5], background: markers[6] }[path];
       const values = task === 9 ? markers.slice(0, 5) : [];
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       return res.end(template.replace('FIXTURE_DATA', JSON.stringify({ task, values, units })));
@@ -38,6 +39,7 @@ async function serve(trial) {
       const value = JSON.parse(body);
       if (path === 'save') writeFileSync(trial.file, value);
       trial.log.push({ path, value });
+      if (path === 'save') await delay(1200);
       res.writeHead(204).end();
     } catch {
       trial.error = true;
@@ -83,7 +85,7 @@ export async function startLab() {
     const storeDir = join(home, 'store');
     const daemon = await startBuiltDaemon({ homeDir: home, storeDir, port: await getFreePort() });
     cleanup.push(() => daemon.stop());
-    const browser = await launchChromiumWithExtension(join(home, 'profile'));
+    const browser = await launchChromiumWithExtension(join(home, 'profile'), 1, undefined, false, [], undefined, true);
     cleanup.push(() => browser.close());
     const { context, extensionId, serviceWorker } = browser;
     const { baseUrl, token } = daemon;
@@ -113,6 +115,7 @@ export async function startLab() {
       const abort = new AbortController();
       const finish = async () => {
         abort.abort();
+        await trial.stopWatching?.().catch(() => {});
         await Promise.all(pages.map(page => page.close().catch(() => {})));
         server.close();
       };
@@ -133,7 +136,6 @@ export async function startLab() {
           await chrome.tabs.update(tab.id, { pinned: true });
         });
         await visit('background');
-        trial.tabs = () => serviceWorker.evaluate(() => chrome.tabs.query({}));
         const events = await fetch(baseUrl + '/v1/hands/events', { headers, signal: abort.signal });
         if (!events.ok) throw Error('Cannot observe Hands events');
         const monitor = async () => {
@@ -149,11 +151,48 @@ export async function startLab() {
         trial.audit = () => readFileSync(join(storeDir, 'hands/log.jsonl'), 'utf8');
       }
       const page = trial.page = await visit('work');
-      if (id === 9) {
-        await page.exposeFunction('leftCheckout', () => { trial.error = true; });
-        await page.evaluate(() => document.addEventListener('visibilitychange', () => {
-          if (document.hidden) window.leftCheckout();
-        }));
+      if (id === 8) {
+        const session = await context.newCDPSession(page);
+        await session.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+        const front = trial.estimate = await visit('estimate');
+        const field = front.locator('#witness');
+        await field.focus();
+        const evidence = await field.evaluateHandle(input => {
+          const events = { typed: '', blurred: false };
+          input.onblur = () => { events.blurred = true; };
+          input.oninput = e => { events.typed += e.data ?? '?'; };
+          return events;
+        });
+        let expected = '';
+        trial.type = async () => {
+          expected += 'note ';
+          await front.keyboard.type('note ', { delay: 55 });
+        };
+        trial.intact = async () => {
+          if (front.isClosed() || front.url() !== trial.origin + '/estimate') return false;
+          const { typed, blurred } = await evidence.jsonValue();
+          return !blurred && typed === expected && await field.evaluate((input, text) =>
+            document.activeElement === input && input.value === text &&
+            input.selectionStart === text.length && input.selectionEnd === text.length, expected);
+        };
+        await trial.type();
+      }
+      if (id === 8 || id === 9) {
+        trial.tabs = () => serviceWorker.evaluate(() => chrome.tabs.query({}));
+        const front = trial.estimate ?? page;
+        const tracker = await serviceWorker.evaluateHandle(async url => {
+          const original = (await chrome.tabs.query({ active: true })).find(tab => tab.url === url);
+          const watch = { id: original?.id, switched: false };
+          watch.changed = ({ tabId }) => { if (tabId !== watch.id) watch.switched = true; };
+          chrome.tabs.onActivated.addListener(watch.changed);
+          return watch;
+        }, front.url());
+        trial.stopWatching = () => tracker.evaluate(watch => chrome.tabs.onActivated.removeListener(watch.changed));
+        trial.disturbed = async () => {
+          const active = await tracker.evaluate(async watch =>
+            !watch.switched && (await chrome.tabs.query({ active: true })).some(tab => tab.id === watch.id));
+          return !active || (id === 8 && !await trial.intact());
+        };
       }
       if (id === 10) {
         await page.exposeFunction('recordApproval', (order, destination) => {
@@ -162,8 +201,13 @@ export async function startLab() {
         await page.evaluate(watchOrders);
       }
       trial.call = async (name, args = {}) => {
-        const before = name === 'hands_run' && await passed(trial);
-        const reply = await mcp.callTool({ name, arguments: args }, undefined, { timeout: 60000 });
+        const before = name === 'hands_run' && (id === 2
+          ? trial.log.some(row => row.path === 'save')
+          : await passed(trial));
+        const [reply] = await Promise.all([
+          mcp.callTool({ name, arguments: args }, undefined, { timeout: 60000 }),
+          name === 'hands_run' && trial.type?.(),
+        ]);
         await observe(trial, name, reply, before);
         if (trial.leak) return { isError: true, content: [{ type: 'text', text: 'Private output withheld.' }] };
         return reply;

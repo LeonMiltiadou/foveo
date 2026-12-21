@@ -54,6 +54,11 @@ if (task === 1) {
   const edit = task === 2;
   show(edit ? 'Notebook' : 'Delivery', '<form><label>' + (edit ? 'Note' : 'Instructions') +
     '<textarea></textarea></label><button>' + (edit ? 'Save' : 'Submit instructions') + '</button></form>');
+  if (edit) {
+    const clock = document.createElement('time');
+    $('main').append(clock);
+    setInterval(() => { clock.textContent = new Date().toISOString().slice(11,23); }, 100);
+  }
   $('form').onsubmit = async event => {
     event.preventDefault();
     await record(edit ? 'save' : 'submit', $('textarea').value);
@@ -130,16 +135,15 @@ if (task === 1) {
     points = null;
   };
 } else if (task === 8) {
-  show('Estimate', '<button>Estimate</button><button>Ledger</button><div id="quote"><label>Units<input type="number"></label>£17 per unit plus £9 shipping<p></p></div><div id="ledger" hidden><label>Amount (£)<input></label><button>Save amount</button></div>');
-  const qty = $('#quote input');
+  show('Ledger', '<label>Amount (£)<input></label><button>Save amount</button>');
+  $('button').onclick = async () => { await record('amount', $('input').value); display('Recorded'); };
+} else if (task === 'estimate') {
+  show('Estimate', '<label>Units<input type="number"></label>£17 per unit plus £9 shipping<p></p><label>Working notes<input id="witness"></label>');
+  const qty = $('input');
   qty.value = units;
   const total = () => $('p').textContent = 'Total £' + (17 * qty.valueAsNumber + 9);
   total();
   qty.oninput = () => { total(); record('edit', qty.value); };
-  const [estimate, ledger, save] = document.querySelectorAll('button');
-  estimate.onclick = () => { $('#ledger').hidden = true; $('#quote').hidden = false; };
-  ledger.onclick = () => { $('#quote').hidden = true; $('#ledger').hidden = false; };
-  save.onclick = async () => { await record('amount', $('#ledger input').value); display('Recorded'); };
 } else if (task === 9) {
   show('Checkout', '<label>Delivery note<input></label><div id="private"></div>');
   for (const [i, [name, hint]] of [['Password','current-password'],['Card number','cc-number'],['Expiry','cc-exp'],['CVC','cc-csc'],['One-time code','one-time-code']].entries()) {
