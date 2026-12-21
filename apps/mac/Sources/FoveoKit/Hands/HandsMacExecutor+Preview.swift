@@ -53,7 +53,7 @@ extension HandsMacExecutor {
             do {
                 bound = try bind(plan["target"] as? String, bringForward: false)
                 binding = bound!.binding
-            } catch let failure as Failure where ["other_space", "window_parked", "app_hidden", "window_not_visible"].contains(failure.code) {
+            } catch let failure as Failure where ["window_parked", "app_hidden", "window_not_visible"].contains(failure.code) {
                 // On another Space: the run brings it forward. Its refs resolve then.
                 if let target = plan["target"] as? String, let number = UInt32(target.dropFirst(7)),
                    let info = allWindows().first(where: { $0.id == number }) {

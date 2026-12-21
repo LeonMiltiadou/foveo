@@ -150,7 +150,7 @@ extension HandsMacExecutor {
 
     /// The outline's lines for one subtree, each indented under its nearest listed ancestor. `skip` leaves a
     /// node and everything under it out (it is shown elsewhere).
-    func lines(_ root: AXUIElement, want: String?, full: Bool, budget: TimeInterval, state: OutlineState,
+    private func lines(_ root: AXUIElement, want: String?, full: Bool, budget: TimeInterval, state: OutlineState,
                        prioritizing focus: AXUIElement? = nil, skip: (HandsNode, Int) -> Bool = { _, _ in false }) -> (lines: [String], partial: Bool) {
         /// Each listed line, with what a compact look needs to leave it out.
         struct Entry { let text: String; let key: HandsRefs.AXElementKey; let droppable: Bool }

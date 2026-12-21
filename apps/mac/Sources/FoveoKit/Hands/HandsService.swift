@@ -65,7 +65,6 @@ final class HandsService {
             back: { executor.backPressed() },
             holdNewPlans: { executor.holdNewPlans($0) },
             showTucked: { executor.showTucked() },
-            switchSpace: { executor.switchSpacePressed() },
             hover: { [weak session] in session?.report(.hover($0)) }
         )
     }

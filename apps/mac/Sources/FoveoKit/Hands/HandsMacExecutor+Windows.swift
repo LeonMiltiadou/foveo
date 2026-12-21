@@ -14,7 +14,6 @@ extension HandsMacExecutor {
     /// Every window an agent may name: the window server's list, without the ones Foveo saw close, plus the
     /// session's windows it tucked away (a hidden app's windows are otherwise left out).
     func allWindows() -> [HandsWindows.Info] {
-        desktop.reconcilePendingMoves()
         var list = HandsWindows.list().filter { !desktop.isTombstone($0.id) }
         let tucked = desktop.parked.filter { window in !list.contains { $0.id == window.id } }
         guard !tucked.isEmpty else { return list }
@@ -103,8 +102,8 @@ extension HandsMacExecutor {
                                       title: info.title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
         // A window the session tucked away comes back before anything else (a preview never moves anything).
         let parked = desktop.window(info.id).flatMap { $0.pid == info.pid && $0.tidy ? $0 : nil }
-        if reading, !bringForward, let state = parked?.parked, !info.onScreen {
-            throw Failure(code: state == .space ? "other_space" : "window_parked")
+        if reading, !bringForward, parked?.parked != nil, !info.onScreen {
+            throw Failure(code: "window_parked")
         }
         let minimized = parked?.parked == .minimized ? parked?.minimizedElement : nil
         let needsRestore = !info.onScreen || minimized != nil
@@ -145,21 +144,10 @@ extension HandsMacExecutor {
             guard !info.onScreen else { throw Failure(code: "unsupported") }
             // WindowServer can briefly omit a browser during handback. An
             // inaccessible window alone does not establish a Space change.
-            guard parked?.parked == .space else {
-                if NSRunningApplication(processIdentifier: info.pid)?.isHidden == true {
-                    throw Failure(code: "app_hidden")
-                }
-                throw Failure(code: "window_not_visible")
+            if NSRunningApplication(processIdentifier: info.pid)?.isHidden == true {
+                throw Failure(code: "app_hidden")
             }
-            if activated || (bringForward && liveInput) {
-                let here = HandsWindows.list().contains { $0.pid == info.pid && $0.onScreen && $0.id != info.id }
-                // macOS kept the app on this desktop: the person can go to the other one from the bar.
-                if here {
-                    stateLock.withLock { otherSpacePid = info.pid }
-                    report(.otherSpace(app: NSRunningApplication(processIdentifier: info.pid)?.localizedName ?? info.app))
-                }
-            }
-            throw Failure(code: "other_space")
+            throw Failure(code: "window_not_visible")
         }
         let app = NSRunningApplication(processIdentifier: info.pid)
         let currentBundle = app?.bundleIdentifier ?? ""
@@ -208,13 +196,10 @@ extension HandsMacExecutor {
             HandsSynthetic.lastActivation.value = HandsClockNs.now()
             if !restoreMinimized, let element {
                 // Select the exact document before activating a multi-window
-                // app. If that fails, only an exact window-manager focus is safe.
+                // app. Never raise an arbitrary sibling if selection fails.
                 let selected = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue) == .success
                     || HandsAX.focusedWindow(pid: pid).map { CFEqual($0, element) } == true
-                guard allowed() else { return false }
-                if !selected {
-                    guard desktop.spaces()?.focus(window, pid: pid, allowed: allowed) == true else { return false }
-                }
+                guard selected else { return false }
             }
             guard allowed() else { return false }
             NSRunningApplication(processIdentifier: pid)?.activate(options: [])
@@ -231,9 +216,6 @@ extension HandsMacExecutor {
                 guard allowed() else { return }
                 AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
             }
-        }
-        if liveInput, allowed(), !windowIsVisible(window, pid: pid) {
-            _ = desktop.spaces()?.focus(window, pid: pid, allowed: allowed)
         }
         let end = Date().addingTimeInterval(1.5)
         while Date() < end && allowed() {

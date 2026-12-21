@@ -6,7 +6,7 @@ import ApplicationServices
 /// own window the agent worked in, or one the person took back. Borrowed windows are never tucked away.
 struct HandsAgentWindow: Equatable {
     enum Origin: String, Equatable { case opened, launched, borrowed }
-    enum Parked: String, Equatable { case hidden, minimized, space }
+    enum Parked: String, Equatable { case hidden, minimized }
 
     let id: CGWindowID
     let pid: pid_t
@@ -15,8 +15,6 @@ struct HandsAgentWindow: Equatable {
     /// Monotonic seconds: the least recently used window is tucked away first.
     var lastUsed: TimeInterval
     var parked: Parked?
-    /// An issued move without a reply. Only move it back from that exact Space.
-    var pendingSpace: Int?
     /// Some apps stop enumerating a minimized window. Keep its exact AX object
     /// only until it is restored, adopted, closed or the session ends.
     var minimizedElement: AXUIElement?
@@ -45,7 +43,7 @@ struct HandsDesktopSettings: Equatable {
     var tidy = true
     /// Agent windows on screen per display; 0 is no limit.
     var maxVisible = 2
-    /// "auto": use a spare desktop when available, then hide or minimize. "minimize": always minimize.
+    /// "auto": hide a single-window app or minimize one window. "minimize": always minimize.
     var park = "auto"
     /// "leave" or "hide": what a session's end does with its windows.
     var onEnd = "leave"
@@ -77,7 +75,7 @@ protocol HandsDesktopSystem: AnyObject {
 }
 
 /// Tidy desktop: the windows this session opened, so at most N of them show on each display at once. The
-/// least recently used ones go to an available desktop or are hidden or minimized. Only windows the
+/// least recently used ones are hidden or minimized. Only windows the
 /// session opened are eligible. The registry lasts for one session.
 final class HandsDesktop: @unchecked Sendable {
     private let lock = NSLock()
@@ -85,7 +83,6 @@ final class HandsDesktop: @unchecked Sendable {
     /// Windows confirmed closed during this session are no longer offered.
     private var tombstones = Set<CGWindowID>()
     let system: HandsDesktopSystem
-    var spaces: () -> HandsSpaces? = { nil }
     var allowed: () -> Bool = { true }
     var settings: () -> HandsDesktopSettings = { HandsDesktopSettings() }
     var onTuckedChange: () -> Void = {}
@@ -139,7 +136,6 @@ final class HandsDesktop: @unchecked Sendable {
         updateRegistry {
             for (id, window) in registry where window.pid == pid && window.parked != .minimized {
                 registry[id]?.origin = .borrowed
-                registry[id]?.pendingSpace = nil
                 registry[id]?.parked = nil
             }
         }
@@ -150,7 +146,6 @@ final class HandsDesktop: @unchecked Sendable {
         updateRegistry {
             registry[id]?.origin = .borrowed
             registry[id]?.parked = nil
-            registry[id]?.pendingSpace = nil
             registry[id]?.minimizedElement = nil
         }
     }
@@ -159,26 +154,9 @@ final class HandsDesktop: @unchecked Sendable {
     func reconcile(_ live: [HandsDesktopWindow]) {
         guard !live.isEmpty else { return }
         let owners = Dictionary(live.map { ($0.id, $0.pid) }, uniquingKeysWith: { a, _ in a })
-        var moved = [CGWindowID]()
         updateRegistry {
             registry = registry.filter { owners[$0.key] == $0.value.pid }
-            for row in live {
-                guard let entry = registry[row.id], entry.pid == row.pid, entry.tidy else { continue }
-                if row.onScreen, entry.parked == .space {
-                    // A manual switch can reveal an entire desktop at once.
-                    registry[row.id]?.parked = nil
-                    registry[row.id]?.pendingSpace = nil
-                } else if !row.onScreen, entry.pendingSpace != nil, entry.parked == nil {
-                    registry[row.id]?.parked = .space
-                    moved.append(row.id)
-                }
-            }
         }
-        for id in moved { onParked(id, "space") }
-    }
-
-    func reconcilePendingMoves() {
-        if all.contains(where: { $0.pendingSpace != nil && $0.parked == nil }) { reconcile(system.windows()) }
     }
 
     /// The front on-screen window under a point, if it is the session's.
@@ -268,21 +246,16 @@ final class HandsDesktop: @unchecked Sendable {
         var tried = keep
         // A non-minimizable window must not exempt all later candidates. Try each
         // at most once and debit only moves that the desktop actually confirmed.
-        var manager: HandsSpaces?
         while allowed() {
             let chosen = Self.toPark(windows, live: live, displays: displays, maxVisible: settings.maxVisible,
                                      keep: tried, busy: { [system] in system.busy($0) })
             guard !chosen.isEmpty else { break }
-            if tried == keep && settings.park == "auto" { manager = spaces() }
             for window in chosen {
                 guard allowed() else { return out }
                 tried.insert(window.id)
-                if let how = park(window, mode: settings.park, manager: manager, limit: settings.maxVisible, allowed: allowed) {
+                if let how = park(window, mode: settings.park, allowed: allowed) {
                     out.append((window.id, how))
                     windows.removeAll { $0.id == window.id }
-                } else if self.window(window.id)?.pendingSpace != nil {
-                    // Do not spend another slot while this move is unsettled.
-                    return out
                 } else if !system.windows().contains(where: { $0.id == window.id && $0.pid == window.pid && $0.onScreen }) {
                     // A late or ambiguous result may already have freed a slot.
                     // Never choose a second window based on the stale count.
@@ -293,8 +266,7 @@ final class HandsDesktop: @unchecked Sendable {
         return out
     }
 
-    private func park(_ candidate: HandsAgentWindow, mode: String, manager: HandsSpaces? = nil, limit: Int = 0,
-                      allowed: () -> Bool) -> HandsAgentWindow.Parked? {
+    private func park(_ candidate: HandsAgentWindow, mode: String, allowed: () -> Bool) -> HandsAgentWindow.Parked? {
         func eligible() -> Bool {
             guard allowed(), !system.busy(candidate),
                   system.windows().contains(where: { $0.id == candidate.id && $0.pid == candidate.pid && $0.onScreen }),
@@ -305,44 +277,15 @@ final class HandsDesktop: @unchecked Sendable {
         guard eligible() else { return nil }
         let how: HandsAgentWindow.Parked
         var parked = candidate
-        let move: HandsSpaces.Move?
-        if let destination = candidate.pendingSpace {
-            // Reconcile an earlier timeout without repeating the command. Only
-            // a confirmed failure on the visible desktop allows a fallback.
-            guard let manager else { return nil }
-            move = manager.resolve(candidate, destination: destination)
+        if Self.how(candidate, mode: mode, registry: all, live: system.windows()) == .hidden,
+           eligible(), system.hide(pid: candidate.pid) {
+            how = .hidden
         } else {
-            move = manager?.move(candidate, away: true, owned: Set(all.filter(\.tidy).map(\.id)), limit: limit, allowed: eligible)
-        }
-        switch move {
-        case .arrived:
-            how = .space
-        case .pending(let destination):
-            // A lost reply is not permission to hide or minimize. The window
-            // server can still confirm a departure, now or on a later read.
-            let saved = lock.withLock {
-                guard let current = registry[candidate.id], current.pid == candidate.pid, current.tidy,
-                      current.lastUsed == candidate.lastUsed, current.parked == nil else { return false }
-                registry[candidate.id]?.pendingSpace = destination
-                return true
-            }
-            guard saved else { return nil }
-            reconcilePendingMoves()
-            return window(candidate.id)?.parked
-        case .unavailable, nil:
-            // Recheck after any manager call before a fallback.
-            guard eligible() else { return nil }
-            if Self.how(candidate, mode: mode, registry: all, live: system.windows()) == .hidden,
-               system.hide(pid: candidate.pid) {
-                how = .hidden
-            } else {
-                guard eligible(), system.minimize(&parked) else { return nil }
-                how = .minimized
-            }
+            guard eligible(), system.minimize(&parked) else { return nil }
+            how = .minimized
         }
         let recorded = updateRegistry {
             guard registry[candidate.id]?.pid == candidate.pid, registry[candidate.id]?.tidy == true else { return false }
-            registry[candidate.id]?.pendingSpace = nil
             registry[candidate.id]?.parked = how
             registry[candidate.id]?.minimizedElement = parked.minimizedElement
             return true
@@ -390,11 +333,6 @@ final class HandsDesktop: @unchecked Sendable {
             guard system.unhide(pid: window.pid) else { return false }
         case .minimized:
             guard system.restore(window) else { return false }
-        case .space:
-            if !visible() {
-                let result = spaces()?.move(window, away: false, owned: [], limit: 0, allowed: eligible)
-                guard result == .arrived || visible() else { return false }
-            }
         }
         // A verified restore can leave the window on its original Space.
         // Activate only after reservation and keep Show until it actually appears.
@@ -407,7 +345,6 @@ final class HandsDesktop: @unchecked Sendable {
         let changed = updateRegistry {
             guard registry[id]?.parked != nil else { return false }
             registry[id]?.parked = nil
-            registry[id]?.pendingSpace = nil
             registry[id]?.minimizedElement = nil
             return true
         }
@@ -417,7 +354,6 @@ final class HandsDesktop: @unchecked Sendable {
     /// The bar's Show: every tucked-away window comes back.
     @discardableResult
     func showAll() -> Int {
-        reconcilePendingMoves()
         let tucked = parked
         return tucked.filter { unpark($0.id) }.count
     }
@@ -443,8 +379,8 @@ final class HandsDesktop: @unchecked Sendable {
     }
 }
 
+/// Nothing here closes a window.
 /// The real desktop: the window server's list, Accessibility for minimizing, and NSRunningApplication for hiding.
-/// Optional Space placement is handled separately by HandsSpaces. Nothing here closes a window.
 final class HandsDesktopMac: HandsDesktopSystem {
     func windows() -> [HandsDesktopWindow] {
         HandsWindows.rows(CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)).compactMap { row in

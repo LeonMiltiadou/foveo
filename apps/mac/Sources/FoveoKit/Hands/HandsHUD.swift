@@ -12,7 +12,6 @@ struct HandsPillActions {
     var back: () -> Void = {}
     var holdNewPlans: (Bool) -> Void = { _ in }
     var showTucked: () -> Void = {}
-    var switchSpace: () -> Void = {}
     var hover: (Bool) -> Void = { _ in }
 }
 
@@ -105,10 +104,6 @@ struct HandsBarView: View {
                         Label("\(snapshot.tucked)", systemImage: "macwindow.on.rectangle")
                     }.buttonStyle(.plain).font(.system(size: 12)).help("Show \(snapshot.tucked) tucked windows")
                         .accessibilityLabel("Show \(snapshot.tucked) tucked windows")
-                }
-                if let app = snapshot.otherSpace {
-                    Button(action: actions.switchSpace) { Image(systemName: "rectangle.2.swap") }
-                        .buttonStyle(.plain).help("Switch to \(app) on another desktop")
                 }
                 if let back = snapshot.backTo {
                     Button(action: actions.back) { Image(systemName: "arrow.uturn.backward") }

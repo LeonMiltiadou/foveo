@@ -374,9 +374,8 @@ import Testing
         #expect(HandsDesktop.how(own, mode: "auto", registry: [own], live: []) == .minimized)
     }
 
-    /// Exercise the executor's registry, window manager messages and end-session command
-    /// together, without requiring a local window manager or moving a real window.
-    @MainActor @Test func fiveManagedWindowsShareExistingDesktopsAndLeavePersonalWindowsAlone() async throws {
+    /// Show, reserve and end a session without touching the actual desktop.
+    @MainActor @Test func fiveManagedWindowsLeavePersonalWindowsAlone() async throws {
         let system = FakeDesktop()
         let executor = HandsMacExecutor(liveInput: false, desktop: system)
         let sink = HandsLabHarness.Sink()
@@ -391,77 +390,36 @@ import Testing
                 DispatchQueue.main.async { continuation.resume(returning: session.snapshot.tucked) }
             }
         }
-        var missingReplies = false
-        var placements = [CGWindowID: Int]()
-        var moves = [CGWindowID]()
-        var peak = 0
-        func space(_ number: Int, _ ids: [CGWindowID], display: Int = 1, full: Bool = false) -> JSONObject {
-            ["id": number + 100, "index": number, "windows": ids, "display": display,
-             "is-visible": number == 1, "is-native-fullscreen": full]
-        }
-        let manager = HandsSpaces { args in
-            if missingReplies && args[0] == "query" { return nil }
-            if args[0] == "query" && args[1] == "--spaces" {
-                return try? JSONSerialization.data(withJSONObject: [
-                    space(1, placements.filter { $0.value == 1 }.map(\.key)),
-                    space(2, [99]), space(3, [], display: 2), space(4, [], full: true),
-                    space(5, placements.filter { $0.value == 5 }.map(\.key))
-                ])
-            }
-            if args[0] == "query", args[1] == "--windows", let id = UInt32(args.last!), let index = placements[id] {
-                return try? JSONSerialization.data(withJSONObject: [
-                    "id": id, "pid": 800 + id, "space": index, "is-sticky": false, "is-minimized": false,
-                    "is-hidden": false, "is-native-fullscreen": false
-                ] as JSONObject)
-            }
-            guard args.count == 4, args[0] == "window", let id = UInt32(args[1]), args[2] == "--space",
-                  let destination = Int(args[3]), [1, 5].contains(destination) else { return nil }
-            moves.append(id)
-            // A move takes effect but the manager stops answering until the next command.
-            if id == 1 && destination == 5 { missingReplies = true }
-            placements[id] = destination
-            system.live = system.live.map { $0.id == id ? HandsDesktopWindow(id: id, pid: $0.pid, bounds: $0.bounds, onScreen: destination == 1) : $0 }
-            peak = max(peak, system.live.filter { $0.onScreen && $0.id < 10 }.count)
-            return Data()
-        }
-        desktop.spaces = { manager }
         system.add(90, pid: 803)
         desktop.register(90, pid: 803, bundle: "sample", origin: .borrowed)
         for id in 1...5 as ClosedRange<CGWindowID> {
             system.add(id, pid: 800 + pid_t(id))
-            placements[id] = 1
             desktop.register(id, pid: 800 + pid_t(id), bundle: "sample", origin: .opened)
             desktop.enforce(keep: [id])
-            missingReplies = false
             if id == 3 {
                 #expect(await displayed() == 1)
-                #expect(desktop.showAll() == 1 && placements[1] == 1)
+                #expect(desktop.showAll() == 1 && system.live.first(where: { $0.id == 1 })?.onScreen == true)
                 #expect(await displayed() == 0)
                 // Show intentionally lifts the limit. Resume work in the other two.
                 desktop.used(2)
                 desktop.used(3)
-                moves.removeAll()
-                peak = 0
                 desktop.enforce(keep: [3])
-                missingReplies = false
             }
         }
         #expect(await displayed() == 3)
-        #expect(moves == [1, 2] && desktop.tuckedCount == 3)
-        // The only suitable Space is full. A personal sibling prevents hiding the app.
-        #expect(system.minimized == [3] && system.hidden.isEmpty)
+        // A personal sibling prevents hiding the app.
+        #expect(system.minimized == [3] && system.hidden == [801, 801, 802])
         system.sheets = [4, 5]
         var activated = [CGWindowID]()
         let blocked = desktop.unpark(1, reserve: true) { activated.append($0.id); return true }
         #expect(!blocked && activated.isEmpty)
-        #expect(moves == [1, 2] && desktop.tuckedCount == 3)
         system.sheets = []
         // The app acknowledges the hide before the desktop frees its slot.
         // A premature move back would briefly show three managed windows.
         system.hideDelay = 8
         #expect(desktop.unpark(1, reserve: true))
-        #expect(system.hidden == [804] && peak == 2)
-        #expect(moves == [1, 2, 1])
+        #expect(system.hidden.last == 804 && system.hideDelay == 0)
+        #expect(system.live.filter { $0.onScreen && $0.id < 10 }.map(\.id).sorted() == [1, 5])
         // The person reveals a tucked window and clicks in it, then activates
         // another hidden app. No further work command should be needed to refresh Show.
         system.live = system.live.map { $0.id == 2 ? HandsDesktopWindow(id: 2, pid: 802, bounds: CGRect(x: 900, y: 100, width: 400, height: 400), onScreen: true) : $0 }
@@ -485,7 +443,7 @@ import Testing
         executor.receive(["id": "end", "kind": "session", "op": "end", "tidy": "hide"])
         let end = try await sink.next()
         #expect(end.string("state") == "ended" && end["hidden"] as? Int == 2)
-        #expect(system.hidden == [804, 801] && system.minimized == [3, 3] && desktop.all.isEmpty)
+        #expect(system.hidden == [801, 801, 802, 804, 801] && system.minimized == [3, 3] && desktop.all.isEmpty)
         #expect(system.live.filter(\.onScreen).map(\.id).sorted() == [2, 4, 5, 90])
         withExtendedLifetime(sink) {}
     }
@@ -633,7 +591,6 @@ enum HandsBarProofs {
             }, false),
             ("paused", with { $0.state = .paused; $0.pausedByYou = true; $0.detail = "Resume when you are ready." }, false),
             ("handback", with { $0.state = .paused; $0.handback = true; $0.detail = "Foveo does not type passwords." }, false),
-            ("other-space", with { $0.state = .thinking; $0.otherSpace = "Pages" }, false),
             ("ended", with { $0.state = .ended }, false),
         ]
     }

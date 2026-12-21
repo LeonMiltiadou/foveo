@@ -63,7 +63,6 @@ extension HandsMacExecutor {
         "app_declined": "The person did not allow Foveo to use this app.",
         "no_window": "That step needs a window. Open an app first, or pass a window: target from hands_status.",
         "window_parked": "The window is still tucked away. Check the desktop limit and open dialogs, or ask the person to use Show.",
-        "other_space": "Hands parked this window on another Space. Use Show to bring it back before reading it.",
         "app_hidden": "The app is hidden. Show the app before looking at this window.",
         "window_not_visible": "The window is not visible. It may be minimized, on another Space or still switching. Check hands_status before continuing.",
         "password_manager": "Hands never drives a password manager or Keychain Access. The person uses it.",

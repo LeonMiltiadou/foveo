@@ -84,8 +84,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     var labWindowFocus = false
     /// What the bar last said, for the hub's session commands.
     private var sessionMirror: JSONObject = ["state": "off"]
-    /// The app whose window stayed on another desktop, for the bar's "Switch to it".
-    var otherSpacePid: pid_t?
     /// The last open: whether its app was launched by it, and the windows there before it.
     var openedFresh = [pid_t: Bool]()
     var openedBefore = Set<CGWindowID>()
@@ -175,7 +173,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         takeover = HandsTakeover(gate: gate)
         opener = .workspace(live: liveInput)
         self.desktop = HandsDesktop(system: desktop)
-        if liveInput && desktop is HandsDesktopMac { self.desktop.spaces = HandsSpaces.running }
         self.desktop.allowed = { [weak self] in self?.gate.isRunning == true }
         self.desktop.settings = { [weak self] in HandsDesktopSettings(policy: self?.policy ?? [:]) }
         self.desktop.onTuckedChange = { [weak self] in
@@ -325,15 +322,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
     }
 
-    /// The bar's "Switch to it": macOS keeps that window on another desktop, so Mission Control opens for the
-    /// person to go there. This action does not move the window.
-    func switchSpacePressed() {
-        stateLock.withLock { otherSpacePid = nil }
-        report(.otherSpace(app: nil))
-        guard liveInput else { return }
-        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mission Control.app"))
-    }
-
     // MARK: Session
 
     /// Tells the bar. The person's End holds agents back at the hub, which refuses their work and wakes no bar;
@@ -406,7 +394,6 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             sessionBackTo = nil
             capturedOrigin = false
             sessionWork = nil
-            otherSpacePid = nil
             mayReturn = false
             return saved
         }

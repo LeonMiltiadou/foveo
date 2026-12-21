@@ -377,7 +377,7 @@ struct HandsSettingsView: View {
             }
             .disabled(!desktop.tidy)
             SettingsRow("Tuck extra windows away by", detail: desktop.park == "auto"
-                        ? "An available desktop with yabai, otherwise hide or minimize"
+                        ? "Hide a single-window app or minimize the extra window"
                         : "Minimizing them to the Dock") {
                 Picker("Tuck extra windows away by", selection: Binding(get: { desktop.park }, set: { value in model.setDesktop { $0.park = value } })) {
                     Text("Automatic").tag("auto")
