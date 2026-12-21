@@ -1,4 +1,4 @@
-import { HANDS_OFF, handsReply, recoveryHint, RELOAD_HANDS } from '../shared/handsRecovery';
+import { eyesRecoveryHint, HANDS_OFF, handsReply, recoveryHint, RELOAD_HANDS, versionMismatchHint } from '../shared/handsRecovery';
 import { agentName } from '../shared/agentName';
 import { getEditorInstallLinks, isMacOS } from '../shared/install';
 import { parseServerUrl } from '../shared/url';
@@ -26,6 +26,13 @@ const current = document.getElementById('current')!;
 const currentName = document.getElementById('current-name')!;
 const currentSub = document.getElementById('current-sub')!;
 const disconnectBtn = document.getElementById('disconnect-btn') as HTMLButtonElement;
+const readinessBar = document.getElementById('readiness-bar')!;
+const stateConfigured = document.getElementById('state-configured')!;
+const stateAgent = document.getElementById('state-agent')!;
+const stateBrowser = document.getElementById('state-browser')!;
+const stateSample = document.getElementById('state-sample')!;
+const sampleBtn = document.getElementById('sample-btn') as HTMLButtonElement;
+const connectDiag = document.getElementById('connect-diag')!;
 const setupCopy = document.getElementById('setup-copy')!;
 const optMac = document.getElementById('opt-mac') as HTMLDetailsElement;
 const optCli = document.getElementById('opt-cli') as HTMLDetailsElement;
@@ -49,9 +56,11 @@ const handsLive = document.getElementById('hands-live')!;
 const handsLiveText = document.getElementById('hands-live-text')!;
 const handsLiveSwitch = document.getElementById('hands-live-switch') as HTMLInputElement;
 const handsStop = document.getElementById('hands-stop') as HTMLButtonElement;
-interface HandsView { enabled: boolean; connected: boolean; hubOff?: boolean; error?: string; plan?: { intent: string; step: number; total: number; mode: string } }
+interface HandsView { enabled: boolean; connected: boolean; serverUrl?: string; hubOff?: boolean; error?: string; plan?: { intent: string; step: number; total: number; mode: string } }
 let hands: HandsView | undefined;
+let lastHealth: BridgeHealthResult | undefined;
 let lastStatus: BridgeHealthResult['status'] | undefined;
+const extensionVersion = chrome.runtime.getManifest().version;
 let settingsSource: HTMLButtonElement | undefined;
 let healthRequest = 0;
 let checkingHealth = false;
@@ -218,6 +227,7 @@ function renderReceipts(rows: Receipt[]) {
 
 function syncView(): void {
   const connected = lastStatus === 'connected';
+  const configured = lastStatus === 'connected' || lastStatus === 'offline' || lastStatus === 'unauthorized';
   const inConfig = Boolean(settingsSource);
   app.classList.toggle('is-settings', inConfig);
   brand.hidden = inConfig;
@@ -227,11 +237,42 @@ function syncView(): void {
   mainView.hidden = inConfig;
   configSection.hidden = !inConfig;
   foot.hidden = inConfig;
-  current.hidden = !connected;
+  // Keep Eyes destination visible even when offline or unauthorized so users see which Hub is configured.
+  current.hidden = !configured;
+  // Show the truthful 4-state readiness strip whenever Eyes or Hands is configured/active.
+  const hasAnyGrant = configured || Boolean(hands?.enabled);
+  readinessBar.hidden = !hasAnyGrant;
+  sampleBtn.hidden = !connected && !hands?.connected;
   // A notice (such as an Off the hub has not heard yet) stays in view even while the hub is unreachable.
-  handsBox.hidden = !hands || (!connected && !hands.enabled && !hands.error);
+  handsBox.hidden = !hands || (!configured && !hands.enabled && !hands.error);
   handsNote.hidden = handsBox.hidden || !handsNote.textContent;
+  connectDiag.hidden = !hasAnyGrant || !connectDiag.textContent;
   setupCopy.textContent = connected ? 'Add another agent' : 'Copy works without an agent. Connect one to send pins directly.';
+  renderReadiness();
+}
+
+function renderReadiness(): void {
+  const eyesConfigured = lastStatus === 'connected' || lastStatus === 'offline' || lastStatus === 'unauthorized';
+  const configured = eyesConfigured || Boolean(hands?.enabled);
+  const agentConnected = lastStatus === 'connected' && Boolean(lastHealth?.clients?.length);
+  const browserConnected = lastStatus === 'connected' || Boolean(hands?.connected);
+  const samplePassed = Boolean(lastHealth?.samplePassedAt);
+
+  stateConfigured.className = `rpill${configured ? ' is-ok' : ''}`;
+  stateConfigured.title = configured ? 'Hub configured in this browser profile' : 'Not configured yet';
+
+  stateAgent.className = `rpill${agentConnected ? ' is-ok' : ''}`;
+  stateAgent.title = agentConnected
+    ? `Live agent connected: ${lastHealth!.clients!.map(agentName).join(', ')}`
+    : 'No live MCP agent connected to this Hub yet';
+
+  stateBrowser.className = `rpill${browserConnected ? ' is-ok' : ''}`;
+  stateBrowser.title = browserConnected
+    ? 'Browser verified against Hub'
+    : 'Browser not connected to Hub';
+
+  stateSample.className = `rpill${samplePassed ? ' is-passed' : ''}`;
+  stateSample.title = samplePassed ? 'Local sample verification passed' : 'Run Test sample to verify end-to-end';
 }
 
 function openSettings(source = settingsBtn): void {
@@ -285,8 +326,10 @@ function renderHint(): void {
 }
 
 function renderHealth(health?: BridgeHealthResult): void {
+  lastHealth = health;
   const status = health?.status;
   const connected = health?.status === 'connected';
+  const configured = status === 'connected' || status === 'offline' || status === 'unauthorized';
   connectedUrl = connected ? health.serverUrl : undefined;
   if (method === 'connected' || method === 'tailscale') {
     setMethod(connectedUrl === parseServerUrl(serverUrlInput.value) ? 'connected' : 'tailscale');
@@ -307,12 +350,30 @@ function renderHealth(health?: BridgeHealthResult): void {
   } else {
     footText.textContent = connected ? 'Hub ready. Open your agent to receive pins.' : 'No account, no upload. Runs on this device.';
   }
-  if (connected) {
+  if (configured && health) {
     let host = health.serverUrl;
     try { host = new URL(health.serverUrl).host; } catch { /* keep the raw URL */ }
-    currentName.textContent = agents.length ? agents.join(', ') : 'Foveo hub';
-    currentSub.textContent = `Connected through ${host}`;
+    currentName.replaceChildren();
+    if (connected && agents.length) {
+      currentName.append(`Eyes · ${agents.join(', ')}`);
+    } else {
+      const badge = document.createElement('span');
+      badge.className = 'rec soft';
+      badge.textContent = 'Captures';
+      currentName.append('Eyes ', badge);
+    }
+    currentSub.textContent = connected
+      ? `Connected to ${host}${health.hubVersion ? ` (v${health.hubVersion})` : ''}`
+      : status === 'offline'
+        ? `Hub offline at ${host}`
+        : `Token mismatch at ${host}`;
   }
+
+  const mismatch = connected ? versionMismatchHint(extensionVersion, health?.hubVersion) : undefined;
+  const eyesHint = (status === 'offline' || status === 'unauthorized') && health
+    ? eyesRecoveryHint(status, health.serverUrl)
+    : undefined;
+  connectDiag.textContent = mismatch ?? eyesHint ?? '';
 
   lastStatus = status;
   renderHint();
@@ -406,6 +467,25 @@ handsLiveSwitch.addEventListener('change', () => void setHands(handsLiveSwitch.c
 handsStop.addEventListener('click', async () => {
   await chrome.runtime.sendMessage({ type: 'HANDS_STOP' });
   await refreshHands();
+});
+sampleBtn.addEventListener('click', async () => {
+  sampleBtn.disabled = true;
+  const previous = sampleBtn.textContent;
+  sampleBtn.textContent = 'Testing…';
+  try {
+    const res = (await chrome.runtime.sendMessage({ type: 'VERIFY_SAMPLE' })) as {
+      ok?: boolean;
+      error?: string;
+    } | undefined;
+    await refreshHealth();
+    if (res?.error) {
+      connectDiag.textContent = res.error;
+      connectDiag.hidden = false;
+    }
+  } finally {
+    sampleBtn.disabled = false;
+    sampleBtn.textContent = previous || 'Test';
+  }
 });
 
 // Poll separately and keep at most one outstanding Hands read. A pre-Hands

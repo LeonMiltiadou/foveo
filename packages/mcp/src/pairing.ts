@@ -370,6 +370,8 @@ export function renderPairingPageHtml(
       :is([data-state="waiting"], [data-state="connecting"]) .chip i { background: var(--coral); animation: breathe 1.4s ease-in-out infinite }
       [data-state="paired"] .chip { color: var(--emerald); border-color: color-mix(in srgb, var(--emerald) 30%, transparent); background: var(--emerald-soft) }
       [data-state="paired"] .chip i { background: var(--emerald) }
+      [data-state="partial"] .chip { color: var(--coral-hover); border-color: color-mix(in srgb, var(--coral) 35%, transparent); background: var(--coral-soft) }
+      [data-state="partial"] .chip i { background: var(--coral) }
       [data-state="error"] .chip i { background: var(--danger) }
       @keyframes breathe { 0%, 100% { box-shadow: 0 0 0 0 var(--coral-soft) } 50% { box-shadow: 0 0 0 5px transparent } }
       .route { display: flex; align-items: flex-start; justify-content: center; padding: 36px 28px 26px }
@@ -447,7 +449,18 @@ export function renderPairingPageHtml(
       .act { margin: 22px 24px 0 }
       .act > div, .retry { display: none }
       [data-state="paired"] .a-paired, [data-state="missing"] .a-missing { display: block; animation: rise .4s var(--ease) }
-      :is([data-state="missing"], [data-state="error"]) .retry { display: flex; animation: rise .4s var(--ease) }
+      :is([data-state="missing"], [data-state="error"], [data-state="partial"]) .retry { display: flex; animation: rise .4s var(--ease) }
+      .legs { display: none; margin: 18px 24px 0; border: 1px solid var(--border); border-radius: 14px; background: var(--bg); overflow: hidden; text-align: left }
+      [data-mode="connect"] .legs { display: block }
+      .leg { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 11px 14px }
+      .leg + .leg { border-top: 1px solid var(--border) }
+      .leg-main { flex: 1; min-width: 0 }
+      .leg-title { display: block; font-size: 13px; font-weight: 600; color: var(--ink) }
+      .leg-detail { display: block; margin-top: 2px; font-size: 12px; line-height: 1.4; color: var(--secondary) }
+      .leg-pill { flex: none; font: 600 11px/1 var(--mono); padding: 5px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--secondary); background: var(--surface) }
+      .leg[data-leg="ok"] .leg-pill { color: var(--emerald); border-color: color-mix(in srgb, var(--emerald) 35%, transparent); background: var(--emerald-soft) }
+      .leg[data-leg="error"] .leg-pill { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent) }
+      .sample-row { margin-top: 12px }
       @keyframes rise { from { opacity: 0; transform: translateY(4px) } }
       .cd { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--secondary); padding: 8px 14px 8px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg) }
       .cd svg { width: 22px; height: 22px; transform: rotate(-90deg) }
@@ -497,9 +510,26 @@ export function renderPairingPageHtml(
       </div>
       <h1 id="fvo-pair-title">Pairing with Chrome…</h1>
       <p id="fvo-pair-message" class="msg">Keep this tab open. It only takes a second.</p>
+      <div class="legs" id="fvo-pair-legs" aria-live="polite">
+        <div class="leg" id="fvo-leg-eyes" data-leg="pending">
+          <div class="leg-main">
+            <span class="leg-title">Sending captures (Eyes)</span>
+            <span class="leg-detail" id="fvo-leg-eyes-detail">Waiting to connect…</span>
+          </div>
+          <span class="leg-pill" id="fvo-leg-eyes-status">Pending</span>
+        </div>
+        <div class="leg" id="fvo-leg-hands" data-leg="pending">
+          <div class="leg-main">
+            <span class="leg-title">Allowing control (Hands)</span>
+            <span class="leg-detail" id="fvo-leg-hands-detail">Waiting to connect…</span>
+          </div>
+          <span class="leg-pill" id="fvo-leg-hands-status">Pending</span>
+        </div>
+      </div>
       <div class="act">
         <div class="a-paired">
           <span class="cd"><svg viewBox="0 0 22 22" aria-hidden="true"><circle class="trk" cx="11" cy="11" r="8"/><circle class="prog" cx="11" cy="11" r="8"/></svg><span id="fvo-pair-countdown">Closing tab in 3s…</span></span>
+          <div class="sample-row" id="fvo-pair-sample-row" hidden><a class="btn" id="fvo-pair-sample" href="/sample">Test on sample</a></div>
           <div><button type="button" class="linkbtn" id="fvo-pair-keep">Keep open</button></div>
         </div>
         <div class="a-missing" id="fvo-pair-help">
@@ -558,7 +588,7 @@ export function renderPairingPageHtml(
             root.setAttribute('data-state', 'missing');
             chip.textContent = 'Not found';
             title.textContent = 'Foveo isn’t in this Chrome yet';
-            message.textContent = 'Add the extension, come back to this tab, then retry. The link stays valid a few more minutes.';
+            message.textContent = 'Add the extension in this browser profile, come back to this tab, then retry. The link stays valid a few more minutes.';
           }
         }, 1500);
       })();
@@ -567,4 +597,127 @@ export function renderPairingPageHtml(
 </html>
 `;
   return source ? html : html.replaceAll('run this in the source folder<br>', 'run<br>');
+}
+
+export function renderSamplePageHtml(bridgeUrl: string): string {
+  const escapedUrl = bridgeUrl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return `<!doctype html>
+<html lang="en" data-foveo-sample="1">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Foveo Sample</title>
+    <style>
+      :root {
+        --coral: #E0523C;
+        --coral-hover: #CC4430;
+        --emerald: #2FA85A;
+        --emerald-soft: rgba(47,168,90,0.14);
+        --bg: #FAF9F7;
+        --surface: #FFFFFF;
+        --subtle: #F2F0EC;
+        --ink: #141416;
+        --secondary: #5C5C66;
+        --border: rgba(20,20,22,0.1);
+        --border-strong: rgba(20,20,22,0.18);
+        --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+        --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0D0D0F;
+          --surface: #151518;
+          --subtle: #1D1D22;
+          --ink: #F5F5F7;
+          --secondary: #9898A3;
+          --border: rgba(255,255,255,0.1);
+          --border-strong: rgba(255,255,255,0.18);
+        }
+      }
+      * { box-sizing: border-box }
+      html { color-scheme: light dark }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font-sans) }
+      .card { width: min(460px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 24px; box-shadow: 0 12px 32px rgba(20,20,22,0.1) }
+      .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px }
+      h1 { margin: 0; font-size: 20px; font-weight: 620; letter-spacing: -.02em }
+      .pill { font: 600 11px/1 var(--mono); padding: 5px 9px; border-radius: 999px; background: var(--subtle); color: var(--secondary); border: 1px solid var(--border) }
+      .pill.ok { background: var(--emerald-soft); color: var(--emerald); border-color: color-mix(in srgb, var(--emerald) 35%, transparent) }
+      .sub { margin: 0 0 18px; color: var(--secondary); font-size: 13px }
+      .field { margin-bottom: 12px }
+      label.lbl { display: block; font-size: 12px; font-weight: 500; color: var(--secondary); margin-bottom: 4px }
+      input[type="text"], input[type="email"], input[type="password"], select {
+        width: 100%; height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink); font: inherit;
+      }
+      .check { display: flex; align-items: center; gap: 8px; margin: 14px 0 16px; font-size: 13px }
+      .row { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+      button { height: 36px; padding: 0 16px; border: 0; border-radius: 9px; background: var(--coral); color: #fff; font: 600 13.5px var(--font-sans); cursor: pointer }
+      button:hover { background: var(--coral-hover) }
+      #sample-status { font-size: 13px; color: var(--secondary) }
+      #sample-status.saved { color: var(--emerald); font-weight: 600 }
+      .meta { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border); font: 11.5px var(--mono); color: var(--secondary) }
+    </style>
+  </head>
+  <body>
+    <main class="card" id="fvo-sample-root">
+      <div class="top">
+        <h1>Foveo Sample Form</h1>
+        <span class="pill" id="sample-pill">Harmless local sample</span>
+      </div>
+      <p class="sub">Try Pin Mode (Eyes) or let your agent fill and save this harmless form (Hands). Nothing leaves this computer.</p>
+      <form id="sample-form">
+        <div class="field">
+          <label class="lbl" for="sample-name">Full name</label>
+          <input id="sample-name" name="name" type="text" placeholder="Ada Lovelace" />
+        </div>
+        <div class="field">
+          <label class="lbl" for="sample-email">Email</label>
+          <input id="sample-email" name="email" type="email" placeholder="ada@example.com" />
+        </div>
+        <div class="field">
+          <label class="lbl" for="sample-plan">Plan</label>
+          <select id="sample-plan" name="plan">
+            <option value="Basic">Basic</option>
+            <option value="Pro">Pro</option>
+            <option value="Team">Team</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="lbl" for="sample-secret">Password (always masked)</label>
+          <input id="sample-secret" name="password" type="password" value="sample-masked-value" />
+        </div>
+        <label class="check">
+          <input id="sample-subscribe" type="checkbox" />
+          <span>Subscribe to updates</span>
+        </label>
+        <div class="row">
+          <span id="sample-status" role="status">Not saved yet</span>
+          <button id="sample-save" type="submit">Save sample</button>
+        </div>
+      </form>
+      <div class="meta">Local Hub: ${escapedUrl}</div>
+    </main>
+    <script>
+      (function () {
+        var form = document.getElementById('sample-form');
+        var nameInput = document.getElementById('sample-name');
+        var planSelect = document.getElementById('sample-plan');
+        var statusEl = document.getElementById('sample-status');
+        var pillEl = document.getElementById('sample-pill');
+        var saves = 0;
+        form.addEventListener('submit', function (event) {
+          event.preventDefault();
+          saves += 1;
+          var who = (nameInput.value || '').trim();
+          statusEl.textContent = who ? 'Saved for ' + who + ' (' + planSelect.value + ')' : 'Sample saved (' + planSelect.value + ')';
+          statusEl.classList.add('saved');
+          pillEl.textContent = 'Sample passed';
+          pillEl.classList.add('ok');
+          document.documentElement.dataset.foveoSampleSaved = String(saves);
+        });
+      })();
+    </script>
+  </body>
+</html>
+`;
 }

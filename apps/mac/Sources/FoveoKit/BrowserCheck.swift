@@ -66,6 +66,14 @@ enum BrowserStatus: Sendable, Equatable {
         }
     }
 
+    /// True only when the Hub observed live browser verification or a real delivered batch, never a minted-only link.
+    var isLive: Bool {
+        switch self {
+        case .verified, .sent: true
+        default: false
+        }
+    }
+
     func detail(_ destination: String) -> String {
         let verify = "Click Check to compare Hub addresses. If they match, send a test pin and look for it in AI Inbox."
         switch self {

@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import { SERVER_VERSION } from '../config.js';
 import type { PinStore } from '../store.js';
 import { SurfaceSchema, TokenCreateInputSchema, type Scope } from './generated.js';
 import { ALL_SCOPES, HandsError, type HandsHub, type Principal } from './hub.js';
@@ -103,7 +104,13 @@ function enroll(ctx: HandsRouteContext, tokens: HandsTokens, res: http.ServerRes
   }
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin');
-  send(res, 201, { ok: true, token: created.token, expires_at: created.expires_at, extension_id: extensionId });
+  send(res, 201, {
+    ok: true,
+    token: created.token,
+    expires_at: created.expires_at,
+    extension_id: extensionId,
+    version: SERVER_VERSION,
+  });
 }
 
 /** New work is admitted only if Hands is still on once the whole body has arrived. */

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { probeExistingBridge, requestPairCodeFromRunningBridge, requestPairNonceFromRunningBridge, startBridge, type BridgeHandle } from './bridge.js';
+import { probeExistingBridge, requestConnectLinkFromRunningBridge, requestPairCodeFromRunningBridge, requestPairNonceFromRunningBridge, startBridge, type BridgeHandle } from './bridge.js';
 import {
   BRIDGE_HOST,
   DEFAULT_PORT,
@@ -22,6 +22,7 @@ import { DEFAULT_CODE_TTL_MS, DEFAULT_PAIR_TTL_MS, isSourceCheckout, pairCommand
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Clients } from './clients.js';
+import { Devices } from './devices.js';
 import { createPinMcpServer, devicePairing, type PairDevice } from './server.js';
 import { PinStore } from './store.js';
 import { getFlagValues } from './args.js';
@@ -56,6 +57,8 @@ function printHelp(): void {
       '  --only <agents>                   Comma-separated list: claude-code,codex,gemini,antigravity,cursor,vscode,windsurf,claude-desktop,pi',
       '  --local                           Register this build (default in a source checkout)',
       '  --url <url>                       Bridge address for the Mac link (pair only, HTTPS or loopback)',
+      '  --hands                           Mint a local one-use Chrome Hands Connect link (pair only)',
+      '  --connect                         Mint a local unified Connect link with separate Eyes + Hands grants (pair only)',
       '  --no-open                         Print the pairing link without opening the browser',
       '  --no-skill                        Skip installing the foveo skill',
       '  --no-pair                         Configure agents only (skip browser pairing step)',
@@ -354,16 +357,66 @@ async function main(): Promise<void> {
     const paths = getRuntimePaths();
     const config = readValidConfig(paths.configPath);
     const running = Boolean(config && await probeExistingBridge(BRIDGE_HOST, port, config.token, 650));
-    const stats = new PinStore(paths.baseDir).getStats();
+    const store = new PinStore(paths.baseDir);
+    const stats = store.getStats();
     const agents = configuredAgents();
     const skills = installedSkills();
     const hubUrl = `http://${BRIDGE_HOST}:${port}`;
+    const handsPolicy = readPolicy(paths.baseDir).policy;
+    let liveClients: string[] = [];
+    let hubVersion: string | undefined;
+    let handsEnabled = handsPolicy.enabled;
+    let handsBrowserConnected = false;
+    let handsMacConnected = false;
+    let pairedBrowsers = 0;
+    try {
+      const devices = new Devices(store).list();
+      pairedBrowsers = devices.filter(d => d.lastUsedAt !== null).length;
+    } catch {
+      // ignore unreadable device store
+    }
+    if (running && config) {
+      try {
+        const res = await fetch(`${hubUrl}/health`, {
+          headers: { 'X-Foveo-Token': config.token },
+          redirect: 'error',
+          signal: AbortSignal.timeout(1200),
+        });
+        if (res.ok) {
+          const data = await res.json() as {
+            version?: string;
+            connectedClients?: Array<{ name?: string }>;
+            handsEnabled?: boolean;
+            handsBrowserConnected?: boolean;
+            handsMacConnected?: boolean;
+          };
+          hubVersion = typeof data.version === 'string' ? data.version : undefined;
+          if (Array.isArray(data.connectedClients)) {
+            liveClients = data.connectedClients.flatMap(c => (typeof c?.name === 'string' ? [c.name] : []));
+          }
+          if (typeof data.handsEnabled === 'boolean') handsEnabled = data.handsEnabled;
+          if (typeof data.handsBrowserConnected === 'boolean') handsBrowserConnected = data.handsBrowserConnected;
+          if (typeof data.handsMacConnected === 'boolean') handsMacConnected = data.handsMacConnected;
+        }
+      } catch {
+        // Keep status resilient if health times out
+      }
+    }
+    const readiness = {
+      configured: Boolean(config) && agents.length > 0,
+      agentConnected: running && liveClients.length > 0,
+      browserConnected: running && (pairedBrowsers > 0 || handsBrowserConnected),
+      samplePassed: false,
+    };
     if (args.includes('--json')) {
       process.stdout.write(JSON.stringify({
-        hub: { running, url: hubUrl },
-        pairing: { ready: Boolean(config) },
+        hub: { running, url: hubUrl, version: hubVersion ?? SERVER_VERSION },
+        pairing: { ready: Boolean(config), verifiedBrowsers: pairedBrowsers },
         agents,
+        connectedAgents: liveClients,
         skills,
+        hands: { enabled: handsEnabled, browserConnected: handsBrowserConnected, macConnected: handsMacConnected },
+        readiness,
         pins: { open: stats.openCount, openBatches: stats.openBatchCount },
       }, null, 2) + '\n');
       return;
@@ -373,13 +426,23 @@ async function main(): Promise<void> {
       `  ${ok ? p.emerald(SYMBOL.on) : warn ? p.coral(SYMBOL.off) : p.dim(SYMBOL.off)} ${pad(p.dim(label), 10)}${pad(p.bold(value), 14)}${p.dim(detail)}`;
     const next = !config ? 'run npx foveo init'
       : stats.openBatchCount ? 'ask your agent to “check my Foveo pins”'
+      : running ? `open ${hubUrl}/sample in Chrome to verify Eyes${handsEnabled ? ' + Hands' : ''}`
       : 'open Foveo in Chrome and choose Start Pin Mode';
+    const agentDetail = agents.length
+      ? `${agents.join(', ')}${liveClients.length ? ` · ${liveClients.length} live` : ''}`
+      : 'no agent has Foveo configured';
+    const handsDetail = !handsEnabled
+      ? 'off by default (local only)'
+      : handsBrowserConnected || handsMacConnected
+        ? [handsBrowserConnected ? 'browser connected' : null, handsMacConnected ? 'Mac connected' : null].filter(Boolean).join(', ')
+        : 'on, waiting for browser or Mac executor';
     process.stdout.write([
       header(p, 'Foveo', 'status'),
       '',
-      row(running, 'Hub', running ? 'running' : 'not running', running ? hubUrl.replace('http://', '') : 'starts by itself when your agent runs'),
-      row(Boolean(config), 'Pairing', config ? 'ready' : 'not set up', config ? 'Chrome can pair with this hub' : 'no pairing token yet'),
-      row(agents.length > 0, 'Agents', agents.length ? `${agents.length} ready` : 'none', agents.join(', ') || 'no agent has Foveo configured'),
+      row(running, 'Hub', running ? 'running' : 'not running', running ? `${hubUrl.replace('http://', '')} · v${hubVersion ?? SERVER_VERSION}` : 'starts by itself when your agent runs'),
+      row(Boolean(config), 'Pairing', config ? 'ready' : 'not set up', config ? (pairedBrowsers ? `${pairedBrowsers} verified browser${pairedBrowsers === 1 ? '' : 's'}` : 'Chrome can pair with this hub') : 'no pairing token yet'),
+      row(agents.length > 0, 'Agents', agents.length ? `${agents.length} ready` : 'none', agentDetail),
+      row(handsEnabled && (handsBrowserConnected || handsMacConnected), 'Hands', handsEnabled ? 'on' : 'off', handsDetail),
       row(skills.length > 0, 'Skills', skills.length ? `${skills.length} installed` : 'none', skills.join(', ') || 'installed by foveo init'),
       row(stats.openBatchCount === 0, 'Pins', stats.openCount ? `${stats.openCount} open` : 'all clear',
         stats.openBatchCount ? `${stats.openBatchCount} ${stats.openBatchCount === 1 ? 'batch' : 'batches'} waiting for your agent` : 'nothing waiting', true),
@@ -443,7 +506,33 @@ async function main(): Promise<void> {
 
   if (subcommand === 'pair') {
     const target = getFlagValues(args, '--url').at(-1);
+    const handsOnly = args.includes('--hands');
+    const unifiedConnect = args.includes('--connect');
     const { config, paths } = loadOrCreateConfig();
+    if (handsOnly || unifiedConnect) {
+      if (target !== undefined) {
+        process.stderr.write('[foveo] --hands and --connect links work only on this computer (cannot be combined with --url).\n');
+        process.exitCode = 1;
+        return;
+      }
+      const mode = unifiedConnect ? 'connect' : 'hands';
+      const link = await requestConnectLinkFromRunningBridge(BRIDGE_HOST, port, config.token, mode);
+      if (!link.ok) {
+        process.stderr.write(`[foveo] Start the local hub on http://${BRIDGE_HOST}:${port} before minting a ${mode} link.\n`);
+        process.exitCode = 1;
+        return;
+      }
+      const noOpen = args.includes('--no-open');
+      const p = paint();
+      process.stdout.write(['', p.dim(unifiedConnect ? 'Connect Eyes + Hands on this computer' : 'Connect Chrome Hands on this computer'), box([
+        link.pairUrl,
+        p.dim(noOpen
+          ? `Open it in Chrome on this computer · expires in ${minutes(link.expiresInMs)}`
+          : `Opening in Chrome… · link expires in ${minutes(link.expiresInMs)}`),
+      ]), ''].join('\n'));
+      if (!noOpen) openUrlInBrowser(link.pairUrl);
+      return;
+    }
     // A server-side browser must not consume the temporary bridge before the remote device pairs.
     const noOpen = args.includes('--no-open') || target !== undefined;
     const ok = await runPairFlow({

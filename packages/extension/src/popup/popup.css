@@ -104,14 +104,23 @@ h1 { font-size: 14.5px; line-height: 20px; font-weight: 600; letter-spacing: -.0
 .sd.resolved svg { width: 8px; height: 8px; stroke-width: 3.2 }
 
 /* Settings */
-#config { padding: 0 12px 12px }
-.settings-links { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 10px; font-size: 12px; color: var(--secondary) }
+#config { padding: 0 12px 10px }
+.settings-links { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 8px; font-size: 12px; color: var(--secondary) }
 .settings-links button { color: var(--ink); font-weight: 500 }
-.intro { color: var(--secondary); font-size: 12.5px; line-height: 18px; padding: 0 2px 10px }
-#config:has(#connection[open]) .intro { display: none }
+.readiness { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 8px }
+.readiness-pills { display: flex; align-items: center; gap: 3px; flex-wrap: nowrap; min-width: 0 }
+.rpill { display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 5px; border-radius: 999px; font-size: 10px; font-weight: 500; background: var(--subtle); color: var(--secondary); border: 1px solid var(--border); white-space: nowrap }
+.rpill::before { content: ""; width: 4.5px; height: 4.5px; border-radius: 50%; background: var(--tertiary) }
+.rpill.is-ok { color: var(--ink); border-color: var(--border-strong) }
+.rpill.is-ok::before { background: var(--ink) }
+.rpill.is-passed { color: var(--emerald); background: var(--emerald-soft); border-color: color-mix(in srgb, var(--emerald) 30%, transparent) }
+.rpill.is-passed::before { background: var(--emerald) }
+.sample-btn { height: 20px; padding: 0 7px; font-size: 10.5px; border-radius: 6px }
+.intro { color: var(--secondary); font-size: 12.5px; line-height: 18px; padding: 0 2px 8px }
+#config:has(#connection[open]) :is(.intro, #readiness-bar, #connect-diag, #current, #hands, #hands-note) { display: none }
 .opts { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 11px; overflow: hidden }
 .opts details + details { border-top: 1px solid var(--border) }
-.opts summary { display: flex; align-items: center; gap: 11px; padding: 9px 12px 9px 10px; cursor: pointer; list-style: none; transition: background-color .12s }
+.opts summary { display: flex; align-items: center; gap: 11px; padding: 8px 12px 8px 10px; cursor: pointer; list-style: none; transition: background-color .12s }
 .opts summary::-webkit-details-marker, .adv summary::-webkit-details-marker { display: none }
 .opts summary:hover { background: var(--seg) }
 .opts details[open] { background: color-mix(in srgb, var(--subtle) 55%, transparent) }
@@ -131,8 +140,8 @@ h1 { font-size: 14.5px; line-height: 20px; font-weight: 600; letter-spacing: -.0
 .cmd button { width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center; color: var(--secondary) }
 .cmd button:hover { background: var(--seg); color: var(--ink) }
 .cmd svg { width: 14px; height: 14px }
-.cur { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 12px; border: 1px solid var(--border); border-radius: 11px; margin-bottom: 12px }
-.cur .mt b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.cur { display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 12px; border: 1px solid var(--border); border-radius: 11px; margin-bottom: 8px }
+.cur .mt b { display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 
 /* Hands: off by default, one calm switch */
 .switch { position: relative; width: 30px; height: 18px; flex: none; cursor: pointer }
@@ -145,7 +154,7 @@ h1 { font-size: 14.5px; line-height: 20px; font-weight: 600; letter-spacing: -.0
 .switch input:disabled + i { opacity: .5 }
 .hands .tile svg .fill { fill: currentColor; stroke: none }
 .rec.soft { background: var(--seg); color: var(--secondary) }
-.hands-note { margin: -6px 2px 12px; font-size: 12px; line-height: 17px; color: var(--secondary) }
+.hands-note { margin: -3px 2px 8px; font-size: 11.5px; line-height: 16px; color: var(--secondary) }
 .hands-note.needs-action { color: var(--ink); border-left: 2px solid var(--coral); padding-left: 8px }
 .hands-live { margin-top: 10px }
 .hands-live > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }

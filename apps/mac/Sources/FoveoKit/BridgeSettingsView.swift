@@ -32,9 +32,20 @@ struct BridgeControls: View {
     @FocusState private var codeFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
+            readinessStrip
             hubSection
             browserSection
+            handsAndSampleSection
+            if !setup.missingPermissions.isEmpty {
+                permissionsSection
+            }
+            if let mismatch = setup.versionMismatchNote {
+                Label(mismatch, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 12)).foregroundStyle(MacChrome.coralText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+            }
             if let notice = setup.notice {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(notice).font(.system(size: 12)).foregroundStyle(FoveoTheme.secondary)
@@ -54,10 +65,18 @@ struct BridgeControls: View {
         .disabled(setup.checking)
         .task(id: refreshID) { await setup.discovery.run() }
         .task(id: setup.saved) {
+            if !Outside.isInert {
+                setup.refreshPermissions()
+                await setup.refreshHandsStatus()
+            }
             await setup.refresh()
             if setup.usingLocal { await setup.followHandshakes() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if !Outside.isInert {
+                setup.refreshPermissions()
+                Task { await setup.refreshHandsStatus() }
+            }
             if setup.token.isEmpty && setup.code.isEmpty { Task { await setup.refresh() } }
         }
         .onReceive(NotificationCenter.default.publisher(for: .bridgePaired)) { _ in
@@ -77,6 +96,49 @@ struct BridgeControls: View {
             .background(MacChrome.group, in: RoundedRectangle(cornerRadius: 10))
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(MacChrome.line2, lineWidth: 0.5))
+    }
+
+    private var currentBrowserStatus: BrowserStatus {
+        let online = studio.map { $0.destination == setup.saved && $0.online } ?? setup.connected
+        return browser.status(hub: setup.saved, record: lastBrowserLink, online: online)
+    }
+
+    /// Compact truthful four-state readiness bar at the top of Connections.
+    private var readinessStrip: some View {
+        let state = setup.readiness(browserStatus: currentBrowserStatus)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                readinessPill("Configured", ok: state.configured)
+                readinessPill("Agent connected", ok: state.agentConnected)
+                readinessPill("Browser connected", ok: state.browserConnected)
+                readinessPill("Sample passed", ok: state.samplePassed, highlight: true)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 5) {
+                readinessPill("Configured", ok: state.configured)
+                readinessPill("Agent", ok: state.agentConnected)
+                readinessPill("Browser", ok: state.browserConnected)
+                readinessPill("Sample", ok: state.samplePassed, highlight: true)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private func readinessPill(_ title: String, ok: Bool, highlight: Bool = false) -> some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(ok ? (highlight ? FoveoTheme.ready : FoveoTheme.ink) : MacChrome.faint)
+                .frame(width: 5, height: 5)
+            Text(title)
+                .font(.system(size: 10.5, weight: ok ? .semibold : .medium))
+                .foregroundStyle(ok ? (highlight ? FoveoTheme.ready : FoveoTheme.ink) : FoveoTheme.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 7).frame(height: 22)
+        .background(ok && highlight ? FoveoTheme.readySoft : MacChrome.fill2, in: Capsule())
+        .overlay(Capsule().strokeBorder(MacChrome.line, lineWidth: 0.5))
+        .fixedSize()
     }
 
     private var hubSection: some View {
@@ -309,7 +371,7 @@ struct BridgeControls: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if checkedDestination == setup.saved {
                         Hairline()
-                        Text("In the extension, open Settings → Advanced. Compare Bridge URL with this address. If they differ, use Copy to keep your note.")
+                        Text("In the extension, open Settings → Advanced. Compare the Hub address below with what the extension shows. If they differ, use Copy to keep your note.")
                             .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Text(verbatim: BrowserLink.address(setup.saved))
@@ -343,6 +405,149 @@ struct BridgeControls: View {
         .onChange(of: setup.saved) { checkedDestination = nil }
         .onChange(of: status) {
             if status.linked || status == .missing { setup.clearBrowserNotice() }
+            if status.isLive { setup.eyesLeg = .connected }
+        }
+    }
+
+    private var handsAndSampleSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                SectionLabel("Control & Sample")
+                Text("· Hands stays off until you enable it").font(.system(size: 12)).foregroundStyle(MacChrome.faint)
+                Spacer()
+                Button("Open Hands →") { FoveoStudioWindow.showHands() }
+                    .buttonStyle(.link).font(.system(size: 12))
+            }
+            .padding(.horizontal, 4)
+
+            card {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 12) {
+                        machineIcon("hand.point.up.left", active: setup.handsEnabled)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Allow control (Hands)").font(.system(size: 13, weight: .medium))
+                            Text(handsSubtitle).font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Toggle("Allow control (Hands)", isOn: Binding(
+                            get: { setup.handsEnabled },
+                            set: { setup.setHandsEnabled($0) }
+                        ))
+                        .toggleStyle(.coral).labelsHidden()
+                        .accessibilityLabel("Allow control (Hands)")
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+
+                    if setup.handsEnabled {
+                        Hairline()
+                        HStack(spacing: 8) {
+                            if setup.handsChromeConnected == true {
+                                StatusLabel(title: "Browser Hands connected", color: FoveoTheme.ready)
+                            } else {
+                                Button(setup.handsConnecting ? "Connecting…" : "Connect Browser Hands") {
+                                    Task { await setup.connectBrowserHands() }
+                                }
+                                .buttonStyle(StudioButton(primary: !setup.usingLocal, small: true))
+                                .disabled(setup.handsConnecting)
+                            }
+                            if setup.usingLocal && setup.connected && !currentBrowserStatus.isLive && setup.handsChromeConnected != true {
+                                Button("Connect Both") {
+                                    Task { await setup.connectBrowserBoth() }
+                                }
+                                .buttonStyle(StudioButton(small: true))
+                                .disabled(setup.handsConnecting)
+                                .help("Opens one local link with separate one-use codes for Eyes and Hands")
+                            }
+                            if setup.eyesLeg.isFailed {
+                                Button("Retry Eyes") { Task { await setup.pairBrowser() } }
+                                    .buttonStyle(StudioButton(small: true))
+                            }
+                            if setup.handsLeg.isFailed {
+                                Button("Retry Hands") { Task { await setup.connectBrowserHands() } }
+                                    .buttonStyle(StudioButton(small: true))
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                    }
+
+                    Hairline()
+                    HStack(spacing: 10) {
+                        machineIcon("play.circle", active: setup.samplePassed)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Verify on harmless sample").font(.system(size: 13, weight: .medium))
+                            Text(sampleSubtitle).font(.system(size: 11.5))
+                                .foregroundStyle(setup.samplePassed ? FoveoTheme.ready : FoveoTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Button(setup.sampleState == .running ? "Testing…" : "Test on sample") {
+                            setup.runSampleTest()
+                        }
+                        .buttonStyle(StudioButton(primary: !setup.samplePassed && setup.connected, small: true))
+                        .disabled(setup.sampleState == .running)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                }
+            }
+        }
+    }
+
+    private var handsSubtitle: String {
+        if !setup.handsEnabled {
+            return setup.usingLocal
+                ? "Off by default. Captures and Copy work with zero setup."
+                : "Off by default. Always runs on This Mac, separate from remote captures."
+        }
+        return setup.usingLocal
+            ? "On for This Mac. Separate grant from sending captures."
+            : "On for This Mac only; captures still go to \(BrowserLink.address(setup.saved))."
+    }
+
+    private var sampleSubtitle: String {
+        switch setup.sampleState {
+        case .idle:
+            return setup.handsEnabled
+                ? "Runs a safe rehearsal on Foveo’s local sample form without touching your apps."
+                : "Checks Screen Recording and your Hub without creating inbox clutter."
+        case .running:
+            return "Running harmless sample verification…"
+        case .passed(let text):
+            return text
+        case .failed(let text):
+            return text
+        }
+    }
+
+    private var permissionsSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            SectionLabel("Missing macOS permissions")
+                .padding(.horizontal, 4)
+            card {
+                VStack(spacing: 0) {
+                    ForEach(setup.missingPermissions) { permission in
+                        if permission != setup.missingPermissions.first { Hairline() }
+                        HStack(spacing: 12) {
+                            machineIcon(permission == .screenRecording ? "rectangle.dashed.badge.record" : "hand.raised", active: setup.resumeStep == permission)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(permission.title).font(.system(size: 13, weight: .medium))
+                                Text(setup.resumeStep == permission ? "Return here after allowing \(permission.title) to continue." : permission.detail)
+                                    .font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 8)
+                            if permission == .screenRecording && setup.resumeStep == .screenRecording {
+                                Button("Reopen Foveo") { ScreenCapturePermission.relaunch() }
+                                    .buttonStyle(StudioButton(small: true))
+                            }
+                            Button(permission.openLabel) { setup.openMissingPermission(permission) }
+                                .buttonStyle(StudioButton(primary: true, small: true))
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                    }
+                }
+            }
         }
     }
 

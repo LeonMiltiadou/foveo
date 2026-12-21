@@ -165,9 +165,13 @@ final class HubRoutes {
         case ("GET", "/identify"):
             let challenge = query.string("challenge")
             guard challenge.range(of: "^[a-fA-F0-9]{16,128}$", options: .regularExpression) != nil else { return .answered(.error(400)) }
-            return .answered(try .json(["ok": true, "service": "foveo", "proof": HubIdentity.proof(token, challenge: challenge)]))
+            let version = AppVersion.current() ?? "0.1.2"
+            return .answered(try .json(["ok": true, "service": "foveo", "version": version,
+                                        "proof": HubIdentity.proof(token, challenge: challenge)]))
         case ("GET", "/pair"):
             return .answered(HubResponse(status: 200, body: try InboxResources.pairingPage(base), html: true))
+        case ("GET", "/sample"):
+            return .answered(HubResponse(status: 200, body: Self.samplePage(base), html: true))
         case ("POST", "/pair/redeem"):
             let body = try request.json()
             guard body.count == 1 else { return .answered(.error(400)) }
@@ -251,8 +255,13 @@ final class HubRoutes {
         for item in request.url.queryItems ?? [] { query[item.name] = item.value ?? "" }
         switch (method, path) {
         case ("GET", "/health"):
-            return try .json(["ok": true, "service": "foveo", "version": "0.1.2", "targetsEnabled": false,
-                              "connectedClients": clients])
+            let version = AppVersion.current() ?? "0.1.2"
+            let handsEnabled = HandsPolicyStore(directory: store.directory).enabled
+            let handsBrowserConnected = (provider as? HandsHub).map { $0.connectedExecutors(surface: "browser") > 0 } ?? false
+            let handsMacConnected = (provider as? HandsHub).map { $0.connectedExecutors(surface: "mac") > 0 } ?? false
+            return try .json(["ok": true, "service": "foveo", "version": version, "targetsEnabled": false,
+                              "connectedClients": clients, "handsEnabled": handsEnabled,
+                              "handsBrowserConnected": handsBrowserConnected, "handsMacConnected": handsMacConnected])
         case ("GET", "/batches"):
             var limit = 50
             if let rawLimit = query["limit"] as? String {
@@ -302,15 +311,37 @@ final class HubRoutes {
         case ("POST", "/pair/create"):
             let body = (try? request.json()) ?? [:]
             if let mode = body["mode"] {
-                guard mode as? String == "hands" else { return try .json(["ok": false, "error": "Expected mode \"hands\" or no mode"], 400) }
-                // A Connect link for Foveo for Chrome's Hands. Only the person's own admin token, asking from this
-                // machine, may make one, and the link always names this machine's loopback address.
-                guard principal.kind == .admin, !HandsHub.forwardHeaders.contains(where: { request.headers[$0] != nil }) else {
-                    return try .json(["ok": false, "error": "Hands links are made only on this computer."], 403)
+                guard let modeString = mode as? String, modeString == "hands" || modeString == "connect" else {
+                    return try .json(["ok": false, "error": "Expected mode \"hands\", \"connect\" or no mode"], 400)
                 }
-                let nonce = try pairing.createHandsNonce()
-                return try .json(["ok": true, "mode": "hands", "nonce": nonce, "pairUrl": "\(base)/pair?mode=hands#\(nonce)",
-                                  "expiresInMs": HubPairing.nonceTTLMs], 201)
+                // Local-only admin guard: Hands and unified Connect links are minted only on this computer.
+                guard principal.kind == .admin, !HandsHub.forwardHeaders.contains(where: { request.headers[$0] != nil }) else {
+                    let message = modeString == "connect"
+                        ? "Connect links with Hands are made only on this computer."
+                        : "Hands links are made only on this computer."
+                    return try .json(["ok": false, "error": message], 403)
+                }
+                if modeString == "hands" {
+                    let nonce = try pairing.createHandsNonce()
+                    return try .json(["ok": true, "mode": "hands", "nonce": nonce, "pairUrl": "\(base)/pair?mode=hands#\(nonce)",
+                                      "expiresInMs": HubPairing.nonceTTLMs], 201)
+                }
+                let eyesNonce = try pairing.createNonce(browserOwner: principal.id)
+                let handsNonce = try pairing.createHandsNonce()
+                var response: JSONObject = [
+                    "ok": true,
+                    "mode": "connect",
+                    "eyesNonce": eyesNonce,
+                    "handsNonce": handsNonce,
+                    "pairUrl": "\(base)/pair?mode=connect#eyes=\(eyesNonce)&hands=\(handsNonce)",
+                    "eyesPairUrl": "\(base)/pair#\(eyesNonce)",
+                    "handsPairUrl": "\(base)/pair?mode=hands#\(handsNonce)",
+                    "expiresInMs": HubPairing.nonceTTLMs,
+                ]
+                if let receipt = pairing.browserLinks[eyesNonce]?["receipt"] {
+                    response["browserReceipt"] = receipt
+                }
+                return try .json(response, 201)
             }
             let nonce = try pairing.createNonce(browserOwner: body["browser"] as? Bool == true ? principal.id : nil)
             var response: JSONObject = ["ok": true, "nonce": nonce, "pairUrl": "\(base)/pair#\(nonce)",
@@ -383,6 +414,82 @@ final class HubRoutes {
         case (_, "/mcp"): return .error(405)
         default: return .error(404)
         }
+    }
+
+    /// A harmless local form for testing Eyes (pin/capture) and Hands (browser control) without touching real tabs.
+    static func samplePage(_ base: URL) -> Data {
+        let escapedUrl = base.absoluteString
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let html = """
+        <!doctype html>
+        <html lang="en" data-foveo-sample="1">
+          <head>
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            <meta name="referrer" content="no-referrer" />
+            <title>Foveo Sample</title>
+            <style>
+              :root { --coral: #E0523C; --emerald: #2FA85A; --emerald-soft: rgba(47,168,90,0.14); --bg: #FAF9F7; --surface: #FFFFFF; --subtle: #F2F0EC; --ink: #141416; --secondary: #5C5C66; --border: rgba(20,20,22,0.12); --font-sans: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; --mono: ui-monospace, "SF Mono", Menlo, monospace; }
+              @media (prefers-color-scheme: dark) { :root { --bg: #0D0D0F; --surface: #151518; --subtle: #1D1D22; --ink: #F5F5F7; --secondary: #9898A3; --border: rgba(255,255,255,0.14); } }
+              * { box-sizing: border-box }
+              body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font-sans) }
+              .card { width: min(460px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 24px }
+              .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px }
+              h1 { margin: 0; font-size: 20px; font-weight: 600 }
+              .pill { font: 600 11px/1 var(--mono); padding: 5px 9px; border-radius: 999px; background: var(--subtle); color: var(--secondary); border: 1px solid var(--border) }
+              .pill.ok { background: var(--emerald-soft); color: var(--emerald) }
+              .sub { margin: 0 0 18px; color: var(--secondary); font-size: 13px }
+              .field { margin-bottom: 12px }
+              label.lbl { display: block; font-size: 12px; color: var(--secondary); margin-bottom: 4px }
+              input[type="text"], input[type="email"], input[type="password"], select { width: 100%; height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); font: inherit }
+              .check { display: flex; align-items: center; gap: 8px; margin: 14px 0 16px; font-size: 13px }
+              .row { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+              button { height: 36px; padding: 0 16px; border: 0; border-radius: 9px; background: var(--coral); color: #fff; font-weight: 600; cursor: pointer }
+              #sample-status { font-size: 13px; color: var(--secondary) }
+              #sample-status.saved { color: var(--emerald); font-weight: 600 }
+              .meta { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--border); font: 11.5px var(--mono); color: var(--secondary) }
+            </style>
+          </head>
+          <body>
+            <main class="card" id="fvo-sample-root">
+              <div class="top"><h1>Foveo Sample Form</h1><span class="pill" id="sample-pill">Harmless local sample</span></div>
+              <p class="sub">Try Pin Mode (Eyes) or let your agent fill and save this harmless form (Hands). Nothing leaves this computer.</p>
+              <form id="sample-form">
+                <div class="field"><label class="lbl" for="sample-name">Full name</label><input id="sample-name" name="name" type="text" placeholder="Ada Lovelace" /></div>
+                <div class="field"><label class="lbl" for="sample-email">Email</label><input id="sample-email" name="email" type="email" placeholder="ada@example.com" /></div>
+                <div class="field"><label class="lbl" for="sample-plan">Plan</label><select id="sample-plan" name="plan"><option value="Basic">Basic</option><option value="Pro">Pro</option><option value="Team">Team</option></select></div>
+                <div class="field"><label class="lbl" for="sample-secret">Password (always masked)</label><input id="sample-secret" name="password" type="password" value="sample-masked-value" /></div>
+                <label class="check"><input id="sample-subscribe" type="checkbox" /><span>Subscribe to updates</span></label>
+                <div class="row"><span id="sample-status" role="status">Not saved yet</span><button id="sample-save" type="submit">Save sample</button></div>
+              </form>
+              <div class="meta">Local Hub: \(escapedUrl)</div>
+            </main>
+            <script>
+              (function () {
+                var form = document.getElementById('sample-form');
+                var nameInput = document.getElementById('sample-name');
+                var planSelect = document.getElementById('sample-plan');
+                var statusEl = document.getElementById('sample-status');
+                var pillEl = document.getElementById('sample-pill');
+                var saves = 0;
+                form.addEventListener('submit', function (event) {
+                  event.preventDefault();
+                  saves += 1;
+                  var who = (nameInput.value || '').trim();
+                  statusEl.textContent = who ? 'Saved for ' + who + ' (' + planSelect.value + ')' : 'Sample saved (' + planSelect.value + ')';
+                  statusEl.classList.add('saved');
+                  pillEl.textContent = 'Sample passed';
+                  pillEl.classList.add('ok');
+                  document.documentElement.dataset.foveoSampleSaved = String(saves);
+                });
+              })();
+            </script>
+          </body>
+        </html>
+        """
+        return Data(html.utf8)
     }
 }
 
