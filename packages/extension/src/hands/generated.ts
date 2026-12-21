@@ -360,7 +360,7 @@ export type Tidy = "leave" | "hide";
 /** Who a Mac window belongs to in this session. launched: its app was not running before the session opened it. opened: the session opened it in an app already running. borrowed: it was there before (the person's own), so Foveo never tucks it away or closes it. */
 export type AgentOrigin = "opened" | "launched" | "borrowed" | null;
 
-/** How Hands tucked away a window it opened. Space means an existing desktop on the same display. Null while it shows. */
+/** How Hands tucked away a window it opened. Null while it shows. Older executors may also report space. */
 export type Parked = "hidden" | "minimized" | "space" | null;
 
 export type Rect = {
@@ -619,7 +619,7 @@ export type RunInput = {
   target?: TargetId;
   /** With no target: mac or browser. A window: or mac target is always mac, a tab: target browser */
   surface?: Surface;
-  /** calm pauses before each step so the person can follow; fast keeps pauses short. On the Mac, leave it out to follow the person's Settings (Calm there always runs calm). In a browser tab, leaving it out runs calm */
+  /** Deprecated. Ignored. */
   pace?: "calm" | "fast";
   finish?: "diff" | "look" | "none";
   /** Mac only. With finish look, read matching lines before returning focus to the reader. */
@@ -697,7 +697,7 @@ export type ControlTarget = {
   origin?: string;
   app?: string;
   active?: boolean;
-  /** false: on another Space, minimized or hidden. macOS lets Accessibility reach only the active Space, so Foveo activates the app to switch there before acting, or stops with other_space if macOS keeps it there. A window Foveo tucked away (parked) comes back when a plan names it */
+  /** false: on another Space, minimized or hidden. macOS lets Accessibility reach only the active Space, so Foveo activates the app to switch there before acting, or stops if macOS keeps it there. A window Foveo tucked away (parked) comes back when a plan names it */
   on_screen?: boolean;
   agent?: AgentOrigin;
   parked?: Parked;

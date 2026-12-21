@@ -15,7 +15,6 @@ struct HandsFileTests {
 
     init() {
         executor.tidies = false
-        executor.personPace = { "fast" }
         executor.sink = sink
         executor.session = bar
         sink.onEvent = { [weak executor] event in
@@ -57,7 +56,7 @@ struct HandsFileTests {
     private func run(_ window: AXUIElement, _ steps: [JSONObject], ask: [Int] = [], finish: String = "none", find: String? = nil) async throws -> JSONObject {
         let id = try #require(HandsAX.windowID(window))
         var plan: JSONObject = ["target": "window:\(id)", "steps": steps, "intent": "Edit the disposable sample",
-                                "pace": "fast", "finish": finish]
+                                "finish": finish]
         if let find { plan["finish_find"] = find }
         executor.receive(["kind": "run", "plan_id": UUID().uuidString, "id": UUID().uuidString,
                           "approval": "builtin", "ask": ask, "plan": plan])

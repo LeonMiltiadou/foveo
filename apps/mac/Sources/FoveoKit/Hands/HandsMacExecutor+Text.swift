@@ -1,0 +1,245 @@
+import AppKit
+import ApplicationServices
+
+extension HandsMacExecutor {
+    /// The UTF-16 range of the occurrence-th place `text` appears in `value`, case and width aside. Nil when it does not.
+    static func occurrence(of text: String, in value: String, _ occurrence: Int) -> NSRange? {
+        guard !text.isEmpty, occurrence >= 1 else { return nil }
+        let haystack = value as NSString
+        var from = 0
+        for count in 1...occurrence {
+            let found = haystack.range(of: text, options: [.caseInsensitive, .widthInsensitive], range: NSRange(location: from, length: haystack.length - from))
+            guard found.location != NSNotFound else { return nil }
+            if count == occurrence { return found }
+            from = found.location + max(found.length, 1)
+        }
+        return nil
+    }
+
+    /// A formatter can turn "abc" into "ABC". Only a complete, explicit value
+    /// for this editor can verify that result. General checks still run afterwards.
+    func expectedEdit(_ step: JSONObject, editor: AXUIElement, bound: Bound) -> String? {
+        guard let check = step["expect"] as? JSONObject, check.string("match") != "regex",
+              let value = check["value"] as? String, !value.isEmpty else { return nil }
+        if let target = check["target"] as? JSONObject {
+            guard case .node(let named, _) = resolveNow(target, in: bound), CFEqual(named.element, editor) else { return nil }
+        }
+        return value
+    }
+
+    func verifiedEdit(_ after: String?, expected: String, before: String?, formatted: String?) -> Bool {
+        if HandsText.exact(after, expected) { return true }
+        guard let before, let after, let formatted else { return false }
+        return after != before && after == formatted
+    }
+
+    /// Web content and remote panels can publish text after their last input notification.
+    /// Observe only the original field and editor, without replaying any input.
+    func settledEdit(_ field: AXUIElement, editor: AXUIElement, bound: Bound, settle: HandsSettle,
+                     expected: String, before: String?, formatted: String?, toolbar: ToolbarEdit? = nil) -> String? {
+        let pauses = gate.observe().pauses
+        func editorReady() -> Bool {
+            // Suggestions can refresh again between the last key and readback.
+            // Keep the original input stamp and caret checks through verification.
+            if let toolbar {
+                return CFEqual(field, editor) && inputBlocker(editor, bound, partial: true, toolbar: toolbar) == nil
+            }
+            return readyForInput(editor, bound)
+        }
+        let end = ProcessInfo.processInfo.systemUptime + 0.5
+        repeat {
+            guard gate.observe().pauses == pauses, editorReady() else { return nil }
+            // The toolbar guard checked the field itself. Page controls and
+            // panels may expose a separate backing field.
+            if toolbar == nil {
+                guard owns(field, in: bound), let current = HandsAX.node(field),
+                      !current.secure, !current.refuses else { return nil }
+            }
+            let value = Self.readBack(field)
+            if verifiedEdit(value, expected: expected, before: before, formatted: formatted) {
+                guard editorReady(), gate.observe().pauses == pauses else { return nil }
+                return value
+            }
+            settle.wait(quiet: 0.02, cap: 0.04)
+        } while ProcessInfo.processInfo.systemUptime < end
+        return nil
+    }
+
+    /// AX focus and selection changes can arrive in a later renderer update.
+    /// Only observe during this wait. Never refocus or reselect after takeover.
+    func awaitFocus(_ element: AXUIElement, bound: Bound, settle: HandsSettle) -> AXUIElement? {
+        let pauses = gate.observe().pauses
+        let end = ProcessInfo.processInfo.systemUptime + 0.4
+        while gate.isRunning, gate.observe().pauses == pauses {
+            if let focused = keyboardFocus(bound, matching: element) { return focused }
+            guard ProcessInfo.processInfo.systemUptime < end, keyboardWindow(bound),
+                  owns(element, in: bound), Self.inWebArea(element) else { return nil }
+            settle.wait(quiet: 0.02, cap: 0.04)
+        }
+        return nil
+    }
+
+    func selectionSettled(_ wanted: String, in element: AXUIElement, editor: AXUIElement,
+                                  bound: Bound, settle: HandsSettle) -> Bool {
+        let pauses = gate.observe().pauses
+        let end = ProcessInfo.processInfo.systemUptime + 0.45
+        while gate.isRunning, gate.observe().pauses == pauses, readyForInput(editor, bound), owns(element, in: bound) {
+            if Self.selectedRange(element) == wanted { return true }
+            guard ProcessInfo.processInfo.systemUptime < end else { break }
+            settle.wait(quiet: 0.02, cap: 0.04)
+        }
+        return false
+    }
+
+    /// Selects text in a field through Accessibility: AXSelectedTextRange, confirmed by reading AXSelectedText back.
+    /// A web field whose value Accessibility cannot read is not_supported: a pointer drag selects there.
+    func selectText(_ step: JSONObject, in node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+        if node.secure { return Outcome(status: "not_run", stop: "secure_field") }
+        let unsupported = Outcome(status: "failed", stop: "not_supported",
+                                  detail: "Foveo cannot read or select the text of \(Self.describe(node)) through Accessibility. Use click_at and drag over the text instead.")
+        // A one-line field takes a selection only while it is being edited: focus first.
+        AXUIElementSetAttributeValue(node.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        guard awaitFocus(node.element, bound: bound, settle: settle) != nil else { return focusFailure(bound) }
+        guard let value = Self.readBack(node.element), !value.isEmpty || step["range"] != nil,
+              settable(node.element, kAXSelectedTextRangeAttribute) else { return unsupported }
+        let range: NSRange
+        if let wanted = step["range"] as? JSONObject, let start = wanted["start"] as? Int, let length = wanted["length"] as? Int {
+            guard start + length <= (value as NSString).length else {
+                return Outcome(status: "failed", stop: "not_found", detail: "The field holds \((value as NSString).length) characters.")
+            }
+            range = NSRange(location: start, length: length)
+        } else {
+            let occurrence = step["occurrence"] as? Int ?? 1
+            guard let found = Self.occurrence(of: step.string("text"), in: value, occurrence) else {
+                return Outcome(status: "failed", stop: "not_found", detail: "That text is not in the field\(occurrence > 1 ? " \(occurrence) times" : "").")
+            }
+            range = found
+        }
+        var wanted = CFRange(location: range.location, length: range.length)
+        if let failure = inputBlocker(node.element, bound) { return failure }
+        guard let axRange = AXValueCreate(.cfRange, &wanted),
+              axDone(AXUIElementSetAttributeValue(node.element, kAXSelectedTextRangeAttribute as CFString, axRange)) else {
+            return Outcome(status: "failed", stop: "step_failed", detail: "The field did not take the selection.")
+        }
+        settle.wait(quiet: quiet)
+        let expected = (value as NSString).substring(with: range)
+        // The range asked for, holding the text asked for: an earlier selection of the same words is not it.
+        let kept = selectionSettled("\(range.location):\(range.length)", in: node.element, editor: node.element,
+                                    bound: bound, settle: settle) && Self.readBack(node.element) == value
+        var out = kept && HandsAX.string(node.element, kAXSelectedTextAttribute) == expected
+            ? Outcome(effect: "confirmed", evidence: "selection_changed")
+            : (kept ? Outcome(effect: "unverified")
+                : Outcome(status: "failed", stop: "step_failed", detail: "The field did not keep the selection."))
+        out.focus = node.element
+        return out
+    }
+
+    /// Fall back to keys only when the editor cannot accept a native replacement.
+    /// A partially delivered string must never be replayed.
+    func postText(_ text: String, editor: AXUIElement, bound: Bound, toolbar: ToolbarEdit? = nil) -> Outcome? {
+        // Web views can drop a lone LF as a keypress. Compose a line break
+        // with adjacent text where possible, and use CRLF for a break alone.
+        // Never send a Return command, which can submit a form.
+        let multiline = text.utf8.contains(10) || text.utf8.contains(13)
+        let webLines = multiline && Self.inWebArea(editor)
+        if webLines, HandsAX.string(editor, kAXRoleAttribute) != "AXTextArea",
+           HandsAX.attribute(editor, "AXMultiline") as? Bool != true {
+            return Outcome(status: "failed", stop: "not_supported",
+                           detail: "This field does not expose a multiline editor. No text was sent.")
+        }
+        var progress = toolbar
+        var started = false
+        let chunks = HandsSynthetic.chunks(text)
+        var index = 0
+        while index < chunks.count {
+            var units = chunks[index]
+            index += 1
+            if webLines, units == [10] || units == [13] || units == [13, 10] {
+                if index < chunks.count, chunks[index].count == 1, chunks[index][0] >= 32 {
+                    units = [10] + chunks[index]
+                    index += 1
+                } else {
+                    units = [13, 10]
+                }
+            }
+            guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
+            guard let down = synthetic.unicode(units, down: true), let up = synthetic.unicode(units, down: false) else {
+                return Outcome(status: "failed", stop: "fill_unverified")
+            }
+            var sent = [UniChar](repeating: 0, count: units.count), count = 0
+            down.keyboardGetUnicodeString(maxStringLength: sent.count, actualStringLength: &count, unicodeString: &sent)
+            guard count == units.count, sent == units else { return Outcome(status: "failed", stop: "fill_unverified") }
+            if let failure = inputBlocker(editor, bound, partial: started, toolbar: progress) { return failure }
+            post(down, pid: bound.pid)
+            post(up, pid: bound.pid)
+            progress?.written += units.count
+            started = true
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        return nil
+    }
+
+    func insert(_ text: String, into field: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval,
+                        formatted: String?) -> Outcome {
+        let element = field.element
+        // One selection replacement, in the app's own undo history. Never repeat a write the app accepted.
+        let before = Self.readBack(element)
+        let selection = Self.selectionRange(element)
+        let initialRange = selection.map { "\($0.location):\($0.length)" }
+        var expected: String?
+        if let before, let range = selection, range.location >= 0, range.length >= 0,
+           range.location <= before.utf16.count, range.length <= before.utf16.count - range.location {
+            expected = (before as NSString).replacingCharacters(in: NSRange(location: range.location, length: range.length), with: text)
+        }
+        // Browser editors can display an AXSelectedText edit without
+        // running their input handlers. Choose keys up front, as with fill.
+        let toolbar = Self.browserToolbar(field, bundle: bound.bundle)
+        if toolbar, text.utf8.contains(where: { $0 < 32 || $0 == 127 }) {
+            return Outcome(status: "failed", stop: "not_supported", detail: "Use a separate key step for browser commands.")
+        }
+        let keyboardEdit = toolbar || Self.inWebArea(element)
+        if keyboardEdit, expected == nil {
+            return Outcome(status: "failed", stop: "fill_unverified", detail: "The insertion point is unreadable. No text was sent.")
+        }
+        if !keyboardEdit, settable(element, kAXSelectedTextAttribute) {
+            guard Self.selectedRange(element) == initialRange, readyForInput(element, bound) else { return focusFailure(bound) }
+            let write = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
+            settle.wait(quiet: quiet)
+            let after = Self.readBack(element)
+            guard readyForInput(element, bound) else { return focusFailure(bound, "Focus changed during the edit. Check the result.") }
+            if let expected, verifiedEdit(after, expected: expected, before: before, formatted: formatted) { return Outcome.read(after != before ? "value_changed" : nil) }
+            if write != .attributeUnsupported || after != before {
+                if expected == nil, let before, after == before + text { return Outcome.read("value_changed") }
+                return Outcome(status: "failed", stop: "fill_unverified", detail: "Check the edit before continuing. Foveo did not type it a second time.")
+            }
+        }
+        guard canPost else { return Outcome(status: "failed", stop: "not_editable") }
+        if HandsGuard.secureInputOn { return Outcome(status: "not_run", stop: "secure_input") }
+        guard Self.selectedRange(element) == initialRange else { return focusFailure(bound, "The selection changed before typing.") }
+        if keyboardEdit, Self.readBack(element) != before { return focusFailure(bound, "The editor changed before typing.") }
+        var progress: ToolbarEdit?
+        if toolbar, let before, let selection, expected != nil {
+            progress = ToolbarEdit(before: before, range: selection, text: text,
+                                   stamp: gate.inputStamp, pauses: gate.observe().pauses)
+        }
+        if let stopped = postText(text, editor: element, bound: bound, toolbar: progress) { return stopped }
+        // Address suggestions can rebuild just after the final character.
+        settle.wait(quiet: toolbar ? max(quiet, 0.15) : quiet)
+        progress?.written = text.utf16.count
+        if let failure = inputBlocker(element, bound, partial: true, toolbar: progress) { return failure }
+        if let expected {
+            let after = keyboardEdit ? settledEdit(element, editor: element, bound: bound, settle: settle,
+                                            expected: expected, before: before, formatted: formatted, toolbar: progress) : Self.readBack(element)
+            guard verifiedEdit(after, expected: expected, before: before, formatted: formatted) else {
+                return Outcome(status: "failed", stop: "fill_unverified")
+            }
+            return Outcome.read(after != before ? "value_changed" : nil)
+        }
+        // No selection range on a display. An unreadable receiver proves only dispatch.
+        guard let after = Self.readBack(element) else { return before == nil ? Outcome(effect: "sent") : Outcome(status: "failed", stop: "fill_unverified") }
+        guard after == text || after == (before ?? "") + text, after != before else {
+            return Outcome(status: "failed", stop: "fill_unverified", detail: "The field did not confirm the complete text. Check for a partial edit before continuing.")
+        }
+        return Outcome.read("value_changed")
+    }
+}

@@ -87,7 +87,7 @@ struct HandsCalculatorTests {
         defer { executor.inputOverride = nil; sink.onEvent = nil }
         func run(_ name: String, _ steps: [JSONObject]) async throws -> JSONObject {
             executor.receive(["id": name, "kind": "run", "plan_id": name, "approval": "builtin", "ask": [Int](),
-                              "plan": ["target": "window:\(id)", "intent": "Calculate a sum", "pace": "fast",
+                              "plan": ["target": "window:\(id)", "intent": "Calculate a sum",
                                        "finish": "none", "steps": steps] as JSONObject])
             return try await sink.next()
         }

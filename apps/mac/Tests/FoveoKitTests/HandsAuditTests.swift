@@ -13,7 +13,7 @@ struct HandsAuditTests {
 
     private func onMac(_ id: String, _ steps: [JSONObject]) -> JSONObject {
         ["id": id, "kind": "run", "plan_id": "p_\(id)", "approval": "builtin", "ask": [Int](),
-         "plan": ["target": "mac", "intent": "Open an app", "pace": "fast", "finish": "none", "steps": steps] as JSONObject]
+         "plan": ["target": "mac", "intent": "Open an app", "finish": "none", "steps": steps] as JSONObject]
     }
 
     // MARK: Default guardrails
@@ -47,7 +47,6 @@ struct HandsAuditTests {
 
     @Test(.timeLimit(.minutes(1))) func aPlanNeverOpensAPasswordManagerAndAsksBeforeMessages() async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
         let opens = HandsAtomic(0)
@@ -243,7 +242,6 @@ struct HandsAuditTests {
 
     @Test(.timeLimit(.minutes(1))) func anAppWithNoWindowIsAskedForOne() async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
         let reopened = HandsAtomic(0)
@@ -265,7 +263,6 @@ struct HandsAuditTests {
 
     @Test(.timeLimit(.minutes(1))) func aColdLaunchIsNeverAskedToReopen() async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
         let reopened = HandsAtomic(0)
@@ -307,7 +304,6 @@ struct HandsAuditTests {
         defer { hub.stop() }
         try hub.policy(["enabled": true])
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let local = HandsLocalSink(hub: hub.hands)
         executor.sink = local
         hub.hands.attach(executor)
@@ -319,7 +315,7 @@ struct HandsAuditTests {
         let inbox = hub.inbox
         let running = Task {
             try await tool(inbox, "hands_run", ["intent": "Wait a while", "target": "mac", "surface": "mac", "request_id": "long-wait",
-                                                "pace": "fast", "finish": "none", "steps": [["do": "wait", "ms": 8000]]])
+                                                "finish": "none", "steps": [["do": "wait", "ms": 8000]]])
         }
         let deadline = Date().addingTimeInterval(10)
         var status = ""

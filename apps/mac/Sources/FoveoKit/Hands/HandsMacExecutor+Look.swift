@@ -1,0 +1,255 @@
+import AppKit
+import ApplicationServices
+
+extension HandsMacExecutor {
+    func look(_ input: JSONObject, agent: String?, session: Int, retrying previous: Bound? = nil) throws -> JSONObject {
+        guard stateLock.withLock({ ends == session }) else { throw Failure(code: "session_ended") }
+        if previous == nil { report(.touch(agent: agent), during: session) }
+        var bound = try bind(input["target"] as? String, bringForward: false, reading: input["menu_path"] == nil)
+        if let previous, previous.pid != bound.pid || previous.id != bound.id || !CFEqual(previous.window, bound.window) {
+            throw Failure(code: "window_changed")
+        }
+        let inspectPanel = input["menu_path"] == nil && input.string("detail") != "image" && input["scope"] == nil
+        var pendingSheet: AXUIElement?
+        if inspectPanel {
+            let previous = stateLock.withLock { observations[bound.id]?.matching(bound)?.panel }
+            bound.panel = Self.onOwner(bound.pid) { SavePanel.read(bound, previous: previous) }
+            // A look may race the picker opening. Preserve the same parent
+            // for the next look, without permitting input into an unknown child.
+            if bound.panel == nil, let previous, previous.location == nil,
+               Self.onOwner(bound.pid, { previous.attached(bound) && !HandsWindows.sheetElements(of: previous.sheet).isEmpty }) {
+                pendingSheet = previous.sheet
+            }
+        }
+        noteUse(bound, acting: false)
+        if previous == nil { report(.looking(app: bound.app, planning: false, agent: agent), during: session) }
+        defer { if previous == nil { report(.lookDone, during: session) } }
+        var scope: AXUIElement?
+        if let ref = input["scope"] as? String {
+            switch Self.onOwner(bound.pid, { resolveRefNow(ref, in: bound) }) {
+            case .success(let node): scope = node.element
+            case .failure(let failure): throw Failure(code: failure.rawValue)
+            }
+        }
+        let beforeSize = windowFrame(bound)?.size
+        let maxChars = (input["max_tokens"] as? Int ?? 1200) * 4
+        let pictureOnly = input.string("detail") == "image"
+        let result: Outline
+        if let path = input["menu_path"] as? [String] {
+            guard scope == nil, input["find"] == nil, !pictureOnly else { throw Failure(code: "invalid_input") }
+            let items = try Self.onOwner(bound.pid) { () -> HandsApplicationMenu.Items in
+                guard menuWindow(bound) else { return .failure(Failure(code: "focus_elsewhere")) }
+                let choices = HandsApplicationMenu.choices(pid: bound.pid, path: path)
+                guard menuWindow(bound) else { return .failure(Failure(code: "focus_elsewhere")) }
+                return choices
+            }.get()
+            let lines = items.map { $0.name + ($0.children.isEmpty ? "" : " ›") + ($0.enabled ? "" : " (disabled)") }
+            let text = lines.joined(separator: "\n")
+            result = Outline(text: HandsAX.cap(text, maxChars), partial: text.utf16.count > maxChars, size: beforeSize)
+        } else {
+            result = pictureOnly ? Outline(text: "", partial: false, size: windowFrame(bound)?.size) : outline(bound, scope: scope, find: input["find"] as? String, match: HandsText.Mode(input["match"]),
+                             full: input.string("detail") == "full", maxChars: maxChars)
+        }
+        let generation = refsLock.withLock { refs.generation }
+        var out: JSONObject = ["generation": generation, "binding": bound.binding, "outline": result.text]
+        if result.partial { out["partial"] = true }
+        if result.truncated { out["truncated"] = true }
+        if let size = result.size {
+            out["width"] = Int(size.width.rounded())
+            out["height"] = Int(size.height.rounded())
+        }
+        let request = HandsShot.Request(input["image"]) ?? (pictureOnly ? .window : nil)
+        var captured: HandsShot.Shot?
+        if let request {
+            switch picture(bound, request) {
+            case .success(let shot):
+                out["image"] = shot.url
+                out["image_meta"] = shot.meta
+                captured = shot
+            case .failure(let failure): out["outline"] = result.text + "\n" + failure.note
+            }
+        }
+        let afterSize = windowFrame(bound)?.size
+        let stable = beforeSize == afterSize && (captured == nil || captured?.window == afterSize)
+        try stateLock.withLock {
+            guard session == ends else { throw Failure(code: "session_ended") }
+            let old = observations[bound.id]?.matching(bound)
+            let kept = request == nil && old?.size == afterSize ? old?.picture : nil
+            var panel = inspectPanel ? bound.panel : old?.panel
+            if let pendingSheet, var parent = old?.panel, CFEqual(parent.sheet, pendingSheet), parent.location == nil {
+                parent.needsLook = true
+                panel = parent
+            }
+            observations[bound.id] = Observation(pid: bound.pid, window: bound.window, size: stable ? afterSize : .zero,
+                generation: generation, picture: stable ? captured.map { Picture(map: $0.map) } ?? kept : nil, panel: panel)
+        }
+        if !stable {
+            // A passive semantic read can straddle the handback animation.
+            // Re-read once in the same window, never repeat input or a picture.
+            if previous == nil, request == nil, input["menu_path"] == nil {
+                var same = input
+                same["target"] = "window:\(bound.id)"
+                return try look(same, agent: agent, session: session, retrying: bound)
+            }
+            throw Failure(code: afterSize == nil ? "window_not_visible" : "window_resized")
+        }
+        if let overlay = overlay(bound) { out["overlays"] = [overlay] }
+        return out
+    }
+
+    /// The session bar where it covers the window, in points from the window's top-left, so an agent reading
+    /// a picture knows what is Foveo's.
+    func overlay(_ bound: Bound) -> JSONObject? {
+        guard let pill = gate.pillFrame, let window = windowFrame(bound) else { return nil }
+        let over = pill.intersection(window)
+        guard !over.isNull, over.width > 0, over.height > 0 else { return nil }
+        let rect: JSONObject = ["x": Double(over.minX - window.minX), "y": Double(over.minY - window.minY),
+                                "width": Double(over.width), "height": Double(over.height)]
+        return ["kind": "foveo_pill", "rect": rect]
+    }
+
+    /// The window (or a crop around one ref) as a JPEG data URL, password fields blacked out.
+    func picture(_ bound: Bound, _ request: HandsShot.Request) -> Result<HandsShot.Shot, HandsShot.Failure> {
+        // Accessibility can return a complete toolbar and no page, or omit a
+        // painted aria-hidden input. Only the browser executor can check the DOM.
+        guard !Self.webBrowsers.contains(bound.bundle), !isChromium(bound.pid) else { return .failure(.webContent) }
+        guard let frame = windowFrame(bound) else { return .failure(.notOnScreen) }
+        var crop: CGRect?
+        if case .crop(let ref) = request {
+            guard case .success(let node) = Self.onOwner(bound.pid, { resolveRefNow(ref, in: bound) }), let box = node.frame else {
+                return .failure(.cropGone)
+            }
+            crop = box
+        }
+        guard let area = HandsShot.area(window: frame, crop: crop) else { return .failure(.cropGone) }
+        struct Coverage: Equatable {
+            var masks = [CGRect]()
+            var windows = Set<CGWindowID>()
+            var menuFrames = [CGRect]()
+        }
+        // Re-read the same roots before encoding. A late web view, changed
+        // field, incomplete walk or moved palette invalidates the entire frame.
+        func coverage() -> Result<Coverage, HandsShot.Failure> {
+            Self.onOwner(bound.pid) {
+                var found = Coverage()
+                let palettes = palettesNow(bound)
+                let menus = menusNow(bound)
+                found.windows = Set([bound.id] + palettes.map(\.id))
+                for menu in menus {
+                    guard let origin = HandsAX.point(HandsAX.attribute(menu, kAXPositionAttribute)),
+                          let size = HandsAX.size(HandsAX.attribute(menu, kAXSizeAttribute)) else { return .failure(.menuUnavailable) }
+                    found.menuFrames.append(CGRect(origin: origin, size: size))
+                }
+                for root in [bound.window] + palettes.map(\.element) + menus {
+                    var unsafe: HandsShot.Failure?
+                    let cut = HandsAX.walk(root, budget: 1, maxNodes: 20_000, strict: true, includeOffscreen: true) { node, _, _ in
+                        if ["AXWebArea", "AXWebView"].contains(node.axRole) { unsafe = .webContent }
+                        if node.secure {
+                            if let box = node.frame, !box.isEmpty { found.masks.append(box) }
+                            else { unsafe = .unchecked }
+                        }
+                        return unsafe == nil
+                    }
+                    if let unsafe { return .failure(unsafe) }
+                    if cut { return .failure(.unchecked) }
+                }
+                return .success(found)
+            }
+        }
+        let checked: Coverage
+        switch coverage() {
+        case .failure(let reason): return .failure(reason)
+        case .success(let found): checked = found
+        }
+        guard CGPreflightScreenCaptureAccess() else { return .failure(.screenRecording) }
+        // The app's own open context or pop-up menus over the area are in the picture too: they show on screen.
+        let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        let visibleMenus = checked.menuFrames.filter { area.intersects($0) }
+        let menus = HandsShot.menuWindows(rows, pid: bound.pid, area: area, menus: visibleMenus)
+        guard menus.count == visibleMenus.count else { return .failure(.menuUnavailable) }
+        let generation = refsLock.withLock { refs.generation }
+        return HandsShot.capture(window: bound.id, frame: frame, generation: generation, pid: bound.pid, windows: checked.windows.union(menus),
+                                 area: area, masks: checked.masks) {
+            windowFrame(bound) == frame && (try? coverage().get()) == checked
+        }
+    }
+
+    func appendProof(to reply: inout JSONObject, plan: JSONObject, status: String, live: Bound?,
+                     bound: Bound?, handback: Bool, observed: [CGWindowID: Observation]) {
+        let completed = ["done", "unconfirmed"].contains(status)
+        if plan.string("proof") == (completed ? "final" : "on_stop") {
+            guard let live, !handback, gate.isRunning, !HandsGuard.secureInputOn, completed || status == "stopped",
+                  HandsGuard.stop(pid: live.pid, window: live.id, title: live.title, chromeHands: chromeHands) == nil else {
+                if let bound {
+                    stateLock.withLock {
+                        if ends == planEnds, observations[bound.id]?.picture?.id == observed[bound.id]?.picture?.id {
+                            observations[bound.id]?.picture = nil
+                        }
+                    }
+                }
+                reply["proof_error"] = "No safe window available for a picture."
+                return
+            }
+            // A concurrent look or session end wins over an in-flight capture.
+            let previous = stateLock.withLock { observations[live.id]?.picture?.id }
+            switch picture(live, .window) {
+            case .success(let shot):
+                let stable = windowFrame(live)?.size == shot.window && !HandsGuard.secureInputOn
+                let accepted = stateLock.withLock { () -> Bool in
+                    guard ends == planEnds, observations[live.id]?.picture?.id == previous else { return false }
+                    guard stable, gate.isRunning else {
+                        observations[live.id]?.picture = nil
+                        return false
+                    }
+                    let panel = observations[live.id]?.matching(live)?.panel
+                    observations[live.id] = Observation(pid: live.pid, window: live.window, size: shot.window,
+                        generation: shot.map.generation, picture: Picture(map: shot.map), panel: panel)
+                    return true
+                }
+                guard accepted else {
+                    reply["proof_error"] = "Capture interrupted."
+                    return
+                }
+                reply["image"] = shot.url
+                reply["image_meta"] = shot.meta
+            case .failure(let failure):
+                stateLock.withLock {
+                    if observations[live.id]?.picture?.id == previous { observations[live.id]?.picture = nil }
+                }
+                reply["proof_error"] = failure.note
+            }
+        }
+    }
+
+    func finalContext(_ plan: JSONObject, live: Bound?, moved: Bool, unbound: Bool,
+                      closedWindow: Bool, before: String) -> String {
+        var context = ""
+        if let live, plan.string("finish") == "look" || (moved && plan.string("finish") == "diff") {
+            // A plan that opened another window reports that window, not a diff against the first one.
+            let find = plan["finish_find"] as? String
+            let beforeRead = gate.observe()
+            let input = gate.inputStamp
+            let size = windowFrame(live)?.size
+            let fresh = outline(live, find: find, maxChars: 4800)
+            if let size, size == windowFrame(live)?.size, !gone(live),
+               stateLock.withLock({ ends == planEnds }), beforeRead.state == .running,
+               !gate.recentInput, gate.inputStamp == input, gate.observe() == beforeRead {
+                context = (moved ? "Now in \(live.app) [window:\(live.id)].\n" : "") + fresh.text
+                if fresh.partial { context += "\nThe final look was partial. Missing controls may still be present." }
+            } else {
+                context = "The work window or focus changed during the final look. Check again before acting."
+            }
+        } else if let live, plan.string("finish") == "diff" {
+            let now = outline(live, maxChars: 6000).text
+            let strip: (Substring) -> String = { $0.replacingOccurrences(of: #"\[g\d+:(f\d+:)?e\d+\]"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
+            let seen = Set(before.split(separator: "\n").map(strip))
+            let added = now.split(separator: "\n").enumerated().filter { $0.offset > 0 && !seen.contains(strip($0.element)) }.map { String($0.element) }
+            context = added.isEmpty ? "No new lines in the outline. Check each step’s evidence for value or selection changes." : "Changed in the window:\n" + added.prefix(40).joined(separator: "\n")
+        } else if closedWindow, unbound {
+            context = "The window closed. Open one, or name another target, to carry on."
+        } else if moved, unbound, plan.string("finish") != "none" {
+            context = "No window Foveo can use came forward. Check hands_status for targets."
+        }
+        return context
+    }
+}

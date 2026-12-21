@@ -1,0 +1,136 @@
+import AppKit
+import ApplicationServices
+
+extension HandsMacExecutor {
+    /// http and https only, and never a browser's own pages. The hub checked this; the executor checks again.
+    static func openable(_ raw: String) -> Bool {
+        guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              url.host?.isEmpty == false else { return false }
+        return !HandsRules.blockedUrlPrefixes.contains { raw.lowercased().hasPrefix($0) }
+    }
+
+    /// A wait with no window: time only, and the gate checked as it passes.
+    func pause(ms: Int) -> Outcome {
+        let end = Date().addingTimeInterval(Double(min(ms, 10_000)) / 1000)
+        while Date() < end {
+            guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+            Thread.sleep(forTimeInterval: max(0, min(0.02, end.timeIntervalSinceNow)))
+        }
+        return Outcome()
+    }
+
+    /// Opens a URL in the default browser, or launches or switches to an app, then finds the window that came
+    /// forward for the rest of the plan (none, if no window Foveo may use came).
+    /// `window`: nil when nothing was dispatched (the plan keeps its window), .some(nil) when the open went
+    /// out but no window Foveo may use came forward.
+    func open(_ step: JSONObject, app: HandsApps.Found?, checkApproval: () -> Outcome?) -> (outcome: Outcome, window: Bound??) {
+        guard gate.isRunning else { return (Outcome(status: "not_run", interrupted: true), nil) }
+        // Running already: a window that does not come is asked for (Finder with none open). Never during a
+        // cold launch, where an app may still be putting up its first window.
+        let wasRunning = app.map(opener.running) ?? false
+        // What was already there, so the window that comes is known as the session's own or the person's.
+        let existing = Set(desktop.system.windows().map(\.id))
+        let opened: Result<Set<pid_t>, Failure>
+        // A URL lands in a browser that may already show a window: what it showed before is kept, so only a new
+        // window, or one whose title changed, counts as what the open brought forward.
+        var before: [CGWindowID: String?]?
+        HandsSynthetic.lastActivation.value = HandsClockNs.now()
+        if let app {
+            if let failure = checkApproval() { return (failure, nil) }
+            guard gate.isRunning else { return (Outcome(status: "not_run", interrupted: true), nil) }
+            opened = opener.app(app)
+        } else {
+            let raw = step.string("url")
+            guard Self.openable(raw), let url = URL(string: raw) else { return (Outcome(status: "not_run", stop: "blocked_url"), nil) }
+            let running = opener.handler(url).map { NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundle).map(\.processIdentifier) } ?? []
+            before = titles(of: Set(running))
+            if let failure = checkApproval() { return (failure, nil) }
+            guard gate.isRunning else { return (Outcome(status: "not_run", interrupted: true), nil) }
+            opened = opener.url(url)
+        }
+        let pids: Set<pid_t>
+        switch opened {
+        case .failure(let failure):
+            let detail = failure.code == "step_failed" ? (app.map { "\($0.name) did not open." } ?? "No browser opened that address.") : nil
+            return (Outcome(status: "failed", stop: failure.code, detail: detail), nil)
+        case .success(let found): pids = found
+        }
+        var found: (bound: Bound, confirmed: Bool)?
+        do {
+            found = try frontWindow(of: pids, before: before, timeout: wasRunning ? 1.5 : 6)
+            if found == nil, wasRunning, let app, gate.isRunning, !gate.recentInput {
+                // Prefer an existing document on a different desktop to creating
+                // another one. Do not guess between multiple hidden documents.
+                let existing = allWindows().filter { pids.contains($0.pid) }
+                if existing.count == 1, let only = existing.first, !only.onScreen {
+                    let target = try bind("window:\(only.id)", bringForward: true, allowed: { [gate] in gate.isRunning && !gate.recentInput })
+                    guard isFront(ReturnWindow(target)) else { throw Failure(code: "focus_elsewhere") }
+                    found = (target, true)
+                } else if existing.isEmpty, case .success(let more) = opener.reopen(app) {
+                    found = try frontWindow(of: pids.union(more), before: before, timeout: 4.5)
+                } else if !existing.isEmpty {
+                    throw Failure(code: existing.contains(where: \.onScreen) ? "no_window" : "window_not_visible")
+                }
+            }
+        } catch {
+            return (Outcome(status: "failed", stop: (error as? Failure)?.code ?? "step_failed"), .some(nil))
+        }
+        if let window = found?.bound {
+            stateLock.withLock {
+                openedFresh[window.pid] = app != nil && !wasRunning
+                openedBefore = existing
+            }
+        }
+        return (Outcome(effect: found?.confirmed == true ? "confirmed" : "unverified"), .some(found?.bound))
+    }
+
+    /// Every window those processes have, wherever it is (another Space, minimized, hidden), so one that merely
+    /// comes on screen is never taken for a new one. The title where Accessibility can read it (Quartz may
+    /// withhold it), nil where it cannot: a change there can never be confirmed.
+    func titles(of pids: Set<pid_t>) -> [CGWindowID: String?] {
+        var out = [CGWindowID: String?]()
+        for row in HandsWindows.rows(CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID)) {
+            guard let id = row[kCGWindowNumber as String] as? Int, let pid = (row[kCGWindowOwnerPID as String] as? Int).map(pid_t.init),
+                  pids.contains(pid) else { continue }
+            let window = CGWindowID(id)
+            out[window] = .some(Self.onOwner(pid) {
+                HandsWindows.element(for: window, pid: pid).flatMap { HandsAX.string($0, kAXTitleAttribute) }
+            })
+        }
+        return out
+    }
+
+    /// Prefer a browser window with a real tab strip or page to a transient
+    /// panel. Never choose past a modal prompt or operate on its controls.
+    func openCandidates(_ pids: Set<pid_t>) throws -> [HandsWindows.Info] {
+        let visible = HandsWindows.list().filter { $0.onScreen && pids.contains($0.pid) }
+        var pages = [HandsWindows.Info](), other = [HandsWindows.Info]()
+        for info in visible {
+            guard gate.isRunning, !gate.recentInput else { break }
+            guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chromeHands) == nil else { continue }
+            let browser = Self.webBrowsers.contains(HandsWindows.bundleID(info.pid))
+            if browser { wake(info.pid) }
+            enum Candidate { case unavailable, modal, panel, document, tabs, page }
+            let kind: Candidate = Self.onOwner(info.pid) {
+                guard let element = HandsWindows.element(for: info.id, pid: info.pid) else { return .unavailable }
+                let role = HandsAX.string(element, kAXSubroleAttribute) ?? ""
+                if HandsAX.attribute(element, kAXModalAttribute) as? Bool == true || role == "AXSystemDialog" ||
+                    !HandsWindows.sheetElements(of: element).isEmpty { return .modal }
+                if HandsWindows.paletteSubroles.contains(role) || (browser && role == "AXDialog") { return .panel }
+                guard browser else { return .document }
+                var tabs = false, page = false
+                HandsAX.walk(element, budget: 0.12, maxNodes: 800) { node, _, _ in
+                    if node.axRole == "AXWebArea" { page = true; return false }
+                    if node.role == "tablist" || node.role == "tab" { tabs = true }
+                    return !tabs
+                }
+                return tabs ? .tabs : page ? .page : .panel
+            }
+            if kind == .modal { throw Failure(code: "dialog") }
+            if kind == .tabs { pages.append(info) }
+            if kind == .page || kind == .document { other.append(info) }
+            if !pages.isEmpty { break }
+        }
+        return pages + other
+    }
+}

@@ -63,7 +63,6 @@ struct HandsSettingsSnapshot: Equatable {
 @MainActor
 final class HandsSettingsModel: ObservableObject {
     @Published var snapshot: HandsSettingsSnapshot
-    @Published var pace: String
     @Published var rehearsing = false
     @Published var rehearsalNote: String?
     @Published var error: String?
@@ -82,10 +81,9 @@ final class HandsSettingsModel: ObservableObject {
     /// The tab's model. Replaced in the design proofs with a fixed snapshot.
     static var make: @MainActor () -> HandsSettingsModel = { HandsSettingsModel() }
 
-    init(snapshot: HandsSettingsSnapshot? = nil, pace: String? = nil) {
+    init(snapshot: HandsSettingsSnapshot? = nil) {
         live = snapshot == nil
         self.snapshot = snapshot ?? HandsSettingsSnapshot()
-        self.pace = pace ?? HandsService.pace
     }
 
     func appear() {
@@ -264,11 +262,6 @@ final class HandsSettingsModel: ObservableObject {
         }
     }
 
-    func setPace(_ value: String) {
-        pace = value
-        if live { HandsService.pace = value }
-    }
-
     func openAccessibility() { if live { HandsService.shared.openAccessibilitySettings() } }
 
     func rehearse() {
@@ -296,7 +289,9 @@ struct HandsSettingsView: View {
                 if model.snapshot.managed || model.snapshot.policyError != nil { banner }
                 SettingsGroup {
                     SettingsToggle("Let agents use this Mac",
-                                   detail: "Agents can look at and act in the windows you allow. You can take over at any moment.",
+                                   detail: model.snapshot.approval == "builtin"
+                                    ? "Agents can use the windows you allow. Review requests and stop work in the Hands bar."
+                                    : "Agents can use the windows you allow. Stop work at any time in the Hands bar.",
                                    isOn: Binding(get: { model.snapshot.enabled }, set: { model.setEnabled($0) }))
                 }
                 if let error = model.error { note(error) }
@@ -315,17 +310,6 @@ struct HandsSettingsView: View {
                     SettingsRow("Foveo for Chrome", detail: chromeDetail, symbol: "globe") { chromeAccessory }
                 }
                 if let chromeNote = model.chromeNote, model.snapshot.chrome != true { note(chromeNote) }
-                SettingsGroup("Pace") {
-                    SettingsRow("How fast Foveo moves", detail: model.pace == "calm"
-                                ? "Calm pauses before each step so you can follow along. Agents cannot speed it up."
-                                : "Fast keeps short pauses. Agents can still choose Calm.") {
-                        Picker("Pace", selection: Binding(get: { model.pace }, set: { model.setPace($0) })) {
-                            Text("Calm").tag("calm")
-                            Text("Fast").tag("fast")
-                        }
-                        .labelsHidden().pickerStyle(.segmented).fixedSize()
-                    }
-                }
                 tidyGroup
                 SettingsGroup("You stay in control") {
                     SettingsRow("Take over in the active task", detail: "Working in another app can continue during background steps. Only you can resume.",
@@ -377,7 +361,7 @@ struct HandsSettingsView: View {
             }
             .disabled(!desktop.tidy)
             SettingsRow("Tuck extra windows away by", detail: desktop.park == "auto"
-                        ? "An available desktop with yabai, otherwise hide or minimize"
+                        ? "Hide a single-window app or minimize the extra window"
                         : "Minimizing them to the Dock") {
                 Picker("Tuck extra windows away by", selection: Binding(get: { desktop.park }, set: { value in model.setDesktop { $0.park = value } })) {
                     Text("Automatic").tag("auto")
@@ -488,8 +472,8 @@ struct HandsSettingsView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                 Text(model.snapshot.policyError.map { "Hands stays off until ~/.foveo/hands.json is fixed: \($0)" }
                      ?? (model.snapshot.approval == "external"
-                         ? "An external controller approves sensitive steps. Change it in ~/.foveo/hands.json."
-                         : "Only your own driver can run plans, not MCP agents. Change it in ~/.foveo/hands.json."))
+                         ? "Your setup handles approvals outside the Hands bar. Change this in ~/.foveo/hands.json."
+                         : "Only your configured driver can run plans. Change this in ~/.foveo/hands.json."))
                     .font(.system(size: 11.5)).foregroundStyle(FoveoTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -1,0 +1,229 @@
+import AppKit
+import ApplicationServices
+
+extension HandsMacExecutor {
+    // MARK: Returning focus
+
+    struct ReturnWindow {
+        let id: CGWindowID
+        let pid: pid_t
+        let element: AXUIElement
+        let app: String
+
+        init(_ bound: Bound) {
+            id = bound.id
+            pid = bound.pid
+            element = bound.window
+            app = bound.app
+        }
+
+        func same(as other: ReturnWindow) -> Bool {
+            pid == other.pid && id == other.id && CFEqual(element, other.element)
+        }
+    }
+
+    func canFocus(_ pid: pid_t, _ id: CGWindowID) -> Bool {
+        liveInput || (labWindowFocus && pid == getpid() && HandsGuard.isOwnAllowed(id))
+    }
+
+    /// Security classification includes every editable control. Only a subset
+    /// actually needs a keyboard. Decide before the first action so a later
+    /// key cannot pull focus back after a person has switched windows.
+    func needsForeground(_ steps: [JSONObject], in bound: Bound) -> Bool {
+        let browser = Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid)
+        for step in steps.prefix(while: { $0.string("do") != "open" }) {
+            switch step.string("do") {
+            case "key", "type", "menu", "select_text": return true
+            case "scroll" where browser && Self.pagesDocument(step): return true
+            case "focus", "select":
+                if browser { return true }
+            case "fill":
+                if browser || bound.bundle == "com.apple.finder" { return true }
+                // A toolbar, web editor or non-settable field may need guarded
+                // input. Resolve again at dispatch, never reuse this observation.
+                guard let target = step["target"] as? JSONObject,
+                      case .node(let field, _) = resolve(target, in: bound) else { continue }
+                if Self.onOwner(bound.pid, {
+                    Self.inWebArea(field.element) || !settable(field.element, kAXValueAttribute)
+                }) { return true }
+            default: break
+            }
+        }
+        return false
+    }
+
+    /// Sample once before binding. Only this unchanged foreground window can
+    /// be the source of a deliberate switch at the start of this plan.
+    func captureOrigin() -> ReturnWindow? {
+        guard liveInput || labWindowFocus, let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        let pid = app.processIdentifier
+        guard liveInput || pid == getpid(), !HandsGuard.secureInputOn else { return nil }
+        let origin: ReturnWindow? = Self.onOwner(pid) {
+            guard let element = HandsAX.focusedWindow(pid: pid), let id = HandsAX.windowID(element),
+                  canFocus(pid, id), HandsAX.string(element, kAXSubroleAttribute) == "AXStandardWindow",
+                  HandsGuard.stop(pid: pid, window: id, title: HandsAX.string(element, kAXTitleAttribute) ?? "", chromeHands: false) == nil
+            else { return nil }
+            return ReturnWindow(Bound(id: id, pid: pid, window: element, app: app.localizedName ?? "previous window",
+                                      bundle: app.bundleIdentifier ?? "", title: ""))
+        }
+        guard let origin, isFront(origin) else { return nil }
+        stateLock.withLock {
+            if ends == planEnds, !capturedOrigin {
+                capturedOrigin = true
+                sessionBackTo = origin
+            }
+        }
+        return origin
+    }
+
+    func isFront(_ target: ReturnWindow) -> Bool {
+        guard canFocus(target.pid, target.id),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
+              windowIsVisible(target.id, pid: target.pid) else { return false }
+        return Self.onOwner(target.pid) {
+            guard let current = HandsAX.focusedWindow(pid: target.pid) else { return false }
+            return HandsAX.windowID(current) == target.id && CFEqual(current, target.element)
+        }
+    }
+
+    func recordWork(_ bound: Bound) {
+        let work = ReturnWindow(bound)
+        let origin = stateLock.withLock { () -> ReturnWindow? in
+            guard ends == planEnds else { return nil }
+            sessionWork = work
+            return sessionBackTo
+        }
+        if let origin { report(.backTo(work.same(as: origin) ? nil : origin.app)) }
+    }
+
+    /// No title lookup, relaunch, unhide or deminiaturization. Verify both
+    /// endpoints and leave a different foreground window alone.
+    func transfer(from source: ReturnWindow, to target: ReturnWindow, allowed: () -> Bool) -> Bool {
+        guard !source.same(as: target), allowed(), !HandsGuard.secureInputOn, isFront(source),
+              canFocus(target.pid, target.id),
+              let app = NSRunningApplication(processIdentifier: target.pid), !app.isHidden,
+              HandsWindows.presence(target.id, pid: target.pid) == true,
+              Self.onOwner(source.pid, { HandsWindows.sheetElements(of: source.element).isEmpty }),
+              Self.onOwner(target.pid, {
+                  guard HandsAX.windowID(target.element) == target.id,
+                        HandsAX.attribute(target.element, kAXMinimizedAttribute) as? Bool != true,
+                        HandsWindows.sheetElements(of: target.element).isEmpty,
+                        HandsGuard.stop(pid: target.pid, window: target.id,
+                                        title: HandsAX.string(target.element, kAXTitleAttribute) ?? "", chromeHands: false) == nil
+                  else { return false }
+                  if let current = HandsWindows.element(for: target.id, pid: target.pid) {
+                      return CFEqual(current, target.element)
+                  }
+                  return !HandsAX.isGone(target.element)
+              }), isFront(source), allowed() else { return false }
+        // A Space switch can finish later than the app activation. Visibility
+        // alone cannot distinguish two documents of the same app.
+        guard bringForward(pid: target.pid, window: target.id, element: target.element, restoreMinimized: false, allowed: allowed)
+        else { return false }
+        // WindowServer can list a visible browser before AX reports it as
+        // focused. Only wait for the requested window, never activate twice.
+        let deadline = Date().addingTimeInterval(1.2)
+        while allowed() {
+            if isFront(target) { return allowed() }
+            if Date() >= deadline { break }
+            Thread.sleep(forTimeInterval: 0.025)
+        }
+        return false
+    }
+
+    func returnForReading(since pauses: Int64, input: Int64) -> Bool {
+        let (origin, work) = stateLock.withLock { (sessionBackTo, sessionWork) }
+        guard let origin, let work else { return false }
+        return transfer(from: work, to: origin) {
+            let now = self.gate.observe()
+            return (now.state == .running || now.state == .asking) && now.pauses == pauses && self.gate.inputStamp == input &&
+                !self.gate.recentInput && self.stateLock.withLock { self.planEnds == self.ends && self.mayReturn }
+        }
+    }
+
+    /// Only an intentional transition from the starting window can reacquire
+    /// the work window. A human switch or takeover instead stops the step.
+    func resumeWork(_ work: ReturnWindow, input: Int64) -> Bool {
+        guard let origin = stateLock.withLock({ sessionBackTo }) else { return false }
+        let pauses = gate.observe().pauses
+        return transfer(from: origin, to: work) {
+            self.gate.isRunning && self.gate.observe().pauses == pauses && self.gate.inputStamp == input &&
+                !self.gate.recentInput && self.stateLock.withLock { self.planEnds == self.ends && self.mayReturn }
+        }
+    }
+
+    func keyboardWindow(_ bound: Bound) -> Bool {
+        if let panel = bound.panel {
+            return (!liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid) && panel.current(bound)
+        }
+        guard !liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid,
+              HandsWindows.sheetElements(of: bound.window).isEmpty else { return false }
+        if hasFinderEditor(bound) { return true }
+        guard let focused = HandsAX.focusedWindow(pid: bound.pid) else { return false }
+        return CFEqual(focused, bound.window) && HandsAX.windowID(focused) == bound.id
+    }
+
+    func keyboardFocus(_ bound: Bound, matching intended: AXUIElement? = nil, afterReturn: AXUIElement? = nil) -> AXUIElement? {
+        guard let owner = HandsAX.focusedElement(pid: bound.pid), owns(owner, in: bound),
+              keyboardWindow(bound) else { return nil }
+        let focused = Self.inlineEditor(owner) ?? owner
+        guard CFEqual(owner, focused) || owns(focused, in: bound) else { return nil }
+        if let intended, !CFEqual(focused, intended) {
+            // Return can open the editor after the step settles. Only accept a new
+            // focused field within the original list's one selected row.
+            if let row = afterReturn, owns(intended, in: bound), Self.selectedRow(intended) == row,
+               HandsAX.isInside(focused, row), let field = HandsAX.node(focused),
+               field.role == "textbox", field.focused, !field.secure, Self.selectedRange(focused) != nil { return focused }
+            guard owns(intended, in: bound), let role = HandsAX.node(intended)?.role,
+                  ["textbox", "searchbox", "combobox"].contains(role),
+                  HandsAX.isInside(focused, intended, limit: 6) else { return nil }
+        }
+        return focused
+    }
+
+    func focusFailure(_ bound: Bound, _ issue: String = "The intended field does not have keyboard focus.") -> Outcome {
+        let front = NSWorkspace.shared.frontmostApplication
+        let actual = (liveInput ? front?.processIdentifier : bound.pid).flatMap { HandsAX.focusedWindow(pid: $0) }.flatMap(HandsAX.windowID)
+        let name = HandsAX.clean(front?.localizedName ?? "unknown app", 60)
+        let window = actual.map { "window:\($0)" } ?? "unknown"
+        let same = actual == bound.id && (!liveInput || front?.processIdentifier == bound.pid)
+        let location = same ? "The same window is in front, but its keyboard control changed or is unavailable."
+            : "Target window:\(bound.id), keyboard window: \(window). In front: \(name)."
+        return Outcome(status: "failed", stop: "focus_elsewhere", detail: "\(location) \(issue)")
+    }
+
+    // All reads (including proof) finish in the work window. Verify the
+    // actual foreground window before sending the result to either hub.
+    func finishFocus(_ reply: JSONObject, handback: Bool, initialPauses: Int64, initialInput: Int64) -> JSONObject {
+        var out = reply
+        let safe = !handback && gate.isRunning && gate.observe().pauses == initialPauses &&
+            gate.inputStamp == initialInput && !gate.recentInput
+        let (origin, work, permitted) = stateLock.withLock { () -> (ReturnWindow?, ReturnWindow?, Bool) in
+            guard ends == planEnds else { return (nil, nil, false) }
+            mayReturn = mayReturn && safe
+            return (sessionBackTo, sessionWork, mayReturn)
+        }
+        guard let origin else {
+            out["return_reason"] = "No safe starting window was available for this session."
+            return out
+        }
+        // Never chase a person who has moved on, including at session end.
+        if permitted, !isFront(origin) { _ = returnForReading(since: initialPauses, input: initialInput) }
+        stateLock.withLock { if ends == planEnds { mayReturn = false } }
+        if isFront(origin) {
+            out["returned"] = true
+            out["return_reason"] = nil
+        } else if handback {
+            out["return_reason"] = "The work window was left for the person to take over."
+        } else if !safe || gate.observe().pauses != initialPauses || gate.recentInput || gate.inputStamp != initialInput {
+            out["return_reason"] = "Focus was left alone after a pause, stop or change of activity."
+        } else if !permitted {
+            out["return_reason"] = "Foveo could not safely monitor changes of focus."
+        } else if let work, !isFront(work) {
+            out["return_reason"] = "The work window lost focus. Foveo left the new window alone."
+        } else {
+            out["return_reason"] = "The exact starting window could not be restored safely."
+        }
+        return out
+    }
+}

@@ -22,7 +22,7 @@ struct HandsChoicesClient {
         func run(_ steps: [JSONObject]) async throws -> JSONObject {
             let text = try await tool("hands_run", ["target": form, "request_id": UUID().uuidString,
                                       "intent": "Check the note before choosing form options",
-                                      "finish": "none", "steps": steps, "pace": "fast"])
+                                      "finish": "none", "steps": steps])
             return try JSONSerialization.jsonObject(with: Data(text.utf8)) as? JSONObject ?? [:]
         }
         let checked = try await run([compare])

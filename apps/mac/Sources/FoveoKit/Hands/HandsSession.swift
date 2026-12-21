@@ -57,8 +57,6 @@ enum HandsSessionFact: Equatable {
     case end(by: HandsSessionEndedBy)
     /// Agent windows Foveo tucked away right now.
     case tucked(Int)
-    /// A window the agent needs is on another Space, and macOS kept it there: the person can switch.
-    case otherSpace(app: String?)
     /// The person's "Pause new plans" in the bar: the next plan starts paused.
     case holdNewPlans(Bool)
     /// The pointer is over the idle dot.
@@ -84,7 +82,6 @@ struct HandsSessionSnapshot: Equatable {
     var unconfirmed = false
     var holdNewPlans = false
     var tucked = 0
-    var otherSpace: String?
     var backTo: String?
     var endedBy: HandsSessionEndedBy?
     /// The idle dot opened under the pointer.
@@ -195,7 +192,6 @@ struct HandsSessionMachine: Equatable {
             move(.acting, now: now, wall: wall)
             snapshot.unconfirmed = false
             snapshot.acting = acting
-            snapshot.otherSpace = nil
         case .asking(let asking):
             guard wake(agent: nil, now: now, wall: wall) else { return }
             move(.asking, now: now, wall: wall)
@@ -235,13 +231,10 @@ struct HandsSessionMachine: Equatable {
             move(.ended, now: now, wall: wall)
             snapshot.endedBy = by
             snapshot.detail = nil
-            snapshot.otherSpace = nil
             snapshot.backTo = nil
             snapshot.holdNewPlans = false
         case .tucked(let count):
             snapshot.tucked = max(0, count)
-        case .otherSpace(let app):
-            snapshot.otherSpace = app
         case .holdNewPlans(let on):
             if snapshot.holdNewPlans && !on {
                 lastActivity = now

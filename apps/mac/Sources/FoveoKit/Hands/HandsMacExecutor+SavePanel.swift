@@ -1,0 +1,199 @@
+import AppKit
+import ApplicationServices
+
+extension HandsMacExecutor {
+    /// AppKit can expose a Save sheet as the keyboard window. Only the single
+    /// sheet attached to this document, with its own focused name field, counts.
+    struct SavePanel {
+        let sheet: AXUIElement
+        let field: AXUIElement
+        let save: AXUIElement
+        let cancel: AXUIElement
+
+        var location: AXUIElement?
+        // Remember the transition, without making the new field addressable
+        // until a separate semantic look confirms it is still the active one.
+        var openedPicker: (sheet: AXUIElement, field: AXUIElement)?
+        var needsLook = false
+
+        static let goToFolder = HandsRules.chord("Meta+Shift+g")
+        static let allowedKeys: Set<String> = ["Escape", "Enter", "Meta+a", goToFolder]
+
+        /// AppKit puts the file browser before the collapse button in an
+        /// expanded sheet. Find the panel controls without traversing any
+        /// rows, leaving the ordinary outline budget for the file list.
+        func leadingControls() -> [AXUIElement] {
+            guard location == nil else { return [field] }
+            var controls = [field, save, cancel]
+            HandsAX.walk(sheet, budget: 0.12, maxNodes: 96) { node, depth, _ in
+                if depth == 0 { return true }
+                if node.role == "disclosure", node.frame?.isEmpty != true {
+                    controls.append(node.element)
+                }
+                return !["AXBrowser", "AXOutline", "AXTable", "AXList", "AXRow", "AXSheet", "AXMenu"].contains(node.axRole)
+                    && !HandsMacExecutor.isSidebar(node)
+            }
+            return controls
+        }
+
+        func routesFolderKey(_ key: String) -> Bool {
+            location == nil ? HandsRules.chord(key) == Self.goToFolder : key == "Enter"
+        }
+
+        /// A failed AX read and a dismissed sheet can both yield an empty list.
+        /// Require a live document and positive evidence the old sheet went away.
+        func dismissed(_ bound: Bound) -> Bool {
+            let target = location ?? sheet
+            let parent = location == nil ? bound.window : sheet
+            guard HandsAX.windowID(bound.window) == bound.id,
+                  let children = HandsAX.attribute(parent, kAXChildrenAttribute) as? [AXUIElement],
+                  !children.contains(where: { CFEqual($0, target) }),
+                  HandsWindows.sheetElements(of: parent).isEmpty else { return false }
+            return HandsAX.isGone(target)
+        }
+
+        static func read(_ bound: Bound, previous: SavePanel?) -> SavePanel? {
+            let sheets = HandsWindows.sheetElements(of: bound.window)
+            // Go to Folder has its own focused field. Only a new look at the
+            // single child sheet of the previously identified Save panel may bind it.
+            if let previous, sheets.count == 1, let sheet = sheets.first, CFEqual(sheet, previous.sheet),
+               let field = HandsAX.focusedElement(pid: bound.pid),
+               let child = previous.folderSheet(field: field), HandsAX.pid(child) == bound.pid,
+               HandsAX.isInside(field, child),
+               let node = HandsAX.node(field), ["textbox", "combobox"].contains(node.role),
+               node.focused, !node.secure, !node.refuses {
+                let panel = SavePanel(sheet: sheet, field: field, save: previous.save, cancel: previous.cancel,
+                                      location: child, openedPicker: previous.openedPicker)
+                return panel.current(bound) ? panel : nil
+            }
+            guard sheets.count == 1, let sheet = sheets.first, HandsAX.pid(sheet) == bound.pid,
+                  let field = HandsAX.focusedElement(pid: bound.pid), HandsAX.isInside(field, sheet),
+                  let node = HandsAX.node(field), node.axRole == "AXTextField", node.role == "textbox",
+                  !node.secure, !node.refuses, node.focused else { return nil }
+            var save = HandsAX.related(sheet, kAXDefaultButtonAttribute)
+            var cancel = HandsAX.related(sheet, kAXCancelButtonAttribute)
+            if save == nil || cancel == nil {
+                HandsAX.walk(sheet, budget: 0.18, maxNodes: 240) { item, _, _ in
+                    if item.axRole == "AXButton" {
+                        if item.name == "Save" { save = item.element }
+                        if item.name == "Cancel" { cancel = item.element }
+                    }
+                    return !["AXScrollArea", "AXTable", "AXOutline", "AXBrowser"].contains(item.axRole)
+                }
+            }
+            guard let save, let cancel, HandsAX.isInside(save, sheet), HandsAX.isInside(cancel, sheet),
+                  HandsAX.node(save)?.name == "Save", HandsAX.node(cancel)?.name == "Cancel",
+                  node.identifier.lowercased().contains("save") || node.name.lowercased().contains("save as")
+                    || node.identifier == "NSSavePanelNameField" else { return nil }
+            return SavePanel(sheet: sheet, field: field, save: save, cancel: cancel)
+        }
+
+        private func folderSheet(field: AXUIElement) -> AXUIElement? {
+            let nested = HandsWindows.sheetElements(of: sheet)
+            guard nested.count == 1, let child = nested.first,
+                  HandsWindows.sheetElements(of: child).isEmpty else { return nil }
+            if let openedPicker {
+                guard CFEqual(child, openedPicker.sheet), CFEqual(field, openedPicker.field) else { return nil }
+            }
+            // AppKit no longer announces Go to Folder on a repeat visit.
+            // Without the prompt, require both objects captured at dispatch
+            // and the complete native layout. Never inspect suggestion names.
+            var prompt = false, table = false, unexpected = false
+            var fields = 0, buttons = 0
+            var layout = [String]()
+            let partial = HandsAX.walk(child, budget: 0.2, maxNodes: 48, strict: true, includeOffscreen: true) { item, depth, parents in
+                if depth == 1 { layout.append(item.axRole) }
+                if item.identifier.lowercased().contains("gotofolder") { prompt = true }
+                if depth > 0, item.axRole == "AXSheet" { unexpected = true; return false }
+                switch item.axRole {
+                case "AXSheet", "AXStaticText":
+                    let label = HandsRules.words(item.name).joined(separator: " ")
+                    if label == "go to folder" || label == "go to the folder" { prompt = true }
+                case "AXTextField", "AXComboBox":
+                    fields += 1
+                    if !CFEqual(item.element, field) { unexpected = true }
+                    return false
+                case "AXButton" where depth == 1:
+                    // The full AppKit tree includes a button beside the path
+                    // field. It is never a press target in this nested sheet.
+                    buttons += 1
+                    return false
+                case "AXScrollArea", "AXGroup": break
+                case "AXTable":
+                    if table || depth != 2 || parents.last?.axRole != "AXScrollArea" { unexpected = true }
+                    table = true
+                    return false
+                case "AXScrollBar": return false
+                default: unexpected = true
+                }
+                return true
+            }
+            let captured = openedPicker != nil && layout == ["AXStaticText", "AXButton", "AXTextField", "AXScrollArea"]
+            guard !partial, !unexpected, fields == 1, buttons <= 1, table, prompt || captured else { return nil }
+            return child
+        }
+
+        func attached(_ bound: Bound) -> Bool {
+            guard HandsAX.windowID(bound.window) == bound.id, HandsAX.pid(sheet) == bound.pid,
+                  HandsWindows.sheetElements(of: bound.window).contains(where: { CFEqual($0, sheet) }),
+                  HandsAX.pid(field) == bound.pid, HandsAX.isInside(field, location ?? sheet),
+                  HandsAX.string(field, kAXRoleAttribute) != nil else { return false }
+            guard let location else { return true }
+            return HandsWindows.sheetElements(of: sheet).contains(where: { CFEqual($0, location) })
+        }
+
+        func current(_ bound: Bound) -> Bool {
+            guard !needsLook else { return false }
+            let sheets = HandsWindows.sheetElements(of: bound.window)
+            guard sheets.count == 1, let now = sheets.first, CFEqual(now, sheet),
+                  HandsAX.windowID(bound.window) == bound.id, HandsAX.pid(sheet) == bound.pid,
+                  let active = HandsAX.focusedWindow(pid: bound.pid),
+                  CFEqual(active, bound.window) || CFEqual(active, sheet) || location.map({ CFEqual(active, $0) }) == true,
+                  let owner = HandsAX.focusedElement(pid: bound.pid), CFEqual(owner, field),
+                  HandsAX.isInside(field, location ?? sheet), HandsAX.pid(field) == bound.pid,
+                  let node = HandsAX.node(field), node.focused, !node.secure, !node.refuses else { return false }
+            let nested = HandsWindows.sheetElements(of: sheet)
+            if let location {
+                // AppKit rebuilds the background panel as it displays path
+                // completions. Only the exact previously identified child and
+                // field may receive input. A new look must rebind Save afterwards.
+                return nested.count == 1 && CFEqual(nested[0], location) && CFEqual(active, location)
+                    && HandsAX.pid(location) == bound.pid && HandsWindows.sheetElements(of: location).isEmpty
+                    && ["textbox", "combobox"].contains(node.role)
+            }
+            return nested.isEmpty && HandsAX.isInside(save, sheet) && HandsAX.isInside(cancel, sheet)
+                && HandsAX.node(save)?.name == "Save" && HandsAX.node(cancel)?.name == "Cancel"
+        }
+    }
+
+    /// Only observe the immediate result of the verified shortcut. Never
+    /// authorize another child that later appears in the same Save panel.
+    func observeFolderPicker(_ bound: Bound, input: Int64, pauses: Int64, settle: HandsSettle) {
+        guard let panel = bound.panel, panel.location == nil else { return }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.55
+        var first: AXUIElement?
+        while gate.isRunning, gate.inputStamp == input, gate.observe().pauses == pauses, takeover.isActive,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid {
+            let nested = HandsWindows.sheetElements(of: panel.sheet)
+            if let child = nested.first {
+                guard nested.count == 1, HandsAX.pid(child) == bound.pid else { return }
+                if let first, !CFEqual(first, child) { return }
+                first = child
+                if HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, child) }) == true,
+                   let field = HandsAX.focusedElement(pid: bound.pid), HandsAX.isInside(field, child),
+                   let node = HandsAX.node(field), ["textbox", "combobox"].contains(node.role),
+                   node.focused, !node.secure, !node.refuses,
+                   gate.isRunning, gate.inputStamp == input, gate.observe().pauses == pauses {
+                    stateLock.withLock {
+                        guard let prior = observations[bound.id]?.matching(bound)?.panel, prior.location == nil,
+                              CFEqual(prior.sheet, panel.sheet), CFEqual(prior.field, panel.field) else { return }
+                        observations[bound.id]?.panel?.openedPicker = (child, field)
+                    }
+                    return
+                }
+            }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { return }
+            settle.wait(quiet: 0.02, cap: 0.04)
+        }
+    }
+}

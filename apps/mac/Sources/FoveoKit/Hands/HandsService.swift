@@ -34,19 +34,10 @@ final class HandsService {
     private(set) var loopbackStart: Task<Void, Never>?
     private var lastNodeCheck = Date.distantPast
 
-    static let paceKey = "handsPace"
-    /// Calm (the default) or Fast. Calm is a floor: an agent's `pace: "fast"` never overrides it. Fast is what a
-    /// plan with no pace of its own gets; an agent can still ask for calm.
-    static var pace: String {
-        get { UserDefaults.standard.string(forKey: paceKey) == "fast" ? "fast" : "calm" }
-        set { UserDefaults.standard.set(newValue == "fast" ? "fast" : "calm", forKey: paceKey) }
-    }
-
     init(directory: URL = LocalInboxStore.directory, liveInput: Bool? = nil) {
         let liveInput = liveInput ?? (!Outside.isInert && !AppIdentity.current.isDev)
         policy = HandsPolicyStore(directory: directory)
         executor = HandsMacExecutor(liveInput: liveInput)
-        executor.personPace = { HandsService.pace }
         executor.setPolicy(policy)
         let executor = executor
         let policy = policy
@@ -65,7 +56,6 @@ final class HandsService {
             back: { executor.backPressed() },
             holdNewPlans: { executor.holdNewPlans($0) },
             showTucked: { executor.showTucked() },
-            switchSpace: { executor.switchSpacePressed() },
             hover: { [weak session] in session?.report(.hover($0)) }
         )
     }

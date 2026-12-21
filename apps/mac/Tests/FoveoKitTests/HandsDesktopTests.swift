@@ -418,12 +418,11 @@ struct HandsDesktopTests {
 
     private func onMac(_ id: String, _ steps: [JSONObject]) -> JSONObject {
         ["id": id, "kind": "run", "plan_id": "p_\(id)", "approval": "builtin", "ask": [Int](),
-         "plan": ["target": "mac", "intent": "Open an app", "pace": "fast", "finish": "none", "steps": steps] as JSONObject]
+         "plan": ["target": "mac", "intent": "Open an app", "finish": "none", "steps": steps] as JSONObject]
     }
 
     @Test(.timeLimit(.minutes(1))) func aPlanOnMacChecksEveryAppBeforeAnythingOpens() async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
         let opens = HandsAtomic(0)

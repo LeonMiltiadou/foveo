@@ -32,7 +32,7 @@ struct HandsOrdersClient {
         func key(_ name: String) -> JSONObject { ["do": "key", "key": name] }
         func run(_ intent: String, _ steps: [JSONObject], read: Bool = false) async throws -> JSONObject {
             var args: JSONObject = ["request_id": UUID().uuidString, "target": browser, "intent": intent,
-                                    "steps": steps, "pace": "fast", "finish": read ? "look" : "none"]
+                                    "steps": steps, "finish": read ? "look" : "none"]
             if read { args["finish_find"] = "Showing orders" }
             let text = try await tool("hands_run", args)
             return try JSONSerialization.jsonObject(with: Data(text.utf8)) as? JSONObject ?? [:]

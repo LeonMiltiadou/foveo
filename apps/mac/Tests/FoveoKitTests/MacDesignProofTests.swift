@@ -184,7 +184,7 @@ struct MacDesignProofTests {
                 HandsAgentRow(name: "Claude Desktop", state: .needsReload, live: true),
                 HandsAgentRow(name: "Cursor", state: .configured),
                 HandsAgentRow(name: "Codex", state: .notConnected),
-            ], eyesRemoteHost: "devbox"), pace: "calm")
+            ], eyesRemoteHost: "studio.local"))
         }
         HandsSettingsModel.make = proofHands
         defer { HandsSettingsModel.make = { HandsSettingsModel() } }
@@ -228,7 +228,7 @@ struct MacDesignProofTests {
         }
         state.navigate(.settings(.general))
         try await studio("studio-settings-compact", CGSize(width: 900, height: 560))
-        HandsSettingsModel.make = { HandsSettingsModel(snapshot: HandsSettingsSnapshot(), pace: "calm") }
+        HandsSettingsModel.make = { HandsSettingsModel(snapshot: HandsSettingsSnapshot()) }
         state.navigate(.hands)
         try await studio("studio-hands-off")
         state.navigate(.captures(.all))

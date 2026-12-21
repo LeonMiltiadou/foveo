@@ -1,0 +1,524 @@
+import AppKit
+import ApplicationServices
+
+extension HandsMacExecutor {
+    // MARK: Actions
+
+    func actions(_ element: AXUIElement) -> [String] {
+        var names: CFArray?
+        guard AXUIElementCopyActionNames(element, &names) == .success else { return [] }
+        return names as? [String] ?? []
+    }
+
+    func settable(_ element: AXUIElement, _ attribute: String) -> Bool {
+        var result = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(element, attribute as CFString, &result) == .success && result.boolValue
+    }
+
+    func axDone(_ error: AXError) -> Bool { error == .success || error == .cannotComplete }
+
+    func perform(_ step: JSONObject, node: HandsNode?, destination: KeyboardDestination?, bound: Bound,
+                         settle: HandsSettle, checkApproval: () -> Outcome?, approvedButton: ApprovedButton? = nil) -> Outcome {
+        let settleTime = Self.settleQuiet
+        let verb = step.string("do")
+        // A disabled control refuses; a gallery tile SwiftUI reports as disabled still selects and opens.
+        if let node, node.refuses, ["press", "fill", "type", "select", "toggle", "key"].contains(verb) {
+            return Outcome(status: "failed", stop: "disabled")
+        }
+        // An open menu can consume text as commands even when the page still
+        // reports the previous editor as focused. Keep Escape available.
+        if ["fill", "type", "key", "select_text", "menu"].contains(verb), step.string("key") != "Escape",
+           let menu = keyboardMenu(bound) { return menu }
+        if let panel = bound.panel, verb != "wait", verb != "assert" {
+            guard keyboardWindow(bound), !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
+            if verb == "press" {
+                guard panel.location == nil, let node, HandsAX.isInside(node.element, panel.sheet) else { return Outcome(status: "failed", stop: "dialog") }
+            } else if verb == "key", !SavePanel.allowedKeys.contains(HandsRules.chord(step.string("key"))) {
+                return Outcome(status: "failed", stop: "dialog")
+            }
+        }
+        if let node, ["fill", "focus", "select_text"].contains(verb) {
+            guard owns(node.element, in: bound) else { return focusFailure(bound) }
+            if bound.panel == nil, !HandsWindows.sheetElements(of: bound.window).isEmpty { return Outcome(status: "failed", stop: "dialog") }
+        }
+        func revealForAction(_ node: HandsNode) -> Outcome? {
+            let shown = reveal(node, in: bound, settle: settle, quiet: settleTime)
+            // Scrolling can change the approved form or remove the control.
+            // Report that before suggesting another scroll. Preserve takeover
+            // and interruption results, and never retry the action.
+            if shown.stop == "not_visible", let failure = checkApproval() { return failure }
+            return shown.status == "ok" ? nil : shown
+        }
+        if let node, ["fill", "select_text", "focus", "type"].contains(verb), Self.inWebArea(node.element) {
+            if let failure = revealForAction(node) { return failure }
+            guard gate.isRunning, let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
+                  !fresh.secure, !fresh.refuses else { return Outcome(status: "failed", stop: "target_changed") }
+        }
+        switch verb {
+        case "menu":
+            guard let destination, case .success(let current) = HandsApplicationMenu.item(pid: bound.pid, step: step),
+                  CFEqual(destination.target, current.element), actions(current.element).contains(kAXPressAction as String) else {
+                return Outcome(status: "failed", stop: "target_changed")
+            }
+            guard HandsAX.string(current.element, kAXTitleAttribute) == current.name,
+                  HandsAX.attribute(current.element, kAXEnabledAttribute) as? Bool == true,
+                  gate.isRunning else { return Outcome(status: "failed", stop: "target_changed") }
+            guard Self.selectedRange(destination.focused) == destination.range else { return focusFailure(bound) }
+            if let failure = inputBlocker(destination.focused, bound) ?? checkApproval() { return failure }
+            let result = AXUIElementPerformAction(current.element, kAXPressAction as CFString)
+            settle.wait(quiet: settleTime)
+            guard result == .success else {
+                return Outcome(status: "failed", stop: result == .cannotComplete ? "app_not_responding" : "target_changed",
+                               detail: "Check the command's effect before trying it again.")
+            }
+            if menuTier(step, in: bound) == "write" { return layoutResult(step, in: bound) }
+            return Outcome(effect: "sent")
+        case "press":
+            guard var node else { return Outcome(status: "failed", stop: "not_found") }
+            if node.role == "radio" {
+                // A direct press is explicit even when the browser omits AXValue.
+                // Never infer that the selection changed from dispatch alone.
+                if node.checked == nil {
+                    guard let current = currentChoice(node, in: bound), current.role == "radio",
+                          gate.isRunning, !gate.recentInput else { return Outcome(status: "failed", stop: "target_changed") }
+                    if Self.inWebArea(current.element) {
+                        // Stock Chromium sometimes acknowledges AXPress without
+                        // selecting the radio. Choose one native action up front.
+                        guard canPost, keyboardWindow(bound), !HandsGuard.secureInputOn,
+                              let (code, flags) = HandsSynthetic.parse("Space"),
+                              let down = synthetic.key(code, down: true, flags: flags),
+                              let up = synthetic.key(code, down: false, flags: flags) else { return focusFailure(bound) }
+                        let pauses = gate.observe().pauses
+                        _ = AXUIElementSetAttributeValue(current.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                        settle.wait(quiet: settleTime)
+                        guard let focused = awaitFocus(current.element, bound: bound, settle: settle),
+                              CFEqual(focused, current.element), currentChoice(node, in: bound)?.role == "radio",
+                              !gate.recentInput, gate.observe().pauses == pauses else { return focusFailure(bound) }
+                        if let failure = keyboardMenu(bound) ?? inputBlocker(focused, bound) ?? checkApproval() { return failure }
+                        post(down, pid: bound.pid)
+                        post(up, pid: bound.pid)
+                    } else if !axDone(AXUIElementPerformAction(current.element, kAXPressAction as CFString)) {
+                        return Outcome(status: "failed", stop: "step_failed")
+                    }
+                    settle.wait(quiet: settleTime)
+                    return currentChoice(node, in: bound)?.checked == true
+                        ? Outcome(effect: "confirmed", evidence: "checked_changed") : Outcome(effect: "sent")
+                }
+                return perform(["do": "toggle", "on": true], node: node, destination: nil, bound: bound, settle: settle, checkApproval: checkApproval)
+            }
+            if let item = FinderItem.read(node.element, in: bound) {
+                guard keyboardWindow(bound), gate.isRunning, !gate.recentInput,
+                      !HandsGuard.secureInputOn, HandsAX.node(node.element)?.fingerprint == node.fingerprint else {
+                    return focusFailure(bound)
+                }
+                if !item.selected(in: bound) {
+                    // One selection operation only. Never fall through to a second click.
+                    if settable(item.list, kAXSelectedRowsAttribute) {
+                        AXUIElementSetAttributeValue(item.list, kAXSelectedRowsAttribute as CFString, [item.row] as CFArray)
+                    } else if settable(item.row, kAXSelectedAttribute) {
+                        AXUIElementSetAttributeValue(item.row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+                    } else {
+                        let attempt = click(node, bound: bound, settle: settle, quiet: settleTime, webPauses: nil)
+                        guard attempt.status == "ok" else { return attempt }
+                    }
+                    settle.wait(quiet: settleTime)
+                }
+                guard item.selected(in: bound), keyboardWindow(bound) else {
+                    return Outcome(status: "failed", effect: "unverified", stop: "target_changed",
+                                   detail: "Finder did not confirm the requested selection. No shortcut followed.")
+                }
+                return Outcome(effect: "confirmed", evidence: "selection_changed")
+            }
+            if let approvedButton {
+                if let failure = checkApproval() { return failure }
+                node = approvedButton.current
+            }
+            let web = approvedButton != nil || Self.inWebArea(node.element)
+            let pauses = gate.observe().pauses
+            if web {
+                if let failure = revealForAction(node) { return failure }
+                if let approvedButton, HandsAX.isGone(node.element) {
+                    if let failure = checkApproval() { return failure }
+                    node = approvedButton.current
+                }
+                guard let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
+                      !fresh.secure, !fresh.refuses, gate.observe().pauses == pauses else {
+                    return Outcome(status: "failed", stop: "target_changed")
+                }
+                node = fresh
+            }
+            if actions(node.element).contains(kAXPressAction as String) {
+                let before = HandsObserved.read(pid: bound.pid, window: bound.window)
+                let menuItem = node.role == "menuitem" && !web
+                let control = web || menuItem ? nil : HandsObserved.ControlState.read(node.element)
+                let hit = !web || pageHit(node, bound: bound, system: false)
+                let input = gate.inputStamp
+                if let failure = checkApproval() { return failure }
+                if let fresh = approvedButton?.current, !CFEqual(node.element, fresh.element) {
+                    // A hit on the old button cannot authorize its replacement.
+                    guard pageHit(fresh, bound: bound, system: false) else { return Outcome(status: "failed", stop: "target_changed") }
+                    guard gate.inputStamp == input else { return Outcome(status: "failed", stop: "input_during_approval") }
+                    node = fresh
+                } else if !hit {
+                    return Outcome(status: "failed", stop: "target_changed",
+                                   detail: "The page no longer reports the same control at the press point. Nothing was pressed.")
+                }
+                guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+                if gate.observe().pauses != pauses { return Outcome(status: "failed", stop: "target_changed") }
+                if ["checkbox", "switch"].contains(node.role), web || node.checked != nil {
+                    return changeChoice(node, to: node.checked.map { !$0 }, in: bound, settle: settle, quiet: settleTime, checkApproval: checkApproval)
+                }
+                let pressed = axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString))
+                settle.wait(quiet: settleTime)
+                // A button that takes itself away (New Board, a sheet's Done) can report the press as failed
+                // because it was gone before the answer came: the view moving on is the proof it worked.
+                // Anything else counts only when it was read both times: a failed read is not a change, and an
+                // Accessibility notification alone is not proof.
+                // A web view replacing its button on a timer proves nothing
+                // about the press. Look for an independently observable change.
+                if menuItem {
+                    guard pressed || HandsAX.isGone(node.element) || settle.changed else {
+                        return Outcome(status: "failed", stop: "step_failed")
+                    }
+                    let after = HandsObserved.read(pid: bound.pid, window: bound.window)
+                    return Outcome.read(HandsObserved.menuEvidence(before: before, after: after), otherwise: "unverified")
+                }
+                let gone = HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element))
+                let direct = control?.change(on: node.element)
+                let evidence = gone ? "element_gone" : direct ?? HandsObserved.evidence(
+                    before: before, after: HandsObserved.read(pid: bound.pid, window: bound.window),
+                    includeFocus: !web || node.role != "button")
+                guard pressed || evidence != nil || settle.changed else { return Outcome(status: "failed", stop: "step_failed") }
+                if let panel = bound.panel, CFEqual(panel.save, node.element) || CFEqual(panel.cancel, node.element) {
+                    if CFEqual(panel.cancel, node.element), panel.dismissed(bound) {
+                        return Outcome(effect: "confirmed", evidence: "window_closed")
+                    }
+                    return Outcome(effect: "sent", verification: "dispatch_only")
+                }
+                return Outcome.read(evidence, otherwise: "unverified")
+            }
+            gate.backgroundWork(in: nil)
+            if gate.recentInput, gate.pauseByYou(.pointer) { return Outcome(status: "not_run", interrupted: true) }
+            if web, ["checkbox", "switch"].contains(node.role) {
+                guard gate.observe().pauses == pauses else { return Outcome(status: "failed", stop: "target_changed") }
+                return changeChoice(node, to: node.checked.map { !$0 }, in: bound, settle: settle, quiet: settleTime, pointer: true, checkApproval: checkApproval)
+            }
+            return click(node, bound: bound, settle: settle, quiet: settleTime, webPauses: web ? pauses : nil,
+                         checkApproval: checkApproval, approvedButton: approvedButton)
+        case "fill":
+            guard let node else { return Outcome(status: "failed", stop: "not_found") }
+            let filled = fill(step.string("text"), into: node, bound: bound, settle: settle, quiet: settleTime,
+                              formatted: expectedEdit(step, editor: node.element, bound: bound), checkApproval: checkApproval)
+            return editorResult(filled, field: node, in: bound)
+        case "type", "key":
+            guard let destination, let current = keyboardFocus(bound), CFEqual(current, destination.focused),
+                  owns(destination.target, in: bound), Self.selectedRange(destination.target) == destination.range,
+                  node.map({ CFEqual($0.element, destination.target) }) ?? true else {
+                return focusFailure(bound, "The field or selection changed before dispatch. Nothing was sent for this step.")
+            }
+            let element = destination.target
+            if node != nil, !CFEqual(current, element) {
+                guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+                AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            }
+            guard let focusedBefore = awaitFocus(element, bound: bound, settle: settle), let field = HandsAX.node(focusedBefore) else {
+                return focusFailure(bound)
+            }
+            if field.secure || node?.secure == true { return Outcome(status: "not_run", stop: "secure_field") }
+            let mine = stateLock.withLock { stepSelection }
+            if let blocked = selectionGuard(step, element: focusedBefore, selection: mine) {
+                return Outcome(status: "failed", stop: blocked.reason, detail: blocked.detail)
+            }
+            if verb == "type" {
+                if let blocked = Self.componentGuard(node ?? field) ?? checkApproval() { return blocked }
+                var typed = insert(step.string("text"), into: field, bound: bound, settle: settle, quiet: settleTime,
+                                   formatted: expectedEdit(step, editor: focusedBefore, bound: bound))
+                typed.focus = focusedBefore
+                return editorResult(typed, field: field, in: bound)
+            }
+            let key = step.string("key")
+            guard let (code, flags) = HandsSynthetic.parse(key),
+                  let down = synthetic.key(code, down: true, flags: flags),
+                  let up = synthetic.key(code, down: false, flags: flags) else { return Outcome(status: "failed", stop: "step_failed") }
+            guard canPost else { return Outcome(status: "failed", stop: "needs_accessibility") }
+            // Return can hand focus back to the original page and change its
+            // title even when the edited address never loaded.
+            let toolbarReturn = key == "Enter" && Self.browserToolbar(field, bundle: bound.bundle)
+            let escapeMenus = key == "Escape" && Self.webBrowsers.contains(bound.bundle)
+                ? menuWatch.menus(pid: bound.pid) : []
+            let dismissing = focusedPageMenu(in: escapeMenus, focus: focusedBefore, bound: bound)
+            let chord = HandsRules.chord(key)
+            let openingTab = chord == HandsRules.chord("Meta+t")
+            let tabKey = Self.webBrowsers.contains(bound.bundle) && (openingTab || chord == HandsRules.chord("Meta+w"))
+            var tabsBefore: BrowserTabs?
+            if tabKey {
+                // Safari can attach its first tab group after activation.
+                // Wait only for observation, never repeat a shortcut.
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+                let stamp = gate.inputStamp
+                repeat {
+                    guard gate.isRunning, !gate.recentInput, gate.inputStamp == stamp, keyboardWindow(bound) else {
+                        return focusFailure(bound, "Input changed while reading the tab strip. Nothing was sent.")
+                    }
+                    tabsBefore = BrowserTabs.read(bound)
+                    if tabsBefore != nil { break }
+                    settle.wait(quiet: 0.04, cap: 0.1)
+                } while ProcessInfo.processInfo.systemUptime < deadline
+            }
+            let range = Self.selectedRange(focusedBefore)
+            var before = HandsObserved.read(pid: bound.pid, window: bound.window)
+            // The number of windows in the process can change for unrelated reasons.
+            before.windows = nil
+            before.selection = range
+            if HandsKeys.split(key).base == "Enter", destination.row != Self.selectedRow(focusedBefore) {
+                return focusFailure(bound, "The selected item changed before Return.")
+            }
+            if let item = destination.item, !item.selected(in: bound) {
+                return focusFailure(bound, "The Finder selection changed. Nothing was sent.")
+            }
+            guard Self.selectedRange(focusedBefore) == range else { return focusFailure(bound) }
+            if let failure = inputBlocker(focusedBefore, bound, escape: key == "Escape") { return failure }
+            if key == "Escape", let panel = bound.panel, panel.location == nil {
+                // AppKit can direct a posted Escape to the document behind a remote
+                // panel. Invoke exactly its Cancel button, once, and observe dismissal.
+                guard let cancel = HandsAX.node(panel.cancel), !cancel.refuses,
+                      gate.isRunning, !gate.recentInput, keyboardWindow(bound) else { return focusFailure(bound) }
+                _ = AXUIElementPerformAction(panel.cancel, kAXPressAction as CFString)
+                settle.wait(quiet: settleTime)
+                return panel.dismissed(bound)
+                    ? Outcome(effect: "confirmed", evidence: "window_closed")
+                    : Outcome(effect: "sent", verification: "dispatch_only")
+            }
+            // AppKit routes both opening Go to Folder and accepting its path
+            // through the front responder chain. Never use this for text or
+            // Return in the parent Save sheet. Do not retry via another route.
+            var recipient: pid_t? = bound.pid
+            if let panel = bound.panel, panel.routesFolderKey(key) {
+                guard let mark = destination.panelShortcut, keyboardWindow(bound),
+                      HandsAX.openMenus(pid: bound.pid).isEmpty, menuWatch.menus(pid: bound.pid).isEmpty else {
+                    return focusFailure(bound)
+                }
+                if panel.location != nil {
+                    guard let path = mark.folder, let now = Self.readBack(panel.field),
+                          now.utf8.elementsEqual(path.utf8), Self.selectedRange(panel.field) == destination.range else {
+                        return focusFailure(bound, "The folder path or selection changed. Nothing was sent.")
+                    }
+                }
+                guard HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, panel.location ?? panel.sheet) }) == true,
+                      HandsAX.focusedElement(pid: bound.pid).map({ CFEqual($0, panel.field) }) == true,
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid,
+                      takeover.isActive, !HandsGuard.secureInputOn,
+                      gate.inputStamp == mark.input, gate.observe().pauses == mark.pauses,
+                      gate.isRunning, !gate.recentInput else { return focusFailure(bound) }
+                recipient = nil
+            }
+            if let failure = checkApproval() { return failure }
+            if let blocked = inputBlocker(focusedBefore, bound, escape: key == "Escape") { return blocked }
+            post(down, pid: recipient)
+            // A press already sent gets its release, whatever happens in between.
+            post(up, pid: recipient)
+            // Safari rebuilds the suggestion list when a selection
+            // collapses. Let that finish before checking the next step.
+            let movesCaret = bound.bundle == "com.apple.Safari" && key == "ArrowRight" &&
+                Self.browserToolbar(field, bundle: bound.bundle)
+            settle.wait(quiet: movesCaret ? max(settleTime, 0.15) : settleTime)
+            if let (entry, page) = dismissing { checkDismissal(entry, page: page, in: bound) }
+            if !escapeMenus.isEmpty {
+                // Chrome can retain the native menu's frame after Escape. Keep the
+                // observer alive for its close event before this plan tears it down.
+                // A timeout leaves the menu blocking input. Never resend Escape.
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+                while gate.isRunning, ProcessInfo.processInfo.systemUptime < deadline,
+                      menuWatch.stillOpen(escapeMenus) {
+                    settle.wait(quiet: 0.02, cap: 0.04)
+                }
+            }
+            if let mark = destination.panelShortcut, HandsRules.chord(key) == SavePanel.goToFolder {
+                observeFolderPicker(bound, input: mark.input, pauses: mark.pauses, settle: settle)
+            }
+            if tabKey {
+                return tabResult(bound, opening: openingTab, before: tabsBefore, previous: focusedBefore)
+            }
+            // Confirmed only by a change Foveo can read; a key on a canvas is honestly just sent.
+            var after = HandsObserved.read(pid: bound.pid, window: bound.window)
+            if bound.bundle == "com.apple.finder", HandsRules.chord(key) == HandsRules.chord("Meta+d") {
+                return Outcome(effect: "sent", verification: "dispatch_only")
+            }
+            if bound.panel != nil, key == "Enter" || HandsRules.chord(key) == SavePanel.goToFolder {
+                return Outcome(effect: "sent", verification: "dispatch_only")
+            }
+            if let panel = bound.panel, key == "Escape" {
+                return panel.dismissed(bound) ? Outcome(effect: "confirmed", evidence: "window_closed")
+                    : Outcome(effect: "sent", verification: "dispatch_only")
+            }
+            if key == "Enter", let item = destination.item { return beginRename(item, in: bound) }
+            if bound.bundle == "com.apple.finder", ["Enter", "Escape"].contains(key), field.role == "textbox" {
+                stateLock.withLock { finderEditor = nil }
+                return Outcome(effect: "sent", verification: "dispatch_only")
+            }
+            if Self.webBrowsers.contains(bound.bundle), chord == HandsRules.chord("Meta+l") {
+                // A new tab can publish a temporary field before its toolbar
+                // settles. Pin the same editor and insertion range across two
+                // reads. Never refocus a window or send the shortcut again.
+                let end = ProcessInfo.processInfo.systemUptime + 0.9
+                var previous: (element: AXUIElement, range: String)?
+                repeat {
+                    guard gate.isRunning, !gate.recentInput, keyboardWindow(bound) else { break }
+                    if let focus = keyboardFocus(bound), let address = HandsAX.node(focus),
+                       Self.browserToolbar(address, bundle: bound.bundle), !address.secure, !address.refuses,
+                       let range = Self.selectedRange(focus) {
+                        if let previous, CFEqual(previous.element, focus), previous.range == range {
+                            if !CFEqual(focusedBefore, focus) {
+                                return Outcome(effect: "confirmed", evidence: "focus_changed", focus: focus)
+                            }
+                            if let old = before.selection, old != range {
+                                return Outcome(effect: "confirmed", evidence: "selection_changed", focus: focus)
+                            }
+                            return Outcome(effect: "sent", verification: "dispatch_only", focus: focus)
+                        }
+                        previous = (focus, range)
+                    } else { previous = nil }
+                    Thread.sleep(forTimeInterval: 0.05)
+                } while ProcessInfo.processInfo.systemUptime < end
+                var moved = focusFailure(bound, "The address shortcut was sent but the toolbar field did not settle. Check the address bar before typing.")
+                moved.effect = "sent"
+                moved.verification = "focus_moved"
+                return moved
+            }
+            let nextFocus = keyboardFocus(bound)
+            if bound.bundle == "com.apple.finder", chord == HandsRules.chord("Meta+2"),
+               let nextFocus, let role = HandsAX.string(nextFocus, kAXRoleAttribute),
+               ["AXTable", "AXOutline", "AXList"].contains(role) {
+                var list = Outcome(effect: "sent", verification: "dispatch_only")
+                list.focus = nextFocus
+                return list
+            }
+            // A Save can replace the editor or move focus. The key has already gone out.
+            // Neither a changed title nor a new responder proves persistence on disk.
+            let save = HandsRules.chord(key) == HandsRules.chord("Meta+s")
+            func movedAfterDispatch() -> Outcome {
+                var moved = focusFailure(bound, "The key was sent before focus moved. Inspect its effect before continuing.")
+                moved.effect = "sent"
+                moved.verification = "focus_moved"
+                if save {
+                    moved.status = "ok"
+                    moved.stop = nil
+                }
+                return moved
+            }
+            // A key may open a sheet or close the bound document. The outer loop handles
+            // those transitions. A sibling's changed value is never evidence for a key.
+            guard let nextFocus else {
+                if !Self.closes(step, node), !HandsAX.isGone(bound.window), HandsWindows.sheetElements(of: bound.window).isEmpty,
+                   save || HandsAX.focusedWindow(pid: bound.pid).map({ !CFEqual($0, bound.window) }) == true {
+                    return movedAfterDispatch()
+                }
+                var sent = Outcome(effect: "sent", verification: save || toolbarReturn ? "dispatch_only" : nil)
+                sent.focus = focusedBefore
+                return sent
+            }
+            // Text a key took away that it was never meant to (Enter over a selected heading), or a text field a
+            // typed character took away: stop, and say so.
+            let fieldGone = HandsKeys.types(key) && before.focusRole == "textbox" && HandsAX.isGone(focusedBefore)
+            // The plan's own selection, typed over: the text may shrink by what was selected, less what went in.
+            let replaced = mine.flatMap { CFEqual(focusedBefore, $0.element) ? $0.length : nil } ?? 0
+            if HandsObserved.removedText(before: before, after: after, key: key, replacing: replaced) || fieldGone {
+                let lost = fieldGone ? "removed the text field it typed in" : "took \((before.valueCount ?? 0) - (after.valueCount ?? 0)) characters out of the text"
+                return Outcome(status: "failed", effect: "removed_text", stop: "removed_text",
+                               detail: "\(key) \(lost). Undo may bring it back.", interrupted: !gate.isRunning)
+            }
+            if CFEqual(nextFocus, focusedBefore) { after.selection = Self.selectedRange(nextFocus) }
+            var out = save || toolbarReturn ? Outcome(effect: "sent", verification: "dispatch_only")
+                : Outcome.read(HandsObserved.evidence(before: before, after: after), interrupted: !gate.isRunning)
+            // Do not adopt another document (or another selection) as the next key's destination.
+            // Tab and Return can intentionally move focus within this same window.
+            let navigation = ["Tab", "Enter", "Escape"].contains(HandsKeys.split(key).base)
+            if let row = destination.row, !CFEqual(nextFocus, focusedBefore), !HandsAX.isInside(nextFocus, row) {
+                return movedAfterDispatch()
+            }
+            if !navigation && !CFEqual(nextFocus, focusedBefore) {
+                return movedAfterDispatch()
+            }
+            if out.evidence == "value_changed" { out = editorResult(out, field: field, in: bound) }
+            out.focus = navigation ? nextFocus : focusedBefore
+            return out
+        case "select":
+            guard let node else { return Outcome(status: "failed", stop: "not_found") }
+            return select(step.string("option"), in: node, bound: bound, settle: settle, quiet: settleTime, checkApproval: checkApproval)
+        case "toggle":
+            guard let node else { return Outcome(status: "failed", stop: "not_found") }
+            let on = step["on"] as? Bool ?? true
+            guard let current = currentChoice(node, in: bound) else { return Outcome(status: "failed", stop: "target_changed") }
+            guard let before = current.checked else {
+                if ["checkbox", "radio", "switch"].contains(current.role) {
+                    return Outcome(status: "failed", stop: "not_supported",
+                                   detail: "The control did not expose an on or off state. Nothing was pressed. Check the visible state before requesting a single press, then verify the result in the page.")
+                }
+                return Outcome(status: "failed", stop: "not_toggle")
+            }
+            if before == on { return Outcome(effect: "confirmed") }
+            guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+            if node.role == "radio", !on { return Outcome(status: "failed", stop: "not_toggle", detail: "A radio button is turned off by choosing another one.") }
+            return changeChoice(current, to: on, in: bound, settle: settle, quiet: settleTime, checkApproval: checkApproval)
+        case "scroll":
+            if let node, step["by"] == nil {
+                return reveal(node, in: bound, settle: settle, quiet: settleTime)
+            }
+            let by = step.string("by")
+            if Self.pagesDocument(step), Self.webBrowsers.contains(bound.bundle) {
+                return scrollPage(down: by != "page_up", bound: bound, settle: settle, quiet: settleTime)
+            }
+            return scroll(by, in: node?.element ?? bound.window, settle: settle, quiet: settleTime)
+        case "hover":
+            guard let node, let frame = node.frame else { return Outcome(status: "failed", stop: "not_found") }
+            guard canPost, let move = synthetic.move(to: CGPoint(x: frame.midX, y: frame.midY)) else {
+                return Outcome(status: "failed", stop: "needs_accessibility")
+            }
+            guard gate.isRunning, HandsAX.node(node.element)?.frame == frame else { return Outcome(status: "failed", stop: "target_changed") }
+            post(move)
+            gate.anchor(CGPoint(x: frame.midX, y: frame.midY))
+            settle.wait(quiet: settleTime)
+            return Outcome(effect: "sent")
+        case "focus":
+            guard let node else { return Outcome(status: "failed", stop: "not_found") }
+            if node.secure { return Outcome(status: "not_run", stop: "secure_field") }
+            AXUIElementSetAttributeValue(node.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            settle.wait(quiet: settleTime)
+            // App-local AX focus can be real while a different app owns the
+            // keyboard. Never use this weaker check to authorize a key event.
+            let local = !Self.inWebArea(node.element) && owns(node.element, in: bound)
+                && HandsAX.attribute(node.element, kAXFocusedAttribute) as? Bool == true
+                && HandsAX.focusedElement(pid: bound.pid).map { CFEqual($0, node.element) } == true
+            var focused = Outcome.read(local || keyboardFocus(bound, matching: node.element) != nil ? "focus_changed" : nil, otherwise: "unverified")
+            focused.focus = node.element
+            return focused
+        case "wait":
+            let limit = Double(min(step["ms"] as? Int ?? 10_000, 10_000)) / 1000
+            let end = Date().addingTimeInterval(limit)
+            let until = step["until"] as? JSONObject, gone = step["gone"] as? JSONObject
+            while Date() < end {
+                guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+                if let until, presence(until, bound) == .present { return Outcome() }
+                if let gone, presence(gone, bound) == .absent { return Outcome() }
+                Thread.sleep(forTimeInterval: until == nil && gone == nil ? 0.02 : 0.1)
+            }
+            // A wait and a check act on nothing: ok says it held, and there is no effect to report.
+            return until == nil && gone == nil ? Outcome() : Outcome(status: "failed", stop: "wait_timeout")
+        case "assert":
+            let checked = checking(step["expect"] as? JSONObject ?? [:], node: node, bound: bound)
+            if let failed = checked.failed {
+                // A Pause or Stop while it was still false: not a failed check.
+                if checked.interrupted { return Outcome(status: "not_run", interrupted: true) }
+                return Outcome(status: "failed", stop: "assert_failed", detail: failed)
+            }
+            return Outcome()
+        case "click_at", "drag", "stroke":
+            return gesture(step, bound: bound, settle: settle, quiet: settleTime, checkApproval: checkApproval)
+        case "select_text":
+            guard let node else { return Outcome(status: "failed", stop: "not_found") }
+            return selectText(step, in: node, bound: bound, settle: settle, quiet: settleTime)
+        default:
+            return Outcome(status: "failed", stop: "not_supported")
+        }
+    }
+}

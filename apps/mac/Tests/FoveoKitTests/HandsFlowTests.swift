@@ -81,7 +81,6 @@ struct HandsFlowTests {
 
     @Test(.timeLimit(.minutes(1))) func allowThenMovingAwayRunsTheStepWithoutATakeover() async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
         sink.onEvent = Self.pillDecides(executor, "p_allow")
@@ -100,7 +99,6 @@ struct HandsFlowTests {
 
     @Test(.timeLimit(.minutes(1))) func aStepAllowedOnceIsNeverAskedAgainAfterAPause() async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
         let asks = HandsAtomic(0)
@@ -123,7 +121,6 @@ struct HandsFlowTests {
 
     @Test(.timeLimit(.minutes(1))) func aDeciderAllowIsNotAskedForAgainAfterAPause() async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
         let requests = HandsAtomic(0)
@@ -178,60 +175,27 @@ struct HandsFlowTests {
         #expect(HandsWindows.sheetWindow(at: sheet, pid: 8, rows: [row(1, document)], listed: [1]) == nil)
     }
 
-    // MARK: Fast in Settings is fast
-
-    @Test func aPlanWithNoPaceFollowsThePerson() {
-        #expect(HandsMacExecutor.pace(person: "fast", plan: nil) == "fast")
-        #expect(HandsMacExecutor.pace(person: "fast", plan: "fast") == "fast")
-        // An agent can still ask for calm; it can never speed up a person who chose calm.
-        #expect(HandsMacExecutor.pace(person: "fast", plan: "calm") == "calm")
-        #expect(HandsMacExecutor.pace(person: "calm", plan: "fast") == "calm")
-        #expect(HandsMacExecutor.pace(person: "calm", plan: nil) == "calm")
-    }
-
-    @Test func fastTrimsTheBeatBeforeEachStepAndCalmKeepsIt() {
-        #expect(HandsMacExecutor.dwell(pace: "fast") <= 0.025)
-        #expect(HandsMacExecutor.settleQuiet(pace: "fast") <= 0.06)
-        #expect(HandsMacExecutor.dwell(pace: "calm") >= 0.3)
-        #expect(HandsMacExecutor.settleQuiet(pace: "calm") >= 0.12)
-    }
-
-    /// Fifteen steps on Fast from a plan that names no pace (as most do): the person's Fast decides, so there
-    /// is no third of a second of dead time per step. The validator fills no pace in.
-    @Test(.timeLimit(.minutes(1))) func fifteenFastStepsCarryNoCalmGaps() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [nil, "calm", "fast"] as [String?])
+    func shortPlansUseOneTimingEvenWithLegacyPreferences(legacy: String?) async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
         let steps = Array(repeating: ["do": "wait", "ms": 1] as JSONObject, count: 15)
         var command = Self.plan("p_fast", steps)
-        command["plan"] = try HandsValidator.object("RunInput", ["intent": "Carry on", "target": "mac", "finish": "none", "steps": steps] as JSONObject)
+        var input: JSONObject = ["intent": "Carry on", "target": "mac", "finish": "none", "steps": steps]
+        input["pace"] = legacy
+        command["plan"] = try HandsValidator.object("RunInput", input)
         let started = Date()
         executor.receive(command)
         let result = try await sink.next()
         let elapsed = Date().timeIntervalSince(started)
         #expect(result.string("status") == "done", "\(result)")
-        // Calm would spend about 4.8 seconds here in pauses alone; a busy CI runner needs some room under that.
+        // The old delay took 4.8 seconds in pauses alone. Allow for a busy CI runner.
         #expect(elapsed < 3, "15 fast steps took \(elapsed)s")
-    }
-
-    /// Calm in Settings stays deliberately readable, whatever pace the agent asked for.
-    @Test(.timeLimit(.minutes(1))) func calmInSettingsStaysReadable() async throws {
-        let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "calm" }
-        let sink = HandsLabHarness.Sink()
-        executor.sink = sink
-        let steps = Array(repeating: ["do": "wait", "ms": 1] as JSONObject, count: 3)
-        let started = Date()
-        executor.receive(Self.plan("p_calm", steps, pace: "fast"))
-        let result = try await sink.next()
-        #expect(result.string("status") == "done", "\(result)")
-        #expect(Date().timeIntervalSince(started) >= 3 * HandsMacExecutor.dwell(pace: "calm"))
     }
 
     @Test(.timeLimit(.minutes(1))) func expiredApprovalRejectsLateAllowAndReleasesTheNextPlan() async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
         sink.onEvent = Self.pillDecides(executor, "p_expired")
@@ -282,8 +246,8 @@ struct HandsFlowTests {
         }
     }
 
-    static func plan(_ id: String, _ steps: [JSONObject], ask: [Int] = [], pace: String = "fast") -> JSONObject {
+    static func plan(_ id: String, _ steps: [JSONObject], ask: [Int] = []) -> JSONObject {
         ["id": "c_\(id)", "kind": "run", "plan_id": id, "approval": "builtin", "ask": ask,
-         "plan": ["target": "mac", "intent": "Carry on", "pace": pace, "finish": "none", "steps": steps] as JSONObject]
+         "plan": ["target": "mac", "intent": "Carry on", "finish": "none", "steps": steps] as JSONObject]
     }
 }
