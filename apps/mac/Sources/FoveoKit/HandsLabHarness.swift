@@ -1847,6 +1847,7 @@ package enum HandsLabHarness {
         var unsupported = input
         unsupported["steps"] = [["do": "key", "key": "Tab"]]
         invalid["plan"] = unsupported
+        invalid["receivers"] = [(quiet["receivers"] as? [String])?.first(where: { !$0.isEmpty }) ?? "r1"]
         executor.receive(invalid)
         out["blocked"] = try await sink.next().string("reason")
         sink.onEvent = { event in

@@ -529,13 +529,18 @@ extension HandsMacExecutor {
             focused.focus = node.element
             return focused
         case "wait":
+            if settle.expired { return Outcome(status: "not_run", stop: "timeout") }
             let limit = min(Double(min(step["ms"] as? Int ?? 10_000, 10_000)) / 1000, settle.remaining)
             let end = ProcessInfo.processInfo.systemUptime + limit
             let until = step["until"] as? JSONObject, gone = step["gone"] as? JSONObject
             while ProcessInfo.processInfo.systemUptime < end {
                 guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
-                if let until, presence(until, bound) == .present { return Outcome() }
-                if let gone, presence(gone, bound) == .absent { return Outcome() }
+                if let until, presence(until, bound) == .present {
+                    return settle.expired ? Outcome(status: "not_run", stop: "timeout") : Outcome()
+                }
+                if let gone, presence(gone, bound) == .absent {
+                    return settle.expired ? Outcome(status: "not_run", stop: "timeout") : Outcome()
+                }
                 let left = end - ProcessInfo.processInfo.systemUptime
                 Thread.sleep(forTimeInterval: max(0, min(until == nil && gone == nil ? 0.02 : 0.1, left)))
             }
@@ -544,10 +549,9 @@ extension HandsMacExecutor {
             return until == nil && gone == nil ? Outcome() : Outcome(status: "failed", stop: "wait_timeout")
         case "assert":
             let checked = checking(step["expect"] as? JSONObject ?? [:], node: node, bound: bound, expires: settle.planEnd)
+            if checked.interrupted { return Outcome(status: "not_run", interrupted: true) }
+            if settle.expired { return Outcome(status: "not_run", stop: "timeout") }
             if let failed = checked.failed {
-                // A Pause or Stop while it was still false: not a failed check.
-                if checked.interrupted { return Outcome(status: "not_run", interrupted: true) }
-                if settle.expired { return Outcome(status: "not_run", stop: "timeout") }
                 return Outcome(status: "failed", stop: "assert_failed", detail: failed)
             }
             return Outcome()

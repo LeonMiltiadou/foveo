@@ -166,6 +166,13 @@ test('a custom combobox picks from its own list, never from another list with th
   expect(result.json.steps[0].evidence).toBe('selection_changed');
   await expect(page.locator('#size')).toHaveText('Size: Large');
   await expect(page.locator('#status')).not.toHaveText('Base: Large');
+  const unchanged = await tool(rig, 'hands_run', {
+    intent: 'Keep the same size', request_id: 'stops-combobox-same', pace: 'fast',
+    steps: [{ do: 'select', target: { role: 'combobox', name: 'Size' }, option: 'Large' }],
+  });
+  expect(unchanged.json).toMatchObject({ status: 'done' });
+  expect(unchanged.json.steps[0].evidence).toBeUndefined();
+  await expect(page.locator('#size')).toHaveText('Size: Large');
   await page.locator('#size-list').evaluate(list => {
     list.addEventListener('click', () => { document.querySelector('#size')!.textContent = 'Size: unavailable'; });
   });

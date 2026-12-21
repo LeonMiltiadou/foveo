@@ -755,7 +755,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
   let stop: string | undefined;
   let detail: string | undefined;
   let choiceStillSelected: (() => boolean) | undefined;
-  let customChoice: (() => boolean) | undefined;
+  let customChoice: (() => 'changed' | 'unchanged' | undefined) | undefined;
   // Both fill and select must choose the same enabled option, even if a focus
   // handler rebuilds the list. Two options can share a value, so verify identity.
   const choose = (select: HTMLSelectElement, label: string): ActOut | undefined => {
@@ -929,13 +929,15 @@ export async function act(args: ActArgs): Promise<ActOut> {
         // A custom picker may expose selection only in the button label.
         // Match the exact option we resolved, never a generic text change.
         const chosen = normalizeText(nameOf(option.el, 200));
+        const matchesChosen = (value: string) => !!chosen && (value === chosen || value.endsWith(': ' + chosen));
         const prior = normalizeText(currentValue(el));
-        const already = option.el.getAttribute('aria-selected') === 'true';
+        const alreadySelected = option.el.getAttribute('aria-selected') === 'true' || matchesChosen(prior);
         customChoice = () => {
-          if (!el.isConnected || isSecure(el)) return false;
-          if (!already && popup.contains(option.el) && option.el.getAttribute('aria-selected') === 'true') return true;
+          if (!el.isConnected || isSecure(el)) return undefined;
+          const selected = popup.contains(option.el) && option.el.getAttribute('aria-selected') === 'true';
           const now = normalizeText(currentValue(el));
-          return !!chosen && now !== prior && (now === chosen || now.endsWith(': ' + chosen));
+          if (alreadySelected) return selected || matchesChosen(now) ? 'unchanged' : undefined;
+          return selected || (now !== prior && matchesChosen(now)) ? 'changed' : undefined;
         };
         bracket(option.el);
         if (humanSeq !== seq) return { status: 'unknown', acted, interrupted: true };
@@ -1113,9 +1115,10 @@ export async function act(args: ActArgs): Promise<ActOut> {
         const { target, expected, initial, date } = edit;
         await watch.reconcile(seq, () => !target.isConnected || matchesEdit(target, expected, initial, date, 'expect' in step ? step.expect : undefined));
       } else if (customChoice) {
-        await watch.reconcile(seq, customChoice);
-        effect = customChoice() ? 'confirmed' : 'noop';
-        if (effect === 'confirmed') evidence = 'selection_changed';
+        await watch.reconcile(seq, () => !!customChoice!());
+        const outcome = customChoice();
+        effect = outcome ? 'confirmed' : 'noop';
+        if (outcome === 'changed') evidence = 'selection_changed';
       } else if (step.do === 'toggle' && el) {
         await watch.reconcile(seq, () => changed() || checkedOf(el) === step.on);
       } else if (step.do === 'press' && !step.expect) {
