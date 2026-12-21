@@ -38,6 +38,7 @@ final class HandsLab: NSObject, NSWindowDelegate {
         save.target = self
         save.action = #selector(saved)
         status.setAccessibilityLabel("Status")
+        save.setAccessibilityLinkedUIElements([status])
 
         let grid = NSGridView(views: [
             [NSTextField(labelWithString: "Name"), name],

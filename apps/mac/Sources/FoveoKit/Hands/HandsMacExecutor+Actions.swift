@@ -148,9 +148,18 @@ extension HandsMacExecutor {
                 node = fresh
             }
             if actions(node.element).contains(kAXPressAction as String) {
-                let before = HandsObserved.read(pid: bound.pid, window: bound.window)
                 let menuItem = node.role == "menuitem" && !web
-                let control = web || menuItem ? nil : HandsObserved.ControlState.read(node.element)
+                let before = menuItem ? HandsObserved.read(pid: bound.pid, window: bound.window) : nil
+                let control = menuItem ? nil : HandsObserved.ControlState.read(node.element)
+                func linkedStatus() -> AXUIElement? {
+                    guard !web, let links = HandsAX.attribute(node.element, "AXLinkedUIElements") as? [AXUIElement],
+                          links.count == 1, let status = links.first, owns(status, in: bound),
+                          let item = HandsAX.node(status), !item.secure, item.axRole == "AXStaticText" else { return nil }
+                    return status
+                }
+                let status = linkedStatus()
+                let prior = status.flatMap { HandsAX.node($0)?.valueText }
+                let sheets = HandsWindows.sheetElements(of: bound.window)
                 let hit = !web || pageHit(node, bound: bound, system: false)
                 let input = gate.inputStamp
                 if let failure = checkApproval() { return failure }
@@ -168,6 +177,11 @@ extension HandsMacExecutor {
                 if ["checkbox", "switch"].contains(node.role), web || node.checked != nil {
                     return changeChoice(node, to: node.checked.map { !$0 }, in: bound, settle: settle, quiet: settleTime, checkApproval: checkApproval)
                 }
+                // Read the same object once more after approval and subscription.
+                guard let current = HandsAX.node(node.element), current.fingerprint == node.fingerprint,
+                      !current.secure, !current.refuses, gate.isRunning, gate.observe().pauses == pauses else {
+                    return Outcome(status: "failed", stop: "target_changed")
+                }
                 let pressed = axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString))
                 settle.wait(quiet: settleTime)
                 // A button that takes itself away (New Board, a sheet's Done) can report the press as failed
@@ -176,18 +190,27 @@ extension HandsMacExecutor {
                 // Accessibility notification alone is not proof.
                 // A web view replacing its button on a timer proves nothing
                 // about the press. Look for an independently observable change.
-                if menuItem {
+                if let before {
                     guard pressed || HandsAX.isGone(node.element) || settle.changed else {
                         return Outcome(status: "failed", stop: "step_failed")
                     }
                     let after = HandsObserved.read(pid: bound.pid, window: bound.window)
                     return Outcome.read(HandsObserved.menuEvidence(before: before, after: after), otherwise: "unverified")
                 }
-                let gone = HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element))
-                let direct = control?.change(on: node.element)
-                let evidence = gone ? "element_gone" : direct ?? HandsObserved.evidence(
-                    before: before, after: HandsObserved.read(pid: bound.pid, window: bound.window),
-                    includeFocus: !web || node.role != "button")
+                func readReceiver() -> String? {
+                    if HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element)) { return "element_gone" }
+                    if let direct = control?.change(on: node.element) { return direct }
+                    if let status, let prior, let current = linkedStatus(), CFEqual(status, current),
+                       let next = HandsAX.node(current)?.valueText, !next.isEmpty, next != prior,
+                       next.range(of: #"(…|\.\.\.|\b(saving|loading|pending|error|failed|failure)\b)"#,
+                                  options: [.regularExpression, .caseInsensitive]) == nil { return "display_changed" }
+                    let opened = HandsWindows.sheetElements(of: bound.window).contains { candidate in
+                        !sheets.contains { CFEqual(candidate, $0) }
+                    }
+                    return opened ? "sheet_opened" : nil
+                }
+                // An explicit check has its own receiver, pinned by run before dispatch.
+                let evidence = step["expect"] != nil || Self.opensMenu(step, node) ? readReceiver() : settle.reconcile(readReceiver)
                 guard pressed || evidence != nil || settle.changed else { return Outcome(status: "failed", stop: "step_failed") }
                 if let panel = bound.panel, CFEqual(panel.save, node.element) || CFEqual(panel.cancel, node.element) {
                     if CFEqual(panel.cancel, node.element), panel.dismissed(bound) {

@@ -45,7 +45,7 @@ extension HandsMacExecutor {
         return HandsRules.verbTiers[step.string("do")] ?? "write"
     }
 
-    func preview(_ plan: JSONObject, agent: String? = nil) throws -> JSONObject {
+    func preview(_ plan: JSONObject, agent: String? = nil, routes: Bool = false) throws -> JSONObject {
         let steps = plan["steps"] as? [JSONObject] ?? []
         var bound: Bound?
         var binding: JSONObject = ["surface": "mac"]
@@ -104,6 +104,11 @@ extension HandsMacExecutor {
             switch resolve(target, in: bound, includeOffscreen: searchesOffscreen(step, in: bound)) {
             case .node(let node, _):
                 var entry: JSONObject = ["i": index + 1, "resolved": "late", "tier": tier(step, node)]
+                if routes {
+                    let method = delivery(step, node: node, in: bound)
+                    entry["route"] = method.route
+                    entry["receiver_id"] = method.receiver
+                }
                 if node.secure, entry.string("tier") == "blocked" { entry["reason"] = "secure_field" }
                 // A ref is pinned now; a {role, name} or {text} target is still found again when its step runs.
                 if let ref = target["ref"] as? String {
@@ -144,7 +149,17 @@ extension HandsMacExecutor {
                 appApproval(found.name, found.bundle, opened: true, at: i)
             }
         }
-        return ["generation": observed?.generation ?? 0, "binding": binding, "steps": classified]
+        var result: JSONObject = ["generation": observed?.generation ?? 0, "binding": binding]
+        if routes {
+            result["background_only"] = true
+            for i in steps.indices where classified[i]["route"] == nil {
+                let method = bound.map { delivery(steps[i], node: nil, in: $0) } ?? .foreground
+                classified[i]["route"] = method.route
+                classified[i]["receiver_id"] = method.receiver
+            }
+        }
+        result["steps"] = classified
+        return result
     }
 
     /// An app Foveo may never open is blocked at preview, before anyone is asked anything.

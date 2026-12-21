@@ -87,16 +87,14 @@ extension HandsMacExecutor {
             if current.checked == desired { return Outcome(effect: "confirmed", evidence: "checked_changed") }
             // Native controls sometimes publish their new state just after
             // the AX quiet period. Observe the same object without pressing again.
-            var last = current
             if page == nil {
-                for _ in 0..<3 {
-                    settle.wait(quiet: quiet, cap: 0.1)
-                    guard uninterrupted(), let next = currentChoice(node, in: bound) else { return sent }
-                    if next.checked == desired { return Outcome(effect: "confirmed", evidence: "checked_changed") }
-                    last = next
+                let proof = settle.reconcile {
+                    guard uninterrupted(), let next = currentChoice(node, in: bound), next.checked == desired else { return nil }
+                    return "checked_changed"
                 }
+                if let proof { return Outcome(effect: "confirmed", evidence: proof) }
             }
-            return last.checked == nil ? sent : Outcome(effect: "noop", stop: "noop")
+            return currentChoice(node, in: bound)?.checked == nil ? sent : Outcome(effect: "noop", stop: "noop")
         }
         guard let page, pageChoice, !duplicateBefore, HandsAX.isInside(page, bound.window) else {
             return changed("The original control disappeared or no longer has a unique identity in this document.", sent: true)

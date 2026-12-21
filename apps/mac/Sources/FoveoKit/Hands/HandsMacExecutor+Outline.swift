@@ -10,6 +10,7 @@ extension HandsMacExecutor {
         var size: CGSize?
         /// A text value was cut short somewhere in it.
         var truncated = false
+        var candidates = [HandsVision.Candidate]()
     }
 
     /// How long a text value may run in a line: compact keeps outlines small, full shows far more.
@@ -68,8 +69,8 @@ extension HandsMacExecutor {
     }
 
     func outline(_ bound: Bound, scope: AXUIElement? = nil, find: String? = nil, match: HandsText.Mode = .contains, full: Bool = false,
-                         maxChars: Int = 4800) -> Outline {
-        Self.onOwner(bound.pid) { outlineNow(bound, scope: scope, find: find, match: match, full: full, maxChars: maxChars) }
+                         maxChars: Int = 4800, visual: Bool = false) -> Outline {
+        Self.onOwner(bound.pid) { outlineNow(bound, scope: scope, find: find, match: match, full: full, maxChars: maxChars, visual: visual) }
     }
 
     /// Sheets and popovers open over the content: shown as their own sections, first, never tangled with
@@ -88,9 +89,11 @@ extension HandsMacExecutor {
         var windowOrigin: CGPoint?
         let browser: Bool
         var scoped = false
+        var visual = false
         let match: HandsText.Mode
         var texts = 0
         var truncated = false
+        var candidates = [HandsVision.Candidate]()
         /// Controls listed (a look's header counts them).
         var controls = 0
         init(focused: AXUIElement?, browser: Bool = false, match: HandsText.Mode = .contains) {
@@ -245,8 +248,15 @@ extension HandsMacExecutor {
             let key = HandsRefs.AXElementKey(element: node.element)
             depthOf[key] = level
             let place = node.name.isEmpty && ["textbox", "searchbox", "combobox"].contains(node.role) ? Self.place(parents) : nil
+            let ref = refs.register(node, parent: parents.last?.element)
+            let candidate = state.visual && !page && node.axRole == "AXButton" && !node.secure && node.enabled
+                && !settable(node.element, kAXValueAttribute)
+            if candidate, let box = node.frame,
+               state.candidates.count < 128, !parents.contains(where: { $0.secure || $0.axRole == "AXWebView" }) {
+                state.candidates.append(.init(ref: ref, box: box, unnamed: node.name.isEmpty))
+            }
             var text = String(repeating: "  ", count: min(level, 8) + 1)
-                + line(node, ref: refs.register(node, parent: parents.last?.element), focused: focused, full: full, place: place, truncated: &state.truncated)
+                + line(node, ref: ref, focused: focused, full: full, place: place, truncated: &state.truncated)
             if page && (surface || interactive), !node.secure, let frame = node.frame, let origin = state.windowOrigin {
                 let values = [frame.minX - origin.x, frame.minY - origin.y, frame.width, frame.height]
                 if values.allSatisfy({ $0.isFinite && abs($0) < 1_000_000 }) {
@@ -287,7 +297,7 @@ extension HandsMacExecutor {
                parents.contains(where: { $0.axRole == "AXScrollArea" && $0.frame?.intersects(frame) == false }) {
                 text += " offscreen"
             }
-            let droppable = compact && !surface && !node.selected && HandsLookNoise.dropped(role: node.role, name: node.name, value: node.valueText, focused: focused, checked: node.checked,
+            let droppable = compact && !candidate && !surface && !node.selected && HandsLookNoise.dropped(role: node.role, name: node.name, value: node.valueText, focused: focused, checked: node.checked,
                                                               secure: node.secure, namedBelow: false, inSidebar: parents.contains(where: Self.isSidebar))
             entries.append(Entry(text: text, key: key, droppable: droppable))
             if interactive { state.controls += 1 }
@@ -305,7 +315,7 @@ extension HandsMacExecutor {
         return (compact ? HandsLookNoise.collapseRuns(kept) : kept, partial)
     }
 
-    func outlineNow(_ bound: Bound, scope: AXUIElement?, find: String?, match: HandsText.Mode = .contains, full: Bool, maxChars: Int) -> Outline {
+    func outlineNow(_ bound: Bound, scope: AXUIElement?, find: String?, match: HandsText.Mode = .contains, full: Bool, maxChars: Int, visual: Bool = false) -> Outline {
         refsLock.lock()
         defer { refsLock.unlock() }
         refs.nextGeneration()
@@ -321,6 +331,7 @@ extension HandsMacExecutor {
         let focus = owner.flatMap { owns($0, in: bound) ? (Self.inlineEditor($0) ?? $0) : nil }
         let state = OutlineState(focused: focus, browser: Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid), match: match)
         state.scoped = scope != nil
+        state.visual = visual && !state.browser
         if state.browser { state.windowOrigin = HandsAX.point(HandsAX.attribute(bound.window, kAXPositionAttribute)) }
         var overlays = [AXUIElement]()
         let menus = scope == nil ? Array(menusNow(bound).prefix(2)) : []
@@ -414,6 +425,8 @@ extension HandsMacExecutor {
             partial = true
             out.append("(Visible controls only. Offscreen content may be missing. Try find or a full look.)")
         }
-        return Outline(text: out.joined(separator: "\n"), partial: partial || more > 0, size: sizeNow(bound), truncated: state.truncated)
+        let rendered = out.joined(separator: "\n")
+        return Outline(text: rendered, partial: partial || more > 0, size: sizeNow(bound), truncated: state.truncated,
+                       candidates: state.candidates.filter { rendered.contains("[\($0.ref)]") })
     }
 }

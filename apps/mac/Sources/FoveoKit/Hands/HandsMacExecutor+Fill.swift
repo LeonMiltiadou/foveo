@@ -136,7 +136,7 @@ extension HandsMacExecutor {
     /// Choose a single write path and read it back without replaying uncertain
     /// input. This verifies the editor, never a committed file.
     func fill(_ text: String, into node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval,
-                      formatted: String?, checkApproval: () -> Outcome?) -> Outcome {
+                      formatted: String?, backgroundOnly: Bool = false, checkApproval: () -> Outcome?) -> Outcome {
         let element = node.element
         let web = Self.inWebArea(element)
         if node.role == "date", web { return fillDate(text, node: node, bound: bound, settle: settle, quiet: quiet) }
@@ -195,8 +195,11 @@ extension HandsMacExecutor {
                 return focusFailure(bound, "Enter rename mode on the selected item before editing its name.")
             }
         }
+        if backgroundOnly && (web || chrome || !valueSettable || keyboardWindow(bound)) {
+            return Outcome(status: "not_run", stop: "background_unavailable")
+        }
         if !web, !chrome, valueSettable {
-            if (!liveInput && !labWindowFocus) || keyboardWindow(bound) {
+            if !backgroundOnly && ((!liveInput && !labWindowFocus) || keyboardWindow(bound)) {
                 gate.backgroundWork(in: nil)
                 if gate.recentInput, gate.pauseByYou(.key) { return Outcome(status: "not_run", interrupted: true) }
                 guard gate.isRunning, owns(element, in: bound) else { return focusFailure(bound) }
@@ -210,6 +213,7 @@ extension HandsMacExecutor {
                   editableWindow(bound) else { return focusFailure(bound) }
             if let failure = checkApproval() { return failure }
             guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+            if before == text { return Outcome(effect: "confirmed", focus: element) }
             _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
             settle.wait(quiet: quiet)
             if bound.panel != nil {
@@ -218,13 +222,12 @@ extension HandsMacExecutor {
             } else {
                 // Read the same background editor again if its AX value is
                 // late. Never focus it or replay a write to get confirmation.
-                for attempt in 0...3 {
+                let confirmed = settle.reconcile {
                     guard gate.isRunning, owns(element, in: bound), editableWindow(bound),
-                          let field = HandsAX.node(element), !field.secure, field.fingerprint == node.fingerprint else { return unverified }
-                    if verifiedEdit(Self.readBack(element), expected: text, before: before, formatted: formatted) { break }
-                    guard attempt < 3 else { return unverified }
-                    settle.wait(quiet: quiet, cap: 0.1)
+                          let field = HandsAX.node(element), !field.secure, field.fingerprint == node.fingerprint else { return nil }
+                    return verifiedEdit(Self.readBack(element), expected: text, before: before, formatted: formatted) ? "value_changed" : nil
                 }
+                guard confirmed != nil else { return unverified }
             }
             var done = Outcome(effect: "confirmed", evidence: "value_changed")
             done.focus = element

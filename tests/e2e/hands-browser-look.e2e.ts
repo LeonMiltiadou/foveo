@@ -180,7 +180,18 @@ test('secure fields carry no value in the outline and are blacked out in the ima
   const only = await tool(rig, 'hands_look', { detail: 'image' });
   expect(only.text).not.toContain('secure field');
   expect(only.json.image_meta).toBeTruthy();
-  const look = await tool(rig, 'hands_look', { image: 'window' });
+  const semantic = await tool(rig, 'hands_look', { visual: 'labels' });
+  expect(semantic.json.omissions).toContain('visual_unavailable');
+  expect(semantic.text).toContain('secure field');
+  expect(imageOf(semantic.raw)).toBeFalsy();
+  const look = await tool(rig, 'hands_look', { visual: 'marks' });
+  expect(look.json.visual_hints.length).toBeGreaterThan(0);
+  expect(look.json.visual_hints.length).toBeLessThanOrEqual(12);
+  for (const hint of look.json.visual_hints) {
+    expect(hint.untrusted).toBe(true);
+    expect(look.text.split('\n\n')[1]).toContain('[' + hint.ref + ']');
+  }
+  writeFileSync(test.info().outputPath('masked-marks.jpg'), Buffer.from(imageOf(look.raw)!.data!, 'base64'));
   expect(JSON.stringify(look.raw)).not.toContain(rig.canary);
   // Password, one-time code, a code labelled through aria-labelledby, card number, CVC and gift card.
   expect(look.text.match(/secure field: value hidden/g)?.length).toBe(6);

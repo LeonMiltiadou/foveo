@@ -291,7 +291,7 @@ enum HandsAX {
 
     private static let wordBoundaries = [#"([a-z])([A-Z])"#, #"([A-Z])([A-Z][a-z])"#].map { try! NSRegularExpression(pattern: $0) }
 
-    private static func privateHint(_ hint: String) -> Bool {
+    static func privateHint(_ hint: String) -> Bool {
         guard !hint.isEmpty else { return false }
         var text = hint.replacingOccurrences(of: "_", with: " ")
         for boundary in wordBoundaries {

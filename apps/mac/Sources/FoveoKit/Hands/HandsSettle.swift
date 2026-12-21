@@ -1,12 +1,12 @@
 import AppKit
 import ApplicationServices
 
-/// Settles on what the app says changed: an AXObserver on the app, its notifications counted on this
-/// thread's run loop. A step is settled once the app has been quiet for a moment (capped).
+/// Notifications wake a read of the bound control. They are never themselves
+/// evidence. Each step owns one observer and one monotonic readback deadline.
 final class HandsSettle {
     private var observer: AXObserver?
     private var count = 0
-    private var last = Date.distantPast
+    private var last: TimeInterval = 0
     private var mark = 0
     private let pid: pid_t
     private static let notifications = [
@@ -18,7 +18,16 @@ final class HandsSettle {
 
     init(pid: pid_t) { self.pid = pid }
 
-    func begin() {
+    private var deadline = ProcessInfo.processInfo.systemUptime
+    private var active: () -> Bool = { true }
+    private var planEnd: TimeInterval = .infinity
+
+    func begin(target: AXUIElement? = nil, window: AXUIElement? = nil, long: Bool = false, expires: TimeInterval = .infinity,
+               active: @escaping () -> Bool = { true }) {
+        end()
+        self.active = active
+        planEnd = expires
+        deadline = min(expires, ProcessInfo.processInfo.systemUptime + (long ? 1.5 : 0.3))
         // The sample form serves Accessibility on this same main thread.
         // As with menu tracking, do not subscribe the app to its own AX
         // notifications. The bounded run-loop wait and readback still apply.
@@ -28,12 +37,21 @@ final class HandsSettle {
                 guard let info else { return }
                 let settle = Unmanaged<HandsSettle>.fromOpaque(info).takeUnretainedValue()
                 settle.count += 1
-                settle.last = Date()
+                settle.last = ProcessInfo.processInfo.systemUptime
             }
             if AXObserverCreate(pid, callback, &made) == .success, let made {
                 let app = AXUIElementCreateApplication(pid)
                 let me = Unmanaged.passUnretained(self).toOpaque()
-                for name in Self.notifications { AXObserverAddNotification(made, app, name as CFString, me) }
+                for name in Self.notifications {
+                    AXObserverAddNotification(made, target ?? app, name as CFString, me)
+                }
+                if let target, let links = HandsAX.attribute(target, "AXLinkedUIElements") as? [AXUIElement],
+                   links.count == 1, let linked = links.first {
+                    AXObserverAddNotification(made, linked, kAXValueChangedNotification as CFString, me)
+                }
+                if let window {
+                    AXObserverAddNotification(made, window, "AXSheetCreated" as CFString, me)
+                }
                 CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(made), .defaultMode)
                 observer = made
             }
@@ -50,16 +68,30 @@ final class HandsSettle {
 
     /// Waits until the app has been quiet for `quiet` seconds, at most a short cap.
     func wait(quiet: TimeInterval, cap: TimeInterval = 0.9) {
-        let start = Date()
-        let end = start.addingTimeInterval(cap)
-        while Date() < end {
+        let start = ProcessInfo.processInfo.systemUptime
+        let end = min(start + cap, planEnd)
+        while active(), ProcessInfo.processInfo.systemUptime < end {
             pump(0.01)
-            let since = Date().timeIntervalSince(max(last, start))
+            let since = ProcessInfo.processInfo.systemUptime - max(last, start)
             if since >= quiet { break }
         }
     }
 
+    /// Read immediately, on wake, and once at the deadline in case AX
+    /// coalesced or dropped notifications. No dispatch closure is retained.
+    func reconcile(_ read: () -> String?) -> String? {
+        while active(), ProcessInfo.processInfo.systemUptime < planEnd {
+            if let evidence = read() { return evidence }
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            if remaining <= 0 { return active() ? read() : nil }
+            pump(min(remaining, 0.025))
+        }
+        return nil
+    }
+
     func end() {
+        active = { true }
+        planEnd = .infinity
         if let observer { CFRunLoopRemoveSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer), .defaultMode) }
         observer = nil
     }

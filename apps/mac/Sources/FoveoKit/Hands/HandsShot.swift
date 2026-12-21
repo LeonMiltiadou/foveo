@@ -68,6 +68,7 @@ enum HandsShot {
         let map: ImageMap
         let pixels: CGSize
         let window: CGSize
+        var hints = [JSONObject]()
 
         /// image_meta as the schema gives it.
         var meta: JSONObject {
@@ -147,6 +148,37 @@ enum HandsShot {
     /// Blacks out every mask and encodes a JPEG data URL under the schema's limit, shrinking if it must. Returns
     /// the URL and the final picture's size in pixels.
     static func encode(_ image: CGImage, masks: [CGRect]) -> (String, CGSize)? {
+        guard let frame = masked(image, masks: masks) else { return nil }
+        return jpeg(frame.image)
+    }
+
+    struct MaskedFrame {
+        let image: CGImage
+        let exclusions: [CGRect] // top-left pixel coordinates
+        fileprivate init(image: CGImage, exclusions: [CGRect]) {
+            self.image = image
+            self.exclusions = exclusions
+        }
+
+        // Derive the crop from redacted pixels only. Map the integral pixel
+        // edges back into points so hit testing agrees at fractional scales.
+        func crop(to area: CGRect, in captured: CGRect) -> (MaskedFrame, CGRect)? {
+            if area.contains(captured) { return (self, captured) }
+            let shown = area.intersection(captured)
+            guard !shown.isNull, shown.width >= 1, shown.height >= 1 else { return nil }
+            let sx = CGFloat(image.width) / captured.width, sy = CGFloat(image.height) / captured.height
+            let pixels = CGRect(x: (shown.minX - captured.minX) * sx, y: (shown.minY - captured.minY) * sy,
+                                width: shown.width * sx, height: shown.height * sy).integral
+                .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            guard !pixels.isEmpty, let cropped = image.cropping(to: pixels) else { return nil }
+            let masks = exclusions.map { $0.offsetBy(dx: -pixels.minX, dy: -pixels.minY) }
+            let points = CGRect(x: captured.minX + pixels.minX / sx, y: captured.minY + pixels.minY / sy,
+                                width: pixels.width / sx, height: pixels.height / sy)
+            return (MaskedFrame(image: cropped, exclusions: masks), points)
+        }
+    }
+
+    static func masked(_ image: CGImage, masks: [CGRect]) -> MaskedFrame? {
         let width = image.width, height = image.height
         guard width > 0, height > 0,
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -157,6 +189,12 @@ enum HandsShot {
         context.setFillColor(CGColor(gray: 0, alpha: 1))
         for mask in masks { context.fill(mask) }
         guard let masked = context.makeImage() else { return nil }
+        return MaskedFrame(image: masked, exclusions: masks.map {
+            CGRect(x: $0.minX, y: CGFloat(height) - $0.maxY, width: $0.width, height: $0.height)
+        })
+    }
+
+    private static func jpeg(_ masked: CGImage) -> (String, CGSize)? {
         for (quality, shrink) in [(0.72, 1.0), (0.55, 0.75), (0.45, 0.5), (0.4, 0.35)] {
             guard let scaled = shrink == 1 ? masked : resized(masked, by: shrink) else { continue }
             let data = NSMutableData()
@@ -182,34 +220,38 @@ enum HandsShot {
     /// palettes whose password fields were read) in the picture, then masks and encodes it. Only the part on the
     /// window's main display is captured (clipped). Blocks the calling thread (never the main thread) until done.
     static func capture(window: CGWindowID, frame: CGRect, generation: Int, pid: pid_t, windows: Set<CGWindowID>, area: CGRect,
-                        masks: [CGRect], stillCovered: () -> Bool) -> Result<Shot, Failure> {
+                        masks: [CGRect], visual: HandsVision.Request? = nil, valid: () -> Bool = { true }, stillCovered: () -> Bool) -> Result<Shot, Failure> {
         guard CGPreflightScreenCaptureAccess() else { return .failure(.screenRecording) }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
         Task.detached {
-            box.result = await grab(window: window, frame: frame, pid: pid, windows: windows, area: area)
+            box.result = await grab(window: window, frame: frame, pid: pid, windows: windows)
             done.signal()
         }
         guard done.wait(timeout: .now() + 5) == .success, let result = box.result else { return .failure(.failed) }
         switch result {
         case .failure(let failure): return .failure(failure)
-        case .success(let (image, shown, windowFrame)):
+        case .success(let (image, captured, windowFrame)):
             guard windowFrame == frame, stillCovered() else { return .failure(.unchecked) }
-            let scale = CGSize(width: CGFloat(image.width) / max(1, shown.width), height: CGFloat(image.height) / max(1, shown.height))
-            let pixelMasks = masks.map { pixels($0, area: shown, scale: scale, height: image.height) }
-            guard let (url, size) = encode(image, masks: pixelMasks) else { return .failure(.failed) }
+            let scale = CGSize(width: CGFloat(image.width) / captured.width, height: CGFloat(image.height) / captured.height)
+            let pixelMasks = masks.map { pixels($0, area: captured, scale: scale, height: image.height) }
+            guard valid(), let redacted = masked(image, masks: pixelMasks) else { return .failure(.unchecked) }
+            guard let (masked, shown) = redacted.crop(to: area, in: captured) else { return .failure(.cropGone) }
+            let rendered = visual.map { HandsVision.render($0, frame: masked, area: shown, valid: valid) }
+            guard let (url, size) = jpeg(rendered?.0 ?? masked.image) else { return .failure(.failed) }
+            if visual != nil, !valid() || !stillCovered() { return .failure(.unchecked) }
             // Relative to the window where the capture saw it (it may have moved since the area was read).
             let visible = shown.offsetBy(dx: -windowFrame.minX, dy: -windowFrame.minY)
             let map = ImageMap(generation: generation, visible: visible, pixels: size,
                                clipped: !shown.insetBy(dx: -1, dy: -1).contains(area))
-            return .success(Shot(url: url, map: map, pixels: size, window: windowFrame.size))
+            return .success(Shot(url: url, map: map, pixels: size, window: windowFrame.size, hints: rendered?.1 ?? []))
         }
     }
 
     private final class Box: @unchecked Sendable { var result: Result<(CGImage, CGRect, CGRect), Failure>? }
 
     /// The picture, the part of `area` it shows, and the window's frame as the capture saw it.
-    private static func grab(window: CGWindowID, frame: CGRect, pid: pid_t, windows wanted: Set<CGWindowID>, area: CGRect) async -> Result<(CGImage, CGRect, CGRect), Failure> {
+    private static func grab(window: CGWindowID, frame: CGRect, pid: pid_t, windows wanted: Set<CGWindowID>) async -> Result<(CGImage, CGRect, CGRect), Failure> {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let target = content.windows.first(where: { $0.windowID == window }) else { return .failure(.notOnScreen) }
@@ -222,7 +264,7 @@ enum HandsShot {
             guard target.frame == frame, wanted.contains(window), Set(windows.map(\.windowID)) == wanted else { return .failure(.failed) }
             let filter = SCContentFilter(display: display, including: windows)
             // Only what is on the window's main display; under half of the window there, no picture.
-            guard let shown = visible(area: area, window: target.frame, display: display.frame) else { return .failure(.mostlyOffDisplay) }
+            guard let shown = visible(area: frame, window: target.frame, display: display.frame) else { return .failure(.mostlyOffDisplay) }
             let local = shown.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
             guard !local.isNull, local.width >= 1, local.height >= 1 else { return .failure(.notOnScreen) }
             let native = CGFloat(CGDisplayPixelsWide(display.displayID)) / max(1, display.frame.width)

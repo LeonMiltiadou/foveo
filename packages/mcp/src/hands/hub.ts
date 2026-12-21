@@ -313,7 +313,8 @@ interface Plan {
   expected_plan_hash?: string;
   binding?: Binding;
   generation?: number;
-  preview?: Array<{ i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean; opens?: boolean; app_approval?: string; path?: string[]; key?: string; reason?: string }>;
+  receivers?: string[];
+  preview?: Array<{ route?: PreviewStep['route']; i: number; do: Step['do']; target?: unknown; resolved: 'now' | 'late'; tier: PreviewTier; missing?: boolean; opens?: boolean; app_approval?: string; path?: string[]; key?: string; reason?: string }>;
   verdict?: Verdict;
   askAll?: boolean;
   steps: StepResult[];
@@ -561,7 +562,10 @@ export class HandsHub {
   }
 
   /** A dropped poll means the executor is not listening; it is connected again on its next poll. */
+  private revisionScope = newId('scope');
+
   private disconnect(ex: Executor): void {
+    this.revisionScope = newId('scope');
     ex.connected = false;
     ex.queue = ex.queue.filter((c) => c.kind === 'stop' || c.kind === 'decide');
     this.emit('executor.disconnected', { executor: ex.id, surface: ex.surface, label: ex.label });
@@ -714,7 +718,10 @@ export class HandsHub {
     if (input.kind === 'session.state') {
       if (input.person_busy) this.personBusyUntil = Date.now() + 2000;
       if (input.state) {
-        if (input.state === 'ended' || input.state === 'off') this.lastProof = undefined;
+        if (input.state === 'ended' || input.state === 'off') {
+          this.lastProof = undefined;
+          this.revisionScope = newId('scope');
+        }
         this.session = {
           state: input.state,
           ...(input.started_at ? { started_at: input.started_at } : {}),
@@ -758,6 +765,7 @@ export class HandsHub {
       plan.steps[input.step - 1] = {
         i: input.step, status: input.status, ...(input.effect ? { effect: input.effect } : {}), ...(input.ms !== undefined ? { ms: input.ms } : {}),
         ...(input.target ? { target: input.target } : {}),
+        ...(input.route ? { route: input.route } : {}),
         ...(input.evidence ? { evidence: input.evidence } : {}),
         ...(input.verification ? { verification: input.verification } : {}),
         ...(input.hit ? { hit: input.hit } : {}),
@@ -836,6 +844,7 @@ export class HandsHub {
     const paused = new HandsError(409, 'paused_by_user', 'Wait for the person to Resume or End. Do not stop or restart their work.');
     if (this.active?.status === 'paused_by_user' || this.session?.state === 'paused') throw paused;
     if (this.active || this.endingSession) throw new HandsError(409, 'busy', 'A plan is still active. Wait for it to finish.');
+    this.revisionScope = newId('scope');
     this.endingSession = true;
     try {
       let session: Record<string, unknown> = { state: 'ended' };
@@ -861,12 +870,16 @@ export class HandsHub {
     if (agent) this.agent = agent;
     const ex = this.pickExecutor(input.target);
     if (input.menu_path && ex.surface !== 'mac') throw new HandsError(400, 'invalid_input', 'Application menus require a Mac window.');
-    const result = await this.send(ex, { id: newId('c'), kind: 'look', input, ...this.agentField(ex) }, COMMAND_TIMEOUT_MS) as z.output<typeof LookResultSchema>;
+    const result = await this.send(ex, { id: newId('c'), kind: 'look', revision_scope: this.revisionScope, input, ...this.agentField(ex) }, COMMAND_TIMEOUT_MS) as z.output<typeof LookResultSchema>;
     if (originMatches(result.binding.origin, this.policy().deny_origins)) {
       throw new HandsError(403, 'denied_origin', 'This site is on the Hands deny list.');
     }
     if ([result.binding.app, result.binding.bundle].some(name => appMatches(name, this.policy().deny_apps))) {
       throw new HandsError(403, 'denied_app', 'This app is on the Hands deny list.');
+    }
+    if (!result.view && (input.visual || input.since_revision)) {
+      result.view = 'full';
+      result.omissions = [...(input.visual ? ['visual_unavailable'] : []), ...(input.since_revision ? ['base_unavailable'] : [])];
     }
     return { ...result, note: UNTRUSTED_NOTE };
   }
@@ -998,12 +1011,18 @@ export class HandsHub {
   private async resolvePlan(plan: Plan): Promise<void> {
     const ex = this.pickExecutor(plan.input.target, plan.input.surface);
     plan.executor = ex.key;
-    const result = await this.send(ex, { id: newId('c'), kind: 'preview', plan: plan.input, ...this.agentField(ex) }, COMMAND_TIMEOUT_MS) as z.output<typeof PreviewResultSchema>;
+    const result = await this.send(ex, { id: newId('c'), kind: 'preview', routes: true, plan: plan.input, ...this.agentField(ex) }, COMMAND_TIMEOUT_MS) as z.output<typeof PreviewResultSchema>;
     const byIndex = new Map<number, PreviewStep>(result.steps.map((s) => [s.i, s]));
+    const strict = plan.input.background_only === true;
+    const receivers = plan.input.steps.map((_, i) => byIndex.get(i + 1)?.receiver_id ?? '');
+    plan.receivers = result.background_only ? receivers : undefined;
     plan.binding = result.binding;
     plan.generation = result.generation;
     plan.preview = plan.input.steps.map((step, index) => {
       const resolved = byIndex.get(index + 1);
+      const permitted = ['wait', 'assert'].includes(step.do) ? 'read'
+        : result.binding.surface === 'browser' ? (['fill', 'type', 'select', 'press', 'toggle'].includes(step.do) ? 'dom' : null)
+        : step.do === 'fill' ? 'ax_value' : ['press', 'toggle'].includes(step.do) ? 'ax_action' : null;
       return {
         i: index + 1,
         do: step.do,
@@ -1012,7 +1031,9 @@ export class HandsHub {
         ...(resolved?.tier === 'blocked' && resolved.reason === 'secure_field' ? { reason: resolved.reason } : {}),
         ...('target' in step && step.target ? { target: step.target } : {}),
         resolved: resolved?.resolved ?? 'late',
-        tier: resolved?.tier ?? 'unknown',
+        ...(resolved?.route ? { route: resolved.route } : {}),
+        ...(strict && (!result.background_only || resolved?.route !== permitted || !receivers[index])
+          ? { tier: 'blocked' as const, reason: 'background_unavailable' } : { tier: resolved?.tier ?? 'unknown' }),
         ...(resolved?.app_approval ? { app_approval: resolved.app_approval } : {}),
         ...(resolved?.missing ? { missing: true } : {}),
         ...(resolved?.opens ? { opens: true } : {}),
@@ -1023,9 +1044,10 @@ export class HandsHub {
       binding: result.binding,
       generation: result.generation,
       steps: plan.input.steps,
+      ...(strict ? { background_only: true, receivers } : {}),
       fingerprints: plan.input.steps.map((_, index) => {
         const resolved = byIndex.get(index + 1);
-        return { i: index + 1, resolved: resolved?.resolved ?? 'late', fingerprint: resolved?.fingerprint ?? null, ref: resolved?.ref ?? null };
+        return { i: index + 1, ...(resolved?.route ? { route: resolved.route } : {}), resolved: resolved?.resolved ?? 'late', fingerprint: resolved?.fingerprint ?? null, ref: resolved?.ref ?? null };
       }),
     }));
     this.classify(plan, this.policy());
@@ -1051,6 +1073,7 @@ export class HandsHub {
     plan.verdict = denied || plan.preview?.some((s) => s.tier === 'blocked') ? 'blocked'
       : everyPlan || plan.askAll || sensitive || plan.preview?.some((s) => s.app_approval) ? 'needs_decision' : 'runnable';
     if (plan.preview?.some((step) => step.reason === 'secure_field')) plan.reason = 'secure_field';
+    if (plan.preview?.some(s => s.reason === 'background_unavailable')) plan.reason = 'background_unavailable';
     if (denied) plan.reason = deniedOrigin ? 'denied_origin' : 'denied_app';
   }
 
@@ -1228,6 +1251,7 @@ export class HandsHub {
       const result = await this.send(ex, {
         id: newId('c'), kind: 'run', plan_id: plan.plan_id, plan_hash: plan.plan_hash!, plan: plan.input,
         decision_timeout_ms: policy.decision_timeout_ms, ...(handoff ? { decision_deadline_ms: handoff } : {}),
+        ...(plan.receivers ? { receivers: plan.receivers, run_deadline_ms: Date.now() + RUN_TIMEOUT_MS } : {}),
         approval: policy.approval, ask, ...(plan.binding ? { binding: plan.binding } : {}), ...this.agentField(ex),
       }, RUN_TIMEOUT_MS) as z.output<typeof RunResultSchema>;
       for (const step of result.steps) plan.steps[step.i - 1] = step;
@@ -1303,7 +1327,8 @@ export class HandsHub {
         binding: plan.binding,
         step,
         steps: step ? [plan.input.steps[step - 1]] : plan.input.steps,
-        tiers: plan.preview?.map((s) => ({ i: s.i, tier: s.tier })),
+        background_only: plan.input.background_only === true,
+        tiers: plan.preview?.map((s) => ({ i: s.i, tier: s.tier, route: s.route })),
         timeout_ms: Math.max(0, deadline - Date.now()),
       });
     });

@@ -308,7 +308,15 @@ export interface LookArgs {
 
 export interface FrameRect { src: string; rect: [number, number, number, number] }
 
+// Also runs on plain HTTP, where randomUUID may not be exposed.
+const incarnation = crypto.getRandomValues(new Uint32Array(4)).join('-');
+const textIds = new WeakMap<Element, string>();
+let nextText = 1;
+
 export interface LookOut {
+  incarnation: string;
+  rows: import('../changes').Row[];
+  boundary: string[];
   ok: boolean;
   error?: string;
   outline: string;
@@ -328,7 +336,9 @@ const rectOf = (el: Element): [number, number, number, number] => {
 
 export function look(args: LookArgs): LookOut {
   noteGeneration(args.gen);
-  const base = { href: location.href, title: document.title, gen: currentGen, vw: innerWidth };
+  const rows: LookOut['rows'] = [];
+  const boundary: string[] = [];
+  const base = { incarnation, rows, boundary, href: location.href, title: document.title, gen: currentGen, vw: innerWidth };
   let root: Element | Document = document;
   if (args.scope) {
     const scoped = byRef(args.scope);
@@ -344,7 +354,7 @@ export function look(args: LookArgs): LookOut {
   let more = 0;
   let firstTruncated: number | undefined;
 
-  const visit = (el: Element, depth: number) => {
+  const visit = (el: Element, depth: number, parent = '') => {
     if (isFoveoHost(el)) return;
     if (!isVisible(el)) {
       if (getComputedStyle(el).display !== 'contents') return;
@@ -391,7 +401,13 @@ export function look(args: LookArgs): LookOut {
         partial = true;
         more += 1;
       } else {
+        const textOnly = indent + line;
         if (withRef) line = withRef();
+        if (!withRef && !textIds.has(el)) textIds.set(el, 'text-' + nextText++);
+        const id = withRef ? String(numbers.get(el)) : textIds.get(el)!;
+        rows.push({ id, parent, text: textOnly, line: indent + line });
+        if (isSecure(el) || role === 'dialog' || role === 'alertdialog') boundary.push(id + ':' + role);
+        parent = id;
         const text = `${indent}${line}`;
         if (cut) firstTruncated ??= lines.length;
         lines.push(text);
@@ -402,7 +418,7 @@ export function look(args: LookArgs): LookOut {
     // Interactive leaves (buttons, links, fields) do not need their insides listed.
     if (include && INTERACTIVE.has(role) && role !== 'iframe' && !['listbox', 'combobox'].includes(role)) return;
     if (role === 'combobox' && el instanceof HTMLSelectElement) return;
-    for (const kid of composedChildren(el)) visit(kid, include ? depth + 1 : depth);
+    for (const kid of composedChildren(el)) visit(kid, include ? depth + 1 : depth, parent);
   };
 
   if (root instanceof Document) {
@@ -495,7 +511,8 @@ export function watchCapture(on: boolean): void {
  * whole document, whatever a look's scope or outline pruning left out. Painted, not visible to
  * assistive tech: aria-hidden or inert content still shows in the picture.
  */
-export function masks(): { complete: boolean; href: string; secure: Array<[number, number, number, number]>; frames: FrameRect[]; vw: number; vh: number; sx: number; sy: number } {
+type Mark = { ref: string; rect: [number, number, number, number] };
+export function masks(refs?: string[]): { incarnation: string; marks: Mark[]; complete: boolean; href: string; secure: Array<[number, number, number, number]>; frames: FrameRect[]; vw: number; vh: number; sx: number; sy: number } {
   const secure: Array<[number, number, number, number]> = [];
   const frames: FrameRect[] = [];
   // attachShadow on an existing host emits no light-DOM mutation. Any tree
@@ -513,7 +530,17 @@ export function masks(): { complete: boolean; href: string; secure: Array<[numbe
   monitor?.checkMotion();
   const complete = !!monitor && !monitor.changed && !unknownRoot && !remaining.size && document.readyState === 'complete'
     && (!viewport || (viewport.scale === 1 && viewport.offsetLeft === 0 && viewport.offsetTop === 0));
-  return { complete, href: location.href, secure, frames, vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY };
+  const marks: Mark[] = [];
+  if (complete && window === top) for (const ref of refs ?? []) {
+    const found = byRef(ref);
+    if (!found.ok || !isPainted(found.el) || isSecure(found.el) || isDisabled(found.el) ||
+        !INTERACTIVE.has(roleOf(found.el)) || found.el.matches('iframe, frame, [contenteditable]')) continue;
+    const rect = rectOf(found.el);
+    const [x, y, w, h] = rect;
+    const hit = document.elementFromPoint(x + w / 2, y + h / 2);
+    if (hit && found.el.contains(hit)) marks.push({ ref, rect });
+  }
+  return { incarnation, marks, complete, href: location.href, secure, frames, vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY };
 }
 
 export function rectForRef(ref: string): [number, number, number, number] | undefined {

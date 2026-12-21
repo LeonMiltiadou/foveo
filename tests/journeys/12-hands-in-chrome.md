@@ -31,3 +31,12 @@ Use a fresh profile and a local browser invite (`POST /pair/create` with `{"brow
 ![Connect guidance under the Hands switch](images/hands-connect.png)
 
 On the secure lab page, prepend an unlabeled native range input to the first form, initially at 10. Ask for `hands_look` with `image: true`. Inspect the actual JPEG. Locate the slider by sight and check that all password, card and one-time code fields are solid masks and their values are absent from the outline. In image space, use `click_at` about a third of the way along the track, then `drag` the thumb to four fifths. Check the real control value after each action and verify the page receives input and change events. Record the masked picture and the values you observed.
+
+## Save receipts, quiet edits and changed rows
+
+1. Open the draft lab and a second tab with a search field. Type in the search field while Hands edits the inactive draft with `background_only`. Confirm the draft receives one edit, the search field keeps every keystroke and neither focus nor the caret jumps. Append a shortcut to a fresh plan and check that even the first edit is refused.
+2. Have Save update only its linked output after a delay. Check one press and a confirmed receipt. Repeat with only a sibling clock ticking. Check that Hands reports uncertainty, leaves the next field alone and never presses Save again.
+3. Look at a list with two identical Parcel rows. Save the revision, remove one row with a diff finish and compare with a look since that revision. Both should show one removal beneath the right parent. Change a checkbox and add a row, then check the new state and addition. Request the old revision after changing scope and after ending the session. Expect a full look with an explanation.
+4. Ask for marks on the secure lab. Inspect the returned JPEG for solid masks, separate numbers and matching current refs. Inspect the live page for stray decorations. Request labels alone and verify Chrome returns the semantic outline and explains the omission.
+
+![The Checkout lab with three numbered controls and all seven sensitive fields masked](images/hands-marks.jpg)

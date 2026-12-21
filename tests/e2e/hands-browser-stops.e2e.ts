@@ -163,8 +163,18 @@ test('a custom combobox picks from its own list, never from another list with th
     steps: [{ do: 'select', target: { role: 'combobox', name: 'Size' }, option: 'Large' }],
   });
   expect(result.json).toMatchObject({ status: 'done' });
+  expect(result.json.steps[0].evidence).toBe('selection_changed');
   await expect(page.locator('#size')).toHaveText('Size: Large');
   await expect(page.locator('#status')).not.toHaveText('Base: Large');
+  await page.locator('#size-list').evaluate(list => {
+    list.addEventListener('click', () => { document.querySelector('#size')!.textContent = 'Size: unavailable'; });
+  });
+  const denied = await tool(rig, 'hands_run', {
+    intent: 'Choose a different size', request_id: 'stops-wrong-size',
+    steps: [{ do: 'select', target: { role: 'combobox', name: 'Size' }, option: 'Small' }],
+  });
+  expect(denied.json).toMatchObject({ status: 'stopped', reason: 'noop' });
+  await expect(page.locator('#size')).toHaveText('Size: unavailable');
   await page.close();
   expect(rig.pageErrors).toEqual([]);
 });

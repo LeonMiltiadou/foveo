@@ -72,8 +72,9 @@ async function setup(background: boolean) {
     document.addEventListener('submit', () => log.push('submit'));
     return log;
   });
-  async function finish() {
-    expect(await readSearch()).toEqual(initial);
+  async function finish(typed = '') {
+    expect(await readSearch()).toEqual({ ...initial, value: initial.value + typed,
+      start: initial.start! + typed.length, end: initial.end! + typed.length });
     expect(await active()).toBe(front.url());
     expect(await switches.evaluate(({ ids, record }) => {
       chrome.tabs.onActivated.removeListener(record);
@@ -84,7 +85,7 @@ async function setup(background: boolean) {
     await form.close();
     await other.close();
   }
-  return { form, target, events, requests, finish };
+  return { form, other, target, events, requests, finish };
 }
 
 test('default pace edits and saves a draft without bringing its tab forward', async () => {
@@ -180,4 +181,59 @@ test('stopping a background save leaves the next edit untouched even after the r
   expect(await events.jsonValue()).toEqual(['save']);
   expect(requests).toEqual(['/api/slow']);
   await finish();
+});
+
+for (const answer of ['late', 'clock', 'failed'] as const) {
+  test(`receiver evidence: ${answer} with no progress message`, async () => {
+    const { form, target, finish } = await setup(true);
+    await form.evaluate(answer => {
+      const button = document.querySelector('#save-draft')!;
+      const fresh = button.cloneNode(true) as HTMLButtonElement;
+      button.replaceWith(fresh);
+      fresh.setAttribute('aria-controls', 'draft-status');
+      fresh.onclick = async () => {
+        fresh.dataset.calls = String(Number(fresh.dataset.calls ?? 0) + 1);
+        if (answer === 'late') {
+          await fetch('/api/slow');
+          document.querySelector('#draft-status')!.textContent = 'Saved';
+        } else if (answer === 'failed') {
+          fresh.textContent = 'Saving…';
+          document.querySelector('#draft-status')!.textContent = 'Save failed';
+        } else {
+          setInterval(() => { document.querySelector('#words')!.textContent = String(Date.now()); }, 30);
+        }
+      };
+    }, answer);
+    const result = await run(target, 'Save once', [save]);
+    await expect(form.locator('#save-draft')).toHaveAttribute('data-calls', '1');
+    if (answer === 'late') {
+      expect(result.steps[0]).toMatchObject({ effect: 'confirmed', evidence: 'receiver_changed' });
+      expect(await form.locator('#draft-status').textContent()).toBe('Saved');
+    } else expect(result.reason).toBe('needs_trusted_input');
+    await finish();
+  });
+}
+
+test('strict inactive edit preserves the foreground and refuses a shortcut before the first write', async () => {
+  const { form, other, target, finish } = await setup(true);
+  const edit = { do: 'fill', target: notes, text: 'Quiet' };
+  const args = { target, intent: 'Update notes', background_only: true, steps: [edit] };
+  const refused = await tool(rig, 'hands_run', { ...args, steps: [edit, { do: 'key', key: 'Tab' }], request_id: 'strict-key' });
+  expect(refused.json.reason).toBe('background_unavailable');
+  expect(await form.locator('[name=notes]').inputValue()).toBe(original);
+  const preview = await tool(rig, 'hands_run', { ...args, mode: 'preview' });
+  expect(preview.json.steps[0].route).toBe('dom');
+  await form.locator('[name=notes]').evaluate(el => el.replaceWith(el.cloneNode(true)));
+  const stale = await tool(rig, 'hands_run', { ...args, expected_plan_hash: preview.json.plan_hash, request_id: 'strict-stale' });
+  expect(stale.json.error).toBe('plan_hash_mismatch');
+  const current = await tool(rig, 'hands_run', { ...args, mode: 'preview' });
+  const strict = { ...args, expected_plan_hash: current.json.plan_hash, request_id: 'strict-edit' };
+  const pending = tool(rig, 'hands_run', strict);
+  await other.keyboard.type(' here', { delay: 20 });
+  const result = await pending;
+  expect(result.json).toMatchObject({ status: 'done', steps: [{ route: 'dom', evidence: 'value_changed' }] });
+  expect(await form.locator('[name=notes]').inputValue()).toBe('Quiet');
+  expect((await tool(rig, 'hands_run', strict)).json.plan_id).toBe(result.json.plan_id);
+  expect((await tool(rig, 'hands_run', { ...strict, background_only: false })).json.error).toBe('conflict');
+  await finish(' here');
 });

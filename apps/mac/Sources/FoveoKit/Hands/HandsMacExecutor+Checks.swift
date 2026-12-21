@@ -24,7 +24,7 @@ extension HandsMacExecutor {
     static func poll(within: TimeInterval, observe: () -> (running: Bool, pauses: Int64),
                      sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
                      read: () -> String?) -> (failed: String?, interrupted: Bool) {
-        let end = Date().addingTimeInterval(within)
+        let end = ProcessInfo.processInfo.systemUptime + within
         let before = observe().pauses
         // One read of both: the gate changes its state and its count in the same atomic step.
         func interrupted() -> Bool {
@@ -34,11 +34,11 @@ extension HandsMacExecutor {
         while true {
             guard let failed = read() else { return (nil, false) }
             guard !interrupted() else { return (failed, true) }
-            let left = end.timeIntervalSinceNow
+            let left = end - ProcessInfo.processInfo.systemUptime
             guard left > 0 else { return (failed, false) }
             // Never past the budget: the last reading starts before it runs out.
             sleep(min(0.1, left))
-            guard Date() < end else { return (failed, interrupted()) }
+            guard ProcessInfo.processInfo.systemUptime < end else { return (failed, interrupted()) }
         }
     }
 

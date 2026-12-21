@@ -219,6 +219,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         var expectedPlanHash: String?
         var binding: JSONObject?
         var generation: Int?
+        var receivers: [String]?
         var preview: [JSONObject]?
         var verdict: String?
         var askAll = false
@@ -365,7 +366,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
     }
 
+    private var revisionScope = UUID().uuidString
+
     private func disconnect(_ ex: Executor) {
+        revisionScope = UUID().uuidString
         ex.connected = false
         ex.queue = ex.queue.filter { ["stop", "decide"].contains($0.string("kind")) }
         emit("executor.disconnected", ["executor": ex.id, "surface": ex.surface, "label": ex.label])
@@ -580,7 +584,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if input["person_busy"] as? Bool == true { ex.busyUntil = Date().addingTimeInterval(2) }
         if kind == "session.state" {
             if let state = input["state"] as? String {
-                if state == "ended" || state == "off" { lastProof = nil }
+                if state == "ended" || state == "off" {
+                    lastProof = nil
+                    revisionScope = UUID().uuidString
+                }
                 var now: JSONObject = ["state": state]
                 if let started = input["started_at"] { now["started_at"] = started }
                 if let windows = input["agent_windows"] { now["agent_windows"] = windows }
@@ -630,6 +637,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if let effect = input["effect"] { entry["effect"] = effect }
             if let ms = input["ms"] { entry["ms"] = ms }
             if let target = input["target"] { entry["target"] = target }
+            if let route = input["route"] { entry["route"] = route }
             if let evidence = input["evidence"] { entry["evidence"] = evidence }
             if let verification = input["verification"] { entry["verification"] = verification }
             if let hit = input["hit"] { entry["hit"] = hit }
@@ -726,6 +734,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         guard active == nil, !endingSession else {
             return done(.failure(HandsError(409, "busy", "A plan is still active. Wait for it to finish.")))
         }
+        revisionScope = UUID().uuidString
         endingSession = true
         var pending = macExecutors
         var reply: JSONObject = ["state": "ended"]
@@ -770,7 +779,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if input["menu_path"] != nil, ex.surface != "mac" {
             return done(.failure(HandsError(400, "invalid_input", "Application menus require a Mac window.")))
         }
-        send(ex, withAgent(["id": Self.newId("c"), "kind": "look", "input": input], ex), timeoutMs: commandTimeoutMs) { [weak self] result in
+        send(ex, withAgent(["id": Self.newId("c"), "kind": "look", "revision_scope": revisionScope, "input": input], ex), timeoutMs: commandTimeoutMs) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error): done(.failure(error))
@@ -782,6 +791,13 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 }
                 if [binding["app"], binding["bundle"]].contains(where: { HandsRules.appMatches($0 as? String, policy["deny_apps"] as? [String] ?? []) }) {
                     return done(.failure(HandsError(403, "denied_app", "This app is on the Hands deny list.")))
+                }
+                if look["view"] == nil, input["visual"] != nil || input["since_revision"] != nil {
+                    look["view"] = "full"
+                    var omissions = [String]()
+                    if input["visual"] != nil { omissions.append("visual_unavailable") }
+                    if input["since_revision"] != nil { omissions.append("base_unavailable") }
+                    look["omissions"] = omissions
                 }
                 look["note"] = HandsRules.note
                 done(.success(look))
@@ -940,7 +956,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let ex: Executor
         do { ex = try pickExecutor(plan.input["target"] as? String, surface: plan.input["surface"] as? String) } catch { return done(error as? HandsError) }
         plan.executor = ex.key
-        send(ex, withAgent(["id": Self.newId("c"), "kind": "preview", "plan": plan.input], ex), timeoutMs: commandTimeoutMs) { [weak self] result in
+        send(ex, withAgent(["id": Self.newId("c"), "kind": "preview", "routes": true, "plan": plan.input], ex), timeoutMs: commandTimeoutMs) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error): done(error)
@@ -949,6 +965,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 for step in preview["steps"] as? [JSONObject] ?? [] { byIndex[step["i"] as? Int ?? 0] = step }
                 plan.binding = preview["binding"] as? JSONObject
                 plan.generation = preview["generation"] as? Int
+                let strict = plan.input["background_only"] as? Bool == true
+                let receivers = plan.inputSteps.indices.map { byIndex[$0 + 1]?.string("receiver_id") ?? "" }
+                plan.receivers = preview["background_only"] as? Bool == true ? receivers : nil
                 plan.preview = plan.inputSteps.enumerated().map { index, step in
                     let resolved = byIndex[index + 1]
                     var entry: JSONObject = ["i": index + 1, "do": step.string("do"),
@@ -959,6 +978,18 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                         entry["key"] = key
                     }
                     if resolved?.string("tier") == "blocked", resolved?.string("reason") == "secure_field" { entry["reason"] = "secure_field" }
+                    entry["route"] = resolved?["route"]
+                    let verb = step.string("do")
+                    let permitted: String?
+                    if ["wait", "assert"].contains(verb) { permitted = "read" }
+                    else if plan.binding?.string("surface") == "browser" {
+                        permitted = ["fill", "type", "select", "press", "toggle"].contains(verb) ? "dom" : nil
+                    } else if verb == "fill" { permitted = "ax_value" }
+                    else { permitted = ["press", "toggle"].contains(verb) ? "ax_action" : nil }
+                    if strict, plan.receivers == nil || permitted == nil || resolved?.string("route") != permitted || receivers[index].isEmpty {
+                        entry["tier"] = "blocked"
+                        entry["reason"] = "background_unavailable"
+                    }
                     if let why = resolved?["app_approval"] { entry["app_approval"] = why }
                     if resolved?["missing"] as? Bool == true { entry["missing"] = true }
                     if resolved?["opens"] as? Bool == true { entry["opens"] = true }
@@ -966,16 +997,23 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 }
                 let fingerprints: [JSONObject] = plan.inputSteps.indices.map { index in
                     let resolved = byIndex[index + 1]
-                    return ["i": index + 1, "resolved": resolved?["resolved"] ?? "late",
+                    var fingerprint: JSONObject = ["i": index + 1, "resolved": resolved?["resolved"] ?? "late",
                             "fingerprint": resolved?["fingerprint"] ?? NSNull(), "ref": resolved?["ref"] ?? NSNull()]
+                    fingerprint["route"] = resolved?["route"]
+                    return fingerprint
                 }
-                plan.planHash = HandsCanonical.sha256(HandsCanonical.encode([
+                var identity: JSONObject = [
                     "protocol": HandsSchema.protocolVersion,
                     "binding": plan.binding ?? NSNull(),
                     "generation": plan.generation ?? NSNull(),
                     "steps": plan.inputSteps,
                     "fingerprints": fingerprints,
-                ] as JSONObject))
+                ]
+                if strict {
+                    identity["background_only"] = true
+                    identity["receivers"] = receivers
+                }
+                plan.planHash = HandsCanonical.sha256(HandsCanonical.encode(identity))
                 self.classify(plan, self.policy.policy)
                 done(nil)
             }
@@ -1007,6 +1045,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         plan.verdict = denied || (plan.preview?.contains { $0.string("tier") == "blocked" } ?? false) ? "blocked"
             : everyPlan || plan.askAll || sensitive || plan.preview?.contains(where: { $0["app_approval"] != nil }) == true ? "needs_decision" : "runnable"
         if plan.preview?.contains(where: { $0.string("reason") == "secure_field" }) == true { plan.reason = "secure_field" }
+        if plan.preview?.contains(where: { $0.string("reason") == "background_unavailable" }) == true { plan.reason = "background_unavailable" }
         if denied { plan.reason = origin != nil && HandsRules.originMatches(origin, policy["deny_origins"] as? [String] ?? []) ? "denied_origin" : "denied_app" }
     }
 
@@ -1216,6 +1255,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         emit("plan.started", started)
         var command: JSONObject = ["id": Self.newId("c"), "kind": "run", "plan_id": plan.planId, "plan_hash": plan.planHash ?? "",
                                    "plan": plan.input, "approval": policy.string("approval"), "ask": ask]
+        command["receivers"] = plan.receivers
+        if plan.receivers != nil { command["run_deadline_ms"] = Int(Date().timeIntervalSince1970 * 1000) + runTimeoutMs }
         command["decision_timeout_ms"] = policy["decision_timeout_ms"] ?? 120_000
         command["decision_deadline_ms"] = plan.handoffDeadline
         // The executor refuses to run anywhere but the target the hub previewed and approved.
@@ -1286,7 +1327,12 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             "decision_id": id, "plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull(), "intent": plan.intent,
             "binding": plan.binding ?? NSNull(),
             "steps": step.map { [plan.inputSteps[$0 - 1]] } ?? plan.inputSteps,
-            "tiers": (plan.preview ?? []).map { ["i": $0["i"] ?? 0, "tier": $0["tier"] ?? "unknown"] as JSONObject },
+            "background_only": plan.input["background_only"] as? Bool == true,
+            "tiers": (plan.preview ?? []).map { entry -> JSONObject in
+                var item: JSONObject = ["i": entry["i"] ?? 0, "tier": entry["tier"] ?? "unknown"]
+                item["route"] = entry["route"]
+                return item
+            },
             "timeout_ms": left,
         ]
         if let step { event["step"] = step }

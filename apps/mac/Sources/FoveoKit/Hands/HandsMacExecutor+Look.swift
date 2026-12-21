@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 
 extension HandsMacExecutor {
-    func look(_ input: JSONObject, agent: String?, session: Int, retrying previous: Bound? = nil) throws -> JSONObject {
+    func look(_ input: JSONObject, agent: String?, session: Int, revisionScope: String? = nil, retrying previous: Bound? = nil) throws -> JSONObject {
         guard stateLock.withLock({ ends == session }) else { throw Failure(code: "session_ended") }
         if previous == nil { report(.touch(agent: agent), during: session) }
         var bound = try bind(input["target"] as? String, bringForward: false, reading: input["menu_path"] == nil)
@@ -31,6 +31,7 @@ extension HandsMacExecutor {
             case .failure(let failure): throw Failure(code: failure.rawValue)
             }
         }
+        let epoch = stateLock.withLock { visualEpoch }
         let beforeSize = windowFrame(bound)?.size
         let maxChars = (input["max_tokens"] as? Int ?? 1200) * 4
         let pictureOnly = input.string("detail") == "image"
@@ -48,7 +49,7 @@ extension HandsMacExecutor {
             result = Outline(text: HandsAX.cap(text, maxChars), partial: text.utf16.count > maxChars, size: beforeSize)
         } else {
             result = pictureOnly ? Outline(text: "", partial: false, size: windowFrame(bound)?.size) : outline(bound, scope: scope, find: input["find"] as? String, match: HandsText.Mode(input["match"]),
-                             full: input.string("detail") == "full", maxChars: maxChars)
+                             full: input.string("detail") == "full", maxChars: maxChars, visual: input["visual"] != nil)
         }
         let generation = refsLock.withLock { refs.generation }
         var out: JSONObject = ["generation": generation, "binding": bound.binding, "outline": result.text]
@@ -58,14 +59,22 @@ extension HandsMacExecutor {
             out["width"] = Int(size.width.rounded())
             out["height"] = Int(size.height.rounded())
         }
-        let request = HandsShot.Request(input["image"]) ?? (pictureOnly ? .window : nil)
+        let marks = input.string("visual") == "marks"
+        let includeImage = marks || pictureOnly || HandsShot.Request(input["image"]) != nil
+        let visual: HandsVision.Request? = input["visual"] == nil || result.partial || result.truncated ? nil :
+            .init(candidates: result.candidates, marks: marks, budget: maxChars - result.text.utf16.count)
+        let repair = visual?.candidates.contains(where: { $0.unnamed }) == true
+        let request = HandsShot.Request(input["image"]) ?? (includeImage || repair ? .window : nil)
         var captured: HandsShot.Shot?
         if let request {
-            switch picture(bound, request) {
+            switch picture(bound, request, visual: visual, started: epoch) {
             case .success(let shot):
-                out["image"] = shot.url
-                out["image_meta"] = shot.meta
-                captured = shot
+                if includeImage {
+                    out["image"] = shot.url
+                    out["image_meta"] = shot.meta
+                    captured = shot
+                }
+                if !shot.hints.isEmpty { out["visual_hints"] = shot.hints }
             case .failure(let failure): out["outline"] = result.text + "\n" + failure.note
             }
         }
@@ -73,15 +82,40 @@ extension HandsMacExecutor {
         let stable = beforeSize == afterSize && (captured == nil || captured?.window == afterSize)
         try stateLock.withLock {
             guard session == ends else { throw Failure(code: "session_ended") }
+            guard epoch == visualEpoch else { throw Failure(code: "interrupted") }
             let old = observations[bound.id]?.matching(bound)
-            let kept = request == nil && old?.size == afterSize ? old?.picture : nil
+            let kept = !includeImage && old?.size == afterSize ? old?.picture : nil
             var panel = inspectPanel ? bound.panel : old?.panel
             if let pendingSheet, var parent = old?.panel, CFEqual(parent.sheet, pendingSheet), parent.location == nil {
                 parent.needsLook = true
                 panel = parent
             }
+            var history = old?.history ?? []
+            if let revisionScope {
+                var query = input
+                query["since_revision"] = nil
+                query["image"] = nil
+                query["visual"] = input["visual"] == nil ? nil : "visual"
+                let key = revisionScope + HandsCanonical.encode(query)
+                out["view"] = "full"
+                var omissions = [String]()
+                if result.partial || result.truncated { omissions.append("partial") }
+                if input["visual"] != nil, out["visual_hints"] == nil { omissions.append("visual_unavailable") }
+                if stable, !pictureOnly, input["menu_path"] == nil, let fresh = HandsRevision(result, scope: key) {
+                    if input["visual"] == nil, request == nil, let base = input["since_revision"] as? String,
+                       let delta = fresh.changes(from: history.first { $0.id == base }, budget: result.text.utf16.count) {
+                        out["outline"] = delta
+                        out["base_revision"] = base
+                        out["view"] = "delta"
+                    }
+                    out["revision"] = fresh.id
+                    history = Array((history + [fresh]).suffix(2))
+                } else { history.removeAll() }
+                if input["since_revision"] != nil, out.string("view") != "delta" { omissions.append("base_unavailable") }
+                out["omissions"] = omissions
+            }
             observations[bound.id] = Observation(pid: bound.pid, window: bound.window, size: stable ? afterSize : .zero,
-                generation: generation, picture: stable ? captured.map { Picture(map: $0.map) } ?? kept : nil, panel: panel)
+                generation: generation, picture: stable ? captured.map { Picture(map: $0.map) } ?? kept : nil, panel: panel, history: history)
         }
         if !stable {
             // A passive semantic read can straddle the handback animation.
@@ -89,7 +123,7 @@ extension HandsMacExecutor {
             if previous == nil, request == nil, input["menu_path"] == nil {
                 var same = input
                 same["target"] = "window:\(bound.id)"
-                return try look(same, agent: agent, session: session, retrying: bound)
+                return try look(same, agent: agent, session: session, revisionScope: revisionScope, retrying: bound)
             }
             throw Failure(code: afterSize == nil ? "window_not_visible" : "window_resized")
         }
@@ -109,7 +143,7 @@ extension HandsMacExecutor {
     }
 
     /// The window (or a crop around one ref) as a JPEG data URL, password fields blacked out.
-    func picture(_ bound: Bound, _ request: HandsShot.Request) -> Result<HandsShot.Shot, HandsShot.Failure> {
+    func picture(_ bound: Bound, _ request: HandsShot.Request, visual: HandsVision.Request? = nil, started: Int? = nil) -> Result<HandsShot.Shot, HandsShot.Failure> {
         // Accessibility can return a complete toolbar and no page, or omit a
         // painted aria-hidden input. Only the browser executor can check the DOM.
         guard !Self.webBrowsers.contains(bound.bundle), !isChromium(bound.pid) else { return .failure(.webContent) }
@@ -168,9 +202,29 @@ extension HandsMacExecutor {
         let menus = HandsShot.menuWindows(rows, pid: bound.pid, area: area, menus: visibleMenus)
         guard menus.count == visibleMenus.count else { return .failure(.menuUnavailable) }
         let generation = refsLock.withLock { refs.generation }
+        let epoch = started ?? stateLock.withLock { visualEpoch }
+        func valid() -> Bool {
+            !HandsGuard.secureInputOn && stateLock.withLock { epoch == visualEpoch } &&
+                refsLock.withLock { refs.generation == generation }
+        }
+        let eligible = checked.menuFrames.isEmpty && checked.windows.count == 1 ? visual : nil
+        func sameCandidates() -> Bool {
+            guard let eligible else { return true }
+            return Self.onOwner(bound.pid) {
+                eligible.candidates.allSatisfy { candidate in
+                    guard candidate.ref.hasPrefix("g\(generation):"),
+                          let fresh = refsLock.withLock({ refs.current(candidate.ref) }), owns(fresh.element, in: bound),
+                          fresh.frame == candidate.box, fresh.axRole == "AXButton", !fresh.secure,
+                          fresh.enabled, fresh.name.isEmpty == candidate.unnamed, !Self.inWebArea(fresh.element),
+                          !settable(fresh.element, kAXValueAttribute) else { return false }
+                    return true
+                }
+            }
+        }
+        guard valid(), sameCandidates() else { return .failure(.unchecked) }
         return HandsShot.capture(window: bound.id, frame: frame, generation: generation, pid: bound.pid, windows: checked.windows.union(menus),
-                                 area: area, masks: checked.masks) {
-            windowFrame(bound) == frame && (try? coverage().get()) == checked
+                                 area: area, masks: checked.masks, visual: eligible, valid: valid) {
+            valid() && windowFrame(bound) == frame && (try? coverage().get()) == checked && sameCandidates()
         }
     }
 
@@ -201,9 +255,9 @@ extension HandsMacExecutor {
                         observations[live.id]?.picture = nil
                         return false
                     }
-                    let panel = observations[live.id]?.matching(live)?.panel
+                    let old = observations[live.id]?.matching(live)
                     observations[live.id] = Observation(pid: live.pid, window: live.window, size: shot.window,
-                        generation: shot.map.generation, picture: Picture(map: shot.map), panel: panel)
+                        generation: shot.map.generation, picture: Picture(map: shot.map), panel: old?.panel, history: old?.history ?? [])
                     return true
                 }
                 guard accepted else {
@@ -222,7 +276,7 @@ extension HandsMacExecutor {
     }
 
     func finalContext(_ plan: JSONObject, live: Bound?, moved: Bool, unbound: Bool,
-                      closedWindow: Bool, before: String) -> String {
+                      closedWindow: Bool, before: HandsRevision?) -> String {
         var context = ""
         if let live, plan.string("finish") == "look" || (moved && plan.string("finish") == "diff") {
             // A plan that opened another window reports that window, not a diff against the first one.
@@ -240,11 +294,8 @@ extension HandsMacExecutor {
                 context = "The work window or focus changed during the final look. Check again before acting."
             }
         } else if let live, plan.string("finish") == "diff" {
-            let now = outline(live, maxChars: 6000).text
-            let strip: (Substring) -> String = { $0.replacingOccurrences(of: #"\[g\d+:(f\d+:)?e\d+\]"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
-            let seen = Set(before.split(separator: "\n").map(strip))
-            let added = now.split(separator: "\n").enumerated().filter { $0.offset > 0 && !seen.contains(strip($0.element)) }.map { String($0.element) }
-            context = added.isEmpty ? "No new lines in the outline. Check each step’s evidence for value or selection changes." : "Changed in the window:\n" + added.prefix(40).joined(separator: "\n")
+            let now = outline(live)
+            context = HandsRevision(now, scope: "finish")?.changes(from: before, budget: now.text.utf16.count) ?? now.text
         } else if closedWindow, unbound {
             context = "The window closed. Open one, or name another target, to carry on."
         } else if moved, unbound, plan.string("finish") != "none" {

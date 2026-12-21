@@ -202,6 +202,7 @@ package enum HandsLabHarness {
         out["save_ref"] = ref
         let rebuilt = NSButton(title: "Save", target: lab.save.target, action: lab.save.action)
         rebuilt.bezelStyle = .push
+        rebuilt.setAccessibilityLinkedUIElements([lab.status])
         if let grid = lab.save.superview as? NSGridView, let cell = grid.cell(for: lab.save) { cell.contentView = rebuilt }
         executor.receive(command(lab, [["do": "press", "target": ["ref": ref]]]))
         let pressed = try await sink.next()
@@ -1827,15 +1828,44 @@ package enum HandsLabHarness {
                                                            object: sample.window, queue: .main) { _ in
             activated.value = 1
         }
-        executor.receive(command(window: sample.windowID, plan: "background-form", [
+        let witness = NSTextView(frame: CGRect(x: 12, y: 12, width: 260, height: 100))
+        home.contentView?.addSubview(witness)
+        guard home.makeFirstResponder(witness) else { throw Timeout() }
+        witness.insertText("Keep", replacementRange: NSRange(location: 0, length: 0))
+        var quiet = command(window: sample.windowID, plan: "background-form", [
             ["do": "fill", "target": target("textbox", "Name"), "text": "Ada"],
             ["do": "press", "target": target("checkbox", "Subscribe to updates")],
-        ]))
+        ])
+        var input = quiet["plan"] as? JSONObject ?? [:]
+        input["background_only"] = true
+        quiet["plan"] = input
+        executor.receive(["id": "quiet", "kind": "preview", "plan": input, "routes": true])
+        let preview = try await sink.next()
+        quiet["binding"] = preview["binding"]
+        quiet["receivers"] = (preview["steps"] as? [JSONObject] ?? []).map { $0.string("receiver_id") }
+        var invalid = quiet
+        var unsupported = input
+        unsupported["steps"] = [["do": "key", "key": "Tab"]]
+        invalid["plan"] = unsupported
+        executor.receive(invalid)
+        out["blocked"] = try await sink.next().string("reason")
+        sink.onEvent = { event in
+            guard event.string("kind") == "step.started", event["step"] as? Int == 1 else { return }
+            DispatchQueue.main.async {
+                guard home.isKeyWindow, home.firstResponder === witness else { return }
+                witness.insertText(" typing", replacementRange: witness.selectedRange())
+            }
+        }
+        executor.receive(quiet)
         let edited = try await sink.next()
+        sink.onEvent = nil
         NotificationCenter.default.removeObserver(token)
         out["background_status"] = edited.string("status")
         out["background_steps"] = edited["steps"]
-        out["background_front"] = focused(home) && activated.value == 0 && keys.isEmpty
+        out["background_front"] = focused(home) && activated.value == 0 && keys.isEmpty &&
+            home.firstResponder === witness && witness.string == "Keep typing"
+        home.makeFirstResponder(nil)
+        witness.removeFromSuperview()
         out["background_values"] = sample.name.stringValue == "Ada" && sample.subscribe.state == .on
         sample.close()
         _ = try await end("background")
@@ -2664,6 +2694,153 @@ package enum HandsLabHarness {
     #endif
 
     @MainActor
+    final class PaintedButton: NSButton {
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.white.setFill()
+            bounds.fill()
+            ("Review" as NSString).draw(at: CGPoint(x: 18, y: 12), withAttributes: [
+                .font: NSFont.boldSystemFont(ofSize: 26), .foregroundColor: NSColor.black
+            ])
+        }
+    }
+
+    @MainActor
+    final class ParcelList: NSObject {
+        let first = NSButton(title: "Parcel", target: nil, action: nil)
+        let second = NSButton(title: "Parcel", target: nil, action: nil)
+        let status = NSTextField(labelWithString: "Ready")
+        let noise = NSTextField(labelWithString: "Clock")
+        var presses = 0
+
+        @objc func dropOne() {
+            presses += 1
+            noise.stringValue = "Tick"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [self] in
+                first.removeFromSuperview()
+                status.stringValue = "Parcel updated"
+            }
+        }
+
+        @objc func ignore() { noise.stringValue = "Another tick" }
+    }
+
+    @MainActor
+    private static func visualReceipts(_ executor: HandsMacExecutor, _ sink: Sink) async throws -> JSONObject {
+        let list = ParcelList()
+        let root = NSView(frame: CGRect(x: 0, y: 0, width: 540, height: 360))
+        let group = NSView(frame: CGRect(x: 10, y: 180, width: 500, height: 160))
+        group.setAccessibilityElement(true)
+        group.setAccessibilityRole(.group)
+        group.setAccessibilityLabel("Dispatch queue")
+        root.addSubview(group)
+        let drop = NSButton(title: "Drop one", target: list, action: #selector(ParcelList.dropOne))
+        drop.setAccessibilityLinkedUIElements([list.status])
+        let ignored = NSButton(title: "Ignore", target: list, action: #selector(ParcelList.ignore))
+        for (i, button) in [list.first, list.second, drop, ignored].enumerated() {
+            button.frame = CGRect(x: 8, y: i * 36, width: 160, height: 32)
+            group.addSubview(button)
+        }
+        list.status.frame = CGRect(x: 200, y: 70, width: 250, height: 32)
+        list.noise.frame = CGRect(x: 200, y: 110, width: 250, height: 32)
+        group.addSubview(list.status)
+        group.addSubview(list.noise)
+        let painted = PaintedButton(frame: CGRect(x: 26, y: 55, width: 150, height: 56))
+        painted.title = ""
+        root.addSubview(painted)
+        let secret = NSSecureTextField(frame: CGRect(x: 220, y: 45, width: 210, height: 32))
+        let canary = "HiddenLabWord"
+        secret.stringValue = canary
+        root.addSubview(secret)
+        let host = try await window("Sorting", root, size: root.frame.size)
+        host.makeFirstResponder(nil)
+        defer { dismiss(host) }
+        let id = CGWindowID(host.windowNumber)
+        func look(_ extra: JSONObject = [:]) async throws -> JSONObject {
+            var input = extra
+            input["target"] = "window:\(id)"
+            executor.receive(["id": "read", "kind": "look", "revision_scope": "host", "input": input])
+            return try await sink.next()
+        }
+        let original = try await look()
+        let paintedLook = try await look(["visual": "labels"])
+        let ref = refFor(paintedLook.string("outline"), "button [g")
+        var plan = command(window: id, plan: "parcel", [["do": "press", "target": target("button", "Drop one")]])
+        var input = plan["plan"] as? JSONObject ?? [:]
+        input["finish"] = "diff"
+        plan["plan"] = input
+        executor.receive(plan)
+        let finished = try await sink.next()
+        let delta = try await look(["since_revision": original.string("revision")])
+        executor.receive(command(window: id, plan: "clock", [["do": "press", "target": target("button", "Ignore")]]))
+        let clock = try await sink.next()
+        var report: JSONObject = [
+            "ref": !ref.isEmpty, "count": list.presses, "ack": finished.string("status"),
+            "removed": finished.string("context").contains("- button \"Parcel\""),
+            "parent": finished.string("context").contains("Dispatch queue"),
+            "delta": delta.string("view") == "delta" && delta.string("outline").contains("- button \"Parcel\""),
+            "noise": clock.string("status")
+        ]
+        // Use the real native view at both backing scales even on hosts
+        // without Screen Recording. Keep the synthetic crop off the disk.
+        for scale in [1, 2] {
+            let w = 200 * scale, h = 88 * scale
+            guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+            else { throw Timeout() }
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            context.translateBy(x: 14, y: 18)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            painted.draw(painted.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+            guard let pixels = context.makeImage(), let frame = HandsShot.masked(pixels, masks: []) else { throw Timeout() }
+            let area = CGRect(x: -70, y: 24, width: 200, height: 88)
+            let item = HandsVision.Candidate(ref: ref, box: CGRect(x: -56, y: 38, width: 150, height: 56), unnamed: true)
+            let result = await Task.detached {
+                func read(_ candidates: [HandsVision.Candidate]) -> [JSONObject] {
+                    HandsVision.render(.init(candidates: candidates, marks: false, budget: 400),
+                                       frame: frame, area: area, valid: { true }).1
+                }
+                var matched = false
+                for _ in 0..<5 where !matched {
+                    let hint = read([item]).first
+                    matched = hint?.string("ref") == ref && hint?.string("label").lowercased() == "review"
+                }
+                guard matched, read([item, item]).isEmpty else { return false }
+                // The same readable word must disappear when a moving
+                // sensitive region covers it, even with marks requested.
+                let mask = HandsShot.pixels(item.box, area: area, scale: CGSize(width: scale, height: scale), height: h)
+                guard let covered = HandsShot.masked(pixels, masks: [mask]) else { return false }
+                guard let (crop, shown) = covered.crop(to: item.box.insetBy(dx: -5, dy: -5), in: area) else { return false }
+                let hidden = HandsVision.render(.init(candidates: [item], marks: true, budget: 400),
+                                                frame: crop, area: shown, valid: { true })
+                return hidden.1.isEmpty && (0..<30).contains(brightness(hidden.0, x: hidden.0.width / 2, y: hidden.0.height / 2))
+            }.value
+            report["scale\(scale)"] = result
+        }
+        var safe = true
+        for offset in [0, 40] {
+            secret.setFrameOrigin(CGPoint(x: 220 + offset, y: 45))
+            host.displayIfNeeded()
+            let shot = try await look(["visual": "marks"])
+            safe = safe && !String(describing: shot["visual_hints"]).contains(canary) && !shot.string("outline").contains(canary)
+            if let data = Data(base64Encoded: String(shot.string("image").dropFirst("data:image/jpeg;base64,".count))),
+               let source = CGImageSourceCreateWithData(data as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                let box = secret.convert(secret.bounds, to: nil)
+                let scale = CGFloat(image.width) / host.frame.width
+                let value = brightness(image, x: Int(box.midX * scale), y: Int((host.frame.height - box.midY) * scale))
+                safe = safe && (0..<120).contains(value)
+            } else {
+                safe = safe && shot["visual_hints"] == nil && shot["image"] == nil
+            }
+        }
+        report["safe"] = safe
+        return report
+    }
+
+    @MainActor
     private static func body(_ scenario: String) async throws -> [String: Any] {
         #if DEBUG
         if scenario.hasPrefix("question-") {
@@ -2835,6 +3012,7 @@ package enum HandsLabHarness {
                     "steps": statuses(result), "effects": effects(result), "target": first.string("target"), "lab_window": Int(lab.windowID),
                     "opened": Int(opened.value), "name": lab.name.stringValue, "saves": lab.saves]
 
+        case "visual-receipts": return try await visualReceipts(executor, sink)
         case "reliability":
             return try await reliability(lab, executor, sink)
 

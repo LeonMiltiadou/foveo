@@ -2,8 +2,8 @@
 // Every action waits for the page to settle (mutations quiet, layout done) instead of sleeping.
 
 import type { Evidence, Expect, Near, Point, PointTarget, Space, Step, Target } from '../generated';
-import { regexOf, textMatches, withinOf } from '../match';
-import { checkedOf, composedParent, deepActive, fingerprint, isDisabled, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, shadowOf, walk } from './dom';
+import { normalizeText, regexOf, textMatches, withinOf } from '../match';
+import { checkedOf, composedParent, deepActive, fingerprint, isDisabled, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, walk } from './dom';
 import { humanSeq, interruptNow, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, valuePreview, type Resolved } from './refs';
 import { bracket, ripple } from './ui';
@@ -14,6 +14,8 @@ interface EditorIdentity { ref: string; fingerprint: string }
 export interface ActArgs {
   expectedEditor?: EditorIdentity;
   background: boolean;
+  receiver?: string;
+  budget?: number;
   selectionId?: string;
   step: Step;
   viewport?: { width: number; height: number };
@@ -75,10 +77,10 @@ export function opensOf(el: Element): boolean {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 // Chrome can batch hidden timers seconds apart. Keep the same pace using the worker's clock.
-async function delay(ms: number, background: boolean): Promise<void> {
+async function delay(ms: number, background: boolean, signal?: AbortSignal): Promise<void> {
   if (!background && !document.hidden) return sleep(ms);
   const running = await chrome.runtime.sendMessage({ type: 'HANDS_DELAY', ms }).catch(() => false);
-  if (running !== true) interruptNow();
+  if (!signal?.aborted && running !== true) interruptNow();
 }
 
 // A tab can become hidden between frames. Don't leave a suspended callback holding the step open.
@@ -94,45 +96,90 @@ function visibleFrames(): Promise<void> {
   });
 }
 
-/** Watch the page (and every shadow root on the way to the target) for changes during an action. */
-class Watch {
-  count = 0;
-  last = performance.now();
-  private observers: MutationObserver[] = [];
-  readonly href = location.href;
-  readonly title = document.title;
-  readonly active = deepActive();
-  readonly modals = openModals();
+// The identity lives only in this isolated document. Replacing an identical
+// field (or the document itself) invalidates an outstanding quiet approval.
+const receivers = new WeakMap<Element, string>();
+export function quietReceiver(step: Step, el?: Element): string | undefined {
+  if (step.do === 'assert' || step.do === 'wait') el = document.documentElement;
+  else {
+    if (document.hasFocus() || !el?.isConnected || isDisabled(el) || isSecure(el) || isFoveo(el)) return;
+    if (step.do === 'fill' || step.do === 'type') {
+      if (!(el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement &&
+          ['text', 'search', 'tel', 'url', 'email'].includes(el.type)) || !canEdit(el)) return;
+    } else if (step.do === 'select') {
+      if (!(el instanceof HTMLSelectElement)) return;
+      const option = optionMatch(el, step.option);
+      if (!option || option === 'ambiguous' || isDisabled(option)) return;
+    } else if (step.do === 'toggle' || step.do === 'press') {
+      if (!(el instanceof HTMLInputElement && ['radio', 'checkbox'].includes(el.type))) return;
+    } else return;
+  }
+  if (!receivers.has(el)) receivers.set(el, crypto.getRandomValues(new Uint32Array(4)).join('-'));
+  return receivers.get(el);
+}
 
-  constructor(private readonly background: boolean, private readonly el?: Element) {
-    const roots = new Set<Node>([document]);
-    for (let n: Node | null = el ?? null; n; ) {
-      const root = n.getRootNode();
-      if (root instanceof ShadowRoot) {
-        roots.add(root);
-        n = root.host;
-      } else n = null;
+// Only the declared output or an adjacent native output belongs to the
+// receiver. Never promote an arbitrary mutation (even on the control).
+function outputFor(el?: Element): Element | undefined {
+  if (!el) return;
+  const root = el.getRootNode();
+  const id = el.getAttribute('aria-controls');
+  if (id && (root instanceof Document || root instanceof ShadowRoot)) {
+    const matches = root.querySelectorAll('#' + CSS.escape(id));
+    if (matches.length === 1 && !isSecure(matches[0])) return matches[0];
+  }
+  const adjacent = el.nextElementSibling;
+  if (adjacent instanceof HTMLOutputElement) return adjacent;
+}
+
+class Watch {
+  readonly active = deepActive();
+  last = performance.now();
+  readonly modals = openModals();
+  readonly output: Element | undefined;
+  private baseline?: string;
+  private expanded?: string | null;
+  private readonly controller = new AbortController();
+  private readonly observer = new MutationObserver(() => this.signal());
+  private wake?: () => void;
+  private readonly signal = () => { this.last = performance.now(); this.wake?.(); };
+  readonly started = performance.now();
+
+  constructor(private readonly background: boolean, private readonly expires: number, private readonly el?: Element) {
+    this.output = outputFor(el);
+    const signal = this.controller.signal;
+    for (const node of [el, this.output]) {
+      if (!node) continue;
+      this.observer.observe(node, { subtree: true, childList: true, attributes: true, characterData: true });
+      for (const type of ['input', 'change', 'scroll']) node.addEventListener(type, this.signal, { signal });
     }
-    if (el) {
-      const inner = shadowOf(el);
-      if (inner) roots.add(inner);
+    window.addEventListener('pagehide', this.signal, { signal });
+    // scrollIntoView can move several nested owners without changing the target.
+    document.addEventListener('scroll', this.signal, { signal });
+    for (let owner = el && composedParent(el); owner; owner = composedParent(owner)) {
+      owner.addEventListener('scroll', this.signal, { signal });
     }
-    for (const root of roots) {
-      const observer = new MutationObserver((records) => {
-        const relevant = records.filter((r) => !(r.target instanceof Element && isFoveo(r.target)));
-        if (!relevant.length) return;
-        this.count += relevant.length;
-        this.last = performance.now();
+    this.baseline = this.output?.textContent?.slice(0, 512);
+    this.expanded = el?.getAttribute('aria-expanded');
+  }
+
+  async reconcile(seq: number, ready: () => boolean, long = false): Promise<void> {
+    const deadline = Math.min(this.expires, this.started + (long || this.output || this.el?.hasAttribute('aria-haspopup') ? 1500 : 300));
+    while (seq === humanSeq && !ready() && !this.newModal()) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      await new Promise<void>(resolve => {
+        this.wake = resolve;
+        void delay(Math.min(remaining, 40), this.background, this.controller.signal).then(resolve);
       });
-      observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
-      this.observers.push(observer);
+      this.wake = undefined;
     }
   }
 
   /** Scroll handlers can keep moving a view without mutating the DOM. */
   async settle(pace: 'calm' | 'fast', position?: () => string): Promise<boolean> {
     const quiet = pace === 'fast' ? 60 : 140;
-    const cap = pace === 'fast' ? 900 : 1500;
+    const cap = Math.min(this.expires - performance.now(), pace === 'fast' ? 900 : 1500);
     const seq = humanSeq;
     const start = performance.now();
     let stationarySince = start;
@@ -155,13 +202,8 @@ class Watch {
   }
 
   stop(): void {
-    for (const o of this.observers) o.disconnect();
-  }
-
-  changed(): boolean {
-    // Focus moving to the target is our own doing, not the page answering.
-    const active = deepActive();
-    return this.count > 0 || location.href !== this.href || (active !== this.active && active !== this.el);
+    this.controller.abort();
+    this.observer.disconnect();
   }
 
   newModal(): Element | undefined {
@@ -169,20 +211,20 @@ class Watch {
     return undefined;
   }
 
-  /**
-   * The one thing Foveo can read that changed, for a step confirmed by the page answering: a dialog opened,
-   * the pressed control went away, the page's title changed, the control's checked state or value changed, or
-   * focus moved there. Undefined when only unnamed mutations changed: confirmed, with no evidence claimed.
-   */
   evidence(before: { checked?: boolean | null; value?: string }): Evidence | undefined {
+    const el = this.el;
     if (this.newModal()) return 'sheet_opened';
-    if (this.el && !this.el.isConnected) return 'element_gone';
-    if (document.title !== this.title) return 'title_changed';
-    if (this.el && before.checked !== undefined && checkedOf(this.el) !== before.checked) return 'checked_changed';
-    if (this.el && before.value !== undefined && !isSecure(this.el) && currentValue(this.el) !== before.value) return 'value_changed';
-    const active = deepActive();
-    if (active !== this.active && active !== null && active !== document.body) return 'focus_changed';
-    return undefined;
+    if (!el) return;
+    if (!el.isConnected || [...this.modals].some(m => m.contains(el) && !openModals().has(m))) return 'element_gone';
+    const checked = checkedOf(el);
+    if (checked != null && before.checked != null && checked !== before.checked) return 'checked_changed';
+    if (before.value !== undefined && editable(el) && !isSecure(el) && currentValue(el) !== before.value) return 'value_changed';
+    if (this.expanded != null && el.hasAttribute('aria-expanded') && el.getAttribute('aria-expanded') !== this.expanded) return 'receiver_changed';
+    if (this.output?.isConnected && outputFor(el) === this.output && !isSecure(this.output)) {
+      const text = this.output.textContent?.slice(0, 512).trim();
+      if (text && text !== this.baseline?.trim() && this.output.getAttribute('aria-busy') !== 'true'
+          && !/(?:…|\.\.\.|\b(?:saving|loading|pending|error|failed|failure)\b)/i.test(text)) return 'receiver_changed';
+    }
   }
 }
 
@@ -600,14 +642,14 @@ export function checkExpect(expect: Expect | undefined, el?: Element): string | 
  * The check, read every 100 ms until it holds or within_ms runs out. A url check also waits for the page to
  * finish loading. Human input stops the wait at once, with the check as it stands then.
  */
-export async function pollExpect(expect: Expect | undefined, el?: Element, seq = humanSeq): Promise<string | undefined> {
+export async function pollExpect(expect: Expect | undefined, el?: Element, seq = humanSeq, started = performance.now(), expires = Infinity): Promise<string | undefined> {
   if (!expect) return undefined;
-  const deadline = performance.now() + withinOf(expect);
+  const deadline = Math.min(expires, started + withinOf(expect));
   for (;;) {
     let failed = checkExpect(expect, el);
     if (!failed && expect.url && document.readyState !== 'complete') failed = 'expected url: the page is still loading';
     if (!failed || performance.now() >= deadline || humanSeq !== seq) return failed;
-    await sleep(Math.min(100, Math.max(0, deadline - performance.now())));
+    await delay(Math.min(100, Math.max(0, deadline - performance.now())), document.hidden);
   }
 }
 
@@ -643,6 +685,7 @@ const TOGGLE_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox',
 /** Run one step on an already resolved target. Bounded: the service worker never waits on more. */
 export async function act(args: ActArgs): Promise<ActOut> {
   const { step, pace } = args;
+  const expires = performance.now() + (args.budget ?? Infinity);
   const pictureMoved = () => args.image &&
     (args.image.href !== location.href || args.image.sx !== scrollX || args.image.sy !== scrollY);
   if (pictureMoved()) return { status: 'failed', stop: 'target_changed', detail: 'The page moved since the picture. Look again.', acted: false };
@@ -658,7 +701,10 @@ export async function act(args: ActArgs): Promise<ActOut> {
   const changed = () => Boolean(el && (!el.isConnected || (args.fingerprint && fingerprint(el) !== args.fingerprint)));
   if (changed()) return { status: 'not_run', stop: 'stale_ref', detail: 'The control changed before Foveo acted.', acted: false };
 
-  if (el) {
+  if (args.receiver && quietReceiver(step, el) !== args.receiver) {
+    return { status: 'not_run', stop: 'background_unavailable', acted: false };
+  }
+  if (el && !args.receiver) {
     if (step.do !== 'scroll' || step.by) inView(el);
     bracket(el);
     if (pace === 'calm') await delay(140, args.background);
@@ -680,7 +726,8 @@ export async function act(args: ActArgs): Promise<ActOut> {
   clearSelection();
   const focused = step.do === 'key' && !el ? deepActive() : null;
   const control = el ?? (focused && editable(focused) ? focused : undefined);
-  const watch = new Watch(args.background, control);
+  const watch = new Watch(args.background, expires, control);
+  let expectHeld = false;
   // What the step's own control said before it acted, so a change there can be named as evidence.
   const before: { checked?: boolean | null; value?: string } = control
     ? { checked: checkedOf(control), value: isSecure(control) ? undefined : currentValue(control) } : {};
@@ -697,6 +744,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
   let stop: string | undefined;
   let detail: string | undefined;
   let choiceStillSelected: (() => boolean) | undefined;
+  let customChoice: (() => boolean) | undefined;
   // Both fill and select must choose the same enabled option, even if a focus
   // handler rebuilds the list. Two options can share a value, so verify identity.
   const choose = (select: HTMLSelectElement, label: string): ActOut | undefined => {
@@ -714,10 +762,10 @@ export async function act(args: ActArgs): Promise<ActOut> {
     const value = option.value;
     const text = option.text;
     const sameOption = () => select.isConnected && optionMatch(select, label) === option && option.value === value && option.text === text;
-    select.focus({ preventScroll: true });
+    if (!args.receiver) select.focus({ preventScroll: true });
     if (humanSeq !== seq) return { status: 'not_run', acted: false, interrupted: true };
     if (isDisabled(select) || isDisabled(option)) return { status: 'failed', stop: 'disabled', acted: false };
-    if (deepActive() !== select || changed() || !sameOption()) {
+    if ((!args.receiver && deepActive() !== select) || changed() || !sameOption()) {
       return { status: 'failed', stop: 'target_changed', acted: false };
     }
     choiceStillSelected = () => sameOption() && select.options[select.selectedIndex] === option;
@@ -732,13 +780,19 @@ export async function act(args: ActArgs): Promise<ActOut> {
     evidence = 'value_changed';
   };
   try {
+    if (performance.now() >= expires) return { status: 'not_run', stop: 'timeout', acted: false };
+    expectHeld = step.do === 'press' && !!step.expect && !checkExpect(step.expect, control);
+    if (humanSeq !== seq || changed() || (args.receiver && quietReceiver(step, el) !== args.receiver)) {
+      return { status: 'not_run', stop: 'target_changed', acted: false };
+    }
     switch (step.do) {
       case 'press': {
         if (!el) return { status: 'failed', stop: 'not_found', acted: false };
         if (isDisabled(el)) {
           return { status: 'failed', stop: 'disabled', detail: 'The control is disabled.', acted: false };
         }
-        press(el);
+        if (args.receiver && el instanceof HTMLInputElement) el.click();
+        else press(el);
         acted = true;
         break;
       }
@@ -776,6 +830,21 @@ export async function act(args: ActArgs): Promise<ActOut> {
           expected = probe.value;
         }
         const identity = fingerprint(target);
+        if (step.do === 'fill' && initial === expected) {
+          effect = 'confirmed';
+          break;
+        }
+        if (args.receiver && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
+          edit = { target, initial, expected, date, identity };
+          const prototype = target instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+          Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(target, expected);
+          acted = true;
+          target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          if (humanSeq === seq && quietReceiver(step, target) === args.receiver && target.value === expected) {
+            target.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          break;
+        }
         const ready = () => deepActive() === target && canEdit(target) && fingerprint(target) === identity;
         if (deepActive() !== target) target.focus({ preventScroll: true });
         // Focus handlers can redirect input, replace the editor or disable a whole fieldset.
@@ -854,6 +923,17 @@ export async function act(args: ActArgs): Promise<ActOut> {
         }
         const option = resolveTarget({ role: 'option', name: step.option, within: refText(register(popup)) });
         if (!option.ok) return { status: 'failed', stop: option.error, candidates: option.candidates, acted };
+        // A custom picker may expose selection only in the button label.
+        // Match the exact option we resolved, never a generic text change.
+        const chosen = normalizeText(nameOf(option.el, 200));
+        const prior = normalizeText(currentValue(el));
+        const already = option.el.getAttribute('aria-selected') === 'true';
+        customChoice = () => {
+          if (!el.isConnected || isSecure(el)) return false;
+          if (!already && popup.contains(option.el) && option.el.getAttribute('aria-selected') === 'true') return true;
+          const now = normalizeText(currentValue(el));
+          return !!chosen && now !== prior && (now === chosen || now.endsWith(': ' + chosen));
+        };
         bracket(option.el);
         if (humanSeq !== seq) return { status: 'unknown', acted, interrupted: true };
         press(option.el);
@@ -870,7 +950,8 @@ export async function act(args: ActArgs): Promise<ActOut> {
           break;
         }
         if (!step.on && roleOf(el) === 'radio') return { status: 'failed', stop: 'not_toggle', detail: 'A radio button is turned off by choosing another one.', acted: false };
-        press(el);
+        if (args.receiver && el instanceof HTMLInputElement) el.click();
+        else press(el);
         acted = true;
         break;
       }
@@ -1025,6 +1106,19 @@ export async function act(args: ActArgs): Promise<ActOut> {
     }
     if (acted || edit) {
       if (await watch.settle(pace, scrollPosition)) settledPosition = scrollPosition?.();
+      if (edit) {
+        const { target, expected, initial, date } = edit;
+        await watch.reconcile(seq, () => !target.isConnected || matchesEdit(target, expected, initial, date, 'expect' in step ? step.expect : undefined));
+      } else if (customChoice) {
+        await watch.reconcile(seq, customChoice);
+        effect = customChoice() ? 'confirmed' : 'noop';
+        if (effect === 'confirmed') evidence = 'selection_changed';
+      } else if (step.do === 'toggle' && el) {
+        await watch.reconcile(seq, () => changed() || checkedOf(el) === step.on);
+      } else if (step.do === 'press' && !step.expect) {
+        await watch.reconcile(seq, () => !!watch.evidence(before), willNavigate(el, step));
+      }
+
     }
   } finally {
     stopObservingChange?.();
@@ -1043,15 +1137,17 @@ export async function act(args: ActArgs): Promise<ActOut> {
     if (step.do === 'press' || step.do === 'select' || step.do === 'key') {
       // A native value or checked state can change without a DOM mutation. Focus alone proves neither.
       evidence = watch.evidence(before);
-      const controlChanged = evidence === 'value_changed' || evidence === 'checked_changed';
-      effect = controlChanged || watch.changed() || modal ? 'confirmed' : 'noop';
-    } else if (watch.changed()) {
+      effect = evidence ? 'confirmed' : 'noop';
+    } else if ((evidence = watch.evidence(before))) {
       effect = 'confirmed';
-      evidence = watch.evidence(before);
     }
   }
   if (effect !== 'confirmed') evidence = undefined;
-  const failedExpect = 'expect' in step ? await pollExpect(step.expect, edit?.target ?? control, seq) : undefined;
+  const failedExpect = 'expect' in step ? await pollExpect(step.expect, edit?.target ?? control, seq, watch.started, expires) : undefined;
+  if (step.do === 'press' && step.expect && !failedExpect && !evidence && !expectHeld) {
+    effect = 'confirmed';
+    evidence = 'expect_matched';
+  }
   // Read again after the check's wait: the person may have taken over meanwhile, which is a pause, not a failure.
   if (humanSeq !== seq) return { status: 'ok', effect, acted, interrupted: true };
   if (step.do === 'scroll' && !modal && !failedExpect) {
@@ -1098,7 +1194,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
         || (date && target instanceof HTMLInputElement && !target.validity.valid)) {
       return failedCheck ?? { status: 'failed', stop: 'fill_unverified', effect: 'unverified', acted };
     }
-    if (deepActive() !== target || fingerprint(target) !== edit.identity) {
+    if ((!args.receiver && deepActive() !== target) || fingerprint(target) !== edit.identity) {
       return failedCheck ?? { status: 'failed', stop: 'focus_elsewhere', effect: 'unverified', acted };
     }
     editor = { ref: refText(register(target)), fingerprint: edit.identity };
@@ -1115,7 +1211,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
     detail = `Nothing changed after pressing "${nameOf(el!, 60)}". It may only answer a real click.`;
   }
   if (!stop && effect === 'noop' && (step.do === 'toggle' || step.do === 'select')) stop = 'noop';
-  if (el && effect === 'confirmed') bracket(el, 'ok');
+  if (el && !args.receiver && effect === 'confirmed') bracket(el, 'ok');
   return {
     status: 'ok', effect, acted, interrupted,
     ...(evidence ? { evidence } : {}),

@@ -634,6 +634,18 @@ struct HandsTests {
         #expect(open["saves"] as? Int == 1)
     }
 
+    @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(1)))
+    func paintedButtonsAndLateReceipts() async throws {
+        let results = try await lab(["visual-receipts"])
+        let run = try #require(results["visual-receipts"])
+        #expect(run["error"] == nil, "\(run)")
+        #expect(run["count"] as? Int == 1 && run.string("ack") == "done", "\(run)")
+        #expect(run.string("noise") == "unconfirmed", "\(run)")
+        for key in ["ref", "scale1", "scale2", "safe", "removed", "parent", "delta"] {
+            #expect(run[key] as? Bool == true, "\(key) in \(run)")
+        }
+    }
+
     /// Studio > Hands > Try it on a sample, in its own host so it runs beside the other lab test.
     @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason), .timeLimit(.minutes(2))) func tryItOnASampleFillsTheWholeForm() async throws {
         let results = try await lab(HandsLabHarness.rehearsalScenarios)
@@ -795,7 +807,9 @@ struct HandsTests {
         #expect(run["error"] == nil, "\(run)")
         #expect(run.string("background_status") == "done", "\(run)")
         #expect(run["background_front"] as? Bool == true && run["background_values"] as? Bool == true, "\(run)")
+        #expect(run.string("blocked") == "background_unavailable")
         let receipts = try #require(run["background_steps"] as? [JSONObject])
+        #expect(receipts.map { $0.string("route") } == ["ax_value", "ax_action"])
         #expect(receipts.map { $0.string("evidence") } == ["value_changed", "checked_changed"], "\(run)")
         #expect(run["allow_work"] as? Bool == true && run["switch_work"] as? Bool == true, "\(run)")
         #expect(run["allow_ask"] as? Bool == true && run["allow_front"] as? Bool == true, "\(run)")
