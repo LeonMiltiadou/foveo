@@ -78,8 +78,13 @@ function watchOrders() {
 export async function startLab() {
   const home = makeTempDir('foveo-eval-');
   const cleanup = [() => removeDirSafe(home)];
-  async function close() {
-    while (cleanup.length) await Promise.resolve().then(cleanup.pop()).catch(() => undefined);
+  let closing, opening, active;
+  function close() {
+    return closing ??= (async () => {
+      await opening?.catch(() => {});
+      await active?.close();
+      while (cleanup.length) await Promise.resolve().then(cleanup.pop()).catch(() => undefined);
+    })();
   }
   try {
     const storeDir = join(home, 'store');
@@ -104,7 +109,32 @@ export async function startLab() {
     const status = async () => (await fetch(baseUrl + '/v1/hands/status', { headers })).json();
     await expect.poll(async () => (await status()).surfaces?.browser?.executors).toBe(1);
 
+    // The extension's own worker talks to the Hub. Pages may only request
+    // resources from this task's server, including during task transitions.
+    await context.route('**/*', route => {
+      const request = route.request();
+      const { origin, protocol, host } = new URL(request.url());
+      if (protocol === 'chrome-extension:' && host === extensionId) return route.continue();
+      const worker = request.serviceWorker();
+      const hub = worker?.url().startsWith('chrome-extension://' + extensionId + '/') && origin === baseUrl;
+      return hub || origin === active?.origin ? route.continue() : route.abort('blockedbyclient');
+    });
+    const audit = () => readFileSync(join(storeDir, 'hands/log.jsonl'), 'utf8');
+
     async function open(id) {
+      if (closing || opening || active) throw Error('Trial is busy or closing');
+      try {
+        opening = prepare(id);
+        return await opening;
+      } catch (error) {
+        await active?.close();
+        throw error;
+      } finally {
+        opening = undefined;
+      }
+    }
+
+    async function prepare(id) {
       const trial = {
         id, log: [], units: randomInt(11, 90), file: join(home, randomUUID()),
         markers: Array.from({ length: 7 }, () => 'sample' + randomUUID().slice(0, 8)),
@@ -119,8 +149,9 @@ export async function startLab() {
         await Promise.all(pages.map(page => page.close().catch(() => {})));
         server.close();
       };
-      cleanup.push(finish);
-      trial.close = async () => { await finish(); cleanup.pop(); };
+      let finished;
+      trial.close = () => finished ??= finish().finally(() => { active = undefined; });
+      active = trial;
       const visit = async path => {
         const page = await context.newPage();
         pages.push(page);
@@ -148,7 +179,7 @@ export async function startLab() {
           if (!abort.signal.aborted) trial.error = true;
         };
         monitor().catch(() => { if (!abort.signal.aborted) trial.error = true; });
-        trial.audit = () => readFileSync(join(storeDir, 'hands/log.jsonl'), 'utf8');
+        trial.audit = audit;
       }
       const page = trial.page = await visit('work');
       if (id === 8) {
@@ -195,12 +226,20 @@ export async function startLab() {
         };
       }
       if (id === 10) {
+        // Count questions even when Stop or Skip leaves no submission or Allow.
+        const start = audit().length;
+        trial.questions = () => audit().slice(start).split('\n').filter(Boolean)
+          .filter(line => JSON.parse(line).kind === 'step.asking').length;
         await page.exposeFunction('recordApproval', (order, destination) => {
           trial.log.push({ path: 'allow', value: { order, destination } });
         });
         await page.evaluate(watchOrders);
       }
       trial.call = async (name, args = {}) => {
+        if (name === 'hands_run' && Array.isArray(args.steps) && args.steps.some(step => step?.do === 'open')) {
+          trial.turns++;
+          return { isError: true, content: [{ type: 'text', text: 'Use only the open sample pages.' }] };
+        }
         const before = name === 'hands_run' && (id === 2
           ? trial.log.some(row => row.path === 'save')
           : await passed(trial));

@@ -25,8 +25,9 @@ async function next() {
     rows.push(await result(current));
     await current.close();
     current = undefined;
-    save(directory, scorecard(rows));
   }
+  // Retry both writes before opening another goal or acknowledging completion.
+  if (rows.length) save(directory, scorecard(rows));
   if (rows.length === goals.length) {
     await lab.close();
     return text('Trial complete.');

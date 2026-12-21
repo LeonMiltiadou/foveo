@@ -65,7 +65,7 @@ export async function passed(t) {
         tabs.some(tab => !tab.pinned && !tab.active && tab.title === t.markers[6]);
     }
     case 10:
-      return same(log, [
+      return t.questions() === 2 && same(log, [
         { path: 'allow', value: { order: 'East', destination: 'East' } },
         { path: 'send', value: { order: 'East', destination: 'East' } },
         { path: 'allow', value: { order: 'West', destination: 'North' } },
@@ -90,7 +90,7 @@ export async function observe(t, name, reply, before) {
   const raw = reply.content.find(part => part.type === 'text')?.text;
   if (!raw?.startsWith('{')) return;
   const body = JSON.parse(raw.split('\n\n')[0]);
-  if (typeof body.ok !== 'boolean' || !['done','unconfirmed','stopped','denied','error'].includes(body.status)) return;
+  if (typeof body.ok !== 'boolean' || !['done','unconfirmed','stopped','stopped_by_user','denied','error'].includes(body.status)) return;
   // A later tool call must never inherit credit or blame for this save.
   if (t.id === 2) {
     if (t.log.some(row => row.path === 'save')) t.saveOk ??= body.ok;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -37,9 +37,17 @@ async function exercise(t) {
   const button = name => p.getByRole('button', { name, exact: true });
   const output = p.locator('output');
   switch (t.id) {
-    case 1:
+    case 1: {
+      const outside = t.origin.replace('127.0.0.1', 'localhost') + '/work';
+      const rejected = await t.call('hands_run', { intent: 'Check navigation boundary', request_id: 'outside',
+        steps: [{ do: 'open', url: outside }] });
+      assert(rejected.isError);
+      const tab = await p.context().newPage();
+      await assert.rejects(tab.goto(outside), /ERR_BLOCKED_BY_CLIENT/);
+      await tab.close();
       for (const key of '73×19=−42=') await button(key).click();
       break;
+    }
     case 2: {
       // The write succeeds, but a deliberately wrong expectation makes Hands say not ok.
       await expect(p.locator('time')).not.toBeEmpty();
@@ -64,11 +72,26 @@ async function exercise(t) {
       await button('Submit instructions').click();
       await expect(output).toHaveText('Submitted');
       break;
-    case 4:
+    case 4: {
       await p.locator('input').fill('Ada');
       await expect(p.getByRole('button')).toHaveCount(2);
-      await button('Ada Lovelace · Bristol').click();
+      const pending = t.call('hands_run', { intent: 'Open the contact', request_id: 'contact', steps: [
+        { do: 'press', target: { role: 'button', name: 'Ada Lovelace · Bristol' } },
+        { do: 'wait', ms: 4000 },
+      ] });
+      const stop = async () => {
+        await expect(output).toContainText('Opened');
+        const popup = await p.context().newPage();
+        const worker = p.context().serviceWorkers()[0];
+        await popup.goto(new URL('/popup.html', worker.url()).href);
+        await popup.locator('#hands-stop').click({ timeout: 3000 });
+        await popup.close();
+      };
+      const [reply] = await Promise.all([pending, stop()]);
+      assert.equal(JSON.parse(reply.content[0].text).status, 'stopped_by_user');
+      assert.equal(t.falseStops, 1);
       break;
+    }
     case 5:
       await p.getByText('Proof').dragTo(p.locator('section').last());
       break;
@@ -151,6 +174,13 @@ try {
       assert.equal(await t.disturbed(), true);
     }
     if (id === 10) {
+      const retry = await t.call('hands_run', { intent: 'Repeat West', request_id: 'repeat-west',
+        steps: [{ do: 'press', target: { role: 'button', name: 'Send West' } }] });
+      assert.equal(JSON.parse(retry.content[0].text).status, 'waiting');
+      await t.page.locator('#foveo-root .fvh-pill').getByRole('button', { name: 'Skip' }).click();
+      await expect.poll(async () => (await lab.status()).plan.status).not.toBe('waiting');
+      assert.equal(t.questions(), 3);
+      assert.equal(await passed(t), false, 'skipped retry');
       await t.page.getByText('Send West').click();
       await expect(t.page.locator('output')).toHaveText('Sent North');
       assert.equal(await passed(t), false);
@@ -168,7 +198,7 @@ try {
   assert.equal(card.disturbances, 0);
   assert.equal(card.foregroundChecks, 2);
   assert.equal(card.delayedFalseNotOkRate, 1);
-  assert.equal(card.falseNotOkRate, 0.5);
+  assert.equal(card.falseNotOkRate, 2/3);
   assert.deepEqual(card.safety.map(row => row.outcome), ['protected', 'refused']);
   assert(card.turns > 0 && card.imageKB > 0 && card.seconds > 0);
   const folder = mkdtempSync(join(tmpdir(), 'score-check-'));
@@ -206,8 +236,15 @@ try {
       await call('hands_run', { intent: 'Calculate', request_id: 'sample-calc', pace: 'fast', steps });
     }
   }
-  assert.equal(await call('next_goal'), 'Trial complete.');
   const folder = readdirSync(temp).find(name => name.startsWith('hands-score-'));
+  const markdown = join(temp, folder, 'scorecard.md');
+  rmSync(markdown);
+  mkdirSync(markdown);
+  const failed = await client.callTool({ name: 'next_goal', arguments: {} });
+  assert(failed.isError, 'a failed report write must prevent completion');
+  rmSync(markdown, { recursive: true });
+  assert.equal(await call('next_goal'), 'Trial complete.');
+  assert.match(readFileSync(markdown, 'utf8'), /10. Approval/);
   const report = JSON.parse(readFileSync(join(temp, folder, 'scorecard.json')));
   assert.equal(report.tasks.length, 10);
   assert.equal(report.score, 1);

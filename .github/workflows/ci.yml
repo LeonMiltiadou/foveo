@@ -24,15 +24,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - suite: silent
-            select: --skip
-          - suite: lab
-            select: --filter
+        suite: [silent, lab]
     # CI itself enables VisibleScreenTests. Use the same expression and complementary
     # selectors so new suites default to silent and no test runs in both jobs.
     env:
-      LAB_SUITES: 'HandsTests|HandsBrowserInputTests|HandsCalculatorTests|HandsFileTests|HandsSessionTests|SetupTests|InboxSplitInspectorTests|MacDesignProofTests|StudioTests|SendPopoverTests'
+      FILE_SUITE: HandsFileTests
+      LAB_SUITES: 'HandsTests|HandsBrowserInputTests|HandsCalculatorTests|HandsSessionTests|SetupTests|InboxSplitInspectorTests|MacDesignProofTests|StudioTests|SendPopoverTests'
     runs-on: macos-15
     timeout-minutes: 20
     defaults:
@@ -67,10 +64,23 @@ jobs:
       - name: Run Swift tests
         shell: bash
         run: |
-          swift test --no-parallel ${{ matrix.select }} "$LAB_SUITES" 2>&1 | tee "$RUNNER_TEMP/tests.log"
-          summary=$(grep 'Test run with .* passed' "$RUNNER_TEMP/tests.log" | tail -1)
-          echo "$summary" >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice::$summary"
+          run_tests() {
+            swift test --no-parallel "$@" 2>&1 | tee "$RUNNER_TEMP/tests.log" || return 1
+            local summary
+            summary=$(grep 'Test run with .* passed' "$RUNNER_TEMP/tests.log" | tail -1) || return 1
+            echo "$summary" >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::$summary"
+          }
+          if [[ "${{ matrix.suite }}" == silent ]]; then
+            run_tests --skip "$FILE_SUITE|$LAB_SUITES"
+          else
+            # Both suites require a fresh Calculator. Run the file scenarios first,
+            # with a browser suite between their quit and the Calculator launch.
+            status=0
+            run_tests --filter "$FILE_SUITE" || status=1
+            run_tests --filter "$LAB_SUITES" || status=1
+            exit "$status"
+          fi
         env:
           FOVEO_INBOX_PROOFS: ${{ runner.temp }}/inbox-proofs
           FOVEO_BAR_PROOFS: ${{ runner.temp }}/bar-proofs
