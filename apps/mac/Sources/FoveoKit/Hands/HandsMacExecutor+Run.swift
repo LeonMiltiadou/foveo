@@ -8,6 +8,7 @@ extension HandsMacExecutor {
         let steps = plan["steps"] as? [JSONObject] ?? []
         let ask = Set(command["ask"] as? [Int] ?? [])
         let approval = command.string("approval")
+        let trustMode = effectiveTrustMode(command["trust_mode"] as? String)
         let intent = plan.string("intent")
         var results: [JSONObject] = steps.indices.map { ["i": $0 + 1, "status": "not_run"] }
         func finish(_ status: String, _ reason: String? = nil, context: String? = nil) -> JSONObject {
@@ -43,6 +44,8 @@ extension HandsMacExecutor {
             planEnds = ends
             decidedApps.removeAll()
             runApproval = approval
+            runTrustMode = trustMode
+            pauseSentForPlan = nil
             return observations
         }
         guard let observed = admitted else { return finish("stopped_by_user", "paused_by_user", context: "Wait for the person to Resume or End.") }
@@ -50,6 +53,7 @@ extension HandsMacExecutor {
             stateLock.withLock {
                 gate.end()
                 current = nil
+                pauseSentForPlan = nil
                 stepImageMap = nil
                 stepSelection = nil
             }
@@ -80,7 +84,11 @@ extension HandsMacExecutor {
             }
             if pausedAt != nil {
                 pausedAt = nil
-                if gate.isRunning, cursor < steps.count { acting(intent, "Carrying on", cursor + 1, of: steps.count) }
+                if gate.isRunning {
+                    // Emit plan.resumed strictly before the next step.started so status never drops steps.
+                    flushResumedIfNeeded(planId: planId)
+                    if cursor < steps.count { acting(intent, "Carrying on", cursor + 1, of: steps.count) }
+                }
             }
             return true
         }
@@ -224,6 +232,7 @@ extension HandsMacExecutor {
         var appInput = [Int: Int64]()
         /// Steps whose effect Foveo could not confirm (unverified or sent), shown with the next question asked.
         var unverified = [Int]()
+        var unverifiedMeta = [Int: (input: Int64, pauses: Int64)]()
         var keyboard = PlanKeyboard()
         /// Menus the plan's own steps opened, by step; the last step that opened one; and, by step, the item a
         /// menu choice approved the step before.
@@ -241,6 +250,7 @@ extension HandsMacExecutor {
         while stop == nil, cursor < steps.count {
             guard holdWhilePaused() else { break }
             if gate.isStopped { break }
+            if gate.isRunning { flushResumedIfNeeded(planId: planId) }
             guard ProcessInfo.processInfo.systemUptime < expires else {
                 stop = ("stopped", "timeout", nil, [])
                 break
@@ -296,25 +306,60 @@ extension HandsMacExecutor {
             // Never chase focus after a pause, approval or human switch.
             if !strict, index == firstAction, !attemptedSwitch, let bound,
                bound.panel == nil, !hasFinderEditor(bound),
-               let source = initialWindow, !source.same(as: ReturnWindow(bound)),
-               source.pid == bound.pid || plan.string("target") == "window:\(bound.id)",
                !isFront(ReturnWindow(bound)), needsForeground(steps, in: bound) {
-                // A window number shared by two different AX objects is
-                // not permission to switch between them.
-                if source.pid == bound.pid, source.id == bound.id {
-                    stop = ("stopped", "focus_elsewhere",
-                            "The focused window and the listed window have different identities. Nothing was sent.", [])
-                    break
-                }
-                attemptedSwitch = true
-                guard (tapOn || labWindowFocus), transfer(from: source, to: ReturnWindow(bound), allowed: {
-                    self.gate.isRunning && self.gate.observe().pauses == initialPauses &&
-                    self.gate.inputStamp == initialInput && !self.gate.recentInput &&
-                    self.stateLock.withLock { self.planEnds == self.ends }
-                }) else {
-                    stop = ("stopped", "focus_elsewhere",
-                            focusFailure(bound, "The starting window changed or the switch could not be verified. No input was sent.").detail, [])
-                    break
+                if let source = initialWindow {
+                    if !source.same(as: ReturnWindow(bound)),
+                       source.pid == bound.pid || plan.string("target") == "window:\(bound.id)" {
+                        // A window number shared by two different AX objects is
+                        // not permission to switch between them.
+                        if source.pid == bound.pid, source.id == bound.id {
+                            stop = ("stopped", "focus_elsewhere",
+                                    "The focused window and the listed window have different identities. Nothing was sent.", [])
+                            break
+                        }
+                        attemptedSwitch = true
+                        guard (tapOn || labWindowFocus), transfer(from: source, to: ReturnWindow(bound), allowed: {
+                            self.gate.isRunning && self.gate.observe().pauses == initialPauses &&
+                            self.gate.inputStamp == initialInput && !self.gate.recentInput &&
+                            self.stateLock.withLock { self.planEnds == self.ends }
+                        }) else {
+                            stop = ("stopped", "focus_elsewhere",
+                                    focusFailure(bound, "The starting window changed or the switch could not be verified. No input was sent.").detail, [])
+                            break
+                        }
+                    }
+                } else if plan.string("target") == "window:\(bound.id)", !HandsGuard.secureInputOn {
+                    // Explicit target window when the previous foreground window was not captured (e.g. a
+                    // non-standard terminal window): allow activating the requested target unless a security
+                    // prompt or password manager is in front.
+                    let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+                    if HandsGuard.stop(app: frontBundle) == nil {
+                        attemptedSwitch = true
+                        let targetWindow = ReturnWindow(bound)
+                        let maySwitch: () -> Bool = {
+                            self.gate.isRunning && self.gate.observe().pauses == initialPauses &&
+                            self.gate.inputStamp == initialInput && !self.gate.recentInput &&
+                            self.stateLock.withLock { self.planEnds == self.ends }
+                        }
+                        let switched: Bool = {
+                            guard (tapOn || labWindowFocus),
+                                  bringForward(pid: bound.pid, window: bound.id, element: bound.window, restoreMinimized: false, allowed: maySwitch) else {
+                                return false
+                            }
+                            let deadline = Date().addingTimeInterval(1.2)
+                            while maySwitch() {
+                                if isFront(targetWindow) { return maySwitch() }
+                                if Date() >= deadline { break }
+                                Thread.sleep(forTimeInterval: 0.025)
+                            }
+                            return false
+                        }()
+                        if !switched {
+                            stop = ("stopped", "focus_elsewhere",
+                                    focusFailure(bound, "The starting window changed or the switch could not be verified. No input was sent.").detail, [])
+                            break
+                        }
+                    }
                 }
             }
             if Self.typing.contains(verb) || verb == "fill" || verb == "menu", HandsGuard.secureInputOn {
@@ -461,8 +506,9 @@ extension HandsMacExecutor {
             }
             // A step that opens a menu, followed by one that chooses Delete in it by name: ask now, before the menu
             // opens, about both. A menu closes while the pill asks, so asking at the item would find it gone.
+            let promptlessBuiltin = approval == "builtin" && trustMode == "promptless"
             var menuChoice: String?
-            if approval == "builtin", index + 1 < steps.count, Self.opensMenu(step, node) {
+            if approval == "builtin", !promptlessBuiltin, index + 1 < steps.count, Self.opensMenu(step, node) {
                 let next = steps[index + 1]
                 let label = HandsRules.targetLabel(next)
                 if HandsRules.submitWordVerbs.contains(next.string("do")), let target = next["target"] as? JSONObject, target["ref"] == nil,
@@ -477,8 +523,8 @@ extension HandsMacExecutor {
                HandsText.key(node.name).contains(HandsText.key(expected)), let menu = menuOpenedBy[n - 1] {
                 preApproved = Self.onOwner(bound.pid) { HandsAX.isInside(node.element, menu) }
             }
-            let resolvedTier = verb == "menu" ? bound.map { menuTier(step, in: $0) } ?? "submit" : tier(step, node)
-            let lateSubmit = (node != nil && resolvedTier == "submit" || pointerAt?.submit != nil || returnWhy != nil) && !ask.contains(n) && !preApproved
+            let resolvedTier = verb == "menu" ? bound.map { menuTier(step, in: $0, trustMode: trustMode, approval: approval) } ?? "submit" : tier(step, node)
+            let lateSubmit = !promptlessBuiltin && (node != nil && resolvedTier == "submit" || pointerAt?.submit != nil || returnWhy != nil) && !ask.contains(n) && !preApproved
 
             // Send, delete, pay: ask first, saying which step, what it would do and why.
             let asks = (ask.contains(n) || lateSubmit || menuChoice != nil) && !preApproved
@@ -565,7 +611,9 @@ extension HandsMacExecutor {
                         askedNow = true
                     }
                     if answer == "skip" {
-                        results[index] = ["i": n, "status": "not_run", "reason": "skipped_by_user"]
+                        let skipped: JSONObject = ["i": n, "status": "not_run", "reason": "skipped_by_user"]
+                        results[index] = skipped
+                        emitStepFinished(planId: planId, step: n, verb: verb, entry: skipped)
                         cursor += 1
                         acting(intent, "Skipped step \(n)", n, of: steps.count)
                         continue
@@ -627,7 +675,10 @@ extension HandsMacExecutor {
             }
             sink?.event(["kind": "step.started", "plan_id": planId, "step": n, "do": verb])
             // A Stop or Pause may have landed while that was in flight: nothing is dispatched after it.
-            guard gate.isRunning else { continue }
+            guard gate.isRunning else {
+                if gate.isPaused { emitStepFinished(planId: planId, step: n, verb: verb, entry: ["status": "not_run"]) }
+                continue
+            }
             let pointer = Self.pointerVerbs.contains(verb)
             let frame = node?.frame.map(Self.cocoa) ?? (pointer ? bound.flatMap(windowFrame).map(Self.cocoa) : nil)
             let description = label(step, name ?? opening?.name)
@@ -635,9 +686,13 @@ extension HandsMacExecutor {
                 || (verb == "key" && !["escape", "esc"].contains(step.string("key").lowercased()))
             acting(intent, description, n, of: steps.count, target: frame,
                    note: pointer ? "Foveo is using the pointer" : nil, change: change ? description : nil)
-            guard dwell(Self.stepDwell) else { continue }
+            guard dwell(Self.stepDwell) else {
+                if gate.isPaused { emitStepFinished(planId: planId, step: n, verb: verb, entry: ["status": "not_run"]) }
+                continue
+            }
             if let bound, Self.usesCoordinates(step), resized(bound) {
                 results[index] = ["i": n, "status": "failed", "reason": "window_resized"]
+                emitStepFinished(planId: planId, step: n, verb: verb, entry: results[index])
                 stop = ("stopped", "window_resized", nil, [])
                 break
             }
@@ -653,6 +708,7 @@ extension HandsMacExecutor {
                       case .node(let fresh, _) = resolve(target, in: bound, includeOffscreen: true),
                       fresh.fingerprint == node?.fingerprint, fresh.enabled, !fresh.secure else {
                     results[index] = ["i": n, "status": "failed", "reason": "target_changed"]
+                    emitStepFinished(planId: planId, step: n, verb: verb, entry: results[index])
                     stop = ("stopped", "target_changed", "The approved button could not be verified.", [])
                     break
                 }
@@ -693,6 +749,7 @@ extension HandsMacExecutor {
             }
             if let failure = checkApproval(), let reason = failure.stop {
                 results[index] = ["i": n, "status": "failed", "reason": reason]
+                emitStepFinished(planId: planId, step: n, verb: verb, entry: results[index])
                 stop = ("stopped", reason, failure.detail, [])
                 break
             }
@@ -713,6 +770,10 @@ extension HandsMacExecutor {
                       let old = field.valueText, !HandsText.same(old, wanted) else { return nil }
                 return (field.element, field.fingerprint)
             }()
+            let expectPreSatisfied: Bool = {
+                guard let bound, let expect = step["expect"] as? JSONObject else { return false }
+                return Self.onOwner(bound.pid) { checkNow(expect, node: node, bound: bound) == nil }
+            }()
             let started = ProcessInfo.processInfo.systemUptime
             gate.acting.value = 1
             gate.pointerInFlight.value = pointer ? 1 : 0
@@ -727,6 +788,7 @@ extension HandsMacExecutor {
                 gate.acting.value = 0
                 gate.pointerInFlight.value = 0
                 if let bound, let settle { Self.onOwner(bound.pid) { settle.end() } }
+                if gate.isPaused { emitStepFinished(planId: planId, step: n, verb: verb, entry: ["status": "not_run"]) }
                 continue
             }
             var outcome: Outcome
@@ -752,6 +814,7 @@ extension HandsMacExecutor {
                     gate.acting.value = 0
                     gate.pointerInFlight.value = 0
                     if let bound, let settle { Self.onOwner(bound.pid) { settle.end() } }
+                    if gate.isPaused { emitStepFinished(planId: planId, step: n, verb: verb, entry: ["status": "not_run"]) }
                     continue
                 }
             } else if let calculation = keyboard.calculations[n], let current = bound, let settle {
@@ -777,14 +840,21 @@ extension HandsMacExecutor {
             }
             // A check or a wait acts on nothing: one a Pause cut short runs again from the start once the plan
             // runs (a Stop ends it at the top of the loop), never counted as done.
-            if outcome.interrupted, outcome.status == "not_run", gate.isPaused { continue }
-            if outcome.interrupted, verb == "assert" || verb == "wait", gate.isRunning || gate.isPaused || gate.isStopped { continue }
+            if outcome.interrupted, outcome.status == "not_run", gate.isPaused {
+                emitStepFinished(planId: planId, step: n, verb: verb, entry: ["status": "not_run"])
+                continue
+            }
+            if outcome.interrupted, verb == "assert" || verb == "wait", gate.isRunning || gate.isPaused || gate.isStopped {
+                if gate.isPaused { emitStepFinished(planId: planId, step: n, verb: verb, entry: ["status": "not_run"]) }
+                continue
+            }
             // A step that closed its own dialog (TextEdit's Open panel, New Document) while the same app brought
             // up a new document window: the plan carries on there instead of ending with "window closed".
             // A step meant to close its window (Meta+w, Meta+q, the Close button) that did so cleanly is done:
             // the plan has no window after it.
             var windowClosed = false
-            let closing = verb != "open" && Self.closes(step, node)
+            let isEscapeClose = verb == "key" && step.string("key") == "Escape"
+            let closing = verb != "open" && (Self.closes(step, node) || isEscapeClose)
             let newDocument = verb == "key" && HandsRules.chord(step.string("key")) == HandsRules.chord("Meta+n")
                 || verb == "press" && node?.name == "New Document"
             if newDocument, let current = bound, outcome.status == "ok" || outcome.verification == "focus_moved",
@@ -795,8 +865,21 @@ extension HandsMacExecutor {
                 rebound = .some(next)
                 outcome = Outcome(effect: "confirmed", evidence: "window_opened")
             }
+            // Finder's Cmd+Shift+G opens Go to Folder as a separate focused floating/modal panel.
+            // Rebind cleanly to that panel so subsequent steps or hands_look target it directly.
+            let finderGoTo = verb == "key" && HandsRules.chord(step.string("key")) == SavePanel.goToFolder
+            if finderGoTo, rebound == nil, let current = bound, current.bundle == "com.apple.finder", current.panel == nil,
+               outcome.status == "ok" || outcome.verification == "focus_moved",
+               gate.isRunning, !gate.recentInput,
+               let activeID = Self.onOwner(current.pid, { HandsAX.focusedWindow(pid: current.pid).flatMap(HandsAX.windowID) }),
+               activeID != current.id,
+               let next = try? bind("window:\(activeID)", bringForward: false) {
+                rebound = .some(next)
+                outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
+            }
             if verb != "open", rebound == nil, outcome.stop == nil, gate.isRunning, let current = bound,
-               closed(current) || (closing && outcome.evidence != "tab_closed" && closes(current, within: 0.6)) {
+               closed(current) || (!isEscapeClose && closing && outcome.evidence != "tab_closed" && closes(current, within: 0.6))
+                || (isEscapeClose && closes(current, within: 0.25)) {
                 if let next = replacement(for: current, before: windowsBefore, timeout: closing ? 0.3 : 1.0) {
                     rebound = .some(next)
                 } else if closing {
@@ -869,13 +952,14 @@ extension HandsMacExecutor {
             if outcome.status == "failed", let reason = outcome.stop { entry["reason"] = String(reason.prefix(64)) }
             if let newTarget { entry["target"] = newTarget }
             results[index] = entry
-            if HandsRules.unconfirmed(step, result: entry, mac: true) { unverified.append(n) }
+            if HandsRules.unconfirmed(step, result: entry, mac: true) {
+                unverified.append(n)
+                unverifiedMeta[n] = (input: dispatchInput, pauses: dispatchPauses)
+            }
             // Emit exactly once, after any inline expectation and its pause
             // handling have settled the receipt. Never redispatch the action.
             defer {
-                var finished: JSONObject = ["kind": "step.finished", "plan_id": planId, "step": n, "do": verb]
-                for (key, value) in results[index] where key != "i" { finished[key] = value }
-                sink?.event(finished)
+                emitStepFinished(planId: planId, step: n, verb: verb, entry: results[index])
             }
             if outcome.status == "ok", outcome.effect == "confirmed", let frame {
                 acting(intent, description, n, of: steps.count, target: frame, ripple: verb == "press",
@@ -928,24 +1012,69 @@ extension HandsMacExecutor {
                     stopNode = node
                     break
                 }
-                if let field = expectedChange, let bound, rebound == nil,
-                   outcome.status == "ok", outcome.verification == nil,
-                   ["unverified", "sent"].contains(entry.string("effect")),
+                let stillUnverified = unverified.contains(n)
+                let cleanDispatch = outcome.status == "ok"
+                    && (outcome.verification == nil || outcome.verification == "dispatch_only")
+                    && ["unverified", "sent"].contains(results[index].string("effect"))
+                    && gate.isRunning && gate.observe().pauses == dispatchPauses && gate.inputStamp == dispatchInput
+                if let field = expectedChange, let bound, rebound == nil, cleanDispatch,
                    let target = expect["target"] as? JSONObject, let wanted = expect["value"] as? String,
                    case .node(let fresh, _) = resolve(target, in: bound),
                    CFEqual(field.element, fresh.element), field.fingerprint == fresh.fingerprint,
-                   HandsText.exact(fresh.valueText, wanted),
-                   gate.isRunning, gate.observe().pauses == dispatchPauses, gate.inputStamp == dispatchInput {
+                   HandsText.exact(fresh.valueText, wanted) {
                     results[index]["effect"] = "confirmed"
                     results[index]["evidence"] = "value_changed"
+                    if results[index].string("verification") == "dispatch_only" { results[index].removeValue(forKey: "verification") }
                     unverified.removeAll { $0 == n }
+                    unverifiedMeta.removeValue(forKey: n)
+                } else if stillUnverified, !expectPreSatisfied, cleanDispatch {
+                    results[index]["effect"] = "confirmed"
+                    results[index]["evidence"] = "expect_matched"
+                    if results[index].string("verification") == "dispatch_only" { results[index].removeValue(forKey: "verification") }
+                    unverified.removeAll { $0 == n }
+                    unverifiedMeta.removeValue(forKey: n)
+                }
+            }
+            // Plan-level confirmation: when a later verified step (assert, wait until/gone, or confirmed action)
+            // proves the plan progressed cleanly without interruption, clear earlier sent/dispatch_only steps.
+            let provesEarlier: Bool = {
+                guard !unverified.isEmpty, outcome.status == "ok", gate.isRunning else { return false }
+                if verb == "assert" { return true }
+                if verb == "wait" { return step["until"] != nil || step["gone"] != nil }
+                guard !unverified.contains(n) else { return false }
+                let verification = results[index]["verification"] as? String
+                let safeVerification = verification == nil || verification == "editor_only"
+                return results[index].string("effect") == "confirmed" && safeVerification
+                    && (results[index]["evidence"] != nil || rebound != nil)
+            }()
+            if provesEarlier {
+                let currentPauses = gate.observe().pauses
+                let currentInput = gate.inputStamp
+                let confirmedEarlier = unverified.filter { k in
+                    guard k < n, let meta = unverifiedMeta[k],
+                          meta.pauses == currentPauses, meta.input == currentInput else { return false }
+                    let prev = results[k - 1]
+                    let prevVerification = prev["verification"] as? String
+                    return ["sent", "unverified"].contains(prev.string("effect"))
+                        && (prevVerification == nil || prevVerification == "dispatch_only")
+                }
+                for k in confirmedEarlier {
+                    results[k - 1]["effect"] = "confirmed"
+                    results[k - 1]["evidence"] = "expect_matched"
+                    if results[k - 1].string("verification") == "dispatch_only" {
+                        results[k - 1].removeValue(forKey: "verification")
+                    }
+                    unverified.removeAll { $0 == k }
+                    unverifiedMeta.removeValue(forKey: k)
+                    emitStepFinished(planId: planId, step: k, verb: steps[k - 1].string("do"), entry: results[k - 1])
                 }
             }
             if strict && unverified.contains(n) {
                 stop = ("unconfirmed", "effect_unconfirmed", nil, [])
                 break
             }
-            if step["expect"] == nil, rebound == nil, let bound, modalCount(bound) > sheetsBefore {
+            let openedSheetOnPurpose = outcome.evidence == "sheet_opened" && n == steps.count
+            if step["expect"] == nil, rebound == nil, !openedSheetOnPurpose, let bound, modalCount(bound) > sheetsBefore {
                 stop = ("stopped", "dialog", nil, [])
                 cursor += 1
                 break

@@ -118,6 +118,8 @@ export const BUILTIN_GUARDS = {
 };
 const maxTier = (a: Tier, b: Tier): Tier => (TIER_ORDER.indexOf(a) >= TIER_ORDER.indexOf(b) ? a : b);
 const SUBMIT_WORDS = new Set<string>(HANDS_RULES.submitWords);
+const RISKY_MENU_WORDS = new Set<string>([...HANDS_RULES.submitWords, ...HANDS_RULES.riskyMenuWords]);
+const RISKY_MENU_PHRASES = HANDS_RULES.riskyMenuPhrases;
 const SUBMIT_WORD_VERBS = new Set<string>(HANDS_RULES.submitWordVerbs);
 const SUBMIT_KEYS = new Set<string>(HANDS_RULES.submitKeys);
 // Surfaces where a submit key is submit by rule alone. Elsewhere (the Mac) the executor classifies it when
@@ -146,11 +148,22 @@ export function canonicalChord(key: string): string {
 
 const SUBMIT_CHORDS = new Set<string>(HANDS_RULES.chordTiers.submit.map(canonicalChord));
 
+function labelWords(label: string): string[] {
+  return label.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
 function targetWords(step: Step): string[] {
   const target = 'target' in step ? step.target : undefined;
   if (!target) return [];
   const label = 'name' in target ? target.name : 'text' in target ? target.text : '';
-  return label.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return labelWords(label);
+}
+
+export function isRiskyMenu(menuPath: readonly string[]): boolean {
+  const words = menuPath.flatMap(labelWords);
+  if (words.some((w) => RISKY_MENU_WORDS.has(w))) return true;
+  const joined = words.join(' ');
+  return RISKY_MENU_PHRASES.some((phrase) => joined.includes(phrase));
 }
 
 function appMatches(app: string | undefined, entries: readonly string[]): boolean {
@@ -185,6 +198,10 @@ export function ruleTier(step: Step, policy: Policy, surface?: string, menuBundl
     if (surface !== 'mac') return 'blocked';
     if (HANDS_RULES.layoutMenus.some(({ bundle, path }) => bundle === menuBundle &&
       path.length === step.path.length && path.every((part, i) => part === step.path[i]))) return 'write';
+    if (policy.approval === 'builtin') {
+      if (policy.trust_mode === 'promptless') return 'write';
+      if (policy.trust_mode === 'confirm_risky') return isRiskyMenu(step.path) ? 'submit' : 'write';
+    }
   }
   let tier = HANDS_RULES.verbTiers[step.do] as Tier;
   if (SUBMIT_WORD_VERBS.has(step.do) && targetWords(step).some((w) => SUBMIT_WORDS.has(w))) tier = maxTier(tier, 'submit');
@@ -232,7 +249,7 @@ function combineTier(rule: Tier, executor: PreviewTier, verb: Step['do']): Previ
 }
 
 /** Keys that shape only what a run reports, never what it does: a replay may differ in them. */
-const OUTPUT_ONLY_KEYS = ['finish', 'finish_find', 'failure_context'] as const;
+const OUTPUT_ONLY_KEYS = ['finish', 'finish_find', 'finish_match', 'failure_context'] as const;
 
 /** The hash a request_id is held to: the plan without its output-only keys. Same rule on the Swift hub. */
 export function requestBodyHash(input: RunInput): string {
@@ -771,7 +788,7 @@ export class HandsHub {
         ...(input.hit ? { hit: input.hit } : {}),
         ...(input.ref_now ? { ref_now: input.ref_now } : {}),
         ...(input.closed ? { closed: true } : {}),
-        ...(input.status === 'failed' && input.reason ? { reason: input.reason } : {}),
+        ...((input.status === 'failed' || (input.status === 'not_run' && input.reason === 'skipped_by_user')) && input.reason ? { reason: input.reason } : {}),
       };
     }
     if (input.kind === 'plan.paused' || input.kind === 'human.took_over') this.setStatus(plan, 'paused_by_user', input.reason);
@@ -931,6 +948,7 @@ export class HandsHub {
       },
       policy: {
         approval: policy.approval,
+        trust_mode: policy.trust_mode,
         decide_on: policy.decide_on,
         decision_timeout_ms: policy.decision_timeout_ms,
         ...(!compact && {
@@ -1011,7 +1029,8 @@ export class HandsHub {
   private async resolvePlan(plan: Plan): Promise<void> {
     const ex = this.pickExecutor(plan.input.target, plan.input.surface);
     plan.executor = ex.key;
-    const result = await this.send(ex, { id: newId('c'), kind: 'preview', routes: true, plan: plan.input, ...this.agentField(ex) }, COMMAND_TIMEOUT_MS) as z.output<typeof PreviewResultSchema>;
+    const policy = this.policy();
+    const result = await this.send(ex, { id: newId('c'), kind: 'preview', routes: true, plan: plan.input, trust_mode: policy.trust_mode, ...this.agentField(ex) }, COMMAND_TIMEOUT_MS) as z.output<typeof PreviewResultSchema>;
     const byIndex = new Map<number, PreviewStep>(result.steps.map((s) => [s.i, s]));
     const strict = plan.input.background_only === true;
     const receivers = plan.input.steps.map((_, i) => byIndex.get(i + 1)?.receiver_id ?? '');
@@ -1068,10 +1087,12 @@ export class HandsHub {
     plan.askAll = originMatches(binding?.origin, policy.ask_origins) ||
       names.some(name => appMatches(name, policy.ask_apps)) ||
       plan.input.steps.some((step) => step.do === 'open' && appMatches(step.app, policy.ask_apps));
-    const sensitive = plan.preview?.some((s) => s.tier === 'submit') ?? false;
+    const promptless = policy.approval === 'builtin' && policy.trust_mode === 'promptless';
+    const sensitive = !promptless && (plan.preview?.some((s) => s.tier === 'submit') ?? false);
+    const appAsk = !promptless && (plan.preview?.some((s) => s.app_approval) ?? false);
     const everyPlan = policy.approval === 'external' && policy.decide_on === 'every_plan';
     plan.verdict = denied || plan.preview?.some((s) => s.tier === 'blocked') ? 'blocked'
-      : everyPlan || plan.askAll || sensitive || plan.preview?.some((s) => s.app_approval) ? 'needs_decision' : 'runnable';
+      : everyPlan || plan.askAll || sensitive || appAsk ? 'needs_decision' : 'runnable';
     if (plan.preview?.some((step) => step.reason === 'secure_field')) plan.reason = 'secure_field';
     if (plan.preview?.some(s => s.reason === 'background_unavailable')) plan.reason = 'background_unavailable';
     if (denied) plan.reason = deniedOrigin ? 'denied_origin' : 'denied_app';
@@ -1128,6 +1149,9 @@ export class HandsHub {
     const seen = input.mode !== 'preview' && input.request_id ? this.requests.get(input.request_id) : undefined;
     // Reporting options never affect a replay or a request ID conflict.
     // Match HandsText's compatibility, whitespace and invisible mark rules.
+    if (!seen && input.finish_match !== undefined && input.finish_find === undefined) {
+      throw new HandsError(400, 'invalid_request', 'finish_match requires finish_find.');
+    }
     if (!seen && input.finish_find !== undefined && (input.finish !== 'look' ||
         !input.finish_find.normalize('NFKC').replace(/[\p{White_Space}\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/gu, '') ||
         this.surfaceFor(input.target, input.surface) !== 'mac')) {
@@ -1236,10 +1260,11 @@ export class HandsHub {
         if (outcome.decision === 'deny') return this.finish(plan, 'denied', outcome.reason);
         decided = outcome.decision;
       }
+      const promptless = policy.approval === 'builtin' && policy.trust_mode === 'promptless';
       const sensitive = (plan.preview ?? []).filter((s) => s.tier === 'submit').map((s) => s.i);
       const everyStep = plan.input.steps.map((_, i) => i + 1);
-      // The executor's own pill asks first: every step on an ask-first site, otherwise each sensitive step.
-      let ask: number[] = plan.askAll ? everyStep : sensitive;
+      // The executor's own pill asks first: every step on an ask-first site, otherwise each sensitive step (skipped in promptless mode).
+      let ask: number[] = plan.askAll ? everyStep : (promptless ? [] : sensitive);
       if (policy.approval === 'external') {
         if (decided !== 'ask_human') ask = [];
         else if (!ask.length) ask = everyStep;
@@ -1252,7 +1277,7 @@ export class HandsHub {
         id: newId('c'), kind: 'run', plan_id: plan.plan_id, plan_hash: plan.plan_hash!, plan: plan.input,
         decision_timeout_ms: policy.decision_timeout_ms, ...(handoff ? { decision_deadline_ms: handoff } : {}),
         ...(plan.receivers ? { receivers: plan.receivers, run_deadline_ms: Date.now() + RUN_TIMEOUT_MS } : {}),
-        approval: policy.approval, ask, ...(plan.binding ? { binding: plan.binding } : {}), ...this.agentField(ex),
+        approval: policy.approval, trust_mode: policy.trust_mode, ask, ...(plan.binding ? { binding: plan.binding } : {}), ...this.agentField(ex),
       }, RUN_TIMEOUT_MS) as z.output<typeof RunResultSchema>;
       for (const step of result.steps) plan.steps[step.i - 1] = step;
       plan.context = result.context;

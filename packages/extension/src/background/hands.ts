@@ -1788,9 +1788,11 @@ async function run(command: RunCommand, loop: number): Promise<void> {
           handback = { frameId, ref: localRef! };
           break;
         }
-        lateSubmit = tierFor(step, resolved) === 'submit' && !active.ask.has(n);
+        const promptless = active.approval === 'builtin' && (command.trust_mode ?? 'promptless') === 'promptless';
+        lateSubmit = !promptless && tierFor(step, resolved) === 'submit' && !active.ask.has(n);
       }
-      if ((step.do === 'click_at' || step.do === 'drag' || step.do === 'stroke') && !lateSubmit && !active.ask.has(n)) {
+      const promptless = active.approval === 'builtin' && (command.trust_mode ?? 'promptless') === 'promptless';
+      if (!promptless && (step.do === 'click_at' || step.do === 'drag' || step.do === 'stroke') && !lateSubmit && !active.ask.has(n)) {
         // A point can land on Send or Pay as surely as a ref can: the controls under it are classified too,
         // and when the page cannot say what is there, the person is asked.
         const seen = await call(active.tabId, frameId, 'controls', { step }, 1500).catch(() => undefined);
@@ -1842,7 +1844,8 @@ async function run(command: RunCommand, loop: number): Promise<void> {
           }
           if (answer === 'paused' || active.is('paused')) continue;
           if (answer === 'skip') {
-            results[index] = { i: n, status: 'not_run' };
+            results[index] = { i: n, status: 'not_run', reason: 'skipped_by_user' };
+            void active.post({ kind: 'step.finished', step: n, do: step.do, status: 'not_run', reason: 'skipped_by_user' });
             active.cursor += 1;
             continue;
           }

@@ -53,13 +53,15 @@ struct HandsFileTests {
     }
 
     @discardableResult
-    private func run(_ window: AXUIElement, _ steps: [JSONObject], ask: [Int] = [], finish: String = "none", find: String? = nil) async throws -> JSONObject {
+    private func run(_ window: AXUIElement, _ steps: [JSONObject], ask: [Int] = [], finish: String = "none", find: String? = nil, trustMode: String? = nil) async throws -> JSONObject {
         let id = try #require(HandsAX.windowID(window))
         var plan: JSONObject = ["target": "window:\(id)", "steps": steps, "intent": "Edit the disposable sample",
                                 "finish": finish]
         if let find { plan["finish_find"] = find }
-        executor.receive(["kind": "run", "plan_id": UUID().uuidString, "id": UUID().uuidString,
-                          "approval": "builtin", "ask": ask, "plan": plan])
+        var command: JSONObject = ["kind": "run", "plan_id": UUID().uuidString, "id": UUID().uuidString,
+                                   "approval": "builtin", "ask": ask, "plan": plan]
+        if let trustMode { command["trust_mode"] = trustMode }
+        executor.receive(command)
         let result = try await sink.next()
         let effects = (result["steps"] as? [JSONObject] ?? []).map { $0.string("effect") }
         Self.reportGuard(result)
@@ -248,7 +250,12 @@ struct HandsFileTests {
         executor.receive(["id": "layout", "kind": "look", "input": request])
         let result = try await sink.next()
         let lines = result.string("outline").components(separatedBy: "\n")
-        #expect(result["image"] == nil)
+        if CGPreflightScreenCaptureAccess() {
+            #expect(result["image"] != nil)
+            #expect((result["image_meta"] as? JSONObject)?.string("masking") == "best_effort")
+        } else {
+            #expect(result["image"] == nil)
+        }
         let privateValueExposed = result.string("outline").contains("hidden-sample")
         #expect(!privateValueExposed)
         let positioned = lines.contains { $0.contains("Note pad") && $0.contains("window_pt=") }
@@ -472,7 +479,7 @@ struct HandsFileTests {
         try #require(receipts.count == 3 && receipts.allSatisfy { $0.string("status") == "ok" })
         let addressStep = try #require(receipts.first)
         if addressStep.string("effect") == "confirmed" {
-            #expect(["focus_changed", "selection_changed"].contains(addressStep.string("evidence")))
+            #expect(["focus_changed", "selection_changed", "expect_matched"].contains(addressStep.string("evidence")))
         } else {
             #expect(addressStep.string("effect") == "sent" && addressStep.string("verification") == "dispatch_only")
         }
@@ -481,7 +488,7 @@ struct HandsFileTests {
         let correct = destination == expectedAddress || destination.map { "http://" + $0 == expectedAddress } == true
         try #require(correct)
         let submit = try await run(window, [key("Enter")])
-        #expect(receipt(submit).string("effect") == "sent")
+        #expect(["sent", "confirmed"].contains(receipt(submit).string("effect")))
         try await wait("orders view with zero submissions") { at("Orders|false|0|0|#pending") }
         #expect(!sink.kinds.contains("decision.request"))
         let lines = try await look(window)
@@ -654,7 +661,7 @@ struct HandsFileTests {
                                    "step": event["step"] ?? 1, "decision": "deny"])
             }
             let message: JSONObject = ["role": "textbox", "name": "Message"]
-            let denied = try await run(window, [["do": "focus", "target": message], key("Enter")])
+            let denied = try await run(window, [["do": "focus", "target": message], key("Enter")], trustMode: "confirm_risky")
             #expect(denied.string("status") == "denied")
             #expect(sink.kinds.filter { $0 == "decision.request" }.count == 1)
             let untouched = HandsAX.string(window, kAXTitleAttribute)?.hasPrefix("Orders|true|1|0|") == true
@@ -863,7 +870,8 @@ struct HandsFileTests {
             shortcut["expect"] = ["gone": originalField, "within_ms": 400] as JSONObject
             let navigate = try await run(document, [shortcut])
             let go = try #require((navigate["steps"] as? [JSONObject])?.first)
-            try #require(go.string("effect") == "sent" && go.string("verification") == "dispatch_only")
+            try #require((go.string("effect") == "confirmed" && go.string("evidence") == "sheet_opened")
+                || (go.string("effect") == "sent" && go.string("verification") == "dispatch_only"))
             try #require(go.string("status") == "failed" && go.string("reason") == "expect_failed")
             for key in ["status", "reason", "effect", "verification"] {
                 #expect(sink.lastFinished.string(key) == go.string(key))

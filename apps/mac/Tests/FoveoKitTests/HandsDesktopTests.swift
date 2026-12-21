@@ -457,8 +457,10 @@ struct HandsDesktopTests {
         #expect(missing.string("reason") == "app_not_found")
         #expect(missing.string("context").contains("Nope"))
 
-        // A terminal asks the person in the pill first; declined, nothing opens.
-        executor.receive(onMac("terminal", [["do": "open", "app": "Terminal"]]))
+        // A terminal asks the person in the pill first under confirm_risky; declined, nothing opens.
+        var terminal = onMac("terminal", [["do": "open", "app": "Terminal"]])
+        terminal["trust_mode"] = "confirm_risky"
+        executor.receive(terminal)
         let deadline = Date().addingTimeInterval(10)
         while !sink.kinds.contains("step.asking"), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(sink.kinds.contains("step.asking"))

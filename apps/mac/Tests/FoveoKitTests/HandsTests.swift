@@ -915,8 +915,8 @@ struct HandsTests {
         for key in ["window", "crop", "proof"] { #expect(web[key] as? Bool == true, "\(web)") }
         #expect(web["frozen"] as? Int == 1 && web.string("stall") == "app_not_responding", "\(web)")
         #expect(web["thawed"] as? Bool == true && web.string("resume") == "done", "\(web)")
-        // The address changed 0.7 s after the press: the check waited for it.
-        #expect(web.string("url_status") == "unconfirmed" && hasUncertainEffect(web, "url_effects"), "\(web)")
+        // The address changed 0.7 s after the press: the inline expect waited for it and confirmed the press.
+        #expect(web.string("url_status") == "done" && web["url_effects"] as? [String] == ["confirmed"], "\(web)")
         #expect((web["url_ms"] as? Int ?? 0) >= 600, "\(web)")
         #expect(web.string("never_status") == "stopped" && web.string("never_reason") == "assert_failed", "\(web)")
     }
@@ -1092,12 +1092,146 @@ struct HandsTests {
 
     @Test func handsCodeNeverTouchesTheClipboard() throws {
         let folder = DevApp.root.appendingPathComponent("Sources/FoveoKit/Hands")
+        let forbidden = [
+            "Clipboard.", "AXEnhancedUserInterface\" as",
+            "string(forType:", "data(forType:", "pasteboardItems",
+            "clearContents", "setString(", "setData(", "writeObjects(",
+        ]
         for file in try FileManager.default.contentsOfDirectory(atPath: folder.path) where file.hasSuffix(".swift") {
             let text = try String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8)
-            #expect(!text.contains("NSPasteboard"), "\(file)")
-            #expect(!text.contains("Clipboard."), "\(file)")
-            #expect(!text.contains("AXEnhancedUserInterface\" as"), "\(file)")
+            for token in forbidden {
+                #expect(!text.contains(token), "\(file) contains forbidden token \(token)")
+            }
+            // Only the read-only changeCount counter is permitted for confirming Cmd+C/Cmd+X.
+            for line in text.split(separator: "\n") where line.contains("NSPasteboard") {
+                #expect(line.contains("NSPasteboard.general.changeCount"), "\(file): \(line)")
+            }
         }
+    }
+
+    @Test func trustModesAndRiskyMenusFollowPolicyRules() {
+        #expect(HandsRules.trustMode(of: [:]) == "promptless")
+        #expect(HandsRules.trustMode(of: ["trust_mode": "confirm_risky"]) == "confirm_risky")
+        #expect(HandsRules.trustMode(of: ["trust_mode": "strict"]) == "strict")
+        #expect(HandsRules.trustMode(of: ["trust_mode": "unknown"]) == "promptless")
+        #expect(!HandsRules.isRiskyMenu(["Format", "Make Plain Text"]))
+        #expect(!HandsRules.isRiskyMenu(["View", "Show Sidebar"]))
+        #expect(HandsRules.isRiskyMenu(["File", "Delete"]))
+        #expect(HandsRules.isRiskyMenu(["File", "Move to Trash"]))
+        #expect(HandsRules.isRiskyMenu(["App", "Quit TextEdit"]))
+        let benign: JSONObject = ["do": "menu", "path": ["Format", "Make Plain Text"]]
+        let risky: JSONObject = ["do": "menu", "path": ["File", "Delete"]]
+        #expect(HandsRules.ruleTier(benign, policy: ["approval": "builtin", "trust_mode": "promptless"], surface: "mac") == "write")
+        #expect(HandsRules.ruleTier(risky, policy: ["approval": "builtin", "trust_mode": "promptless"], surface: "mac") == "write")
+        #expect(HandsRules.ruleTier(benign, policy: ["approval": "builtin", "trust_mode": "confirm_risky"], surface: "mac") == "write")
+        #expect(HandsRules.ruleTier(risky, policy: ["approval": "builtin", "trust_mode": "confirm_risky"], surface: "mac") == "submit")
+        #expect(HandsRules.ruleTier(benign, policy: ["approval": "builtin", "trust_mode": "strict"], surface: "mac") == "submit")
+        // External approval always preserves strict menu classification regardless of trust_mode.
+        #expect(HandsRules.ruleTier(benign, policy: ["approval": "external", "trust_mode": "promptless"], surface: "mac") == "submit")
+    }
+
+    @Test func wordMatchingModalPanelsAndSliderInsetWorkCleanly() throws {
+        // Word match mode in HandsText and RunInput finish_match validation.
+        #expect(HandsText.matches("Order #42 ready", "ready", mode: .word))
+        #expect(!HandsText.matches("already done", "ready", mode: .word))
+        let validated = try HandsValidator.object("RunInput", [
+            "intent": "Find order", "finish": "look", "finish_find": "ready", "finish_match": "word",
+            "steps": [["do": "wait", "ms": 1]],
+        ] as JSONObject)
+        #expect(validated.string("finish_match") == "word")
+
+        // Active modal/floating panel (non-zero window layer, e.g. Finder Go to Folder) is exposed by modalInfo.
+        let modalRow: [String: Any] = [
+            kCGWindowNumber as String: 314773,
+            kCGWindowOwnerPID as String: 501,
+            kCGWindowOwnerName as String: "Finder",
+            kCGWindowName as String: "",
+            kCGWindowLayer as String: 3,
+            kCGWindowAlpha as String: 1.0,
+            kCGWindowBounds as String: CGRect(x: 200, y: 200, width: 420, height: 120).dictionaryRepresentation,
+        ]
+        let modal = try #require(HandsWindows.modalInfo(id: 314773, pid: 501, fallbackTitle: "Go to Folder", in: [modalRow]))
+        #expect(modal.id == 314773 && modal.title == "Go to Folder" && modal.onScreen)
+
+        // Slider inset maps 85% of outer track into active thumb-center travel range without overshooting.
+        let track = CGRect(x: 100, y: 50, width: 200, height: 20)
+        let target85 = CGPoint(x: track.minX + track.width * 0.85, y: track.midY)
+        let inset = HandsMacExecutor.sliderInsetPoint(target85, sliderFrame: track, thumbSize: CGSize(width: 20, height: 20))
+        // Travel range is [110, 290] (span 180): 110 + 0.85 * 180 = 263 (instead of raw 270 which maps to ~89%).
+        #expect(abs(inset.x - 263) < 0.01 && abs(inset.y - track.midY) < 0.01)
+
+        // Best-effort masking metadata fits LookResult schema.
+        let meta = HandsShot(url: "data:image/jpeg;base64,AA==", width: 200, height: 100, window: CGSize(width: 200, height: 100),
+                             map: HandsShot.ImageMap(area: CGRect(x: 0, y: 0, width: 200, height: 100), scale: CGSize(width: 1, height: 1), generation: 1),
+                             masking: "best_effort").meta
+        #expect(meta.string("masking") == "best_effort")
+        _ = try HandsValidator.object("ImageMeta", meta)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func pauseAndResumeKeepsHubStatusStepProgressAccurate() async throws {
+        let hub = try await HandsTestHub()
+        defer { hub.stop() }
+        try hub.policy(["enabled": true])
+        let executor = HandsMacExecutor(liveInput: false)
+        let local = HandsLocalSink(hub: hub.hands)
+        executor.sink = local
+        hub.hands.attach(executor)
+        defer {
+            hub.hands.attach(nil)
+            withExtendedLifetime(local) {}
+        }
+        let body: JSONObject = [
+            "intent": "Check resume status", "target": "mac", "surface": "mac", "request_id": "resume-status-check",
+            "finish": "none",
+            "steps": [
+                ["do": "wait", "ms": 30],
+                ["do": "wait", "ms": 30],
+                ["do": "wait", "ms": 30],
+                ["do": "wait", "ms": 600],
+            ],
+        ]
+        var request = URLRequest(url: hub.inbox.url.appendingPathComponent("v1/hands/plans"), timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + hub.inbox.client.token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, _) = try await URLSession.shared.data(for: request)
+        let started = try #require(JSONSerialization.jsonObject(with: data) as? JSONObject)
+        let planId = started.string("plan_id")
+        #expect(!planId.isEmpty)
+
+        // Wait until step 1 finishes, pause, verify paused status, then resume and wait for steps 2 & 3 to finish.
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline {
+            let status = try await hub.inbox.call("v1/hands/status")
+            let steps = (status["plan"] as? JSONObject)?["steps"] as? [JSONObject] ?? []
+            if steps.first?.string("status") == "ok" { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        executor.pausePressed()
+        let pauseDeadline = Date().addingTimeInterval(5)
+        while Date() < pauseDeadline {
+            let status = try await hub.inbox.call("v1/hands/status")
+            if (status["plan"] as? JSONObject)?.string("status") == "paused_by_user" { break }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        executor.resumePressed()
+        let resumeDeadline = Date().addingTimeInterval(5)
+        var sawMidRunSteps = false
+        while Date() < resumeDeadline {
+            let status = try await hub.inbox.call("v1/hands/status")
+            let plan = status["plan"] as? JSONObject
+            let steps = plan?["steps"] as? [JSONObject] ?? []
+            if steps.count == 4, steps[0].string("status") == "ok", steps[1].string("status") == "ok", steps[2].string("status") == "ok" {
+                sawMidRunSteps = true
+                if plan?.string("status") == "done" { break }
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(sawMidRunSteps)
+        let finalStatus = try await hub.inbox.call("v1/hands/status")
+        let finalSteps = ((finalStatus["plan"] as? JSONObject)?["steps"] as? [JSONObject] ?? []).map { $0.string("status") }
+        #expect(finalSteps == ["ok", "ok", "ok", "ok"], "\(finalSteps)")
     }
 }
 

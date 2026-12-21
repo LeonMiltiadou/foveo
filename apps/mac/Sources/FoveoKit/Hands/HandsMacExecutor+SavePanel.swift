@@ -168,16 +168,17 @@ extension HandsMacExecutor {
 
     /// Only observe the immediate result of the verified shortcut. Never
     /// authorize another child that later appears in the same Save panel.
-    func observeFolderPicker(_ bound: Bound, input: Int64, pauses: Int64, settle: HandsSettle) {
-        guard let panel = bound.panel, panel.location == nil else { return }
+    @discardableResult
+    func observeFolderPicker(_ bound: Bound, input: Int64, pauses: Int64, settle: HandsSettle) -> Bool {
+        guard let panel = bound.panel, panel.location == nil else { return false }
         let deadline = ProcessInfo.processInfo.systemUptime + 0.55
         var first: AXUIElement?
         while gate.isRunning, gate.inputStamp == input, gate.observe().pauses == pauses, takeover.isActive,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid {
             let nested = HandsWindows.sheetElements(of: panel.sheet)
             if let child = nested.first {
-                guard nested.count == 1, HandsAX.pid(child) == bound.pid else { return }
-                if let first, !CFEqual(first, child) { return }
+                guard nested.count == 1, HandsAX.pid(child) == bound.pid else { return false }
+                if let first, !CFEqual(first, child) { return false }
                 first = child
                 if HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, child) }) == true,
                    let field = HandsAX.focusedElement(pid: bound.pid), HandsAX.isInside(field, child),
@@ -189,11 +190,12 @@ extension HandsMacExecutor {
                               CFEqual(prior.sheet, panel.sheet), CFEqual(prior.field, panel.field) else { return }
                         observations[bound.id]?.panel?.openedPicker = (child, field)
                     }
-                    return
+                    return true
                 }
             }
-            guard ProcessInfo.processInfo.systemUptime < deadline else { return }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { return false }
             settle.wait(quiet: 0.02, cap: 0.04)
         }
+        return false
     }
 }

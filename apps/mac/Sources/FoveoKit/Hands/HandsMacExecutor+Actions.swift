@@ -65,14 +65,27 @@ extension HandsMacExecutor {
                   gate.isRunning else { return Outcome(status: "failed", stop: "target_changed") }
             guard Self.selectedRange(destination.focused) == destination.range else { return focusFailure(bound) }
             if let failure = inputBlocker(destination.focused, bound) ?? checkApproval() { return failure }
+            let leaf = (step["path"] as? [String])?.last?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let isCopyMenu = leaf == "copy" || leaf == "cut"
+            // Read-only counter check (never reads or writes pasteboard contents).
+            let pasteboardBefore = isCopyMenu ? NSPasteboard.general.changeCount : nil
+            let menuBefore = HandsObserved.read(pid: bound.pid, window: bound.window)
             let result = AXUIElementPerformAction(current.element, kAXPressAction as CFString)
             settle.wait(quiet: settleTime)
             guard result == .success else {
                 return Outcome(status: "failed", stop: result == .cannotComplete ? "app_not_responding" : "target_changed",
                                detail: "Check the command's effect before trying it again.")
             }
-            if menuTier(step, in: bound) == "write" { return layoutResult(step, in: bound) }
-            return Outcome(effect: "sent")
+            if HandsRules.layoutMenu(step, in: bound.bundle),
+               let app = NSRunningApplication(processIdentifier: bound.pid),
+               app.bundleIdentifier == bound.bundle, app.bundleURL?.path == "/System/Applications/TextEdit.app" {
+                return layoutResult(step, in: bound)
+            }
+            if let pasteboardBefore, NSPasteboard.general.changeCount != pasteboardBefore {
+                return Outcome(effect: "confirmed", evidence: "clipboard_changed")
+            }
+            let menuAfter = HandsObserved.read(pid: bound.pid, window: bound.window)
+            return Outcome.read(HandsObserved.menuEvidence(before: menuBefore, after: menuAfter), otherwise: "sent")
         case "press":
             guard var node else { return Outcome(status: "failed", stop: "not_found") }
             if node.role == "radio" {
@@ -306,6 +319,14 @@ extension HandsMacExecutor {
             // The number of windows in the process can change for unrelated reasons.
             before.windows = nil
             before.selection = range
+            let isCopyShortcut = chord == HandsRules.chord("Meta+c") || chord == HandsRules.chord("Meta+x")
+            // Read-only pasteboard generation counter (never reads or writes clipboard contents).
+            let pasteboardBefore = isCopyShortcut ? NSPasteboard.general.changeCount : nil
+            let sheetsBeforeKey = HandsWindows.sheetElements(of: bound.window).count
+            let modalsBeforeKey = modalCount(bound)
+            let isFinderOpen = bound.bundle == "com.apple.finder" && chord == HandsRules.chord("Meta+ArrowDown")
+            let isFinderGoTo = bound.bundle == "com.apple.finder" && bound.panel == nil && chord == SavePanel.goToFolder
+            let addressBefore = (toolbarReturn || isFinderOpen) ? Self.documentAddress(of: bound) : ""
             if HandsKeys.split(key).base == "Enter", destination.row != Self.selectedRow(focusedBefore) {
                 return focusFailure(bound, "The selected item changed before Return.")
             }
@@ -369,11 +390,45 @@ extension HandsMacExecutor {
                     settle.wait(quiet: 0.02, cap: 0.04)
                 }
             }
+            var openedNestedPicker = false
             if let mark = destination.panelShortcut, HandsRules.chord(key) == SavePanel.goToFolder {
-                observeFolderPicker(bound, input: mark.input, pauses: mark.pauses, settle: settle)
+                openedNestedPicker = observeFolderPicker(bound, input: mark.input, pauses: mark.pauses, settle: settle)
             }
             if tabKey {
                 return tabResult(bound, opening: openingTab, before: tabsBefore, previous: focusedBefore)
+            }
+            if let pasteboardBefore, NSPasteboard.general.changeCount != pasteboardBefore {
+                return Outcome(effect: "confirmed", evidence: "clipboard_changed", focus: focusedBefore)
+            }
+            if isFinderGoTo {
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.45
+                while gate.isRunning, !gate.recentInput {
+                    if HandsWindows.sheetElements(of: bound.window).count > sheetsBeforeKey || modalCount(bound) > modalsBeforeKey {
+                        return Outcome(effect: "confirmed", evidence: "sheet_opened", focus: focusedBefore)
+                    }
+                    if let active = HandsAX.focusedWindow(pid: bound.pid),
+                       let activeID = HandsAX.windowID(active), activeID != bound.id {
+                        return Outcome(effect: "confirmed", evidence: "sheet_opened", focus: focusedBefore)
+                    }
+                    guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+                    settle.wait(quiet: 0.02, cap: 0.04)
+                }
+            }
+            if toolbarReturn || isFinderOpen {
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.6
+                while gate.isRunning, !gate.recentInput {
+                    let addressNow = Self.documentAddress(of: bound)
+                    if !addressNow.isEmpty && addressNow != addressBefore {
+                        return Outcome(effect: "confirmed", evidence: "title_changed", focus: keyboardFocus(bound) ?? focusedBefore)
+                    }
+                    if isFinderOpen, let beforeTitle = before.title,
+                       let titleNow = HandsAX.string(bound.window, kAXTitleAttribute),
+                       !titleNow.isEmpty, titleNow != beforeTitle {
+                        return Outcome(effect: "confirmed", evidence: "title_changed", focus: keyboardFocus(bound) ?? focusedBefore)
+                    }
+                    guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+                    settle.wait(quiet: 0.03, cap: 0.05)
+                }
             }
             // Confirmed only by a change Foveo can read; a key on a canvas is honestly just sent.
             var after = HandsObserved.read(pid: bound.pid, window: bound.window)
@@ -381,6 +436,9 @@ extension HandsMacExecutor {
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
             if bound.panel != nil, key == "Enter" || HandsRules.chord(key) == SavePanel.goToFolder {
+                if openedNestedPicker {
+                    return Outcome(effect: "confirmed", evidence: "sheet_opened")
+                }
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
             if let panel = bound.panel, key == "Escape" {
@@ -430,8 +488,12 @@ extension HandsMacExecutor {
                 return list
             }
             // A Save can replace the editor or move focus. The key has already gone out.
-            // Neither a changed title nor a new responder proves persistence on disk.
+            // Neither a changed title nor a new responder proves persistence on disk,
+            // though opening a Save sheet/dialog is direct observable evidence.
             let save = HandsRules.chord(key) == HandsRules.chord("Meta+s")
+            if save, HandsWindows.sheetElements(of: bound.window).count > sheetsBeforeKey || modalCount(bound) > modalsBeforeKey {
+                return Outcome(effect: "confirmed", evidence: "sheet_opened", focus: focusedBefore)
+            }
             func movedAfterDispatch() -> Outcome {
                 var moved = focusFailure(bound, "The key was sent before focus moved. Inspect its effect before continuing.")
                 moved.effect = "sent"

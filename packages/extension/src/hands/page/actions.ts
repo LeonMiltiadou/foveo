@@ -341,7 +341,8 @@ function rangeGesture(el: Element | undefined) {
       const rect = el.getBoundingClientRect();
       const style = getComputedStyle(el);
       const vertical = style.writingMode.startsWith('vertical');
-      const fraction = vertical ? (y - rect.top) / rect.height : (x - rect.left) / rect.width;
+      const rawFraction = vertical ? (y - rect.top) / rect.height : (x - rect.left) / rect.width;
+      const fraction = Math.min(1, Math.max(0, rawFraction));
       const min = Number(el.min) || 0;
       const max = el.max === '' ? 100 : Number(el.max);
       const value = min + (max - min) * (style.direction === 'rtl' ? 1 - fraction : fraction);
@@ -792,7 +793,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
   };
   try {
     if (performance.now() >= expires) return { status: 'not_run', stop: 'timeout', acted: false };
-    expectHeld = step.do === 'press' && !!step.expect && !checkExpect(step.expect, control);
+    expectHeld = (step.do === 'press' || step.do === 'key') && !!step.expect && !checkExpect(step.expect, control);
     if (humanSeq !== seq || changed() || (args.receiver && quietReceiver(step, el) !== args.receiver)) {
       return { status: 'not_run', stop: 'target_changed', acted: false };
     }
@@ -823,6 +824,28 @@ export async function act(args: ActArgs): Promise<ActOut> {
         if (isSecure(target)) return { status: 'not_run', stop: 'secure_field', acted: false };
         if (!canEdit(target)) return { status: 'failed', stop: 'not_editable', acted: false };
         if (!el) bracket(target);
+        const range = target instanceof HTMLInputElement && target.type === 'range';
+        if (range) {
+          if (step.do !== 'fill') return { status: 'failed', stop: 'not_supported', detail: 'Use fill with a numeric value for sliders.', acted: false };
+          const numeric = Number(step.text);
+          const min = target.min === '' ? 0 : Number(target.min);
+          const max = target.max === '' ? 100 : Number(target.max);
+          if (!Number.isFinite(numeric) || !Number.isFinite(min) || !Number.isFinite(max) || numeric < min || numeric > max) {
+            return { status: 'failed', stop: 'not_supported', detail: 'Check the slider range and numeric value.', acted: false };
+          }
+          const initial = target.value;
+          target.valueAsNumber = numeric;
+          if (target.value === initial) {
+            effect = 'confirmed';
+            break;
+          }
+          acted = true;
+          target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          target.dispatchEvent(new Event('change', { bubbles: true }));
+          effect = 'confirmed';
+          evidence = 'value_changed';
+          break;
+        }
         const date = target instanceof HTMLInputElement && ['date', 'month', 'week', 'time', 'datetime-local'].includes(target.type);
         const initial = currentValue(target);
         const replace = selected && selected.start !== selected.end;
@@ -1150,7 +1173,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
   }
   if (effect !== 'confirmed') evidence = undefined;
   const failedExpect = 'expect' in step ? await pollExpect(step.expect, edit?.target ?? control, seq, watch.started, expires) : undefined;
-  if (step.do === 'press' && step.expect && !failedExpect && !evidence && !expectHeld) {
+  if ((step.do === 'press' || step.do === 'key') && step.expect && !failedExpect && !evidence && !expectHeld) {
     effect = 'confirmed';
     evidence = 'expect_matched';
   }

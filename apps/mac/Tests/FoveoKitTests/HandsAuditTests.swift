@@ -11,9 +11,11 @@ import Testing
 struct HandsAuditTests {
     init() { Outside.makeInert() }
 
-    private func onMac(_ id: String, _ steps: [JSONObject]) -> JSONObject {
-        ["id": id, "kind": "run", "plan_id": "p_\(id)", "approval": "builtin", "ask": [Int](),
-         "plan": ["target": "mac", "intent": "Open an app", "finish": "none", "steps": steps] as JSONObject]
+    private func onMac(_ id: String, _ steps: [JSONObject], trustMode: String? = nil) -> JSONObject {
+        var command: JSONObject = ["id": id, "kind": "run", "plan_id": "p_\(id)", "approval": "builtin", "ask": [Int](),
+                                   "plan": ["target": "mac", "intent": "Open an app", "finish": "none", "steps": steps] as JSONObject]
+        if let trustMode { command["trust_mode"] = trustMode }
+        return command
     }
 
     // MARK: Default guardrails
@@ -64,25 +66,31 @@ struct HandsAuditTests {
         }
         #expect(opens.value == 0)
 
-        // Messages asks in the pill first, and says why; declined, nothing opens.
+        // In promptless default, password managers stay hard stops while Messages skips the routine prompt.
+        executor.receive(onMac("messages-promptless", [["do": "open", "app": "Messages"]], trustMode: "promptless"))
+        let promptless = try await sink.next()
+        #expect(promptless.string("reason") == "live_input_off", "\(promptless)")
+        #expect(opens.value == 1)
+
+        // In confirm_risky mode, Messages asks in the pill first, and says why; declined, nothing opens.
         var asking = JSONObject()
         sink.onEvent = { event in
             if event.string("kind") == "step.asking" { asking = event; executor.answerPressed("deny") }
         }
-        executor.receive(onMac("messages", [["do": "open", "app": "Messages"]]))
+        executor.receive(onMac("messages", [["do": "open", "app": "Messages"]], trustMode: "confirm_risky"))
         let declined = try await sink.next()
         #expect(declined.string("reason") == "app_declined", "\(declined)")
         #expect(asking.string("why").contains("send messages or mail"), "\(asking)")
-        #expect(opens.value == 0)
+        #expect(opens.value == 1)
 
         // A built-in app question obeys the same limit as an individual step.
         sink.onEvent = nil
-        var pending = onMac("messages-pending", [["do": "open", "app": "Messages"]])
+        var pending = onMac("messages-pending", [["do": "open", "app": "Messages"]], trustMode: "confirm_risky")
         pending["decision_timeout_ms"] = 1000
         executor.receive(pending)
         let denied = try await sink.next(timeout: 4)
         #expect(denied.string("status") == "denied" && denied.string("reason") == "timeout", "\(denied)")
-        #expect(opens.value == 0)
+        #expect(opens.value == 1)
     }
 
     @Test(.timeLimit(.minutes(1))) func statusReportsTheBuiltInGuardsApartFromThePersonsLists() async throws {

@@ -922,7 +922,7 @@ struct HandsBrowserInputTests {
                                    "step": event["step"] ?? 1, "decision": "deny"])
             }
             func perform(_ name: String, _ step: JSONObject, ask: [Int] = []) async throws -> JSONObject {
-                executor.receive(["id": name, "kind": "run", "plan_id": name, "approval": "builtin", "ask": ask,
+                executor.receive(["id": name, "kind": "run", "plan_id": name, "approval": "builtin", "trust_mode": "confirm_risky", "ask": ask,
                                   "plan": ["target": target, "intent": "Check the page", "finish": "none", "steps": [step]] as JSONObject])
                 return try await sink.next()
             }
@@ -947,8 +947,8 @@ struct HandsBrowserInputTests {
                     #expect(effect == "confirmed" && step.string("evidence") == "focus_changed")
                 }
                 if key == "Enter" {
-                    #expect(effect == "sent" && step.string("verification") == "dispatch_only")
-                    #expect(result.string("status") == "unconfirmed")
+                    #expect((effect == "confirmed" && step.string("evidence") == "title_changed" && result.string("status") == "done")
+                        || (effect == "sent" && step.string("verification") == "dispatch_only" && result.string("status") == "unconfirmed"))
                 }
             }
             try await sendOnce("address", key: "Meta+l")

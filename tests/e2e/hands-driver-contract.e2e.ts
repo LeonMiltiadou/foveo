@@ -322,9 +322,12 @@ test('driver-only mode hides hands_* from MCP while the HTTP driver API works', 
   const policy = await config('--enable', '--extension-id', EXTENSION_ID);
   expect(JSON.parse(fs.readFileSync(file, 'utf8'))).not.toHaveProperty('pace');
   expect(policy).toMatchObject({
-    enabled: true, clients: 'driver-only', approval: 'builtin', decide_on: 'sensitive', decision_timeout_ms: 120000,
+    enabled: true, clients: 'driver-only', approval: 'builtin', trust_mode: 'promptless', decide_on: 'sensitive', decision_timeout_ms: 120000,
     deny_apps: [], deny_origins: [], ask_apps: [], ask_origins: [], pinnedExtensionId: EXTENSION_ID, allowRemote: false,
   });
+  expect((await config('--trust-mode', 'confirm_risky')).trust_mode).toBe('confirm_risky');
+  expect((await config('--trust-mode', 'strict')).trust_mode).toBe('strict');
+  expect((await config('--trust-mode', 'promptless')).trust_mode).toBe('promptless');
   expect(fs.statSync(path.join(storeDir, 'hands.json')).mode & 0o777).toBe(0o600);
   tokens.executor = await mint('hands:executor');
   tokens.executor2 = await mint('hands:executor');

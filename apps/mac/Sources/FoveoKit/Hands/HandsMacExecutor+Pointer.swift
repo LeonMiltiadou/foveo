@@ -2,6 +2,40 @@ import AppKit
 import ApplicationServices
 
 extension HandsMacExecutor {
+    /// The slider's draggable thumb frame (AXValueIndicator) when exposed inside the slider bounds.
+    static func sliderThumbFrame(of element: AXUIElement, in sliderFrame: CGRect) -> CGRect? {
+        for child in HandsAX.attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+            guard HandsAX.string(child, kAXRoleAttribute) == "AXValueIndicator",
+                  let origin = HandsAX.point(HandsAX.attribute(child, kAXPositionAttribute)),
+                  let size = HandsAX.size(HandsAX.attribute(child, kAXSizeAttribute)),
+                  size.width > 0, size.height > 0 else { continue }
+            let rect = CGRect(origin: origin, size: size)
+            if sliderFrame.insetBy(dx: -4, dy: -4).contains(rect) { return rect }
+        }
+        return nil
+    }
+
+    /// Map a target point inside a slider's outer frame into its active thumb-center travel range
+    /// `[min + radius, max - radius]`, preventing the typical 5-10% overshoot near slider ends.
+    static func sliderInsetPoint(_ point: CGPoint, sliderFrame: CGRect, thumbSize: CGSize?) -> CGPoint {
+        let horizontal = sliderFrame.width >= sliderFrame.height
+        if horizontal {
+            let thumbWidth = thumbSize?.width ?? min(sliderFrame.height, sliderFrame.width * 0.25)
+            let radius = min(thumbWidth / 2, sliderFrame.width / 2)
+            let span = sliderFrame.width - 2 * radius
+            guard span > 1, sliderFrame.width > 1 else { return point }
+            let fraction = min(1, max(0, (point.x - sliderFrame.minX) / sliderFrame.width))
+            return CGPoint(x: sliderFrame.minX + radius + fraction * span, y: point.y)
+        } else {
+            let thumbHeight = thumbSize?.height ?? min(sliderFrame.width, sliderFrame.height * 0.25)
+            let radius = min(thumbHeight / 2, sliderFrame.height / 2)
+            let span = sliderFrame.height - 2 * radius
+            guard span > 1, sliderFrame.height > 1 else { return point }
+            let fraction = min(1, max(0, (point.y - sliderFrame.minY) / sliderFrame.height))
+            return CGPoint(x: point.x, y: sliderFrame.minY + radius + fraction * span)
+        }
+    }
+
     /// A control as the pill and the agent read it: its role and name.
     static func describe(_ node: HandsNode) -> String {
         let role = node.role.isEmpty ? "the control" : "the \(node.role)"
@@ -322,9 +356,31 @@ extension HandsMacExecutor {
             }
             anchors = [point]
         case "drag":
-            guard let from = mapped(step["from"]), let to = mapped(step["to"]) else {
+            guard var from = mapped(step["from"]), var to = mapped(step["to"]) else {
                 let target = [step["from"], step["to"]].contains { $0 is JSONObject && HandsPointer.coordinates($0) == nil }
                 return Outcome(status: "failed", stop: target ? "not_found" : "out_of_bounds")
+            }
+            // When dragging a slider (by ref/target or starting inside an AXSlider), start on its thumb
+            // and map an endpoint inside the same slider into the thumb's active travel range so aiming
+            // at e.g. 85% lands accurately instead of overshooting.
+            let sliderNode: HandsNode? = {
+                if let target = step["from"] as? JSONObject, HandsPointer.coordinates(target) == nil,
+                   case .node(let node, _) = resolve(target, in: bound), node.role == "slider" {
+                    return node
+                }
+                return Self.onOwner(bound.pid) {
+                    let hit = hitAt(from, pid: bound.pid).node
+                    return hit?.role == "slider" ? hit : nil
+                }
+            }()
+            if let sliderNode, let sliderFrame = sliderNode.frame {
+                let thumb = Self.onOwner(bound.pid) { Self.sliderThumbFrame(of: sliderNode.element, in: sliderFrame) }
+                if let thumb, step["from"] is JSONObject, HandsPointer.coordinates(step["from"]) == nil {
+                    from = CGPoint(x: thumb.midX, y: thumb.midY)
+                }
+                if HandsPointer.coordinates(step["to"]) != nil, sliderFrame.insetBy(dx: -2, dy: -2).contains(to) {
+                    to = Self.sliderInsetPoint(to, sliderFrame: sliderFrame, thumbSize: thumb?.size)
+                }
             }
             anchors = [from, to]
         default:

@@ -539,6 +539,14 @@ enum HandsAX {
     static func walk(_ root: AXUIElement, budget: TimeInterval = 0.25, maxNodes: Int = 4000, strict: Bool = false, includeOffscreen: Bool = false, searchRows: Bool = false,
                      prioritizing focus: AXUIElement? = nil,
                      visit: (HandsNode, _ depth: Int, _ parents: [HandsNode]) -> Bool) -> Bool {
+        let result = walkDetailed(root, budget: budget, maxNodes: maxNodes, strict: strict, includeOffscreen: includeOffscreen,
+                                  searchRows: searchRows, prioritizing: focus, visit: visit)
+        return result.capped || result.unreadable
+    }
+
+    static func walkDetailed(_ root: AXUIElement, budget: TimeInterval = 0.25, maxNodes: Int = 4000, strict: Bool = false, includeOffscreen: Bool = false, searchRows: Bool = false,
+                             prioritizing focus: AXUIElement? = nil,
+                             visit: (HandsNode, _ depth: Int, _ parents: [HandsNode]) -> Bool) -> (capped: Bool, unreadable: Bool) {
         let deadline = Date().addingTimeInterval(budget)
         // Reorder only children already exposed by the window. An incomplete
         // parent chain leaves the normal traversal order intact.
@@ -553,17 +561,18 @@ enum HandsAX {
         }
         var stack: [(AXUIElement, Int, [HandsNode])] = [(root, 0, [])]
         var count = 0
-        var missed = false
+        var unreadable = false
+        var capped = false
         while let (element, depth, parents) = stack.popLast() {
-            if Date() > deadline || count >= maxNodes { return true }
+            if Date() > deadline || count >= maxNodes { return (true, unreadable) }
             count += 1
-            guard var node = node(element, includeOffscreen: includeOffscreen) else { missed = missed || strict; continue }
+            guard var node = node(element, includeOffscreen: includeOffscreen) else { unreadable = unreadable || strict; continue }
             if !node.selected, let parent = parents.last {
                 node.selected = parent.selectedChildren.contains { CFEqual($0, element) }
             }
-            if strict, node.childrenFailed { missed = true }
+            if strict, node.childrenFailed { unreadable = true }
             guard visit(node, depth, parents) else { continue }
-            guard depth < 60 else { missed = missed || (strict && !node.children.isEmpty); continue }
+            guard depth < 60 else { capped = capped || (strict && !node.children.isEmpty); continue }
             let chain = parents + [node]
             var children = node.children
             // A table can expose a visible subset through AXChildren and its full
@@ -572,7 +581,7 @@ enum HandsAX {
                let rows = attribute(element, kAXRowsAttribute) as? [AXUIElement], !rows.isEmpty {
                 var seen = Set(children.prefix(maxNodes).map { HandsRefs.AXElementKey(element: $0) })
                 children += rows.prefix(maxNodes).filter { seen.insert(HandsRefs.AXElementKey(element: $0)).inserted }
-                if rows.count > maxNodes { missed = true }
+                if rows.count > maxNodes { capped = true }
             }
             if depth < path.count, (depth == 0 || CFEqual(path[depth - 1], element)),
                let index = children.firstIndex(where: { CFEqual($0, path[depth]) }), index > 0 {
@@ -581,7 +590,7 @@ enum HandsAX {
             }
             for child in children.reversed() { stack.append((child, depth + 1, chain)) }
         }
-        return missed
+        return (capped, unreadable)
     }
 }
 
@@ -763,10 +772,49 @@ enum HandsWindows {
         // Without Screen Recording, macOS withholds other apps' window titles: then a window elsewhere is
         // listed untitled rather than silently left out.
         // A hidden app's windows are not on another Space: they are hidden, and never offered.
-        return merge(onScreen: onScreen, all: all, titled: CGPreflightScreenCaptureAccess()) { pid in
+        var list = merge(onScreen: onScreen, all: all, titled: CGPreflightScreenCaptureAccess()) { pid in
             guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
             return app.activationPolicy == .regular && !app.isHidden
         }
+        if let modal = focusedModal(in: onScreen), !list.contains(where: { $0.id == modal.id }) {
+            list.insert(modal, at: 0)
+        }
+        return list
+    }
+
+    /// An active app-owned modal or floating panel (such as Finder's Go to Folder box) may sit on a non-zero
+    /// window layer (floating/modal level) while owning keyboard focus. Include it when the frontmost regular
+    /// app exposes it as its focused AXWindow so agents can inspect, fill or dismiss it cleanly.
+    static func focusedModal(in onScreen: [[String: Any]]) -> Info? {
+        guard AXIsProcessTrusted(),
+              let front = NSWorkspace.shared.frontmostApplication,
+              front.activationPolicy == .regular, !front.isHidden else { return nil }
+        let pid = front.processIdentifier
+        guard let focused: (id: CGWindowID, title: String) = HandsMacExecutor.onOwner(pid, {
+            guard let window = HandsAX.focusedWindow(pid: pid),
+                  HandsAX.string(window, kAXRoleAttribute) == "AXWindow",
+                  let id = HandsAX.windowID(window) else { return nil }
+            let title = HandsAX.string(window, kAXTitleAttribute) ?? ""
+            return (id, title)
+        }) else { return nil }
+        if pid == getpid(), !HandsGuard.isOwnAllowed(focused.id) { return nil }
+        return modalInfo(id: focused.id, pid: pid, fallbackTitle: focused.title, in: onScreen)
+    }
+
+    /// Pure row lookup for an active app-owned modal/floating window (layer 0..20), testable without a screen.
+    static func modalInfo(id: CGWindowID, pid: pid_t, fallbackTitle: String = "", in rows: [[String: Any]]) -> Info? {
+        guard let row = rows.first(where: {
+            ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) == id &&
+            ($0[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid
+        }) else { return nil }
+        guard let layer = row[kCGWindowLayer as String] as? Int, (0...20).contains(layer),
+              (row[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return nil }
+        let bounds = (row[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero
+        guard bounds.width > 40, bounds.height > 30 else { return nil }
+        let cgTitle = row[kCGWindowName as String] as? String ?? ""
+        let title = cgTitle.isEmpty ? fallbackTitle : cgTitle
+        guard !isHelper(title: title) else { return nil }
+        return Info(id: id, pid: pid, app: row[kCGWindowOwnerName as String] as? String ?? "", title: title, bounds: bounds, onScreen: true)
     }
 
     /// AppKit's own helper windows for open and save panels ("Save Panel Accessory View"): never a window
@@ -852,8 +900,20 @@ enum HandsWindows {
         if let cached = kindLock.withLock({ kindCache }), cached.key == key, Date().timeIntervalSince(cached.at) < 2 { return cached.kinds }
         var out = [CGWindowID: Kind]()
         for (pid, infos) in asked {
-            let (subroles, sheets) = HandsMacExecutor.onOwner(pid) { (self.subroles(pid), self.sheets(pid)) }
-            for info in infos { out[info.id] = sheets[info.id] != nil ? .sheet : kind(info, subrole: .some(subroles[info.id])) }
+            let (subroles, sheets, focusedID) = HandsMacExecutor.onOwner(pid) {
+                (self.subroles(pid), self.sheets(pid), HandsAX.focusedWindow(pid: pid).flatMap(HandsAX.windowID))
+            }
+            let isFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            for info in infos {
+                if sheets[info.id] != nil {
+                    out[info.id] = .sheet
+                } else if isFront, focusedID == info.id {
+                    // Never drop the frontmost app's currently focused AXWindow (e.g. Finder's Go to Folder).
+                    out[info.id] = .document
+                } else {
+                    out[info.id] = kind(info, subrole: .some(subroles[info.id]))
+                }
+            }
         }
         kindLock.withLock { kindCache = (key, Date(), out) }
         return out
@@ -1031,17 +1091,26 @@ enum HandsWindows {
     }
 
     static func element(for id: CGWindowID, pid: pid_t) -> AXUIElement? {
-        guard let windows = respondingWindows(pid),
-              let first = windows.first(where: { HandsAX.windowID($0) == id }) else { return nil }
-        // Safari includes address suggestion images in AXWindows with
-        // the document's number. An image is never a window to raise.
-        if bundleID(pid) == "com.apple.Safari", HandsAX.string(first, kAXRoleAttribute) == "AXImage" {
-            let documents = windows.filter {
-                HandsAX.windowID($0) == id && HandsAX.string($0, kAXRoleAttribute) == "AXWindow"
-                    && HandsAX.string($0, kAXSubroleAttribute) == "AXStandardWindow" && HandsAX.pid($0) == pid
+        if let windows = respondingWindows(pid),
+           let first = windows.first(where: { HandsAX.windowID($0) == id }) {
+            // Safari includes address suggestion images in AXWindows with
+            // the document's number. An image is never a window to raise.
+            if bundleID(pid) == "com.apple.Safari", HandsAX.string(first, kAXRoleAttribute) == "AXImage" {
+                let documents = windows.filter {
+                    HandsAX.windowID($0) == id && HandsAX.string($0, kAXRoleAttribute) == "AXWindow"
+                        && HandsAX.string($0, kAXSubroleAttribute) == "AXStandardWindow" && HandsAX.pid($0) == pid
+                }
+                return documents.count == 1 ? documents.first : nil
             }
-            return documents.count == 1 ? documents.first : nil
+            return first
         }
-        return first
+        // An active modal/floating panel (such as Finder's Go to Folder box) can be exposed
+        // as AXFocusedWindow without appearing in AXWindows.
+        if let focused = HandsAX.focusedWindow(pid: pid),
+           HandsAX.string(focused, kAXRoleAttribute) == "AXWindow",
+           HandsAX.windowID(focused) == id, HandsAX.pid(focused) == pid {
+            return focused
+        }
+        return nil
     }
 }

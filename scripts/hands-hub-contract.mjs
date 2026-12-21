@@ -235,6 +235,7 @@ try {
   assert.equal(off.body.surfaces.mac.available, false);
   // The built-in guards are reported apart from the person's own lists, so empty lists never read as unguarded.
   assert.equal(off.body.policy.ask_apps, 0);
+  assert.equal(off.body.policy.trust_mode, 'promptless');
   assert.ok(off.body.policy.builtin_guards.hard_stop_apps.password_managers > 0, JSON.stringify(off.body.policy));
   assert.ok(off.body.policy.builtin_guards.ask_first_apps.messaging_and_mail > 0);
   assert.ok(off.body.policy.builtin_guards.ask_first_apps.terminals > 0);
@@ -584,9 +585,26 @@ try {
   assert.equal(inventory.targets.find((t) => t.id === 'window:41').parked, 'space');
   assert.deepEqual(inventory.surfaces.mac.desktop, { visible: 1, borrowed: 1, tucked: 2, other_space: 1 });
   assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.surfaces.mac.desktop, inventory.surfaces.mac.desktop);
+  // Default trust_mode is promptless: built-in ask-first apps and submit words run without routine prompts,
+  // while hard stops (secure_field, deny_apps) and explicit user ask_apps stay enforced.
+  const promptlessTerminal = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Terminal' }]));
+  assert.equal(promptlessTerminal.body.verdict, 'runnable', JSON.stringify(promptlessTerminal.body));
+  const promptlessMenu = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'menu', path: ['Format', 'Make Plain Text'] }]));
+  assert.equal(promptlessMenu.body.verdict, 'runnable', JSON.stringify(promptlessMenu.body));
+  assert.equal(promptlessMenu.body.steps[0].tier, 'write');
+  // confirm_risky: benign menus are write/runnable; destructive menus and ask-first apps need a decision.
+  writePolicy({ enabled: true, trust_mode: 'confirm_risky' });
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.policy.trust_mode, 'confirm_risky');
+  const riskyBenign = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'menu', path: ['Format', 'Make Plain Text'] }]));
+  assert.equal(riskyBenign.body.verdict, 'runnable', JSON.stringify(riskyBenign.body));
+  assert.equal(riskyBenign.body.steps[0].tier, 'write');
+  const riskyDelete = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'menu', path: ['File', 'Delete'] }]));
+  assert.equal(riskyDelete.body.verdict, 'needs_decision', JSON.stringify(riskyDelete.body));
+  assert.equal(riskyDelete.body.steps[0].tier, 'submit');
   const guarded = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Terminal' }]));
   assert.equal(guarded.body.verdict, 'needs_decision');
   assert.match(guarded.body.steps[0].app_approval, /Terminal/);
+  writePolicy({ enabled: true });
   const oversized = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'wait', ms: 1 }], { intent: 'x'.repeat(61) }));
   assert.equal(oversized.status, 400);
   const listed = await mcp(async (c) => c.listTools());
@@ -609,7 +627,7 @@ try {
     assert.equal(again.body.status, 'unconfirmed');
     assert.equal(mac.runs, count + 1);
   }
-  for (const extra of [{ finish: 'none' }, { finish: 'look', finish_find: '   ' }, { finish: 'look', target: 'tab:1' }]) {
+  for (const extra of [{ finish: 'none' }, { finish: 'look', finish_find: '   ' }, { finish: 'look', target: 'tab:1' }, { finish: 'look', finish_find: undefined, finish_match: 'word' }]) {
     const bad = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'wait', ms: 1 }], { finish_find: 'order', ...extra }));
     assert.equal(bad.status, 400);
   }
@@ -619,14 +637,15 @@ try {
     const report = { returned, context: 'Matching order', ...(!returned && { return_reason: 'Another window took focus.' }) };
     mac.receipt = { effect: 'confirmed', evidence, report };
     const plan = desktop([{ do: 'key', key }], {
-      mode: 'run', request_id: 'r-' + evidence, finish: 'look', finish_find: 'order',
+      mode: 'run', request_id: 'r-' + evidence, finish: 'look', finish_find: 'order', finish_match: 'word',
     });
     const count = mac.runs;
     const run = await api('POST', '/v1/hands/plans?wait=1', tokens.run, plan);
     assert.equal(run.body.status, 'done', JSON.stringify(run.body));
     assert.equal(mac.lastRun.finish_find, 'order');
+    assert.equal(mac.lastRun.finish_match, 'word');
     assert.equal(run.body.steps[0].evidence, evidence);
-    const replay = await api('POST', '/v1/hands/plans?wait=1', tokens.run, { ...plan, finish_find: 'other' });
+    const replay = await api('POST', '/v1/hands/plans?wait=1', tokens.run, { ...plan, finish_find: 'other', finish_match: 'regex' });
     assert.equal(replay.body.note, 'finish_ignored_on_replay');
     const saved = await api('GET', '/v1/hands/plans/' + run.body.plan_id, tokens.read);
     for (const { body } of [run, replay, saved]) {
@@ -654,6 +673,7 @@ try {
   assert.equal(refused.body.ok, false);
   assert.equal(mac.runs, beforePassword);
   const menu = [{ do: 'menu', path: ['Format', 'Make Plain Text'] }];
+  writePolicy({ enabled: true, trust_mode: 'strict' });
   const menuPreview = await api('POST', '/v1/hands/plans', tokens.run, desktop(menu));
   assert.equal(menuPreview.body.verdict, 'needs_decision', JSON.stringify(menuPreview.body));
   assert.equal(menuPreview.body.steps[0].tier, 'submit');
@@ -770,6 +790,7 @@ try {
     steps: [{ do: 'open', url: `${ORIGIN}/next` }, { do: 'press', target: { role: 'button', name: 'Nowhere' } }] });
   assert.equal(brought.body.verdict, 'runnable', JSON.stringify(brought.body));
   assert.deepEqual(brought.body.missing_steps, [2]);
+  writePolicy({ enabled: true, trust_mode: 'confirm_risky' });
   const enterTab = await api('POST', '/v1/hands/plans', tokens.run, { intent: 'Send it', mode: 'preview', target: 'tab:7', steps: [{ do: 'key', key: 'Enter' }] });
   assert.equal(enterTab.body.steps[0].tier, 'submit', JSON.stringify(enterTab.body));
   assert.equal(enterTab.body.verdict, 'needs_decision');
@@ -782,6 +803,7 @@ try {
   const chordMac = await api('POST', '/v1/hands/plans', tokens.run, desktop(chords.map((key) => ({ do: 'key', key }))));
   assert.deepEqual(chordMac.body.steps.map((s) => s.tier), chords.map(() => 'submit'), JSON.stringify(chordMac.body));
   assert.equal(chordMac.body.verdict, 'needs_decision');
+  writePolicy({ enabled: true });
   for (const target of ['mac', 'tab:7']) {
     const keys = ['Meta+S', 'Meta+s', 'Shift+Meta+s', 'Meta+Z', 'Meta+Shift+Z', 'Meta+Q'];
     const preview = await api('POST', '/v1/hands/plans', tokens.run, desktop(keys.map((key) => ({ do: 'key', key })), { target }));

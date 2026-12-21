@@ -349,7 +349,11 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
             guard let self else { return }
             let done = DispatchSemaphore(value: 0)
             Task.detached {
-                _ = await self.post(route, body)
+                for attempt in 0..<3 {
+                    if await self.post(route, body) { break }
+                    guard attempt < 2, self.isRunning else { break }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
                 done.signal()
             }
             _ = done.wait(timeout: .now() + 10)

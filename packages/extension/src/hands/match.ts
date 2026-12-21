@@ -155,6 +155,14 @@ export function textMatches(have: string, want: string, mode: Match = 'contains'
   const h = normalizeText(have);
   const w = normalizeText(want);
   if (mode === 'exact') return h === w;
+  if (mode === 'word') {
+    if (!w) return false;
+    const isWordChar = (ch: string | undefined) => Boolean(ch && /[\p{L}\p{N}]/u.test(ch));
+    for (let at = h.indexOf(w); at >= 0; at = h.indexOf(w, at + 1)) {
+      if (!isWordChar(h[at - 1]) && !isWordChar(h[at + w.length])) return true;
+    }
+    return false;
+  }
   if (mode === 'number') {
     const wanted = wantedNumber(w);
     return wanted !== undefined && numbersIn(h).some((n) => n.digits === wanted);
