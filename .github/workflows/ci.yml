@@ -19,7 +19,17 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: xvfb-run -a --server-args="-screen 0 1440x900x24" npm run test:e2e
 
-  mac-app:
+  mac:
+    name: mac-${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [silent, lab]
+    # CI itself enables VisibleScreenTests. Use the same expression and complementary
+    # selectors so new suites default to silent and no test runs in both jobs.
+    env:
+      FILE_SUITE: HandsFileTests
+      LAB_SUITES: 'HandsTests|HandsBrowserInputTests|HandsCalculatorTests|HandsSessionTests|SetupTests|InboxSplitInspectorTests|MacDesignProofTests|StudioTests|SendPopoverTests'
     runs-on: macos-15
     timeout-minutes: 20
     defaults:
@@ -36,22 +46,47 @@ jobs:
           cache: npm
       - run: npm ci
         working-directory: .
-      - run: npm run build:mcp && npm run build:extension
+      - run: npm run build:mcp
+        working-directory: .
+      - run: npm run build:extension
+        if: matrix.suite == 'lab'
         working-directory: .
       - run: npx playwright install chromium
+        if: matrix.suite == 'lab'
         working-directory: .
       - run: swift build
+      # DevCopyTests on the silent runner launches this exact binary.
       - run: swift build -c release
-      # One test at a time: CI's few cores leave many tests queued for the main thread at once, and a time
-      # limit counts that wait too. Serially, each limit measures only its own test.
+        if: matrix.suite == 'silent'
       - run: mkdir -p "$RUNNER_TEMP/bar-proofs" "$RUNNER_TEMP/inbox-proofs"
-      - run: swift test --no-parallel
+        if: matrix.suite == 'lab'
+      # Serialize within each runner so time limits don't include other main-thread tests.
+      - name: Run Swift tests
+        shell: bash
+        run: |
+          run_tests() {
+            swift test --no-parallel "$@" 2>&1 | tee "$RUNNER_TEMP/tests.log" || return 1
+            local summary
+            summary=$(grep 'Test run with .* passed' "$RUNNER_TEMP/tests.log" | tail -1) || return 1
+            echo "$summary" >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::$summary"
+          }
+          if [[ "${{ matrix.suite }}" == silent ]]; then
+            run_tests --skip "$FILE_SUITE|$LAB_SUITES"
+          else
+            # Both suites require a fresh Calculator. Run the file scenarios first,
+            # with a browser suite between their quit and the Calculator launch.
+            status=0
+            run_tests --filter "$FILE_SUITE" || status=1
+            run_tests --filter "$LAB_SUITES" || status=1
+            exit "$status"
+          fi
         env:
           FOVEO_INBOX_PROOFS: ${{ runner.temp }}/inbox-proofs
           FOVEO_BAR_PROOFS: ${{ runner.temp }}/bar-proofs
       # Only the rendered test bar. No desktop screenshots or application data.
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.suite == 'lab'
         with:
           name: hands-bar
           path: ${{ runner.temp }}/bar-proofs/*unconfirmed-*.png
@@ -59,7 +94,7 @@ jobs:
           if-no-files-found: warn
       # Render only the test Inbox cards with temporary settings.
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.suite == 'lab'
         with:
           name: browser-inbox
           path: ${{ runner.temp }}/inbox-proofs/browser-*.png

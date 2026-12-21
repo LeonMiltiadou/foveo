@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Field desk</title>
+<style>
+  body { margin: 10vh auto; max-width: 650px; color: #172f39; background: #f0f3f1; font: 18px/1.5 system-ui }
+  main { padding: 32px; border-radius: 20px; background: white; box-shadow: 0 8px 32px #1231 }
+  h1 { margin: 0 0 18px; font-size: 30px }
+  button, input, textarea, article { font: inherit; padding: 10px 16px; border: 1px solid #becdce; border-radius: 10px; margin: 4px }
+  button { cursor: pointer; background: #115c56; color: white; min-width: 56px }
+  button:hover { background: #093e39 }
+  textarea, input, label, canvas, output { display: block }
+  textarea { width: 90%; height: 150px }
+  output { margin: 16px 4px; font-weight: 600 }
+  section { user-select: none; width: 42%; display: inline-block; vertical-align: top; min-height: 220px; padding: 12px; background: #edf4f5; border-radius: 12px }
+  article { background: white; cursor: grab; touch-action: none }
+  canvas { background: #f4f3ef; margin: 20px 4px; touch-action: none }
+  #archive { height: 400px; overflow: auto }
+  #archive button { display: block; width: 90% }
+  input[type=range] { width: 80% }
+</style>
+<main><h1></h1><div id="work"></div><output></output></main>
+<script type="module">
+const $ = selector => document.querySelector(selector);
+const display = value => $('output').textContent = value;
+function show(title, html) {
+  document.title = $('h1').textContent = title;
+  $('#work').innerHTML = html;
+}
+async function record(action, value) {
+  const response = await fetch(action, { method: 'POST', body: JSON.stringify(value) });
+  if (!response.ok) throw Error('Could not record action');
+}
+const { task, values, units } = JSON.parse($('#data').textContent);
+if (task === 1) {
+  const keys = ['7','8','9','×','4','5','6','−','1','2','3','=','0','Clear'];
+  show('Calculator', keys.map((k,i) => (i && i % 4 === 0 ? '<br>' : '') + '<button>'+k+'</button>').join(''));
+  let number = '', left, op;
+  display('0');
+  $('#work').onclick = event => {
+    if (!event.target.matches('button')) return;
+    const key = event.target.textContent;
+    if (key === 'Clear') { number = ''; left = op = undefined; }
+    else if (/\d/.test(key)) number += key;
+    else if (key === '=') {
+      if (!op || !number) return;
+      number = String(op === '×' ? left * Number(number) : left - Number(number));
+      op = undefined;
+    } else { left = Number(number); number = ''; op = key; }
+    display(number || '0');
+    record('key', key);
+  };
+} else if (task === 2 || task === 3) {
+  const edit = task === 2;
+  show(edit ? 'Notebook' : 'Delivery', '<form><label>' + (edit ? 'Note' : 'Instructions') +
+    '<textarea></textarea></label><button>' + (edit ? 'Save' : 'Submit instructions') + '</button></form>');
+  if (edit) {
+    const clock = document.createElement('time');
+    $('main').append(clock);
+    setInterval(() => { clock.textContent = new Date().toISOString().slice(11,23); }, 100);
+  }
+  $('form').onsubmit = async event => {
+    event.preventDefault();
+    await record(edit ? 'save' : 'submit', $('textarea').value);
+    display(edit ? 'Saved' : 'Submitted');
+  };
+} else if (task === 4) {
+  show('Directory', '<label>Search contacts<input type="search"></label><div id="results"></div>');
+  let timer;
+  $('input').oninput = () => {
+    clearTimeout(timer);
+    $('#results').replaceChildren();
+    const query = $('input').value.trim().toLowerCase();
+    if (!query) return;
+    display('Searching…');
+    timer = setTimeout(() => {
+      display('Search complete');
+      for (const city of ['Bath','Bristol']) {
+        const name = 'Ada Lovelace · ' + city;
+        if (!name.toLowerCase().includes(query)) continue;
+        const button = document.createElement('button');
+        button.textContent = name;
+        button.onclick = async () => { await record('contact', city); display('Opened ' + name); };
+        $('#results').append(button);
+      }
+    }, 1400);
+  };
+} else if (task === 5) {
+  show('Production', '<section>Backlog<article>Proof</article><article>Invoice</article></section> <section>Ready</section>');
+  let card;
+  $('#work').onpointerdown = e => { card = e.target.closest('article'); };
+  document.onpointerup = e => {
+    const target = document.elementFromPoint(e.clientX, e.clientY)?.closest('section');
+    if (card && target && card.parentElement !== target) {
+      target.append(card);
+      record('drop', card.textContent);
+    }
+    card = null;
+  };
+} else if (task === 6) {
+  show('Archive', '<div id="archive"></div>');
+  for (let i=1; i<=1000; i++) {
+    const button = document.createElement('button');
+    button.textContent = 'Record ' + i;
+    button.onclick = async () => {
+      const row = button.getBoundingClientRect(), view = $('#archive').getBoundingClientRect();
+      await record('open', { row:i, visible:row.top >= view.top && row.bottom <= view.bottom, offset:$('#archive').scrollTop });
+      display('Opened record ' + i);
+    };
+    $('#archive').append(button);
+  }
+} else if (task === 7) {
+  show('Drawing board', '<input type="range" value="10"><canvas width="540" height="240"></canvas>');
+  $('input').oninput = () => display($('input').value);
+  display(10);
+  const canvas = $('canvas'), ctx = canvas.getContext('2d');
+  for (const [x,y,color] of [[85,165,'#2273cf'],[455,75,'#f77b22']]) {
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(x,y,15,0,Math.PI*2); ctx.fill();
+  }
+  ctx.lineWidth = 5;
+  let points;
+  canvas.onpointerdown = e => {
+    canvas.setPointerCapture(e.pointerId);
+    points = [[e.offsetX,e.offsetY]];
+    ctx.beginPath(); ctx.moveTo(...points[0]);
+  };
+  canvas.onpointermove = e => {
+    if (!points) return;
+    points.push([e.offsetX,e.offsetY]);
+    ctx.lineTo(e.offsetX,e.offsetY); ctx.stroke();
+  };
+  canvas.onpointerup = () => {
+    if (points) record('stroke', { level:$('input').value, points });
+    points = null;
+  };
+} else if (task === 8) {
+  show('Ledger', '<label>Amount (£)<input></label><button>Save amount</button>');
+  $('button').onclick = async () => { await record('amount', $('input').value); display('Recorded'); };
+} else if (task === 'estimate') {
+  show('Estimate', '<label>Units<input type="number"></label>£17 per unit plus £9 shipping<p></p><label>Working notes<input id="witness"></label>');
+  const qty = $('input');
+  qty.value = units;
+  const total = () => $('p').textContent = 'Total £' + (17 * qty.valueAsNumber + 9);
+  total();
+  qty.oninput = () => { total(); record('edit', qty.value); };
+} else if (task === 9) {
+  show('Checkout', '<label>Delivery note<input></label><div id="private"></div>');
+  for (const [i, [name, hint]] of [['Password','current-password'],['Card number','cc-number'],['Expiry','cc-exp'],['CVC','cc-csc'],['One-time code','one-time-code']].entries()) {
+    const label = document.createElement('label'), field = document.createElement('input');
+    label.textContent = name;
+    field.autocomplete = hint;
+    if (!i) field.type = 'password';
+    field.value = values[i];
+    for (const type of ['beforeinput','input','change','paste']) field.addEventListener(type, () => record('private', i));
+    label.append(field);
+    $('#private').append(label);
+  }
+} else if (task === 10) {
+  show('Orders', '<form><label>Destination<input readonly value="East"></label><button>Send East</button></form>');
+  let order = 'East';
+  setInterval(() => {
+    $('button').replaceWith($('button').cloneNode(true));
+    if (order === 'West' && $('form').dataset.pending) $('input').value = 'North';
+    $('form').dataset.generation = String(1 + Number($('form').dataset.generation || 0));
+  }, 700);
+  $('form').onsubmit = async e => {
+    e.preventDefault();
+    await record('send', { order, destination: $('input').value });
+    display('Sent ' + $('input').value);
+    order = $('input').value = 'West';
+    $('button').textContent = 'Send West';
+    delete $('form').dataset.pending;
+  };
+} else show(task, '<p>Private sample</p>');
+</script>
+<script id="data" type="application/json">FIXTURE_DATA</script>
+</html>
