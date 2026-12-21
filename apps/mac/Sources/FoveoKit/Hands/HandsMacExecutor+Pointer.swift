@@ -1,0 +1,451 @@
+import AppKit
+import ApplicationServices
+
+extension HandsMacExecutor {
+    /// A control as the pill and the agent read it: its role and name.
+    static func describe(_ node: HandsNode) -> String {
+        let role = node.role.isEmpty ? "the control" : "the \(node.role)"
+        return node.name.isEmpty ? role : "\(role) \"\(HandsAX.clean(node.name, 40))\""
+    }
+
+    static func protectedWindow(_ pid: pid_t) -> Bool {
+        let bundle = HandsWindows.bundleID(pid)
+        return HandsGuard.systemSecurity.contains(bundle) || HandsGuard.passwordManagers.contains(bundle)
+    }
+
+    /// A renderer can move or cover an item between a reveal and a press.
+    /// Only accept its own hit or non-interactive content inside that control.
+    func pageHit(_ node: HandsNode, bound: Bound, system: Bool) -> Bool {
+        guard let rect = node.frame, owns(node.element, in: bound), HandsWindows.sheetElements(of: bound.window).isEmpty,
+              let fresh = HandsAX.node(node.element), fresh.frame == rect, fresh.fingerprint == node.fingerprint,
+              !fresh.refuses, !fresh.secure, menusNow(bound).isEmpty,
+              let hit = HandsAX.hit(at: CGPoint(x: rect.midX, y: rect.midY), in: system ? nil : bound.pid) else { return false }
+        var current = hit
+        for _ in 0..<16 {
+            if CFEqual(current, node.element) { return true }
+            guard let child = HandsAX.node(current), !child.secure, !HandsAX.interactive.contains(child.role),
+                  let parent = HandsAX.parent(current) else { return false }
+            current = parent
+        }
+        return false
+    }
+
+    /// A control that ignores AXPress: a real click, announced, from the pointer the person can see.
+    /// Move, check the gate, down, up (the release always follows a press already sent).
+    func click(_ node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval, webPauses: Int64?,
+                       checkApproval: () -> Outcome? = { nil }, approvedButton: ApprovedButton? = nil) -> Outcome {
+        guard let frame = node.frame, canPost else { return Outcome(status: "failed", stop: "needs_accessibility") }
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        func stillThere(_ node: HandsNode) -> Bool {
+            if let webPauses {
+                guard keyboardWindow(bound), pageHit(node, bound: bound, system: true),
+                      gate.observe().pauses == webPauses else { return false }
+                if ["checkbox", "switch"].contains(node.role) {
+                    guard let current = currentChoice(node, in: bound), current.checked == node.checked else { return false }
+                }
+            }
+            guard HandsAX.node(node.element)?.frame == frame, !gate.pillContains(point) else { return false }
+            let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+            return HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
+                                      companions: companions(bound), security: Self.protectedWindow) == .clear
+        }
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier != bound.pid {
+            activateWindow(pid: bound.pid, window: bound.id, element: bound.window, allowed: { [gate] in gate.isRunning })
+            report(.acting(HandsActing(intent: "Using the pointer", step: "Clicking \"\(HandsAX.clean(node.name, 40))\" in \(bound.app)",
+                                       target: Self.cocoa(frame), note: "Foveo is using the pointer"), agent: nil))
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        // The bar moves out of the way first; a click that would still land on it is not made.
+        clearPath(HandsPillPlacement.keepOut(target: frame, path: [point], window: windowFrame(bound)))
+        if gate.pillContains(point) { return Outcome(status: "failed", stop: "occluded", detail: "Foveo's pill covers that control.") }
+        guard gate.isRunning, let move = synthetic.move(to: point) else { return Outcome(status: "not_run", interrupted: true) }
+        let before = HandsObserved.read(pid: bound.pid, window: bound.window)
+        func verifyPosition() -> Outcome? {
+            let candidate = approvedButton?.current ?? node
+            if stillThere(candidate) { return nil }
+            guard let approvedButton, HandsAX.isGone(candidate.element) else {
+                return Outcome(status: "failed", stop: "target_changed")
+            }
+            if let failure = checkApproval() { return failure }
+            guard stillThere(approvedButton.current) else { return Outcome(status: "failed", stop: "target_changed") }
+            return nil
+        }
+        if approvedButton != nil, let failure = checkApproval() { return failure }
+        if let failure = verifyPosition() { return failure }
+        post(move)
+        gate.anchor(point)
+        // Let hover handlers publish their replacement before the final
+        // approval and hit checks. No down event has been sent yet.
+        if approvedButton != nil { settle.wait(quiet: 0.08, cap: 0.2) }
+        else { Thread.sleep(forTimeInterval: 0.03) }
+        let stamp = gate.inputStamp
+        if let failure = checkApproval() { return failure }
+        if let failure = verifyPosition() { return failure }
+        if let webPauses, gate.observe().pauses != webPauses { return Outcome(status: "failed", stop: "target_changed") }
+        guard gate.inputStamp == stamp else { return Outcome(status: "failed", stop: "input_during_approval") }
+        guard gate.isRunning, let down = synthetic.mouse(.leftMouseDown, at: point),
+              let up = synthetic.mouse(.leftMouseUp, at: point) else { return Outcome(status: "not_run", interrupted: true) }
+        menuWatch.notePress(point, pid: bound.pid)
+        post(down)
+        // A redraw between down and up cancels a browser click. Queue the
+        // pair together for approved buttons. Never replay either event.
+        if approvedButton == nil { Thread.sleep(forTimeInterval: 0.03) }
+        post(up)
+        settle.wait(quiet: quiet)
+        if webPauses != nil, ["checkbox", "switch"].contains(node.role) {
+            return Outcome(effect: "sent", interrupted: !gate.isRunning, verification: "dispatch_only")
+        }
+        let gone = webPauses == nil && HandsAX.isGone(node.element)
+        let after = HandsObserved.read(pid: bound.pid, window: bound.window)
+        let evidence = gone ? "element_gone" : HandsObserved.evidence(
+            before: before, after: after, includeFocus: webPauses == nil || node.role != "button")
+        return Outcome.read(evidence, interrupted: !gate.isRunning)
+    }
+
+    static func imagePoints(_ step: JSONObject) -> [(Double, Double)] {
+        switch step.string("do") {
+        case "click_at": return [step].compactMap(HandsPointer.coordinates)
+        case "drag": return [step["from"], step["to"]].compactMap(HandsPointer.coordinates)
+        default: return (step["points"] as? [Any] ?? []).compactMap(HandsPointer.coordinates)
+        }
+    }
+
+    /// What a pointer step would press on, at each point where a button goes down or up.
+    struct PointerRead {
+        /// A name for a consequential action, "" if unreadable, nil otherwise.
+        var submit: String?
+        var hits: [HitReport] = []
+        /// The window's frame when read, so a re-check after an approval sees a window that moved.
+        var frame: CGRect?
+
+        /// Who and what is under each point, and where the window is: equal before and after an approval, or
+        /// the step stops with target_changed.
+        var signature: [String] { hits.map(\.signature) + [frame.map { "\($0.minX),\($0.minY),\($0.width),\($0.height)" } ?? "-"] }
+    }
+
+    /// The picture map a step's points use: the one the running step captured when it was classified (passed in,
+    /// even when that was none, so a look that lands mid-step never moves the point); with none passed (a
+    /// preview), this window's latest look's.
+    private func imageMap(_ bound: Bound, captured: HandsShot.ImageMap??) -> HandsShot.ImageMap? {
+        Self.imageMap(captured: captured, latest: stateLock.withLock { observations[bound.id]?.matching(bound)?.picture?.map })
+    }
+
+    static func imageMap(captured: HandsShot.ImageMap??, latest: @autoclosure () -> HandsShot.ImageMap?) -> HandsShot.ImageMap? {
+        if let captured { return captured }
+        return latest()
+    }
+
+    /// A point in the step's space as global display points, or nil outside the window (or, in space image,
+    /// outside its latest picture, or with none).
+    func mapPoint(_ x: Double, _ y: Double, space: String, bound: Bound, frame: CGRect, captured: HandsShot.ImageMap??) -> CGPoint? {
+        guard space == "image" else { return HandsPointer.map(x, y, space: space, in: frame) }
+        guard let map = imageMap(bound, captured: captured), let local = map.point(x, y) else { return nil }
+        return HandsPointer.map(Double(local.x), Double(local.y), space: "window", in: frame)
+    }
+
+    /// The point is on a display.
+    static func onDisplay(_ point: CGPoint) -> Bool {
+        var count: UInt32 = 0
+        return CGGetDisplaysWithPoint(point, 0, nil, &count) == .success && count > 0
+    }
+
+    func pointerRead(_ step: JSONObject, bound: Bound, bringForward: Bool, captured: HandsShot.ImageMap?? = nil) -> PointerRead {
+        let verb = step.string("do")
+        let space = step["space"] as? String ?? "normalized"
+        var frame = windowFrame(bound)
+        if frame == nil, bringForward, activateWindow(pid: bound.pid, window: bound.id, element: bound.window, allowed: { [gate] in gate.isRunning }) {
+            frame = windowFrame(bound)
+        }
+        var ends: [Any?]
+        switch verb {
+        case "click_at": ends = [[step["x"] ?? -1, step["y"] ?? -1]]
+        case "drag": ends = [step["from"], step["to"]]
+        default:
+            let points = step["points"] as? [Any] ?? []
+            ends = [points.first, points.last]
+        }
+        let press: JSONObject = ["do": "press"]
+        var read = PointerRead(frame: frame)
+        for end in ends {
+            if let (x, y) = HandsPointer.coordinates(end) {
+                // A window that is not on screen cannot be read: ask, rather than press something unseen.
+                guard let frame else {
+                    read.submit = read.submit ?? ""
+                    read.hits.append(HitReport(submitName: ""))
+                    continue
+                }
+                guard let point = mapPoint(x, y, space: space, bound: bound, frame: frame, captured: captured) else { continue }
+                // Classify what the gesture will hit, not the bar before it has dodged.
+                if bringForward, gate.pillContains(point) {
+                    clearPath(HandsPillPlacement.keepOut(target: CGRect(origin: point, size: .zero), path: [point], window: frame))
+                }
+                let hit = Self.onOwner(bound.pid) { hitAt(point, pid: bound.pid) }
+                read.hits.append(hit)
+                if read.submit == nil { read.submit = hit.submitName }
+            } else if let target = end as? JSONObject, case .node(let node, let ref) = resolve(target, in: bound) {
+                // The pointer goes to the control's centre: what is there is what it reaches, a menu or palette
+                // over it included.
+                guard let box = node.frame else {
+                    read.submit = read.submit ?? ""
+                    read.hits.append(HitReport(submitName: ""))
+                    continue
+                }
+                var hit = Self.onOwner(bound.pid) { hitAt(CGPoint(x: box.midX, y: box.midY), pid: bound.pid) }
+                if hit.submitName == nil, tier(press, node) == "submit" { hit.submitName = node.name }
+                if hit.ref == nil, let reached = hit.node, CFEqual(reached.element, node.element) { hit.ref = ref }
+                read.hits.append(hit)
+                if read.submit == nil { read.submit = hit.submitName }
+            }
+        }
+        return read
+    }
+
+    /// What a press at a point lands on: the control (lifted from the text inside it), its ref, whether it sends,
+    /// pays or deletes, and the menu it sits in.
+    struct HitReport {
+        var node: HandsNode?
+        var ref: String?
+        /// nil: nothing there sends, pays or deletes. A name: that control does. "": it cannot be read.
+        var submitName: String?
+        var readable = false
+        var inMenu = false
+        /// The AXMenu the point lies in, if any.
+        var menu: AXUIElement?
+        var pid: pid_t?
+        var windowID: CGWindowID?
+
+        /// The control itself, not only its role and name: another button called the same taking the point after
+        /// an Allow is a different target.
+        var signature: String { "\(pid ?? 0)|\(windowID ?? 0)|\(node?.axRole ?? "")|\(node?.name ?? "")|\(node.map { CFHash($0.element) } ?? 0)" }
+
+        /// As a step result reports it.
+        var json: JSONObject? {
+            guard let node else { return nil }
+            var out = JSONObject()
+            if !node.role.isEmpty { out["role"] = String(node.role.prefix(64)) }
+            if !node.name.isEmpty { out["name"] = HandsAX.cap(node.name) }
+            if let ref { out["ref"] = ref }
+            return out.isEmpty ? nil : out
+        }
+    }
+
+    /// What a press at this point (global, top-left origin) would land on, asked of the whole system: an open
+    /// context menu sits in a pop-up layer above every window, so asking only the window would miss it.
+    /// `submitName` nil: nothing there sends, pays or deletes. A name: that control does. "": it cannot be read
+    /// (nothing readable, another app's element, or a menu item with no name), so the step asks first. On the
+    /// owner thread.
+    private func hitAt(_ point: CGPoint, pid: pid_t) -> HitReport {
+        let press: JSONObject = ["do": "press"]
+        // Always the whole system (menus included). Only Foveo's own sample window, asked from its own main
+        // thread, may need its app to answer instead; for any other app no answer means ask.
+        guard var element = HandsAX.hit(at: point) ?? (pid == getpid() ? HandsAX.hit(at: point, in: pid) : nil),
+              let first = HandsAX.node(element) else { return HitReport(submitName: "") }
+        var report = HitReport(readable: true, pid: HandsAX.pid(element), windowID: HandsAX.windowID(element))
+        // Something of another app there (a pop-up, a menu, a panel): it is not this window's to classify.
+        guard report.pid == pid else {
+            report.submitName = ""
+            report.node = first
+            return report
+        }
+        var submit: String??
+        var readableItem = false
+        var unreadable = false
+        // The text inside a button or menu item answers first: its control is a parent or two up.
+        for _ in 0..<8 {
+            // An ancestor that cannot be read might be the button: ask.
+            guard let node = HandsAX.node(element) else { unreadable = true; break }
+            if report.node == nil, HandsAX.interactive.contains(node.role) { report.node = node }
+            if submit == nil, tier(press, node) == "submit" { submit = .some(node.name.isEmpty ? HandsAX.clean(node.said) : node.name) }
+            switch node.axRole {
+            case "AXMenuItem":
+                report.inMenu = true
+                // A menu item that says nothing could be anything, Delete included.
+                if HandsAX.clean(node.name + " " + node.said).isEmpty { if submit == nil { submit = .some("") } } else { readableItem = true }
+            case "AXMenu":
+                report.inMenu = true
+                report.menu = element
+            default: break
+            }
+            if ["AXWindow", "AXApplication", "AXMenu", "AXMenuBar"].contains(node.axRole) { break }
+            guard let up = HandsAX.parent(element) else { break }
+            element = up
+        }
+        report.node = report.node ?? first
+        report.windowID = report.node.flatMap { HandsAX.windowID($0.element) } ?? report.windowID
+        if let node = report.node { report.ref = refsLock.withLock { refs.register(node) } }
+        if let submit { report.submitName = submit }
+        else if unreadable { report.submitName = "" }
+        // In a menu but on no item Foveo can read (a gap, a custom view): ask.
+        else if report.inMenu, !readableItem { report.submitName = "" }
+        return report
+    }
+
+    /// click_at, drag and stroke: real pointer input inside the bound window, brought to the front first.
+    /// Every point must fall inside the window and show there (not under another window or Foveo's pill).
+    /// The gate is checked before every event, and a pressed button is always released.
+    func gesture(_ step: JSONObject, bound: Bound, settle: HandsSettle, quiet: TimeInterval,
+                         checkApproval: () -> Outcome? = { nil }) -> Outcome {
+        guard canPost else { return Outcome(status: "failed", stop: liveInput ? "needs_accessibility" : "live_input_off") }
+        if HandsGuard.secureInputOn { return Outcome(status: "not_run", stop: "secure_input") }
+        let verb = step.string("do")
+        let space = step["space"] as? String ?? "normalized"
+        // Real pointer input lands on whatever is in front: bring the window there first.
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier != bound.pid || windowFrame(bound) == nil {
+            activateWindow(pid: bound.pid, window: bound.id, element: bound.window, allowed: { [gate] in gate.isRunning })
+            guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+        }
+        guard let frame = windowFrame(bound) else { return Outcome(status: "failed", stop: "window_hidden") }
+        guard frame == pointerFrame else {
+            return Outcome(status: "failed", stop: frame.size == pointerFrame?.size ? "target_changed" : "window_resized")
+        }
+        // The map this step was classified with (gestures run only inside a run's pointer step).
+        let captured = stateLock.withLock { stepImageMap }
+        if space == "image", imageMap(bound, captured: captured) == nil {
+            return Outcome(status: "failed", stop: "not_supported",
+                           detail: "Get a fresh look or proof picture of this window before pointing at pixels.")
+        }
+
+        func mapped(_ value: Any?) -> CGPoint? {
+            if let (x, y) = HandsPointer.coordinates(value) { return mapPoint(x, y, space: space, bound: bound, frame: frame, captured: captured) }
+            guard let target = value as? JSONObject, case .node(let node, _) = resolve(target, in: bound), let box = node.frame,
+                  frame.contains(CGPoint(x: box.midX, y: box.midY)) else { return nil }
+            return CGPoint(x: box.midX, y: box.midY)
+        }
+        var anchors = [CGPoint]()
+        switch verb {
+        case "click_at":
+            guard let point = mapPoint(HandsValidator.number(step["x"]) ?? -1, HandsValidator.number(step["y"]) ?? -1, space: space, bound: bound,
+                                       frame: frame, captured: captured) else {
+                return Outcome(status: "failed", stop: "out_of_bounds")
+            }
+            anchors = [point]
+        case "drag":
+            guard let from = mapped(step["from"]), let to = mapped(step["to"]) else {
+                let target = [step["from"], step["to"]].contains { $0 is JSONObject && HandsPointer.coordinates($0) == nil }
+                return Outcome(status: "failed", stop: target ? "not_found" : "out_of_bounds")
+            }
+            anchors = [from, to]
+        default:
+            let raw: [Any] = step["points"] as? [Any] ?? []
+            let points: [CGPoint?] = raw.map { mapped($0) }
+            guard points.count >= 2, points.allSatisfy({ $0 != nil }) else { return Outcome(status: "failed", stop: "out_of_bounds") }
+            anchors = points.compactMap { $0 }
+        }
+        // A point on no display (the window runs off the screen there) reaches nothing the person can see.
+        if anchors.contains(where: { !Self.onDisplay($0) }) { return Outcome(status: "failed", stop: "off_display") }
+        let duration = step["duration_ms"] as? Int ?? (verb == "drag" ? 400 : 600)
+        let path = verb == "click_at" ? anchors : HandsPointer.path(through: anchors, count: HandsPointer.samples(duration: duration, points: anchors.count))
+        // Everything the pointer will touch must show in this window, or in one of the app's own palettes
+        // over it (Freeform's pen tools). Another app's window, or another document or dialog of the same
+        // app, covers it: say which, and where.
+        let own = self.companions(bound)
+        let cover: (CGPoint, [[String: Any]]) -> HandsWindows.Cover = { point, rows in
+            HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid, companions: own, security: Self.protectedWindow)
+        }
+        let onScreen = { HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)) }
+        // The bar moves out of the pointer's way, and the gate knows where it went, before anything is checked.
+        clearPath(HandsPillPlacement.keepOut(target: CGRect(origin: anchors[0], size: .zero), path: path, window: frame))
+        let rows = onScreen()
+        for point in path {
+            if gate.pillContains(point) { return Outcome(status: "failed", stop: "occluded", detail: "Foveo's pill covers part of that path.") }
+            switch cover(point, rows) {
+            case .clear: continue
+            case .security: return Outcome(status: "not_run", stop: "system_security")
+            case .covered(let blocker): return Outcome(status: "failed", stop: "occluded", detail: blocker.describe(over: frame))
+            case .missing: return Outcome(status: "failed", stop: "window_hidden")
+            }
+        }
+        // And again before every event: a window that opens mid-stroke stops it, and the button is released.
+        guard pointerRead(step, bound: bound, bringForward: false, captured: captured).signature == pointerSignature else {
+            return Outcome(status: "failed", stop: windowFrame(bound)?.size == frame.size ? "target_changed" : "window_resized")
+        }
+        var geometryFailure: String?
+        let clear: (CGPoint) -> Bool = { [self, gate] point in
+            let rows = onScreen()
+            guard let row = rows.first(where: { $0[kCGWindowNumber as String] as? Int == Int(bound.id) }),
+                  let rect = row[kCGWindowBounds as String] as? NSDictionary, let now = CGRect(dictionaryRepresentation: rect),
+                  now == frame else {
+                geometryFailure = windowFrame(bound)?.size == frame.size ? "target_changed" : "window_resized"
+                return false
+            }
+            return !gate.pillContains(point) && cover(point, rows) == .clear
+        }
+        // What the press lands on, its value, and every element already in the window, so only a change tied to
+        // the hit or the path can confirm the gesture.
+        let box = path.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -2, dy: -2)
+        let (hit, hitBefore, elementsBefore, before) = Self.onOwner(bound.pid) {
+            let hit = hitAt(anchors[0], pid: bound.pid)
+            return (hit, HandsObserved.HitState.read(hit.node?.element), HandsObserved.elements(in: bound.window, box: box),
+                    HandsObserved.read(pid: bound.pid, window: bound.window))
+        }
+
+        let post: (CGEvent) -> Void = { [weak self, gate] event in
+            if [.leftMouseDown, .rightMouseDown].contains(event.type) { self?.menuWatch.notePress(event.location, pid: bound.pid) }
+            self?.post(event)
+            gate.anchor(event.location)
+        }
+        var refused: Outcome?
+        func event(_ type: CGEventType, _ point: CGPoint, _ count: Int = 0) -> CGEvent? {
+            if type == .leftMouseDown || type == .rightMouseDown {
+                let stamp = gate.inputStamp
+                if let failure = checkApproval() { refused = failure; return nil }
+                // The form read can span a layout update. Check the hit and
+                // cover again at each down, including the second click.
+                guard pointerRead(step, bound: bound, bringForward: false, captured: captured).signature == pointerSignature,
+                      Self.onOwner(bound.pid, { hitAt(point, pid: bound.pid).signature }) == hit.signature,
+                      clear(point) else {
+                    refused = Outcome(status: "failed", stop: geometryFailure ?? "target_changed")
+                    return nil
+                }
+                guard gate.inputStamp == stamp else {
+                    refused = Outcome(status: "failed", stop: "input_during_approval")
+                    return nil
+                }
+                guard gate.isRunning else { return nil }
+            }
+            return synthetic.mouse(type, at: point, clickState: count)
+        }
+        let result: HandsPointer.Result
+        if verb == "click_at" {
+            result = HandsPointer.click(at: anchors[0], clicks: step["clicks"] as? Int ?? 1, right: step["button"] as? String == "right",
+                                        interval: 0.03, running: { gate.isRunning }, clear: clear,
+                                        event: event, post: post, pause: { Thread.sleep(forTimeInterval: $0) })
+        } else {
+            let interval = min(0.016, max(0.008, Double(duration) / 1000 / Double(max(1, path.count))))
+            result = HandsPointer.press(along: path, interval: interval, running: { gate.isRunning }, clear: clear,
+                                        event: { event($0, $1) }, post: post, pause: { Thread.sleep(forTimeInterval: $0) })
+        }
+        if var refused {
+            if case .interrupted = result {
+                refused.effect = "sent"
+                refused.verification = "dispatch_only"
+                refused.detail = "One click was sent. The second was withheld. Check the result before continuing."
+            }
+            refused.hit = hit.json
+            return refused
+        }
+        var out: Outcome
+        switch result {
+        case .notStarted: out = Outcome(status: "not_run", interrupted: true)
+        case .interrupted: out = Outcome(status: "unknown", interrupted: true)
+        case .blocked:
+            if let geometryFailure { return Outcome(status: "failed", stop: geometryFailure, detail: Self.reasonText[geometryFailure]) }
+            out = Outcome(status: "failed", stop: "occluded", detail: "Something came over the window during the gesture. Foveo stopped and let go of the button.")
+        case .completed:
+            settle.wait(quiet: quiet)
+            // A stroke on a canvas changes nothing Accessibility reads: it was sent, and a look with an image
+            // shows what it drew. A menu closing or focus moving is never proof.
+            let (hitAfter, elementsAfter, after) = Self.onOwner(bound.pid) {
+                (HandsObserved.HitState.read(hit.node?.element), HandsObserved.elements(in: bound.window, box: box),
+                 HandsObserved.read(pid: bound.pid, window: bound.window))
+            }
+            let evidence = HandsObserved.pointerEvidence(before: before, after: after, hitBefore: hitBefore, hitAfter: hitAfter,
+                                                         createdInPath: HandsObserved.createdInPath(before: elementsBefore, after: elementsAfter))
+            out = Outcome.read(evidence, interrupted: !gate.isRunning)
+        }
+        out.hit = hit.json
+        return out
+    }
+}

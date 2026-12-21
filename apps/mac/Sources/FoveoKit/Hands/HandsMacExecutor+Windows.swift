@@ -1,0 +1,413 @@
+import AppKit
+import ApplicationServices
+
+extension HandsMacExecutor {
+    // MARK: Targets and binding
+
+    /// The windows an agent may name: documents only, never an app's floating palettes or the phantom
+    /// helpers it does not show to Accessibility (while the app has a document to offer instead).
+    func windows() -> [HandsWindows.Info] {
+        let all = allWindows()
+        return HandsWindows.documents(all, kinds: HandsWindows.kinds(all))
+    }
+
+    /// Every window an agent may name: the window server's list, without the ones Foveo saw close, plus the
+    /// session's windows it tucked away (a hidden app's windows are otherwise left out).
+    func allWindows() -> [HandsWindows.Info] {
+        desktop.reconcilePendingMoves()
+        var list = HandsWindows.list().filter { !desktop.isTombstone($0.id) }
+        let tucked = desktop.parked.filter { window in !list.contains { $0.id == window.id } }
+        guard !tucked.isEmpty else { return list }
+        let ids = Set(tucked.map(\.id))
+        for row in HandsWindows.rows(CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)) {
+            guard let number = row[kCGWindowNumber as String] as? Int, ids.contains(CGWindowID(number)),
+                  let pid = row[kCGWindowOwnerPID as String] as? Int else { continue }
+            let bounds = (row[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero
+            list.append(HandsWindows.Info(id: CGWindowID(number), pid: pid_t(pid), app: row[kCGWindowOwnerName as String] as? String ?? "",
+                                          title: row[kCGWindowName as String] as? String ?? "", bounds: bounds, onScreen: false))
+        }
+        return list
+    }
+
+    func targets() -> [JSONObject] {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let chrome = chromeHands
+        let displays = desktop.system.displays()
+        var seenFront = false
+        return windows().compactMap { info -> JSONObject? in
+            guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chrome) == nil else { return nil }
+            let visible = info.onScreen && HandsDesktop.display(of: info.bounds, in: displays) != nil
+            var target: JSONObject = ["id": "window:\(info.id)", "surface": "mac", "app": String(info.app.prefix(200)), "on_screen": visible,
+                                      "width": Int(info.bounds.width.rounded()), "height": Int(info.bounds.height.rounded())]
+            if !info.title.isEmpty { target["title"] = String(info.title.prefix(300)) }
+            if visible, info.pid == front, !seenFront { target["active"] = true; seenFront = true }
+            if let agent = desktop.window(info.id), agent.pid == info.pid {
+                target["agent"] = agent.origin.rawValue
+                if let parked = agent.parked { target["parked"] = parked.rawValue }
+            }
+            return target
+        }.prefix(200).map { $0 }
+    }
+
+    struct Bound {
+        let id: CGWindowID
+        let pid: pid_t
+        let window: AXUIElement
+        let app: String
+        let bundle: String
+        var title: String
+        var panel: SavePanel?
+        var binding: JSONObject { ["surface": "mac", "app": String(app.prefix(200)), "bundle": bundle, "window": Int(id)] }
+    }
+
+    /// A plan that starts with no window: target "mac", or no target and an open first. Its open binds it.
+    static func startsUnbound(_ plan: JSONObject) -> Bool {
+        let target = plan["target"] as? String
+        return target == "mac" || (target == nil && (plan["steps"] as? [JSONObject])?.first?.string("do") == "open")
+    }
+
+    /// Verbs that need no window: open, and a wait that only waits.
+    static func needsWindow(_ step: JSONObject) -> Bool {
+        switch step.string("do") {
+        case "open": return false
+        case "wait": return step["until"] != nil || step["gone"] != nil
+        default: return true
+        }
+    }
+
+    static let pointerVerbs: Set<String> = ["click_at", "drag", "stroke"]
+
+    /// The window a target names, or the front window. A window on another Space is brought forward first
+    /// only for a run. Neither a look nor a preview moves windows.
+    func bind(_ target: String?, bringForward: Bool, reading: Bool = false, keyboardOnly: Bool = false, allowed: () -> Bool = { true }) throws -> Bound {
+        let windows = allWindows()
+        let chrome = chromeHands
+        let info: HandsWindows.Info
+        if let target, target != "mac" {
+            guard target.hasPrefix("window:"), let number = UInt32(target.dropFirst(7)),
+                  let found = windows.first(where: { $0.id == number }) else { throw Failure(code: "window_closed") }
+            info = found
+        } else {
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            // The front document window, never a palette floating over it.
+            let usable = HandsWindows.documents(windows, kinds: HandsWindows.kinds(windows))
+                .filter { $0.onScreen && HandsGuard.stop(pid: $0.pid, window: $0.id, title: $0.title, chromeHands: chrome) == nil }
+            guard let found = usable.first(where: { $0.pid == front }) ?? usable.first else { throw Failure(code: "no_window") }
+            info = found
+        }
+        // Use the same application identity for the safety checks and the
+        // keyboard route. A fresh lookup can omit the bundle during navigation.
+        let initialApp = NSRunningApplication(processIdentifier: info.pid)
+        let initialBundle = initialApp?.bundleIdentifier ?? ""
+        if let stop = HandsGuard.stop(bundle: initialBundle, own: info.pid == getpid(), window: info.id,
+                                      title: info.title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
+        // A window the session tucked away comes back before anything else (a preview never moves anything).
+        let parked = desktop.window(info.id).flatMap { $0.pid == info.pid && $0.tidy ? $0 : nil }
+        if reading, !bringForward, let state = parked?.parked, !info.onScreen {
+            throw Failure(code: state == .space ? "other_space" : "window_parked")
+        }
+        let minimized = parked?.parked == .minimized ? parked?.minimizedElement : nil
+        let needsRestore = !info.onScreen || minimized != nil
+        let activated = needsRestore && bringForward && activateWindow(pid: info.pid, window: info.id, element: minimized, allowed: allowed)
+        if bringForward, needsRestore, !activated, parked?.parked != nil, allowed() {
+            throw Failure(code: "window_parked")
+        }
+        // A preview changes nothing, so it never switches an app's page accessibility on.
+        let readingPage = (bringForward || (reading && info.onScreen)) && allowed()
+        if readingPage { wake(info.pid) }
+        let found: (AXUIElement, String)? = Self.onOwner(info.pid) {
+            let listed = HandsWindows.element(for: info.id, pid: info.pid)
+            if let minimized, let listed, !CFEqual(minimized, listed) { return nil }
+            guard let element = listed ?? minimized, HandsAX.pid(element) == info.pid,
+                  HandsAX.windowID(element) == info.id else { return nil }
+            HandsAX.setTimeout(element)
+            return (element, HandsAX.string(element, kAXTitleAttribute) ?? info.title)
+        }
+        // The app may already be awake while a new tab or window still has no renderer tree.
+        if readingPage, let (element, _) = found,
+           isChromium(info.pid) || Self.webBrowsers.contains(HandsWindows.bundleID(info.pid)) {
+            // The address bar on a blank tab is ready before any web page.
+            // Avoid waiting on a renderer that this keyboard plan never uses.
+            let inToolbar = keyboardOnly && HandsAX.focusedElement(pid: info.pid).flatMap { HandsAX.node($0) }.map {
+                $0.focused && HandsAX.belongs($0.element, to: element) && Self.browserToolbar($0, bundle: HandsWindows.bundleID(info.pid))
+            } == true
+            if !inToolbar { waitForWebArea(element, pid: info.pid, allowed: allowed) }
+        }
+        guard let (element, title) = found else {
+            if minimized != nil { throw Failure(code: "window_parked") }
+            if HandsWindows.presence(info.id, pid: info.pid) == false {
+                desktop.tombstone(info.id)
+                throw Failure(code: "window_closed")
+            }
+            guard Self.onOwner(info.pid, { HandsWindows.respondingWindows(info.pid) != nil }) else {
+                throw Failure(code: "app_not_responding")
+            }
+            guard !info.onScreen else { throw Failure(code: "unsupported") }
+            // WindowServer can briefly omit a browser during handback. An
+            // inaccessible window alone does not establish a Space change.
+            guard parked?.parked == .space else {
+                if NSRunningApplication(processIdentifier: info.pid)?.isHidden == true {
+                    throw Failure(code: "app_hidden")
+                }
+                throw Failure(code: "window_not_visible")
+            }
+            if activated || (bringForward && liveInput) {
+                let here = HandsWindows.list().contains { $0.pid == info.pid && $0.onScreen && $0.id != info.id }
+                // macOS kept the app on this desktop: the person can go to the other one from the bar.
+                if here {
+                    stateLock.withLock { otherSpacePid = info.pid }
+                    report(.otherSpace(app: NSRunningApplication(processIdentifier: info.pid)?.localizedName ?? info.app))
+                }
+            }
+            throw Failure(code: "other_space")
+        }
+        let app = NSRunningApplication(processIdentifier: info.pid)
+        let currentBundle = app?.bundleIdentifier ?? ""
+        guard initialApp?.isTerminated != true, app?.isTerminated != true,
+              initialBundle.isEmpty || currentBundle.isEmpty || currentBundle == initialBundle else {
+            throw Failure(code: "window_changed")
+        }
+        let bundle = currentBundle.isEmpty ? initialBundle : currentBundle
+        if let stop = HandsGuard.stop(bundle: bundle, own: info.pid == getpid(), window: info.id,
+                                      title: title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
+        if !info.onScreen, bringForward {
+            _ = activateWindow(pid: info.pid, window: info.id, element: element, allowed: allowed)
+        }
+        if bringForward, desktop.window(info.id)?.parked != nil, windowIsVisible(info.id, pid: info.pid) {
+            desktop.shown(info.id)
+        }
+        return Bound(id: info.id, pid: info.pid, window: element, app: app?.localizedName ?? info.app,
+                     bundle: bundle, title: title)
+    }
+
+    func windowIsVisible(_ id: CGWindowID, pid: pid_t) -> Bool {
+        HandsWindows.list().contains { $0.id == id && $0.pid == pid && $0.onScreen }
+    }
+
+    /// The one way a window comes forward, for an open, a bind and a window the session tucked away: back from
+    /// hidden or minimized, its app activated, the window raised and made main (so macOS switches to its
+    /// Space), then a short wait for it to show. Never in tests or Foveo Dev (no live input): nothing there
+    /// may take focus.
+    @discardableResult
+    func activateWindow(pid: pid_t, window: CGWindowID, element: AXUIElement?, allowed: () -> Bool = { true }) -> Bool {
+        // A Stop (or Pause) that already landed means nothing comes forward.
+        guard allowed() else { return false }
+        if tidies, let entry = desktop.window(window), entry.pid == pid, entry.parked != nil {
+            HandsSynthetic.lastActivation.value = HandsClockNs.now()
+            return desktop.unpark(window, reserve: true) { restored in
+                guard restored.pid == pid, restored.id == window else { return false }
+                return bringForward(pid: pid, window: window, element: restored.minimizedElement ?? element, allowed: allowed)
+            }
+        }
+        return liveInput && bringForward(pid: pid, window: window, element: element, allowed: allowed)
+    }
+
+    func bringForward(pid: pid_t, window: CGWindowID, element: AXUIElement?, restoreMinimized: Bool = true, allowed: () -> Bool) -> Bool {
+        guard allowed() else { return false }
+        if liveInput, pid != getpid() {
+            HandsSynthetic.lastActivation.value = HandsClockNs.now()
+            if !restoreMinimized, let element {
+                // Select the exact document before activating a multi-window
+                // app. If that fails, only an exact window-manager focus is safe.
+                let selected = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue) == .success
+                    || HandsAX.focusedWindow(pid: pid).map { CFEqual($0, element) } == true
+                guard allowed() else { return false }
+                if !selected {
+                    guard desktop.spaces()?.focus(window, pid: pid, allowed: allowed) == true else { return false }
+                }
+            }
+            guard allowed() else { return false }
+            NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+        }
+        if canFocus(pid, window), let element, allowed() {
+            Self.onOwner(pid) {
+                guard allowed(), HandsAX.windowID(element) == window else { return }
+                // A minimized window comes back first; activating its app never does that by itself.
+                if restoreMinimized, HandsAX.attribute(element, kAXMinimizedAttribute) as? Bool == true {
+                    AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                }
+                guard allowed() else { return }
+                _ = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+                guard allowed() else { return }
+                AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+            }
+        }
+        if liveInput, allowed(), !windowIsVisible(window, pid: pid) {
+            _ = desktop.spaces()?.focus(window, pid: pid, allowed: allowed)
+        }
+        let end = Date().addingTimeInterval(1.5)
+        while Date() < end && allowed() {
+            if windowIsVisible(window, pid: pid) { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return false
+    }
+
+    /// Chords that close the front window or quit its app (quitting still asks first), and the Close button.
+    static let closeChords = Set(["Meta+w", "Meta+Shift+w", "Meta+Alt+w", "Meta+q"].map(HandsRules.chord))
+
+    static func closes(_ step: JSONObject, _ node: HandsNode?) -> Bool {
+        switch step.string("do") {
+        case "key": return closeChords.contains(HandsRules.chord(step.string("key")))
+        case "press": return node?.subrole == "AXCloseButton"
+        default: return false
+        }
+    }
+
+    /// A window a step brought up joins the session: launched when its app was not running before the plan
+    /// opened it, opened when it is new, and the person's own (borrowed) when it was already there.
+    func registerOpened(_ window: Bound, step: JSONObject, before: Set<CGWindowID>, opening: HandsApps.Found?) {
+        let origin: HandsAgentWindow.Origin
+        if step.string("do") == "open" {
+            let (launched, existed) = stateLock.withLock { (openedFresh[window.pid] ?? false, openedBefore.contains(window.id)) }
+            origin = existed ? .borrowed : (launched ? .launched : .opened)
+        } else {
+            origin = before.contains(window.id) ? .borrowed : .opened
+        }
+        desktop.register(window.id, pid: window.pid, bundle: window.bundle, origin: origin)
+        // A single launch may show multiple documents. Only include windows of the
+        // just-launched process, observed during this open, never later arrivals.
+        if origin == .launched, gate.isRunning, !gate.recentInput {
+            let existing = stateLock.withLock { openedBefore }
+            let documents = HandsWindows.list().filter { $0.pid == window.pid && $0.id != window.id && !existing.contains($0.id) && $0.onScreen }
+            if !documents.isEmpty {
+                let roles = Self.onOwner(window.pid) { HandsWindows.subroles(window.pid) }
+                for info in documents where roles[info.id] == "AXStandardWindow" && gate.isRunning && !gate.recentInput {
+                    guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chromeHands) == nil else { continue }
+                    desktop.register(info.id, pid: info.pid, bundle: window.bundle, origin: .launched)
+                }
+                desktop.used(window.id)
+            }
+        }
+    }
+
+    /// Before the pointer moves: the bar glides clear of what it will touch, the gate learns where the bar went,
+    /// and the glide settles (at most a quarter second). A main thread too busy to answer leaves the bar where
+    /// the gate already has it, and the occlusion check uses that.
+    func clearPath(_ keepOut: [CGRect]) {
+        let before = gate.pillFrame
+        guard let after = Self.onMain(timeout: 0.5, { [weak self] in self?.session?.clearPath(keepOut) }) else { return }
+        gate.setPill(after)
+        if after != before, after != nil { Thread.sleep(forTimeInterval: 0.25) }
+    }
+
+    /// For an app open, prefer the focused document. A floating panel or the
+    /// previous key window can still lead the window server's stacking order.
+    /// URL opens instead need evidence of a new window or changed title.
+    func frontWindow(of pids: Set<pid_t>, before: [CGWindowID: String?]?, timeout: TimeInterval) throws -> (bound: Bound, confirmed: Bool)? {
+        let end = Date().addingTimeInterval(timeout)
+        var fallback: Bound?
+        while gate.isRunning && !gate.recentInput {
+            let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            var candidates = try openCandidates(pids)
+            var focused: AXUIElement?
+            let openedPID = frontmost.flatMap { pids.contains($0) ? $0 : nil } ?? (pids.count == 1 ? pids.first : nil)
+            if before == nil, let pid = openedPID {
+                let active = Self.onOwner(pid) {
+                    HandsAX.focusedWindow(pid: pid).flatMap { element in
+                        HandsAX.windowID(element).map { (id: $0, element: element) }
+                    }
+                }
+                if let active, let match = candidates.first(where: { $0.pid == pid && $0.id == active.id }) {
+                    candidates = [match]
+                    focused = active.element
+                }
+            }
+            for info in candidates {
+                guard let bound = try? bind("window:\(info.id)", bringForward: false) else { continue }
+                if let focused {
+                    // Do not keep a stale fallback if focus changed during binding.
+                    guard CFEqual(focused, bound.window), Self.onOwner(bound.pid, {
+                        HandsAX.focusedWindow(pid: bound.pid).map { CFEqual($0, focused) } == true
+                    }) else { continue }
+                }
+                fallback = fallback ?? bound
+                let confirmed: Bool
+                if let before {
+                    // New since the open, or a window whose known title changed. A window that existed with
+                    // no readable title stays unconfirmed.
+                    let now: String? = Self.onOwner(bound.pid) { HandsAX.string(bound.window, kAXTitleAttribute) }
+                    let front = frontmost == bound.pid
+                    switch before[info.id] {
+                    case .none: confirmed = front
+                    case .some(.none): confirmed = false
+                    case .some(.some(let title)): confirmed = front && now != nil && now != title
+                    }
+                } else {
+                    confirmed = frontmost == bound.pid && (focused != nil || candidates.count == 1)
+                }
+                if confirmed { return (bound, true) }
+            }
+            if Date() >= end { break }
+            Thread.sleep(forTimeInterval: 0.1)
+            fallback = nil
+        }
+        return fallback.map { ($0, false) }
+    }
+
+    /// A new document window of the same app that came up within about a second of `closed` going away, if
+    /// Foveo may use it. Never another app's window, and never one that was already there.
+    func replacement(for closed: Bound, before: Set<CGWindowID>, timeout: TimeInterval = 1.0) -> Bound? {
+        let end = Date().addingTimeInterval(timeout)
+        repeat {
+            let fresh = HandsWindows.list().filter { $0.pid == closed.pid && $0.onScreen && !before.contains($0.id) && $0.id != closed.id }
+            // Asked of Accessibility for each new window: a lone titled palette would otherwise pass for a document.
+            let subroles = fresh.isEmpty ? [:] : Self.onOwner(closed.pid) { HandsWindows.subroles(closed.pid) }
+            for info in fresh where HandsWindows.documentSubroles.contains(subroles[info.id] ?? "") {
+                if let bound = try? bind("window:\(info.id)", bringForward: false) { return bound }
+            }
+            guard gate.isRunning else { return nil }
+            Thread.sleep(forTimeInterval: 0.05)
+        } while Date() < end
+        return nil
+    }
+
+    /// The window's frame in global display points (top-left origin, as CGEvent uses), while it is on screen.
+    func windowFrame(_ bound: Bound) -> CGRect? {
+        HandsWindows.list().first { $0.id == bound.id && $0.pid == bound.pid && $0.onScreen }?.bounds
+    }
+
+    /// AX frames are top-left origin; windows are placed bottom-left. Same display arrangement.
+    static func cocoa(_ frame: CGRect) -> CGRect {
+        let height = NSScreen.screens.first?.frame.height ?? 0
+        return CGRect(x: frame.minX, y: height - frame.maxY, width: frame.width, height: frame.height)
+    }
+
+    func gone(_ bound: Bound) -> Bool { Self.onOwner(bound.pid) { HandsAX.isGone(bound.window) } }
+
+    /// A closed panel can still be cached by the window server. Check both identities.
+    func closed(_ bound: Bound) -> Bool {
+        if HandsWindows.list().contains(where: { $0.id == bound.id && $0.pid == bound.pid && $0.onScreen }) { return false }
+        guard let present = HandsWindows.presence(bound.id, pid: bound.pid) else { return false }
+        if !present { return true }
+        // A reusable panel may be ordered out but still have a WindowServer record.
+        // A minimized or stalled window must not count as a successful close.
+        return Self.onOwner(bound.pid) {
+            guard let windows = HandsWindows.respondingWindows(bound.pid) else { return false }
+            return !windows.contains { CFEqual($0, bound.window) || HandsAX.windowID($0) == bound.id }
+        }
+    }
+
+    /// A step meant to close its window: an app closes it a moment after the key or press lands.
+    func closes(_ bound: Bound, within seconds: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end, gate.isRunning {
+            Thread.sleep(forTimeInterval: 0.05)
+            if closed(bound) { return true }
+        }
+        return false
+    }
+
+    func modalCount(_ bound: Bound) -> Int { Self.onOwner(bound.pid) { modalCountNow(bound) } }
+
+    private func modalCountNow(_ bound: Bound) -> Int {
+        let sheets = (HandsAX.attribute(bound.window, "AXSheets") as? [AXUIElement])?.count ?? 0
+        let app = AXUIElementCreateApplication(bound.pid)
+        HandsAX.setTimeout(app)
+        let dialogs = (HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).filter {
+            let subrole = HandsAX.string($0, kAXSubroleAttribute) ?? ""
+            return subrole == "AXDialog" || subrole == "AXSystemDialog"
+        }.count
+        return sheets + dialogs
+    }
+}
