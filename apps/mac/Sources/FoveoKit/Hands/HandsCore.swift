@@ -323,7 +323,10 @@ final class HandsPolicyStore: @unchecked Sendable {
         if let cached, cached.stamp == now { return (cached.policy, cached.error) }
         var result: (JSONObject, String?)
         if let data = try? Data(contentsOf: file), let json = try? JSONSerialization.jsonObject(with: data) {
-            do { result = (try HandsValidator.object("Policy", json), nil) }
+            // Drop only the retired preference. The rest of the file still has to pass strict validation.
+            var policy = json as? JSONObject
+            policy?.removeValue(forKey: "pace")
+            do { result = (try HandsValidator.object("Policy", policy), nil) }
             catch { result = (Self.defaults, (error as? HandsValidator.Failure)?.issues.joined(separator: "; ") ?? "invalid") }
         } else {
             result = (Self.defaults, "hands.json is not valid JSON")

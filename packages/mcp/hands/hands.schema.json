@@ -107,7 +107,7 @@
     {
       "name": "hands_run",
       "title": "Run a short plan",
-      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Open Mac apps with an open step so Hands can tidy new windows. Reuse targets. Omit pace to respect the person’s choice. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. In Chrome inputs and textareas, type appends unless it immediately follows select_text on a nonempty selection in the same plan. Then it replaces that selection. Use fill for the whole field. Keep line breaks in exact value checks. Use the latest look or proof picture for image coordinates. After opening a target, get a picture before pointing at pixels. An effect of \"sent\" means real pointer or key input went out without confirmation. An unconfirmed result is terminal with ok false. Tell the person what is unproven. Check the actual outcome before continuing and never replay uncertain input. On Mac use finish \"look\" with finish_find to read a result before focus returns. Check returned and return_reason separately from the action. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. While waiting, use hands_look or preview for independent work. Check status before another run. On paused_by_user wait for the person.",
+      "description": "Run 1 to 15 steps. Give a truthful intent of at most 60 characters. Open Mac apps with an open step so Hands can tidy new windows. Reuse targets. Use a fresh request_id per plan and reuse it only for identical retries. Preview with mode \"preview\", then pass expected_plan_hash. Prefer refs or named targets. In Chrome inputs and textareas, type appends unless it immediately follows select_text on a nonempty selection in the same plan. Then it replaces that selection. Use fill for the whole field. Keep line breaks in exact value checks. Use the latest look or proof picture for image coordinates. After opening a target, get a picture before pointing at pixels. An effect of \"sent\" means real pointer or key input went out without confirmation. An unconfirmed result is terminal with ok false. Tell the person what is unproven. Check the actual outcome before continuing and never replay uncertain input. On Mac use finish \"look\" with finish_find to read a result before focus returns. Check returned and return_reason separately from the action. After window_resized, look and re-plan. A stopped, denied or failed run has ok false. Check status before continuing. While waiting, use hands_look or preview for independent work. Check status before another run. On paused_by_user wait for the person.",
       "input": "RunInput",
       "scope": "hands:run"
     },
@@ -234,7 +234,7 @@
       "enum": ["opened", "launched", "borrowed"]
     },
     "Parked": {
-      "description": "How Hands tucked away a window it opened. Space means an existing desktop on the same display. Null while it shows.",
+      "description": "How Hands tucked away a window it opened. Null while it shows. Older executors may also report space.",
       "type": ["string", "null"],
       "enum": ["hidden", "minimized", "space"]
     },
@@ -662,7 +662,7 @@
         "expected_plan_hash": { "$ref": "#/$defs/PlanHash" },
         "target": { "$ref": "#/$defs/TargetId" },
         "surface": { "$ref": "#/$defs/Surface", "description": "With no target: mac or browser. A window: or mac target is always mac, a tab: target browser" },
-        "pace": { "type": "string", "enum": ["calm", "fast"], "description": "calm pauses before each step so the person can follow; fast keeps pauses short. On the Mac, leave it out to follow the person's Settings (Calm there always runs calm). In a browser tab, leaving it out runs calm" },
+        "pace": { "type": "string", "enum": ["calm", "fast"], "description": "Deprecated. Ignored." },
         "finish": { "type": "string", "enum": ["diff", "look", "none"], "default": "diff" },
         "finish_find": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Mac only. With finish look, read matching lines before returning focus to the reader." },
         "proof": { "type": "string", "description": "Request a masked picture on success (final) or a safe early stop (on_stop). Use its pixels in the next plan on this target. Check proof_error if unavailable.", "enum": ["none", "final", "on_stop"], "default": "none" },
@@ -762,7 +762,7 @@
         "origin": { "type": "string", "maxLength": 2048 },
         "app": { "type": "string", "maxLength": 200 },
         "active": { "type": "boolean" },
-        "on_screen": { "type": "boolean", "description": "false: on another Space, minimized or hidden. macOS lets Accessibility reach only the active Space, so Foveo activates the app to switch there before acting, or stops with other_space if macOS keeps it there. A window Foveo tucked away (parked) comes back when a plan names it" },
+        "on_screen": { "type": "boolean", "description": "false: on another Space, minimized or hidden. macOS lets Accessibility reach only the active Space, so Foveo activates the app to switch there before acting, or stops if macOS keeps it there. A window Foveo tucked away (parked) comes back when a plan names it" },
         "agent": { "$ref": "#/$defs/AgentOrigin" },
         "parked": { "$ref": "#/$defs/Parked" },
         "width": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "Mac window width in points. Scale normalized points by it so circles stay round" },

@@ -63,7 +63,6 @@ struct HandsReliabilityTests {
     /// The executor's own pill: which step, what and why, in the events the hubs turn into `asking`.
     @Test(.timeLimit(.minutes(1))) func anAskSaysWhichStepWhatAndWhy() async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let bar = RecordingBar()
         executor.session = bar.session
         let sink = HandsLabHarness.Sink()
@@ -379,7 +378,6 @@ struct HandsReliabilityTests {
 
     @Test(.timeLimit(.minutes(1))) func twoPlansInARowKeepOneBar() async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let bar = RecordingBar()
         executor.session = bar.session
         let sink = HandsLabHarness.Sink()
@@ -400,7 +398,6 @@ struct HandsReliabilityTests {
 
     @Test(.timeLimit(.minutes(1))) func pauseNewPlansHoldsTheNextOne() async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let bar = RecordingBar()
         executor.session = bar.session
         let sink = HandsLabHarness.Sink()
@@ -422,7 +419,6 @@ struct HandsReliabilityTests {
 
     @Test(.timeLimit(.minutes(1))) func aStepUnderWayAtEndNeverBringsTheBarBack() async throws {
         let executor = HandsMacExecutor(liveInput: false)
-        executor.personPace = { "fast" }
         let bar = RecordingBar()
         executor.session = bar.session
         let sink = HandsLabHarness.Sink()
@@ -480,7 +476,7 @@ struct HandsReliabilityTests {
 
     static func onMac(_ id: String, _ steps: [JSONObject], ask: [Int] = []) -> JSONObject {
         ["id": "c_\(id)", "kind": "run", "plan_id": id, "approval": "builtin", "ask": ask,
-         "plan": ["target": "mac", "intent": "Draw", "pace": "fast", "finish": "none", "steps": steps] as JSONObject]
+         "plan": ["target": "mac", "intent": "Draw", "finish": "none", "steps": steps] as JSONObject]
     }
 }
 

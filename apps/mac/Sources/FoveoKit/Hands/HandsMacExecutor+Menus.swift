@@ -334,10 +334,10 @@ extension HandsMacExecutor {
     /// After an Allow for an item of a menu Foveo closed to ask: opens the menu again exactly as the plan did,
     /// finds the one item with that name in it, and presses it through Accessibility, never by a point that
     /// may now hold something else. Anything different stops the step with target_changed.
-    func reopenAndChoose(_ item: String, bound: Bound, opener: MenuOpener, pace: String, settle: HandsSettle) -> Outcome {
+    func reopenAndChoose(_ item: String, bound: Bound, opener: MenuOpener, settle: HandsSettle) -> Outcome {
         let changed = { (detail: String) in Outcome(status: "failed", stop: "target_changed", detail: detail) }
         let menusBefore = Self.onOwner(bound.pid) { visibleMenuCandidates(bound) }
-        let quiet = Self.settleQuiet(pace: pace)
+        let quiet = Self.settleQuiet
         var reopened: Outcome
         var control: HandsNode?
         if let target = opener.step["target"] as? JSONObject {

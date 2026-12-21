@@ -83,9 +83,20 @@ extension HandsMacExecutor {
         // An explicitly addressed duplicate can only vouch for itself.
         // An incomplete search is never evidence that this is such a ref.
         if !pageChoice || duplicateBefore, let current = currentChoice(node, in: bound) {
-            guard let desired, let checked = current.checked else { return sent }
-            return checked == desired ? Outcome(effect: "confirmed", evidence: "checked_changed")
-                : Outcome(effect: "noop", stop: "noop")
+            guard let desired else { return sent }
+            if current.checked == desired { return Outcome(effect: "confirmed", evidence: "checked_changed") }
+            // Native controls sometimes publish their new state just after
+            // the AX quiet period. Observe the same object without pressing again.
+            var last = current
+            if page == nil {
+                for _ in 0..<3 {
+                    settle.wait(quiet: quiet, cap: 0.1)
+                    guard uninterrupted(), let next = currentChoice(node, in: bound) else { return sent }
+                    if next.checked == desired { return Outcome(effect: "confirmed", evidence: "checked_changed") }
+                    last = next
+                }
+            }
+            return last.checked == nil ? sent : Outcome(effect: "noop", stop: "noop")
         }
         guard let page, pageChoice, !duplicateBefore, HandsAX.isInside(page, bound.window) else {
             return changed("The original control disappeared or no longer has a unique identity in this document.", sent: true)
@@ -297,12 +308,23 @@ extension HandsMacExecutor {
                 return selectWebOption(option, in: current, bound: bound, settle: settle, quiet: quiet, checkApproval: checkApproval)
             }
         }
+        let pauses = gate.observe().pauses
+        func verifyOption() -> Outcome {
+            for _ in 0...3 {
+                settle.wait(quiet: quiet, cap: 0.25)
+                guard gate.isRunning, gate.observe().pauses == pauses,
+                      let fresh = currentChoice(node, in: bound) else { return Outcome(effect: "sent") }
+                if let value = fresh.valueText, matches(value) {
+                    return Outcome(effect: "confirmed", evidence: "value_changed")
+                }
+            }
+            return Outcome(effect: "noop", stop: "noop")
+        }
         if node.axRole == "AXComboBox", settable(node.element, kAXValueAttribute) {
             if let failure = checkApproval() { return failure }
             guard owns(node.element, in: bound), gate.isRunning else { return focusFailure(bound) }
             AXUIElementSetAttributeValue(node.element, kAXValueAttribute as CFString, option as CFString)
-            settle.wait(quiet: quiet)
-            return HandsAX.node(node.element)?.valueText == option ? Outcome(effect: "confirmed", evidence: "value_changed") : Outcome(effect: "noop", stop: "noop")
+            return verifyOption()
         }
         if node.axRole == "AXPopUpButton" {
             // AXShowMenu (or AXPress) opens the menu without moving the pointer. A timer in every run-loop
@@ -310,6 +332,8 @@ extension HandsMacExecutor {
             // where an open menu in Foveo's own process keeps this thread.
             let opener = !Self.webBrowsers.contains(bound.bundle) && actions(node.element).contains(kAXShowMenuAction as String)
                 ? kAXShowMenuAction : kAXPressAction
+            if let failure = checkApproval() { return failure }
+            guard gate.isRunning, gate.observe().pauses == pauses else { return Outcome(status: "not_run", interrupted: true) }
             var pressed = false
             let finder = Timer(timeInterval: 0.03, repeats: true) { timer in
                 var item: AXUIElement?
@@ -318,14 +342,18 @@ extension HandsMacExecutor {
                     return item == nil
                 }
                 guard let item else { return }
-                _ = AXUIElementPerformAction(item, kAXPressAction as CFString)
-                pressed = true
                 timer.invalidate()
+                guard self.gate.isRunning, self.gate.observe().pauses == pauses else {
+                    _ = AXUIElementPerformAction(item, kAXCancelAction as CFString)
+                    return
+                }
+                pressed = true
+                _ = AXUIElementPerformAction(item, kAXPressAction as CFString)
             }
             RunLoop.current.add(finder, forMode: .common)
             _ = AXUIElementPerformAction(node.element, opener as CFString)
             let end = Date().addingTimeInterval(1.5)
-            while !pressed, Date() < end { CFRunLoopRunInMode(.defaultMode, 0.03, true) }
+            while !pressed, gate.isRunning, gate.observe().pauses == pauses, Date() < end { CFRunLoopRunInMode(.defaultMode, 0.03, true) }
             finder.invalidate()
             // A closing menu stops the run loop it tracked in; take that stop here, so it never ends an
             // outer loop that is not expecting it.
@@ -337,8 +365,7 @@ extension HandsMacExecutor {
                 }
                 return Outcome(status: "failed", stop: "not_found", detail: "No option named \"\(HandsAX.clean(option, 40))\".")
             }
-            settle.wait(quiet: quiet)
-            return (HandsAX.node(node.element)?.valueText ?? "").lowercased() == want ? Outcome(effect: "confirmed", evidence: "value_changed") : Outcome(effect: "noop", stop: "noop")
+            return verifyOption()
         }
         // A group of radio buttons, a list, table or outline: choose the matching child.
         var target: HandsNode?
@@ -355,10 +382,17 @@ extension HandsMacExecutor {
         } else {
             _ = AXUIElementPerformAction(target.element, kAXPressAction as CFString)
         }
-        settle.wait(quiet: quiet)
-        let after = HandsAX.node(target.element)
-        let chosen = after?.checked == true || (HandsAX.attribute(target.element, kAXSelectedAttribute) as? Bool) == true
-        if chosen { return Outcome(effect: "confirmed", evidence: after?.checked != nil ? "checked_changed" : "value_changed") }
+        for _ in 0...3 {
+            settle.wait(quiet: quiet, cap: 0.25)
+            guard gate.isRunning, gate.observe().pauses == pauses, owns(target.element, in: bound),
+                  let after = HandsAX.node(target.element), after.fingerprint == target.fingerprint else {
+                return Outcome(effect: "sent")
+            }
+            if after.checked == true { return Outcome(effect: "confirmed", evidence: "checked_changed") }
+            if HandsAX.attribute(target.element, kAXSelectedAttribute) as? Bool == true {
+                return Outcome(effect: "confirmed", evidence: "selection_changed")
+            }
+        }
         // The app said something changed, but nothing Foveo reads shows the choice.
         return settle.changed ? Outcome(effect: "unverified") : Outcome(effect: "noop", stop: "noop")
     }

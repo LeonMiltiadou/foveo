@@ -96,13 +96,12 @@ final class HandsLab: NSObject, NSWindowDelegate {
         onClose?()
     }
 
-    /// The rehearsal: a calm plan that fills the form one field at a time, slowly enough to practise
+    /// The rehearsal: a practice plan that fills the form one field at a time, slowly enough to practise
     /// taking over (move the mouse), resuming from the pill, and stopping with Esc twice.
     static func rehearsalPlan(target: String, pause: Int = 900) -> JSONObject {
         [
             "target": target,
             "intent": "Practising on the sample form",
-            "pace": "calm",
             "finish": "none",
             "steps": [
                 ["do": "fill", "target": ["role": "textbox", "name": "Name"], "text": "Ada Lovelace"],
@@ -149,7 +148,7 @@ final class HandsRehearsal: HandsExecutorSink, @unchecked Sendable {
     private let trusted: () -> Bool
     private var previous: HandsExecutorSink?
     var finished: ((HandsRehearsalOutcome) -> Void)?
-    /// Milliseconds between fields. Calm for a person watching; the tests shorten it.
+    /// Milliseconds between fields so there is time to practise taking over.
     var pause = 900
 
     init(executor: HandsMacExecutor, trusted: @escaping () -> Bool = { AXIsProcessTrusted() }) {

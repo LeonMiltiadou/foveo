@@ -9,7 +9,6 @@ extension HandsMacExecutor {
         let ask = Set(command["ask"] as? [Int] ?? [])
         let approval = command.string("approval")
         let intent = plan.string("intent")
-        let pace = Self.pace(person: personPace(), plan: plan["pace"] as? String)
         var results: [JSONObject] = steps.indices.map { ["i": $0 + 1, "status": "not_run"] }
         func finish(_ status: String, _ reason: String? = nil, context: String? = nil) -> JSONObject {
             var out: JSONObject = ["status": status, "steps": results, "returned": false,
@@ -88,7 +87,6 @@ extension HandsMacExecutor {
         let initialWindow = captureOrigin()
         var attemptedSwitch = false
         let firstAction = steps.firstIndex { !["wait", "assert"].contains($0.string("do")) }
-        let needsKeyboard = steps.prefix { $0.string("do") != "open" }.contains { Self.typing.contains($0.string("do")) }
         var handback = false
         stateLock.withLock {
             if ends == planEnds {
@@ -98,40 +96,10 @@ extension HandsMacExecutor {
         }
         defer { takeover.stop() }
 
-        // All reads (including proof) finish in the work window. Verify the
-        // actual foreground window before sending the result to either hub.
         func complete(_ reply: JSONObject) -> JSONObject {
-            var out = reply
-            let safe = !handback && gate.isRunning && gate.observe().pauses == initialPauses &&
-                gate.inputStamp == initialInput && !gate.recentInput
-            let (origin, work, permitted) = stateLock.withLock { () -> (ReturnWindow?, ReturnWindow?, Bool) in
-                guard ends == planEnds else { return (nil, nil, false) }
-                mayReturn = mayReturn && safe
-                return (sessionBackTo, sessionWork, mayReturn)
-            }
-            guard let origin else {
-                out["return_reason"] = "No safe starting window was available for this session."
-                return out
-            }
-            // Never chase a person who has moved on, including at session end.
-            if permitted, !isFront(origin) { _ = returnForReading(since: initialPauses, input: initialInput) }
-            stateLock.withLock { if ends == planEnds { mayReturn = false } }
-            if isFront(origin) {
-                out["returned"] = true
-                out["return_reason"] = nil
-            } else if handback {
-                out["return_reason"] = "The work window was left for the person to take over."
-            } else if !safe || gate.observe().pauses != initialPauses || gate.recentInput || gate.inputStamp != initialInput {
-                out["return_reason"] = "Focus was left alone after a pause, stop or change of activity."
-            } else if !permitted {
-                out["return_reason"] = "Foveo could not safely monitor changes of focus."
-            } else if let work, !isFront(work) {
-                out["return_reason"] = "The work window lost focus. Foveo left the new window alone."
-            } else {
-                out["return_reason"] = "The exact starting window could not be restored safely."
-            }
-            return out
+            finishFocus(reply, handback: handback, initialPauses: initialPauses, initialInput: initialInput)
         }
+
         var bound: Bound?
         let usesPicture = steps.contains { $0.string("space") == "image" }
         if !Self.startsUnbound(plan) {
@@ -224,14 +192,7 @@ extension HandsMacExecutor {
         var appInput = [Int: Int64]()
         /// Steps whose effect Foveo could not confirm (unverified or sent), shown with the next question asked.
         var unverified = [Int]()
-        /// Where the plan last left keyboard focus (fill, type, focus, key), and a selection it made itself.
-        var focusIntent: AXUIElement?
-        var destinations = [Int: KeyboardDestination]()
-        var calculations = [Int: (input: String, display: [String])]()
-        var waitingForEditor = false
-        var returnRow: AXUIElement?
-        var finderSelection: FinderItem?
-        var planSelection: SelectionMark?
+        var keyboard = PlanKeyboard()
         /// Menus the plan's own steps opened, by step; the last step that opened one; and, by step, the item a
         /// menu choice approved the step before.
         var menuOpenedBy = [Int: AXUIElement]()
@@ -254,7 +215,7 @@ extension HandsMacExecutor {
             let verb = step.string("do")
             stateLock.withLock {
                 stepImageMap = nil
-                stepSelection = planSelection
+                stepSelection = keyboard.planSelection
             }
 
             if var current = bound {
@@ -297,16 +258,11 @@ extension HandsMacExecutor {
             }
             // A new plan may deliberately switch away from a different app.
             // Never chase focus after a pause, approval or human switch.
-            // Reading first doesn't consume an explicit window switch. Do it
-            // before the first edit, including a selection or a multiline fill.
             if index == firstAction, !attemptedSwitch, let bound,
-               ["key", "type", "menu", "focus"].contains(verb)
-                || (plan.string("target") == "window:\(bound.id)" && needsKeyboard)
-                || (Self.webBrowsers.contains(bound.bundle) && (verb == "select" || Self.pagesDocument(step))),
                bound.panel == nil, !hasFinderEditor(bound),
                let source = initialWindow, !source.same(as: ReturnWindow(bound)),
                source.pid == bound.pid || plan.string("target") == "window:\(bound.id)",
-               !isFront(ReturnWindow(bound)) {
+               !isFront(ReturnWindow(bound)), needsForeground(steps, in: bound) {
                 // A window number shared by two different AX objects is
                 // not permission to switch between them.
                 if source.pid == bound.pid, source.id == bound.id {
@@ -449,87 +405,8 @@ extension HandsMacExecutor {
                 if gate.recentInput, gate.pauseByYou(.key) { continue }
                 guard gate.isRunning else { continue }
                 let issue: Outcome? = Self.onOwner(bound.pid) {
-                    if let input = HandsCalculator.input(step, in: bound) {
-                        guard focusIntent == nil, let pad = initialKeypad(bound) else {
-                            return focusFailure(bound, "Check the Calculator window and its keypad before continuing.")
-                        }
-                        // Reject an unsupported suffix before the first press.
-                        guard (1...32).contains(input.utf8.count), Set(input).allSatisfy({ pad.button($0, in: bound) != nil }) else {
-                            return Outcome(status: "failed", stop: "not_supported",
-                                           detail: "Use up to 32 digits or operations with matching Calculator buttons. Nothing was entered.")
-                        }
-                        if let previous = calculations[n], previous.display != pad.display {
-                            return Outcome(status: "failed", stop: "target_changed")
-                        }
-                        calculations[n] = (input, pad.display)
-                        return nil
-                    }
-                    guard let focused = keyboardFocus(bound, matching: node == nil || verb == "menu" ? focusIntent : nil,
-                                                      afterReturn: waitingForEditor && gate.observe().pauses == initialPauses ? returnRow : nil) else {
-                        if step.string("key") != "Escape", let menu = keyboardMenu(bound) { return menu }
-                        return focusFailure(bound, "The keyboard destination changed before the step. Check which field is active.")
-                    }
-                    if verb == "menu", let node {
-                        guard let editor = HandsAX.node(focused), !editor.secure, !HandsGuard.secureInputOn else {
-                            return Outcome(status: "not_run", stop: "secure_field")
-                        }
-                        let range = Self.selectedRange(focused)
-                        if let previous = destinations[n] {
-                            guard CFEqual(previous.focused, focused), previous.range == range else { return focusFailure(bound) }
-                            guard CFEqual(previous.target, node.element) else { return Outcome(status: "failed", stop: "target_changed") }
-                        } else {
-                            destinations[n] = KeyboardDestination(focused: focused, target: node.element, range: range)
-                        }
-                        return nil
-                    }
-                    let target = node?.element ?? focused
-                    guard owns(target, in: bound) else { return focusFailure(bound) }
-                    if HandsAX.node(target)?.secure == true { return Outcome(status: "not_run", stop: "secure_field") }
-                    let selectAll = HandsKeys.selects(step.string("key")) && HandsKeys.split(step.string("key")).base.lowercased() == "a"
-                    if (selectAll && waitingForEditor) || (verb == "type" && returnRow != nil)
-                        || ((selectAll || verb == "type") && bound.bundle == "com.apple.finder") {
-                        guard let role = HandsAX.node(target)?.role, ["textbox", "searchbox", "combobox"].contains(role) else {
-                            return focusFailure(bound, "The editor is not ready. Check the focused field before selecting or typing.")
-                        }
-                    }
-                    if let blocked = selectionGuard(step, element: target, selection: planSelection) {
-                        return Outcome(status: "failed", stop: blocked.reason, detail: blocked.detail)
-                    }
-                    let range = Self.selectedRange(target)
-                    let key = step.string("key")
-                    let duplicate = bound.bundle == "com.apple.finder" && HandsRules.chord(key) == HandsRules.chord("Meta+d")
-                    let row = key == "Enter" || duplicate ? Self.selectedRow(target) : nil
-                    var item: FinderItem?
-                    if duplicate || (key == "Enter" && bound.bundle == "com.apple.finder" && HandsAX.node(target)?.role != "textbox") {
-                        guard let row, let selected = finderSelection ?? FinderItem.read(row, in: bound),
-                              selected.selected(in: bound), CFEqual(selected.row, row), CFEqual(selected.list, target) else {
-                            return focusFailure(bound, "Select exactly one Finder item and check its name before continuing.")
-                        }
-                        item = selected
-                    }
-                    if let previous = destinations[n] {
-                        guard previous.row == row else { return focusFailure(bound, "The selected item changed before Return.") }
-                        guard CFEqual(previous.focused, focused), CFEqual(previous.target, target), previous.range == range else {
-                            return focusFailure(bound, "The field or selection changed while the step was waiting.")
-                        }
-                    } else {
-                        var destination = KeyboardDestination(focused: focused, target: target, range: range, row: row, item: item)
-                        if let panel = bound.panel, panel.routesFolderKey(key) {
-                            guard tapOn, HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, panel.location ?? panel.sheet) }) == true else {
-                                return focusFailure(bound, "Check the active Save panel before navigating.")
-                            }
-                            var folder: String?
-                            if panel.location != nil {
-                                guard let path = Self.readBack(panel.field), !path.isEmpty else {
-                                    return focusFailure(bound, "Check the path in Go to Folder before pressing Return.")
-                                }
-                                folder = path
-                            }
-                            destination.panelShortcut = (initialInput, initialPauses, folder)
-                        }
-                        destinations[n] = destination
-                    }
-                    return nil
+                    prepareKeyboard(step, index: n, node: node, in: bound, keyboard: &keyboard,
+                                    tapOn: tapOn, initialInput: initialInput, initialPauses: initialPauses)
                 }
                 if let issue, let reason = issue.stop {
                     blockedByMenu = issue.blockedByMenu
@@ -582,7 +459,7 @@ extension HandsMacExecutor {
             var askedNow = false
             /// An item of an open menu Foveo closed itself to ask: on Allow, opened again and pressed by name.
             var closedMenuItem: String?
-            let approvalTarget = node?.element ?? pointerAt?.hits.first?.node?.element ?? destinations[n]?.target
+            let approvalTarget = node?.element ?? pointerAt?.hits.first?.node?.element ?? keyboard.destinations[n]?.target
             let grant = Grant(action: action, element: approvalTarget.map { .init(element: $0) })
             if asks, allowed[n]?.grant != grant {
                 let input = gate.inputStamp
@@ -698,7 +575,9 @@ extension HandsMacExecutor {
             // A scroll over what this step acts in is the person taking over; one in another app is not.
             if let bound {
                 gate.setScrollZones(scrollZones(bound))
-                let background = ["wait", "assert", "press", "toggle", "scroll", "fill"].contains(verb)
+                let directSelection = verb == "select" && node?.axRole != "AXPopUpButton" && !Self.webBrowsers.contains(bound.bundle)
+                    && node.map { item in Self.onOwner(bound.pid) { !Self.inWebArea(item.element) } } == true
+                let background = directSelection || ["wait", "assert", "press", "toggle", "scroll", "fill"].contains(verb)
                 gate.backgroundWork(in: background ? bound.pid : nil)
                 // A background step can finish while the person works elsewhere. Do not follow it
                 // with pointer, focus or keyboard work until they explicitly give the Mac back.
@@ -717,7 +596,7 @@ extension HandsMacExecutor {
                 || (verb == "key" && !["escape", "esc"].contains(step.string("key").lowercased()))
             acting(intent, description, n, of: steps.count, target: frame,
                    note: pointer ? "Foveo is using the pointer" : nil, change: change ? description : nil)
-            guard dwell(Self.dwell(pace: pace)) else { continue }
+            guard dwell(Self.stepDwell) else { continue }
             if let bound, Self.usesCoordinates(step), resized(bound) {
                 results[index] = ["i": n, "status": "failed", "reason": "window_resized"]
                 stop = ("stopped", "window_resized", nil, [])
@@ -812,17 +691,17 @@ extension HandsMacExecutor {
                     if let bound, let settle { Self.onOwner(bound.pid) { settle.end() } }
                     continue
                 }
-            } else if let calculation = calculations[n], let current = bound, let settle {
-                outcome = calculate(calculation.input, display: calculation.display, in: current, settle: settle, pace: pace)
+            } else if let calculation = keyboard.calculations[n], let current = bound, let settle {
+                outcome = calculate(calculation.input, display: calculation.display, in: current, settle: settle)
             } else if let item = closedMenuItem, let current = bound, let settle, let opener = menuOpener {
-                outcome = reopenAndChoose(item, bound: current, opener: opener, pace: pace, settle: settle)
+                outcome = reopenAndChoose(item, bound: current, opener: opener, settle: settle)
             } else if let current = bound, let settle {
                 // A wait and the pointer gestures keep their own thread (they reach the owner as needed), so
                 // the pill stays live while they run.
                 outcome = verb == "wait" || verb == "assert" || pointer
-                    ? perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle, checkApproval: checkApproval)
+                    ? perform(step, node: node, destination: keyboard.destinations[n], bound: current, settle: settle, checkApproval: checkApproval)
                     : Self.onOwner(current.pid) {
-                        perform(step, node: node, destination: destinations[n], bound: current, pace: pace, settle: settle,
+                        perform(step, node: node, destination: keyboard.destinations[n], bound: current, settle: settle,
                                 checkApproval: checkApproval, approvedButton: approvedButton)
                     }
             } else {
@@ -883,41 +762,7 @@ extension HandsMacExecutor {
             }
             // Where the plan's keys go next, and whether a selection there is the plan's own.
             if outcome.status == "ok", let current = bound {
-                if !["wait", "assert", "scroll", "hover"].contains(verb) { waitingForEditor = false; returnRow = nil }
-                switch verb {
-                case "press" where current.bundle == "com.apple.finder":
-                    finderSelection = node.flatMap { FinderItem.read($0.element, in: current) }
-                    focusIntent = nil
-                    planSelection = nil
-                case "fill", "type", "focus":
-                    if let element = outcome.focus ?? node?.element {
-                        focusIntent = element
-                    }
-                    planSelection = nil
-                case "key":
-                    let key = step.string("key")
-                    focusIntent = outcome.focus
-                    waitingForEditor = HandsKeys.split(key).base == "Enter"
-                    returnRow = destinations[n]?.row
-                    if HandsKeys.selects(key) {
-                        planSelection = Self.onOwner(current.pid) {
-                            guard let expected = outcome.focus, let now = keyboardFocus(current), CFEqual(now, expected) else { return nil }
-                            return SelectionMark.read(now)
-                        }
-                    } else if HandsKeys.replacesSelection(key) || HandsKeys.types(key) {
-                        planSelection = nil
-                    }
-                case "select_text":
-                    // The plan made this selection: a key right after it may replace it.
-                    if let element = node?.element {
-                        focusIntent = element
-                        planSelection = Self.onOwner(current.pid) { SelectionMark.read(element) }
-                    }
-                case "wait", "assert", "scroll", "hover": break
-                default:
-                    focusIntent = nil
-                    planSelection = nil
-                }
+                recordKeyboard(step, index: n, node: node, in: current, outcome: outcome, keyboard: &keyboard)
             }
             // After an open the plan acts in the window it brought forward (or in none, if none came).
             var newTarget: String?
@@ -927,8 +772,8 @@ extension HandsMacExecutor {
                 bound = nil
                 settle = nil
                 closedWindow = true
-                focusIntent = nil
-                planSelection = nil
+                keyboard.focusIntent = nil
+                keyboard.planSelection = nil
             }
             if let rebound {
                 if let old = bound, let settle { Self.onOwner(old.pid) { settle.end() } }
@@ -944,8 +789,8 @@ extension HandsMacExecutor {
                     planImage = nil // A replacement window cannot inherit the original picture.
                     if gate.isRunning { tidyDesktop(keep: next) }
                 }
-                focusIntent = nil
-                planSelection = nil
+                keyboard.focusIntent = nil
+                keyboard.planSelection = nil
             }
             var entry: JSONObject = ["i": n, "status": outcome.status, "ms": ms]
             if let refNow { entry["ref_now"] = refNow }
@@ -1085,31 +930,9 @@ extension HandsMacExecutor {
             context = final.reason == "accessibility_revoked" ? Self.reasonText["accessibility_revoked"]! : "The person stopped the plan. Nothing after that step ran."
         } else if final.status == "stopped" {
             context = "Stopped. Nothing after that step ran."
-        } else if let live, plan.string("finish") == "look" || (moved && plan.string("finish") == "diff") {
-            // A plan that opened another window reports that window, not a diff against the first one.
-            let find = plan["finish_find"] as? String
-            let beforeRead = gate.observe()
-            let input = gate.inputStamp
-            let size = windowFrame(live)?.size
-            let fresh = outline(live, find: find, maxChars: 4800)
-            if let size, size == windowFrame(live)?.size, !gone(live),
-               stateLock.withLock({ ends == planEnds }), beforeRead.state == .running,
-               !gate.recentInput, gate.inputStamp == input, gate.observe() == beforeRead {
-                context = (moved ? "Now in \(live.app) [window:\(live.id)].\n" : "") + fresh.text
-                if fresh.partial { context += "\nThe final look was partial. Missing controls may still be present." }
-            } else {
-                context = "The work window or focus changed during the final look. Check again before acting."
-            }
-        } else if let live, plan.string("finish") == "diff" {
-            let now = outline(live, maxChars: 6000).text
-            let strip: (Substring) -> String = { $0.replacingOccurrences(of: #"\[g\d+:(f\d+:)?e\d+\]"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
-            let seen = Set(before.split(separator: "\n").map(strip))
-            let added = now.split(separator: "\n").enumerated().filter { $0.offset > 0 && !seen.contains(strip($0.element)) }.map { String($0.element) }
-            context = added.isEmpty ? "No new lines in the outline. Check each step’s evidence for value or selection changes." : "Changed in the window:\n" + added.prefix(40).joined(separator: "\n")
-        } else if closedWindow, bound == nil {
-            context = "The window closed. Open one, or name another target, to carry on."
-        } else if moved, bound == nil, plan.string("finish") != "none" {
-            context = "No window Foveo can use came forward. Check hands_status for targets."
+        } else {
+            context = finalContext(plan, live: live, moved: moved, unbound: bound == nil,
+                                   closedWindow: closedWindow, before: before)
         }
         if let bound, let settle { Self.onOwner(bound.pid) { settle.end() } }
         // The bar stays for the session: the agent thinks about its next plan, or the person has a turn.
@@ -1128,49 +951,8 @@ extension HandsMacExecutor {
         }
         report(.planEnded(status: final.status, text: text, handback: handback))
         var reply = finish(final.status, final.reason, context: context)
-        let completed = ["done", "unconfirmed"].contains(final.status)
-        if plan.string("proof") == (completed ? "final" : "on_stop") {
-            guard let live, !handback, gate.isRunning, !HandsGuard.secureInputOn, completed || final.status == "stopped",
-                  HandsGuard.stop(pid: live.pid, window: live.id, title: live.title, chromeHands: chromeHands) == nil else {
-                if let bound {
-                    stateLock.withLock {
-                        if ends == planEnds, observations[bound.id]?.picture?.id == observed[bound.id]?.picture?.id {
-                            observations[bound.id]?.picture = nil
-                        }
-                    }
-                }
-                reply["proof_error"] = "No safe window available for a picture."
-                return complete(reply)
-            }
-            // A concurrent look or session end wins over an in-flight capture.
-            let previous = stateLock.withLock { observations[live.id]?.picture?.id }
-            switch picture(live, .window) {
-            case .success(let shot):
-                let stable = windowFrame(live)?.size == shot.window && !HandsGuard.secureInputOn
-                let accepted = stateLock.withLock { () -> Bool in
-                    guard ends == planEnds, observations[live.id]?.picture?.id == previous else { return false }
-                    guard stable, gate.isRunning else {
-                        observations[live.id]?.picture = nil
-                        return false
-                    }
-                    let panel = observations[live.id]?.matching(live)?.panel
-                    observations[live.id] = Observation(pid: live.pid, window: live.window, size: shot.window,
-                        generation: shot.map.generation, picture: Picture(map: shot.map), panel: panel)
-                    return true
-                }
-                guard accepted else {
-                    reply["proof_error"] = "Capture interrupted."
-                    return complete(reply)
-                }
-                reply["image"] = shot.url
-                reply["image_meta"] = shot.meta
-            case .failure(let failure):
-                stateLock.withLock {
-                    if observations[live.id]?.picture?.id == previous { observations[live.id]?.picture = nil }
-                }
-                reply["proof_error"] = failure.note
-            }
-        }
+        appendProof(to: &reply, plan: plan, status: final.status, live: live, bound: bound,
+                    handback: handback, observed: observed)
         return complete(reply)
     }
 }

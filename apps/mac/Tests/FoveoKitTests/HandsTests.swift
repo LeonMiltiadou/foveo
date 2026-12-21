@@ -48,7 +48,12 @@ struct HandsTests {
         #expect(refused.string("error") == "hands_off")
         #expect(!FileManager.default.fileExists(atPath: hub.hands.policy.directory.appendingPathComponent("hands.json").path))
 
+        // Upgrade through the real policy store and keep all restrictions on write.
+        let legacy = try JSONSerialization.data(withJSONObject: ["pace": "calm", "deny_apps": ["Sample"]] as JSONObject)
+        try legacy.write(to: hub.hands.policy.file)
         try hub.policy(["enabled": true])
+        #expect(hub.hands.policy.policy["deny_apps"] as? [String] == ["Sample"])
+        #expect(hub.hands.policy.policy["pace"] == nil)
         #expect(try await hub.toolNames() == ["get_pins", "resolve_pins", "clear_pins", "pair_device",
                                               "hands_status", "hands_look", "hands_run", "hands_stop", "hands_end_session"])
         // Driver-only: Hands works for the person's own driver, but no MCP agent sees the tools.
@@ -270,7 +275,7 @@ struct HandsTests {
     @Test func validatorRejectsUnknownKeysAndFillsDefaults() throws {
         let run = try HandsValidator.object("RunInput", ["intent": "Save", "steps": [["do": "press", "target": ["ref": "g1:e2"]]]])
         #expect(run.string("mode") == "run")
-        // No pace means the person's own setting, so none is filled in.
+        // No preference is needed from the caller.
         #expect(run["pace"] == nil)
         #expect(throws: HandsValidator.Failure.self) {
             try HandsValidator.object("RunInput", ["intent": "Save", "steps": [["do": "click"]]])
@@ -738,6 +743,8 @@ struct HandsTests {
         #expect(focused.count <= 1 && focused.allSatisfy { $0.contains("\"Email\"") }, "\(focused)")
         // A tile reported as disabled still presses; a disabled button does not.
         #expect(run.string("tile_status") == "unconfirmed" && hasUncertainEffect(run, "tile_effects") && run["tile_presses"] as? Int == 1, "\(run)")
+        #expect(run.string("tile_readback") == "done" && run.string("tile_evidence") == "value_changed", "\(run)")
+        #expect(run["tile_total"] as? Int == 2, "\(run)")
         #expect(run.string("disabled_reason") == "disabled")
         // A button that takes itself away is a verified press.
         #expect(run.string("vanish_status") == "done" && run.string("vanish_effect") == "confirmed", "\(run)")
@@ -786,6 +793,10 @@ struct HandsTests {
         let results = try await lab(["handback"])
         let run = try #require(results["handback"])
         #expect(run["error"] == nil, "\(run)")
+        #expect(run.string("background_status") == "done", "\(run)")
+        #expect(run["background_front"] as? Bool == true && run["background_values"] as? Bool == true, "\(run)")
+        let receipts = try #require(run["background_steps"] as? [JSONObject])
+        #expect(receipts.map { $0.string("evidence") } == ["value_changed", "checked_changed"], "\(run)")
         #expect(run["allow_work"] as? Bool == true && run["switch_work"] as? Bool == true, "\(run)")
         #expect(run["allow_ask"] as? Bool == true && run["allow_front"] as? Bool == true, "\(run)")
         #expect(run.string("allow_status") == "done" && run["allow_selection"] as? Int == 4, "\(run)")

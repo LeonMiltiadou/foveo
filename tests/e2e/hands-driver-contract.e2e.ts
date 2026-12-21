@@ -52,6 +52,7 @@ const page = {
   generation: 4,
   version: 'v1',
   runs: 0,
+  pace: undefined as string | undefined,
   previews: 0,
   stops: [] as Json[],
   decides: [] as Json[],
@@ -128,6 +129,7 @@ class LoopbackExecutor {
       await this.post('result', { command_id: cmd.id, ok: true, result: { generation: page.generation, binding, steps } });
     } else if (cmd.kind === 'run') {
       page.runs += 1;
+      page.pace = cmd.plan.pace;
       const steps = cmd.plan.steps as Json[];
       const results: Json[] = steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
       for (const [index, step] of steps.entries()) {
@@ -314,7 +316,11 @@ test('fresh install: Hands is off, MCP lists only the Eyes tools and the driver 
 });
 
 test('driver-only mode hides hands_* from MCP while the HTTP driver API works', async () => {
-  const policy = await config('--enable', '--clients', 'driver-only', '--extension-id', EXTENSION_ID);
+  // A legacy preference must not invalidate the policy or drop its restrictions.
+  const file = path.join(storeDir, 'hands.json');
+  fs.writeFileSync(file, JSON.stringify({ pace: 'calm', clients: 'driver-only' }), { mode: 0o600 });
+  const policy = await config('--enable', '--extension-id', EXTENSION_ID);
+  expect(JSON.parse(fs.readFileSync(file, 'utf8'))).not.toHaveProperty('pace');
   expect(policy).toMatchObject({
     enabled: true, clients: 'driver-only', approval: 'builtin', decide_on: 'sensitive', decision_timeout_ms: 120000,
     deny_apps: [], deny_origins: [], ask_apps: [], ask_origins: [], pinnedExtensionId: EXTENSION_ID, allowRemote: false,
@@ -478,7 +484,8 @@ test('request_id never repeats an action, a different body conflicts, and one pl
   expect(busy.status).toBe(409);
   expect(busy.body).toMatchObject({ error: 'busy', plan_id: planId });
 
-  const retry = await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-once'));
+  expect(page.pace).toBe('fast');
+  const retry = await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-once', { pace: 'calm' }));
   expect(retry.body.plan_id).toBe(planId);
   const conflict = await api('POST', '/v1/hands/plans', tokens.run, notePlan('r-once', { intent: 'Something else' }));
   expect(conflict.status).toBe(409);

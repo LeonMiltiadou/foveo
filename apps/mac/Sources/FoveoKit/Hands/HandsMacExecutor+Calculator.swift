@@ -40,7 +40,7 @@ extension HandsMacExecutor {
         return true
     }
 
-    func calculate(_ input: String, display: [String], in bound: Bound, settle: HandsSettle, pace: String) -> Outcome {
+    func calculate(_ input: String, display: [String], in bound: Bound, settle: HandsSettle) -> Outcome {
         let pauses = gate.observe().pauses
         var expected = display
         let partial = Outcome(status: "failed", stop: "fill_unverified",
@@ -61,7 +61,7 @@ extension HandsMacExecutor {
             let deadline = ContinuousClock.now + .milliseconds(600)
             var updated: [String]?
             repeat {
-                settle.wait(quiet: Self.settleQuiet(pace: pace))
+                settle.wait(quiet: Self.settleQuiet)
                 if gate.recentInput { _ = gate.pauseByYou(.key) }
                 guard gate.isRunning, gate.observe().pauses == pauses else {
                     return gate.isStopped ? Outcome(status: "unknown", interrupted: true) : partial

@@ -175,4 +175,143 @@ extension HandsMacExecutor {
         }
         return edit
     }
+
+    struct PlanKeyboard {
+        /// Where the plan last left keyboard focus (fill, type, focus, key), and a selection it made itself.
+        var focusIntent: AXUIElement?
+        var destinations = [Int: KeyboardDestination]()
+        var calculations = [Int: (input: String, display: [String])]()
+        var waitingForEditor = false
+        var returnRow: AXUIElement?
+        var finderSelection: FinderItem?
+        var planSelection: SelectionMark?
+    }
+
+    /// Revalidate the exact destination across pauses, including selections
+    /// and Save panel shortcuts. No input is dispatched here.
+    func prepareKeyboard(_ step: JSONObject, index n: Int, node: HandsNode?, in bound: Bound,
+                         keyboard: inout PlanKeyboard, tapOn: Bool, initialInput: Int64, initialPauses: Int64) -> Outcome? {
+        let verb = step.string("do")
+        if let input = HandsCalculator.input(step, in: bound) {
+            guard keyboard.focusIntent == nil, let pad = initialKeypad(bound) else {
+                return focusFailure(bound, "Check the Calculator window and its keypad before continuing.")
+            }
+            // Reject an unsupported suffix before the first press.
+            guard (1...32).contains(input.utf8.count), Set(input).allSatisfy({ pad.button($0, in: bound) != nil }) else {
+                return Outcome(status: "failed", stop: "not_supported",
+                               detail: "Use up to 32 digits or operations with matching Calculator buttons. Nothing was entered.")
+            }
+            if let previous = keyboard.calculations[n], previous.display != pad.display {
+                return Outcome(status: "failed", stop: "target_changed")
+            }
+            keyboard.calculations[n] = (input, pad.display)
+            return nil
+        }
+        guard let focused = keyboardFocus(bound, matching: node == nil || verb == "menu" ? keyboard.focusIntent : nil,
+                                          afterReturn: keyboard.waitingForEditor && gate.observe().pauses == initialPauses ? keyboard.returnRow : nil) else {
+            if step.string("key") != "Escape", let menu = keyboardMenu(bound) { return menu }
+            return focusFailure(bound, "The keyboard destination changed before the step. Check which field is active.")
+        }
+        if verb == "menu", let node {
+            guard let editor = HandsAX.node(focused), !editor.secure, !HandsGuard.secureInputOn else {
+                return Outcome(status: "not_run", stop: "secure_field")
+            }
+            let range = Self.selectedRange(focused)
+            if let previous = keyboard.destinations[n] {
+                guard CFEqual(previous.focused, focused), previous.range == range else { return focusFailure(bound) }
+                guard CFEqual(previous.target, node.element) else { return Outcome(status: "failed", stop: "target_changed") }
+            } else {
+                keyboard.destinations[n] = KeyboardDestination(focused: focused, target: node.element, range: range)
+            }
+            return nil
+        }
+        let target = node?.element ?? focused
+        guard owns(target, in: bound) else { return focusFailure(bound) }
+        if HandsAX.node(target)?.secure == true { return Outcome(status: "not_run", stop: "secure_field") }
+        let selectAll = HandsKeys.selects(step.string("key")) && HandsKeys.split(step.string("key")).base.lowercased() == "a"
+        if (selectAll && keyboard.waitingForEditor) || (verb == "type" && keyboard.returnRow != nil)
+            || ((selectAll || verb == "type") && bound.bundle == "com.apple.finder") {
+            guard let role = HandsAX.node(target)?.role, ["textbox", "searchbox", "combobox"].contains(role) else {
+                return focusFailure(bound, "The editor is not ready. Check the focused field before selecting or typing.")
+            }
+        }
+        if let blocked = selectionGuard(step, element: target, selection: keyboard.planSelection) {
+            return Outcome(status: "failed", stop: blocked.reason, detail: blocked.detail)
+        }
+        let range = Self.selectedRange(target)
+        let key = step.string("key")
+        let duplicate = bound.bundle == "com.apple.finder" && HandsRules.chord(key) == HandsRules.chord("Meta+d")
+        let row = key == "Enter" || duplicate ? Self.selectedRow(target) : nil
+        var item: FinderItem?
+        if duplicate || (key == "Enter" && bound.bundle == "com.apple.finder" && HandsAX.node(target)?.role != "textbox") {
+            guard let row, let selected = keyboard.finderSelection ?? FinderItem.read(row, in: bound),
+                  selected.selected(in: bound), CFEqual(selected.row, row), CFEqual(selected.list, target) else {
+                return focusFailure(bound, "Select exactly one Finder item and check its name before continuing.")
+            }
+            item = selected
+        }
+        if let previous = keyboard.destinations[n] {
+            guard previous.row == row else { return focusFailure(bound, "The selected item changed before Return.") }
+            guard CFEqual(previous.focused, focused), CFEqual(previous.target, target), previous.range == range else {
+                return focusFailure(bound, "The field or selection changed while the step was waiting.")
+            }
+        } else {
+            var destination = KeyboardDestination(focused: focused, target: target, range: range, row: row, item: item)
+            if let panel = bound.panel, panel.routesFolderKey(key) {
+                guard tapOn, HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, panel.location ?? panel.sheet) }) == true else {
+                    return focusFailure(bound, "Check the active Save panel before navigating.")
+                }
+                var folder: String?
+                if panel.location != nil {
+                    guard let path = Self.readBack(panel.field), !path.isEmpty else {
+                        return focusFailure(bound, "Check the path in Go to Folder before pressing Return.")
+                    }
+                    folder = path
+                }
+                destination.panelShortcut = (initialInput, initialPauses, folder)
+            }
+            keyboard.destinations[n] = destination
+        }
+        return nil
+    }
+
+    func recordKeyboard(_ step: JSONObject, index n: Int, node: HandsNode?, in current: Bound,
+                        outcome: Outcome, keyboard: inout PlanKeyboard) {
+        let verb = step.string("do")
+        if !["wait", "assert", "scroll", "hover"].contains(verb) { keyboard.waitingForEditor = false; keyboard.returnRow = nil }
+        switch verb {
+        case "press" where current.bundle == "com.apple.finder":
+            keyboard.finderSelection = node.flatMap { FinderItem.read($0.element, in: current) }
+            keyboard.focusIntent = nil
+            keyboard.planSelection = nil
+        case "fill", "type", "focus":
+            if let element = outcome.focus ?? node?.element {
+                keyboard.focusIntent = element
+            }
+            keyboard.planSelection = nil
+        case "key":
+            let key = step.string("key")
+            keyboard.focusIntent = outcome.focus
+            keyboard.waitingForEditor = HandsKeys.split(key).base == "Enter"
+            keyboard.returnRow = keyboard.destinations[n]?.row
+            if HandsKeys.selects(key) {
+                keyboard.planSelection = Self.onOwner(current.pid) {
+                    guard let expected = outcome.focus, let now = keyboardFocus(current), CFEqual(now, expected) else { return nil }
+                    return SelectionMark.read(now)
+                }
+            } else if HandsKeys.replacesSelection(key) || HandsKeys.types(key) {
+                keyboard.planSelection = nil
+            }
+        case "select_text":
+            // The plan made this selection: a key right after it may replace it.
+            if let element = node?.element {
+                keyboard.focusIntent = element
+                keyboard.planSelection = Self.onOwner(current.pid) { SelectionMark.read(element) }
+            }
+        case "wait", "assert", "scroll", "hover": break
+        default:
+            keyboard.focusIntent = nil
+            keyboard.planSelection = nil
+        }
+    }
 }

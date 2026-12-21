@@ -17,9 +17,9 @@ extension HandsMacExecutor {
 
     func axDone(_ error: AXError) -> Bool { error == .success || error == .cannotComplete }
 
-    func perform(_ step: JSONObject, node: HandsNode?, destination: KeyboardDestination?, bound: Bound, pace: String,
+    func perform(_ step: JSONObject, node: HandsNode?, destination: KeyboardDestination?, bound: Bound,
                          settle: HandsSettle, checkApproval: () -> Outcome?, approvedButton: ApprovedButton? = nil) -> Outcome {
-        let settleTime = Self.settleQuiet(pace: pace)
+        let settleTime = Self.settleQuiet
         let verb = step.string("do")
         // A disabled control refuses; a gallery tile SwiftUI reports as disabled still selects and opens.
         if let node, node.refuses, ["press", "fill", "type", "select", "toggle", "key"].contains(verb) {
@@ -104,7 +104,7 @@ extension HandsMacExecutor {
                     return currentChoice(node, in: bound)?.checked == true
                         ? Outcome(effect: "confirmed", evidence: "checked_changed") : Outcome(effect: "sent")
                 }
-                return perform(["do": "toggle", "on": true], node: node, destination: nil, bound: bound, pace: pace, settle: settle, checkApproval: checkApproval)
+                return perform(["do": "toggle", "on": true], node: node, destination: nil, bound: bound, settle: settle, checkApproval: checkApproval)
             }
             if let item = FinderItem.read(node.element, in: bound) {
                 guard keyboardWindow(bound), gate.isRunning, !gate.recentInput,
@@ -149,6 +149,7 @@ extension HandsMacExecutor {
             }
             if actions(node.element).contains(kAXPressAction as String) {
                 let before = HandsObserved.read(pid: bound.pid, window: bound.window)
+                let control = web ? nil : HandsObserved.ControlState.read(node.element)
                 let hit = !web || pageHit(node, bound: bound, system: false)
                 let input = gate.inputStamp
                 if let failure = checkApproval() { return failure }
@@ -163,7 +164,7 @@ extension HandsMacExecutor {
                 }
                 guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
                 if gate.observe().pauses != pauses { return Outcome(status: "failed", stop: "target_changed") }
-                if web, ["checkbox", "switch"].contains(node.role) {
+                if ["checkbox", "switch"].contains(node.role), web || node.checked != nil {
                     return changeChoice(node, to: node.checked.map { !$0 }, in: bound, settle: settle, quiet: settleTime, checkApproval: checkApproval)
                 }
                 let pressed = axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString))
@@ -175,7 +176,8 @@ extension HandsMacExecutor {
                 // A web view replacing its button on a timer proves nothing
                 // about the press. Look for an independently observable change.
                 let gone = HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element))
-                let evidence = gone ? "element_gone" : HandsObserved.evidence(
+                let direct = control?.change(on: node.element)
+                let evidence = gone ? "element_gone" : direct ?? HandsObserved.evidence(
                     before: before, after: HandsObserved.read(pid: bound.pid, window: bound.window),
                     includeFocus: !web || node.role != "button")
                 guard pressed || evidence != nil || settle.changed else { return Outcome(status: "failed", stop: "step_failed") }
@@ -462,7 +464,12 @@ extension HandsMacExecutor {
             if node.secure { return Outcome(status: "not_run", stop: "secure_field") }
             AXUIElementSetAttributeValue(node.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             settle.wait(quiet: settleTime)
-            var focused = Outcome.read(keyboardFocus(bound, matching: node.element) != nil ? "focus_changed" : nil, otherwise: "unverified")
+            // App-local AX focus can be real while a different app owns the
+            // keyboard. Never use this weaker check to authorize a key event.
+            let local = !Self.inWebArea(node.element) && owns(node.element, in: bound)
+                && HandsAX.attribute(node.element, kAXFocusedAttribute) as? Bool == true
+                && HandsAX.focusedElement(pid: bound.pid).map { CFEqual($0, node.element) } == true
+            var focused = Outcome.read(local || keyboardFocus(bound, matching: node.element) != nil ? "focus_changed" : nil, otherwise: "unverified")
             focused.focus = node.element
             return focused
         case "wait":

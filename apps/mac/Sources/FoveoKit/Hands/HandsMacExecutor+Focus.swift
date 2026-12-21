@@ -26,6 +26,32 @@ extension HandsMacExecutor {
         liveInput || (labWindowFocus && pid == getpid() && HandsGuard.isOwnAllowed(id))
     }
 
+    /// Security classification includes every editable control. Only a subset
+    /// actually needs a keyboard. Decide before the first action so a later
+    /// key cannot pull focus back after a person has switched windows.
+    func needsForeground(_ steps: [JSONObject], in bound: Bound) -> Bool {
+        let browser = Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid)
+        for step in steps.prefix(while: { $0.string("do") != "open" }) {
+            switch step.string("do") {
+            case "key", "type", "menu", "select_text": return true
+            case "scroll" where browser && Self.pagesDocument(step): return true
+            case "focus", "select":
+                if browser { return true }
+            case "fill":
+                if browser || bound.bundle == "com.apple.finder" { return true }
+                // A toolbar, web editor or non-settable field may need guarded
+                // input. Resolve again at dispatch, never reuse this observation.
+                guard let target = step["target"] as? JSONObject,
+                      case .node(let field, _) = resolve(target, in: bound) else { continue }
+                if Self.onOwner(bound.pid, {
+                    Self.inWebArea(field.element) || !settable(field.element, kAXValueAttribute)
+                }) { return true }
+            default: break
+            }
+        }
+        return false
+    }
+
     /// Sample once before binding. Only this unchanged foreground window can
     /// be the source of a deliberate switch at the start of this plan.
     func captureOrigin() -> ReturnWindow? {
@@ -162,5 +188,40 @@ extension HandsMacExecutor {
         let location = same ? "The same window is in front, but its keyboard control changed or is unavailable."
             : "Target window:\(bound.id), keyboard window: \(window). In front: \(name)."
         return Outcome(status: "failed", stop: "focus_elsewhere", detail: "\(location) \(issue)")
+    }
+
+    // All reads (including proof) finish in the work window. Verify the
+    // actual foreground window before sending the result to either hub.
+    func finishFocus(_ reply: JSONObject, handback: Bool, initialPauses: Int64, initialInput: Int64) -> JSONObject {
+        var out = reply
+        let safe = !handback && gate.isRunning && gate.observe().pauses == initialPauses &&
+            gate.inputStamp == initialInput && !gate.recentInput
+        let (origin, work, permitted) = stateLock.withLock { () -> (ReturnWindow?, ReturnWindow?, Bool) in
+            guard ends == planEnds else { return (nil, nil, false) }
+            mayReturn = mayReturn && safe
+            return (sessionBackTo, sessionWork, mayReturn)
+        }
+        guard let origin else {
+            out["return_reason"] = "No safe starting window was available for this session."
+            return out
+        }
+        // Never chase a person who has moved on, including at session end.
+        if permitted, !isFront(origin) { _ = returnForReading(since: initialPauses, input: initialInput) }
+        stateLock.withLock { if ends == planEnds { mayReturn = false } }
+        if isFront(origin) {
+            out["returned"] = true
+            out["return_reason"] = nil
+        } else if handback {
+            out["return_reason"] = "The work window was left for the person to take over."
+        } else if !safe || gate.observe().pauses != initialPauses || gate.recentInput || gate.inputStamp != initialInput {
+            out["return_reason"] = "Focus was left alone after a pause, stop or change of activity."
+        } else if !permitted {
+            out["return_reason"] = "Foveo could not safely monitor changes of focus."
+        } else if let work, !isFront(work) {
+            out["return_reason"] = "The work window lost focus. Foveo left the new window alone."
+        } else {
+            out["return_reason"] = "The exact starting window could not be restored safely."
+        }
+        return out
     }
 }

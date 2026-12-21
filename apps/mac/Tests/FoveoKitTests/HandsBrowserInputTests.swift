@@ -315,7 +315,7 @@ struct HandsBrowserInputTests {
             defer { executor.inputOverride = nil }
             func plan(_ label: String, _ steps: [JSONObject]) async throws {
                 executor.receive(["id": label, "kind": "run", "plan_id": label, "approval": "builtin", "ask": [Int](),
-                                  "plan": ["target": target, "intent": "Edit draft", "finish": "none", "pace": "fast", "steps": steps] as JSONObject])
+                                  "plan": ["target": target, "intent": "Edit draft", "finish": "none", "steps": steps] as JSONObject])
                 let result = try await sink.next()
                 let reason = result.string("reason") + result.string("error")
                 let statuses = (result["steps"] as? [JSONObject] ?? []).map { $0.string("status") }
@@ -426,7 +426,7 @@ struct HandsBrowserInputTests {
             try #require(outline.contains("combobox \"Size\"") && outline.contains("checkbox \"Wrap\""), "\(outline.suffix(800))")
             func run(_ name: String, _ steps: [JSONObject]) async throws -> JSONObject {
                 executor.receive(["id": name, "kind": "run", "plan_id": name, "approval": "builtin", "ask": [Int](),
-                                  "plan": ["target": target, "intent": "Choose size", "finish": "none", "pace": "fast", "steps": steps] as JSONObject])
+                                  "plan": ["target": target, "intent": "Choose size", "finish": "none", "steps": steps] as JSONObject])
                 return try await sink.next()
             }
             func controls() -> String {
@@ -566,7 +566,7 @@ struct HandsBrowserInputTests {
                 steps.append(["do": "select", "target": ["role": "combobox", "name": "Size"], "option": "Large"])
             }
             if mode != "stable" { steps.append(["do": "press", "target": ["role": "button", "name": "Continue"]]) }
-            let plan: JSONObject = ["target": target, "intent": "Check sample controls", "pace": "fast",
+            let plan: JSONObject = ["target": target, "intent": "Check sample controls",
                                     "finish": "none", "steps": steps]
             executor.receive(["id": mode, "kind": "run", "plan_id": mode, "approval": "builtin", "ask": [1], "plan": plan])
             let result = try await sink.next()
@@ -613,7 +613,7 @@ struct HandsBrowserInputTests {
                 ["do": "toggle", "target": ["role": "checkbox", "name": "Wrap"], "on": on]
             }
             executor.receive(["id": "wrap", "kind": "run", "plan_id": "wrap", "approval": "builtin", "ask": [Int](),
-                              "plan": ["target": target, "intent": "Set wrap", "finish": "none", "pace": "fast", "steps": steps] as JSONObject])
+                              "plan": ["target": target, "intent": "Set wrap", "finish": "none", "steps": steps] as JSONObject])
             let toggle = try await sink.next()
             let results = try #require(toggle["steps"] as? [JSONObject])
             try #require(toggle.string("status") == "done" && results.count == 3, "\(results) \(receipt())")
@@ -661,7 +661,7 @@ struct HandsBrowserInputTests {
             try #require(outline.contains("Start"), "\(outline.suffix(400))")
             func scroll(_ name: String, _ step: JSONObject, evidence: String) async throws {
                 executor.receive(["id": name, "kind": "run", "plan_id": name, "approval": "builtin", "ask": [Int](),
-                                  "plan": ["target": target, "intent": "Read details", "finish": "none", "pace": "fast", "steps": [step]] as JSONObject])
+                                  "plan": ["target": target, "intent": "Read details", "finish": "none", "steps": [step]] as JSONObject])
                 let result = try await sink.next()
                 let first = (result["steps"] as? [JSONObject])?.first
                 #expect(result.string("status") == "done" && first?.string("evidence") == evidence,
@@ -674,7 +674,7 @@ struct HandsBrowserInputTests {
                 let steps: [JSONObject] = [["do": "scroll", "by": "page_down"],
                                            ["do": "press", "target": ["role": "button", "name": "Start"]]]
                 executor.receive(["id": "blocked", "kind": "run", "plan_id": "blocked", "approval": "builtin", "ask": [Int](),
-                                  "plan": ["target": target, "intent": "Check page progress", "finish": "none", "pace": "fast", "steps": steps] as JSONObject])
+                                  "plan": ["target": target, "intent": "Check page progress", "finish": "none", "steps": steps] as JSONObject])
                 let blocked = try await sink.next()
                 let results = try #require(blocked["steps"] as? [JSONObject])
                 #expect(blocked.string("reason") == "step_failed" && results.map { $0.string("status") } == ["failed", "not_run"],
@@ -722,7 +722,7 @@ struct HandsBrowserInputTests {
             _ = try await sink.next()
             let press: JSONObject = ["do": "press", "target": ["role": "button", "name": "Show entry"]]
             executor.receive(["id": "show", "kind": "run", "plan_id": "show", "approval": "builtin", "ask": [Int](),
-                              "plan": ["target": target, "intent": "Show entry", "finish": "none", "pace": "fast", "steps": [press]] as JSONObject])
+                              "plan": ["target": target, "intent": "Show entry", "finish": "none", "steps": [press]] as JSONObject])
             let result = try await sink.next()
             #expect(result.string("status") == "done", "\(result.string("context").prefix(240)) \(receipt())")
             try await check("inside|1|0")
@@ -766,7 +766,7 @@ struct HandsBrowserInputTests {
             try #require(outline.contains("Item 1"), "\(outline.suffix(400))")
             let step: JSONObject = ["do": "scroll", "by": "page_down"]
             executor.receive(["id": "outer", "kind": "run", "plan_id": "outer", "approval": "builtin", "ask": [Int](),
-                              "plan": ["target": target, "intent": "Read the page", "finish": "none", "pace": "fast", "steps": [step]] as JSONObject])
+                              "plan": ["target": target, "intent": "Read the page", "finish": "none", "steps": [step]] as JSONObject])
             let result = try await sink.next()
             let first = try #require((result["steps"] as? [JSONObject])?.first)
             let observed = receipt()
@@ -1089,7 +1089,7 @@ struct HandsBrowserInputTests {
         let first = try #require(pair.firstIndex(where: { choices.contains($0) }), "\(choices)")
         for index in [first, 1 - first] {
             let step: JSONObject = ["do": "menu", "path": ["Format", pair[index]]]
-            let plan: JSONObject = ["target": target, "intent": "Toggle page wrapping", "pace": "fast", "steps": [step]]
+            let plan: JSONObject = ["target": target, "intent": "Toggle page wrapping", "steps": [step]]
             executor.receive(["id": "inspect", "kind": "preview", "plan": plan])
             let preview = try await sink.next()
             try #require((preview["steps"] as? [JSONObject])?.first?.string("tier") == "write", "\(preview)")
@@ -1175,7 +1175,6 @@ struct HandsBrowserInputTests {
             defer { hub.stop(); withExtendedLifetime(local) {} }
             try hub.policy(["enabled": true])
             let executor = HandsMacExecutor(liveInput: true)
-            executor.personPace = { "fast" }
             executor.tidies = false
             executor.sink = local
             hub.hands.attach(executor)
@@ -1311,7 +1310,7 @@ struct HandsBrowserInputTests {
             let outline = try await sink.next().string("outline")
             try #require(outline.contains("textbox \"Draft\""))
             let text = String(repeating: "a", count: 100)
-            let plan: JSONObject = ["target": target, "intent": "Edit a draft", "pace": "fast",
+            let plan: JSONObject = ["target": target, "intent": "Edit a draft",
                                     "finish": "none", "failure_context": "full", "steps": [["do": "type", "text": text]]]
             executor.receive(["id": "type", "kind": "run", "plan_id": "draft", "approval": "builtin", "plan": plan])
             let reply = try await sink.next()
@@ -1376,7 +1375,7 @@ struct HandsBrowserInputTests {
             let target = "window:\(number)"
             func run(_ step: JSONObject) async throws -> JSONObject {
                 let id = UUID().uuidString
-                let plan: JSONObject = ["target": target, "intent": "Check the draft", "pace": "fast",
+                let plan: JSONObject = ["target": target, "intent": "Check the draft",
                                         "finish": "none", "steps": [step]]
                 executor.receive(["id": id, "kind": "run", "plan_id": id, "approval": "builtin", "plan": plan])
                 let reply = try await sink.next()
@@ -1518,7 +1517,7 @@ struct HandsBrowserInputTests {
             @discardableResult
             func run(_ number: CGWindowID, _ steps: [JSONObject]) async throws -> JSONObject {
                 let id = UUID().uuidString
-                let plan: JSONObject = ["target": "window:\(number)", "intent": "Edit a local draft", "pace": "fast",
+                let plan: JSONObject = ["target": "window:\(number)", "intent": "Edit a local draft",
                                         "finish": "none", "steps": steps]
                 executor.receive(["id": id, "kind": "run", "plan_id": id, "approval": "builtin", "plan": plan])
                 let reply = try await sink.next()

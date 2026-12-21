@@ -196,7 +196,7 @@ extension HandsMacExecutor {
             }
         }
         if !web, !chrome, valueSettable {
-            if !liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid && keyboardWindow(bound) {
+            if (!liveInput && !labWindowFocus) || keyboardWindow(bound) {
                 gate.backgroundWork(in: nil)
                 if gate.recentInput, gate.pauseByYou(.key) { return Outcome(status: "not_run", interrupted: true) }
                 guard gate.isRunning, owns(element, in: bound) else { return focusFailure(bound) }
@@ -216,8 +216,15 @@ extension HandsMacExecutor {
                 guard settledEdit(element, editor: element, bound: bound, settle: settle,
                                   expected: text, before: before, formatted: formatted) != nil else { return unverified }
             } else {
-                guard owns(element, in: bound),
-                      verifiedEdit(Self.readBack(element), expected: text, before: before, formatted: formatted) else { return unverified }
+                // Read the same background editor again if its AX value is
+                // late. Never focus it or replay a write to get confirmation.
+                for attempt in 0...3 {
+                    guard gate.isRunning, owns(element, in: bound), editableWindow(bound),
+                          let field = HandsAX.node(element), !field.secure, field.fingerprint == node.fingerprint else { return unverified }
+                    if verifiedEdit(Self.readBack(element), expected: text, before: before, formatted: formatted) { break }
+                    guard attempt < 3 else { return unverified }
+                    settle.wait(quiet: quiet, cap: 0.1)
+                }
             }
             var done = Outcome(effect: "confirmed", evidence: "value_changed")
             done.focus = element

@@ -1051,6 +1051,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     func createPlan(_ body: Any, wait: Bool, agent: String? = nil, _ done: @escaping (Result<(Int, JSONObject), HandsError>) -> Void) {
         var input: JSONObject
         do { input = try HandsValidator.object("RunInput", body) } catch { return done(.failure(HandsError.invalid(error))) }
+        // Older browser executors default to slow steps when this field is absent.
+        input["pace"] = "fast"
         while let first = requestOrder.first, let entry = requests[first], Date().timeIntervalSince(entry.at) >= requestTTL {
             requests[first] = nil
             requestOrder.removeFirst()

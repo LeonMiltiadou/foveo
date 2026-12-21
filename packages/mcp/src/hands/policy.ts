@@ -57,7 +57,10 @@ export function readPolicy(baseDir: string): PolicyRead {
   if (hit?.key === key) return hit.read;
   let read: PolicyRead;
   try {
-    const parsed = PolicySchema.safeParse(JSON.parse(fs.readFileSync(file, 'utf8')));
+    const policy = JSON.parse(fs.readFileSync(file, 'utf8'));
+    // Ignore only the retired preference. Keep all other policy checks strict.
+    if (policy && typeof policy === 'object') delete policy.pace;
+    const parsed = PolicySchema.safeParse(policy);
     read = parsed.success
       ? { policy: parsed.data }
       : { policy: PolicySchema.parse({}), error: parsed.error.issues.map((i) => `${i.path.join('.') || 'policy'}: ${i.message}`).join('; ') };

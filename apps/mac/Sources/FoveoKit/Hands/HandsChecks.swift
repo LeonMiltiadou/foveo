@@ -232,6 +232,33 @@ struct HandsObserved: Equatable {
         return createdInPath ? "element_created_in_path" : nil
     }
 
+    /// Background buttons need not own keyboard focus. Compare attributes
+    /// on the very same native object, never an app-wide notification or
+    /// the disappearance of a previously readable attribute.
+    struct ControlState {
+        let fingerprint: String
+        let value: String?
+        let checked: Bool?
+        let selected: Bool?
+        let expanded: Bool?
+
+        static func read(_ element: AXUIElement) -> Self? {
+            guard let node = HandsAX.node(element), !node.secure else { return nil }
+            return Self(fingerprint: node.fingerprint, value: node.valueText, checked: node.checked,
+                        selected: HandsAX.attribute(element, kAXSelectedAttribute) as? Bool,
+                        expanded: HandsAX.attribute(element, kAXExpandedAttribute) as? Bool)
+        }
+
+        func change(on element: AXUIElement) -> String? {
+            guard let after = Self.read(element), fingerprint == after.fingerprint else { return nil }
+            if let checked, let next = after.checked, checked != next { return "checked_changed" }
+            if let selected, let next = after.selected, selected != next { return "selection_changed" }
+            if let expanded, let next = after.expanded, expanded != next { return "value_changed" }
+            if let value, let next = after.value, value != next { return "value_changed" }
+            return nil
+        }
+    }
+
     /// The hit control's value and checked state, read before and after a gesture.
     struct HitState: Equatable {
         var readable = false

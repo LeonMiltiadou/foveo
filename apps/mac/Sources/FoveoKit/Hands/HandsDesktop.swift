@@ -278,7 +278,7 @@ final class HandsDesktop: @unchecked Sendable {
         let how: HandsAgentWindow.Parked
         var parked = candidate
         if Self.how(candidate, mode: mode, registry: all, live: system.windows()) == .hidden,
-           eligible(), system.hide(pid: candidate.pid) {
+           allowed(), system.hide(pid: candidate.pid) {
             how = .hidden
         } else {
             guard eligible(), system.minimize(&parked) else { return nil }

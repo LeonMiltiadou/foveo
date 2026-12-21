@@ -1095,6 +1095,8 @@ export class HandsHub {
 
   async createPlan(body: unknown, options: { wait: boolean; agent?: string }): Promise<PlanResponse> {
     const input = parseOrThrow(RunInputSchema, body);
+    // Normalize before deduplication. Older browser executors need an explicit fast value.
+    input.pace = 'fast';
     for (const [id, entry] of this.requests) {
       if (Date.now() - entry.at < REQUEST_TTL_MS) break;
       this.requests.delete(id);

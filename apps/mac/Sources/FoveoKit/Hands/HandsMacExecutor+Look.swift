@@ -173,4 +173,83 @@ extension HandsMacExecutor {
             windowFrame(bound) == frame && (try? coverage().get()) == checked
         }
     }
+
+    func appendProof(to reply: inout JSONObject, plan: JSONObject, status: String, live: Bound?,
+                     bound: Bound?, handback: Bool, observed: [CGWindowID: Observation]) {
+        let completed = ["done", "unconfirmed"].contains(status)
+        if plan.string("proof") == (completed ? "final" : "on_stop") {
+            guard let live, !handback, gate.isRunning, !HandsGuard.secureInputOn, completed || status == "stopped",
+                  HandsGuard.stop(pid: live.pid, window: live.id, title: live.title, chromeHands: chromeHands) == nil else {
+                if let bound {
+                    stateLock.withLock {
+                        if ends == planEnds, observations[bound.id]?.picture?.id == observed[bound.id]?.picture?.id {
+                            observations[bound.id]?.picture = nil
+                        }
+                    }
+                }
+                reply["proof_error"] = "No safe window available for a picture."
+                return
+            }
+            // A concurrent look or session end wins over an in-flight capture.
+            let previous = stateLock.withLock { observations[live.id]?.picture?.id }
+            switch picture(live, .window) {
+            case .success(let shot):
+                let stable = windowFrame(live)?.size == shot.window && !HandsGuard.secureInputOn
+                let accepted = stateLock.withLock { () -> Bool in
+                    guard ends == planEnds, observations[live.id]?.picture?.id == previous else { return false }
+                    guard stable, gate.isRunning else {
+                        observations[live.id]?.picture = nil
+                        return false
+                    }
+                    let panel = observations[live.id]?.matching(live)?.panel
+                    observations[live.id] = Observation(pid: live.pid, window: live.window, size: shot.window,
+                        generation: shot.map.generation, picture: Picture(map: shot.map), panel: panel)
+                    return true
+                }
+                guard accepted else {
+                    reply["proof_error"] = "Capture interrupted."
+                    return
+                }
+                reply["image"] = shot.url
+                reply["image_meta"] = shot.meta
+            case .failure(let failure):
+                stateLock.withLock {
+                    if observations[live.id]?.picture?.id == previous { observations[live.id]?.picture = nil }
+                }
+                reply["proof_error"] = failure.note
+            }
+        }
+    }
+
+    func finalContext(_ plan: JSONObject, live: Bound?, moved: Bool, unbound: Bool,
+                      closedWindow: Bool, before: String) -> String {
+        var context = ""
+        if let live, plan.string("finish") == "look" || (moved && plan.string("finish") == "diff") {
+            // A plan that opened another window reports that window, not a diff against the first one.
+            let find = plan["finish_find"] as? String
+            let beforeRead = gate.observe()
+            let input = gate.inputStamp
+            let size = windowFrame(live)?.size
+            let fresh = outline(live, find: find, maxChars: 4800)
+            if let size, size == windowFrame(live)?.size, !gone(live),
+               stateLock.withLock({ ends == planEnds }), beforeRead.state == .running,
+               !gate.recentInput, gate.inputStamp == input, gate.observe() == beforeRead {
+                context = (moved ? "Now in \(live.app) [window:\(live.id)].\n" : "") + fresh.text
+                if fresh.partial { context += "\nThe final look was partial. Missing controls may still be present." }
+            } else {
+                context = "The work window or focus changed during the final look. Check again before acting."
+            }
+        } else if let live, plan.string("finish") == "diff" {
+            let now = outline(live, maxChars: 6000).text
+            let strip: (Substring) -> String = { $0.replacingOccurrences(of: #"\[g\d+:(f\d+:)?e\d+\]"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
+            let seen = Set(before.split(separator: "\n").map(strip))
+            let added = now.split(separator: "\n").enumerated().filter { $0.offset > 0 && !seen.contains(strip($0.element)) }.map { String($0.element) }
+            context = added.isEmpty ? "No new lines in the outline. Check each step’s evidence for value or selection changes." : "Changed in the window:\n" + added.prefix(40).joined(separator: "\n")
+        } else if closedWindow, unbound {
+            context = "The window closed. Open one, or name another target, to carry on."
+        } else if moved, unbound, plan.string("finish") != "none" {
+            context = "No window Foveo can use came forward. Check hands_status for targets."
+        }
+        return context
+    }
 }

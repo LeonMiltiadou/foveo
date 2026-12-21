@@ -49,19 +49,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             synthetic.post(event, pid: pid)
         }
     }
-    /// The pace the person chose in Settings. Calm there means every plan runs calm; Fast there is what a plan
-    /// that names no pace gets.
-    var personPace: () -> String = { "calm" }
 
-    static func pace(person: String, plan: String?) -> String {
-        guard person == "fast" else { return "calm" }
-        return plan == "calm" ? "calm" : "fast"
-    }
+    /// A short beat for the pill before dispatch, then wait for AX to go quiet.
+    static let stepDwell: TimeInterval = 0.02
+    static let settleQuiet: TimeInterval = 0.05
 
-    /// Before each step: long enough on calm to see the brackets land; on fast, only a beat for the pill.
-    static func dwell(pace: String) -> TimeInterval { pace == "fast" ? 0.02 : 0.32 }
-    /// How long an app must stay quiet after a step before it counts as settled.
-    static func settleQuiet(pace: String) -> TimeInterval { pace == "fast" ? 0.05 : 0.12 }
     /// The session bar. Main thread only: facts go to it through `report`.
     @MainActor weak var session: HandsSession?
     /// Tidy desktop: the windows this session opened.
