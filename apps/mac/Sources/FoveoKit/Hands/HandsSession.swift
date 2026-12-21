@@ -584,12 +584,20 @@ final class HandsSession {
     /// Before a pointer step: the bar moves clear of it and the caller learns where it went.
     func clearPath(_ keepOut: [CGRect]) -> CGRect? { presenter?.dodge(keepOut) }
 
+    private enum AttentionKind: Equatable { case none, asking, handback }
+
+    private static func attentionKind(_ snapshot: HandsSessionSnapshot) -> AttentionKind {
+        if snapshot.state == .asking { return .asking }
+        if snapshot.state == .paused && snapshot.handback { return .handback }
+        return .none
+    }
+
     private func changed(from before: HandsSessionMachine) {
         if before.snapshot != machine.snapshot { presenter?.render(machine.snapshot) }
         let now = machine.snapshot
-        let wasAttention = before.snapshot.state == .asking || (before.snapshot.state == .paused && before.snapshot.handback)
-        let isAttention = now.state == .asking || (now.state == .paused && now.handback)
-        if !wasAttention && isAttention { onAttention(now) }
+        let wasAttention = Self.attentionKind(before.snapshot)
+        let isAttention = Self.attentionKind(now)
+        if isAttention != .none && isAttention != wasAttention { onAttention(now) }
         if before.snapshot.state != now.state {
             var event: JSONObject = ["kind": "session.state", "state": now.state.rawValue]
             if let started = now.startedAt, now.state != .off { event["started_at"] = HandsClock.now(started) }
