@@ -73,6 +73,13 @@ struct BridgeReceipt: Decodable, Equatable {
     let targetName: String?
 }
 
+struct HubHealth: Sendable, Equatable {
+    let version: String?
+    let clients: [String]
+    let handsEnabled: Bool?
+    let handsBrowserConnected: Bool?
+}
+
 extension BridgeClient {
     private func fetch<T: Decodable>(_ path: String, query: [URLQueryItem] = [], body: Data? = nil,
                                      missing: T? = nil, timeout: TimeInterval? = nil) async throws -> T {
@@ -119,9 +126,11 @@ extension BridgeClient {
         Self.local(base) ? "this Mac" : (base.host ?? "the remote machine")
     }
 
-    func checkHealth() async throws { _ = try await connectedClients() }
+    func checkHealth() async throws { _ = try await health() }
 
-    func connectedClients() async throws -> [String] {
+    func connectedClients() async throws -> [String] { try await health().clients }
+
+    func health() async throws -> HubHealth {
         struct Health: Decodable {
             struct Client: Decodable {
                 let name: String
@@ -133,11 +142,19 @@ extension BridgeClient {
             }
             let ok: Bool
             let service: String
+            let version: String?
             let connectedClients: [Client]?
+            let handsEnabled: Bool?
+            let handsBrowserConnected: Bool?
         }
         let health: Health = try await fetch("health")
         guard health.ok, health.service == "foveo" else { throw BridgeError.rejected }
-        return health.connectedClients?.map(\.name) ?? []
+        return HubHealth(
+            version: health.version?.trimmingCharacters(in: .whitespacesAndNewlines),
+            clients: health.connectedClients?.map(\.name) ?? [],
+            handsEnabled: health.handsEnabled,
+            handsBrowserConnected: health.handsBrowserConnected
+        )
     }
 
     func batches() async throws -> [BatchSummary] {
@@ -324,5 +341,34 @@ extension BridgeClient {
               parts.fragment?.range(of: "^[a-f0-9]{16,128}$", options: .regularExpression) != nil
         else { throw BridgeError.rejected }
         return url
+    }
+
+    /// Unified local Connect link carrying two independent one-use nonces (one Eyes invite, one Hands nonce),
+    /// strictly bound to this Mac's loopback Hub so credentials stay separate and partial retries stay safe.
+    func connectBothLink() async throws -> (url: URL, eyesURL: URL, handsURL: URL, receipt: String?) {
+        guard Self.local(base) else { throw BridgeError.address }
+        try await verifyLocalBridge()
+        struct Link: Decodable {
+            let pairUrl: String
+            let eyesPairUrl: String
+            let handsPairUrl: String
+            let eyesNonce: String
+            let handsNonce: String
+            let browserReceipt: String?
+        }
+        let link: Link = try await fetch("pair/create", body: Data(#"{"mode":"connect"}"#.utf8))
+        let hex = "^[a-f0-9]{16,128}$"
+        guard link.eyesNonce.range(of: hex, options: .regularExpression) != nil,
+              link.handsNonce.range(of: hex, options: .regularExpression) != nil,
+              let url = URL(string: link.pairUrl),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "http", Self.local(url), parts.port == base.port, parts.path == "/pair",
+              parts.query == "mode=connect", parts.user == nil, parts.password == nil,
+              parts.fragment == "eyes=\(link.eyesNonce)&hands=\(link.handsNonce)",
+              let eyesURL = URL(string: link.eyesPairUrl),
+              let handsURL = URL(string: link.handsPairUrl)
+        else { throw BridgeError.rejected }
+        let receipt = link.browserReceipt.flatMap { UUID(uuidString: $0)?.uuidString.lowercased() }
+        return (url, eyesURL, handsURL, receipt)
     }
 }

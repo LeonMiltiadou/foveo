@@ -3,14 +3,14 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { BRIDGE_HOST, SERVER_VERSION, verifyToken } from './config.js';
-import { DEFAULT_PAIR_TTL_MS, PairingManager, renderPairingPageHtml } from './pairing.js';
+import { DEFAULT_PAIR_TTL_MS, PairingManager, renderPairingPageHtml, renderSamplePageHtml } from './pairing.js';
 import { InitializeRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Clients } from './clients.js';
 import { offersTailscalePair, verifyTailscale } from './tailscale.js';
 import { Devices } from './devices.js';
 import { createPinMcpServer, devicePairing } from './server.js';
 import { normalizeBatchId, type PinStore } from './store.js';
-import { HandsHub } from './hands/hub.js';
+import { ALL_SCOPES, HandsHub } from './hands/hub.js';
 import { handleHandsRequest, isLocalRequest } from './hands/routes.js';
 import { handsToolsVisible, registerHandsTools } from './hands/tools.js';
 import type {
@@ -407,6 +407,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         {
           ok: true,
           service: 'foveo',
+          version: SERVER_VERSION,
           proof: computeIdentifyProof(token, challenge),
           tailscalePair: await offersTailscalePair(req, actualPort),
         },
@@ -431,6 +432,24 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'",
       );
       res.end(renderPairingPageHtml(options.publicUrl ?? bridgeUrl, undefined, actualPort));
+      return;
+    }
+
+    if (pathname === '/sample' && req.method === 'GET') {
+      if (origin && !isExactBridgeOrigin(origin, actualPort) && origin !== publicOrigin) {
+        sendJson(res, 403, { ok: false, error: 'Origin not allowed' });
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+      );
+      res.end(renderSamplePageHtml(options.publicUrl ?? bridgeUrl));
       return;
     }
 
@@ -668,6 +687,18 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
     try {
       if (req.method === 'GET' && pathname === '/health') {
         const stats = store.getStats();
+        const handsPolicy = hands.policy();
+        let handsBrowserConnected = false;
+        let handsMacConnected = false;
+        try {
+          const handsStatus = hands.status({ kind: 'admin', id: 'admin', scopes: ALL_SCOPES }, false) as {
+            surfaces?: { browser?: { executors?: number }; mac?: { executors?: number } };
+          };
+          handsBrowserConnected = (handsStatus.surfaces?.browser?.executors ?? 0) > 0;
+          handsMacConnected = (handsStatus.surfaces?.mac?.executors ?? 0) > 0;
+        } catch {
+          // Keep health responsive even if Hands status is unavailable.
+        }
         sendJson(
           res,
           200,
@@ -678,6 +709,9 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
             port: actualPort,
             targetsEnabled: Boolean(targetsUrl),
             connectedClients: clients.list(),
+            handsEnabled: handsPolicy.enabled,
+            handsBrowserConnected,
+            handsMacConnected,
             ...stats,
           },
           origin,
@@ -805,8 +839,8 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       if (req.method === 'POST' && pathname === '/pair/create') {
         const input = await readJsonBody(req).catch(() => ({})) as { mode?: unknown; browser?: unknown } | null;
         const mode = input && typeof input === 'object' ? input.mode : undefined;
-        if (mode !== undefined && mode !== 'hands') {
-          sendJson(res, 400, { ok: false, error: 'Expected mode "hands" or no mode' }, origin);
+        if (mode !== undefined && mode !== 'hands' && mode !== 'connect') {
+          sendJson(res, 400, { ok: false, error: 'Expected mode "hands", "connect" or no mode' }, origin);
           return;
         }
         if (mode === 'hands') {
@@ -823,6 +857,28 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
             nonce: created.nonce,
             pairUrl: `http://127.0.0.1:${actualPort}/pair?mode=hands#${created.nonce}`,
             expiresInMs: created.expiresInMs,
+          }, origin);
+          return;
+        }
+        if (mode === 'connect') {
+          // Unified local Connect link: mints two independent single-use nonces (one Eyes invite, one Hands nonce).
+          // Strictly loopback-only and admin-only, so it never collapses credentials or pairs another machine.
+          if (!isAdmin || publicMode || !isLocalRequest(req)) {
+            sendJson(res, 403, { ok: false, error: 'Connect links with Hands are made only on this computer.' }, origin);
+            return;
+          }
+          const eyes = pairing.createBrowserInvite('Browser', bridgeUrl, caller);
+          const handsLink = pairing.createHandsNonce();
+          sendJson(res, 201, {
+            ok: true,
+            mode: 'connect',
+            eyesNonce: eyes.nonce,
+            handsNonce: handsLink.nonce,
+            browserReceipt: eyes.browserReceipt,
+            pairUrl: `http://127.0.0.1:${actualPort}/pair?mode=connect#eyes=${eyes.nonce}&hands=${handsLink.nonce}`,
+            eyesPairUrl: `http://127.0.0.1:${actualPort}/pair#${eyes.nonce}`,
+            handsPairUrl: `http://127.0.0.1:${actualPort}/pair?mode=hands#${handsLink.nonce}`,
+            expiresInMs: Math.min(eyes.expiresInMs, handsLink.expiresInMs),
           }, origin);
           return;
         }
@@ -1014,18 +1070,34 @@ export async function probeExistingBridge(host: string, port: number, token: str
   });
 }
 
-async function requestPairing(host: string, port: number, token: string, path: '/pair/create' | '/pair/code') {
+async function requestPairing(
+  host: string,
+  port: number,
+  token: string,
+  path: '/pair/create' | '/pair/code',
+  body?: Record<string, unknown>,
+) {
   // Never send the token to an unverified listener or follow a redirect with it.
   if (!await probeExistingBridge(host, port, token)) return null;
   try {
     const response = await fetch(`http://${host}:${port}${path}`, {
       method: 'POST',
-      headers: { 'X-Foveo-Token': token },
+      headers: {
+        'X-Foveo-Token': token,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
       redirect: 'error',
       signal: AbortSignal.timeout(1500),
     });
     if (!response.ok) return null;
-    const data = await response.json() as { ok?: boolean; nonce?: string; code?: string; expiresInMs?: number };
+    const data = await response.json() as {
+      ok?: boolean;
+      nonce?: string;
+      code?: string;
+      pairUrl?: string;
+      expiresInMs?: number;
+    };
     return data?.ok ? data : null;
   } catch {
     return null;
@@ -1041,6 +1113,21 @@ export async function requestPairNonceFromRunningBridge(
     ok: true,
     nonce: data.nonce,
     pairUrl: `http://${host}:${port}/pair#${data.nonce}`,
+    expiresInMs: data.expiresInMs ?? DEFAULT_PAIR_TTL_MS,
+  };
+}
+
+export async function requestConnectLinkFromRunningBridge(
+  host: string,
+  port: number,
+  token: string,
+  mode: 'hands' | 'connect',
+): Promise<{ ok: true; pairUrl: string; expiresInMs: number } | { ok: false }> {
+  const data = await requestPairing(host, port, token, '/pair/create', { mode });
+  if (!data?.pairUrl) return { ok: false };
+  return {
+    ok: true,
+    pairUrl: data.pairUrl,
     expiresInMs: data.expiresInMs ?? DEFAULT_PAIR_TTL_MS,
   };
 }

@@ -56,6 +56,7 @@ const POLL_TIMEOUT_MS = 28_000;
 export interface HandsState {
   enabled: boolean;
   connected: boolean;
+  serverUrl?: string;
   hubOff?: boolean;
   error?: string;
   plan?: { intent: string; step: number; total: number; mode: string };
@@ -104,6 +105,7 @@ export async function handsState(): Promise<HandsState> {
   return {
     enabled: saved.enabled,
     connected: saved.enabled && state.connected,
+    ...(saved.serverUrl ? { serverUrl: saved.serverUrl } : {}),
     ...(saved.enabled && state.hubOff ? { hubOff: true } : {}),
     ...(error ? { error } : {}),
     ...(plan ? { plan: { intent: plan.intent, step: plan.cursor + 1, total: plan.steps.length, mode: plan.gate } } : {}),

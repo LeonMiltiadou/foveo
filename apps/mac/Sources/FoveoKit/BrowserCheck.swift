@@ -66,6 +66,16 @@ enum BrowserStatus: Sendable, Equatable {
         }
     }
 
+    /// True when the Hub observed authenticated browser verification or a real delivered batch, never a
+    /// minted-only link. Eyes is stateless HTTP (no persistent socket), so receipt verification is the
+    /// Hub's strongest Eyes signal; live persistent connectivity comes from Hands when Hands is on.
+    var isVerified: Bool {
+        switch self {
+        case .verified, .sent: true
+        default: false
+        }
+    }
+
     func detail(_ destination: String) -> String {
         let verify = "Click Check to compare Hub addresses. If they match, send a test pin and look for it in AI Inbox."
         switch self {

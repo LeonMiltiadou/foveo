@@ -14,9 +14,24 @@ import { compositeAnnotatedScreenshot, stackScreenshots } from './compositor';
 import { connectHands, handsDelay, handsState, initHands, setHandsEnabled, stopActivePlan } from './hands';
 
 const STORAGE_KEY = 'foveoSettings';
+const SAMPLE_PASSED_KEY = 'foveoSamplePassed';
 // Generous enough for a Tailscale link still waking up with the Mac, short enough that the popup never hangs.
 const HEALTH_TIMEOUT_MS = 4000;
 const ORIGIN_TARGET_KEY_PREFIX = 'foveoOriginTarget:';
+
+async function loadSamplePassed(): Promise<Record<string, number>> {
+  const result = await chrome.storage.local.get(SAMPLE_PASSED_KEY);
+  const raw = result[SAMPLE_PASSED_KEY];
+  return raw && typeof raw === 'object' ? (raw as Record<string, number>) : {};
+}
+
+async function setSamplePassed(serverUrl: string, timestamp: number | null): Promise<void> {
+  const map = await loadSamplePassed();
+  const normalized = normalizeServerUrl(serverUrl);
+  if (timestamp === null) delete map[normalized];
+  else map[normalized] = timestamp;
+  await chrome.storage.local.set({ [SAMPLE_PASSED_KEY]: map });
+}
 
 async function loadSettings(): Promise<ExtensionSettings> {
   const result = await chrome.storage.local.get(STORAGE_KEY);
@@ -42,9 +57,15 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
     : await loadSettings();
 
   if (!settings.token) {
+    const hands = await handsState();
+    const sampleMap = await loadSamplePassed();
+    const handsPassedAt = hands.serverUrl && typeof sampleMap[hands.serverUrl] === 'number'
+      ? sampleMap[hands.serverUrl]
+      : undefined;
     return {
       status: 'unconfigured',
       serverUrl: settings.serverUrl,
+      ...(handsPassedAt ? { samplePassedAt: handsPassedAt } : {}),
       openCount: 0,
       resolvedCount: 0,
       error: 'Open Foveo to pair with a link or short code.',
@@ -83,16 +104,25 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
 
     const data = (await res.json()) as {
       ok?: boolean;
+      version?: string;
+      handsEnabled?: boolean;
+      handsBrowserConnected?: boolean;
       openBatchCount?: number;
       resolvedBatchCount?: number;
       openCount?: number;
       resolvedCount?: number;
       connectedClients?: Array<{ name?: string }>;
     };
+    const sampleMap = await loadSamplePassed();
+    const samplePassedAt = typeof sampleMap[settings.serverUrl] === 'number' ? sampleMap[settings.serverUrl] : undefined;
 
     return {
       status: data.ok ? 'connected' : 'offline',
       serverUrl: settings.serverUrl,
+      ...(typeof data.version === 'string' && data.version.trim() ? { hubVersion: data.version.trim() } : {}),
+      ...(typeof data.handsEnabled === 'boolean' ? { handsEnabled: data.handsEnabled } : {}),
+      ...(typeof data.handsBrowserConnected === 'boolean' ? { handsBrowserConnected: data.handsBrowserConnected } : {}),
+      ...(samplePassedAt ? { samplePassedAt } : {}),
       openBatchCount: data.openBatchCount,
       resolvedBatchCount: data.resolvedBatchCount,
       openCount: Number(data.openCount) || 0,
@@ -597,14 +627,110 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
       }
 
       case 'DISCONNECT': {
-        // Forget the pairing token on this browser. The hub keeps working for agents.
+        // Forget the Eyes pairing token on this browser. Hands and the hub stay untouched.
         if (!isPopup(sender.url)) {
           sendResponse({ ok: false });
           return;
         }
         const current = await loadSettings();
         await saveSettings({ serverUrl: current.serverUrl, token: '' });
+        await setSamplePassed(current.serverUrl, null);
         sendResponse({ ok: true, health: await checkBridgeHealth() });
+        return;
+      }
+
+      case 'OPEN_SAMPLE': {
+        const [eyes, hands] = await Promise.all([loadSettings(), handsState()]);
+        const isLocal = (u?: string) => {
+          if (!u) return false;
+          try {
+            return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(u).hostname);
+          } catch {
+            return false;
+          }
+        };
+        const base = (hands.enabled && isLocal(hands.serverUrl) ? hands.serverUrl : undefined)
+          ?? (isLocal(eyes.serverUrl) ? eyes.serverUrl : undefined)
+          ?? 'http://127.0.0.1:47832';
+        const sampleUrl = `${base}/sample`;
+        await chrome.tabs.create({ url: sampleUrl });
+        sendResponse({ ok: true, sampleUrl });
+        return;
+      }
+
+      case 'VERIFY_SAMPLE': {
+        const [health, hands] = await Promise.all([checkBridgeHealth(), handsState()]);
+        const eyesConfigured = health.status !== 'unconfigured';
+        const eyesConnected = health.status === 'connected';
+        const eyesOk = !eyesConfigured || eyesConnected;
+        const handsOk = !hands.enabled || hands.connected;
+        if (!eyesConnected && !hands.connected) {
+          sendResponse({
+            ok: false,
+            eyesOk,
+            handsOk,
+            error: health.status === 'offline'
+              ? 'Hub is offline. Start your agent or open Foveo, then test again.'
+              : 'Connect Eyes or Hands first before testing on the sample.',
+          });
+          return;
+        }
+        const isLocal = (u?: string) => {
+          if (!u) return false;
+          try {
+            return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(u).hostname);
+          } catch {
+            return false;
+          }
+        };
+        const sampleBase = (hands.connected && isLocal(hands.serverUrl) ? hands.serverUrl : undefined)
+          ?? (eyesConnected && isLocal(health.serverUrl) ? health.serverUrl : undefined);
+        let sampleUrl: string | undefined;
+        if (sampleBase) {
+          try {
+            const probe = await fetch(`${sampleBase}/sample`, { redirect: 'error', signal: AbortSignal.timeout(3000) });
+            const body = probe.ok ? await probe.text() : '';
+            if (probe.ok && body.includes('data-foveo-sample="1"')) {
+              sampleUrl = `${sampleBase}/sample`;
+              await chrome.tabs.create({ url: sampleUrl });
+            } else {
+              sendResponse({
+                ok: false,
+                eyesOk,
+                handsOk,
+                error: 'Could not verify the local sample page on this Hub. Update or restart Foveo, then try again.',
+              });
+              return;
+            }
+          } catch {
+            sendResponse({
+              ok: false,
+              eyesOk,
+              handsOk,
+              error: 'Could not reach the local sample page on this Hub. Check that Foveo is running, then try again.',
+            });
+            return;
+          }
+        }
+        const ok = eyesOk && handsOk;
+        const now = Date.now();
+        const keyUrl = eyesConnected ? health.serverUrl : (hands.serverUrl ?? health.serverUrl);
+        if (ok) {
+          await setSamplePassed(keyUrl, now);
+        }
+        const error = !eyesOk
+          ? 'Hands is connected, but Eyes pairing needs attention.'
+          : !handsOk
+            ? 'Eyes is ready, but Hands is still connecting.'
+            : undefined;
+        sendResponse({
+          ok,
+          eyesOk,
+          handsOk,
+          sampleUrl,
+          ...(ok ? { samplePassedAt: now } : {}),
+          ...(error ? { error } : {}),
+        });
         return;
       }
 

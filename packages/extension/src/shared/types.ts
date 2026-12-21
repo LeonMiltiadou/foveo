@@ -12,6 +12,12 @@ export type BridgeConnectionState = 'connected' | 'unauthorized' | 'offline' | '
 export interface BridgeHealthResult {
   status: BridgeConnectionState;
   serverUrl: string;
+  /** Hub version advertised on /health for mismatch diagnostics. */
+  hubVersion?: string;
+  handsEnabled?: boolean;
+  handsBrowserConnected?: boolean;
+  /** Timestamp (ms) when local sample verification passed for this Hub. */
+  samplePassedAt?: number;
   openBatchCount?: number;
   resolvedBatchCount?: number;
   openCount: number;
@@ -176,7 +182,9 @@ export type RuntimeMessage =
   | { type: 'HANDS_STATE' }
   | { type: 'HANDS_SET'; enabled: boolean }
   | { type: 'HANDS_CONNECT'; bridgeUrl: string; nonce: string }
-  | { type: 'HANDS_STOP' };
+  | { type: 'HANDS_STOP' }
+  | { type: 'OPEN_SAMPLE' }
+  | { type: 'VERIFY_SAMPLE' };
 
 /** What the post-send pill needs from the hub about one batch. */
 export interface BatchStatusResult {

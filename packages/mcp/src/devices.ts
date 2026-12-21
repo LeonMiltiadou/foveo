@@ -44,6 +44,12 @@ export class Devices {
     return this.read().map(({ id, label, createdAt, lastUsedAt }) => ({ id, label, createdAt, lastUsedAt }));
   }
 
+  listBrowsers() {
+    return this.read()
+      .filter(d => Boolean(d.browser) || d.label === 'Browser extension')
+      .map(({ id, label, createdAt, lastUsedAt }) => ({ id, label, createdAt, lastUsedAt }));
+  }
+
   issue(label: string, browser?: BrowserLink) {
     return this.store.withLock(() => {
       const token = randomBytes(32).toString('hex');
