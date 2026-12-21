@@ -237,3 +237,44 @@ test('strict inactive edit preserves the foreground and refuses a shortcut befor
   expect((await tool(rig, 'hands_run', { ...strict, background_only: false })).json.error).toBe('conflict');
   await finish(' here');
 });
+
+test('repeat save observes the same acknowledgement after a real busy transition', async () => {
+  const { target, form, events, finish } = await setup(true);
+  await form.locator('#draft-status').evaluate(el => { el.textContent = 'Draft saved'; });
+  const result = await run(target, 'Save the draft again', [save]);
+  expect(result).toMatchObject({ status: 'done', steps: [{ evidence: 'receiver_changed' }] });
+  await expect(form.locator('#draft-status')).toHaveText('Draft saved');
+  expect(await events.jsonValue()).toEqual(['save']);
+  await finish();
+});
+
+test('unchanged fill binds the addressed editor for a following untargeted type', async () => {
+  const { target, form, finish } = await setup(false);
+  await form.locator('[name=email]').focus();
+  const result = await run(target, 'Append to the existing notes', [
+    { do: 'fill', target: notes, text: original }, { do: 'type', text: ' today' },
+  ]);
+  expect(result.status).toBe('done');
+  expect(await form.locator('[name=email]').inputValue()).toBe('test@example.invalid');
+  expect(await form.locator('[name=notes]').inputValue()).toBe(original + ' today');
+  await finish();
+});
+
+for (const selfCommit of [true, false]) {
+  test('quiet formatter commits once with self-commit ' + selfCommit, async () => {
+    const { target, form, events, finish } = await setup(true);
+    await form.locator('[name=notes]').evaluate((field: HTMLTextAreaElement, own) => {
+      field.addEventListener('input', () => {
+        if (own) field.dispatchEvent(new Event('change', { bubbles: true }));
+        else field.value = field.value.toUpperCase();
+      });
+    }, selfCommit);
+    const value = selfCommit ? 'abc' : 'ABC';
+    const result = await tool(rig, 'hands_run', { target, intent: 'Commit once', background_only: true,
+      request_id: crypto.randomUUID(), steps: [{ do: 'fill', target: notes, text: 'abc', expect: { value, match: 'exact' } }] });
+    expect(result.json).toMatchObject({ status: 'done', steps: [{ route: 'dom', evidence: 'value_changed' }] });
+    expect(await form.locator('[name=notes]').inputValue()).toBe(value);
+    expect((await events.jsonValue()).sort()).toEqual(['change:notes', 'input:notes']);
+    await finish();
+  });
+}

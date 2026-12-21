@@ -72,8 +72,9 @@ extension HandsMacExecutor {
                 }
                 Thread.sleep(forTimeInterval: 0.03)
                 if let since = pausedAt, ProcessInfo.processInfo.systemUptime >= min(since + 9 * 60, expires) {
+                    let timedOut = ProcessInfo.processInfo.systemUptime >= expires
                     gate.stop(byYou: false, .agent)
-                    stop = ("stopped", "pause_timeout", nil, [])
+                    stop = ("stopped", timedOut ? "timeout" : "pause_timeout", nil, [])
                     return false
                 }
             }
@@ -767,7 +768,7 @@ extension HandsMacExecutor {
                                 checkApproval: checkApproval, approvedButton: approvedButton)
                     }
             } else {
-                outcome = pause(ms: step["ms"] as? Int ?? 0)
+                outcome = pause(ms: step["ms"] as? Int ?? 0, expires: expires)
             }
             gate.acting.value = 0
             gate.pointerInFlight.value = 0
@@ -907,7 +908,7 @@ extension HandsMacExecutor {
                 let checkNode = node ?? (verb == "type" ? outcome.focus.flatMap { focus in
                     bound.flatMap { current in Self.onOwner(current.pid) { owns(focus, in: current) ? HandsAX.node(focus) : nil } }
                 } : nil)
-                var checked = bound.map { checking(expect, node: checkNode, bound: $0) } ?? ("There is no window to check.", false)
+                var checked = bound.map { checking(expect, node: checkNode, bound: $0, expires: expires) } ?? ("There is no window to check.", false)
                 // A pause while the check was still false is not its answer: wait for Resume and check again (the
                 // step is not repeated). A Stop ends the plan as stopped, never as a failed check.
                 while checked.failed != nil, checked.interrupted, let current = bound {
@@ -915,14 +916,15 @@ extension HandsMacExecutor {
                     guard holdWhilePaused() else { break }
                     // Only a running plan reads again: stopped (or anything else) ends here.
                     guard gate.isRunning else { break }
-                    checked = checking(expect, node: checkNode, bound: current)
+                    checked = checking(expect, node: checkNode, bound: current, expires: expires)
                 }
                 if gate.isStopped || stop != nil { break }
                 let failed = checked.failed
                 if let failed {
+                    let timedOut = ProcessInfo.processInfo.systemUptime >= expires
                     results[index]["status"] = "failed"
-                    results[index]["reason"] = "expect_failed"
-                    stop = ("stopped", "expect_failed", failed, [])
+                    results[index]["reason"] = timedOut ? "timeout" : "expect_failed"
+                    stop = ("stopped", timedOut ? "timeout" : "expect_failed", timedOut ? nil : failed, [])
                     stopNode = node
                     break
                 }
@@ -963,6 +965,8 @@ extension HandsMacExecutor {
             final = (stop.status, stop.reason)
         } else if !unverified.isEmpty {
             final = ("unconfirmed", "effect_unconfirmed")
+        } else if ProcessInfo.processInfo.systemUptime >= expires {
+            final = ("stopped", "timeout")
         } else {
             final = ("done", "")
         }

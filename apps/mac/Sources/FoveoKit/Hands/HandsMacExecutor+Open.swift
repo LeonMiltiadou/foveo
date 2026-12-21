@@ -10,13 +10,14 @@ extension HandsMacExecutor {
     }
 
     /// A wait with no window: time only, and the gate checked as it passes.
-    func pause(ms: Int) -> Outcome {
-        let end = Date().addingTimeInterval(Double(min(ms, 10_000)) / 1000)
-        while Date() < end {
+    func pause(ms: Int, expires: TimeInterval = .infinity) -> Outcome {
+        let limit = min(Double(min(ms, 10_000)) / 1000, max(0, expires - ProcessInfo.processInfo.systemUptime))
+        let end = ProcessInfo.processInfo.systemUptime + limit
+        while ProcessInfo.processInfo.systemUptime < end {
             guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
-            Thread.sleep(forTimeInterval: max(0, min(0.02, end.timeIntervalSinceNow)))
+            Thread.sleep(forTimeInterval: max(0, min(0.02, end - ProcessInfo.processInfo.systemUptime)))
         }
-        return Outcome()
+        return ProcessInfo.processInfo.systemUptime >= expires ? Outcome(status: "not_run", stop: "timeout") : Outcome()
     }
 
     /// Opens a URL in the default browser, or launches or switches to an app, then finds the window that came

@@ -138,9 +138,20 @@ class Watch {
   readonly modals = openModals();
   readonly output: Element | undefined;
   private baseline?: string;
+  private sawBusy = false;
+  private busy(text: string): boolean {
+    return this.output?.getAttribute('aria-busy') === 'true' || /(?:…|\.\.\.|\b(?:saving|loading|pending)\b)/i.test(text);
+  }
   private expanded?: string | null;
   private readonly controller = new AbortController();
-  private readonly observer = new MutationObserver(() => this.signal());
+  private readonly observer = new MutationObserver(() => {
+    const status = this.output;
+    if (status?.isConnected && outputFor(this.el) === status && !isSecure(status)) {
+      const text = status.textContent?.slice(0, 512).trim() ?? '';
+      if (text !== this.baseline && this.busy(text)) this.sawBusy = true;
+    }
+    this.signal();
+  });
   private wake?: () => void;
   private readonly signal = () => { this.last = performance.now(); this.wake?.(); };
   readonly started = performance.now();
@@ -159,7 +170,7 @@ class Watch {
     for (let owner = el && composedParent(el); owner; owner = composedParent(owner)) {
       owner.addEventListener('scroll', this.signal, { signal });
     }
-    this.baseline = this.output?.textContent?.slice(0, 512);
+    this.baseline = this.output?.textContent?.slice(0, 512).trim();
     this.expanded = el?.getAttribute('aria-expanded');
   }
 
@@ -222,8 +233,8 @@ class Watch {
     if (this.expanded != null && el.hasAttribute('aria-expanded') && el.getAttribute('aria-expanded') !== this.expanded) return 'receiver_changed';
     if (this.output?.isConnected && outputFor(el) === this.output && !isSecure(this.output)) {
       const text = this.output.textContent?.slice(0, 512).trim();
-      if (text && text !== this.baseline?.trim() && this.output.getAttribute('aria-busy') !== 'true'
-          && !/(?:…|\.\.\.|\b(?:saving|loading|pending|error|failed|failure)\b)/i.test(text)) return 'receiver_changed';
+      if (text && (text !== this.baseline || this.sawBusy) && !this.busy(text)
+          && !/\b(?:error|failed|failure)\b/i.test(text)) return 'receiver_changed';
     }
   }
 }
@@ -830,27 +841,14 @@ export async function act(args: ActArgs): Promise<ActOut> {
           expected = probe.value;
         }
         const identity = fingerprint(target);
-        if (step.do === 'fill' && initial === expected) {
-          effect = 'confirmed';
-          break;
-        }
-        if (args.receiver && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
-          edit = { target, initial, expected, date, identity };
-          const prototype = target instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
-          Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(target, expected);
-          acted = true;
-          target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-          if (humanSeq === seq && quietReceiver(step, target) === args.receiver && target.value === expected) {
-            target.dispatchEvent(new Event('change', { bubbles: true }));
-          }
-          break;
-        }
-        const ready = () => deepActive() === target && canEdit(target) && fingerprint(target) === identity;
-        if (deepActive() !== target) target.focus({ preventScroll: true });
-        // Focus handlers can redirect input, replace the editor or disable a whole fieldset.
+        const ready = () => canEdit(target) && fingerprint(target) === identity &&
+          (args.receiver ? quietReceiver(step, target) === args.receiver : deepActive() === target);
+        if (!args.receiver && deepActive() !== target) target.focus({ preventScroll: true });
+        // Even a no-op fill binds the next untargeted key to this editor.
         if (humanSeq !== seq) return { status: 'not_run', acted: false, interrupted: true };
         if (!ready() || currentValue(target) !== initial) return { status: 'failed', stop: 'focus_elsewhere', acted: false };
         edit = { target, initial, expected, date, identity };
+        if (step.do === 'fill' && initial === expected) break;
         const field = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
         if (field) {
           // Some formatters dispatch change themselves. Never notify the page twice.
@@ -858,7 +856,12 @@ export async function act(args: ActArgs): Promise<ActOut> {
           target.addEventListener('change', observe, true);
           stopObservingChange = () => target.removeEventListener('change', observe, true);
         }
-        if (date) {
+        if (args.receiver && field) {
+          const prototype = target instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+          Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(target, expected);
+          acted = true;
+          target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        } else if (date) {
           if (initial !== expected) {
             target.value = expected;
             acted = true;
@@ -884,7 +887,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
         // Chromium commits native text edits on blur. Sending change here as well can save twice.
         // Assigned dates and values rewritten by a formatter still need their explicit commit.
         if (acted && field && changeValue === undefined && humanSeq === seq && ready() && !watch.newModal()
-            && (date || target.value !== expected) && matchesEdit(target, expected, initial, date, step.expect)) {
+            && (args.receiver || date || target.value !== expected) && matchesEdit(target, expected, initial, date, step.expect)) {
           target.dispatchEvent(new Event('change', { bubbles: true }));
         }
         break;
@@ -1194,7 +1197,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
         || (date && target instanceof HTMLInputElement && !target.validity.valid)) {
       return failedCheck ?? { status: 'failed', stop: 'fill_unverified', effect: 'unverified', acted };
     }
-    if ((!args.receiver && deepActive() !== target) || fingerprint(target) !== edit.identity) {
+    if ((args.receiver ? quietReceiver(step, target) !== args.receiver : deepActive() !== target) || fingerprint(target) !== edit.identity) {
       return failedCheck ?? { status: 'failed', stop: 'focus_elsewhere', effect: 'unverified', acted };
     }
     editor = { ref: refText(register(target)), fingerprint: edit.identity };

@@ -18,8 +18,10 @@ enum HandsVision {
     }
 
     private static let worker = DispatchQueue(label: "foveo.hands.labels", qos: .userInitiated)
+    private static let warmed = HandsAtomic(0)
     private final class Job: @unchecked Sendable {
         let request = VNRecognizeTextRequest()
+        let cancelled = HandsAtomic(0)
         let done = DispatchSemaphore(value: 0)
         var labels = [String: String]()
     }
@@ -30,9 +32,10 @@ enum HandsVision {
         let eligible = controls.filter { $0.unnamed && $0.box.width >= 24 && $0.box.height >= 12 }
         guard !eligible.isEmpty, valid() else { return [:] }
         let job = Job()
-        let end = DispatchTime.now() + .milliseconds(150)
+        let end = DispatchTime.now() + .milliseconds(warmed.value == 0 ? 1000 : 150)
         worker.async {
             defer { job.done.signal() }
+            guard job.cancelled.value == 0, DispatchTime.now() < end else { return }
             let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
             var regions = [CGRect]()
             for control in eligible {
@@ -50,17 +53,31 @@ enum HandsVision {
             job.request.usesLanguageCorrection = false
             var ambiguous = Set<String>()
             for region in regions {
-                guard DispatchTime.now() < end, let crop = image.cropping(to: region) else { break }
-                do { try VNImageRequestHandler(cgImage: crop, options: [:]).perform([job.request]) }
-                catch { return }
-                for observation in job.request.results ?? [] {
+                guard job.cancelled.value == 0, DispatchTime.now() < end, let crop = image.cropping(to: region) else { break }
+                let observations: [VNRecognizedTextObservation]
+                do {
+                    try VNImageRequestHandler(cgImage: crop, options: [:]).perform([job.request])
+                    observations = job.request.results ?? []
+                } catch {
+                    guard job.cancelled.value == 0, DispatchTime.now() < end else { return }
+                    let fallback = VNRecognizeTextRequest()
+                    fallback.recognitionLevel = .fast
+                    fallback.usesLanguageCorrection = false
+                    fallback.usesCPUOnly = true
+                    do {
+                        try VNImageRequestHandler(cgImage: crop, options: [:]).perform([fallback])
+                        observations = fallback.results ?? []
+                    } catch { return }
+                }
+                warmed.value = 1
+                for observation in observations {
                     let b = observation.boundingBox
                     let box = CGRect(x: region.minX + b.minX * region.width, y: region.minY + (1 - b.maxY) * region.height,
                                      width: b.width * region.width, height: b.height * region.height)
                     let matches = controls.filter { $0.box.contains(CGPoint(x: box.midX, y: box.midY)) }
                     guard matches.count == 1, let match = matches.first, match.unnamed, match.box.width >= 24, match.box.height >= 12,
                           HandsShot.overlap(box, match.box) * 2 >= box.width * box.height,
-                          let candidate = observation.topCandidates(1).first, candidate.confidence >= 0.8 else { continue }
+                          let candidate = observation.topCandidates(1).first, candidate.confidence >= 0.5 else { continue }
                     let word = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !word.isEmpty, word.utf16.count <= 32, word.range(of: #"^\p{L}{2,16}(?: \p{L}{1,15})?$"#, options: .regularExpression) != nil,
                           !HandsAX.privateHint(word), !ambiguous.contains(match.ref) else { continue }
@@ -76,6 +93,7 @@ enum HandsVision {
                 return valid() ? job.labels : [:]
             }
         }
+        job.cancelled.value = 1
         job.request.cancel()
         return [:]
     }

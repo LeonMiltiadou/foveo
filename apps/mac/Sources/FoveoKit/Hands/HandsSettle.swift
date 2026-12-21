@@ -20,7 +20,10 @@ final class HandsSettle {
 
     private var deadline = ProcessInfo.processInfo.systemUptime
     private var active: () -> Bool = { true }
-    private var planEnd: TimeInterval = .infinity
+    private(set) var planEnd: TimeInterval = .infinity
+
+    var remaining: TimeInterval { max(0, planEnd - ProcessInfo.processInfo.systemUptime) }
+    var expired: Bool { ProcessInfo.processInfo.systemUptime >= planEnd }
 
     func begin(target: AXUIElement? = nil, window: AXUIElement? = nil, long: Bool = false, expires: TimeInterval = .infinity,
                active: @escaping () -> Bool = { true }) {
@@ -48,6 +51,10 @@ final class HandsSettle {
                 if let target, let links = HandsAX.attribute(target, "AXLinkedUIElements") as? [AXUIElement],
                    links.count == 1, let linked = links.first {
                     AXObserverAddNotification(made, linked, kAXValueChangedNotification as CFString, me)
+                    if let item = HandsAX.node(linked), item.axRole != "AXStaticText",
+                       item.children.count == 1, let child = item.children.first {
+                        AXObserverAddNotification(made, child, kAXValueChangedNotification as CFString, me)
+                    }
                 }
                 if let window {
                     AXObserverAddNotification(made, window, "AXSheetCreated" as CFString, me)

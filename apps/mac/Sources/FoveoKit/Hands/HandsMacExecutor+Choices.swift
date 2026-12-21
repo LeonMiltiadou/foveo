@@ -94,6 +94,9 @@ extension HandsMacExecutor {
                 }
                 if let proof { return Outcome(effect: "confirmed", evidence: proof) }
             }
+            guard uninterrupted() else {
+                return changed("Input was interrupted before the state could be checked.", sent: true)
+            }
             return currentChoice(node, in: bound)?.checked == nil ? sent : Outcome(effect: "noop", stop: "noop")
         }
         guard let page, pageChoice, !duplicateBefore, HandsAX.isInside(page, bound.window) else {

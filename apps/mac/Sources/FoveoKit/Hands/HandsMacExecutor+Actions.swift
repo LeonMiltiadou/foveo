@@ -153,9 +153,14 @@ extension HandsMacExecutor {
                 let control = menuItem ? nil : HandsObserved.ControlState.read(node.element)
                 func linkedStatus() -> AXUIElement? {
                     guard !web, let links = HandsAX.attribute(node.element, "AXLinkedUIElements") as? [AXUIElement],
-                          links.count == 1, let status = links.first, owns(status, in: bound),
-                          let item = HandsAX.node(status), !item.secure, item.axRole == "AXStaticText" else { return nil }
-                    return status
+                          links.count == 1, let candidate = links.first, owns(candidate, in: bound),
+                          let item = HandsAX.node(candidate), !item.secure else { return nil }
+                    if item.axRole == "AXStaticText" { return candidate }
+                    if item.children.count == 1, let child = item.children.first, owns(child, in: bound),
+                       let inner = HandsAX.node(child), !inner.secure, inner.axRole == "AXStaticText" {
+                        return child
+                    }
+                    return nil
                 }
                 let status = linkedStatus()
                 let prior = status.flatMap { HandsAX.node($0)?.valueText }
@@ -197,13 +202,21 @@ extension HandsMacExecutor {
                     let after = HandsObserved.read(pid: bound.pid, window: bound.window)
                     return Outcome.read(HandsObserved.menuEvidence(before: before, after: after), otherwise: "unverified")
                 }
+                let busyPattern = #"(…|\.\.\.|\b(saving|loading|pending)\b)"#
+                let errorPattern = #"\b(error|failed|failure)\b"#
+                var sawBusy = false
                 func readReceiver() -> String? {
                     if HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element)) { return "element_gone" }
                     if let direct = control?.change(on: node.element) { return direct }
                     if let status, let prior, let current = linkedStatus(), CFEqual(status, current),
-                       let next = HandsAX.node(current)?.valueText, !next.isEmpty, next != prior,
-                       next.range(of: #"(…|\.\.\.|\b(saving|loading|pending|error|failed|failure)\b)"#,
-                                  options: [.regularExpression, .caseInsensitive]) == nil { return "display_changed" }
+                       let next = HandsAX.node(current)?.valueText, !next.isEmpty {
+                        let busy = next.range(of: busyPattern, options: [.regularExpression, .caseInsensitive]) != nil
+                        if busy, next != prior { sawBusy = true }
+                        if (next != prior || sawBusy), !busy,
+                           next.range(of: errorPattern, options: [.regularExpression, .caseInsensitive]) == nil {
+                            return "display_changed"
+                        }
+                    }
                     let opened = HandsWindows.sheetElements(of: bound.window).contains { candidate in
                         !sheets.contains { CFEqual(candidate, $0) }
                     }
@@ -516,22 +529,25 @@ extension HandsMacExecutor {
             focused.focus = node.element
             return focused
         case "wait":
-            let limit = Double(min(step["ms"] as? Int ?? 10_000, 10_000)) / 1000
-            let end = Date().addingTimeInterval(limit)
+            let limit = min(Double(min(step["ms"] as? Int ?? 10_000, 10_000)) / 1000, settle.remaining)
+            let end = ProcessInfo.processInfo.systemUptime + limit
             let until = step["until"] as? JSONObject, gone = step["gone"] as? JSONObject
-            while Date() < end {
+            while ProcessInfo.processInfo.systemUptime < end {
                 guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
                 if let until, presence(until, bound) == .present { return Outcome() }
                 if let gone, presence(gone, bound) == .absent { return Outcome() }
-                Thread.sleep(forTimeInterval: until == nil && gone == nil ? 0.02 : 0.1)
+                let left = end - ProcessInfo.processInfo.systemUptime
+                Thread.sleep(forTimeInterval: max(0, min(until == nil && gone == nil ? 0.02 : 0.1, left)))
             }
+            if settle.expired { return Outcome(status: "not_run", stop: "timeout") }
             // A wait and a check act on nothing: ok says it held, and there is no effect to report.
             return until == nil && gone == nil ? Outcome() : Outcome(status: "failed", stop: "wait_timeout")
         case "assert":
-            let checked = checking(step["expect"] as? JSONObject ?? [:], node: node, bound: bound)
+            let checked = checking(step["expect"] as? JSONObject ?? [:], node: node, bound: bound, expires: settle.planEnd)
             if let failed = checked.failed {
                 // A Pause or Stop while it was still false: not a failed check.
                 if checked.interrupted { return Outcome(status: "not_run", interrupted: true) }
+                if settle.expired { return Outcome(status: "not_run", stop: "timeout") }
                 return Outcome(status: "failed", stop: "assert_failed", detail: failed)
             }
             return Outcome()

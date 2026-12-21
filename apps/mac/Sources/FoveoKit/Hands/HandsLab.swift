@@ -38,7 +38,7 @@ final class HandsLab: NSObject, NSWindowDelegate {
         save.target = self
         save.action = #selector(saved)
         status.setAccessibilityLabel("Status")
-        save.setAccessibilityLinkedUIElements([status])
+        Self.link(save, to: status)
 
         let grid = NSGridView(views: [
             [NSTextField(labelWithString: "Name"), name],
@@ -65,6 +65,21 @@ final class HandsLab: NSObject, NSWindowDelegate {
     @objc private func saved() {
         saves += 1
         status.stringValue = "Saved \(name.stringValue.isEmpty ? "" : "for \(name.stringValue)")".trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Connects a native push button to its status label on both the control and its backing cell.
+    /// AppKit exposes the cell in Accessibility and does not forward `setAccessibilityLinkedUIElements` there.
+    static func link(_ button: NSButton, to status: NSTextField) {
+        let target: Any
+        if let unignored = NSAccessibility.unignoredDescendant(of: status) {
+            target = unignored
+        } else if let cell = status.cell {
+            target = cell
+        } else {
+            target = status
+        }
+        button.setAccessibilityLinkedUIElements([target])
+        button.cell?.setAccessibilityLinkedUIElements([target])
     }
 
     /// Shows the window without taking focus from the app you are in, and allows Hands on it.

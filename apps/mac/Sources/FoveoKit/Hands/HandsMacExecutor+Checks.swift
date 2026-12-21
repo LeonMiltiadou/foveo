@@ -10,8 +10,9 @@ extension HandsMacExecutor {
 
     /// The check as `check` reads it, and whether it ended early because the plan was paused or stopped (so a
     /// Resume that lands right after is never mistaken for the check's answer).
-    func checking(_ expect: JSONObject, node: HandsNode?, bound: Bound) -> (failed: String?, interrupted: Bool) {
-        let within = Double(min(max(expect["within_ms"] as? Int ?? 3000, 0), 10_000)) / 1000
+    func checking(_ expect: JSONObject, node: HandsNode?, bound: Bound, expires: TimeInterval = .infinity) -> (failed: String?, interrupted: Bool) {
+        let within = min(Double(min(max(expect["within_ms"] as? Int ?? 3000, 0), 10_000)) / 1000,
+                         max(0, expires - ProcessInfo.processInfo.systemUptime))
         return Self.poll(within: within, observe: { let now = gate.observe(); return (now.state == .running, now.pauses) }) {
             Self.onOwner(bound.pid, { checkNow(expect, node: node, bound: bound) })
         }

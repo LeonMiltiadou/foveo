@@ -202,7 +202,7 @@ package enum HandsLabHarness {
         out["save_ref"] = ref
         let rebuilt = NSButton(title: "Save", target: lab.save.target, action: lab.save.action)
         rebuilt.bezelStyle = .push
-        rebuilt.setAccessibilityLinkedUIElements([lab.status])
+        HandsLab.link(rebuilt, to: lab.status)
         if let grid = lab.save.superview as? NSGridView, let cell = grid.cell(for: lab.save) { cell.contentView = rebuilt }
         executor.receive(command(lab, [["do": "press", "target": ["ref": ref]]]))
         let pressed = try await sink.next()
@@ -2734,7 +2734,7 @@ package enum HandsLabHarness {
         group.setAccessibilityLabel("Dispatch queue")
         root.addSubview(group)
         let drop = NSButton(title: "Drop one", target: list, action: #selector(ParcelList.dropOne))
-        drop.setAccessibilityLinkedUIElements([list.status])
+        HandsLab.link(drop, to: list.status)
         let ignored = NSButton(title: "Ignore", target: list, action: #selector(ParcelList.ignore))
         for (i, button) in [list.first, list.second, drop, ignored].enumerated() {
             button.frame = CGRect(x: 8, y: i * 36, width: 160, height: 32)
