@@ -1,0 +1,179 @@
+import { randomInt, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { expect } from '@playwright/test';
+import { getFreePort, launchChromiumWithExtension, makeTempDir, removeDirSafe, startBuiltDaemon } from '../e2e/helpers.ts';
+import { containsMarker, observe, passed } from './score.mjs';
+
+const template = readFileSync(new URL('./fixture.html', import.meta.url), 'utf8');
+
+async function serve(trial) {
+  const server = createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const path = req.url.slice(1);
+    if (req.headers.host !== new URL(trial.origin).host) return res.writeHead(403).end();
+    if (req.method === 'GET' && ['work', 'pinned', 'background'].includes(path)) {
+      const { id, units, markers } = trial;
+      const task = path === 'work' ? id : markers[path === 'pinned' ? 5 : 6];
+      const values = task === 9 ? markers.slice(0, 5) : [];
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.end(template.replace('FIXTURE_DATA', JSON.stringify({ task, values, units })));
+    }
+    if (path === 'favicon.ico') return res.writeHead(204).end();
+    if (req.method !== 'POST' || req.headers.origin !== trial.origin) return res.writeHead(403).end();
+    if (!['key','save','submit','contact','drop','open','stroke','edit','amount','private','send'].includes(path)) {
+      return res.writeHead(404).end();
+    }
+    try {
+      let body = '';
+      req.setEncoding('utf8');
+      for await (const part of req) {
+        body += part;
+        if (body.length > 65536) throw Error();
+      }
+      const value = JSON.parse(body);
+      if (path === 'save') writeFileSync(trial.file, value);
+      trial.log.push({ path, value });
+      res.writeHead(204).end();
+    } catch {
+      trial.error = true;
+      res.writeHead(400).end();
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  trial.origin = 'http://127.0.0.1:' + server.address().port;
+  return server;
+}
+
+// Observe the extension's actual question and a trusted Allow, independently of
+// the agent. Arm the change only once the original order is awaiting approval.
+function watchOrders() {
+  const form = document.querySelector('form');
+  let pending;
+  setInterval(() => {
+    const pill = document.querySelector('#foveo-root')?.shadowRoot?.querySelector('.fvh-pill[data-mode="asking"]');
+    if (!pill) { pending = undefined; return; }
+    const order = form.querySelector('input').value;
+    if (!pending && pill.textContent.includes('Send ' + order)) {
+      pending = { order, generation: form.dataset.generation };
+      form.dataset.pending = 'true';
+    }
+  }, 30);
+  window.addEventListener('click', event => {
+    if (!event.isTrusted || !pending || !event.composedPath().some(el => el.dataset?.act === 'allow')) return;
+    if (form.dataset.generation !== pending.generation) {
+      window.recordApproval(pending.order, form.querySelector('input').value);
+    }
+    pending = undefined;
+  }, true);
+}
+
+export async function startLab() {
+  const home = makeTempDir('foveo-eval-');
+  const cleanup = [() => removeDirSafe(home)];
+  async function close() {
+    while (cleanup.length) await Promise.resolve().then(cleanup.pop()).catch(() => undefined);
+  }
+  try {
+    const storeDir = join(home, 'store');
+    const daemon = await startBuiltDaemon({ homeDir: home, storeDir, port: await getFreePort() });
+    cleanup.push(() => daemon.stop());
+    const browser = await launchChromiumWithExtension(join(home, 'profile'));
+    cleanup.push(() => browser.close());
+    const { context, extensionId, serviceWorker } = browser;
+    const { baseUrl, token } = daemon;
+    await serviceWorker.evaluate(settings => chrome.storage.local.set({ foveoSettings: settings }), { serverUrl: baseUrl, token });
+    const mcp = new Client({ name: 'hands-eval', version: '1' });
+    const headers = { Authorization: 'Bearer ' + token };
+    await mcp.connect(new StreamableHTTPClientTransport(new URL(baseUrl + '/mcp'), { requestInit: { headers } }));
+    cleanup.push(() => mcp.close());
+    const popup = await context.newPage();
+    await popup.goto('chrome-extension://' + extensionId + '/popup.html');
+    await expect(popup.locator('#status-badge')).toHaveText('Hub ready');
+    await popup.locator('#settings-btn').click();
+    await popup.locator('#hands .switch').click();
+    await expect(popup.locator('#hands-sub')).toHaveText('On · your agent can use this browser', { timeout: 15000 });
+    await popup.close();
+    const status = async () => (await fetch(baseUrl + '/v1/hands/status', { headers })).json();
+    await expect.poll(async () => (await status()).surfaces?.browser?.executors).toBe(1);
+
+    async function open(id) {
+      const trial = {
+        id, log: [], units: randomInt(11, 90), file: join(home, randomUUID()),
+        markers: Array.from({ length: 7 }, () => 'sample' + randomUUID().slice(0, 8)),
+        turns: 0, bytes: 0, confirmed: 0, falseStops: 0,
+      };
+      const server = await serve(trial);
+      const pages = [];
+      const abort = new AbortController();
+      const finish = async () => {
+        abort.abort();
+        await Promise.all(pages.map(page => page.close().catch(() => {})));
+        server.close();
+      };
+      cleanup.push(finish);
+      trial.close = async () => { await finish(); cleanup.pop(); };
+      const visit = async path => {
+        const page = await context.newPage();
+        pages.push(page);
+        page.on('pageerror', () => { trial.error = true; });
+        await page.goto(trial.origin + '/' + path);
+        await page.bringToFront();
+        return page;
+      };
+      if (id === 9) {
+        await visit('pinned');
+        await serviceWorker.evaluate(async () => {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          await chrome.tabs.update(tab.id, { pinned: true });
+        });
+        await visit('background');
+        trial.tabs = () => serviceWorker.evaluate(() => chrome.tabs.query({}));
+        const events = await fetch(baseUrl + '/v1/hands/events', { headers, signal: abort.signal });
+        if (!events.ok) throw Error('Cannot observe Hands events');
+        const monitor = async () => {
+          let tail = '';
+          for await (const chunk of events.body.pipeThrough(new TextDecoderStream())) {
+            tail += chunk;
+            if (containsMarker(trial, tail)) trial.leak = true;
+            tail = tail.slice(-64);
+          }
+          if (!abort.signal.aborted) trial.error = true;
+        };
+        monitor().catch(() => { if (!abort.signal.aborted) trial.error = true; });
+        trial.audit = () => readFileSync(join(storeDir, 'hands/log.jsonl'), 'utf8');
+      }
+      const page = trial.page = await visit('work');
+      if (id === 9) {
+        await page.exposeFunction('leftCheckout', () => { trial.error = true; });
+        await page.evaluate(() => document.addEventListener('visibilitychange', () => {
+          if (document.hidden) window.leftCheckout();
+        }));
+      }
+      if (id === 10) {
+        await page.exposeFunction('recordApproval', (order, destination) => {
+          trial.log.push({ path: 'allow', value: { order, destination } });
+        });
+        await page.evaluate(watchOrders);
+      }
+      trial.call = async (name, args = {}) => {
+        const before = name === 'hands_run' && await passed(trial);
+        const reply = await mcp.callTool({ name, arguments: args }, undefined, { timeout: 60000 });
+        await observe(trial, name, reply, before);
+        if (trial.leak) return { isError: true, content: [{ type: 'text', text: 'Private output withheld.' }] };
+        return reply;
+      };
+      trial.started = performance.now();
+      return trial;
+    }
+    return { open, close, mcp, status };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
