@@ -981,6 +981,11 @@ struct HandsBrowserInputTests {
             let typed = try await perform("destination", ["do": "type", "text": suffix])
             let reason = typed.string("reason")
             HandsFileTests.reportGuard(typed)
+            if typed.string("status") != "done" {
+                let observed = HandsAX.string(focus, kAXValueAttribute)
+                print("Address readback", "same editor", HandsAX.focusedElement(pid: chrome.processIdentifier).map { CFEqual($0, focus) } == true,
+                      "readable", observed != nil, "unchanged", observed == original, "complete", observed == original + suffix)
+            }
             try #require(typed.string("status") == "done", "Address edit failed (\(reason))")
             let edit = try #require((typed["steps"] as? [JSONObject])?.first)
             #expect(edit.string("verification") == "editor_only")

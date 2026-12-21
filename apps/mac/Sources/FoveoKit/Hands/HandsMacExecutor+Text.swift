@@ -36,15 +36,28 @@ extension HandsMacExecutor {
     /// Web content and remote panels can publish text after their last input notification.
     /// Observe only the original field and editor, without replaying any input.
     func settledEdit(_ field: AXUIElement, editor: AXUIElement, bound: Bound, settle: HandsSettle,
-                                expected: String, before: String?, formatted: String?) -> String? {
+                     expected: String, before: String?, formatted: String?, toolbar: ToolbarEdit? = nil) -> String? {
         let pauses = gate.observe().pauses
+        func editorReady() -> Bool {
+            // Suggestions can refresh again between the last key and readback.
+            // Keep the original input stamp and caret checks through verification.
+            if let toolbar {
+                return CFEqual(field, editor) && inputBlocker(editor, bound, partial: true, toolbar: toolbar) == nil
+            }
+            return readyForInput(editor, bound)
+        }
         let end = ProcessInfo.processInfo.systemUptime + 0.5
         repeat {
-            guard gate.observe().pauses == pauses, owns(field, in: bound), readyForInput(editor, bound),
-                  let current = HandsAX.node(field), !current.secure, !current.refuses else { return nil }
+            guard gate.observe().pauses == pauses, editorReady() else { return nil }
+            // The toolbar guard checked the field itself. Page controls and
+            // panels may expose a separate backing field.
+            if toolbar == nil {
+                guard owns(field, in: bound), let current = HandsAX.node(field),
+                      !current.secure, !current.refuses else { return nil }
+            }
             let value = Self.readBack(field)
             if verifiedEdit(value, expected: expected, before: before, formatted: formatted) {
-                guard readyForInput(editor, bound), gate.observe().pauses == pauses else { return nil }
+                guard editorReady(), gate.observe().pauses == pauses else { return nil }
                 return value
             }
             settle.wait(quiet: 0.02, cap: 0.04)
@@ -210,12 +223,13 @@ extension HandsMacExecutor {
                                    stamp: gate.inputStamp, pauses: gate.observe().pauses)
         }
         if let stopped = postText(text, editor: element, bound: bound, toolbar: progress) { return stopped }
-        settle.wait(quiet: quiet)
+        // Address suggestions can rebuild just after the final character.
+        settle.wait(quiet: toolbar ? max(quiet, 0.15) : quiet)
         progress?.written = text.utf16.count
         if let failure = inputBlocker(element, bound, partial: true, toolbar: progress) { return failure }
         if let expected {
             let after = keyboardEdit ? settledEdit(element, editor: element, bound: bound, settle: settle,
-                                            expected: expected, before: before, formatted: formatted) : Self.readBack(element)
+                                            expected: expected, before: before, formatted: formatted, toolbar: progress) : Self.readBack(element)
             guard verifiedEdit(after, expected: expected, before: before, formatted: formatted) else {
                 return Outcome(status: "failed", stop: "fill_unverified")
             }
