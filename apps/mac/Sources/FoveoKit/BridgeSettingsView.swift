@@ -529,7 +529,7 @@ struct BridgeControls: View {
                     ForEach(setup.missingPermissions) { permission in
                         if permission != setup.missingPermissions.first { Hairline() }
                         HStack(spacing: 12) {
-                            machineIcon(permission == .screenRecording ? "rectangle.dashed.badge.record" : "hand.raised", active: setup.resumeStep == permission)
+                            machineIcon(permission == .screenRecording ? "record.circle" : "hand.raised", active: setup.resumeStep == permission)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(permission.title).font(.system(size: 13, weight: .medium))
                                 Text(setup.resumeStep == permission ? "Return here after allowing \(permission.title) to continue." : permission.detail)

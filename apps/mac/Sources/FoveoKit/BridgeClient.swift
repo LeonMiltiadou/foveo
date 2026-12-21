@@ -284,13 +284,6 @@ struct PairLink {
     }
 }
 
-struct HubHealth: Sendable, Equatable {
-    let version: String?
-    let clients: [String]
-    let handsEnabled: Bool?
-    let handsBrowserConnected: Bool?
-}
-
 extension BridgeClient {
     func browserPairURL() async throws -> URL { try await browserLink().url }
 
