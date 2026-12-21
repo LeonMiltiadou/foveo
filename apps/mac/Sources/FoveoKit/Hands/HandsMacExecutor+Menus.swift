@@ -386,7 +386,7 @@ extension HandsMacExecutor {
         Self.onOwner(bound.pid) { settle.wait(quiet: quiet) }
         let after = Self.onOwner(bound.pid) { HandsObserved.read(pid: bound.pid, window: bound.window) }
         guard pressed || Self.onOwner(bound.pid, { HandsAX.isGone(chosen.element) }) else { return Outcome(status: "failed", stop: "step_failed") }
-        var out = Outcome.read(HandsObserved.evidence(before: before, after: after), otherwise: "unverified")
+        var out = Outcome.read(HandsObserved.menuEvidence(before: before, after: after), otherwise: "unverified")
         out.hit = ["role": "menuitem", "name": HandsAX.cap(chosen.name)]
         return out
     }

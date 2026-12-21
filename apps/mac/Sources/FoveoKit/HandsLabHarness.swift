@@ -1511,6 +1511,7 @@ package enum HandsLabHarness {
             let chosen = try sink.nextBlocking()
             out["choose_status"] = chosen.string("status")
             out["choose_effects"] = effects(chosen)
+            out["choose_evidence"] = (chosen["steps"] as? [JSONObject] ?? []).map { $0.string("evidence") }
             out["choose_reason"] = chosen.string("reason")
             out["choose_steps"] = statuses(chosen)
             out["choose_asked"] = lock.withLock { asked.count }
@@ -2470,9 +2471,15 @@ package enum HandsLabHarness {
                   let listed = HandsWindows.element(for: id, pid: pid) else { return false }
             return CFEqual(browser, listed)
         }
-        try await waitFor { readerReady() && browserReady() }
+        // Both applications are still launching. Wait for the same reader
+        // and browser to survive a run-loop turn before testing a transfer.
+        var consecutiveReads = 0
+        try await waitFor {
+            consecutiveReads = readerReady() && browserReady() ? consecutiveReads + 1 : 0
+            return consecutiveReads >= 2
+        }
         guard readerReady() else { return ["error": "reader"] }
-        guard browserReady() else { return ["error": "browser"] }
+        guard consecutiveReads >= 2, browserReady() else { return ["error": "browser"] }
         let service = HandsService(directory: folder, liveInput: true)
         let executor = service.executor
         executor.tidies = false

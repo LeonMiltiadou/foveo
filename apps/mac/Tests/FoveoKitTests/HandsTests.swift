@@ -937,6 +937,7 @@ struct HandsTests {
         // Open the menu and choose Delete: asked once, before the menu opened, and Delete chosen in it.
         #expect(menu.string("choose_status") == "unconfirmed" && hasUncertainEffect(menu, "choose_effects"), "\(menu)")
         #expect(menu["choose_steps"] as? [String] == ["ok", "ok"], "\(menu)")
+        #expect(menu["choose_evidence"] as? [String] == ["menu_opened", ""], "\(menu)")
         #expect(menu["choose_asked"] as? Int == 1, "\(menu)")
         #expect(menu.string("choose_what").contains("open the menu and choose \"Delete\""), "\(menu)")
         #expect(menu["choose_deletes"] as? Int == 1, "\(menu)")

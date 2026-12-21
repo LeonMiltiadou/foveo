@@ -215,6 +215,14 @@ struct HandsObserved: Equatable {
         return nil
     }
 
+    /// Choosing a menu item dismisses it and can move focus back to the
+    /// document. Neither the item's selection nor its disappearance proves
+    /// that the command ran. Require a separate change in the document.
+    static func menuEvidence(before: HandsObserved, after: HandsObserved) -> String? {
+        let change = evidence(before: before, after: after, includeFocus: false)
+        return change == "element_gone" ? nil : change
+    }
+
     /// The evidence a pointer gesture (click_at, drag, stroke) may claim: only a change tied to what it hit or
     /// the path it drew. A window or sheet that opened, the hit control's own value or checked state, or a new
     /// element inside the path. A menu closing, or focus moving because Foveo brought the app forward, is

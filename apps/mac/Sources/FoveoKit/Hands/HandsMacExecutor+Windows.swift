@@ -197,9 +197,15 @@ extension HandsMacExecutor {
             if !restoreMinimized, let element {
                 // Select the exact document before activating a multi-window
                 // app. Never raise an arbitrary sibling if selection fails.
-                let selected = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue) == .success
-                    || HandsAX.focusedWindow(pid: pid).map { CFEqual($0, element) } == true
-                guard selected else { return false }
+                func selected() -> Bool {
+                    guard let current = HandsAX.focusedWindow(pid: pid) else { return false }
+                    return HandsAX.windowID(current) == window && CFEqual(current, element)
+                }
+                if !selected() {
+                    guard allowed(), HandsAX.windowID(element) == window else { return false }
+                    let result = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+                    guard result == .success || selected() else { return false }
+                }
             }
             guard allowed() else { return false }
             NSRunningApplication(processIdentifier: pid)?.activate(options: [])

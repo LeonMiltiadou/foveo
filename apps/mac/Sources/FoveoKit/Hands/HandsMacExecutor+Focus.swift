@@ -120,9 +120,11 @@ extension HandsMacExecutor {
         // alone cannot distinguish two documents of the same app.
         guard bringForward(pid: target.pid, window: target.id, element: target.element, restoreMinimized: false, allowed: allowed)
         else { return false }
-        let deadline = Date().addingTimeInterval(0.45)
+        // WindowServer can list a visible browser before AX reports it as
+        // focused. Only wait for the requested window, never activate twice.
+        let deadline = Date().addingTimeInterval(1.2)
         while allowed() {
-            if isFront(target) { return true }
+            if isFront(target) { return allowed() }
             if Date() >= deadline { break }
             Thread.sleep(forTimeInterval: 0.025)
         }

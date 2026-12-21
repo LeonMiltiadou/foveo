@@ -149,7 +149,8 @@ extension HandsMacExecutor {
             }
             if actions(node.element).contains(kAXPressAction as String) {
                 let before = HandsObserved.read(pid: bound.pid, window: bound.window)
-                let control = web ? nil : HandsObserved.ControlState.read(node.element)
+                let menuItem = node.role == "menuitem" && !web
+                let control = web || menuItem ? nil : HandsObserved.ControlState.read(node.element)
                 let hit = !web || pageHit(node, bound: bound, system: false)
                 let input = gate.inputStamp
                 if let failure = checkApproval() { return failure }
@@ -175,6 +176,13 @@ extension HandsMacExecutor {
                 // Accessibility notification alone is not proof.
                 // A web view replacing its button on a timer proves nothing
                 // about the press. Look for an independently observable change.
+                if menuItem {
+                    guard pressed || HandsAX.isGone(node.element) || settle.changed else {
+                        return Outcome(status: "failed", stop: "step_failed")
+                    }
+                    let after = HandsObserved.read(pid: bound.pid, window: bound.window)
+                    return Outcome.read(HandsObserved.menuEvidence(before: before, after: after), otherwise: "unverified")
+                }
                 let gone = HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element))
                 let direct = control?.change(on: node.element)
                 let evidence = gone ? "element_gone" : direct ?? HandsObserved.evidence(
