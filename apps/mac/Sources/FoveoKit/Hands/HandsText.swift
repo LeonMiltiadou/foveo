@@ -69,7 +69,7 @@ enum HandsText {
 
     /// How a plan compares text: the schema's Match.
     enum Mode: String {
-        case contains, exact, number, regex
+        case contains, exact, word, number, regex
 
         init(_ raw: Any?) { self = (raw as? String).flatMap(Mode.init(rawValue:)) ?? .contains }
     }
@@ -190,6 +190,18 @@ enum HandsText {
             return have.contains(need) || (either && have.count >= 2 && need.contains(have))
         case .exact:
             return normalize(haystack) == normalize(want)
+        case .word:
+            let have = normalize(haystack), need = normalize(want)
+            guard !need.isEmpty else { return false }
+            let isWordChar: (Character) -> Bool = { $0.isLetter || $0.isNumber }
+            var start = have.startIndex
+            while start < have.endIndex, let range = have.range(of: need, range: start..<have.endIndex) {
+                let beforeOK = range.lowerBound == have.startIndex || !isWordChar(have[have.index(before: range.lowerBound)])
+                let afterOK = range.upperBound == have.endIndex || !isWordChar(have[range.upperBound])
+                if beforeOK && afterOK { return true }
+                start = have.index(after: range.lowerBound)
+            }
+            return false
         case .number:
             guard let need = numbers(want).first else { return false }
             return numbers(haystack).contains(need)

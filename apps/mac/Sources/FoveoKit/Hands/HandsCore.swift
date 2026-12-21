@@ -128,6 +128,8 @@ enum HandsRules {
     }
 
     static let submitWords = Set(HandsValidator.rules["submitWords"] as? [String] ?? [])
+    static let riskyMenuWords = submitWords.union(HandsValidator.rules["riskyMenuWords"] as? [String] ?? [])
+    static let riskyMenuPhrases = HandsValidator.rules["riskyMenuPhrases"] as? [String] ?? []
     static let submitWordVerbs = Set(HandsValidator.rules["submitWordVerbs"] as? [String] ?? [])
     static let submitKeys = Set(HandsValidator.rules["submitKeys"] as? [String] ?? [])
     /// Surfaces where a submit key is submit by rule alone. Elsewhere (the Mac) the executor classifies it
@@ -167,12 +169,33 @@ enum HandsRules {
         return target["name"] as? String ?? target["text"] as? String ?? ""
     }
 
+    static func trustMode(of policy: JSONObject) -> String {
+        let mode = policy.string("trust_mode")
+        return ["promptless", "confirm_risky", "strict"].contains(mode) ? mode : "promptless"
+    }
+
+    static func isRiskyMenu(_ path: [String]) -> Bool {
+        let allWords = path.flatMap(words)
+        if allWords.contains(where: riskyMenuWords.contains) { return true }
+        let joined = allWords.joined(separator: " ")
+        return riskyMenuPhrases.contains { joined.contains($0) }
+    }
+
     /// The tier the rules give a step before any executor looks at the page or window. `surface` is the
     /// plan's binding surface; unknown, a submit key counts as submit.
     static func ruleTier(_ step: JSONObject, policy: JSONObject, surface: String? = nil, menuBundle: String? = nil) -> String {
         let verb = step.string("do")
-        if verb == "menu", surface != "mac" { return "blocked" }
-        if let menuBundle, layoutMenu(step, in: menuBundle) { return "write" }
+        if verb == "menu" {
+            if surface != "mac" { return "blocked" }
+            if let menuBundle, layoutMenu(step, in: menuBundle) { return "write" }
+            if policy.string("approval") != "external" {
+                let mode = trustMode(of: policy)
+                if mode == "promptless" { return "write" }
+                if mode == "confirm_risky", let path = step["path"] as? [String] {
+                    return isRiskyMenu(path) ? "submit" : "write"
+                }
+            }
+        }
         var tier = verbTiers[verb] ?? "write"
         if submitWordVerbs.contains(verb), words(targetLabel(step)).contains(where: submitWords.contains) {
             tier = maxTier(tier, "submit")
@@ -231,7 +254,7 @@ enum HandsRules {
     }
 
     /// Keys that shape only what a run reports, never what it does: a replay may differ in them.
-    static let outputOnlyKeys = ["finish", "finish_find", "failure_context"]
+    static let outputOnlyKeys = ["finish", "finish_find", "finish_match", "failure_context"]
 
     /// The hash a request_id is held to: the plan without its output-only keys. Same rule on the Node hub.
     static func requestBodyHash(_ input: JSONObject) -> String {

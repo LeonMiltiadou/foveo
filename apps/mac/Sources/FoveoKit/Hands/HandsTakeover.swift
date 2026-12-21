@@ -143,6 +143,8 @@ final class HandsGate: @unchecked Sendable {
 
     func begin() {
         move(from: nil, to: .running)
+        // Input from a prior plan is history; only input after this plan begins counts as recent.
+        resumedThrough.value = lastInput.value
         acting.value = 0
         pointerInFlight.value = 0
         moveStart.value = 0

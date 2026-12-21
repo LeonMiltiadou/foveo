@@ -15,7 +15,7 @@ extension HandsMacExecutor {
                 || HandsAX.string(here, "AXARIARole") == "spinbutton"
                 || ((HandsAX.attribute(here, "AXDateTimeComponents") as? NSNumber)?.intValue ?? 0) > 0 {
                 return Outcome(status: "failed", stop: "fill_unverified",
-                               detail: "Nothing was typed. This control exposes a component or stepper. Use the picker and verify the whole value before submitting.",
+                               detail: "Nothing was typed. This control exposes a date/time component or stepper. Pass YYYY-MM-DD to fill on the whole date control (role \"date\") instead, or use the picker and verify the whole value before submitting.",
                                verification: "component_only")
             }
             current = HandsAX.parent(here)
@@ -89,11 +89,14 @@ extension HandsMacExecutor {
         let uncertain = Outcome(status: "failed", stop: "fill_unverified",
                                 detail: "Check the slider. It may have moved only part of the way.")
         let increasing = target > start
-        guard canPost, let (code, flags) = HandsSynthetic.parse(increasing ? "ArrowUp" : "ArrowDown"),
+        let keyOptions = increasing ? ["ArrowUp", "ArrowRight"] : ["ArrowDown", "ArrowLeft"]
+        guard canPost,
+              let primary = HandsSynthetic.parse(keyOptions[0]),
               keyboardWindow(bound), !HandsGuard.secureInputOn, gate.isRunning, !gate.recentInput,
               gate.inputStamp == stamp, gate.observe().pauses == pauses else {
             return focusFailure(bound)
         }
+        var activeKey = primary
         _ = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         guard awaitFocus(field, bound: bound, settle: settle) != nil else { return focusFailure(bound) }
         func value() -> Double? {
@@ -103,11 +106,15 @@ extension HandsMacExecutor {
             return observed
         }
         var previous = start
-        let deadline = ProcessInfo.processInfo.systemUptime + 4
-        for _ in 0..<128 {
-            guard let down = synthetic.key(code, down: true, flags: flags),
-                  let up = synthetic.key(code, down: false, flags: flags),
-                  value() == previous, ProcessInfo.processInfo.systemUptime < deadline else { return uncertain }
+        let deadline = min(ProcessInfo.processInfo.systemUptime + 4, settle.planEnd)
+        var triedAlternateKey = false
+        for stepIndex in 0..<128 {
+            if settle.expired || ProcessInfo.processInfo.systemUptime >= deadline {
+                return stepIndex == 0 ? Outcome(status: "not_run", stop: "timeout") : uncertain
+            }
+            guard let down = synthetic.key(activeKey.0, down: true, flags: activeKey.1),
+                  let up = synthetic.key(activeKey.0, down: false, flags: activeKey.1),
+                  value() == previous else { return uncertain }
             post(down, pid: bound.pid)
             post(up, pid: bound.pid)
             let until = min(deadline, ProcessInfo.processInfo.systemUptime + 0.3)
@@ -117,9 +124,14 @@ extension HandsMacExecutor {
                 guard let observed = value() else { return uncertain }
                 next = observed
             } while next == previous && ProcessInfo.processInfo.systemUptime < until
-            if next == target {
+            if next == previous, !triedAlternateKey, let alternate = HandsSynthetic.parse(keyOptions[1]) {
+                triedAlternateKey = true
+                activeKey = alternate
+                continue
+            }
+            if abs(next - target) <= 0.0001 {
                 settle.wait(quiet: quiet)
-                guard value() == target else { return uncertain }
+                guard let settled = value(), abs(settled - target) <= 0.0001 else { return uncertain }
                 return Outcome(effect: "confirmed", evidence: "value_changed", focus: field)
             }
             guard (increasing ? next > previous && next < target : next < previous && next > target),
@@ -146,9 +158,10 @@ extension HandsMacExecutor {
                 if let string = raw as? String { return Double(string) }
                 return HandsValidator.number(raw)
             }
+            let valueWritable = settable(element, kAXValueAttribute)
             guard let value = Double(text), value.isFinite,
                   let low = limit(kAXMinValueAttribute), let high = limit(kAXMaxValueAttribute),
-                  settable(element, kAXValueAttribute),
+                  valueWritable || (low < high && canPost),
                   let current = currentChoice(node, in: bound), let before = current.valueText.flatMap(Double.init),
                   before.isFinite, low.isFinite, high.isFinite else {
                 return Outcome(status: "failed", stop: "not_supported", detail: "Check the slider's range and current value.")
@@ -168,17 +181,24 @@ extension HandsMacExecutor {
                 return Outcome(status: "failed", stop: "not_supported", detail: "Check the slider's range and current value.")
             }
             guard gate.isRunning, !gate.recentInput, editableWindow(bound), owns(element, in: bound) else { return focusFailure(bound) }
-            let requested: CFTypeRef
-            if current.value is String { requested = text as CFString }
-            else { requested = NSNumber(value: value) }
             if let failure = checkApproval() { return failure }
             guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
-            _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, requested)
-            settle.wait(quiet: quiet)
-            guard currentChoice(node, in: bound)?.valueText.flatMap(Double.init) == value else {
+            if valueWritable {
+                let requested: CFTypeRef
+                if current.value is String { requested = text as CFString }
+                else { requested = NSNumber(value: value) }
+                _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, requested)
+                settle.wait(quiet: quiet)
+                if let settled = currentChoice(node, in: bound)?.valueText.flatMap(Double.init), abs(settled - value) <= 0.0001 {
+                    return Outcome(effect: "confirmed", evidence: "value_changed")
+                }
+                if let unchanged = currentChoice(node, in: bound)?.valueText.flatMap(Double.init),
+                   unchanged == before, canPost, value.rounded() == value, before.rounded() == before {
+                    return adjustSlider(current, from: before, to: value, bound: bound, settle: settle, quiet: quiet)
+                }
                 return Outcome(status: "failed", stop: "fill_unverified", detail: "The slider did not confirm the requested value.")
             }
-            return Outcome(effect: "confirmed", evidence: "value_changed")
+            return adjustSlider(current, from: before, to: value, bound: bound, settle: settle, quiet: quiet)
         }
         if let blocked = Self.componentGuard(node, web: web) { return blocked }
         let chrome = !web && Self.browserChrome(node, bundle: bound.bundle)

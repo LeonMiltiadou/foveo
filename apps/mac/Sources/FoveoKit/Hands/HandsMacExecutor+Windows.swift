@@ -204,7 +204,10 @@ extension HandsMacExecutor {
                 if !selected() {
                     guard allowed(), HandsAX.windowID(element) == window else { return false }
                     let result = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
-                    guard result == .success || selected() else { return false }
+                    let singleWindow = HandsWindows.list().filter { $0.pid == pid && $0.onScreen }.count <= 1
+                    let isMain = HandsAX.attribute(AXUIElementCreateApplication(pid), kAXMainWindowAttribute)
+                        .map { CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() && CFEqual($0 as! AXUIElement, element) } == true
+                    guard result == .success || selected() || singleWindow || isMain else { return false }
                 }
             }
             guard allowed() else { return false }
@@ -371,6 +374,10 @@ extension HandsMacExecutor {
         // A reusable panel may be ordered out but still have a WindowServer record.
         // A minimized or stalled window must not count as a successful close.
         return Self.onOwner(bound.pid) {
+            if let focused = HandsAX.focusedWindow(pid: bound.pid),
+               CFEqual(focused, bound.window) || HandsAX.windowID(focused) == bound.id {
+                return false
+            }
             guard let windows = HandsWindows.respondingWindows(bound.pid) else { return false }
             return !windows.contains { CFEqual($0, bound.window) || HandsAX.windowID($0) == bound.id }
         }

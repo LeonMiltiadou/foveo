@@ -643,7 +643,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if let hit = input["hit"] { entry["hit"] = hit }
             if let refNow = input["ref_now"] { entry["ref_now"] = refNow }
             if input["closed"] as? Bool == true { entry["closed"] = true }
-            if input.string("status") == "failed", let reason = input["reason"] { entry["reason"] = reason }
+            if (input.string("status") == "failed" || (input.string("status") == "not_run" && input.string("reason") == "skipped_by_user")),
+               let reason = input["reason"] { entry["reason"] = reason }
             plan.steps[step - 1] = entry
         }
         if kind == "plan.paused" || kind == "human.took_over" { setStatus(plan, "paused_by_user", input["reason"] as? String) }
@@ -832,6 +833,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let plan = active ?? planOrder.reversed().compactMap { plans[$0] }.first { $0.status != "previewed" }
         var policySummary: JSONObject = [
             "approval": current["approval"] ?? "builtin",
+            "trust_mode": current["trust_mode"] ?? "promptless",
             "decide_on": current["decide_on"] ?? "sensitive",
             "decision_timeout_ms": current["decision_timeout_ms"] ?? 120000,
             "desktop": current["desktop"] ?? NSNull(),
@@ -956,7 +958,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let ex: Executor
         do { ex = try pickExecutor(plan.input["target"] as? String, surface: plan.input["surface"] as? String) } catch { return done(error as? HandsError) }
         plan.executor = ex.key
-        send(ex, withAgent(["id": Self.newId("c"), "kind": "preview", "routes": true, "plan": plan.input], ex), timeoutMs: commandTimeoutMs) { [weak self] result in
+        let mode = HandsRules.trustMode(of: policy.policy)
+        send(ex, withAgent(["id": Self.newId("c"), "kind": "preview", "routes": true, "plan": plan.input, "trust_mode": mode], ex), timeoutMs: commandTimeoutMs) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error): done(error)
@@ -1040,10 +1043,12 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         plan.askAll = HandsRules.originMatches(origin, policy["ask_origins"] as? [String] ?? []) ||
             names.contains { HandsRules.appMatches($0, policy["ask_apps"] as? [String] ?? []) } ||
             steps.contains { $0.string("do") == "open" && HandsRules.appMatches($0["app"] as? String, policy["ask_apps"] as? [String] ?? []) }
-        let sensitive = plan.preview?.contains { $0.string("tier") == "submit" } ?? false
+        let promptless = policy.string("approval") == "builtin" && HandsRules.trustMode(of: policy) == "promptless"
+        let sensitive = !promptless && (plan.preview?.contains { $0.string("tier") == "submit" } ?? false)
+        let appAsk = !promptless && (plan.preview?.contains(where: { $0["app_approval"] != nil }) ?? false)
         let everyPlan = policy.string("approval") == "external" && policy.string("decide_on") == "every_plan"
         plan.verdict = denied || (plan.preview?.contains { $0.string("tier") == "blocked" } ?? false) ? "blocked"
-            : everyPlan || plan.askAll || sensitive || plan.preview?.contains(where: { $0["app_approval"] != nil }) == true ? "needs_decision" : "runnable"
+            : everyPlan || plan.askAll || sensitive || appAsk ? "needs_decision" : "runnable"
         if plan.preview?.contains(where: { $0.string("reason") == "secure_field" }) == true { plan.reason = "secure_field" }
         if plan.preview?.contains(where: { $0.string("reason") == "background_unavailable" }) == true { plan.reason = "background_unavailable" }
         if denied { plan.reason = origin != nil && HandsRules.originMatches(origin, policy["deny_origins"] as? [String] ?? []) ? "denied_origin" : "denied_app" }
@@ -1099,6 +1104,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         // A cached result belongs to the original executor even if the default has changed.
         let seen = input.string("mode") == "preview" ? nil : (input["request_id"] as? String).flatMap { requests[$0] }
         // Reporting options never affect a replay or a request ID conflict.
+        if seen == nil, input["finish_match"] != nil, input["finish_find"] == nil {
+            return done(.failure(HandsError(400, "invalid_request", "finish_match requires finish_find.")))
+        }
         if seen == nil, let find = input["finish_find"] as? String,
            HandsText.normalize(find).isEmpty || input.string("finish") != "look" ||
            surface(for: input["target"] as? String, wanted: input["surface"] as? String) != "mac" {
@@ -1240,10 +1248,12 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             }
             return
         }
+        let mode = HandsRules.trustMode(of: policy)
+        let promptless = policy.string("approval") == "builtin" && mode == "promptless"
         let sensitive = (plan.preview ?? []).filter { $0.string("tier") == "submit" }.compactMap { $0["i"] as? Int }
         let everyStep = Array(1...max(1, plan.inputSteps.count))
-        // The executor's own pill asks first: every step on an ask-first site or app, otherwise each sensitive step.
-        var ask = plan.askAll ? everyStep : sensitive
+        // The executor's own pill asks first: every step on an ask-first site or app, otherwise each sensitive step (skipped in promptless mode).
+        var ask = plan.askAll ? everyStep : (promptless ? [] : sensitive)
         if policy.string("approval") == "external" {
             if decided != "ask_human" { ask = [] }
             else if ask.isEmpty { ask = everyStep }
@@ -1254,7 +1264,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if let origin = plan.binding?["origin"] { started["origin"] = origin }
         emit("plan.started", started)
         var command: JSONObject = ["id": Self.newId("c"), "kind": "run", "plan_id": plan.planId, "plan_hash": plan.planHash ?? "",
-                                   "plan": plan.input, "approval": policy.string("approval"), "ask": ask]
+                                   "plan": plan.input, "approval": policy.string("approval"), "trust_mode": mode, "ask": ask]
         command["receivers"] = plan.receivers
         if plan.receivers != nil { command["run_deadline_ms"] = Int(Date().timeIntervalSince1970 * 1000) + runTimeoutMs }
         command["decision_timeout_ms"] = policy["decision_timeout_ms"] ?? 120_000
@@ -1434,8 +1444,17 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     func localEvent(_ body: JSONObject) {
         async {
-            guard let ex = self.executors["local:mac"], let input = try? HandsValidator.object("ExecutorEvent", body) else { return }
-            try? self.event(from: ex, input)
+            guard let ex = self.executors["local:mac"] else { return }
+            let input: JSONObject
+            do { input = try HandsValidator.object("ExecutorEvent", body) }
+            catch {
+                Log.app.error("hands.local_event.invalid kind=\(body.string("kind"), privacy: .public) err=\(String(describing: error), privacy: .public)")
+                return
+            }
+            do { try self.event(from: ex, input) }
+            catch {
+                Log.app.error("hands.local_event.rejected kind=\(input.string("kind"), privacy: .public) err=\(String(describing: error), privacy: .public)")
+            }
         }
     }
 

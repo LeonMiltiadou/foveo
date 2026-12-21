@@ -8,11 +8,21 @@ extension HandsMacExecutor {
 
     /// A matching label in a different app, including a lookalike bundle,
     /// never earns the document layout exception. Keep ask-first policy intact.
-    func menuTier(_ step: JSONObject, in bound: Bound) -> String {
-        guard HandsRules.layoutMenu(step, in: bound.bundle),
-              let app = NSRunningApplication(processIdentifier: bound.pid),
-              app.bundleIdentifier == bound.bundle, app.bundleURL?.path == "/System/Applications/TextEdit.app" else { return "submit" }
-        return "write"
+    func menuTier(_ step: JSONObject, in bound: Bound, trustMode: String? = nil, approval: String? = nil) -> String {
+        if HandsRules.layoutMenu(step, in: bound.bundle),
+           let app = NSRunningApplication(processIdentifier: bound.pid),
+           app.bundleIdentifier == bound.bundle, app.bundleURL?.path == "/System/Applications/TextEdit.app" {
+            return "write"
+        }
+        let effectiveApproval = approval ?? (stateLock.withLock { current != nil ? runApproval : nil } ?? policy.string("approval"))
+        if effectiveApproval != "external" {
+            let mode = effectiveTrustMode(trustMode)
+            if mode == "promptless" { return "write" }
+            if mode == "confirm_risky", let path = step["path"] as? [String] {
+                return HandsRules.isRiskyMenu(path) ? "submit" : "write"
+            }
+        }
+        return "submit"
     }
 
     /// TextEdit can accept AXPress before it updates the Format menu. Read the
@@ -45,7 +55,7 @@ extension HandsMacExecutor {
         return HandsRules.verbTiers[step.string("do")] ?? "write"
     }
 
-    func preview(_ plan: JSONObject, agent: String? = nil, routes: Bool = false) throws -> JSONObject {
+    func preview(_ plan: JSONObject, agent: String? = nil, routes: Bool = false, trustMode: String? = nil) throws -> JSONObject {
         let steps = plan["steps"] as? [JSONObject] ?? []
         var bound: Bound?
         var binding: JSONObject = ["surface": "mac"]
@@ -73,13 +83,22 @@ extension HandsMacExecutor {
             if verb == "open" { return ["i": index + 1, "resolved": "now", "tier": openTier(step)] }
             guard Date() < readUntil else { return ["i": index + 1, "resolved": "late", "tier": "unknown"] }
             if verb == "menu" {
-                var entry: JSONObject = ["i": index + 1, "resolved": "late", "tier": "submit",
+                let lateTier: String = {
+                    if policy.string("approval") == "external" { return "submit" }
+                    let mode = effectiveTrustMode(trustMode)
+                    if mode == "promptless" { return "write" }
+                    if mode == "confirm_risky", let path = step["path"] as? [String] {
+                        return HandsRules.isRiskyMenu(path) ? "submit" : "write"
+                    }
+                    return "submit"
+                }()
+                var entry: JSONObject = ["i": index + 1, "resolved": "late", "tier": lateTier,
                                          "name": HandsAX.cap(HandsApplicationMenu.title(step))]
                 if let bound, !steps.prefix(index).contains(where: { $0.string("do") == "open" }) {
                     switch Self.onOwner(bound.pid, { HandsApplicationMenu.item(pid: bound.pid, step: step) }) {
                     case .success:
                         entry["resolved"] = "now"
-                        entry["tier"] = menuTier(step, in: bound)
+                        entry["tier"] = menuTier(step, in: bound, trustMode: trustMode)
                     case .failure(let failure):
                         if failure.code == "not_found" { entry["missing"] = true }
                     }
@@ -131,7 +150,7 @@ extension HandsMacExecutor {
         var classified = previews
         var seen = Set<String>()
         func appApproval(_ app: String, _ bundle: String, opened: Bool, at i: Int) {
-            guard needsAllow(app, bundle: bundle, opened: opened, preview: true), seen.insert(bundle).inserted else { return }
+            guard needsAllow(app, bundle: bundle, opened: opened, preview: true, trustMode: trustMode), seen.insert(bundle).inserted else { return }
             let why = HandsGuard.askFirst(bundle: bundle) ? HandsGuard.askFirstWhy(app: app, bundle: bundle)
                 : "\(app) is on the Hands ask-first list."
             classified[i]["app_approval"] = HandsAX.cap(why)

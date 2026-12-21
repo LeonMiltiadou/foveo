@@ -449,8 +449,14 @@ struct HandsReliabilityTests {
         executor.opener.find = { _ in .init(url: URL(fileURLWithPath: "/sample"), bundle: "com.apple.Terminal", name: "Terminal") }
         let sink = HandsLabHarness.Sink()
         executor.sink = sink
-        let run = Self.onMac("p_terminal", [["do": "open", "app": "Terminal"]])
-        let preview: JSONObject = ["kind": "preview", "id": "preview", "plan": run["plan"]!]
+        var run = Self.onMac("p_terminal", [["do": "open", "app": "Terminal"]])
+        // Promptless preview omits routine built-in app_approval prompts.
+        executor.receive(["kind": "preview", "id": "preview-promptless", "trust_mode": "promptless", "plan": run["plan"]!])
+        let promptlessPreview = try await sink.next()
+        #expect((promptlessPreview["steps"] as? [JSONObject])?.first?["app_approval"] == nil)
+        // Confirm risky / strict asks once per session and matches preview.
+        run["trust_mode"] = "confirm_risky"
+        let preview: JSONObject = ["kind": "preview", "id": "preview", "trust_mode": "confirm_risky", "plan": run["plan"]!]
         executor.receive(preview)
         let checked = try await sink.next()
         let why = try #require((checked["steps"] as? [JSONObject])?.first?["app_approval"] as? String)

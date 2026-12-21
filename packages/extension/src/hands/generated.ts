@@ -78,6 +78,39 @@ export const HANDS_RULES = {
     "confirm",
     "approve"
   ],
+  "riskyMenuWords": [
+    "quit",
+    "empty",
+    "reset",
+    "clear",
+    "revoke",
+    "uninstall",
+    "install",
+    "export",
+    "share",
+    "print",
+    "mail",
+    "message",
+    "logout",
+    "signout",
+    "shutdown",
+    "restart",
+    "sleep",
+    "lock",
+    "burn",
+    "eject",
+    "overwrite",
+    "replace"
+  ],
+  "riskyMenuPhrases": [
+    "log out",
+    "sign out",
+    "shut down",
+    "move to trash",
+    "move to bin",
+    "empty trash",
+    "empty bin"
+  ],
   "submitWordVerbs": [
     "press",
     "key",
@@ -334,8 +367,8 @@ export type Effect = "confirmed" | "unverified" | "sent" | "noop" | "removed_tex
 /** Limit of a step's evidence. editor_only verifies only the value in an editor, never a committed rename or submission. component_only means a part of a composite field cannot verify the whole value. dispatch_only means a shortcut was sent without checking persistence. focus_moved means input was sent and then focus moved. Inspect the result before continuing. Never replay an uncertain edit. */
 export type Verification = "editor_only" | "component_only" | "dispatch_only" | "focus_moved";
 
-/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. tab_opened and tab_closed confirm a selected tab was added or removed in the same browser window. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction. receiver_changed: the bound control or its linked output changed. expect_matched: the requested check became true after dispatch. */
-export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "tab_opened" | "tab_closed" | "sheet_opened" | "menu_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "display_changed" | "target_visible" | "scroll_changed" | "receiver_changed" | "expect_matched";
+/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. tab_opened and tab_closed confirm a selected tab was added or removed in the same browser window. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction. receiver_changed: the bound control or its linked output changed. expect_matched: the requested check became true after dispatch. clipboard_changed: the pasteboard change counter incremented after a copy or cut shortcut (clipboard contents are never read). */
+export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "tab_opened" | "tab_closed" | "sheet_opened" | "menu_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "display_changed" | "target_visible" | "scroll_changed" | "receiver_changed" | "expect_matched" | "clipboard_changed";
 
 /** What a pointer step landed on, read just before it pressed. */
 export type Hit = {
@@ -390,8 +423,11 @@ export type TargetRef = {
   ref: Ref;
 };
 
-/** How text is compared, after both sides are normalized (NFKC; direction and zero-width marks dropped; no-break and thin spaces read as spaces; spaces collapsed within each line; case folded). contains (the default): a name either way round (an exact name first), a target's or check's text inside what is there; an empty value check means the field is empty. exact: equal. number: numbers compared as numbers, groups of three split by , . ' or a space read as one number and a separator before other than three digits read as a decimal point, so 4857 matches 4,857 and 3,5 is three and a half. regex: a regular expression of at most 200 characters, tested against the normalized text; a pattern that could run away (a quantified group holding a quantifier or an alternation, or a back-reference), uses a look-around, inline flags or an octal escape, or does not compile matches nothing; text longer than 20,000 characters is not searched, so it never matches and never proves a target gone. */
-export type Match = "contains" | "exact" | "number" | "regex";
+/** Built-in prompt posture when approval is builtin. promptless (default): zero routine prompts while silent hard stops (passwords, password managers, security prompts, Foveo UI), screenshot redaction, human takeover/Esc×2 and explicit deny/ask lists stay on. confirm_risky: promptless on normal clicks, benign app menus and ordinary shortcuts; prompts only on destructive/external actions and once per session on built-in ask-first apps. strict: built-in ask-first apps, every submit and non-allowlisted menus ask first. */
+export type TrustMode = "promptless" | "confirm_risky" | "strict";
+
+/** How text is compared, after both sides are normalized (NFKC; direction and zero-width marks dropped; no-break and thin spaces read as spaces; spaces collapsed within each line; case folded). contains (the default): a name either way round (an exact name first), a target's or check's text inside what is there; an empty value check means the field is empty. exact: equal. word: whole-word match bounded by non-alphanumeric characters. number: numbers compared as numbers, groups of three split by , . ' or a space read as one number and a separator before other than three digits read as a decimal point, so 4857 matches 4,857 and 3,5 is three and a half. regex: a regular expression of at most 200 characters, tested against the normalized text; a pattern that could run away (a quantified group holding a quantifier or an alternation, or a back-reference), uses a look-around, inline flags or an octal escape, or does not compile matches nothing; text longer than 20,000 characters is not searched, so it never matches and never proves a target gone. */
+export type Match = "contains" | "exact" | "word" | "number" | "regex";
 
 /** Resolved when the step runs. name matches by match: contains (the default) prefers an exact name, then a case-insensitive substring. */
 export type TargetRole = {
@@ -641,6 +677,8 @@ export type RunInput = {
   finish?: "diff" | "look" | "none";
   /** Mac only. With finish look, read matching lines before returning focus to the reader. */
   finish_find?: string;
+  /** Mac only, with finish_find. How finish_find matches the final look (contains by default). */
+  finish_match?: Match;
   /** Request a masked picture on success (final) or a safe early stop (on_stop). Use its pixels in the next plan on this target. Check proof_error if unavailable. */
   proof?: "none" | "final" | "on_stop";
   /** What a plan that stops early says about the window: compact (a header, the failed control's neighbourhood or the near list, at most 1,200 characters) or full (the whole outline) */
@@ -673,6 +711,7 @@ export type Policy = {
   enabled?: boolean;
   clients?: "mcp" | "driver-only";
   approval?: "builtin" | "external";
+  trust_mode?: TrustMode;
   decide_on?: "sensitive" | "every_plan";
   decision_timeout_ms?: number;
   deny_apps?: string[];
@@ -791,6 +830,8 @@ export type ImageMeta = {
   scale: number;
   clipped: boolean;
   visible_rect: Rect;
+  /** verified: complete Accessibility walk masked every password field. best_effort: bounded Accessibility walk masked visible password fields on a browser or large window. */
+  masking?: "verified" | "best_effort";
 };
 
 export type LookResult = {
@@ -851,6 +892,7 @@ export type PreviewCommand = {
   id: string;
   kind: "preview";
   plan: RunInput;
+  trust_mode?: TrustMode;
   /** The MCP client's name, for the session bar */
   agent?: string;
 };
@@ -865,6 +907,7 @@ export type RunCommand = {
   plan_hash: PlanHash;
   plan: RunInput;
   approval: "builtin" | "external";
+  trust_mode?: TrustMode;
   decision_timeout_ms?: number;
   /** Absolute Unix deadline in milliseconds on a question handed between the hub and executor. */
   decision_deadline_ms?: number;

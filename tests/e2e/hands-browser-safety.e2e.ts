@@ -33,8 +33,46 @@ async function run(args: Record<string, unknown>) {
   return result;
 }
 
+function setTrustMode(mode: 'promptless' | 'confirm_risky' | 'strict') {
+  const file = path.join(rig.home, 'store', 'hands.json');
+  const current = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...current, trust_mode: mode }), { mode: 0o600 });
+}
+
+test('promptless default runs submit clicks without routine prompts while hard stops and ask_origins stay enforced', async () => {
+  const page = await openLab(rig, 'secure.html');
+  const status = await tool(rig, 'hands_status', {});
+  expect(status.json.policy.trust_mode).toBe('promptless');
+  const paidBefore = rig.lab.records.filter((r) => r.route === '/api/pay').length;
+  // In promptless default, clicking "Pay now" runs smoothly without a pill prompt.
+  const ran = await run({
+    intent: 'Complete checkout', request_id: 'safety-promptless-pay', pace: 'fast',
+    steps: [{ do: 'press', target: { role: 'button', name: 'Pay now' } }],
+  });
+  expect(ran.json).toMatchObject({ status: 'done' });
+  expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(paidBefore + 1);
+  // Explicit ask_origins still prompts even in promptless mode.
+  const file = path.join(rig.home, 'store', 'hands.json');
+  const saved = fs.readFileSync(file, 'utf8');
+  try {
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(saved), ask_origins: [rig.lab.origin] }), { mode: 0o600 });
+    const asked = await run({
+      intent: 'Ask on explicit origin', request_id: 'safety-promptless-ask-origin', pace: 'fast',
+      steps: [{ do: 'press', target: { role: 'button', name: 'Pay now' } }],
+    });
+    expect(asked.json.status).toBe('waiting');
+    await expect(pill(page)).toHaveAttribute('data-mode', 'asking');
+    await pill(page).getByRole('button', { name: 'Skip' }).click();
+    expect((await waitPlan(rig, asked.json.plan_id)).steps[0].status).toBe('not_run');
+  } finally {
+    fs.writeFileSync(file, saved, { mode: 0o600 });
+    await page.close();
+  }
+});
+
 test('password, one-time code and card fields are a hard stop handed back to the person', async () => {
   const page = await openLab(rig, 'secure.html');
+  const paidBefore = rig.lab.records.filter((r) => r.route === '/api/pay').length;
   const look = await tool(rig, 'hands_look', {});
   replies.push(JSON.stringify(look.raw));
   // Includes a code labelled only through aria-labelledby and a plain text field labelled "Gift card".
@@ -66,8 +104,6 @@ test('password, one-time code and card fields are a hard stop handed back to the
   }
   await expect(page.locator('[name=password]')).toHaveValue(rig.canary);
   await expect(page.locator('[name=cardnumber]')).toHaveValue(rig.canary);
-  expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(0);
-
   // Typing at a focused password field (no target) is stopped too.
   await page.locator('[name=password]').focus();
   const typed = await run({
@@ -77,11 +113,14 @@ test('password, one-time code and card fields are a hard stop handed back to the
   expect(typed.json).toMatchObject({ status: 'stopped', reason: 'secure_field' });
   expect(typed.json.steps[0].status).toBe('not_run');
   await expect(page.locator('[name=password]')).toHaveValue(rig.canary);
+  expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(paidBefore);
   await page.close();
 });
 
 test('"Pay now" asks in the pill and runs only on Allow', async () => {
+  setTrustMode('confirm_risky');
   const page = await openLab(rig, 'secure.html');
+  const paidBefore = rig.lab.records.filter((r) => r.route === '/api/pay').length;
   const result = await run({
     intent: 'Pay for the order', request_id: 'safety-pay', pace: 'fast',
     steps: [{ do: 'press', target: { role: 'button', name: 'Pay now' } }],
@@ -105,14 +144,14 @@ test('"Pay now" asks in the pill and runs only on Allow', async () => {
   });
   await page.waitForTimeout(800);
   await expect(pill(page)).toHaveAttribute('data-mode', 'asking');
-  expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(0);
+  expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(paidBefore);
   await pill(page).getByRole('button', { name: 'Allow' }).click();
   const done = await waitPlan(rig, result.json.plan_id);
   expect(done.status).toBe('done');
   await expect.poll(() => handsLog(rig).split('\n').some((line) =>
     line.includes(result.json.plan_id) && line.includes('"source":"browser_pill"') && line.includes('"outcome":"allow"'))).toBe(true);
   expect(done.steps[0]).toMatchObject({ status: 'ok' });
-  expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(1);
+  expect(rig.lab.records.filter((r) => r.route === '/api/pay')).toHaveLength(paidBefore + 1);
   await expect(page.locator('#status')).toHaveText('Paid');
   await page.close();
 });

@@ -68,6 +68,10 @@ test('outline stays inside the token budget and refs stay stable across looks', 
   const lines = found.text.split('\n\n')[1].split('\n').slice(1);
   expect(lines.length).toBeGreaterThan(0);
   expect(lines.every((l) => /country/i.test(l)), found.text).toBe(true);
+  const wholeWord = await tool(rig, 'hands_look', { find: 'Pro', match: 'word' });
+  expect(wholeWord.text).toContain('radio "Pro"');
+  const partialWord = await tool(rig, 'hands_look', { find: 'ountr', match: 'word' });
+  expect(partialWord.text).not.toContain('combobox "Country"');
   await page.close();
 
   // A long page: the budget holds and the outline says how to narrow it.
@@ -169,6 +173,14 @@ test('image pixels drive an unlabeled range while checkout fields stay masked', 
     await expect(slider).toHaveAttribute('data-input', value);
     await expect(slider).toHaveAttribute('data-change', value);
   }
+  const freshLook = await tool(rig, 'hands_look', {});
+  const sliderRef = refFor(freshLook.text, /slider/);
+  const exactFill = await tool(rig, 'hands_run', {
+    intent: 'Set slider to 85', request_id: 'slider-fill-85', pace: 'fast',
+    steps: [{ do: 'fill', target: { ref: sliderRef }, text: '85' }],
+  });
+  expect(exactFill.json, exactFill.text).toMatchObject({ status: 'done' });
+  await expect(slider).toHaveValue('85');
   await page.close();
 });
 

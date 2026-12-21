@@ -87,6 +87,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// Apps a decider allowed for the plan running now (a decider answers for one plan, never the session).
     var decidedApps = Set<String>()
     var runApproval = ""
+    var runTrustMode = "promptless"
+    var pauseSentForPlan: String?
     // Confined to the serial run queue. Only the first handoff inherits an existing deadline.
     var decisionTimeout: TimeInterval = 120
     var handoffDeadline: Date?
@@ -158,6 +160,23 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         gate.setDebugLog(store.map { store in { @Sendable line in store.log(line) } })
     }
     var policy: JSONObject { stateLock.withLock { policyStore }?.policy ?? [:] }
+
+    func effectiveTrustMode(_ explicit: String? = nil) -> String {
+        if let explicit, ["promptless", "confirm_risky", "strict"].contains(explicit) { return explicit }
+        let fromRun = stateLock.withLock { current != nil ? runTrustMode : nil }
+        if let fromRun, ["promptless", "confirm_risky", "strict"].contains(fromRun) { return fromRun }
+        return HandsRules.trustMode(of: policy)
+    }
+
+    static let stepFinishedKeys: Set<String> = [
+        "status", "effect", "ms", "route", "ref_now", "evidence", "verification", "closed", "hit", "reason", "target",
+    ]
+
+    func emitStepFinished(planId: String, step n: Int, verb: String, entry: JSONObject) {
+        var finished: JSONObject = ["kind": "step.finished", "plan_id": planId, "step": n, "do": verb]
+        for (key, value) in entry where Self.stepFinishedKeys.contains(key) { finished[key] = value }
+        sink?.event(finished)
+    }
 
     /// Finds and opens apps and URLs. The real one refuses while there is no live input.
     var opener: HandsOpener
@@ -282,7 +301,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // No plan to resume (a handback, or a plan that already ended): the bar goes back to the agent.
         guard gate.resume() else { return report(.resumed) }
         mailbox.pauseEnded()
-        resumed()
+        // If no run loop is holding in holdWhilePaused(), emit plan.resumed directly. Otherwise holdWhilePaused()
+        // emits it synchronously before dispatching the next step so events arrive in strict order.
+        if stateLock.withLock({ current == nil }) { resumed() }
     }
     func stopPressed() {
         gate.stop(byYou: true, .pill)
@@ -454,18 +475,31 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     var planId: String? { stateLock.withLock { current } }
     /// A plan is running.
     var isBusy: Bool { planId != nil }
-    private var pausedNotified = false
 
     func paused(byYou: Bool) {
         guard let planId else { return }
         invalidateLooks()
-        if byYou { sink?.event(["kind": "human.took_over", "plan_id": planId, "reason": gate.lastReason.text]) }
+        let shouldSend = stateLock.withLock { () -> Bool in
+            guard pauseSentForPlan != planId else { return false }
+            pauseSentForPlan = planId
+            return true
+        }
+        if shouldSend, byYou { sink?.event(["kind": "human.took_over", "plan_id": planId, "reason": gate.lastReason.text]) }
         report(.paused(byYou: byYou))
+    }
+
+    func flushResumedIfNeeded(planId: String) {
+        let needed = stateLock.withLock { () -> Bool in
+            guard pauseSentForPlan == planId else { return false }
+            pauseSentForPlan = nil
+            return true
+        }
+        if needed { sink?.event(["kind": "plan.resumed", "plan_id": planId]) }
     }
 
     private func resumed() {
         guard let planId else { return }
-        sink?.event(["kind": "plan.resumed", "plan_id": planId])
+        flushResumedIfNeeded(planId: planId)
     }
 
     // MARK: HandsLocalExecutor
@@ -496,7 +530,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 reply(id) { try look(command["input"] as? JSONObject ?? [:], agent: command["agent"] as? String, session: session, revisionScope: command["revision_scope"] as? String) }
             }
         case "preview":
-            lookQueue.async { [self] in reply(id) { try preview(command["plan"] as? JSONObject ?? [:], agent: command["agent"] as? String, routes: command["routes"] as? Bool == true) } }
+            lookQueue.async { [self] in reply(id) { try preview(command["plan"] as? JSONObject ?? [:], agent: command["agent"] as? String, routes: command["routes"] as? Bool == true, trustMode: command["trust_mode"] as? String) } }
         case "run":
             runQueue.async { [self] in reply(id) { try run(command) } }
         case "session":

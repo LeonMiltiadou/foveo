@@ -60,7 +60,9 @@ extension HandsMacExecutor {
         guard liveInput || pid == getpid(), !HandsGuard.secureInputOn else { return nil }
         let origin: ReturnWindow? = Self.onOwner(pid) {
             guard let element = HandsAX.focusedWindow(pid: pid), let id = HandsAX.windowID(element),
-                  canFocus(pid, id), HandsAX.string(element, kAXSubroleAttribute) == "AXStandardWindow",
+                  canFocus(pid, id) else { return nil }
+            let subrole = HandsAX.string(element, kAXSubroleAttribute) ?? ""
+            guard subrole == "AXStandardWindow" || subrole.isEmpty,
                   HandsGuard.stop(pid: pid, window: id, title: HandsAX.string(element, kAXTitleAttribute) ?? "", chromeHands: false) == nil
             else { return nil }
             return ReturnWindow(Bound(id: id, pid: pid, window: element, app: app.localizedName ?? "previous window",

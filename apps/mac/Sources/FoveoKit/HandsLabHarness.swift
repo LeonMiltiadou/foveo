@@ -107,7 +107,7 @@ package enum HandsLabHarness {
 
     @MainActor
     private static func command(_ lab: HandsLab, _ steps: [JSONObject]) -> JSONObject {
-        ["id": "c1", "kind": "run", "plan_id": "p_lab", "approval": "builtin", "ask": [Int](),
+        ["id": "c1", "kind": "run", "plan_id": "p_lab", "approval": "builtin", "trust_mode": "confirm_risky", "ask": [Int](),
          "plan": ["target": "window:\(lab.windowID)", "intent": "Fill in the sample", "finish": "none",
                   "steps": steps] as JSONObject]
     }
@@ -758,7 +758,7 @@ package enum HandsLabHarness {
                 lock.withLock { asked.append(event) }
                 executor.receive(["id": "d", "kind": "decide", "plan_id": "p_menu", "step": event["step"] as? Int ?? 0, "decision": "deny"])
             }
-            executor.receive(["id": "c", "kind": "run", "plan_id": "p_menu", "approval": "builtin", "ask": [Int](),
+            executor.receive(["id": "c", "kind": "run", "plan_id": "p_menu", "approval": "builtin", "trust_mode": "confirm_risky", "ask": [Int](),
                               "plan": ["target": "window:\(windowID)", "intent": "Click", "finish": "none",
                                        "steps": [point(1)]] as JSONObject])
             let run = try sink.nextBlocking()
@@ -1172,15 +1172,15 @@ package enum HandsLabHarness {
         let menuStep: JSONObject = ["do": "menu", "path": ["Format", "Mark Sample"]]
         executor.receive(["id": "inspect", "kind": "look", "input": ["target": "window:\(id)", "menu_path": ["Format"]] as JSONObject])
         out["discover"] = try await sink.next().string("outline").contains("Mark Sample")
-        executor.receive(["id": "menu_preview", "kind": "preview", "plan": ["target": "window:\(id)", "steps": [menuStep]] as JSONObject])
+        executor.receive(["id": "menu_preview", "kind": "preview", "trust_mode": "strict", "plan": ["target": "window:\(id)", "steps": [menuStep]] as JSONObject])
         let preview = try await sink.next()
         out["tier"] = (preview["steps"] as? [JSONObject])?.first?.string("tier")
         out["preview_count"] = counter.copies
-        // This app is not TextEdit. Even an identical menu path must still ask.
+        // This app is not TextEdit. Even an identical menu path must still ask in strict mode.
         let imitation = format.addItem(withTitle: "Wrap to Page", action: choice.action, keyEquivalent: "")
         imitation.target = counter
         let wrap: JSONObject = ["do": "menu", "path": ["Format", imitation.title]]
-        executor.receive(["id": "preview_wrap", "kind": "preview", "plan": ["target": "window:\(id)", "steps": [wrap]] as JSONObject])
+        executor.receive(["id": "preview_wrap", "kind": "preview", "trust_mode": "strict", "plan": ["target": "window:\(id)", "steps": [wrap]] as JSONObject])
         out["untrusted_wrap"] = (try await sink.next()["steps"] as? [JSONObject])?.first?.string("tier")
         format.removeItem(imitation)
         sink.onEvent = { event in
@@ -1256,7 +1256,7 @@ package enum HandsLabHarness {
     @MainActor package static var makeWebView: ((String) -> NSView)?
 
     private nonisolated static func command(window: CGWindowID, plan id: String, _ steps: [JSONObject]) -> JSONObject {
-        ["id": "c_\(id)", "kind": "run", "plan_id": id, "approval": "builtin", "ask": [Int](),
+        ["id": "c_\(id)", "kind": "run", "plan_id": id, "approval": "builtin", "trust_mode": "confirm_risky", "ask": [Int](),
          "plan": ["target": "window:\(window)", "intent": "Safety check", "finish": "none", "steps": steps] as JSONObject]
     }
 
@@ -2332,12 +2332,16 @@ package enum HandsLabHarness {
         out["web_found"] = found
         // A page Accessibility cannot see would skip every check below: that is a failure, not a pass.
         guard found else { throw Missing(description: "the page's Go button never showed to Accessibility; last look: \(seen.prefix(1500))") }
-        // A painted field hidden from Accessibility cannot be ruled out even when AX sees the button.
+        // Web content uses best-effort masked screenshots when Screen Recording is granted.
         let button = refFor(seen, "button \"Go\"")
+        let hasCapture = CGPreflightScreenCaptureAccess()
         for (name, image) in [("window", "window" as Any), ("crop", ["crop": button] as Any)] {
             executor.receive(["id": name, "kind": "look", "input": ["target": "window:\(id)", "image": image] as JSONObject])
             let answer = try await sink.next()
-            out[name] = !button.isEmpty && answer["image"] == nil && answer.string("outline").contains("web content")
+            let meta = answer["image_meta"] as? JSONObject
+            out[name] = !button.isEmpty && (hasCapture
+                ? answer["image"] != nil && meta?.string("masking") == "best_effort"
+                : answer["image"] == nil)
         }
         var proof = command(window: id, plan: "proof", [["do": "wait", "ms": 1]])
         var plan = proof["plan"] as! JSONObject
@@ -2345,7 +2349,10 @@ package enum HandsLabHarness {
         proof["plan"] = plan
         executor.receive(proof)
         let checked = try await sink.next()
-        out["proof"] = checked.string("status") == "done" && checked["image"] == nil && checked.string("proof_error").contains("web content")
+        let proofMeta = checked["image_meta"] as? JSONObject
+        out["proof"] = checked.string("status") == "done" && (hasCapture
+            ? checked["image"] != nil && proofMeta?.string("masking") == "best_effort"
+            : checked["image"] == nil)
         // The visible day already matches. That cannot prove a committed date.
         executor.receive(command(window: id, plan: "day_only", [
             ["do": "fill", "target": ["text": "Day", "match": "exact"], "text": "24"], ["do": "wait", "ms": 1],

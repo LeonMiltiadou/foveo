@@ -68,6 +68,7 @@ enum HandsShot {
         let map: ImageMap
         let pixels: CGSize
         let window: CGSize
+        var masking = "verified"
         var hints = [JSONObject]()
 
         /// image_meta as the schema gives it.
@@ -79,6 +80,7 @@ enum HandsShot {
                 "scale": (Double(map.scale) * 1000).rounded() / 1000,
                 "clipped": map.clipped,
                 "visible_rect": ["x": Double(rect.minX), "y": Double(rect.minY), "width": Double(rect.width), "height": Double(rect.height)],
+                "masking": masking,
             ]
         }
     }
@@ -220,7 +222,7 @@ enum HandsShot {
     /// palettes whose password fields were read) in the picture, then masks and encodes it. Only the part on the
     /// window's main display is captured (clipped). Blocks the calling thread (never the main thread) until done.
     static func capture(window: CGWindowID, frame: CGRect, generation: Int, pid: pid_t, windows: Set<CGWindowID>, area: CGRect,
-                        masks: [CGRect], visual: HandsVision.Request? = nil, valid: () -> Bool = { true }, stillCovered: () -> Bool) -> Result<Shot, Failure> {
+                        masks: [CGRect], masking: String = "verified", visual: HandsVision.Request? = nil, valid: () -> Bool = { true }, stillCovered: () -> Bool) -> Result<Shot, Failure> {
         guard CGPreflightScreenCaptureAccess() else { return .failure(.screenRecording) }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
@@ -244,7 +246,7 @@ enum HandsShot {
             let visible = shown.offsetBy(dx: -windowFrame.minX, dy: -windowFrame.minY)
             let map = ImageMap(generation: generation, visible: visible, pixels: size,
                                clipped: !shown.insetBy(dx: -1, dy: -1).contains(area))
-            return .success(Shot(url: url, map: map, pixels: size, window: windowFrame.size, hints: rendered?.1 ?? []))
+            return .success(Shot(url: url, map: map, pixels: size, window: windowFrame.size, masking: masking, hints: rendered?.1 ?? []))
         }
     }
 

@@ -18,6 +18,7 @@ const HELP = [
   '  foveo hands token create --scopes <a,b> [--ttl 1h] [--label <name>]',
   '  foveo hands token list | token revoke <id>',
   '  foveo hands config [--enable|--disable] [--clients mcp|driver-only] [--approval builtin|external]',
+  '                     [--trust-mode promptless|confirm_risky|strict]',
   '                     [--decide-on sensitive|every_plan] [--decision-timeout-ms <n>]',
   '                     [--allow-remote|--no-allow-remote] [--extension-id <id|none>]',
   '                     [--deny-origins <a,b>] [--ask-origins <a,b>] [--deny-apps <a,b>] [--ask-apps <a,b>]',
@@ -49,6 +50,8 @@ function configCommand(args: string[], baseDir: string): void {
   if (clients !== undefined) patch.clients = PolicySchema.shape.clients.parse(clients);
   const approval = last(args, '--approval');
   if (approval !== undefined) patch.approval = PolicySchema.shape.approval.parse(approval);
+  const trustMode = last(args, '--trust-mode');
+  if (trustMode !== undefined) patch.trust_mode = PolicySchema.shape.trust_mode.parse(trustMode);
   const decideOn = last(args, '--decide-on');
   if (decideOn !== undefined) patch.decide_on = PolicySchema.shape.decide_on.parse(decideOn);
   const timeout = last(args, '--decision-timeout-ms');
@@ -158,7 +161,7 @@ export async function runHandsCli(args: string[], port: number): Promise<void> {
     const plan = data.plan as { plan_id: string; status: string; intent: string } | null;
     out([
       `Hands      ${data.enabled ? 'on' : 'off'}${data.policy_error ? ' (hands.json is invalid)' : ''}`,
-      `Clients    ${policy.clients}  ·  approval ${policy.approval} (${policy.decide_on})`,
+      `Clients    ${policy.clients}  ·  approval ${policy.approval} (${policy.approval === 'external' ? policy.decide_on : policy.trust_mode})`,
       `Executors  ${executors} connected`,
       `Plan       ${plan ? `${plan.plan_id} ${plan.status}: ${plan.intent}` : 'none'}`,
     ].join('\n'));

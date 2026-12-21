@@ -218,10 +218,14 @@ extension HandsMacExecutor {
     /// too (for the app a plan starts in, the hub already asks at every step).
     enum AppAnswer { case allowed, granted(Int64), paused, refused(status: String, reason: String) }
 
-    func needsAllow(_ app: String, bundle: String, opened: Bool, preview: Bool = false) -> Bool {
+    func needsAllow(_ app: String, bundle: String, opened: Bool, preview: Bool = false, trustMode: String? = nil) -> Bool {
         let askList = opened ? policy["ask_apps"] as? [String] ?? [] : []
         let (allowed, decided, external) = stateLock.withLock { (allowedApps.contains(bundle), decidedApps.contains(bundle), runApproval == "external") }
-        if HandsGuard.askFirst(bundle: bundle) { return !allowed }
+        let mode = effectiveTrustMode(trustMode)
+        let isExternal = preview ? policy.string("approval") == "external" : external
+        // In promptless built-in mode, built-in ask-first apps run without routine popups;
+        // explicit user-configured ask_apps and external approval still apply.
+        if HandsGuard.askFirst(bundle: bundle), isExternal || mode != "promptless" { return !allowed }
         guard HandsRules.appMatches(app, askList) || HandsRules.appMatches(bundle, askList) else { return false }
         // Under external approval only this plan's decision counts, never an Allow cached from another plan.
         if preview { return policy.string("approval") == "external" || !allowed }

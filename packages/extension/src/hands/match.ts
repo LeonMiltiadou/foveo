@@ -155,6 +155,25 @@ export function textMatches(have: string, want: string, mode: Match = 'contains'
   const h = normalizeText(have);
   const w = normalizeText(want);
   if (mode === 'exact') return h === w;
+  if (mode === 'word') {
+    if (!w) return false;
+    const isWordCodePoint = (cp: number | undefined) => cp !== undefined && /[\p{L}\p{N}]/u.test(String.fromCodePoint(cp));
+    const codePointBefore = (text: string, index: number): number | undefined => {
+      if (index <= 0) return undefined;
+      const prev = text.charCodeAt(index - 1);
+      if (prev >= 0xdc00 && prev <= 0xdfff && index >= 2) {
+        const lead = text.charCodeAt(index - 2);
+        if (lead >= 0xd800 && lead <= 0xdbff) return text.codePointAt(index - 2);
+      }
+      return prev;
+    };
+    for (let at = h.indexOf(w); at >= 0; at = h.indexOf(w, at + 1)) {
+      const before = codePointBefore(h, at);
+      const after = at + w.length < h.length ? h.codePointAt(at + w.length) : undefined;
+      if (!isWordCodePoint(before) && !isWordCodePoint(after)) return true;
+    }
+    return false;
+  }
   if (mode === 'number') {
     const wanted = wantedNumber(w);
     return wanted !== undefined && numbersIn(h).some((n) => n.digits === wanted);

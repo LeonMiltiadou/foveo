@@ -73,6 +73,13 @@ extension HandsMacExecutor {
                     out["image"] = shot.url
                     out["image_meta"] = shot.meta
                     captured = shot
+                    if shot.masking == "best_effort" {
+                        let web = Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid)
+                        let note = web
+                            ? "(Image masking: best-effort Accessibility masking applied; DOM-level masking is available via Foveo for Chrome.)"
+                            : "(Image masking: best-effort Accessibility masking applied because the window tree exceeded the walk budget.)"
+                        out["outline"] = (out.string("outline").isEmpty ? "" : out.string("outline") + "\n") + note
+                    }
                 }
                 if !shot.hints.isEmpty { out["visual_hints"] = shot.hints }
             case .failure(let failure): out["outline"] = result.text + "\n" + failure.note
@@ -143,10 +150,14 @@ extension HandsMacExecutor {
     }
 
     /// The window (or a crop around one ref) as a JPEG data URL, password fields blacked out.
+    /// Hard stops (password managers, security prompts, Foveo UI, active secure_input) never capture.
+    /// Web browsers and large/busy native windows (such as Finder) use a bounded Accessibility walk to mask
+    /// every visible secure field and return honest `masking: "best_effort"` metadata.
     func picture(_ bound: Bound, _ request: HandsShot.Request, visual: HandsVision.Request? = nil, started: Int? = nil) -> Result<HandsShot.Shot, HandsShot.Failure> {
-        // Accessibility can return a complete toolbar and no page, or omit a
-        // painted aria-hidden input. Only the browser executor can check the DOM.
-        guard !Self.webBrowsers.contains(bound.bundle), !isChromium(bound.pid) else { return .failure(.webContent) }
+        guard !HandsGuard.secureInputOn,
+              HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, chromeHands: chromeHands) == nil else {
+            return .failure(.unchecked)
+        }
         guard let frame = windowFrame(bound) else { return .failure(.notOnScreen) }
         var crop: CGRect?
         if case .crop(let ref) = request {
@@ -156,16 +167,16 @@ extension HandsMacExecutor {
             crop = box
         }
         guard let area = HandsShot.area(window: frame, crop: crop) else { return .failure(.cropGone) }
+        let isBrowser = Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid)
         struct Coverage: Equatable {
             var masks = [CGRect]()
             var windows = Set<CGWindowID>()
             var menuFrames = [CGRect]()
+            var bestEffort = false
         }
-        // Re-read the same roots before encoding. A late web view, changed
-        // field, incomplete walk or moved palette invalidates the entire frame.
         func coverage() -> Result<Coverage, HandsShot.Failure> {
             Self.onOwner(bound.pid) {
-                var found = Coverage()
+                var found = Coverage(bestEffort: isBrowser)
                 let palettes = palettesNow(bound)
                 let menus = menusNow(bound)
                 found.windows = Set([bound.id] + palettes.map(\.id))
@@ -175,17 +186,22 @@ extension HandsMacExecutor {
                     found.menuFrames.append(CGRect(origin: origin, size: size))
                 }
                 for root in [bound.window] + palettes.map(\.element) + menus {
-                    var unsafe: HandsShot.Failure?
-                    let cut = HandsAX.walk(root, budget: 1, maxNodes: 20_000, strict: true, includeOffscreen: true) { node, _, _ in
-                        if ["AXWebArea", "AXWebView"].contains(node.axRole) { unsafe = .webContent }
+                    var failed: HandsShot.Failure?
+                    let walk = HandsAX.walkDetailed(root, budget: isBrowser ? 0.6 : 0.9, maxNodes: 20_000, strict: true, includeOffscreen: true) { node, _, _ in
+                        if ["AXWebArea", "AXWebView"].contains(node.axRole) { found.bestEffort = true }
                         if node.secure {
                             if let box = node.frame, !box.isEmpty { found.masks.append(box) }
-                            else { unsafe = .unchecked }
+                            else { failed = .unchecked }
                         }
-                        return unsafe == nil
+                        return failed == nil
                     }
-                    if let unsafe { return .failure(unsafe) }
-                    if cut { return .failure(.unchecked) }
+                    if let failed { return .failure(failed) }
+                    if walk.unreadable {
+                        return .failure(.unchecked)
+                    }
+                    if walk.capped {
+                        found.bestEffort = true
+                    }
                 }
                 return .success(found)
             }
@@ -207,7 +223,7 @@ extension HandsMacExecutor {
             !HandsGuard.secureInputOn && stateLock.withLock { epoch == visualEpoch } &&
                 refsLock.withLock { refs.generation == generation }
         }
-        let eligible = checked.menuFrames.isEmpty && checked.windows.count == 1 ? visual : nil
+        let eligible = !checked.bestEffort && checked.menuFrames.isEmpty && checked.windows.count == 1 ? visual : nil
         func sameCandidates() -> Bool {
             guard let eligible else { return true }
             return Self.onOwner(bound.pid) {
@@ -222,9 +238,15 @@ extension HandsMacExecutor {
             }
         }
         guard valid(), sameCandidates() else { return .failure(.unchecked) }
+        let masking = checked.bestEffort ? "best_effort" : "verified"
         return HandsShot.capture(window: bound.id, frame: frame, generation: generation, pid: bound.pid, windows: checked.windows.union(menus),
-                                 area: area, masks: checked.masks, visual: eligible, valid: valid) {
-            valid() && windowFrame(bound) == frame && (try? coverage().get()) == checked && sameCandidates()
+                                 area: area, masks: checked.masks, masking: masking, visual: eligible, valid: valid) {
+            guard valid(), windowFrame(bound) == frame, sameCandidates() else { return false }
+            guard let after = try? coverage().get() else { return false }
+            if !checked.bestEffort { return after == checked }
+            // Best-effort recheck: window set and menus match, and no new unmasked secure field appeared.
+            return after.windows == checked.windows && after.menuFrames == checked.menuFrames &&
+                after.masks.allSatisfy { box in checked.masks.contains { $0.insetBy(dx: -2, dy: -2).contains(box) } }
         }
     }
 
@@ -281,20 +303,67 @@ extension HandsMacExecutor {
         if let live, plan.string("finish") == "look" || (moved && plan.string("finish") == "diff") {
             // A plan that opened another window reports that window, not a diff against the first one.
             let find = plan["finish_find"] as? String
+            let match = HandsText.Mode(plan["finish_match"])
             let beforeRead = gate.observe()
             let input = gate.inputStamp
             let size = windowFrame(live)?.size
-            let fresh = outline(live, find: find, maxChars: 4800)
+            // Bind any open SavePanel during finish: "look" just like look() does, so refs returned by a run
+            // work immediately on the next plan without tripping reason: "dialog".
+            var inspected = live
+            let previousPanel = stateLock.withLock { observations[live.id]?.matching(live)?.panel }
+            inspected.panel = Self.onOwner(live.pid) { SavePanel.read(live, previous: previousPanel) }
+            var pendingSheet: AXUIElement?
+            if inspected.panel == nil, let previousPanel, previousPanel.location == nil,
+               Self.onOwner(live.pid, { previousPanel.attached(live) && !HandsWindows.sheetElements(of: previousPanel.sheet).isEmpty }) {
+                pendingSheet = previousPanel.sheet
+            }
+            let fresh = outline(inspected, find: find, match: match, maxChars: 4800)
+            let generation = refsLock.withLock { refs.generation }
             if let size, size == windowFrame(live)?.size, !gone(live),
                stateLock.withLock({ ends == planEnds }), beforeRead.state == .running,
                !gate.recentInput, gate.inputStamp == input, gate.observe() == beforeRead {
+                stateLock.withLock {
+                    let old = observations[live.id]?.matching(live)
+                    let keptPicture = old?.size == size ? old?.picture : nil
+                    var panel = inspected.panel
+                    if let pendingSheet, var parent = old?.panel, CFEqual(parent.sheet, pendingSheet), parent.location == nil {
+                        parent.needsLook = true
+                        panel = parent
+                    }
+                    observations[live.id] = Observation(pid: live.pid, window: live.window, size: size,
+                                                        generation: generation, picture: keptPicture, panel: panel,
+                                                        history: old?.history ?? [])
+                }
                 context = (moved ? "Now in \(live.app) [window:\(live.id)].\n" : "") + fresh.text
                 if fresh.partial { context += "\nThe final look was partial. Missing controls may still be present." }
             } else {
                 context = "The work window or focus changed during the final look. Check again before acting."
             }
         } else if let live, plan.string("finish") == "diff" {
-            let now = outline(live)
+            var inspected = live
+            let previousPanel = stateLock.withLock { observations[live.id]?.matching(live)?.panel }
+            inspected.panel = Self.onOwner(live.pid) { SavePanel.read(live, previous: previousPanel) }
+            var pendingSheet: AXUIElement?
+            if inspected.panel == nil, let previousPanel, previousPanel.location == nil,
+               Self.onOwner(live.pid, { previousPanel.attached(live) && !HandsWindows.sheetElements(of: previousPanel.sheet).isEmpty }) {
+                pendingSheet = previousPanel.sheet
+            }
+            let now = outline(inspected)
+            let generation = refsLock.withLock { refs.generation }
+            if let size = windowFrame(live)?.size, !gone(live) {
+                stateLock.withLock {
+                    let old = observations[live.id]?.matching(live)
+                    let keptPicture = old?.size == size ? old?.picture : nil
+                    var panel = inspected.panel
+                    if let pendingSheet, var parent = old?.panel, CFEqual(parent.sheet, pendingSheet), parent.location == nil {
+                        parent.needsLook = true
+                        panel = parent
+                    }
+                    observations[live.id] = Observation(pid: live.pid, window: live.window, size: size,
+                                                        generation: generation, picture: keptPicture, panel: panel,
+                                                        history: old?.history ?? [])
+                }
+            }
             context = HandsRevision(now, scope: "finish")?.changes(from: before, budget: now.text.utf16.count) ?? now.text
         } else if closedWindow, unbound {
             context = "The window closed. Open one, or name another target, to carry on."

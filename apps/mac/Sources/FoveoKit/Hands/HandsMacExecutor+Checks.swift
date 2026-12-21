@@ -58,7 +58,16 @@ extension HandsMacExecutor {
         return found
     }
 
-    private func checkNow(_ expect: JSONObject, node: HandsNode?, bound: Bound) -> String? {
+    /// The window's document path or current page URL (from AXDocument, AXURL, or AXWebArea AXURL).
+    static func documentAddress(of bound: Bound, page: AXUIElement? = nil) -> String {
+        if let doc = HandsAX.string(bound.window, "AXDocument"), !doc.isEmpty { return doc }
+        if let url = (HandsAX.attribute(bound.window, "AXURL") as? URL)?.absoluteString, !url.isEmpty { return url }
+        let web = page ?? webArea(bound.window)
+        if let url = (web.flatMap { HandsAX.attribute($0, "AXURL") as? URL })?.absoluteString, !url.isEmpty { return url }
+        return ""
+    }
+
+    func checkNow(_ expect: JSONObject, node: HandsNode?, bound: Bound) -> String? {
         let unreadable = "Foveo could not read the whole window (or the scope is gone), so it cannot tell."
         if let visible = expect["visible"] as? JSONObject {
             switch presenceNow(visible, bound) {
@@ -91,8 +100,7 @@ extension HandsMacExecutor {
             // A page still loading is not at its address yet.
             let page = Self.webArea(bound.window)
             if let page, (HandsAX.attribute(page, "AXLoaded") as? Bool) == false { return "The page is still loading." }
-            let document = HandsAX.string(bound.window, "AXDocument") ?? (HandsAX.attribute(bound.window, "AXURL") as? URL)?.absoluteString
-                ?? page.flatMap { (HandsAX.attribute($0, "AXURL") as? URL)?.absoluteString } ?? ""
+            let document = Self.documentAddress(of: bound, page: page)
             let at = expect["match"] == nil ? document.contains(url) : HandsText.matches(document, url, mode: mode)
             if !at { return "The window's document is not at that address." }
         }

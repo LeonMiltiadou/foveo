@@ -18,6 +18,7 @@ struct HandsSettingsSnapshot: Equatable {
     var chrome: Bool?
     var clients = "mcp"
     var approval = "builtin"
+    var trustMode = "promptless"
     var policyError: String?
     var recent: [HandsActivity] = []
     var agents: [HandsAgentRow] = []
@@ -115,6 +116,7 @@ final class HandsSettingsModel: ObservableObject {
         next.enabled = read.policy["enabled"] as? Bool ?? false
         next.clients = read.policy.string("clients").isEmpty ? "mcp" : read.policy.string("clients")
         next.approval = read.policy.string("approval").isEmpty ? "builtin" : read.policy.string("approval")
+        next.trustMode = HandsRules.trustMode(of: read.policy)
         next.policyError = read.error
         next.desktop = HandsDesktopSettings(policy: read.policy)
         next.idleEndMinutes = read.policy["idle_end_minutes"] as? Int ?? 10
@@ -251,6 +253,12 @@ final class HandsSettingsModel: ObservableObject {
         save(["idle_end_minutes": minutes])
     }
 
+    func setTrustMode(_ mode: String) {
+        let valid = ["promptless", "confirm_risky", "strict"].contains(mode) ? mode : "promptless"
+        snapshot.trustMode = valid
+        save(["trust_mode": valid])
+    }
+
     private func save(_ patch: JSONObject) {
         guard live else { return }
         let service = HandsService.shared
@@ -293,6 +301,15 @@ struct HandsSettingsView: View {
                                     ? "Agents can use the windows you allow. Review requests and stop work in the Hands bar."
                                     : "Agents can use the windows you allow. Stop work at any time in the Hands bar.",
                                    isOn: Binding(get: { model.snapshot.enabled }, set: { model.setEnabled($0) }))
+                    SettingsRow("Approval mode", detail: trustModeDetail, symbol: "checkmark.shield") {
+                        Picker("Approval mode", selection: Binding(get: { model.snapshot.trustMode }, set: { model.setTrustMode($0) })) {
+                            Text("Promptless").tag("promptless")
+                            Text("Confirm risky").tag("confirm_risky")
+                            Text("Strict").tag("strict")
+                        }
+                        .labelsHidden().pickerStyle(.segmented).fixedSize()
+                    }
+                    .disabled(model.snapshot.managed)
                 }
                 if let error = model.error { note(error) }
                 agentsGroup
@@ -334,7 +351,7 @@ struct HandsSettingsView: View {
                         }
                     }
                 }
-                note("Passwords, password managers, security prompts, the login window and Foveo itself are always off limits. Terminals, System Settings, messaging and mail ask before first use each session. Sensitive actions and any extra app rules still apply.")
+                note("Passwords, password managers, security prompts, the login window, Foveo itself, screenshot redaction and Esc×2 stop are always active in every mode. Any custom deny or ask lists in ~/.foveo/hands.json still apply.")
             }
             .studioReadable()
         }
@@ -455,6 +472,17 @@ struct HandsSettingsView: View {
                         .disabled(model.chromeConnecting)
                 }
             }
+        }
+    }
+
+    private var trustModeDetail: String {
+        switch model.snapshot.trustMode {
+        case "confirm_risky":
+            "Runs ordinary clicks and benign menus without prompts; asks before destructive or external actions and sensitive apps."
+        case "strict":
+            "Asks before every submit, non-allowlisted menu and built-in ask-first app."
+        default:
+            "Zero routine prompts. Silent guards (passwords, Keychain, redaction and Esc×2 stop) stay on."
         }
     }
 
