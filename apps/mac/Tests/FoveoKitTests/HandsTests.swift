@@ -1161,9 +1161,14 @@ struct HandsTests {
         #expect(abs(inset.x - 263) < 0.01 && abs(inset.y - track.midY) < 0.01)
 
         // Best-effort masking metadata fits LookResult schema.
-        let meta = HandsShot(url: "data:image/jpeg;base64,AA==", width: 200, height: 100, window: CGSize(width: 200, height: 100),
-                             map: HandsShot.ImageMap(area: CGRect(x: 0, y: 0, width: 200, height: 100), scale: CGSize(width: 1, height: 1), generation: 1),
-                             masking: "best_effort").meta
+        let meta = HandsShot.Shot(
+            url: "data:image/jpeg;base64,AA==",
+            map: HandsShot.ImageMap(generation: 1, visible: CGRect(x: 0, y: 0, width: 200, height: 100),
+                                    pixels: CGSize(width: 200, height: 100), clipped: false),
+            pixels: CGSize(width: 200, height: 100),
+            window: CGSize(width: 200, height: 100),
+            masking: "best_effort"
+        ).meta
         #expect(meta.string("masking") == "best_effort")
         _ = try HandsValidator.object("ImageMeta", meta)
     }
