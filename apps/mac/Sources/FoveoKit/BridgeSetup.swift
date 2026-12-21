@@ -88,6 +88,7 @@ final class BridgeSetup {
     @ObservationIgnored var accessibilityCheck: @MainActor () -> Bool = { HandsService.shared.accessibilityGranted }
     @ObservationIgnored var appVersionProvider: () -> String? = { AppVersion.current() }
     private var connectionGeneration = UUID()
+    private var sampleGeneration = UUID()
     private var handshakeUnavailable = false
     let discovery = PeerDiscovery()
 
@@ -118,7 +119,7 @@ final class BridgeSetup {
     func readiness(browserStatus: BrowserStatus) -> ConnectReadiness {
         let configured = connected && (!usingLocal || !enabled.isEmpty || handsEnabled)
         let agentConnected = connected && !activeAgents.isEmpty
-        let browserConnected = browserStatus.isLive || (handsEnabled && handsChromeConnected == true)
+        let browserConnected = browserStatus.isVerified || (handsEnabled && handsChromeConnected == true)
         return ConnectReadiness(
             configured: configured,
             agentConnected: agentConnected,
@@ -153,8 +154,10 @@ final class BridgeSetup {
     func refreshHandsStatus() async {
         guard !Outside.isInert else { return }
         handsEnabled = HandsPolicyStore(directory: LocalInboxStore.directory).enabled
-        handsChromeConnected = await HandsService.shared.chromeConnected()
-        if handsChromeConnected == true { handsLeg = .connected }
+        if let connected = await HandsService.shared.chromeConnected() {
+            handsChromeConnected = connected
+            if connected { handsLeg = .connected }
+        }
     }
 
     func setHandsEnabled(_ on: Bool) {
@@ -224,18 +227,22 @@ final class BridgeSetup {
         open: (URL) -> Bool
     ) async {
         guard usingLocal, connected, handsEnabled, !handsConnecting else { return }
+        let generation = connectionGeneration
+        let hub = saved
         handsConnecting = true
         eyesLeg = .pending
         handsLeg = .pending
         defer { handsConnecting = false }
         do {
             let link = try await mint()
+            guard !Task.isCancelled, generation == connectionGeneration, saved == hub else { return }
             guard open(link.url) else { throw BridgeError.unreachable }
-            BrowserLink.record(hub: saved, defaults: defaults, receipt: link.receipt)
+            BrowserLink.record(hub: hub, defaults: defaults, receipt: link.receipt)
             let msg = "Finish connecting Eyes and Hands in the browser tab that just opened. If either fails, retry only that grant."
             browserNotice = msg
             notice = msg
         } catch {
+            guard !Task.isCancelled, generation == connectionGeneration, saved == hub else { return }
             let msg = "Couldn’t start unified Connect. Check that your local Hub and Hands are ready, then try again."
             eyesLeg = .failed("Retry Pair Browser separately.")
             handsLeg = .failed("Retry Browser Hands separately.")
@@ -246,6 +253,9 @@ final class BridgeSetup {
     /// Runs instant harmless sample verification using Foveo's built-in HandsLab sample window (or Eyes local check).
     func runSampleTest() {
         refreshPermissions()
+        let gen = UUID()
+        sampleGeneration = gen
+        let hub = saved
         if handsEnabled {
             guard accessibilityGranted else {
                 resumeStep = .accessibility
@@ -260,7 +270,7 @@ final class BridgeSetup {
             guard !rehearsal.isRunning else { return }
             sampleState = .running
             rehearsal.finished = { [weak self] outcome in
-                guard let self else { return }
+                guard let self, self.sampleGeneration == gen, self.saved == hub else { return }
                 if outcome.status == "done" {
                     self.sampleState = .passed("Sample passed · Eyes & Hands verified on harmless form")
                 } else {
@@ -291,12 +301,13 @@ final class BridgeSetup {
         Task { [weak self] in
             guard let self else { return }
             do {
-                if let active = try? self.client ?? BridgeSettings.client() {
-                    let h = try await active.health()
-                    self.hubVersion = h.version
-                }
+                let active = try self.client ?? BridgeSettings.client()
+                let h = try await active.health()
+                guard !Task.isCancelled, self.sampleGeneration == gen, self.saved == hub else { return }
+                self.hubVersion = h.version
                 self.sampleState = .passed("Sample passed · Eyes capture and Hub verified")
             } catch {
+                guard !Task.isCancelled, self.sampleGeneration == gen, self.saved == hub else { return }
                 self.sampleState = .failed("Couldn’t reach the Hub for sample verification. Check your connection.")
             }
         }
@@ -418,8 +429,12 @@ final class BridgeSetup {
         guard !Outside.isInert else { return }
         while !Task.isCancelled && !remote {
             if let client, connected {
+                let generation = connectionGeneration
+                let hub = saved
                 await pollHandshakes {
                     let h = try await client.health()
+                    guard !Task.isCancelled, generation == self.connectionGeneration, self.saved == hub,
+                          self.connected, !self.remote else { return h.clients }
                     self.hubVersion = h.version
                     if let browserUp = h.handsBrowserConnected {
                         self.handsChromeConnected = browserUp
@@ -619,6 +634,7 @@ final class BridgeSetup {
         status = nil
         hubVersion = nil
         eyesLeg = .idle
+        sampleGeneration = UUID()
         sampleState = .idle
         connected = false
     }
@@ -674,7 +690,10 @@ final class BridgeSetup {
                 }
                 connected = true
                 status = "Ready on this Mac"
-                if let h = try? await ready.health() {
+                let healthGen = connectionGeneration
+                let healthSaved = saved
+                if let h = try? await ready.health(),
+                   !Task.isCancelled, healthGen == connectionGeneration, saved == healthSaved, !remote {
                     hubVersion = h.version
                     if let enabled = h.handsEnabled { handsEnabled = enabled }
                     if let browserUp = h.handsBrowserConnected { handsChromeConnected = browserUp }

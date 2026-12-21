@@ -77,6 +77,14 @@ struct ConnectTests {
         #expect(setup.missingPermissions.isEmpty)
         #expect(setup.resumeStep == nil)
         #expect(setup.notice?.contains("Accessibility") == true)
+
+        // Switching destination while a sample check is running discards stale completion.
+        setup.setHandsEnabled(false)
+        setup.connected = true
+        setup.client = nil
+        setup.runSampleTest()
+        setup.load("https://other.example.ts.net")
+        #expect(setup.sampleState == .idle)
     }
 
     @Test func remoteEyesPreservedWhenConnectingLocalHandsAndVersionMismatchIsNonDestructive() async {
@@ -207,5 +215,21 @@ struct ConnectTests {
         host.layoutSubtreeIfNeeded()
         #expect(host.fittingSize.width <= size.width)
         #expect(host.fittingSize.height <= size.height)
+    }
+
+    @Test func connectBothIgnoresStaleCompletionAfterDestinationChanges() async {
+        Outside.makeInert()
+        let setup = BridgeSetup(saved: BridgeSettings.defaultURL)
+        setup.connected = true
+        setup.handsEnabled = true
+        let localURL = URL(string: "http://127.0.0.1:47832/pair?mode=connect#eyes=0123456789abcdef0123456789abcdef&hands=fedcba9876543210fedcba9876543210")!
+        var opened = false
+        await setup.connectBrowserBoth(mint: {
+            // Simulate user switching destination while mint() is in flight.
+            setup.load("https://remote.example.ts.net")
+            return (localURL, localURL, localURL, UUID().uuidString)
+        }, open: { _ in opened = true; return true })
+        #expect(!opened)
+        #expect(setup.saved == "https://remote.example.ts.net")
     }
 }

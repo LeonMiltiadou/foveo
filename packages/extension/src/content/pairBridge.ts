@@ -44,6 +44,28 @@ function updateLegUi(leg: 'eyes' | 'hands', status: 'pending' | 'ok' | 'error', 
   if (desc) desc.textContent = detail;
 }
 
+/** Point the retry box at ONLY the failed grant so a working grant is never replaced. */
+function updateRetryHint(failed: 'eyes' | 'hands' | 'both'): void {
+  const cmd = document.querySelector<HTMLElement>('.retry code');
+  if (cmd) {
+    const base = (cmd.textContent ?? '').replace(/\s+--(?:hands|connect)\b/g, '');
+    if (failed === 'hands') {
+      cmd.textContent = base.replace(/\bpair\b/, 'pair --hands');
+    } else if (failed === 'both') {
+      cmd.textContent = base.replace(/\bpair\b/, 'pair --connect');
+    } else {
+      cmd.textContent = base;
+    }
+    return;
+  }
+  const text = document.querySelector<HTMLElement>('.retry p');
+  if (text && failed === 'hands') {
+    text.textContent = 'Or choose Connect Browser Hands in Foveo.';
+  } else if (text && failed === 'both') {
+    text.textContent = 'Or choose Connect Both in Foveo.';
+  }
+}
+
 function showSampleAction(bridgeUrl: string): void {
   const row = document.getElementById('fvo-pair-sample-row');
   const link = document.getElementById('fvo-pair-sample') as HTMLAnchorElement | null;
@@ -176,6 +198,7 @@ async function connectHands(bridgeUrl: string, nonce: string): Promise<void> {
     startAutoClose();
     return;
   }
+  updateRetryHint('hands');
   updatePageUi('error', 'Connect failed', recoveryHint(response?.error) || RELOAD_HANDS);
 }
 
@@ -255,6 +278,7 @@ async function connectBoth(bridgeUrl: string, rawHash: string): Promise<void> {
   }
 
   if (eyesOutcome.ok && !handsOutcome.ok) {
+    updateRetryHint('hands');
     updatePageUi(
       'partial',
       'Eyes paired; Hands needs retry',
@@ -266,6 +290,7 @@ async function connectBoth(bridgeUrl: string, rawHash: string): Promise<void> {
   }
 
   if (!eyesOutcome.ok && handsOutcome.ok) {
+    updateRetryHint('eyes');
     updatePageUi(
       'partial',
       'Hands connected; Eyes needs retry',
@@ -276,6 +301,7 @@ async function connectBoth(bridgeUrl: string, rawHash: string): Promise<void> {
     return;
   }
 
+  updateRetryHint('both');
   updatePageUi(
     'error',
     'Connect failed',

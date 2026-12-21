@@ -66,8 +66,10 @@ enum BrowserStatus: Sendable, Equatable {
         }
     }
 
-    /// True only when the Hub observed live browser verification or a real delivered batch, never a minted-only link.
-    var isLive: Bool {
+    /// True when the Hub observed authenticated browser verification or a real delivered batch, never a
+    /// minted-only link. Eyes is stateless HTTP (no persistent socket), so receipt verification is the
+    /// Hub's strongest Eyes signal; live persistent connectivity comes from Hands when Hands is on.
+    var isVerified: Bool {
         switch self {
         case .verified, .sent: true
         default: false

@@ -204,6 +204,8 @@ test('partial Connect failure keeps the working grant and allows retrying only t
   await expect(partial1.locator('#fvo-pair-title')).toHaveText('Eyes paired; Hands needs retry');
   await expect(partial1.locator('#fvo-leg-eyes')).toHaveAttribute('data-leg', 'ok');
   await expect(partial1.locator('#fvo-leg-hands')).toHaveAttribute('data-leg', 'error');
+  // Retry command points ONLY at the failed Hands leg so the working Eyes grant is never overwritten.
+  await expect(partial1.locator('.retry code')).toContainText('pair --hands --no-open');
   await partial1.screenshot({ path: test.info().outputPath('connect-partial-hands-failed.png'), animations: 'disabled' });
   const savedEyes = await storage('foveoSettings');
   expect(savedEyes.serverUrl).toBe(localHub.baseUrl);
@@ -236,6 +238,8 @@ test('partial Connect failure keeps the working grant and allows retrying only t
   await expect(partial2.locator('#fvo-pair-title')).toHaveText('Hands connected; Eyes needs retry');
   await expect(partial2.locator('#fvo-leg-eyes')).toHaveAttribute('data-leg', 'error');
   await expect(partial2.locator('#fvo-leg-hands')).toHaveAttribute('data-leg', 'ok');
+  await expect(partial2.locator('.retry code')).not.toContainText('--hands');
+  await expect(partial2.locator('.retry code')).toContainText('pair --no-open');
   const savedHands = await storage('foveoHands');
   expect(savedHands.enabled).toBe(true);
   expect(savedHands.token).toMatch(/^fvh_[a-f0-9]{64}$/);
@@ -255,6 +259,19 @@ test('independent revocation: disconnecting Eyes keeps Hands alive, and disablin
   expect((await storage('foveoSettings')).token).toBe('');
   expect((await storage('foveoHands')).enabled).toBe(true);
   expect(await browserExecutors(localHub)).toBe(1);
+
+  // Hands-only grant (Eyes disconnected) can still pass sample verification cleanly!
+  await worker().evaluate(() => chrome.storage.local.remove('foveoSamplePassed'));
+  await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'BRIDGE_HEALTH' }));
+  await expect(popup.locator('#state-sample')).not.toHaveClass(/is-passed/);
+  const [handsOnlySample] = await Promise.all([
+    browser.context.waitForEvent('page'),
+    popup.locator('#sample-btn').click(),
+  ]);
+  await handsOnlySample.waitForLoadState('load');
+  expect(handsOnlySample.url()).toBe(`${localHub.baseUrl}/sample`);
+  await expect(popup.locator('#state-sample')).toHaveClass(/is-passed/, { timeout: 10_000 });
+  await handsOnlySample.close();
 
   // Pair Eyes to the REMOTE HTTPS Hub while Hands stays on localHub!
   const remotePair = await (await fetch(`${remoteEyesHub.baseUrl}/pair/create`, {

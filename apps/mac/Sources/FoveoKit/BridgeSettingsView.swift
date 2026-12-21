@@ -32,7 +32,7 @@ struct BridgeControls: View {
     @FocusState private var codeFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 11) {
             readinessStrip
             hubSection
             browserSection
@@ -348,7 +348,7 @@ struct BridgeControls: View {
             }
             .padding(.horizontal, 4)
             card {
-                VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 10) {
                         machineIcon("globe", active: status.linked)
                         VStack(alignment: .leading, spacing: 2) {
@@ -396,7 +396,7 @@ struct BridgeControls: View {
                     }
                     .buttonStyle(StudioButton(small: true))
                 }
-                .padding(.horizontal, 14).padding(.vertical, 11)
+                .padding(.horizontal, 14).padding(.vertical, 9)
             }
         }
         .task(id: [setup.saved, lastBrowserLink ?? "", String(setup.connected)]) {
@@ -405,12 +405,12 @@ struct BridgeControls: View {
         .onChange(of: setup.saved) { checkedDestination = nil }
         .onChange(of: status) {
             if status.linked || status == .missing { setup.clearBrowserNotice() }
-            if status.isLive { setup.eyesLeg = .connected }
+            if status.isVerified { setup.eyesLeg = .connected }
         }
     }
 
     private var handsAndSampleSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 SectionLabel("Control & Sample")
                 Text("· Hands stays off until you enable it").font(.system(size: 12)).foregroundStyle(MacChrome.faint)
@@ -437,7 +437,7 @@ struct BridgeControls: View {
                         .toggleStyle(.coral).labelsHidden()
                         .accessibilityLabel("Allow control (Hands)")
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
 
                     if setup.handsEnabled {
                         Hairline()
@@ -451,7 +451,7 @@ struct BridgeControls: View {
                                 .buttonStyle(StudioButton(primary: !setup.usingLocal, small: true))
                                 .disabled(setup.handsConnecting)
                             }
-                            if setup.usingLocal && setup.connected && !currentBrowserStatus.isLive && setup.handsChromeConnected != true {
+                            if setup.usingLocal && setup.connected && !currentBrowserStatus.isVerified && setup.handsChromeConnected != true {
                                 Button("Connect Both") {
                                     Task { await setup.connectBrowserBoth() }
                                 }
@@ -469,7 +469,7 @@ struct BridgeControls: View {
                             }
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
                     }
 
                     Hairline()
@@ -488,7 +488,7 @@ struct BridgeControls: View {
                         .buttonStyle(StudioButton(primary: !setup.samplePassed && setup.connected, small: true))
                         .disabled(setup.sampleState == .running)
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
                 }
             }
         }
@@ -521,7 +521,7 @@ struct BridgeControls: View {
     }
 
     private var permissionsSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 5) {
             SectionLabel("Missing macOS permissions")
                 .padding(.horizontal, 4)
             card {
@@ -544,7 +544,7 @@ struct BridgeControls: View {
                             Button(permission.openLabel) { setup.openMissingPermission(permission) }
                                 .buttonStyle(StudioButton(primary: true, small: true))
                         }
-                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .padding(.horizontal, 14).padding(.vertical, 7)
                     }
                 }
             }

@@ -368,10 +368,18 @@ async function main(): Promise<void> {
     let handsEnabled = handsPolicy.enabled;
     let handsBrowserConnected = false;
     let handsMacConnected = false;
-    let pairedBrowsers = 0;
+    let verifiedBrowsers = 0;
+    let activeBrowserEyes = 0;
+    const recentBrowserWindowMs = 5 * 60_000;
     try {
-      const devices = new Devices(store).list();
-      pairedBrowsers = devices.filter(d => d.lastUsedAt !== null).length;
+      const browsers = new Devices(store).listBrowsers();
+      const nowMs = Date.now();
+      verifiedBrowsers = browsers.filter(d => d.lastUsedAt !== null).length;
+      activeBrowserEyes = browsers.filter(d => {
+        if (!d.lastUsedAt) return false;
+        const ts = Date.parse(d.lastUsedAt);
+        return Number.isFinite(ts) && nowMs - ts <= recentBrowserWindowMs;
+      }).length;
     } catch {
       // ignore unreadable device store
     }
@@ -405,13 +413,13 @@ async function main(): Promise<void> {
     const readiness = {
       configured: Boolean(config) && agents.length > 0,
       agentConnected: running && liveClients.length > 0,
-      browserConnected: running && (pairedBrowsers > 0 || handsBrowserConnected),
+      browserConnected: running && (handsBrowserConnected || activeBrowserEyes > 0),
       samplePassed: false,
     };
     if (args.includes('--json')) {
       process.stdout.write(JSON.stringify({
         hub: { running, url: hubUrl, version: hubVersion ?? SERVER_VERSION },
-        pairing: { ready: Boolean(config), verifiedBrowsers: pairedBrowsers },
+        pairing: { ready: Boolean(config), verifiedBrowsers },
         agents,
         connectedAgents: liveClients,
         skills,
@@ -440,7 +448,7 @@ async function main(): Promise<void> {
       header(p, 'Foveo', 'status'),
       '',
       row(running, 'Hub', running ? 'running' : 'not running', running ? `${hubUrl.replace('http://', '')} · v${hubVersion ?? SERVER_VERSION}` : 'starts by itself when your agent runs'),
-      row(Boolean(config), 'Pairing', config ? 'ready' : 'not set up', config ? (pairedBrowsers ? `${pairedBrowsers} verified browser${pairedBrowsers === 1 ? '' : 's'}` : 'Chrome can pair with this hub') : 'no pairing token yet'),
+      row(Boolean(config), 'Pairing', config ? 'ready' : 'not set up', config ? (verifiedBrowsers ? `${verifiedBrowsers} verified browser${verifiedBrowsers === 1 ? '' : 's'}` : 'Chrome can pair with this hub') : 'no pairing token yet'),
       row(agents.length > 0, 'Agents', agents.length ? `${agents.length} ready` : 'none', agentDetail),
       row(handsEnabled && (handsBrowserConnected || handsMacConnected), 'Hands', handsEnabled ? 'on' : 'off', handsDetail),
       row(skills.length > 0, 'Skills', skills.length ? `${skills.length} installed` : 'none', skills.join(', ') || 'installed by foveo init'),
