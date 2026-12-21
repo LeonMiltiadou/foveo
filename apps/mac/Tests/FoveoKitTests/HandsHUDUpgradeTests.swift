@@ -99,11 +99,11 @@ import Testing
         #expect(redacted?["user_note_length"] as? Int == "secret canary note".utf16.count)
 
         // Schema accepts user_note on StepResult, RunResult, and ExecutorEvent
-        let step = try HandsValidator.object("StepResult", ["i": 1, "status": "not_run", "reason": "skipped_by_user", "user_note": "Skip send"])
+        let step = try HandsValidator.object("StepResult", ["i": 1, "status": "not_run", "reason": "skipped_by_user", "user_note": "Skip send"] as JSONObject)
         #expect(step.string("user_note") == "Skip send")
-        let run = try HandsValidator.object("RunResult", ["status": "stopped_by_user", "steps": [step], "user_note": "Use staging"])
+        let run = try HandsValidator.object("RunResult", ["status": "stopped_by_user", "steps": [step], "user_note": "Use staging"] as JSONObject)
         #expect(run.string("user_note") == "Use staging")
-        let evt = try HandsValidator.object("ExecutorEvent", ["kind": "plan.paused", "plan_id": "p_1", "user_note": "Hold on"])
+        let evt = try HandsValidator.object("ExecutorEvent", ["kind": "plan.paused", "plan_id": "p_1", "user_note": "Hold on"] as JSONObject)
         #expect(evt.string("user_note") == "Hold on")
 
         // Mailbox preserves sanitized note with Skip answer

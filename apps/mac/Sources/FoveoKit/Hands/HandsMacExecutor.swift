@@ -349,8 +349,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             guard liveInput, let work = stateLock.withLock({ sessionWork }) else { return }
             NSRunningApplication(processIdentifier: work.pid)?.activate(options: [])
             Self.onOwner(work.pid) {
-                _ = AXUIElementPerformAction(work.window, kAXRaiseAction as CFString)
-                AXUIElementSetAttributeValue(work.window, kAXMainAttribute as CFString, kCFBooleanTrue)
+                _ = AXUIElementPerformAction(work.element, kAXRaiseAction as CFString)
+                AXUIElementSetAttributeValue(work.element, kAXMainAttribute as CFString, kCFBooleanTrue)
             }
         }
     }

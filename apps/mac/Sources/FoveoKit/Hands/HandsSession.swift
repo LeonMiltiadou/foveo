@@ -35,16 +35,17 @@ enum HandsAttentionNotifier {
     @MainActor
     static func notify(
         for snapshot: HandsSessionSnapshot,
-        inOtherApp: Bool = NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid(),
+        inOtherApp: Bool? = nil,
         defaults: UserDefaults = .standard,
-        postPulse: () -> Void = { NotificationCenter.default.post(name: .foveoHandsAttentionPulse, object: nil) },
-        playSound: () -> Void = { playGentleSound() }
+        postPulse: (() -> Void)? = nil,
+        playSound: (() -> Void)? = nil
     ) {
         guard snapshot.state == .asking || (snapshot.state == .paused && snapshot.handback) else { return }
-        guard inOtherApp else { return }
-        postPulse()
+        let away = inOtherApp ?? (NSWorkspace.shared.frontmostApplication?.processIdentifier != getpid())
+        guard away else { return }
+        if let postPulse { postPulse() } else { NotificationCenter.default.post(name: .foveoHandsAttentionPulse, object: nil) }
         if HandsAttentionPrefs.shouldPlaySound(in: defaults) {
-            playSound()
+            if let playSound { playSound() } else { playGentleSound() }
         }
     }
 
