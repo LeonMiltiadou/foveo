@@ -1018,6 +1018,7 @@ struct HandsStepResult: Codable, Equatable, Sendable {
     var `hit`: HandsHit?
     var `closed`: Bool?
     var `reason`: String?
+    var `userNote`: String?
     var `refNow`: String?
     var `wanted`: HandsWanted?
     var `near`: [HandsNear]?
@@ -1034,6 +1035,7 @@ struct HandsStepResult: Codable, Equatable, Sendable {
         case `hit` = "hit"
         case `closed` = "closed"
         case `reason` = "reason"
+        case `userNote` = "user_note"
         case `refNow` = "ref_now"
         case `wanted` = "wanted"
         case `near` = "near"
@@ -1128,6 +1130,7 @@ struct HandsRunResult: Codable, Equatable, Sendable {
     var `proofError`: String?
     var `returned`: Bool?
     var `returnReason`: String?
+    var `userNote`: String?
     var `context`: String?
 
     enum CodingKeys: String, CodingKey {
@@ -1139,6 +1142,7 @@ struct HandsRunResult: Codable, Equatable, Sendable {
         case `proofError` = "proof_error"
         case `returned` = "returned"
         case `returnReason` = "return_reason"
+        case `userNote` = "user_note"
         case `context` = "context"
     }
 }
@@ -1363,6 +1367,7 @@ struct HandsExecutorEvent: Codable, Equatable, Sendable {
     var `tier`: HandsPreviewTier?
     var `ms`: Int?
     var `reason`: String?
+    var `userNote`: String?
     var `what`: String?
     var `why`: String?
     var `unverifiedBefore`: [Int]?
@@ -1395,6 +1400,7 @@ struct HandsExecutorEvent: Codable, Equatable, Sendable {
         case `tier` = "tier"
         case `ms` = "ms"
         case `reason` = "reason"
+        case `userNote` = "user_note"
         case `what` = "what"
         case `why` = "why"
         case `unverifiedBefore` = "unverified_before"

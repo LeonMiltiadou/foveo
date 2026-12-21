@@ -252,18 +252,26 @@ enum HandsShot {
 
     private final class Box: @unchecked Sendable { var result: Result<(CGImage, CGRect, CGRect), Failure>? }
 
+    /// Removes any Foveo overlay window IDs (pill, brackets, halo, trail) from a capture window set.
+    static func excludingOverlayWindows(_ windows: Set<CGWindowID>, excluded: Set<CGWindowID>) -> Set<CGWindowID> {
+        windows.subtracting(excluded)
+    }
+
     /// The picture, the part of `area` it shows, and the window's frame as the capture saw it.
     private static func grab(window: CGWindowID, frame: CGRect, pid: pid_t, windows wanted: Set<CGWindowID>) async -> Result<(CGImage, CGRect, CGRect), Failure> {
         do {
+            let overlays = HandsHUD.activeOverlayWindowIDs()
+            let cleanWanted = excludingOverlayWindows(wanted, excluded: overlays)
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let target = content.windows.first(where: { $0.windowID == window }) else { return .failure(.notOnScreen) }
             guard let main = mainDisplay(of: target.frame, among: content.displays.map(\.frame)),
                   let display = content.displays.first(where: { $0.frame == main }) else { return .failure(.notOnScreen) }
-            // The window and its checked palettes; never another window, another app, or Foveo's own pill.
+            // The window and its checked palettes; never another window, another app, or Foveo's own overlays (pill, halo, brackets, trails).
             let windows = content.windows.filter {
-                wanted.contains($0.windowID) && $0.owningApplication?.processID == pid && $0.isOnScreen
+                cleanWanted.contains($0.windowID) && !overlays.contains($0.windowID)
+                    && $0.owningApplication?.processID == pid && $0.isOnScreen
             }
-            guard target.frame == frame, wanted.contains(window), Set(windows.map(\.windowID)) == wanted else { return .failure(.failed) }
+            guard target.frame == frame, cleanWanted.contains(window), Set(windows.map(\.windowID)) == cleanWanted else { return .failure(.failed) }
             let filter = SCContentFilter(display: display, including: windows)
             // Only what is on the window's main display; under half of the window there, no picture.
             guard let shown = visible(area: frame, window: target.frame, display: display.frame) else { return .failure(.mostlyOffDisplay) }

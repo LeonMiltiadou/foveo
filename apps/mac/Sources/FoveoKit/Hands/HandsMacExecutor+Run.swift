@@ -15,6 +15,7 @@ extension HandsMacExecutor {
             var out: JSONObject = ["status": status, "steps": results, "returned": false,
                                    "return_reason": "The plan stopped before it could check the starting window."]
             if let reason, !reason.isEmpty { out["reason"] = String(reason.prefix(64)) }
+            if let note = stateLock.withLock({ pendingUserNote }) { out["user_note"] = note }
             if let context, !context.isEmpty { out["context"] = String((context + "\n\n" + HandsRules.note).prefix(16000)) }
             return out
         }
@@ -46,6 +47,7 @@ extension HandsMacExecutor {
             runApproval = approval
             runTrustMode = trustMode
             pauseSentForPlan = nil
+            pendingUserNote = nil
             return observations
         }
         guard let observed = admitted else { return finish("stopped_by_user", "paused_by_user", context: "Wait for the person to Resume or End.") }
@@ -54,6 +56,7 @@ extension HandsMacExecutor {
                 gate.end()
                 current = nil
                 pauseSentForPlan = nil
+                pendingUserNote = nil
                 stepImageMap = nil
                 stepSelection = nil
             }
@@ -206,6 +209,9 @@ extension HandsMacExecutor {
 
         if !strict, stop == nil, let bound {
             noteUse(bound)
+            if let wf = windowFrame(bound) {
+                report(.activeWindow(HandsActiveWindow(windowID: bound.id, pid: bound.pid, app: bound.app, title: bound.title, frame: Self.cocoa(wf))))
+            }
             // Avoid a tiler reflow during pointer work.
             if gate.isRunning, !steps.contains(where: Self.usesCoordinates) { tidyDesktop(keep: bound) }
         }
@@ -585,7 +591,7 @@ extension HandsMacExecutor {
                     report(.asking(HandsAsking(intent: intent, what: what, why: why, headsUp: Self.headsUp(unverified), menuClosed: closedMenuItem != nil,
                                                progress: "\(n)/\(steps.count)", target: node?.frame.map(Self.cocoa),
                                                deadline: deadline, questionID: question)))
-                    let answer = pillAnswer(planId: planId, step: n, deadline: deadline)
+                    let (answer, answerNote) = pillAnswerWithNote(planId: planId, step: n, deadline: deadline)
                     if answer == "timeout" { stop = ("denied", "timeout", nil, []); break }
                     if answer == "stop" || gate.isStopped {
                         if !gate.isStopped { gate.stop(byYou: true, .pill) }
@@ -611,9 +617,11 @@ extension HandsMacExecutor {
                         askedNow = true
                     }
                     if answer == "skip" {
-                        let skipped: JSONObject = ["i": n, "status": "not_run", "reason": "skipped_by_user"]
+                        var skipped: JSONObject = ["i": n, "status": "not_run", "reason": "skipped_by_user"]
+                        if let answerNote { skipped["user_note"] = answerNote }
                         results[index] = skipped
                         emitStepFinished(planId: planId, step: n, verb: verb, entry: skipped)
+                        report(.stepLog(HandsStepLogItem(index: n, description: "Skipped: \(label(step, name))", status: .skipped, durationMs: 0)))
                         cursor += 1
                         acting(intent, "Skipped step \(n)", n, of: steps.count)
                         continue
@@ -680,12 +688,25 @@ extension HandsMacExecutor {
                 continue
             }
             let pointer = Self.pointerVerbs.contains(verb)
-            let frame = node?.frame.map(Self.cocoa) ?? (pointer ? bound.flatMap(windowFrame).map(Self.cocoa) : nil)
+            let boundFrame = bound.flatMap(windowFrame).map(Self.cocoa)
+            if let bound, let boundFrame {
+                report(.activeWindow(HandsActiveWindow(windowID: bound.id, pid: bound.pid, app: bound.app, title: bound.title, frame: boundFrame)))
+            }
+            let frame = node?.frame.map(Self.cocoa) ?? (pointer ? boundFrame : nil)
             let description = label(step, name ?? opening?.name)
             let change = ["fill", "type", "open", "press", "toggle", "select", "menu"].contains(verb)
                 || (verb == "key" && !["escape", "esc"].contains(step.string("key").lowercased()))
             acting(intent, description, n, of: steps.count, target: frame,
                    note: pointer ? "Foveo is using the pointer" : nil, change: change ? description : nil)
+            report(.stepLog(HandsStepLogItem(index: n, description: description, status: .running)))
+            if let targetRect = node?.frame.map(Self.cocoa) {
+                let pt = CGPoint(x: targetRect.midX, y: targetRect.midY)
+                if verb == "press" {
+                    emitTrail(HandsActionTrail(kind: .click(pt), label: description))
+                } else if verb == "fill" || verb == "type" {
+                    emitTrail(HandsActionTrail(kind: .step(pt), label: description))
+                }
+            }
             guard dwell(Self.stepDwell) else {
                 if gate.isPaused { emitStepFinished(planId: planId, step: n, verb: verb, entry: ["status": "not_run"]) }
                 continue
@@ -911,7 +932,7 @@ extension HandsMacExecutor {
                 }
             }
             let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
-            if !gate.isRunning, outcome.status == "ok" || outcome.interrupted {
+            if !gate.isRunning, verb != "wait", verb != "assert", outcome.status == "ok" || outcome.interrupted {
                 // The person took over while this step was under way: its effect is honestly unknown.
                 outcome.status = "unknown"
                 outcome.effect = nil
@@ -990,6 +1011,7 @@ extension HandsMacExecutor {
                 acting(intent, description, n, of: steps.count, target: frame, ripple: verb == "press",
                        change: change ? description : nil)
             }
+            report(.stepLog(HandsStepLogItem(index: n, description: description, status: outcome.status == "ok" ? .ok : .failed, durationMs: ms)))
             if outcome.status == "unknown" {
                 cursor += 1
                 continue

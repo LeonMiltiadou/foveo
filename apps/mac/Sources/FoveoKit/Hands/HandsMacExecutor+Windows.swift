@@ -399,7 +399,9 @@ extension HandsMacExecutor {
         let sheets = (HandsAX.attribute(bound.window, "AXSheets") as? [AXUIElement])?.count ?? 0
         let app = AXUIElementCreateApplication(bound.pid)
         HandsAX.setTimeout(app)
+        let overlays = bound.pid == getpid() ? HandsHUD.activeOverlayWindowIDs() : []
         let dialogs = (HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).filter {
+            if !overlays.isEmpty, let id = HandsAX.windowID($0), overlays.contains(id) { return false }
             let subrole = HandsAX.string($0, kAXSubroleAttribute) ?? ""
             return subrole == "AXDialog" || subrole == "AXSystemDialog"
         }.count

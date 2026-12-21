@@ -310,6 +310,30 @@ enum HandsRules {
         }
         return out
     }
+
+    /// Sanitize and cap an optional inline steering note (Pause/Skip). Treat as untrusted user guidance.
+    static func sanitizeUserNote(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        var cleaned = String()
+        cleaned.reserveCapacity(min(raw.count, 300))
+        var pendingSpace = false
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            let isControlOrBidi = v <= 0x1F || v == 0x7F || (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v)
+            if isControlOrBidi || CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                if !cleaned.isEmpty { pendingSpace = true }
+                continue
+            }
+            if pendingSpace {
+                cleaned.append(" ")
+                pendingSpace = false
+            }
+            cleaned.unicodeScalars.append(scalar)
+            if cleaned.count >= 300 { break }
+        }
+        let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : String(trimmed.prefix(300))
+    }
 }
 
 // MARK: Policy (~/.foveo/hands.json)

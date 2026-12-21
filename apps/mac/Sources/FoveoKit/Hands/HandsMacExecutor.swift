@@ -89,6 +89,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     var runApproval = ""
     var runTrustMode = "promptless"
     var pauseSentForPlan: String?
+    /// Latest sanitized inline steer note from Pause/Skip during the active plan.
+    var pendingUserNote: String?
     // Confined to the serial run queue. Only the first handoff inherits an existing deadline.
     var decisionTimeout: TimeInterval = 120
     var handoffDeadline: Date?
@@ -169,7 +171,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     static let stepFinishedKeys: Set<String> = [
-        "status", "effect", "ms", "route", "ref_now", "evidence", "verification", "closed", "hit", "reason", "target",
+        "status", "effect", "ms", "route", "ref_now", "evidence", "verification", "closed", "hit", "reason", "target", "user_note",
     ]
 
     func emitStepFinished(planId: String, step n: Int, verb: String, entry: JSONObject) {
@@ -209,6 +211,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         private var pending: (step: Int, id: String?)?
         private var decision: String?
         private var answer: String?
+        private var answerNote: String?
         private var asking = false
         private var question = UUID()
 
@@ -237,6 +240,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         @discardableResult func beginAsk() -> UUID {
             condition.withLock {
                 answer = nil
+                answerNote = nil
                 asking = true
                 question = UUID()
                 return question
@@ -253,12 +257,20 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
         }
 
-        func answer(_ value: String, question id: UUID? = nil) {
+        func answer(_ value: String, question id: UUID? = nil, note: String? = nil) {
             condition.withLock {
                 guard asking, answer == nil, id == nil || id == question else { return }
                 answer = value
+                answerNote = HandsRules.sanitizeUserNote(note)
                 asking = false
                 condition.broadcast()
+            }
+        }
+
+        func takeAnswerNote() -> String? {
+            condition.withLock {
+                defer { answerNote = nil }
+                return answerNote
             }
         }
 
@@ -277,7 +289,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
         }
 
-        func reset() { condition.withLock { pending = nil; decision = nil; answer = nil; asking = false } }
+        func reset() { condition.withLock { pending = nil; decision = nil; answer = nil; answerNote = nil; asking = false } }
     }
 
     // MARK: Pill buttons (main thread)
@@ -291,11 +303,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     func pausePressed() { gate.pauseByYou(.pill) }
-    func resumePressed() {
+    func resumePressed(note: String? = nil) {
+        let clean = HandsRules.sanitizeUserNote(note)
         // Resume lets new plans run too, whether or not one is waiting here.
         stateLock.withLock {
             holdNext.value = 0
             handingBack = false
+            if let clean { pendingUserNote = clean }
         }
         report(.holdNewPlans(false))
         // No plan to resume (a handback, or a plan that already ended): the bar goes back to the agent.
@@ -305,14 +319,45 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // emits it synchronously before dispatching the next step so events arrive in strict order.
         if stateLock.withLock({ current == nil }) { resumed() }
     }
-    func stopPressed() {
+    func stopPressed(note: String? = nil) {
+        if let clean = HandsRules.sanitizeUserNote(note) {
+            stateLock.withLock { pendingUserNote = clean }
+        }
         gate.stop(byYou: true, .pill)
-        mailbox.answer("stop")
+        mailbox.answer("stop", note: note)
         invalidateLooks()
     }
-    func answerPressed(_ answer: String, question: UUID? = nil) {
+    func sendNotePressed(_ raw: String) {
+        guard let clean = HandsRules.sanitizeUserNote(raw) else { return }
+        let activePlanId = stateLock.withLock { () -> String? in
+            pendingUserNote = clean
+            return current
+        }
+        if let activePlanId {
+            sink?.event(["kind": "plan.paused", "plan_id": activePlanId, "user_note": clean])
+        }
+        gate.stop(byYou: true, .pill)
+        mailbox.answer("stop", note: clean)
+        invalidateLooks()
+    }
+    func answerPressed(_ answer: String, question: UUID? = nil, note: String? = nil) {
         guard gate.current == .asking, ["allow", "skip", "stop", "deny"].contains(answer) else { return }
-        mailbox.answer(answer, question: question)
+        mailbox.answer(answer, question: question, note: note)
+    }
+    func jumpToWindowPressed() {
+        sessionQueue.async { [self] in
+            guard liveInput, let work = stateLock.withLock({ sessionWork }) else { return }
+            NSRunningApplication(processIdentifier: work.pid)?.activate(options: [])
+            Self.onOwner(work.pid) {
+                _ = AXUIElementPerformAction(work.element, kAXRaiseAction as CFString)
+                AXUIElementSetAttributeValue(work.element, kAXMainAttribute as CFString, kCFBooleanTrue)
+            }
+        }
+    }
+    func emitTrail(_ trail: HandsActionTrail) {
+        DispatchQueue.main.async { [weak self] in
+            self?.session?.showTrail(trail)
+        }
     }
     /// The global stop shortcut, the backstop when the tap is not available.
     func hotkeyStop() {
@@ -363,7 +408,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             case .planEnded(_, _, let handback):
                 from = planEnds
                 if handback && from == ends { handingBack = true }
-            case .acting, .asking, .paused: from = planEnds
+            case .acting, .asking, .paused, .activeWindow, .stepLog: from = planEnds
             default: from = ends
             }
             DispatchQueue.main.async { [weak self] in
@@ -489,12 +534,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     func flushResumedIfNeeded(planId: String) {
-        let needed = stateLock.withLock { () -> Bool in
-            guard pauseSentForPlan == planId else { return false }
+        let (needed, note) = stateLock.withLock { () -> (Bool, String?) in
+            guard pauseSentForPlan == planId else { return (false, nil) }
             pauseSentForPlan = nil
-            return true
+            return (true, pendingUserNote)
         }
-        if needed { sink?.event(["kind": "plan.resumed", "plan_id": planId]) }
+        if needed {
+            var event: JSONObject = ["kind": "plan.resumed", "plan_id": planId]
+            if let note { event["user_note"] = note }
+            sink?.event(event)
+        }
     }
 
     private func resumed() {

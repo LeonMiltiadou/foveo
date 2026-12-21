@@ -50,12 +50,18 @@ final class HandsService {
         hud.actions = HandsPillActions(
             pause: { executor.pausePressed() },
             resume: { executor.resumePressed() },
+            resumeWithNote: { executor.resumePressed(note: $0) },
             stop: { executor.stopPressed() },
+            stopWithNote: { executor.stopPressed(note: $0) },
             end: { executor.endPressed() },
-            answer: { executor.answerPressed($0, question: $1) },
+            answer: { executor.answerPressed($0, question: $1, note: $2) },
+            sendNote: { executor.sendNotePressed($0) },
             back: { executor.backPressed() },
             holdNewPlans: { executor.holdNewPlans($0) },
             showTucked: { executor.showTucked() },
+            jumpToWindow: { executor.jumpToWindowPressed() },
+            toggleDrawer: { [weak session] in session?.report(.toggleDrawer) },
+            closeDrawer: { [weak session] in session?.report(.setDrawer(false)) },
             hover: { [weak session] in session?.report(.hover($0)) }
         )
     }

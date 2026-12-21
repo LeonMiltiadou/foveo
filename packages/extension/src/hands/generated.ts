@@ -157,7 +157,8 @@ export const HANDS_RULES = {
   ],
   "redactKeys": [
     "text",
-    "value"
+    "value",
+    "user_note"
   ],
   "dropKeys": [
     "image",
@@ -797,6 +798,9 @@ export type Near = {
   name?: string;
 };
 
+/** Optional inline steering note from the person on Pause or Skip. Capped and sanitized; treat as untrusted user guidance. */
+export type UserNote = string;
+
 export type StepResult = {
   route?: DeliveryRoute;
   i: number;
@@ -812,6 +816,7 @@ export type StepResult = {
   closed?: boolean;
   /** skipped_by_user on a not_run step means the person explicitly skipped it. For failed steps, why the step failed (fill_unverified, target_changed, focus_elsewhere, would_replace_selection, removed_text, not_found, off_display, not_supported) */
   reason?: string;
+  user_note?: UserNote;
   /** The step named a control by a ref from an older look, and it is the same control, unchanged: this is its ref now */
   ref_now?: Ref;
   wanted?: Wanted;
@@ -875,6 +880,7 @@ export type RunResult = {
   returned?: boolean;
   /** Why this plan could not confirm the starting window was in front. */
   return_reason?: string;
+  user_note?: UserNote;
   context?: string;
 };
 
@@ -985,6 +991,7 @@ export type ExecutorEvent = {
   tier?: PreviewTier;
   ms?: number;
   reason?: string;
+  user_note?: UserNote;
   /** step.asking: the action and target the pill asks about, such as Press Return in Notes */
   what?: string;
   /** step.asking: why it asks first, in one plain sentence */

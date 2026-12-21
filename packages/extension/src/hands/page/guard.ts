@@ -3,12 +3,13 @@
 // 500 ms across all frames of the running plan as Stop. Also relays page dialogs.
 
 import { insideFoveo } from '../../shared/foveoRoot';
+import { collapseDrawerIfOpen, isDraggingPill } from './ui';
 
 export type GuardMessage =
   | { type: 'human'; kind: 'pointer' | 'click' | 'wheel' | 'key' | 'touch' }
   | { type: 'esc' }
   | { type: 'dialog'; kind: string; message: string }
-  | { type: 'pill'; action: string; seq?: number };
+  | { type: 'pill'; action: string; seq?: number; note?: string };
 
 let port: chrome.runtime.Port | null = null;
 /** The service worker answered on this port, so input reported here reaches it. */
@@ -87,7 +88,7 @@ function human(kind: 'pointer' | 'click' | 'wheel' | 'key' | 'touch'): void {
 
 const onMove = (event: MouseEvent) => {
   if (!event.isTrusted || !watchPointer) return;
-  if (insideFoveo(event.composedPath()[0] as Node)) return;
+  if (isDraggingPill() || insideFoveo(event.composedPath()[0] as Node)) return;
   // Synthetic moves after a scroll keep the same screen point and report no movement.
   const moved = Math.abs(event.movementX) + Math.abs(event.movementY);
   const jump = Number.isNaN(lastX) ? 0 : Math.abs(event.screenX - lastX) + Math.abs(event.screenY - lastY);
@@ -102,7 +103,7 @@ const onMove = (event: MouseEvent) => {
 
 const onPress = (event: Event) => {
   if (!event.isTrusted) return;
-  if (insideFoveo(event.composedPath()[0] as Node)) return;
+  if (isDraggingPill() || insideFoveo(event.composedPath()[0] as Node)) return;
   human(event.type === 'wheel' ? 'wheel' : event.type === 'touchstart' ? 'touch' : 'click');
 };
 
@@ -110,6 +111,7 @@ const onKey = (event: KeyboardEvent) => {
   if (!event.isTrusted) return;
   if (event.key === 'Escape') {
     if (event.repeat) return;
+    if (collapseDrawerIfOpen()) return;
     humanSeq += 1;
     lastHumanAt = Date.now();
     send({ type: 'esc' });

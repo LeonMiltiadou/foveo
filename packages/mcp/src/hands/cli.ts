@@ -158,12 +158,13 @@ export async function runHandsCli(args: string[], port: number): Promise<void> {
     if (args.includes('--json') || status >= 400) return fail(status, data);
     const policy = data.policy as Record<string, unknown>;
     const executors = (data.executors as Array<{ connected: boolean }>).filter((e) => e.connected).length;
-    const plan = data.plan as { plan_id: string; status: string; intent: string } | null;
+    const plan = data.plan as { plan_id: string; status: string; intent: string; user_note?: string } | null;
     out([
       `Hands      ${data.enabled ? 'on' : 'off'}${data.policy_error ? ' (hands.json is invalid)' : ''}`,
       `Clients    ${policy.clients}  ·  approval ${policy.approval} (${policy.approval === 'external' ? policy.decide_on : policy.trust_mode})`,
       `Executors  ${executors} connected`,
       `Plan       ${plan ? `${plan.plan_id} ${plan.status}: ${plan.intent}` : 'none'}`,
+      ...(plan?.user_note ? [`Note       ${plan.user_note}`] : []),
     ].join('\n'));
     return;
   }
