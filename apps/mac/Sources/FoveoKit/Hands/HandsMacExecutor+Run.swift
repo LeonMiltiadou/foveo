@@ -932,7 +932,7 @@ extension HandsMacExecutor {
                 }
             }
             let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
-            if !gate.isRunning, outcome.status == "ok" || outcome.interrupted {
+            if !gate.isRunning, verb != "wait", verb != "assert", outcome.status == "ok" || outcome.interrupted {
                 // The person took over while this step was under way: its effect is honestly unknown.
                 outcome.status = "unknown"
                 outcome.effect = nil

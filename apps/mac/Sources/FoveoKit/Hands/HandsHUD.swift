@@ -857,11 +857,12 @@ final class HandsHUD: HandsSessionPresenting {
 
     func setEditingNote(_ editing: Bool) {
         guard let pill else { return }
-        pill.allowsKey = editing
         if editing {
-            pill.makeKey()
+            pill.allowsKey = true
+            if !pill.isKeyWindow { pill.makeKey() }
         } else {
-            pill.resignKey()
+            if pill.allowsKey { pill.allowsKey = false }
+            if pill.isKeyWindow { pill.resignKey() }
         }
     }
 
