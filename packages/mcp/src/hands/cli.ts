@@ -11,8 +11,8 @@ const HELP = [
   'foveo hands - drive pages through Foveo (off until you turn it on)',
   '',
   '  foveo hands status [--json] [--include-hidden]                 Hands state, executors, running plan and policy',
-  '  foveo hands look [--find <text>] [--target <id>] [--max-tokens <n>] [--image-only] [--json]',
-  '  foveo hands run <plan.json|-> [--preview] [--request-id <id>] [--expected-plan-hash <h>] [--no-wait]',
+  '  foveo hands look [--find <text>] [--target <id>] [--max-tokens <n>] [--image-only] [--visual labels|marks] [--since-revision <id>] [--json]',
+  '  foveo hands run <plan.json|-> [--preview] [--background-only] [--request-id <id>] [--expected-plan-hash <h>] [--no-wait]',
   '  foveo hands stop [--pause] [--plan <id>]     Pause or stop the running plan',
   '  foveo hands events [--last-event-id <n>] [--limit <n>]   Stream events as JSON lines',
   '  foveo hands token create --scopes <a,b> [--ttl 1h] [--label <name>]',
@@ -166,6 +166,8 @@ export async function runHandsCli(args: string[], port: number): Promise<void> {
   }
   if (action === 'look') {
     const body = {
+      ...(last(args, '--since-revision') ? { since_revision: last(args, '--since-revision') } : {}),
+      ...(last(args, '--visual') ? { visual: last(args, '--visual') } : {}),
       ...(args.includes('--image-only') ? { detail: 'image' } : {}),
       ...(last(args, '--find') ? { find: last(args, '--find') } : {}),
       ...(last(args, '--target') ? { target: last(args, '--target') } : {}),
@@ -181,6 +183,7 @@ export async function runHandsCli(args: string[], port: number): Promise<void> {
     const source = args[2];
     if (!source || source.startsWith('--')) throw new Error('Use foveo hands run <plan.json|->');
     const plan = JSON.parse(source === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(source, 'utf8')) as Record<string, unknown>;
+    if (args.includes('--background-only')) plan.background_only = true;
     if (args.includes('--preview')) plan.mode = 'preview';
     const requestId = last(args, '--request-id');
     if (requestId) plan.request_id = requestId;

@@ -111,11 +111,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let generation: Int
         var picture: Picture?
         var panel: SavePanel?
+        var history = [HandsRevision]()
 
         func matching(_ bound: Bound) -> Observation? {
             pid == bound.pid && CFEqual(window, bound.window) ? self : nil
         }
     }
+    var visualEpoch = 0
+    var receivers = [Receiver]()
     var observations = [CGWindowID: Observation]()
     var pointerFrame: CGRect?
     var pointerSignature: [String]?
@@ -261,6 +264,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     // MARK: Pill buttons (main thread)
 
     /// The run loop notices the pause and reports it, whoever caused it.
+    private func invalidateLooks() {
+        stateLock.withLock {
+            visualEpoch += 1
+            for key in Array(observations.keys) { observations[key]?.history.removeAll() }
+        }
+    }
+
     func pausePressed() { gate.pauseByYou(.pill) }
     func resumePressed() {
         // Resume lets new plans run too, whether or not one is waiting here.
@@ -277,13 +287,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     func stopPressed() {
         gate.stop(byYou: true, .pill)
         mailbox.answer("stop")
+        invalidateLooks()
     }
     func answerPressed(_ answer: String, question: UUID? = nil) {
         guard gate.current == .asking, ["allow", "skip", "stop", "deny"].contains(answer) else { return }
         mailbox.answer(answer, question: question)
     }
     /// The global stop shortcut, the backstop when the tap is not available.
-    func hotkeyStop() { gate.stop(byYou: true, .hotkey) }
+    func hotkeyStop() {
+        gate.stop(byYou: true, .hotkey)
+        invalidateLooks()
+    }
 
     /// The bar's End (or Hands off): whatever runs stops, by the person, and the hubs hold new work back.
     func endPressed() {
@@ -378,6 +392,8 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             holdNext.value = 0
             handingBack = false
             ends += 1
+            receivers.removeAll()
+            visualEpoch += 1
             finderEditor = nil
             sessionMirror = ["state": "ended"]
             allowedApps.removeAll()
@@ -442,6 +458,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     func paused(byYou: Bool) {
         guard let planId else { return }
+        invalidateLooks()
         if byYou { sink?.event(["kind": "human.took_over", "plan_id": planId, "reason": gate.lastReason.text]) }
         report(.paused(byYou: byYou))
     }
@@ -465,6 +482,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 } else {
                     gate.stop(byYou: false, .agent)
                     mailbox.answer("stop")
+                    invalidateLooks()
                 }
             } else {
                 stateLock.withLock { earlyStop[plan] = action }
@@ -475,10 +493,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "look":
             let session = stateLock.withLock { ends }
             lookQueue.async { [self] in
-                reply(id) { try look(command["input"] as? JSONObject ?? [:], agent: command["agent"] as? String, session: session) }
+                reply(id) { try look(command["input"] as? JSONObject ?? [:], agent: command["agent"] as? String, session: session, revisionScope: command["revision_scope"] as? String) }
             }
         case "preview":
-            lookQueue.async { [self] in reply(id) { try preview(command["plan"] as? JSONObject ?? [:], agent: command["agent"] as? String) } }
+            lookQueue.async { [self] in reply(id) { try preview(command["plan"] as? JSONObject ?? [:], agent: command["agent"] as? String, routes: command["routes"] as? Bool == true) } }
         case "run":
             runQueue.async { [self] in reply(id) { try run(command) } }
         case "session":

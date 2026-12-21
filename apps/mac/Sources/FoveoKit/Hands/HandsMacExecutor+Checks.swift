@@ -10,11 +10,17 @@ extension HandsMacExecutor {
 
     /// The check as `check` reads it, and whether it ended early because the plan was paused or stopped (so a
     /// Resume that lands right after is never mistaken for the check's answer).
-    func checking(_ expect: JSONObject, node: HandsNode?, bound: Bound) -> (failed: String?, interrupted: Bool) {
-        let within = Double(min(max(expect["within_ms"] as? Int ?? 3000, 0), 10_000)) / 1000
-        return Self.poll(within: within, observe: { let now = gate.observe(); return (now.state == .running, now.pauses) }) {
+    func checking(_ expect: JSONObject, node: HandsNode?, bound: Bound, expires: TimeInterval = .infinity) -> (failed: String?, interrupted: Bool) {
+        let remaining = expires - ProcessInfo.processInfo.systemUptime
+        guard remaining > 0 else { return ("Timed out.", false) }
+        let within = min(Double(min(max(expect["within_ms"] as? Int ?? 3000, 0), 10_000)) / 1000, remaining)
+        let result = Self.poll(within: within, observe: { let now = gate.observe(); return (now.state == .running, now.pauses) }) {
             Self.onOwner(bound.pid, { checkNow(expect, node: node, bound: bound) })
         }
+        if result.failed == nil, ProcessInfo.processInfo.systemUptime >= expires {
+            return ("Timed out.", false)
+        }
+        return result
     }
 
     /// Read until `read` returns nil (the check holds) or `within` seconds run out. A check still false when
@@ -24,7 +30,7 @@ extension HandsMacExecutor {
     static func poll(within: TimeInterval, observe: () -> (running: Bool, pauses: Int64),
                      sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
                      read: () -> String?) -> (failed: String?, interrupted: Bool) {
-        let end = Date().addingTimeInterval(within)
+        let end = ProcessInfo.processInfo.systemUptime + within
         let before = observe().pauses
         // One read of both: the gate changes its state and its count in the same atomic step.
         func interrupted() -> Bool {
@@ -34,11 +40,11 @@ extension HandsMacExecutor {
         while true {
             guard let failed = read() else { return (nil, false) }
             guard !interrupted() else { return (failed, true) }
-            let left = end.timeIntervalSinceNow
+            let left = end - ProcessInfo.processInfo.systemUptime
             guard left > 0 else { return (failed, false) }
             // Never past the budget: the last reading starts before it runs out.
             sleep(min(0.1, left))
-            guard Date() < end else { return (failed, interrupted()) }
+            guard ProcessInfo.processInfo.systemUptime < end else { return (failed, interrupted()) }
         }
     }
 

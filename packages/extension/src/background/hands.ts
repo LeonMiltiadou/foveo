@@ -21,6 +21,7 @@ import {
   type Target,
 } from '../hands/generated';
 import { CONNECT_FROM_MAC, HANDS_OFF, LOCAL_ONLY, RELOAD_HANDS } from '../shared/handsRecovery';
+import { changes, type Snapshot } from '../hands/changes';
 import { wantedOf, withinOf } from '../hands/match';
 import type { ActOut } from '../hands/page/actions';
 import type { HandsPageApi, ResolveOut } from '../hands/page/index';
@@ -558,7 +559,7 @@ let watchingTabs = false;
 function watchTabs(on: boolean): void {
   if (on === watchingTabs) return;
   watchingTabs = on;
-  if (!on) clearTimeout(tabTimer);
+  if (!on) { clearTimeout(tabTimer); revisions.clear(); }
   const events = [chrome.tabs.onActivated, chrome.tabs.onRemoved, chrome.tabs.onCreated] as Array<chrome.events.Event<() => void>>;
   for (const event of events) on ? event.addListener(onTabsChanged) : event.removeListener(onTabsChanged);
   if (on) chrome.tabs.onRemoved.addListener(forgetTab);
@@ -569,8 +570,10 @@ function watchTabs(on: boolean): void {
 function forgetTab(id: number): void {
   imageMaps.delete(id);
   tabGen.delete(id);
+  revisions.delete(id);
 }
 function onTabUpdated(id: number, change: chrome.tabs.TabChangeInfo): void {
+  if (change.url || change.status === 'loading' || change.discarded) revisions.delete(id);
   if (change.url && change.url !== imageMaps.get(id)?.page) imageMaps.delete(id);
   if (change.url || change.title || change.status === 'complete') onTabsChanged();
 }
@@ -750,7 +753,9 @@ function localTarget(target: Target): { frameId?: number; target: Target } {
 
 // ---------- look ----------
 
-interface Composed {
+const revisions = new Map<number, (Snapshot & { revision: string })[]>();
+let revisionScope: string | undefined;
+interface Composed extends Snapshot {
   outline: string;
   truncated: boolean;
   partial: boolean;
@@ -816,7 +821,14 @@ async function compose(tab: chrome.tabs.Tab, options: { scope?: string; find?: s
   }
   const truncated = firstTruncated !== undefined && firstTruncated < lines.length;
   if (clipped) lines.push(notice);
-  return { outline: lines.join('\n'), partial, truncated, gen: used, frames: frames.map((f) => ({ frameId: f.frameId, out: f.result })) };
+  const rows = frames.flatMap(({ frameId, result }) => (result.rows ?? []).map(row => ({
+    ...row, id: frameId + ':' + row.id, parent: row.parent && frameId + ':' + row.parent,
+    line: frameId ? row.line.replace(/\[g(\d+):e(\d+)\]/g, '[g$1:f' + frameId + ':e$2]') : row.line,
+  })));
+  const key = JSON.stringify([tabId, options.scope, options.find, options.match, options.detail, options.maxChars,
+    frames.map(({ frameId, result: r }) => [frameId, r.incarnation, r.href, r.title, r.boundary])]);
+  partial ||= !frames.length || frames.some(f => !f.result.incarnation || !f.result.ok);
+  return { scope: key, rows, outline: lines.join('\n'), partial, truncated, gen: used, frames: frames.map((f) => ({ frameId: f.frameId, out: f.result })) };
 }
 
 async function look(command: LookCommand): Promise<Record<string, unknown>> {
@@ -825,7 +837,7 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
   const input = command.input;
   // true is the whole window, like "window"; false is none.
   const pictureOnly = input.detail === 'image';
-  const wantImage = pictureOnly || input.image !== undefined && input.image !== 'none' && input.image !== false;
+  const wantImage = input.visual === 'marks' || pictureOnly || input.image !== undefined && input.image !== 'none' && input.image !== false;
   if (pictureOnly) await inject(tab.id!);
   const composed = input.detail === 'image' ? { gen: tabGen.get(tab.id!) ?? 0, outline: '', partial: false, truncated: false } : await compose(tab, {
     scope: input.scope, find: input.find, match: input.match, detail: input.detail, maxChars: (input.max_tokens ?? 1200) * 4,
@@ -837,20 +849,53 @@ async function look(command: LookCommand): Promise<Record<string, unknown>> {
     ...(composed.partial ? { partial: true } : {}),
     ...(composed.truncated ? { truncated: true } : {}),
   };
+  const omissions: string[] = [];
+  if (command.revision_scope) {
+    if (revisionScope !== command.revision_scope) {
+      revisions.clear();
+      revisionScope = command.revision_scope;
+    }
+    result.view = 'full';
+    result.omissions = omissions;
+    if (composed.partial || composed.truncated) omissions.push('partial');
+    if ('rows' in composed && !composed.partial && !composed.truncated) {
+      const history = revisions.get(tab.id!) ?? [];
+      const revision = crypto.randomUUID();
+      const prior = history.find(snapshot => snapshot.revision === input.since_revision);
+      const delta = !wantImage && !input.visual && changes(prior, composed);
+      if (delta) {
+        result.view = 'delta';
+        result.base_revision = input.since_revision;
+        result.outline = delta;
+      }
+      result.revision = revision;
+      const { rows, outline, partial, scope } = composed;
+      revisions.set(tab.id!, [...history.slice(-1), { rows, outline, partial, scope, revision }]);
+    } else revisions.delete(tab.id!);
+    if (input.since_revision && result.view === 'full') omissions.push('base_unavailable');
+  }
   if (wantImage) {
     const loop = state.loop;
-    const image = await captureImage(tab, typeof input.image === 'object' ? input.image.crop : undefined);
+    const top = 'frames' in composed ? composed.frames.find(f => f.frameId === 0)?.out : undefined;
+    const marks = input.visual === 'marks' && top && !composed.partial ? {
+      refs: top.rows.filter(row => /^\d+$/.test(row.id)).slice(0, 100).map(row => 'g' + top.gen + ':e' + row.id),
+      document: top.incarnation,
+      limit: Math.min(12, Math.floor(((input.max_tokens ?? 1200) * 4 - composed.outline.length) / 64)),
+    } : undefined;
+    const image = await captureImage(tab, typeof input.image === 'object' ? input.image.crop : undefined, undefined, marks);
     if (loop === state.loop) {
       if (image && image !== 'no_crop') imageMaps.set(tab.id!, image.map);
       else imageMaps.delete(tab.id!);
     }
-    if (image === 'no_crop') result.outline = `${composed.outline}\n(No image: that ref is no longer on the page. Look again for a fresh ref.)`;
+    if (image === 'no_crop') result.outline = `${result.outline}\n(No image: that ref is no longer on the page. Look again for a fresh ref.)`;
     else if (image) {
       result.image = image.url;
       result.image_meta = image.meta;
+      if (image.hints.length) result.visual_hints = image.hints;
     }
-    else result.outline = `${composed.outline}\n(No image: the tab or its layout could not be verified. Bring it forward and look again when stable.)`;
+    else result.outline = `${result.outline}\n(No image: the tab or its layout could not be verified. Bring it forward and look again when stable.)`;
   }
+  if (input.visual && !result.visual_hints) omissions.push('visual_unavailable');
   return result;
 }
 
@@ -866,7 +911,7 @@ type Masks = ReturnType<typeof pageMasks>;
 const capturing = new Map<number, Promise<unknown>>();
 
 /** One capture at a time per tab, so one capture's clean-up never shows Foveo's UI in another's picture. */
-function captureImage(tab: chrome.tabs.Tab, crop?: string, proof?: { url: string; document: string }): Promise<Captured | 'no_crop' | undefined> {
+function captureImage(tab: chrome.tabs.Tab, crop?: string, proof?: { url: string; document: string }, marks?: MarkRequest): Promise<Captured | 'no_crop' | undefined> {
   const tabId = tab.id!;
   const take = async () => {
     // Chrome captures the active tab of a window. A switch away and back defeats endpoint checks.
@@ -876,7 +921,7 @@ function captureImage(tab: chrome.tabs.Tab, crop?: string, proof?: { url: string
     };
     chrome.tabs.onActivated.addListener(activated);
     try {
-      return await captureOnce(tab, () => changed, crop, proof);
+      return await captureOnce(tab, () => changed, crop, proof, marks);
     } finally {
       chrome.tabs.onActivated.removeListener(activated);
     }
@@ -890,7 +935,8 @@ function captureImage(tab: chrome.tabs.Tab, crop?: string, proof?: { url: string
   return next;
 }
 
-type Captured = { url: string; meta: ImageMeta; map: ImageMap };
+type MarkRequest = { refs: string[]; limit: number; document?: string };
+type Captured = { url: string; meta: ImageMeta; map: ImageMap; hints: { ref: string; mark: number; untrusted: boolean }[] };
 
 /**
  * The latest look or proof image of each tab, as a map back onto the page: a pixel (px, py) of the picture is the
@@ -901,7 +947,7 @@ type ImageMap = Viewport & { id: string; document: string; page: string; sx: num
 const imageMaps = new Map<number, ImageMap>();
 const usesImage = (step: Step) => 'space' in step && step.space === 'image';
 
-async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: string, proof?: { url: string; document: string }): Promise<Captured | 'no_crop' | undefined> {
+async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: string, proof?: { url: string; document: string }, marks?: MarkRequest): Promise<Captured | 'no_crop' | undefined> {
   const tabId = tab.id!;
   const front = async () => (await chrome.tabs.query({ active: true, windowId: tab.windowId }))[0];
   // A queued capture may start after a same-tab navigation. Never adopt the replacement page.
@@ -918,7 +964,7 @@ async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: 
   let measured: Array<{ frameId: number; result: Masks }> = [];
   let again: Array<{ frameId: number; result: Masks }> = [];
   try {
-    const prepared = await callAll(tabId, 'capture', { on: true }, 2000);
+    const prepared = await callAll(tabId, 'capture', { on: true, refs: marks?.refs }, 2000);
     measured = prepared.filter((r): r is { frameId: number; result: Masks } => typeof r.result === 'object');
     // Chrome allows two captures a second; one retry after that window, as Pin Mode does.
     if (!prepared.some((frame) => frame.frameId === 0 && frame.documentId === document
@@ -929,7 +975,7 @@ async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: 
         if (!await stillBound()) return undefined;
         return chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
       });
-    again = await callAll(tabId, 'masks', undefined as never, 2000);
+    again = await callAll(tabId, 'masks', marks?.refs, 2000);
   } catch {
     dataUrl = undefined;
   } finally {
@@ -984,6 +1030,36 @@ async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: 
     for (const [x, y, w, h] of masks) {
       ctx.fillRect((x * scale - source[0]) * out - 2, (y * scale - source[1]) * out - 2, w * scale * out + 4, h * scale * out + 4);
     }
+    // Only the already masked compositor receives numbers. Child frames are
+    // excluded because their transforms cannot be proven from the top page.
+    const hints: Captured['hints'] = [];
+    const occupied: Rect[] = [];
+    if (marks && marks.document !== top.incarnation) return undefined;
+    for (const { ref, rect: [x, y, w, h] } of top.marks ?? []) {
+      if (!marks || hints.length >= marks.limit) break;
+      // Tuck the badge over the corner so the caption stays readable.
+      const left = Math.max(0, Math.round((x * scale - source[0]) * out) - 8);
+      const upper = Math.max(0, Math.round((y * scale - source[1]) * out) - 5);
+      const unit = scale * out;
+      const right = (x + w) * unit - source[0] * out;
+      const bottom = (y + h) * unit - source[1] * out;
+      if (left + 22 > canvas.width || upper + 22 > canvas.height || right < left + 11 || bottom < upper + 11) continue;
+      if (masks.some(([a, b, c, d]) => {
+        const mx = (a * scale - source[0]) * out, my = (b * scale - source[1]) * out;
+        return left < mx + c * unit + 4 && upper < my + d * unit + 4 &&
+          Math.max(right, left + 22) > mx - 4 && Math.max(bottom, upper + 22) > my - 4;
+      })) continue;
+      if (occupied.some(([a, b]) => Math.abs(a - left) < 24 && Math.abs(b - upper) < 24)) continue;
+      occupied.push([left, upper, 22, 22]);
+      const mark = hints.length + 1;
+      ctx.fillStyle = '#153eba';
+      ctx.fillRect(left, upper, 22, 22);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(mark), left + 11, upper + 16);
+      hints.push({ ref, mark, untrusted: true });
+    }
     const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality });
     const bytes = new Uint8Array(await blob.arrayBuffer());
     let binary = '';
@@ -997,7 +1073,7 @@ async function captureOnce(tab: chrome.tabs.Tab, changed: () => boolean, crop?: 
       const map = { id: crypto.randomUUID(), document, page, sx: top.sx, sy: top.sy, width: top.vw, height: top.vh, x: visible.x, y: visible.y, scale: perPoint, w: canvas.width, h: canvas.height };
       const round = (n: number) => Math.round(n * 100) / 100;
       return {
-        url, map,
+        url, map, hints,
         meta: {
           window_points: { w: Math.round(top.vw), h: Math.round(top.vh) },
           image_pixels: { w: canvas.width, h: canvas.height },
@@ -1077,9 +1153,19 @@ async function preview(command: PreviewCommand): Promise<Record<string, unknown>
     if (size && size !== 'timeout') { binding.width = size.width; binding.height = size.height; }
   }
   const steps: PreviewStep[] = [];
+  const routes: Pick<PreviewStep, 'receiver_id' | 'route'>[] = [];
   for (const [index, step] of command.plan.steps.entries()) {
     const i = index + 1;
     const target = 'target' in step ? step.target : undefined;
+    const found = target ? await resolveStep(tab.id!, target) : undefined;
+    if (command.routes) {
+      const read = step.do === 'assert' || step.do === 'wait';
+      const possible = read || (!tab.active && !tab.discarded && !('frozen' in tab && tab.frozen) && found?.ok);
+      const receiver = possible && (!found || found.ok && !found.frameId)
+        ? await call(tab.id!, 0, 'receiver', { step, ref: found?.ok ? found.ref : undefined }) : undefined;
+      routes.push(receiver && receiver !== 'timeout' ? { route: read ? 'read' : 'dom', receiver_id: receiver }
+        : { route: 'foreground_only' });
+    }
     if (step.do === 'menu' || (step.do === 'open' && step.app !== undefined)) {
       // Opening an app is for Mac targets: a tab plan that asks for it never starts.
       steps.push({ i, resolved: 'now', tier: 'blocked' });
@@ -1092,7 +1178,7 @@ async function preview(command: PreviewCommand): Promise<Record<string, unknown>
       continue;
     }
     // Looked up now, as it stands, with no side effects. A name or text target is still found again when it runs.
-    const found = await resolveStep(tab.id!, target);
+    if (!found) throw new Error('not_found');
     const opens = found.ok && found.opens && step.do === 'press';
     const missing = !found.ok && (found.error === 'not_found' || found.error === 'stale_ref' || found.error === 'unknown_ref');
     if (!('ref' in target)) {
@@ -1109,7 +1195,8 @@ async function preview(command: PreviewCommand): Promise<Record<string, unknown>
       name: found.name.slice(0, 200), fingerprint: found.fingerprint, ...(opens ? { opens: true } : {}),
     });
   }
-  return { generation: tabGen.get(tab.id!) ?? 0, binding, steps };
+  return { generation: tabGen.get(tab.id!) ?? 0, binding, steps: steps.map((step, i) => ({ ...step, ...routes[i] })),
+    ...(command.routes ? { background_only: true } : {}) };
 }
 
 // ---------- run: the plan cursor and the stop gate ----------
@@ -1221,6 +1308,7 @@ class ActivePlan {
   halt(status: FinalStatus, reason: string): void {
     if (this.gate === 'stopped') return;
     this.final = { status, reason };
+    revisions.delete(this.tabId);
     this.gate = 'stopped';
     this.pending?.answer('deny');
     this.answer?.('stop');
@@ -1231,6 +1319,7 @@ class ActivePlan {
   pause(by: 'you' | 'agent', kind?: string): void {
     if (this.gate !== 'running' && !(this.gate === 'asking' && by === 'agent')) return;
     if (this.gate === 'asking') this.answer?.('paused');
+    revisions.delete(this.tabId);
     this.gate = 'paused';
     this.pausedBy = by;
     this.pausedAt = Date.now();
@@ -1510,6 +1599,12 @@ async function run(command: RunCommand, loop: number): Promise<void> {
     status, ...(reason ? { reason: reason.slice(0, 64) } : {}), steps: results, ...proof,
     ...(context ? { context: context.slice(0, 15_900) } : {}),
   });
+  const expires = performance.now() + (command.run_deadline_ms === undefined ? Infinity : command.run_deadline_ms - Date.now());
+  const strict = command.plan.background_only === true;
+  if (strict && command.plan.steps.some((step, i) => !command.receivers?.[i] ||
+      !['wait', 'assert', 'fill', 'type', 'toggle', 'select', 'press'].includes(step.do))) {
+    return void finish('denied', 'background_unavailable');
+  }
   if (plan || starting) return void finish('error', 'busy');
   const pending: Starting = { planId: command.plan_id };
   starting = pending;
@@ -1538,6 +1633,14 @@ async function run(command: RunCommand, loop: number): Promise<void> {
     ? { width: command.binding.width, height: command.binding.height } : undefined;
   const active = new ActivePlan(command, tab.id!);
   plan = active;
+  const popup = (created: chrome.tabs.Tab) => {
+    if (active.is('running') && created.openerTabId === active.tabId) active.halt('stopped', 'unexpected_popup');
+  };
+  const activated = (info: chrome.tabs.TabActiveInfo) => {
+    if (strict && info.tabId === active.tabId) active.halt('stopped', 'background_unavailable');
+  };
+  chrome.tabs.onCreated.addListener(popup);
+  chrome.tabs.onActivated.addListener(activated);
   if (pending.early === 'pause') active.pause('agent');
   let url = stripHash(tab.url);
   let proofUrl = tab.url;
@@ -1547,7 +1650,12 @@ async function run(command: RunCommand, loop: number): Promise<void> {
   let stop: { status: FinalStatus; reason: string; detail?: string; candidates?: string[]; near?: Near[]; find?: string } | undefined;
   let handback: { frameId: number; ref: string } | undefined;
   let lastEdit: { documentId: string; editor: NonNullable<ActOut['editor']> } | undefined;
-  const before = command.plan.finish === 'diff' ? await freshLook(active, undefined, 6000) : '';
+  const snapshot = async () => {
+    const current = await chrome.tabs.get(active.tabId).catch(() => undefined);
+    if (!current || blocked(current.url)) return;
+    return compose(current, { maxChars: 4800 }).catch(() => undefined);
+  };
+  const before = command.plan.finish === 'diff' ? await snapshot() : undefined;
   try {
     // Fail a bad later pixel before an earlier step can change the page. A
     // navigation needs its own picture. Freeze this map even during a pause.
@@ -1584,6 +1692,10 @@ async function run(command: RunCommand, loop: number): Promise<void> {
     }
 
     while (!stop && active.cursor < active.steps.length) {
+      if (performance.now() >= expires) {
+        stop = { status: 'stopped', reason: 'timeout' };
+        break;
+      }
       if (active.is('paused')) {
         // Paused: hold until the person resumes or stops. Only the person can resume.
         await active.changed(30_000);
@@ -1784,6 +1896,15 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         break;
       }
       if (!active.is('running')) continue;
+      const read = step.do === 'assert' || step.do === 'wait';
+      const receiver = strict ? command.receivers?.[index] : undefined;
+      const live = strict ? await chrome.tabs.get(active.tabId).catch(() => undefined) : current;
+      if (!active.is('running')) continue;
+      if (strict && (!live || frameId || !receiver || live.discarded || ('frozen' in live && live.frozen) ||
+          (!read && (live.active || !localRef)))) {
+        stop = { status: 'stopped', reason: 'background_unavailable' };
+        break;
+      }
       const since = Date.now();
       // An open navigates the top document, so that one must still be listening and still be the one checked.
       // (The open below is itself sent only to the checked document, so no lookup is needed here.)
@@ -1791,7 +1912,12 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         stop = { status: 'stopped', reason: 'page_unresponsive' };
         break;
       }
-      const started = Date.now();
+      const started = performance.now();
+      const remaining = expires - started;
+      if (remaining <= 0) {
+        stop = { status: 'stopped', reason: 'timeout' };
+        break;
+      }
       let out: ActOut | 'timeout' | undefined;
       if (step.do === 'open') {
         // Sent only to the checked top document: if the page replaced it, Chrome refuses and nothing navigates.
@@ -1813,12 +1939,12 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       } else {
         const base = step.do === 'wait' ? Math.min(step.ms ?? 10_000, 10_000) + 3000 : step.do === 'type' ? 8000 + step.text.length * 20 : 8000;
         // A check after the step may keep reading for its within_ms.
-        const deadline = base + ('expect' in step && step.expect ? withinOf(step.expect) : 0);
+        const deadline = Math.min(remaining, base + ('expect' in step && step.expect ? withinOf(step.expect) : 0));
         const dialogSeen = active.changed(deadline + 500).then(() => 'signal' as const);
         // Only a selection made by the preceding step of this plan can turn append into replacement.
         const selectionId = step.do === 'select_text' ? `${active.planId}:${index}`
           : actsOnFocus && active.steps[index - 1]?.do === 'select_text' ? `${active.planId}:${index - 1}` : undefined;
-        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, background: !current.active, selectionId, ref: localRef, fingerprint, expectedEditor: follow?.editor, pace: active.pace, since, viewport, image }, deadline, actDoc);
+        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, receiver, budget: deadline, background: !current.active, selectionId, ref: localRef, fingerprint, expectedEditor: follow?.editor, pace: active.pace, since, viewport, image }, deadline, actDoc);
         let raced = await Promise.race([acting, dialogSeen]);
         if (raced === 'signal' && !active.dialog) raced = await withTimeout(acting, active.is('stopped') ? 1500 : deadline) as typeof raced;
         if (raced === 'replaced') {
@@ -1829,7 +1955,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         }
         out = raced === 'signal' ? undefined : raced as ActOut | 'timeout' | undefined;
       }
-      const ms = Date.now() - started;
+      const ms = Math.round(performance.now() - started);
 
       // The page reported a browser dialog. The report comes from page code, so it proves nothing about
       // the step: stop, and call the step unknown. The person answers the dialog.
@@ -1854,13 +1980,20 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         break;
       }
       if (!out) {
-        // No answer from the page. Only a navigation explains that; anything else stops the plan.
-        if (!moved) {
+        // A lost execution context is never proof of delivery.
+        if (!moved || !('expect' in step && step.expect?.url)) {
           results[index] = { i: n, status: 'unknown', ms };
           stop = { status: 'stopped', reason: 'page_unresponsive' };
           break;
         }
-        out = { status: 'ok', effect: 'confirmed', acted: true, navigates: true };
+        await inject(active.tabId);
+        const check = await callAsync(active.tabId, 0, 'expect', { expect: step.expect }, withinOf(step.expect) + 500);
+        if (!check || typeof check !== 'object' || !check.passed) {
+          results[index] = { i: n, status: 'unknown', ms };
+          stop = { status: 'stopped', reason: 'url_changed' };
+          break;
+        }
+        out = { status: 'ok', effect: 'confirmed', evidence: 'expect_matched', acted: true, navigates: true };
       }
       if (out.interrupted) {
         if (out.acted) {
@@ -1881,7 +2014,10 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       if (out.editor && actDoc) lastEdit = { documentId: actDoc, editor: out.editor };
       else if (!['wait', 'assert', 'scroll', 'hover'].includes(step.do)) lastEdit = undefined;
       // Evidence only with a confirmed effect: what Foveo read that changed, never a guess.
+      const route = read ? 'read' : receiver ? 'dom' : 'foreground_only';
+      if (!command.receivers && (out.evidence === 'receiver_changed' || out.evidence === 'expect_matched')) delete out.evidence;
       const evidence = {
+        ...(command.receivers ? { route: route as StepResult['route'] } : {}),
         ...(out.effect === 'confirmed' && out.evidence ? { evidence: out.evidence } : {}),
         ...(out.effect === 'confirmed' && out.editor ? { verification: 'editor_only' as const } : {}),
       };
@@ -1966,10 +2102,8 @@ async function run(command: RunCommand, loop: number): Promise<void> {
     } else if (command.plan.finish === 'look') {
       context = await freshLook(active, undefined, 4800);
     } else if (command.plan.finish === 'diff') {
-      const now = await freshLook(active, undefined, 6000);
-      const seen = new Set(before.split('\n').map((l) => l.replace(/\[g\d+:(f\d+:)?e\d+\]/g, '').trim()));
-      const added = now.split('\n').filter((l, i) => i > 0 && !seen.has(l.replace(/\[g\d+:(f\d+:)?e\d+\]/g, '').trim()));
-      context = added.length ? `Changed on the page:\n${added.slice(0, 40).join('\n')}` : 'No visible change in the outline.';
+      const now = await snapshot();
+      if (now) context = (!before?.truncated && !now.truncated ? changes(before, now) : undefined) ?? now.outline;
     }
     await callAll(active.tabId, 'arm', { on: false }, 1500);
     // Frame the field the person has to fill; it clears when they dismiss the pill.
@@ -1998,6 +2132,8 @@ async function run(command: RunCommand, loop: number): Promise<void> {
   } catch (error) {
     await finish('error', error instanceof Error ? error.message.slice(0, 64) : 'executor_error');
   } finally {
+    chrome.tabs.onCreated.removeListener(popup);
+    chrome.tabs.onActivated.removeListener(activated);
     if (plan === active) plan = null;
     active.done();
   }

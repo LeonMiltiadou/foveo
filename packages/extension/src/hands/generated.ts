@@ -3,7 +3,7 @@
 
 export const HANDS_PROTOCOL = 1 as const;
 
-export const HANDS_CAPABILITIES = ["look","plans","preview","plan_hash","stop","events","decisions","request_id","driver_only","session","tidy","select_text","match","image_space","failure_context","menu","unconfirmed"] as const;
+export const HANDS_CAPABILITIES = ["look","plans","preview","plan_hash","stop","events","decisions","request_id","driver_only","session","tidy","select_text","match","image_space","failure_context","menu","unconfirmed","background_only","revisions","visual"] as const;
 
 export const HANDS_SCOPES = {
   "hands:read": "Status, look and the event stream",
@@ -132,7 +132,9 @@ export const HANDS_RULES = {
     "png",
     "data_url",
     "outline",
-    "context"
+    "context",
+    "visual_hints",
+    "receiver_id"
   ],
   "guards": {
     "hardStopApps": {
@@ -332,8 +334,8 @@ export type Effect = "confirmed" | "unverified" | "sent" | "noop" | "removed_tex
 /** Limit of a step's evidence. editor_only verifies only the value in an editor, never a committed rename or submission. component_only means a part of a composite field cannot verify the whole value. dispatch_only means a shortcut was sent without checking persistence. focus_moved means input was sent and then focus moved. Inspect the result before continuing. Never replay an uncertain edit. */
 export type Verification = "editor_only" | "component_only" | "dispatch_only" | "focus_moved";
 
-/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. tab_opened and tab_closed confirm a selected tab was added or removed in the same browser window. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction. */
-export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "tab_opened" | "tab_closed" | "sheet_opened" | "menu_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "display_changed" | "target_visible" | "scroll_changed";
+/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. tab_opened and tab_closed confirm a selected tab was added or removed in the same browser window. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction. receiver_changed: the bound control or its linked output changed. expect_matched: the requested check became true after dispatch. */
+export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "tab_opened" | "tab_closed" | "sheet_opened" | "menu_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "display_changed" | "target_visible" | "scroll_changed" | "receiver_changed" | "expect_matched";
 
 /** What a pointer step landed on, read just before it pressed. */
 export type Hit = {
@@ -594,7 +596,20 @@ export type LookCrop = {
   crop: Ref;
 };
 
+export type DeliveryRoute = "dom" | "ax_value" | "ax_action" | "foreground_only" | "read";
+
+export type VisualHint = {
+  ref: Ref;
+  mark?: number;
+  label?: string;
+  untrusted: boolean;
+};
+
 export type LookInput = {
+  /** Use a previous revision of this exact look for a delta when smaller. */
+  since_revision?: string;
+  /** Untrusted native label hints or a masked picture numbered by current ref. */
+  visual?: "labels" | "marks";
   target?: TargetId;
   scope?: Ref;
   /** Mac only. Read an app menu without activating it. The target must be that app's current window. Use [] for menu bar labels. */
@@ -609,6 +624,8 @@ export type LookInput = {
 };
 
 export type RunInput = {
+  /** Require verified background delivery for every step. No foreground fallback. */
+  background_only?: boolean;
   steps: Step[];
   /** Describe the actual change in one short sentence */
   intent: string;
@@ -708,6 +725,8 @@ export type ControlTarget = {
 };
 
 export type PreviewStep = {
+  receiver_id?: string;
+  route?: DeliveryRoute;
   i: number;
   resolved: "now" | "late";
   tier: PreviewTier;
@@ -740,6 +759,7 @@ export type Near = {
 };
 
 export type StepResult = {
+  route?: DeliveryRoute;
   i: number;
   status: StepStatus;
   effect?: Effect;
@@ -774,6 +794,11 @@ export type ImageMeta = {
 };
 
 export type LookResult = {
+  revision?: string;
+  base_revision?: string;
+  view?: "full" | "delta";
+  omissions?: string[];
+  visual_hints?: VisualHint[];
   generation: number;
   binding: Binding;
   outline: string;
@@ -791,6 +816,7 @@ export type LookResult = {
 };
 
 export type PreviewResult = {
+  background_only?: boolean;
   generation: number;
   binding: Binding;
   steps: PreviewStep[];
@@ -812,6 +838,7 @@ export type RunResult = {
 };
 
 export type LookCommand = {
+  revision_scope?: string;
   id: string;
   kind: "look";
   input: LookInput;
@@ -820,6 +847,7 @@ export type LookCommand = {
 };
 
 export type PreviewCommand = {
+  routes?: boolean;
   id: string;
   kind: "preview";
   plan: RunInput;
@@ -828,6 +856,9 @@ export type PreviewCommand = {
 };
 
 export type RunCommand = {
+  /** Hub plan deadline, converted to a monotonic budget on receipt. */
+  run_deadline_ms?: number;
+  receivers?: string[];
   id: string;
   kind: "run";
   plan_id: string;
@@ -896,6 +927,7 @@ export type ExecutorResult = {
 
 /** Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step (what, and why it asks), so the plan reads waiting, with that as its asking, until the next step starts. On the Mac a submit key such as Enter is classified when the step runs, by what has focus, so a decision.request can come for a key step too. session.state says what the session bar shows (state, started_at, agent_windows, and by: who ended it); desktop.parked says Foveo tucked a window the session opened away, or brought it back (window, how). */
 export type ExecutorEvent = {
+  route?: DeliveryRoute;
   kind: "step.started" | "step.finished" | "plan.paused" | "plan.resumed" | "step.asking" | "human.took_over" | "decision.request" | "step.answered" | "targets" | "session.state" | "desktop.parked";
   /** Return on decide so a delayed reply cannot answer a new question about the same step. */
   question_id?: string;

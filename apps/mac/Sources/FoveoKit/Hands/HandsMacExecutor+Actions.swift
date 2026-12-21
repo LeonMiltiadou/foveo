@@ -148,9 +148,23 @@ extension HandsMacExecutor {
                 node = fresh
             }
             if actions(node.element).contains(kAXPressAction as String) {
-                let before = HandsObserved.read(pid: bound.pid, window: bound.window)
                 let menuItem = node.role == "menuitem" && !web
-                let control = web || menuItem ? nil : HandsObserved.ControlState.read(node.element)
+                let before = menuItem ? HandsObserved.read(pid: bound.pid, window: bound.window) : nil
+                let control = menuItem ? nil : HandsObserved.ControlState.read(node.element)
+                func linkedStatus() -> AXUIElement? {
+                    guard !web, let links = HandsAX.attribute(node.element, "AXLinkedUIElements") as? [AXUIElement],
+                          links.count == 1, let candidate = links.first, owns(candidate, in: bound),
+                          let item = HandsAX.node(candidate), !item.secure else { return nil }
+                    if item.axRole == "AXStaticText" { return candidate }
+                    if item.children.count == 1, let child = item.children.first, owns(child, in: bound),
+                       let inner = HandsAX.node(child), !inner.secure, inner.axRole == "AXStaticText" {
+                        return child
+                    }
+                    return nil
+                }
+                let status = linkedStatus()
+                let prior = status.flatMap { HandsAX.node($0)?.valueText }
+                let sheets = HandsWindows.sheetElements(of: bound.window)
                 let hit = !web || pageHit(node, bound: bound, system: false)
                 let input = gate.inputStamp
                 if let failure = checkApproval() { return failure }
@@ -168,6 +182,11 @@ extension HandsMacExecutor {
                 if ["checkbox", "switch"].contains(node.role), web || node.checked != nil {
                     return changeChoice(node, to: node.checked.map { !$0 }, in: bound, settle: settle, quiet: settleTime, checkApproval: checkApproval)
                 }
+                // Read the same object once more after approval and subscription.
+                guard let current = HandsAX.node(node.element), current.fingerprint == node.fingerprint,
+                      !current.secure, !current.refuses, gate.isRunning, gate.observe().pauses == pauses else {
+                    return Outcome(status: "failed", stop: "target_changed")
+                }
                 let pressed = axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString))
                 settle.wait(quiet: settleTime)
                 // A button that takes itself away (New Board, a sheet's Done) can report the press as failed
@@ -176,18 +195,35 @@ extension HandsMacExecutor {
                 // Accessibility notification alone is not proof.
                 // A web view replacing its button on a timer proves nothing
                 // about the press. Look for an independently observable change.
-                if menuItem {
+                if let before {
                     guard pressed || HandsAX.isGone(node.element) || settle.changed else {
                         return Outcome(status: "failed", stop: "step_failed")
                     }
                     let after = HandsObserved.read(pid: bound.pid, window: bound.window)
                     return Outcome.read(HandsObserved.menuEvidence(before: before, after: after), otherwise: "unverified")
                 }
-                let gone = HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element))
-                let direct = control?.change(on: node.element)
-                let evidence = gone ? "element_gone" : direct ?? HandsObserved.evidence(
-                    before: before, after: HandsObserved.read(pid: bound.pid, window: bound.window),
-                    includeFocus: !web || node.role != "button")
+                let busyPattern = #"(…|\.\.\.|\b(saving|loading|pending)\b)"#
+                let errorPattern = #"\b(error|failed|failure)\b"#
+                var sawBusy = false
+                func readReceiver() -> String? {
+                    if HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element)) { return "element_gone" }
+                    if let direct = control?.change(on: node.element) { return direct }
+                    if let status, let prior, let current = linkedStatus(), CFEqual(status, current),
+                       let next = HandsAX.node(current)?.valueText, !next.isEmpty {
+                        let busy = next.range(of: busyPattern, options: [.regularExpression, .caseInsensitive]) != nil
+                        if busy, next != prior { sawBusy = true }
+                        if (next != prior || sawBusy), !busy,
+                           next.range(of: errorPattern, options: [.regularExpression, .caseInsensitive]) == nil {
+                            return "display_changed"
+                        }
+                    }
+                    let opened = HandsWindows.sheetElements(of: bound.window).contains { candidate in
+                        !sheets.contains { CFEqual(candidate, $0) }
+                    }
+                    return opened ? "sheet_opened" : nil
+                }
+                // An explicit check has its own receiver, pinned by run before dispatch.
+                let evidence = step["expect"] != nil || Self.opensMenu(step, node) ? readReceiver() : settle.reconcile(readReceiver)
                 guard pressed || evidence != nil || settle.changed else { return Outcome(status: "failed", stop: "step_failed") }
                 if let panel = bound.panel, CFEqual(panel.save, node.element) || CFEqual(panel.cancel, node.element) {
                     if CFEqual(panel.cancel, node.element), panel.dismissed(bound) {
@@ -493,22 +529,29 @@ extension HandsMacExecutor {
             focused.focus = node.element
             return focused
         case "wait":
-            let limit = Double(min(step["ms"] as? Int ?? 10_000, 10_000)) / 1000
-            let end = Date().addingTimeInterval(limit)
+            if settle.expired { return Outcome(status: "not_run", stop: "timeout") }
+            let limit = min(Double(min(step["ms"] as? Int ?? 10_000, 10_000)) / 1000, settle.remaining)
+            let end = ProcessInfo.processInfo.systemUptime + limit
             let until = step["until"] as? JSONObject, gone = step["gone"] as? JSONObject
-            while Date() < end {
+            while ProcessInfo.processInfo.systemUptime < end {
                 guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
-                if let until, presence(until, bound) == .present { return Outcome() }
-                if let gone, presence(gone, bound) == .absent { return Outcome() }
-                Thread.sleep(forTimeInterval: until == nil && gone == nil ? 0.02 : 0.1)
+                if let until, presence(until, bound) == .present {
+                    return settle.expired ? Outcome(status: "not_run", stop: "timeout") : Outcome()
+                }
+                if let gone, presence(gone, bound) == .absent {
+                    return settle.expired ? Outcome(status: "not_run", stop: "timeout") : Outcome()
+                }
+                let left = end - ProcessInfo.processInfo.systemUptime
+                Thread.sleep(forTimeInterval: max(0, min(until == nil && gone == nil ? 0.02 : 0.1, left)))
             }
+            if settle.expired { return Outcome(status: "not_run", stop: "timeout") }
             // A wait and a check act on nothing: ok says it held, and there is no effect to report.
             return until == nil && gone == nil ? Outcome() : Outcome(status: "failed", stop: "wait_timeout")
         case "assert":
-            let checked = checking(step["expect"] as? JSONObject ?? [:], node: node, bound: bound)
+            let checked = checking(step["expect"] as? JSONObject ?? [:], node: node, bound: bound, expires: settle.planEnd)
+            if checked.interrupted { return Outcome(status: "not_run", interrupted: true) }
+            if settle.expired { return Outcome(status: "not_run", stop: "timeout") }
             if let failed = checked.failed {
-                // A Pause or Stop while it was still false: not a failed check.
-                if checked.interrupted { return Outcome(status: "not_run", interrupted: true) }
                 return Outcome(status: "failed", stop: "assert_failed", detail: failed)
             }
             return Outcome()

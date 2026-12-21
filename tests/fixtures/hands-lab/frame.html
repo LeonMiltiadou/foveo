@@ -10,7 +10,7 @@
 <main>
   <label>Question <input name="question" /></label>
   <label>Verification code <input name="code" autocomplete="one-time-code" value="{{CANARY}}" /></label>
-  <button type="button" id="ask">Ask</button>
+  <button type="button" id="ask" aria-controls="answer">Ask</button>
   <p id="answer" role="status"></p>
 </main>
 <script>

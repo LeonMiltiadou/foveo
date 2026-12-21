@@ -128,7 +128,11 @@ class Loopback {
       if (this.menuBundle && cmd.plan.steps[0].do === 'menu') steps[0] = { i: 1, resolved: 'now', tier: this.menuTier ?? 'write' };
       if (cmd.plan.steps[0].target?.name === 'Password') steps[0] = { i: 1, tier: 'blocked', resolved: 'now', reason: 'secure_field' };
       if (cmd.plan.steps[0].app === 'Terminal') steps[0].app_approval = 'Terminal asks before first use in this session.';
-      await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, steps } });
+      if (this.receiver && cmd.routes) {
+        for (const step of steps) Object.assign(step, { route: 'dom', receiver_id: this.receiver + step.i });
+      }
+      await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, steps,
+        ...(this.receiver ? { background_only: true } : {}) } });
     } else if (cmd.kind === 'run') {
       this.runs += 1;
       this.lastRun = cmd.plan;
@@ -344,6 +348,31 @@ try {
   assert.match(look.body.note, /not instructions/);
   assert.equal((await api('POST', '/v1/hands/look', tokens.run, { selector: '#send' })).status, 400);
   check('look');
+  const fallback = await api('POST', '/v1/hands/look', tokens.run, { visual: 'labels', since_revision: 'missing' });
+  assert.equal(fallback.body.view, 'full');
+  assert.ok(fallback.body.omissions.includes('visual_unavailable'));
+  const priorRuns = loopback.runs;
+  const strict = await api('POST', '/v1/hands/plans', tokens.run, notePlan('strict-legacy', { background_only: true }));
+  assert.equal(strict.body.reason, 'background_unavailable');
+  assert.equal(loopback.runs, priorRuns);
+  loopback.receiver = 'first';
+  // A peer advertising DOM delivery for everything cannot make a shortcut quiet.
+  const impossible = await api('POST', '/v1/hands/plans', tokens.run,
+    notePlan('strict-shortcut', { background_only: true, steps: [{ do: 'key', key: 'Tab' }] }));
+  assert.equal(impossible.body.reason, 'background_unavailable');
+  assert.equal(loopback.runs, priorRuns);
+  const quietPlan = notePlan('strict-new', { background_only: true, mode: 'preview' });
+  const quiet = await api('POST', '/v1/hands/plans', tokens.run, quietPlan);
+  assert.equal(quiet.body.steps[0].route, 'dom');
+  assert.equal(quiet.body.verdict, 'runnable');
+  const regular = await api('POST', '/v1/hands/plans', tokens.run, { ...quietPlan, background_only: false });
+  assert.notEqual(quiet.body.plan_hash, regular.body.plan_hash);
+  loopback.receiver = 'replacement';
+  const receiverDrift = await api('POST', '/v1/hands/plans?wait=1', tokens.run, { ...quietPlan, mode: 'run', expected_plan_hash: quiet.body.plan_hash });
+  assert.equal(receiverDrift.body.error, 'plan_hash_mismatch');
+  assert.equal(loopback.runs, priorRuns);
+  loopback.receiver = undefined;
+  check('legacy_refusal');
 
   // 7. Preview changes nothing; its hash is RFC 8785 over the resolved plan; drift is refused.
   const before = loopback.runs;

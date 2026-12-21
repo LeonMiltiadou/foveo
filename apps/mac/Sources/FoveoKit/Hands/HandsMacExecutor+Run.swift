@@ -18,6 +18,18 @@ extension HandsMacExecutor {
             return out
         }
 
+        let strict = plan["background_only"] as? Bool == true
+        let expires = (command["run_deadline_ms"] as? Int).map {
+            ProcessInfo.processInfo.systemUptime + (Double($0) / 1000 - Date().timeIntervalSince1970)
+        } ?? .infinity
+        let approvedReceivers = command["receivers"] as? [String]
+        if strict {
+            guard let approvedReceivers, approvedReceivers.count == steps.count, !approvedReceivers.contains(""),
+                  steps.allSatisfy({ ["wait", "assert", "fill", "press", "toggle"].contains($0.string("do")) }),
+                  command["binding"] != nil, !Self.startsUnbound(plan) else {
+                return finish("denied", "background_unavailable")
+            }
+        }
         // The gate first, with any Stop or Pause that arrived early, so nothing comes forward after a Stop.
         mailbox.reset()
         scopedQuestions = command["decision_timeout_ms"] != nil
@@ -49,19 +61,20 @@ extension HandsMacExecutor {
         var cursor = 0
         var stop: (status: String, reason: String, detail: String?, candidates: [String])?
         var blockedByMenu = false
-        var pausedAt: Date?
+        var pausedAt: TimeInterval?
         /// While paused: the pill offers Resume (said once), for at most nine minutes, then carrying on. False when
         /// the pause ran out and stopped the plan.
         func holdWhilePaused() -> Bool {
             while gate.isPaused {
                 if pausedAt == nil {
-                    pausedAt = Date()
+                    pausedAt = ProcessInfo.processInfo.systemUptime
                     paused(byYou: gate.current == .pausedByYou)
                 }
                 Thread.sleep(forTimeInterval: 0.03)
-                if let since = pausedAt, Date().timeIntervalSince(since) > 9 * 60 {
+                if let since = pausedAt, ProcessInfo.processInfo.systemUptime >= min(since + 9 * 60, expires) {
+                    let timedOut = ProcessInfo.processInfo.systemUptime >= expires
                     gate.stop(byYou: false, .agent)
-                    stop = ("stopped", "pause_timeout", nil, [])
+                    stop = ("stopped", timedOut ? "timeout" : "pause_timeout", nil, [])
                     return false
                 }
             }
@@ -91,13 +104,21 @@ extension HandsMacExecutor {
         stateLock.withLock {
             if ends == planEnds {
                 sessionWork = nil
-                mayReturn = (tapOn || labWindowFocus) && !gate.recentInput && gate.inputStamp == initialInput
+                mayReturn = !strict && (tapOn || labWindowFocus) && !gate.recentInput && gate.inputStamp == initialInput
             }
         }
         defer { takeover.stop() }
 
         func complete(_ reply: JSONObject) -> JSONObject {
-            finishFocus(reply, handback: handback, initialPauses: initialPauses, initialInput: initialInput)
+            if strict {
+                var out = reply
+                let unchanged = initialWindow.map(isFront) == true
+                out["returned"] = unchanged
+                if unchanged { out["return_reason"] = nil }
+                else { out["return_reason"] = "The foreground changed. Foveo left it alone." }
+                return out
+            }
+            return finishFocus(reply, handback: handback, initialPauses: initialPauses, initialInput: initialInput)
         }
 
         var bound: Bound?
@@ -107,7 +128,7 @@ extension HandsMacExecutor {
                 // A hidden window has no current geometry to check. Never unpark
                 // or switch Spaces to investigate a stale picture.
                 let keyboardOnly = steps.allSatisfy { ["type", "key"].contains($0.string("do")) && $0["target"] == nil }
-                bound = try bind(plan["target"] as? String, bringForward: !usesPicture, keyboardOnly: keyboardOnly,
+                bound = try bind(plan["target"] as? String, bringForward: !strict && !usesPicture, keyboardOnly: keyboardOnly,
                                  allowed: { [gate] in gate.isRunning })
             }
             catch let failure as Failure {
@@ -119,6 +140,17 @@ extension HandsMacExecutor {
         if let approved = command["binding"] as? JSONObject {
             let window = approved["window"] as? Int
             if window != bound.map({ Int($0.id) }) { return complete(finish("error", "window_changed")) }
+        }
+        if strict {
+            guard (tapOn || labWindowFocus), let initialWindow, let bound,
+                  (!initialWindow.same(as: ReturnWindow(bound)) || steps.allSatisfy({ ["wait", "assert"].contains($0.string("do")) })),
+                  isFront(initialWindow),
+                  let previewSteps = try preview(plan, routes: true)["steps"] as? [JSONObject],
+                  previewSteps.map({ $0.string("receiver_id") }) == approvedReceivers else {
+                return complete(finish("denied", "background_unavailable"))
+            }
+            gate.setScrollZones(scrollZones(bound))
+            gate.backgroundWork(in: bound.pid)
         }
         let startWindow = bound?.id
         let approved = command["binding"] as? JSONObject
@@ -164,7 +196,7 @@ extension HandsMacExecutor {
             break
         }
 
-        if stop == nil, let bound {
+        if !strict, stop == nil, let bound {
             noteUse(bound)
             // Avoid a tiler reflow during pointer work.
             if gate.isRunning, !steps.contains(where: Self.usesCoordinates) { tidyDesktop(keep: bound) }
@@ -176,7 +208,7 @@ extension HandsMacExecutor {
         }
         var settle = bound.map { HandsSettle(pid: $0.pid) }
         if !gate.isPaused { acting(intent, "Getting ready", 1, of: steps.count) }
-        let before = plan.string("finish") == "diff" ? bound.map { outline($0, maxChars: 6000).text } ?? "" : ""
+        let before = plan.string("finish") == "diff" ? bound.flatMap { HandsRevision(outline($0), scope: "finish") } : nil
 
         /// Where the plan stopped, for a compact failure context: the control, the ref it named, and what was near.
         var stopNode: HandsNode?
@@ -209,6 +241,10 @@ extension HandsMacExecutor {
         while stop == nil, cursor < steps.count {
             guard holdWhilePaused() else { break }
             if gate.isStopped { break }
+            guard ProcessInfo.processInfo.systemUptime < expires else {
+                stop = ("stopped", "timeout", nil, [])
+                break
+            }
             let index = cursor
             let n = index + 1
             let step = steps[index]
@@ -258,7 +294,7 @@ extension HandsMacExecutor {
             }
             // A new plan may deliberately switch away from a different app.
             // Never chase focus after a pause, approval or human switch.
-            if index == firstAction, !attemptedSwitch, let bound,
+            if !strict, index == firstAction, !attemptedSwitch, let bound,
                bound.panel == nil, !hasFinderEditor(bound),
                let source = initialWindow, !source.same(as: ReturnWindow(bound)),
                source.pid == bound.pid || plan.string("target") == "window:\(bound.id)",
@@ -573,11 +609,14 @@ extension HandsMacExecutor {
             }
 
             // A scroll over what this step acts in is the person taking over; one in another app is not.
+            let method = bound.map { delivery(step, node: node, in: $0) } ?? .foreground
+            if strict, method.receiver.isEmpty || approvedReceivers?[index] != method.receiver || initialWindow.map(isFront) != true {
+                stop = ("stopped", "background_unavailable", nil, [])
+                break
+            }
             if let bound {
                 gate.setScrollZones(scrollZones(bound))
-                let directSelection = verb == "select" && node?.axRole != "AXPopUpButton" && !Self.webBrowsers.contains(bound.bundle)
-                    && node.map { item in Self.onOwner(bound.pid) { !Self.inWebArea(item.element) } } == true
-                let background = directSelection || ["wait", "assert", "press", "toggle", "scroll", "fill"].contains(verb)
+                let background = method.route != "foreground_only"
                 gate.backgroundWork(in: background ? bound.pid : nil)
                 // A background step can finish while the person works elsewhere. Do not follow it
                 // with pointer, focus or keyboard work until they explicitly give the Mac back.
@@ -626,6 +665,13 @@ extension HandsMacExecutor {
             let dispatchInput = gate.inputStamp
             let dispatchPauses = gate.observe().pauses
             let checkApproval: () -> Outcome? = { [gate, bound] in
+                guard ProcessInfo.processInfo.systemUptime < expires else { return Outcome(status: "not_run", stop: "timeout") }
+                if strict {
+                    guard let bound, initialWindow.map(self.isFront) == true, gate.isRunning,
+                          self.delivery(step, node: node, in: bound).receiver == method.receiver else {
+                        return Outcome(status: "not_run", stop: "background_unavailable")
+                    }
+                }
                 guard !stamps.isEmpty else { return nil }
                 func interrupted() -> Bool {
                     let state = gate.observe()
@@ -650,6 +696,12 @@ extension HandsMacExecutor {
                 stop = ("stopped", reason, failure.detail, [])
                 break
             }
+            if let bound, let settle {
+                Self.onOwner(bound.pid) {
+                    settle.begin(target: node?.element, window: bound.window,
+                                 long: verb == "press" && node?.role == "button", expires: expires, active: { [gate] in gate.isRunning })
+                }
+            }
             // An exact inline check can observe a delayed effect after the
             // initial settle. Pin the field and require a transition, so an
             // already-true assertion can never turn dispatch into proof.
@@ -661,13 +713,12 @@ extension HandsMacExecutor {
                       let old = field.valueText, !HandsText.same(old, wanted) else { return nil }
                 return (field.element, field.fingerprint)
             }()
-            let started = Date()
+            let started = ProcessInfo.processInfo.systemUptime
             gate.acting.value = 1
             gate.pointerInFlight.value = pointer ? 1 : 0
             let sheetsBefore = bound.map(modalCount) ?? 0
             // The app's windows before the step, so a window it brings up after closing a dialog is known as new.
             let windowsBefore = bound.map { current in Set(HandsWindows.list().filter { $0.pid == current.pid }.map(\.id)) } ?? []
-            if let bound, let settle { Self.onOwner(bound.pid) { settle.begin() } }
             if let bound { menuWatch.noteStep(window: bound.id) }
             let menusBefore = Self.opensMenu(step, node) ? bound.map { current in
                 Self.onOwner(current.pid) { visibleMenuCandidates(current) }
@@ -680,7 +731,19 @@ extension HandsMacExecutor {
             }
             var outcome: Outcome
             var rebound: Bound??
-            if verb == "open" {
+            if strict {
+                if let current = bound, let settle {
+                    if method.route == "read", verb == "wait" || verb == "assert" {
+                        outcome = perform(step, node: node, destination: nil, bound: current, settle: settle, checkApproval: checkApproval)
+                    } else {
+                        outcome = Self.onOwner(current.pid) {
+                            quietWrite(step, node: node, in: current, receiver: method.receiver, settle: settle, checkApproval: checkApproval)
+                        }
+                    }
+                } else {
+                    outcome = Outcome(status: "not_run", stop: "background_unavailable")
+                }
+            } else if verb == "open" {
                 let opened = open(step, app: step["app"] != nil ? opening : nil, checkApproval: checkApproval)
                 outcome = opened.outcome
                 rebound = opened.window
@@ -705,10 +768,13 @@ extension HandsMacExecutor {
                                 checkApproval: checkApproval, approvedButton: approvedButton)
                     }
             } else {
-                outcome = pause(ms: step["ms"] as? Int ?? 0)
+                outcome = pause(ms: step["ms"] as? Int ?? 0, expires: expires)
             }
             gate.acting.value = 0
             gate.pointerInFlight.value = 0
+            if strict, initialWindow.map(isFront) != true {
+                outcome = Outcome(status: "failed", effect: "unverified", stop: "foreground_changed")
+            }
             // A check or a wait acts on nothing: one a Pause cut short runs again from the start once the plan
             // runs (a Stop ends it at the top of the loop), never counted as done.
             if outcome.interrupted, outcome.status == "not_run", gate.isPaused { continue }
@@ -738,7 +804,7 @@ extension HandsMacExecutor {
                     outcome = Outcome(effect: "confirmed", evidence: "window_closed")
                 }
             }
-            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
             if !gate.isRunning, outcome.status == "ok" || outcome.interrupted {
                 // The person took over while this step was under way: its effect is honestly unknown.
                 outcome.status = "unknown"
@@ -787,12 +853,13 @@ extension HandsMacExecutor {
                     approvedSize = nil
                     layout = observed[next.id]?.matching(next)?.size ?? windowFrame(next)?.size
                     planImage = nil // A replacement window cannot inherit the original picture.
-                    if gate.isRunning { tidyDesktop(keep: next) }
+                    if !strict, gate.isRunning { tidyDesktop(keep: next) }
                 }
                 keyboard.focusIntent = nil
                 keyboard.planSelection = nil
             }
             var entry: JSONObject = ["i": n, "status": outcome.status, "ms": ms]
+            if approvedReceivers != nil { entry["route"] = method.route }
             if let refNow { entry["ref_now"] = refNow }
             if let effect = outcome.effect { entry["effect"] = effect }
             if outcome.effect == "confirmed", let evidence = outcome.evidence { entry["evidence"] = evidence }
@@ -841,7 +908,7 @@ extension HandsMacExecutor {
                 let checkNode = node ?? (verb == "type" ? outcome.focus.flatMap { focus in
                     bound.flatMap { current in Self.onOwner(current.pid) { owns(focus, in: current) ? HandsAX.node(focus) : nil } }
                 } : nil)
-                var checked = bound.map { checking(expect, node: checkNode, bound: $0) } ?? ("There is no window to check.", false)
+                var checked = bound.map { checking(expect, node: checkNode, bound: $0, expires: expires) } ?? ("There is no window to check.", false)
                 // A pause while the check was still false is not its answer: wait for Resume and check again (the
                 // step is not repeated). A Stop ends the plan as stopped, never as a failed check.
                 while checked.failed != nil, checked.interrupted, let current = bound {
@@ -849,14 +916,15 @@ extension HandsMacExecutor {
                     guard holdWhilePaused() else { break }
                     // Only a running plan reads again: stopped (or anything else) ends here.
                     guard gate.isRunning else { break }
-                    checked = checking(expect, node: checkNode, bound: current)
+                    checked = checking(expect, node: checkNode, bound: current, expires: expires)
                 }
                 if gate.isStopped || stop != nil { break }
                 let failed = checked.failed
                 if let failed {
+                    let timedOut = ProcessInfo.processInfo.systemUptime >= expires
                     results[index]["status"] = "failed"
-                    results[index]["reason"] = "expect_failed"
-                    stop = ("stopped", "expect_failed", failed, [])
+                    results[index]["reason"] = timedOut ? "timeout" : "expect_failed"
+                    stop = ("stopped", timedOut ? "timeout" : "expect_failed", timedOut ? nil : failed, [])
                     stopNode = node
                     break
                 }
@@ -872,6 +940,10 @@ extension HandsMacExecutor {
                     results[index]["evidence"] = "value_changed"
                     unverified.removeAll { $0 == n }
                 }
+            }
+            if strict && unverified.contains(n) {
+                stop = ("unconfirmed", "effect_unconfirmed", nil, [])
+                break
             }
             if step["expect"] == nil, rebound == nil, let bound, modalCount(bound) > sheetsBefore {
                 stop = ("stopped", "dialog", nil, [])
@@ -893,6 +965,8 @@ extension HandsMacExecutor {
             final = (stop.status, stop.reason)
         } else if !unverified.isEmpty {
             final = ("unconfirmed", "effect_unconfirmed")
+        } else if ProcessInfo.processInfo.systemUptime >= expires {
+            final = ("stopped", "timeout")
         } else {
             final = ("done", "")
         }

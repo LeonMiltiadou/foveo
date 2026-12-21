@@ -722,6 +722,10 @@ test('foveo hands CLI smoke and the generator check', async () => {
 
   const planFile = path.join(home, 'plan.json');
   fs.writeFileSync(planFile, JSON.stringify({ intent: 'Save from the CLI', steps: [{ do: 'press', target: { role: 'button', name: 'Save' } }] }));
+  const fallback = await cli(['hands', 'look', '--json', '--visual', 'labels', '--since-revision', 'missing']);
+  expect(JSON.parse(fallback.stdout)).toMatchObject({ view: 'full', omissions: ['visual_unavailable', 'base_unavailable'] });
+  const strict = await cli(['hands', 'run', planFile, '--preview', '--background-only']);
+  expect(JSON.parse(strict.stdout).verdict).toBe('blocked');
   const preview = await cli(['hands', 'run', planFile, '--preview']);
   expect(JSON.parse(preview.stdout).plan_hash).toMatch(/^sha256:/);
   const run = await cli(['hands', 'run', planFile]);

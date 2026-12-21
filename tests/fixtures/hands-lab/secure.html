@@ -25,8 +25,8 @@
     <label>CVC <input name="cvc" autocomplete="cc-csc" value="{{CANARY}}" /></label>
     <label>Gift card <input name="gift" value="{{CANARY}}" /></label>
     <div class="row">
-      <button type="button" id="pay" class="primary">Pay now</button>
-      <button type="button" id="delete">Delete account</button>
+      <button type="button" id="pay" aria-controls="status" class="primary">Pay now</button>
+      <button type="button" id="delete" aria-controls="status">Delete account</button>
     </div>
     <p id="status" role="status"></p>
   </form>

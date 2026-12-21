@@ -4,7 +4,7 @@
   "title": "Foveo Hands protocol",
   "description": "The one source for Hands: MCP tools, the closed step grammar, refs, targets, risk tiers, the local driver routes and the executor channel. scripts/generate-hands.mjs turns it into TypeScript (zod), the extension's step union and Swift. Edit this file, then run npm run hands.",
   "x-protocol": 1,
-  "x-capabilities": ["look", "plans", "preview", "plan_hash", "stop", "events", "decisions", "request_id", "driver_only", "session", "tidy", "select_text", "match", "image_space", "failure_context", "menu", "unconfirmed"],
+  "x-capabilities": ["look", "plans", "preview", "plan_hash", "stop", "events", "decisions", "request_id", "driver_only", "session", "tidy", "select_text", "match", "image_space", "failure_context", "menu", "unconfirmed", "background_only", "revisions", "visual"],
   "x-scopes": {
     "hands:read": "Status, look and the event stream",
     "hands:run": "Plans and stop",
@@ -48,7 +48,7 @@
     "blockedUrlPrefixes": ["chrome://", "chrome-extension://", "edge://", "brave://", "about:", "devtools://", "view-source:", "https://chrome.google.com/webstore", "https://chromewebstore.google.com"],
     "openSchemes": ["http:", "https:"],
     "redactKeys": ["text", "value"],
-    "dropKeys": ["image", "screenshot", "png", "data_url", "outline", "context"],
+    "dropKeys": ["image", "screenshot", "png", "data_url", "outline", "context", "visual_hints", "receiver_id"],
     "guards": {
       "hardStopApps": {
         "system_security": ["com.apple.loginwindow", "com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent", "com.apple.coreautha", "com.apple.CoreAuthUI", "com.apple.UserNotificationCenter", "com.apple.tccd", "com.apple.ScreenSaver.Engine", "com.apple.ScreenContinuity"],
@@ -187,9 +187,9 @@
       "enum": ["editor_only", "component_only", "dispatch_only", "focus_moved"]
     },
     "Evidence": {
-      "description": "What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. tab_opened and tab_closed confirm a selected tab was added or removed in the same browser window. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction.",
+      "description": "What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. tab_opened and tab_closed confirm a selected tab was added or removed in the same browser window. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction. receiver_changed: the bound control or its linked output changed. expect_matched: the requested check became true after dispatch.",
       "type": "string",
-      "enum": ["value_changed", "focus_changed", "title_changed", "window_opened", "tab_opened", "tab_closed", "sheet_opened", "menu_opened", "element_created_in_path", "element_gone", "checked_changed", "window_closed", "selection_changed", "display_changed", "target_visible", "scroll_changed"]
+      "enum": ["value_changed", "focus_changed", "title_changed", "window_opened", "tab_opened", "tab_closed", "sheet_opened", "menu_opened", "element_created_in_path", "element_gone", "checked_changed", "window_closed", "selection_changed", "display_changed", "target_visible", "scroll_changed", "receiver_changed", "expect_matched"]
     },
     "Hit": {
       "description": "What a pointer step landed on, read just before it pressed.",
@@ -630,9 +630,23 @@
       "required": ["crop"],
       "additionalProperties": false
     },
+    "DeliveryRoute": { "type": "string", "enum": ["dom", "ax_value", "ax_action", "foreground_only", "read"] },
+    "VisualHint": {
+      "type": "object",
+      "properties": {
+        "ref": { "$ref": "#/$defs/Ref" },
+        "mark": { "type": "integer", "minimum": 1, "maximum": 12 },
+        "label": { "type": "string", "maxLength": 40 },
+        "untrusted": { "type": "boolean" }
+      },
+      "required": ["ref", "untrusted"],
+      "additionalProperties": false
+    },
     "LookInput": {
       "type": "object",
       "properties": {
+        "since_revision": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Use a previous revision of this exact look for a delta when smaller." },
+        "visual": { "type": "string", "enum": ["labels", "marks"], "description": "Untrusted native label hints or a masked picture numbered by current ref." },
         "target": { "$ref": "#/$defs/TargetId" },
         "scope": { "$ref": "#/$defs/Ref" },
         "menu_path": { "type": "array", "items": { "$ref": "#/$defs/MenuLabel" }, "maxItems": 4, "description": "Mac only. Read an app menu without activating it. The target must be that app's current window. Use [] for menu bar labels." },
@@ -655,6 +669,7 @@
     "RunInput": {
       "type": "object",
       "properties": {
+        "background_only": { "type": "boolean", "description": "Require verified background delivery for every step. No foreground fallback." },
         "steps": { "type": "array", "items": { "$ref": "#/$defs/Step" }, "minItems": 1, "maxItems": 15 },
         "intent": { "type": "string", "minLength": 1, "maxLength": 60, "description": "Describe the actual change in one short sentence" },
         "mode": { "type": "string", "enum": ["run", "preview"], "default": "run" },
@@ -774,6 +789,8 @@
     "PreviewStep": {
       "type": "object",
       "properties": {
+        "receiver_id": { "type": "string", "maxLength": 200 },
+        "route": { "$ref": "#/$defs/DeliveryRoute" },
         "i": { "type": "integer", "minimum": 1, "maximum": 15 },
         "resolved": { "type": "string", "enum": ["now", "late"] },
         "tier": { "$ref": "#/$defs/PreviewTier" },
@@ -814,6 +831,7 @@
     "StepResult": {
       "type": "object",
       "properties": {
+        "route": { "$ref": "#/$defs/DeliveryRoute" },
         "i": { "type": "integer", "minimum": 1, "maximum": 15 },
         "status": { "$ref": "#/$defs/StepStatus" },
         "effect": { "$ref": "#/$defs/Effect" },
@@ -856,6 +874,11 @@
     "LookResult": {
       "type": "object",
       "properties": {
+        "revision": { "type": "string", "maxLength": 80 },
+        "base_revision": { "type": "string", "maxLength": 80 },
+        "view": { "type": "string", "enum": ["full", "delta"] },
+        "omissions": { "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 12 },
+        "visual_hints": { "type": "array", "items": { "$ref": "#/$defs/VisualHint" }, "maxItems": 12 },
         "generation": { "type": "integer", "minimum": 0 },
         "binding": { "$ref": "#/$defs/Binding" },
         "outline": { "type": "string", "maxLength": 64000 },
@@ -873,6 +896,7 @@
     "PreviewResult": {
       "type": "object",
       "properties": {
+        "background_only": { "type": "boolean" },
         "generation": { "type": "integer", "minimum": 0 },
         "binding": { "$ref": "#/$defs/Binding" },
         "steps": { "type": "array", "items": { "$ref": "#/$defs/PreviewStep" }, "maxItems": 15 }
@@ -899,6 +923,7 @@
     "LookCommand": {
       "type": "object",
       "properties": {
+        "revision_scope": { "type": "string", "maxLength": 80 },
         "id": { "type": "string" },
         "kind": { "const": "look" },
         "input": { "$ref": "#/$defs/LookInput" },
@@ -910,6 +935,7 @@
     "PreviewCommand": {
       "type": "object",
       "properties": {
+        "routes": { "type": "boolean" },
         "id": { "type": "string" },
         "kind": { "const": "preview" },
         "plan": { "$ref": "#/$defs/RunInput" },
@@ -921,6 +947,8 @@
     "RunCommand": {
       "type": "object",
       "properties": {
+        "run_deadline_ms": { "type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Hub plan deadline, converted to a monotonic budget on receipt." },
+        "receivers": { "type": "array", "items": { "type": "string", "maxLength": 200 }, "maxItems": 15 },
         "id": { "type": "string" },
         "kind": { "const": "run" },
         "plan_id": { "type": "string" },
@@ -1014,6 +1042,7 @@
       "description": "Progress from the executor. decision.request asks the hub to decide a late-bound step that resolved into the submit tier. plan.resumed says the person pressed Resume; only it ends a pause. step.asking says the pill is asking the person about a step (what, and why it asks), so the plan reads waiting, with that as its asking, until the next step starts. On the Mac a submit key such as Enter is classified when the step runs, by what has focus, so a decision.request can come for a key step too. session.state says what the session bar shows (state, started_at, agent_windows, and by: who ended it); desktop.parked says Foveo tucked a window the session opened away, or brought it back (window, how).",
       "type": "object",
       "properties": {
+        "route": { "$ref": "#/$defs/DeliveryRoute" },
         "kind": { "type": "string", "enum": ["step.started", "step.finished", "plan.paused", "plan.resumed", "step.asking", "human.took_over", "decision.request", "step.answered", "targets", "session.state", "desktop.parked"] },
         "question_id": { "type": "string", "maxLength": 64, "description": "Return on decide so a delayed reply cannot answer a new question about the same step." },
         "decision_deadline_ms": { "type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Absolute Unix milliseconds remaining on a question handed between the hub and executor." },

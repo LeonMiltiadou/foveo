@@ -236,3 +236,37 @@ test('a missing file suggests its numbered neighbours without pressing any of th
   expect(await page.locator('body').getAttribute('data-pressed')).toBeNull();
   await page.close();
 });
+
+test('duplicate removal survives finish diff and scoped revisions', async () => {
+  const page = await openLab(rig, 'form.html');
+  await page.evaluate(() => {
+    const group = document.createElement('form');
+    group.setAttribute('aria-label', 'Parcels');
+    group.innerHTML = '<button type="button">Parcel</button><button type="button">Parcel</button><button type="button">Drop one</button>';
+    group.lastElementChild!.setAttribute('aria-pressed', 'false');
+    group.lastElementChild!.addEventListener('click', () => {
+      group.firstElementChild!.remove();
+      group.lastElementChild!.setAttribute('aria-pressed', 'true');
+    });
+    document.querySelector('main')!.prepend(group);
+  });
+  const first = await tool(rig, 'hands_look');
+  const run = await tool(rig, 'hands_run', { intent: 'Drop one parcel', request_id: 'parcel',
+    steps: [{ do: 'press', target: { role: 'button', name: 'Drop one' } }] });
+  expect(run.json.context).toMatch(/Parcels[\s\S]*- .*"Parcel"/);
+  const delta = await tool(rig, 'hands_look', { since_revision: first.json.revision });
+  expect(delta.json).toMatchObject({ view: 'delta', base_revision: first.json.revision });
+  expect(delta.text).toMatch(/Parcels[\s\S]*- .*"Parcel"/);
+  expect(delta.text).toMatch(/~ .*"Drop one".* checked/);
+  await page.getByRole('form', { name: 'Parcels' }).evaluate(group => {
+    const button = document.createElement('button');
+    button.textContent = 'New parcel';
+    group.append(button);
+  });
+  const added = await tool(rig, 'hands_look', { since_revision: delta.json.revision });
+  expect(added.text).toMatch(/Parcels[\s\S]*\+ .*"New parcel"/);
+  const fallback = await tool(rig, 'hands_look', { since_revision: added.json.revision, find: 'Parcel' });
+  expect(fallback.json.view).toBe('full');
+  expect((await tool(rig, 'hands_look', { since_revision: first.json.revision })).json.view).toBe('full');
+  await page.close();
+});

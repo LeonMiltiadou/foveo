@@ -3,7 +3,7 @@
 // at a time and answers.
 
 import type { Expect, Near, Step, Target } from '../generated';
-import { act, clearSelection, controlsAt, inspect, opensOf, pollExpect, type ActArgs } from './actions';
+import { act, clearSelection, controlsAt, inspect, opensOf, quietReceiver, pollExpect, type ActArgs } from './actions';
 import { deepActive, fingerprint } from './dom';
 import { arm, humanSeq, interruptNow, post, watchPointerMoves } from './guard';
 import { byRef, currentGen, look, masks, watchCapture, rectForRef, refText, resolveTarget, type LookArgs } from './refs';
@@ -11,6 +11,7 @@ import { bracket, setActionHandler, setCapture, setPill, type PillState } from '
 
 export interface HandsPageApi {
   look: (args: LookArgs) => ReturnType<typeof look>;
+  receiver: (args: { step: Step; ref?: string }) => string | undefined;
   resolve: (args: { target: Target }) => ResolveOut;
   act: (args: ActArgs) => ReturnType<typeof act>;
   /** The controls a pointer gesture would press, to classify before it runs. */
@@ -21,8 +22,8 @@ export interface HandsPageApi {
   pointer: (args: { on: boolean }) => boolean;
   pill: (args: PillState) => boolean;
   /** Hides Foveo's UI for a screenshot; on, it returns what to black out, measured at that moment. */
-  capture: (args: { on: boolean }) => Promise<ReturnType<typeof masks> | true>;
-  masks: () => ReturnType<typeof masks>;
+  capture: (args: { on: boolean; refs?: string[] }) => Promise<ReturnType<typeof masks> | true>;
+  masks: (refs?: string[]) => ReturnType<typeof masks>;
   /** True in the one frame whose document has focus on something other than a child frame. */
   focused: () => boolean;
   interrupt: () => boolean;
@@ -38,6 +39,10 @@ export type ResolveOut =
 
 const api: HandsPageApi = {
   look,
+  receiver: ({ step, ref }) => {
+    const found = ref && byRef(ref);
+    return quietReceiver(step, found && found.ok ? found.el : undefined);
+  },
   resolve: ({ target }) => {
     const found = resolveTarget(target);
     if (!found.ok) {
@@ -73,12 +78,12 @@ const api: HandsPageApi = {
     if (state.mode !== 'running' && state.mode !== 'asking') bracket(null);
     return true;
   },
-  capture: async ({ on }) => {
+  capture: async ({ on, refs }) => {
     watchCapture(on);
     setCapture(on);
     // Two frames so the hidden pill and brackets are really off screen before the capture.
     await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-    return on ? masks() : true;
+    return on ? masks(refs) : true;
   },
   masks,
   focused: () => document.hasFocus() && !(deepActive() instanceof HTMLIFrameElement || deepActive() instanceof HTMLFrameElement),
