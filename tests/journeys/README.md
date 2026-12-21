@@ -39,3 +39,4 @@ These prompts are real end-to-end QA scripts designed for an AI agent to run aga
 | 13 | [Let an agent use a Mac app](13-hands-on-the-mac.md) | Turn Hands on in the Foveo window, grant Accessibility, rehearse on the sample form, take over mid-plan, and check that passwords, terminals and Foveo's own windows stay with you. |
 | 14 | [Keep the browser paired after an update](14-browser-update.md) | Upgrade the Mac Hub and unpacked extension with a persistent profile, send a new pin through MCP and check offline recovery, changed Hubs and revocation. |
 | 15 | [Correct an order draft](15-correct-a-draft.md) | Give an agent a goal across two tabs and independently check the exact draft, formatting and requests. |
+| 16 | [Pre-release Dia and Arc smoke](16-pre-release-dia-arc-smoke.md) | Check background tab privacy, page access and reset, then Connect and reload the extension. |
