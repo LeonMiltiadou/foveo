@@ -170,7 +170,17 @@ struct HandsObserved: Equatable {
         case .failed: out.sheets = nil
         }
         switch read(app, kAXWindowsAttribute) {
-        case .value(let windows): out.windows = (windows as? [AXUIElement])?.count ?? 0
+        case .value(let windows):
+            let list = windows as? [AXUIElement] ?? []
+            if pid == getpid() {
+                let overlays = HandsHUD.activeOverlayWindowIDs()
+                out.windows = list.filter { win in
+                    guard let id = HandsAX.windowID(win) else { return true }
+                    return !overlays.contains(id)
+                }.count
+            } else {
+                out.windows = list.count
+            }
         case .none: out.windows = 0
         case .failed: out.windows = nil
         }

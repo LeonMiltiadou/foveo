@@ -923,6 +923,7 @@ final class HandsHUD: HandsSessionPresenting {
             if ripple { rippleCount += 1 }
             let brackets = self.brackets ?? Self.panel(clickThrough: true)
             self.brackets = brackets
+            syncOverlayRegistry()
             brackets.contentView = NSHostingView(rootView: HandsBracketsView(ripple: rippleCount))
             brackets.setFrame(target.insetBy(dx: -6, dy: -6), display: true)
             brackets.orderFrontRegardless()
@@ -939,6 +940,7 @@ final class HandsHUD: HandsSessionPresenting {
         }
         let halo = self.halo ?? Self.panel(clickThrough: true, level: .floating)
         self.halo = halo
+        syncOverlayRegistry()
         if halo.contentView == nil {
             halo.contentView = NSHostingView(rootView: HandsHaloView())
         }
@@ -961,10 +963,10 @@ final class HandsHUD: HandsSessionPresenting {
         guard box.width > 1, box.height > 1 else { return }
         let panel = self.trailPanel ?? Self.panel(clickThrough: true, level: .statusBar)
         self.trailPanel = panel
+        syncOverlayRegistry()
         panel.contentView = NSHostingView(rootView: HandsTrailView(trail: trail, box: box))
         panel.setFrame(box, display: true)
         panel.orderFrontRegardless()
-        syncOverlayRegistry()
         trailHideWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
@@ -999,6 +1001,7 @@ final class HandsHUD: HandsSessionPresenting {
     private func place() {
         let pill = self.pill ?? Self.panel(clickThrough: false)
         self.pill = pill
+        syncOverlayRegistry()
         let wired = wiredActions()
         let view: HandsHostingView<HandsBarView>
         if let existing = pillView { view = existing } else {
