@@ -835,13 +835,18 @@ export async function act(args: ActArgs): Promise<ActOut> {
           }
           const initial = target.value;
           target.valueAsNumber = numeric;
-          if (target.value === initial) {
+          const expectedValue = target.value;
+          if (expectedValue === initial) {
             effect = 'confirmed';
             break;
           }
           acted = true;
           target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
           target.dispatchEvent(new Event('change', { bubbles: true }));
+          await watch.settle(pace);
+          if (!target.isConnected || target.value !== expectedValue) {
+            return { status: 'failed', stop: 'fill_unverified', acted: true, detail: 'The slider did not keep the requested value.' };
+          }
           effect = 'confirmed';
           evidence = 'value_changed';
           break;

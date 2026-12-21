@@ -83,7 +83,16 @@ extension HandsMacExecutor {
             if verb == "open" { return ["i": index + 1, "resolved": "now", "tier": openTier(step)] }
             guard Date() < readUntil else { return ["i": index + 1, "resolved": "late", "tier": "unknown"] }
             if verb == "menu" {
-                var entry: JSONObject = ["i": index + 1, "resolved": "late", "tier": "submit",
+                let lateTier: String = {
+                    if policy.string("approval") == "external" { return "submit" }
+                    let mode = effectiveTrustMode(trustMode)
+                    if mode == "promptless" { return "write" }
+                    if mode == "confirm_risky", let path = step["path"] as? [String] {
+                        return HandsRules.isRiskyMenu(path) ? "submit" : "write"
+                    }
+                    return "submit"
+                }()
+                var entry: JSONObject = ["i": index + 1, "resolved": "late", "tier": lateTier,
                                          "name": HandsAX.cap(HandsApplicationMenu.title(step))]
                 if let bound, !steps.prefix(index).contains(where: { $0.string("do") == "open" }) {
                     switch Self.onOwner(bound.pid, { HandsApplicationMenu.item(pid: bound.pid, step: step) }) {

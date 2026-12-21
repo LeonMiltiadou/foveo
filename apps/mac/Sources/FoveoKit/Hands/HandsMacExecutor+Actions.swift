@@ -418,10 +418,10 @@ extension HandsMacExecutor {
                 let deadline = ProcessInfo.processInfo.systemUptime + 0.6
                 while gate.isRunning, !gate.recentInput {
                     let addressNow = Self.documentAddress(of: bound)
-                    if !addressNow.isEmpty && addressNow != addressBefore {
+                    if !addressBefore.isEmpty && !addressNow.isEmpty && addressNow != addressBefore {
                         return Outcome(effect: "confirmed", evidence: "title_changed", focus: keyboardFocus(bound) ?? focusedBefore)
                     }
-                    if isFinderOpen, let beforeTitle = before.title,
+                    if isFinderOpen, let beforeTitle = before.title, !beforeTitle.isEmpty,
                        let titleNow = HandsAX.string(bound.window, kAXTitleAttribute),
                        !titleNow.isEmpty, titleNow != beforeTitle {
                         return Outcome(effect: "confirmed", evidence: "title_changed", focus: keyboardFocus(bound) ?? focusedBefore)

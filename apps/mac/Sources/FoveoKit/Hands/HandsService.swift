@@ -344,19 +344,29 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
     /// Results and events go out one at a time, in order: step.started never lands after step.finished.
     private let outbox = DispatchQueue(label: "foveo.hands.remote.outbox")
 
+    /// Only idempotent progress/status events are retried; decision requests and results are sent once.
+    private static let retryableEvents: Set<String> = [
+        "step.started", "step.finished", "plan.resumed", "human.took_over", "targets", "session.state",
+    ]
+
     private func enqueue(_ route: String, _ body: JSONObject) {
+        let attempts = route == "event" && Self.retryableEvents.contains(body.string("kind")) ? 3 : 1
         outbox.async { [weak self] in
             guard let self else { return }
             let done = DispatchSemaphore(value: 0)
-            Task.detached {
-                for attempt in 0..<3 {
+            let deadline = Date().addingTimeInterval(10)
+            let task = Task.detached {
+                defer { done.signal() }
+                for attempt in 0..<attempts {
+                    guard !Task.isCancelled, Date() < deadline else { break }
                     if await self.post(route, body) { break }
-                    guard attempt < 2, self.isRunning else { break }
+                    guard attempt + 1 < attempts, !Task.isCancelled, self.isRunning, Date() < deadline else { break }
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
-                done.signal()
             }
-            _ = done.wait(timeout: .now() + 10)
+            if done.wait(timeout: .now() + 10) == .timedOut {
+                task.cancel()
+            }
         }
     }
 

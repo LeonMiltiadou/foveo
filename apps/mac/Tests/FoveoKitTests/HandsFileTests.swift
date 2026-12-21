@@ -468,7 +468,7 @@ struct HandsFileTests {
         try #require(exact)
         let navigation = try await run(window, [key("Enter")])
         inspectAddressOwner("navigation")
-        #expect(receipt(navigation).string("effect") == "sent")
+        #expect(["sent", "confirmed"].contains(receipt(navigation).string("effect")))
         try await wait("orders document") { at("Orders|false|0|0|start") }
         try await wait("orders in the second tab") { tabCount(window, browser: browser) == 2 }
         // Navigate again with a real submit button in the document behind the toolbar.
@@ -814,7 +814,8 @@ struct HandsFileTests {
         if action == "cancel" {
             let sent = try #require((requested["steps"] as? [JSONObject])?.last)
             #expect(sent.string("reason") == "expect_failed")
-            #expect(sent.string("effect") == "sent" && sent.string("verification") == "dispatch_only")
+            #expect((sent.string("effect") == "confirmed" && sent.string("evidence") == "sheet_opened")
+                || (sent.string("effect") == "sent" && sent.string("verification") == "dispatch_only"))
         }
         try await wait { !HandsWindows.sheetElements(of: document).isEmpty }
         let sheet = try #require(HandsWindows.sheetElements(of: document).first)

@@ -191,15 +191,16 @@ extension HandsMacExecutor {
                         if ["AXWebArea", "AXWebView"].contains(node.axRole) { found.bestEffort = true }
                         if node.secure {
                             if let box = node.frame, !box.isEmpty { found.masks.append(box) }
-                            else if !found.bestEffort { failed = .unchecked }
+                            else { failed = .unchecked }
                         }
                         return failed == nil
                     }
                     if let failed { return .failure(failed) }
+                    if walk.unreadable {
+                        return .failure(.unchecked)
+                    }
                     if walk.capped {
                         found.bestEffort = true
-                    } else if walk.unreadable && !found.bestEffort {
-                        return .failure(.unchecked)
                     }
                 }
                 return .success(found)
@@ -342,14 +343,24 @@ extension HandsMacExecutor {
             var inspected = live
             let previousPanel = stateLock.withLock { observations[live.id]?.matching(live)?.panel }
             inspected.panel = Self.onOwner(live.pid) { SavePanel.read(live, previous: previousPanel) }
+            var pendingSheet: AXUIElement?
+            if inspected.panel == nil, let previousPanel, previousPanel.location == nil,
+               Self.onOwner(live.pid, { previousPanel.attached(live) && !HandsWindows.sheetElements(of: previousPanel.sheet).isEmpty }) {
+                pendingSheet = previousPanel.sheet
+            }
             let now = outline(inspected)
             let generation = refsLock.withLock { refs.generation }
             if let size = windowFrame(live)?.size, !gone(live) {
                 stateLock.withLock {
                     let old = observations[live.id]?.matching(live)
                     let keptPicture = old?.size == size ? old?.picture : nil
+                    var panel = inspected.panel
+                    if let pendingSheet, var parent = old?.panel, CFEqual(parent.sheet, pendingSheet), parent.location == nil {
+                        parent.needsLook = true
+                        panel = parent
+                    }
                     observations[live.id] = Observation(pid: live.pid, window: live.window, size: size,
-                                                        generation: generation, picture: keptPicture, panel: inspected.panel,
+                                                        generation: generation, picture: keptPicture, panel: panel,
                                                         history: old?.history ?? [])
                 }
             }

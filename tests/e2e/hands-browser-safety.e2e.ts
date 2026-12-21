@@ -72,6 +72,7 @@ test('promptless default runs submit clicks without routine prompts while hard s
 
 test('password, one-time code and card fields are a hard stop handed back to the person', async () => {
   const page = await openLab(rig, 'secure.html');
+  const paidBefore = rig.lab.records.filter((r) => r.route === '/api/pay').length;
   const look = await tool(rig, 'hands_look', {});
   replies.push(JSON.stringify(look.raw));
   // Includes a code labelled only through aria-labelledby and a plain text field labelled "Gift card".
@@ -103,7 +104,6 @@ test('password, one-time code and card fields are a hard stop handed back to the
   }
   await expect(page.locator('[name=password]')).toHaveValue(rig.canary);
   await expect(page.locator('[name=cardnumber]')).toHaveValue(rig.canary);
-  const paidBefore = rig.lab.records.filter((r) => r.route === '/api/pay').length;
   // Typing at a focused password field (no target) is stopped too.
   await page.locator('[name=password]').focus();
   const typed = await run({

@@ -1215,11 +1215,16 @@ struct HandsTests {
         }
         executor.pausePressed()
         let pauseDeadline = Date().addingTimeInterval(5)
+        var sawPaused = false
         while Date() < pauseDeadline {
             let status = try await hub.inbox.call("v1/hands/status")
-            if (status["plan"] as? JSONObject)?.string("status") == "paused_by_user" { break }
+            if (status["plan"] as? JSONObject)?.string("status") == "paused_by_user" {
+                sawPaused = true
+                break
+            }
             try await Task.sleep(for: .milliseconds(15))
         }
+        #expect(sawPaused)
         executor.resumePressed()
         let resumeDeadline = Date().addingTimeInterval(5)
         var sawMidRunSteps = false
@@ -1227,11 +1232,13 @@ struct HandsTests {
             let status = try await hub.inbox.call("v1/hands/status")
             let plan = status["plan"] as? JSONObject
             let steps = plan?["steps"] as? [JSONObject] ?? []
-            if steps.count == 4, steps[0].string("status") == "ok", steps[1].string("status") == "ok", steps[2].string("status") == "ok" {
+            if plan?.string("status") == "running",
+               steps.count == 4, steps[0].string("status") == "ok", steps[1].string("status") == "ok",
+               steps[2].string("status") == "ok", steps[3].string("status") != "ok" {
                 sawMidRunSteps = true
-                if plan?.string("status") == "done" { break }
             }
-            try await Task.sleep(for: .milliseconds(20))
+            if plan?.string("status") == "done" { break }
+            try await Task.sleep(for: .milliseconds(15))
         }
         #expect(sawMidRunSteps)
         let finalStatus = try await hub.inbox.call("v1/hands/status")

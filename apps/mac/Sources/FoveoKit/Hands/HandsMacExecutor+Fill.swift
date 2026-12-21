@@ -106,12 +106,15 @@ extension HandsMacExecutor {
             return observed
         }
         var previous = start
-        let deadline = ProcessInfo.processInfo.systemUptime + 4
+        let deadline = min(ProcessInfo.processInfo.systemUptime + 4, settle.planEnd)
         var triedAlternateKey = false
-        for _ in 0..<128 {
+        for stepIndex in 0..<128 {
+            if settle.expired || ProcessInfo.processInfo.systemUptime >= deadline {
+                return stepIndex == 0 ? Outcome(status: "not_run", stop: "timeout") : uncertain
+            }
             guard let down = synthetic.key(activeKey.0, down: true, flags: activeKey.1),
                   let up = synthetic.key(activeKey.0, down: false, flags: activeKey.1),
-                  value() == previous, ProcessInfo.processInfo.systemUptime < deadline else { return uncertain }
+                  value() == previous else { return uncertain }
             post(down, pid: bound.pid)
             post(up, pid: bound.pid)
             let until = min(deadline, ProcessInfo.processInfo.systemUptime + 0.3)

@@ -232,7 +232,7 @@ extension HandsMacExecutor {
         var appInput = [Int: Int64]()
         /// Steps whose effect Foveo could not confirm (unverified or sent), shown with the next question asked.
         var unverified = [Int]()
-        var unverifiedMeta = [Int: (input: Int64, pauses: Int64)]()
+        var unverifiedMeta = [Int: (input: Int64, pauses: Int64, windowID: CGWindowID?, hadPanel: Bool, unsatisfiedChecks: Set<Int>)]()
         var keyboard = PlanKeyboard()
         /// Menus the plan's own steps opened, by step; the last step that opened one; and, by step, the item a
         /// menu choice approved the step before.
@@ -328,7 +328,7 @@ extension HandsMacExecutor {
                             break
                         }
                     }
-                } else if plan.string("target") == "window:\(bound.id)", !HandsGuard.secureInputOn {
+                } else if liveInput || labWindowFocus, plan.string("target") == "window:\(bound.id)", !HandsGuard.secureInputOn {
                     // Explicit target window when the previous foreground window was not captured (e.g. a
                     // non-standard terminal window): allow activating the requested target unless a security
                     // prompt or password manager is in front.
@@ -774,6 +774,29 @@ extension HandsMacExecutor {
                 guard let bound, let expect = step["expect"] as? JSONObject else { return false }
                 return Self.onOwner(bound.pid) { checkNow(expect, node: node, bound: bound) == nil }
             }()
+            // Snapshot which later assert/wait checks in this plan are currently FALSE before this step runs.
+            // Only a check that transitions from FALSE (before step k) to TRUE (at step n) can confirm step k.
+            let unsatisfiedChecksBefore: Set<Int> = {
+                guard let bound, verb != "wait", verb != "assert", index + 1 < steps.count else { return [] }
+                var ids = Set<Int>()
+                Self.onOwner(bound.pid) {
+                    for later in (index + 1)..<steps.count {
+                        let s = steps[later]
+                        let v = s.string("do")
+                        if v == "assert", let exp = s["expect"] as? JSONObject {
+                            if checkNow(exp, node: nil, bound: bound) != nil { ids.insert(later + 1) }
+                        } else if v == "wait" {
+                            let until = s["until"] as? JSONObject
+                            let gone = s["gone"] as? JSONObject
+                            if let until, presenceNow(until, bound) != .present { ids.insert(later + 1) }
+                            else if let gone, presenceNow(gone, bound) != .absent { ids.insert(later + 1) }
+                        }
+                    }
+                }
+                return ids
+            }()
+            let windowBeforeStep = bound?.id
+            let hadPanelBeforeStep = bound?.panel != nil
             let started = ProcessInfo.processInfo.systemUptime
             gate.acting.value = 1
             gate.pointerInFlight.value = pointer ? 1 : 0
@@ -954,7 +977,9 @@ extension HandsMacExecutor {
             results[index] = entry
             if HandsRules.unconfirmed(step, result: entry, mac: true) {
                 unverified.append(n)
-                unverifiedMeta[n] = (input: dispatchInput, pauses: dispatchPauses)
+                unverifiedMeta[n] = (input: dispatchInput, pauses: dispatchPauses,
+                                     windowID: bound?.id ?? windowBeforeStep, hadPanel: bound?.panel != nil || hadPanelBeforeStep,
+                                     unsatisfiedChecks: unsatisfiedChecksBefore)
             }
             // Emit exactly once, after any inline expectation and its pause
             // handling have settled the receipt. Never redispatch the action.
@@ -1035,28 +1060,33 @@ extension HandsMacExecutor {
                     unverifiedMeta.removeValue(forKey: n)
                 }
             }
-            // Plan-level confirmation: when a later verified step (assert, wait until/gone, or confirmed action)
-            // proves the plan progressed cleanly without interruption, clear earlier sent/dispatch_only steps.
-            let provesEarlier: Bool = {
-                guard !unverified.isEmpty, outcome.status == "ok", gate.isRunning else { return false }
-                if verb == "assert" { return true }
-                if verb == "wait" { return step["until"] != nil || step["gone"] != nil }
-                guard !unverified.contains(n) else { return false }
-                let verification = results[index]["verification"] as? String
-                let safeVerification = verification == nil || verification == "editor_only"
-                return results[index].string("effect") == "confirmed" && safeVerification
-                    && (results[index]["evidence"] != nil || rebound != nil)
-            }()
-            if provesEarlier {
+            // Plan-level confirmation: clear an earlier sent/dispatch_only step only when this later step
+            // proves an actual state transition (an assert/wait that was FALSE before the earlier step and
+            // now holds, or a confirmed action in a newly opened/rebound window or Save panel).
+            if !unverified.isEmpty, outcome.status == "ok", gate.isRunning {
                 let currentPauses = gate.observe().pauses
                 let currentInput = gate.inputStamp
+                let isVerifiedCheck = verb == "assert" || (verb == "wait" && (step["until"] != nil || step["gone"] != nil))
+                let isVerifiedAction: Bool = {
+                    guard !isVerifiedCheck, !unverified.contains(n) else { return false }
+                    let verification = results[index]["verification"] as? String
+                    let safeVerification = verification == nil || verification == "editor_only"
+                    return results[index].string("effect") == "confirmed" && safeVerification
+                        && (results[index]["evidence"] != nil || rebound != nil)
+                }()
                 let confirmedEarlier = unverified.filter { k in
                     guard k < n, let meta = unverifiedMeta[k],
-                          meta.pauses == currentPauses, meta.input == currentInput else { return false }
+                          meta.pauses == currentPauses, meta.input == currentInput,
+                          ["key", "menu", "press"].contains(steps[k - 1].string("do")) else { return false }
                     let prev = results[k - 1]
                     let prevVerification = prev["verification"] as? String
-                    return ["sent", "unverified"].contains(prev.string("effect"))
-                        && (prevVerification == nil || prevVerification == "dispatch_only")
+                    guard ["sent", "unverified"].contains(prev.string("effect")),
+                          prevVerification == nil || prevVerification == "dispatch_only" else { return false }
+                    if isVerifiedCheck { return meta.unsatisfiedChecks.contains(n) }
+                    if isVerifiedAction {
+                        return rebound != nil || bound?.id != meta.windowID || (bound?.panel != nil && !meta.hadPanel)
+                    }
+                    return false
                 }
                 for k in confirmedEarlier {
                     results[k - 1]["effect"] = "confirmed"
