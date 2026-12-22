@@ -19,7 +19,7 @@ extension HandsMacExecutor {
         if let match = isFinderEditor(element, in: bound) { return match }
         guard HandsAX.windowID(bound.window) == bound.id else { return false }
         if HandsAX.belongs(element, to: bound.window) { return true }
-        return HandsWindows.ownsFocusElement(element, in: bound, allowUnobservedSheets: false)
+        return HandsWindows.ownsFocusElement(element, in: bound, allowUnobservedSheets: false, alreadyCheckedBound: true)
     }
 
     /// Only used to corroborate a transiently unreadable toolbar editor.

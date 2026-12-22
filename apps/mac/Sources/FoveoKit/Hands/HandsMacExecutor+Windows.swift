@@ -408,6 +408,7 @@ extension HandsMacExecutor {
         }
 
         let resolvedTitle: String = {
+            guard isExternal && restoreMinimized else { return title ?? "" }
             if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return title }
             if let el = axElement,
                let axTitle = Self.onOwner(pid, { HandsAX.string(el, kAXTitleAttribute) }),
@@ -490,7 +491,7 @@ extension HandsMacExecutor {
             allowed: allowed
         )
 
-        if outcome.visible, canFocusWindow, allowed() {
+        if outcome.visible, isExternal, canFocusWindow, allowed() {
             let liveEl = axElement ?? Self.onOwner(pid) { HandsWindows.element(for: window, pid: pid) }
             if let liveEl {
                 Self.onOwner(pid) {

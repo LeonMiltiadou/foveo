@@ -222,20 +222,15 @@ extension HandsMacExecutor {
             return shown.status == "ok" ? nil : shown
         }
         var node = node
-        if let webNode = node, ["fill", "select_text", "focus", "type"].contains(verb), Self.inWebArea(webNode.element) {
-            let webAreaBefore = Self.webArea(of: webNode.element)
-            let parentBefore = HandsAX.parent(webNode.element)
-            let occurrenceBefore = Self.siblingOccurrenceIndex(
-                of: webNode.element, in: parentBefore, role: webNode.role,
-                normalizedName: HandsText.normalize(webNode.name), fingerprint: webNode.fingerprint
-            )
+        if let webNode = node, ["fill", "select_text", "focus", "type"].contains(verb),
+           let webAreaBefore = Self.webArea(of: webNode.element) {
             var didScroll = false
             let revealFailure = revealForAction(webNode, scrolled: &didScroll)
             if let revealFailure {
                 if didScroll, revealFailure.stop == "not_visible", approvedButton == nil, gate.isRunning,
                    let rebuilt = reResolveScrolledWebNode(
-                       original: webNode, webArea: webAreaBefore, parentBefore: parentBefore,
-                       occurrenceInParent: occurrenceBefore, in: bound
+                       original: webNode, webArea: webAreaBefore, parentBefore: nil,
+                       occurrenceInParent: nil, in: bound
                    ) {
                     node = rebuilt
                 } else {
@@ -246,8 +241,8 @@ extension HandsMacExecutor {
                 node = fresh
             } else if didScroll, approvedButton == nil, gate.isRunning,
                       let rebuilt = reResolveScrolledWebNode(
-                          original: webNode, webArea: webAreaBefore, parentBefore: parentBefore,
-                          occurrenceInParent: occurrenceBefore, in: bound
+                          original: webNode, webArea: webAreaBefore, parentBefore: nil,
+                          occurrenceInParent: nil, in: bound
                       ) {
                 node = rebuilt
             } else {
@@ -469,15 +464,20 @@ extension HandsMacExecutor {
                 if let failure = checkApproval() { return failure }
                 node = approvedButton.current
             }
-            let web = approvedButton != nil || Self.inWebArea(node.element)
+            let webAreaBefore = Self.webArea(of: node.element)
+            let web = approvedButton != nil || webAreaBefore != nil
             let pauses = gate.observe().pauses
             if web {
-                let webAreaBefore = Self.webArea(of: node.element)
-                let parentBefore = HandsAX.parent(node.element)
-                let occurrenceBefore = Self.siblingOccurrenceIndex(
+                let likelyNeedsScroll: Bool = {
+                    guard approvedButton == nil else { return false }
+                    guard let rect = node.frame, !rect.isEmpty, let win = windowFrame(bound) else { return true }
+                    return !win.insetBy(dx: 2, dy: 2).contains(rect)
+                }()
+                let parentBefore = likelyNeedsScroll ? HandsAX.parent(node.element) : nil
+                let occurrenceBefore = likelyNeedsScroll ? Self.siblingOccurrenceIndex(
                     of: node.element, in: parentBefore, role: node.role,
                     normalizedName: HandsText.normalize(node.name), fingerprint: node.fingerprint
-                )
+                ) : nil
                 var didScroll = false
                 if let failure = revealForAction(node, scrolled: &didScroll) {
                     if didScroll, failure.stop == "not_visible", approvedButton == nil, gate.isRunning,

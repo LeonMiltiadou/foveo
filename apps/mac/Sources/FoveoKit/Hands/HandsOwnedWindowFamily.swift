@@ -247,8 +247,19 @@ extension HandsWindows {
             result.append(child)
         }
 
-        // 1. Attached sheets (depth 1 & depth 2).
-        let topSheets = sheetElements(of: bound.window)
+        // 1. Attached sheets (depth 1 & depth 2) & 2. Direct AXPopover children of bound.window.
+        // Read kAXChildrenAttribute of bound.window once to avoid redundant AX IPC on WebViews.
+        let windowChildren = HandsAX.attribute(bound.window, kAXChildrenAttribute) as? [AXUIElement] ?? []
+        var topSheets = HandsAX.attribute(bound.window, "AXSheets") as? [AXUIElement] ?? []
+        var directPopovers = [AXUIElement]()
+        for child in windowChildren {
+            guard let childRole = HandsAX.string(child, kAXRoleAttribute) else { continue }
+            if childRole == "AXSheet", !topSheets.contains(where: { CFEqual($0, child) }) {
+                topSheets.append(child)
+            } else if childRole == "AXPopover", !directPopovers.contains(where: { CFEqual($0, child) }) {
+                directPopovers.append(child)
+            }
+        }
         for sheet in topSheets where HandsAX.pid(sheet) == bound.pid {
             let subrole = HandsAX.string(sheet, kAXSubroleAttribute) ?? ""
             appendUnique(OwnedChild(
@@ -272,12 +283,10 @@ extension HandsWindows {
             }
         }
 
-        // 2. Direct AXPopover children of bound.window (from AXPopovers or AXChildren).
-        var directPopovers = HandsAX.attribute(bound.window, "AXPopovers") as? [AXUIElement] ?? []
-        for child in HandsAX.attribute(bound.window, kAXChildrenAttribute) as? [AXUIElement] ?? []
-        where HandsAX.string(child, kAXRoleAttribute) == "AXPopover"
-            && !directPopovers.contains(where: { CFEqual($0, child) }) {
-            directPopovers.append(child)
+        if let attrPopovers = HandsAX.attribute(bound.window, "AXPopovers") as? [AXUIElement] {
+            for popover in attrPopovers where !directPopovers.contains(where: { CFEqual($0, popover) }) {
+                directPopovers.append(popover)
+            }
         }
         for popover in directPopovers where HandsAX.pid(popover) == bound.pid {
             let subrole = HandsAX.string(popover, kAXSubroleAttribute) ?? ""
@@ -434,10 +443,26 @@ extension HandsWindows {
         _ element: AXUIElement,
         of bound: HandsMacExecutor.Bound,
         allowUnobservedSheets: Bool = false,
+        alreadyCheckedBound: Bool = false,
         children provided: [OwnedChild]? = nil
     ) -> Bool {
-        guard !HandsAX.belongs(element, to: bound.window) else { return false }
+        if !alreadyCheckedBound, HandsAX.belongs(element, to: bound.window) { return false }
         let elPID = HandsAX.pid(element)
+        // Fast-path boundary check: reject unrelated processes immediately without enumerating windows.
+        if let elPID, elPID != bound.pid, !isPanelService(bundle: bundleID(elPID)) {
+            return false
+        }
+        // Fast-path: if the element's enclosing window/top-level element is already a sibling
+        // AXStandardWindow, an AXWebArea, or an unobserved AXSheet, reject immediately without
+        // querying CGWindowList / AXWindows / AXPopovers.
+        if provided == nil,
+           let top = HandsAX.related(element, kAXTopLevelUIElementAttribute) ?? HandsAX.related(element, kAXWindowAttribute) {
+            if CFEqual(top, bound.window) { return false }
+            let topRole = HandsAX.string(top, kAXRoleAttribute) ?? ""
+            let topSubrole = HandsAX.string(top, kAXSubroleAttribute) ?? ""
+            if topSubrole == "AXStandardWindow" || topRole == "AXWebArea" { return false }
+            if topRole == "AXSheet" && !allowUnobservedSheets { return false }
+        }
         let elWindowID = HandsAX.windowID(element)
         let family = provided ?? ownedChildren(of: bound)
         for child in family {
@@ -461,9 +486,13 @@ extension HandsWindows {
         _ element: AXUIElement,
         in bound: HandsMacExecutor.Bound,
         allowUnobservedSheets: Bool = false,
+        alreadyCheckedBound: Bool = false,
         children provided: [OwnedChild]? = nil
     ) -> Bool {
-        if HandsAX.belongs(element, to: bound.window) { return true }
-        return isInsideOwnedChild(element, of: bound, allowUnobservedSheets: allowUnobservedSheets, children: provided)
+        if !alreadyCheckedBound, HandsAX.belongs(element, to: bound.window) { return true }
+        return isInsideOwnedChild(
+            element, of: bound, allowUnobservedSheets: allowUnobservedSheets,
+            alreadyCheckedBound: true, children: provided
+        )
     }
 }
