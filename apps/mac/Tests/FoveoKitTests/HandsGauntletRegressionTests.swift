@@ -274,15 +274,18 @@ struct HandsGauntletRegressionTests {
                 isGoToFolder: false, hasPanelServiceCompanion: false
             )
             #expect(recipient == nil, "Expected HID tap (nil) for \(key) in attached Go to Folder")
-            #expect(HandsMacExecutor.SavePanel.allowedKeys.contains(HandsRules.chord(key)),
-                    "SavePanel.allowedKeys must permit \(key)")
+            #expect(HandsMacExecutor.SavePanel.folderAllowedKeys.contains(HandsRules.chord(key)),
+                    "SavePanel.folderAllowedKeys must permit \(key)")
         }
         #expect(HandsMacExecutor.keyEventRecipient(
             key: "Meta+a", pid: hostPid, bundle: "com.apple.TextEdit",
             hasSavePanel: true, savePanelInFolderPicker: true,
             isGoToFolder: false, hasPanelServiceCompanion: false
         ) == hostPid)
+        // Parent Save sheet keeps the tight key boundary (Tab and Meta+n remain blocked).
+        #expect(!HandsMacExecutor.SavePanel.allowedKeys.contains("Tab"))
         #expect(!HandsMacExecutor.SavePanel.allowedKeys.contains(HandsRules.chord("Meta+n")))
+        #expect(!HandsMacExecutor.SavePanel.folderAllowedKeys.contains(HandsRules.chord("Meta+n")))
 
         // Parent Save sheet (`location == nil`): only Cmd+Shift+G uses HID tap; Enter stays on PID.
         #expect(HandsMacExecutor.keyEventRecipient(

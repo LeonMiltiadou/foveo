@@ -33,7 +33,7 @@ extension HandsMacExecutor {
             guard keyboardWindow(bound), !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
             if verb == "press" {
                 guard panel.location == nil, let node, HandsAX.isInside(node.element, panel.sheet) else { return Outcome(status: "failed", stop: "dialog") }
-            } else if verb == "key", !SavePanel.allowedKeys.contains(HandsRules.chord(step.string("key"))) {
+            } else if verb == "key", !panel.allowsKey(step.string("key")) {
                 return Outcome(status: "failed", stop: "dialog")
             }
         }
@@ -364,6 +364,7 @@ extension HandsMacExecutor {
             let pasteboardBefore = isCopyShortcut ? NSPasteboard.general.changeCount : nil
             let sheetsBeforeKey = HandsWindows.sheetElements(of: bound.window).count
             let modalsBeforeKey = modalCount(bound)
+            let focusedWindowBeforeKey = HandsAX.focusedWindow(pid: bound.pid).flatMap(HandsAX.windowID)
             let isFinderOpen = bound.bundle == "com.apple.finder" && chord == HandsRules.chord("Meta+ArrowDown")
             let isStandaloneGoToFolder = bound.panel == nil && isGoToFolderTarget(bound, focused: field)
             let isXpcPanelTarget = bound.panel == nil && (isStandaloneGoToFolder || hasPanelServiceCompanion(bound))
@@ -487,7 +488,10 @@ extension HandsMacExecutor {
                         return Outcome(effect: "confirmed", evidence: "sheet_opened", focus: focusedBefore)
                     }
                     if let active = HandsAX.focusedWindow(pid: bound.pid),
-                       let activeID = HandsAX.windowID(active), activeID != bound.id {
+                       let activeID = HandsAX.windowID(active),
+                       activeID != bound.id,
+                       activeID != focusedWindowBeforeKey,
+                       activeID != bound.attachedSheet?.windowID {
                         return Outcome(effect: "confirmed", evidence: "sheet_opened", focus: focusedBefore)
                     }
                     guard ProcessInfo.processInfo.systemUptime < deadline else { break }

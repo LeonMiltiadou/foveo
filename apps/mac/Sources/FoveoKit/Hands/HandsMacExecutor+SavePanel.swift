@@ -168,11 +168,18 @@ extension HandsMacExecutor {
         var needsLook = false
 
         static let goToFolder = HandsRules.chord("Meta+Shift+g")
-        static let allowedKeys: Set<String> = [
+        static let allowedKeys: Set<String> = ["Escape", "Enter", "Meta+a", goToFolder]
+        static let folderAllowedKeys: Set<String> = [
             "Escape", "Enter", "Return", "Tab",
             "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
             "Backspace", "Delete", "Meta+a", goToFolder,
         ]
+
+        func allowsKey(_ key: String) -> Bool {
+            let chord = HandsRules.chord(key)
+            let allowed = location == nil ? Self.allowedKeys : Self.folderAllowedKeys
+            return allowed.contains(key) || allowed.contains(chord)
+        }
 
         /// AppKit puts the file browser before the collapse button in an
         /// expanded sheet. Find the panel controls without traversing any

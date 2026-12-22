@@ -844,6 +844,10 @@ extension HandsMacExecutor {
             }()
             let windowBeforeStep = bound?.id
             let hadPanelBeforeStep = bound?.panel != nil
+            let attachedBeforeStep = bound?.attachedSheet
+            let focusedWindowBeforeStep = bound.flatMap { current in
+                Self.onOwner(current.pid) { HandsAX.focusedWindow(pid: current.pid).flatMap(HandsAX.windowID) }
+            }
             let started = ProcessInfo.processInfo.systemUptime
             gate.acting.value = 1
             gate.pointerInFlight.value = pointer ? 1 : 0
@@ -960,10 +964,14 @@ extension HandsMacExecutor {
                         return HandsAX.windowID(active)
                     }),
                        activeID != current.id, activeID != sheetID,
+                       activeID != focusedWindowBeforeStep, activeID != attachedBeforeStep?.windowID,
                        let next = try? bind("window:\(activeID)", bringForward: false) {
                         rebound = .some(next)
                         outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
-                    } else if current.panel == nil, let attached = Self.onOwner(current.pid, { AttachedSheet.read(current) }) {
+                    } else if current.panel == nil, let attached = Self.onOwner(current.pid, { AttachedSheet.read(current) }),
+                              attachedBeforeStep.map({
+                                  !CFEqual($0.sheet, attached.sheet) && ($0.windowID == nil || $0.windowID != attached.windowID)
+                              }) ?? true {
                         var updated = current
                         updated.attachedSheet = attached
                         bound = updated
