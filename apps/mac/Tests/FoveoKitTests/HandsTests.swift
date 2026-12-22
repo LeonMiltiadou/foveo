@@ -827,7 +827,7 @@ struct HandsTests {
         #expect(run["document"] as? Bool == true && run["after_open"] as? Bool == true, "\(run)")
         #expect(run["lost"] as? Bool == false && run["no_substitute"] as? Bool == true, "\(run)")
         #expect(!run.string("lost_return_reason").isEmpty)
-        #expect(run.string("modal") == "dialog", "\(run)")
+        #expect(run.string("modal_status") == "done" && run.string("modal").isEmpty && run.string("modal_target").hasPrefix("window:"), "\(run)")
     }
 
     /// The session on real windows in the lab host: the desktop stays within its budget and swaps cleanly, a
@@ -902,7 +902,7 @@ struct HandsTests {
             #expect(look.string("image_click_status") == "unconfirmed" && look.string("image_click_effect") == "sent"
                     && look.string("image_click_hit") == "Far right", "\(look)")
             let clipped = look["clipped_meta"] as? JSONObject ?? [:]
-            #expect(clipped["clipped"] as? Bool == true, "\(look)")
+            #expect(clipped["clipped"] as? Bool == false, "\(look)")
             let visible = clipped["visible_rect"] as? JSONObject ?? [:]
             #expect(abs((visible["width"] as? Double ?? 0) - (look["clipped_expected_width"] as? Double ?? -99)) < 4, "\(look)")
         }

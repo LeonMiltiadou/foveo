@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import IOKit
 
 /// What Hands never touches, and what it asks about first. No setting, decision or mode turns off a
 /// hard stop; ask-first apps need the person's Allow in the pill once per session.
@@ -33,6 +34,64 @@ enum HandsGuard {
     }
 
     static var secureInputOn: Bool { IsSecureEventInputEnabled() }
+
+    /// The application currently holding macOS Secure Event Input, read via public IOKit
+    /// (`IOConsoleUsers` -> `kCGSSessionSecureInputPID`) with a frontmost-app fallback.
+    struct SecureInputOwner: Equatable, Sendable {
+        let pid: pid_t
+        let app: String
+        let bundle: String
+        let inferredFromFrontmost: Bool
+    }
+
+    /// Pure parser for the active console user's `kCGSSessionSecureInputPID` from IOKit's
+    /// `IOConsoleUsers` property array.
+    static func parseSecureInputPID(from consoleUsers: [[String: Any]]) -> pid_t? {
+        guard !consoleUsers.isEmpty else { return nil }
+        let active = consoleUsers.first(where: { ($0["kCGSessionOnConsoleKey"] as? Bool) == true }) ?? consoleUsers[0]
+        if let pid = active["kCGSSessionSecureInputPID"] as? Int, pid > 0 { return pid_t(pid) }
+        if let pid = active["kCGSSessionSecureInputPID"] as? NSNumber, pid.int32Value > 0 { return pid_t(pid.int32Value) }
+        return nil
+    }
+
+    /// Identifies the app holding Secure Event Input via public IOKit (zero subprocesses, zero private APIs).
+    /// Falls back to the frontmost running application when IOKit omits or zeroes the PID.
+    static func secureInputOwner() -> SecureInputOwner? {
+        let root = IORegistryGetRootEntry(kIOMainPortDefault)
+        if root != IO_OBJECT_NULL {
+            defer { IOObjectRelease(root) }
+            if let prop = IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? [[String: Any]],
+               let pid = parseSecureInputPID(from: prop),
+               let running = NSRunningApplication(processIdentifier: pid) {
+                return SecureInputOwner(
+                    pid: pid,
+                    app: running.localizedName ?? "another app",
+                    bundle: running.bundleIdentifier ?? "",
+                    inferredFromFrontmost: false
+                )
+            }
+        }
+        guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
+        return SecureInputOwner(
+            pid: front.processIdentifier,
+            app: front.localizedName ?? "another app",
+            bundle: front.bundleIdentifier ?? "",
+            inferredFromFrontmost: true
+        )
+    }
+
+    /// Actionable message naming the holding app and how to escape or clear Secure Event Input.
+    /// Uses neutral phrasing when the owner was only inferred from the frontmost application.
+    static func secureInputDetail(owner: SecureInputOwner?, fallbackApp: String? = nil) -> String {
+        let rawApp = owner?.app ?? fallbackApp ?? ""
+        let app = HandsAX.clean(rawApp, 60)
+        guard !app.isEmpty else { return text[.secureInput] ?? "Secure typing is active." }
+        if owner?.inferredFromFrontmost == true {
+            return "Secure typing is active on this Mac (frontmost app: \(app), though another app may be holding Secure Event Input). Foveo will not type, click, or take pictures while it is active. Switch away with open <other app>, or ask the person to close any password box or disable Secure Keyboard Entry."
+        }
+        return "Secure typing is active in \(app) (a password box is focused). Foveo will not type, click, or take pictures in \(app) while it is active. Switch away with open <other app>, or ask the person to click out of the password box in \(app)."
+    }
 
     /// Window numbers of Foveo's own windows Hands may drive: only the "Try it on a sample" rehearsal and
     /// the HandsLab test fixture. Main thread only.

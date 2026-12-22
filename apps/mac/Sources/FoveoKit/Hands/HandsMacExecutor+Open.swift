@@ -75,7 +75,30 @@ extension HandsMacExecutor {
                     guard isFront(ReturnWindow(target)) else { throw Failure(code: "focus_elsewhere") }
                     found = (target, true)
                 } else if existingWindows.isEmpty, case .success(let more) = opener.reopen(app) {
-                    found = try frontWindow(of: pids.union(more), before: before, existing: existing, activateIfNeeded: true, timeout: 4.5)
+                    let allPids = pids.union(more)
+                    found = try frontWindow(of: allPids, before: before, existing: existing, activateIfNeeded: true, timeout: 0.6)
+                    if found == nil, liveInput, step["create_window"] as? Bool != false, gate.isRunning, !gate.recentInput,
+                       let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier, allPids.contains(frontPid),
+                       !isSecureInputActive {
+                        let fallbacks: [[String]] = [["File", "New Window"], ["File", "New"], ["File", "New Document"]]
+                        for path in fallbacks {
+                            guard gate.isRunning, !gate.recentInput, !isSecureInputActive,
+                                  NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
+                                  allWindows().filter({ allPids.contains($0.pid) }).isEmpty else { break }
+                            let pressed: Bool = Self.onOwner(frontPid) {
+                                guard case .success(let item) = HandsApplicationMenu.item(pid: frontPid, step: ["path": path]) else { return false }
+                                // Recheck dispatch guards and late window arrival right after the AX menu traversal.
+                                guard gate.isRunning, !gate.recentInput, !isSecureInputActive,
+                                      NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
+                                      allWindows().filter({ allPids.contains($0.pid) }).isEmpty else { return false }
+                                return AXUIElementPerformAction(item.element, kAXPressAction as CFString) == .success
+                            }
+                            if pressed { break }
+                        }
+                    }
+                    if found == nil {
+                        found = try frontWindow(of: allPids, before: before, existing: existing, activateIfNeeded: true, timeout: 3.9)
+                    }
                 } else if !existingWindows.isEmpty {
                     throw Failure(code: existingWindows.contains(where: \.onScreen) ? "no_window" : "window_not_visible")
                 }
@@ -117,37 +140,82 @@ extension HandsMacExecutor {
         return out
     }
 
-    /// Prefer a browser window with a real tab strip or page to a transient
-    /// panel. Never choose past a modal prompt or operate on its controls.
+    enum OpenCandidateKind: Equatable {
+        case unavailable, modal, panel, document, documentWithSheet, tabs, page
+    }
+
+    /// Pure classification for `openCandidates(_:)`: a document window with an attached sheet
+    /// is a valid `.documentWithSheet` candidate to activate and bind, never a blocking `.modal`.
+    static func classifyOpenCandidate(
+        isModalAttr: Bool,
+        subrole: String,
+        hasSheets: Bool,
+        isBrowser: Bool,
+        hasTabs: Bool,
+        hasPage: Bool
+    ) -> OpenCandidateKind {
+        if isModalAttr || subrole == "AXSystemDialog" { return .modal }
+        if HandsWindows.paletteSubroles.contains(subrole) || (isBrowser && subrole == "AXDialog") { return .panel }
+        if hasSheets { return .documentWithSheet }
+        guard isBrowser else { return .document }
+        return hasTabs ? .tabs : hasPage ? .page : .panel
+    }
+
+    /// Orders candidate windows for `open`: tabbed browser windows first, then plain documents/pages,
+    /// then documents with an attached sheet. Never throws `dialog` on `open`.
+    static func rankOpenCandidates(_ candidates: [(info: HandsWindows.Info, kind: OpenCandidateKind)]) -> [HandsWindows.Info] {
+        var pages = [HandsWindows.Info]()
+        var plain = [HandsWindows.Info]()
+        var withSheet = [HandsWindows.Info]()
+        for entry in candidates {
+            switch entry.kind {
+            case .tabs: pages.append(entry.info)
+            case .page, .document: plain.append(entry.info)
+            case .documentWithSheet: withSheet.append(entry.info)
+            case .modal, .panel, .unavailable: break
+            }
+        }
+        return pages + plain + withSheet
+    }
+
+    /// Prefer a browser window with a real tab strip or page to a transient panel.
+    /// Document windows with an attached sheet are valid candidates so `open` brings them forward
+    /// and binds their sheet cleanly instead of throwing `dialog`.
     func openCandidates(_ pids: Set<pid_t>) throws -> [HandsWindows.Info] {
         let visible = HandsWindows.list().filter { $0.onScreen && pids.contains($0.pid) }
-        var pages = [HandsWindows.Info](), other = [HandsWindows.Info]()
+        var classified = [(info: HandsWindows.Info, kind: OpenCandidateKind)]()
         for info in visible {
             guard gate.isRunning, !gate.recentInput else { break }
             guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chromeHands) == nil else { continue }
             let browser = Self.webBrowsers.contains(HandsWindows.bundleID(info.pid))
             if browser { wake(info.pid) }
-            enum Candidate { case unavailable, modal, panel, document, tabs, page }
-            let kind: Candidate = Self.onOwner(info.pid) {
+            let kind: OpenCandidateKind = Self.onOwner(info.pid) {
                 guard let element = HandsWindows.element(for: info.id, pid: info.pid) else { return .unavailable }
-                let role = HandsAX.string(element, kAXSubroleAttribute) ?? ""
-                if HandsAX.attribute(element, kAXModalAttribute) as? Bool == true || role == "AXSystemDialog" ||
-                    !HandsWindows.sheetElements(of: element).isEmpty { return .modal }
-                if HandsWindows.paletteSubroles.contains(role) || (browser && role == "AXDialog") { return .panel }
-                guard browser else { return .document }
+                let subrole = HandsAX.string(element, kAXSubroleAttribute) ?? ""
+                let isModal = HandsAX.attribute(element, kAXModalAttribute) as? Bool == true
+                let hasSheets = !HandsWindows.sheetElements(of: element).isEmpty
                 var tabs = false, page = false
-                HandsAX.walk(element, budget: 0.12, maxNodes: 800) { node, _, _ in
-                    if node.axRole == "AXWebArea" { page = true; return false }
-                    if node.role == "tablist" || node.role == "tab" { tabs = true }
-                    return !tabs
+                if browser, !isModal, subrole != "AXSystemDialog", !HandsWindows.paletteSubroles.contains(subrole),
+                   subrole != "AXDialog", !hasSheets {
+                    HandsAX.walk(element, budget: 0.12, maxNodes: 800) { node, _, _ in
+                        if node.axRole == "AXWebArea" { page = true; return false }
+                        if node.role == "tablist" || node.role == "tab" { tabs = true }
+                        return !tabs
+                    }
                 }
-                return tabs ? .tabs : page ? .page : .panel
+                return Self.classifyOpenCandidate(
+                    isModalAttr: isModal,
+                    subrole: subrole,
+                    hasSheets: hasSheets,
+                    isBrowser: browser,
+                    hasTabs: tabs,
+                    hasPage: page
+                )
             }
             if kind == .modal { throw Failure(code: "dialog") }
-            if kind == .tabs { pages.append(info) }
-            if kind == .page || kind == .document { other.append(info) }
-            if !pages.isEmpty { break }
+            classified.append((info, kind))
+            if kind == .tabs { break }
         }
-        return pages + other
+        return Self.rankOpenCandidates(classified)
     }
 }

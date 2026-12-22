@@ -325,6 +325,26 @@ enum HandsShot {
         windows.subtracting(excluded)
     }
 
+    /// Capture path chosen for a screenshot: single-window captures use `desktopIndependentWindow`
+    /// so partly off-screen windows are captured in full (`clipped: false`); multi-window captures
+    /// (with separate floating palettes or menus) fall back to display-scoped compositing.
+    enum CaptureMode: Equatable {
+        case desktopIndependentWindow(captured: CGRect)
+        case displayComposite(shown: CGRect)
+    }
+
+    static func captureMode(windowCount: Int, windowFrame: CGRect, display: CGRect?) -> Result<CaptureMode, Failure> {
+        if windowCount == 1 {
+            guard windowFrame.width >= 1, windowFrame.height >= 1 else { return .failure(.notOnScreen) }
+            return .success(.desktopIndependentWindow(captured: windowFrame))
+        }
+        guard let display else { return .failure(.notOnScreen) }
+        guard let shown = visible(area: windowFrame, window: windowFrame, display: display) else {
+            return .failure(.mostlyOffDisplay)
+        }
+        return .success(.displayComposite(shown: shown))
+    }
+
     /// The picture, the part of `area` it shows, and the window's frame as the capture saw it.
     private static func grab(window: CGWindowID, frame: CGRect, pid: pid_t, windows wanted: Set<CGWindowID>) async -> Result<(CGImage, CGRect, CGRect), Failure> {
         do {
@@ -332,28 +352,51 @@ enum HandsShot {
             let cleanWanted = excludingOverlayWindows(wanted, excluded: overlays)
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let target = content.windows.first(where: { $0.windowID == window }) else { return .failure(.notOnScreen) }
-            guard let main = mainDisplay(of: target.frame, among: content.displays.map(\.frame)),
-                  let display = content.displays.first(where: { $0.frame == main }) else { return .failure(.notOnScreen) }
             // The window and its checked palettes; never another window, another app, or Foveo's own overlays (pill, halo, brackets, trails).
             let windows = content.windows.filter {
                 cleanWanted.contains($0.windowID) && !overlays.contains($0.windowID)
                     && $0.owningApplication?.processID == pid && $0.isOnScreen
             }
             guard target.frame == frame, cleanWanted.contains(window), Set(windows.map(\.windowID)) == cleanWanted else { return .failure(.failed) }
-            let filter = SCContentFilter(display: display, including: windows)
-            // Only what is on the window's main display; under half of the window there, no picture.
-            guard let shown = visible(area: frame, window: target.frame, display: display.frame) else { return .failure(.mostlyOffDisplay) }
-            let local = shown.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
-            guard !local.isNull, local.width >= 1, local.height >= 1 else { return .failure(.notOnScreen) }
-            let native = CGFloat(CGDisplayPixelsWide(display.displayID)) / max(1, display.frame.width)
-            let scale = scale(area: local.size, display: max(1, native))
-            let config = SCStreamConfiguration()
-            config.sourceRect = local
-            config.width = max(1, Int((local.width * scale).rounded()))
-            config.height = max(1, Int((local.height * scale).rounded()))
-            config.showsCursor = false
-            config.captureResolution = .best
-            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            let image: CGImage
+            let shown: CGRect
+            if cleanWanted.count == 1 {
+                // Single bound window: desktop-independent capture renders the full uncropped window
+                // even when partly off-screen or straddling displays, with zero overlays or other apps.
+                let filter = SCContentFilter(desktopIndependentWindow: target)
+                let config = SCStreamConfiguration()
+                config.captureResolution = .best
+                config.showsCursor = false
+                config.ignoreShadowsSingleWindow = true
+                config.ignoreGlobalClipSingleWindow = true
+                config.scalesToFit = true
+                if #available(macOS 14.2, *) { config.includeChildWindows = false }
+                let contentRect = filter.contentRect.isEmpty ? target.frame : filter.contentRect
+                let nativeScale = filter.pointPixelScale > 0 ? CGFloat(filter.pointPixelScale) : 2.0
+                let scale = Self.scale(area: contentRect.size, display: max(1, nativeScale))
+                config.width = max(1, Int((contentRect.width * scale).rounded()))
+                config.height = max(1, Int((contentRect.height * scale).rounded()))
+                image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                shown = target.frame
+            } else {
+                guard let main = mainDisplay(of: target.frame, among: content.displays.map(\.frame)),
+                      let display = content.displays.first(where: { $0.frame == main }) else { return .failure(.notOnScreen) }
+                let filter = SCContentFilter(display: display, including: windows)
+                // Only what is on the window's main display; under half of the window there, no picture.
+                guard let visibleArea = visible(area: frame, window: target.frame, display: display.frame) else { return .failure(.mostlyOffDisplay) }
+                let local = visibleArea.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+                guard !local.isNull, local.width >= 1, local.height >= 1 else { return .failure(.notOnScreen) }
+                let native = CGFloat(CGDisplayPixelsWide(display.displayID)) / max(1, display.frame.width)
+                let scale = scale(area: local.size, display: max(1, native))
+                let config = SCStreamConfiguration()
+                config.sourceRect = local
+                config.width = max(1, Int((local.width * scale).rounded()))
+                config.height = max(1, Int((local.height * scale).rounded()))
+                config.showsCursor = false
+                config.captureResolution = .best
+                image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                shown = visibleArea
+            }
             // A window that moved since its area was read: the area no longer shows what was asked for.
             let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
             guard windows.allSatisfy({ checked in

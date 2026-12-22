@@ -166,7 +166,7 @@ extension HandsMacExecutor {
     /// Web browsers and large/busy native windows (such as Finder) use a bounded Accessibility walk to mask
     /// every visible secure field and return honest `masking: "best_effort"` metadata.
     func picture(_ bound: Bound, _ request: HandsShot.Request, visual: HandsVision.Request? = nil, started: Int? = nil) -> Result<HandsShot.Shot, HandsShot.Failure> {
-        guard !HandsGuard.secureInputOn,
+        guard !isSecureInputActive,
               HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, chromeHands: chromeHands) == nil else {
             return .failure(.unchecked)
         }
@@ -232,7 +232,7 @@ extension HandsMacExecutor {
         let generation = refsLock.withLock { refs.generation }
         let epoch = started ?? stateLock.withLock { visualEpoch }
         func valid() -> Bool {
-            !HandsGuard.secureInputOn && stateLock.withLock { epoch == visualEpoch } &&
+            !isSecureInputActive && stateLock.withLock { epoch == visualEpoch } &&
                 refsLock.withLock { refs.generation == generation }
         }
         let eligible = !checked.bestEffort && checked.menuFrames.isEmpty && checked.windows.count == 1 ? visual : nil
@@ -266,7 +266,7 @@ extension HandsMacExecutor {
                      bound: Bound?, handback: Bool, observed: [CGWindowID: Observation]) {
         let completed = ["done", "unconfirmed"].contains(status)
         if plan.string("proof") == (completed ? "final" : "on_stop") {
-            guard let live, !handback, gate.isRunning, !HandsGuard.secureInputOn, completed || status == "stopped",
+            guard let live, !handback, gate.isRunning, !isSecureInputActive, completed || status == "stopped",
                   HandsGuard.stop(pid: live.pid, window: live.id, title: live.title, chromeHands: chromeHands) == nil else {
                 if let bound {
                     stateLock.withLock {
@@ -282,7 +282,7 @@ extension HandsMacExecutor {
             let previous = stateLock.withLock { observations[live.id]?.picture?.id }
             switch picture(live, .window) {
             case .success(let shot):
-                let stable = windowFrame(live)?.size == shot.window && !HandsGuard.secureInputOn
+                let stable = windowFrame(live)?.size == shot.window && !isSecureInputActive
                 let accepted = stateLock.withLock { () -> Bool in
                     guard ends == planEnds, observations[live.id]?.picture?.id == previous else { return false }
                     guard stable, gate.isRunning else {

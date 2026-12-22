@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import ScreenCaptureKit
 
 @_silgen_name("_AXUIElementGetWindow")
 private func _AXUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
@@ -1063,18 +1064,127 @@ enum HandsWindows {
         var onScreen = true
     }
 
+    private final class ShareableIDBox: @unchecked Sendable {
+        var ids: Set<CGWindowID>?
+    }
+
+    private static let shareableLock = NSLock()
+    nonisolated(unsafe) private static var shareableCache: (at: Date, ids: Set<CGWindowID>)?
+
+    /// Bounded synchronous snapshot of `SCShareableContent` non-desktop window IDs for pruning
+    /// `.optionAll` ordered-out ghost windows when Screen Recording is granted.
+    private static func shareableWindowIDs(timeout: TimeInterval = 0.35) -> Set<CGWindowID>? {
+        guard CGPreflightScreenCaptureAccess() else { return nil }
+        if let cached = shareableLock.withLock({ shareableCache }), Date().timeIntervalSince(cached.at) < 1.5 {
+            return cached.ids
+        }
+        let box = ShareableIDBox()
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            if let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) {
+                box.ids = Set(content.windows.map(\.windowID))
+            }
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + timeout) == .success, let ids = box.ids else { return nil }
+        shareableLock.withLock { shareableCache = (Date(), ids) }
+        return ids
+    }
+
+    /// Pure predicate deciding whether an off-screen `.optionAll` candidate window is a real
+    /// minimized/off-Space window versus a stale closed/ordered-out `NSWindow` ghost.
+    static func keepOffScreenWindow(
+        title: String,
+        memoryUsage: Int?,
+        sharingState: Int?,
+        axResponded: Bool,
+        inAXWindows: Bool,
+        windowMenuTitles: Set<String>?,
+        inShareableContent: Bool?
+    ) -> Bool {
+        if let mem = memoryUsage, mem <= 0 { return false }
+        if inAXWindows { return true }
+        if sharingState == Int(CGWindowSharingType.none.rawValue) { return false }
+        if let menuTitles = windowMenuTitles, !title.isEmpty, menuTitles.contains(HandsText.normalize(title)) {
+            return true
+        }
+        if let inSC = inShareableContent { return inSC }
+        // Only prune when AX positively answered for the app and neither AXWindows nor the Window menu listed it.
+        return !axResponded
+    }
+
     /// Normal app windows on every Space: the ones on screen first, front to back, then the rest. Leaves out
-    /// tiny or invisible helper windows, and windows elsewhere that have no title or belong to a background app.
+    /// tiny or invisible helper windows, stale closed `.optionAll` ghosts, and windows elsewhere that have no
+    /// title or belong to a background app.
     static func list() -> [Info] {
         let onScreen = rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
         let all = rows(CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID))
+        let trusted = AXIsProcessTrusted()
+        var axCache = [pid_t: Set<CGWindowID>?]()
+        var menuCache = [pid_t: Set<String>?]()
+        var scLoaded = false
+        var scIDs: Set<CGWindowID>?
         // Without Screen Recording, macOS withholds other apps' window titles: then a window elsewhere is
         // listed untitled rather than silently left out.
         // A hidden app's windows are not on another Space: they are hidden, and never offered.
-        var list = merge(onScreen: onScreen, all: all, titled: CGPreflightScreenCaptureAccess()) { pid in
+        var list = merge(onScreen: onScreen, all: all, titled: CGPreflightScreenCaptureAccess(), regular: { pid in
             guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
             return app.activationPolicy == .regular && !app.isHidden
-        }
+        }, verifyOffScreen: { info, row in
+            let mem = row[kCGWindowMemoryUsage as String] as? Int
+            let sharing = row[kCGWindowSharingState as String] as? Int
+            if let mem, mem <= 0 { return false }
+            guard trusted else {
+                return sharing != Int(CGWindowSharingType.none.rawValue)
+            }
+            let axIDs: Set<CGWindowID>?
+            if let cached = axCache[info.pid] {
+                axIDs = cached
+            } else {
+                let liveAX: Set<CGWindowID>? = HandsMacExecutor.onOwner(info.pid) {
+                    guard let windows = respondingWindows(info.pid) else { return nil }
+                    return Set(windows.compactMap(HandsAX.windowID))
+                }
+                axCache[info.pid] = liveAX
+                axIDs = liveAX
+            }
+            let inAX = axIDs?.contains(info.id) == true
+            if inAX { return true }
+            if sharing == Int(CGWindowSharingType.none.rawValue) { return false }
+            var menuTitles: Set<String>?
+            if axIDs != nil, !info.title.isEmpty {
+                if let cached = menuCache[info.pid] {
+                    menuTitles = cached
+                } else {
+                    let titles: Set<String>? = HandsMacExecutor.onOwner(info.pid) {
+                        guard case .success(let items) = HandsApplicationMenu.choices(pid: info.pid, path: ["Window"]) else { return nil }
+                        return Set(items.map { HandsText.normalize($0.name) })
+                    }
+                    menuCache[info.pid] = titles
+                    menuTitles = titles
+                }
+                if let menuTitles, menuTitles.contains(HandsText.normalize(info.title)) {
+                    return true
+                }
+            }
+            var inSC: Bool?
+            if axIDs != nil, CGPreflightScreenCaptureAccess() {
+                if !scLoaded {
+                    scIDs = shareableWindowIDs()
+                    scLoaded = true
+                }
+                if let scIDs { inSC = scIDs.contains(info.id) }
+            }
+            return keepOffScreenWindow(
+                title: info.title,
+                memoryUsage: mem,
+                sharingState: sharing,
+                axResponded: axIDs != nil,
+                inAXWindows: false,
+                windowMenuTitles: menuTitles,
+                inShareableContent: inSC
+            )
+        })
         if let modal = focusedModal(in: onScreen), !list.contains(where: { $0.id == modal.id }) {
             list.insert(modal, at: 0)
         }
@@ -1229,7 +1339,8 @@ enum HandsWindows {
     /// The window list as plain rows, so the merge below can be tested without a screen.
     static func rows(_ raw: CFArray?) -> [[String: Any]] { (raw as? [[String: Any]]) ?? [] }
 
-    static func merge(onScreen: [[String: Any]], all: [[String: Any]], titled: Bool = true, regular: (pid_t) -> Bool) -> [Info] {
+    static func merge(onScreen: [[String: Any]], all: [[String: Any]], titled: Bool = true, regular: (pid_t) -> Bool,
+                      verifyOffScreen: ((Info, [String: Any]) -> Bool)? = nil) -> [Info] {
         var seen = Set<CGWindowID>()
         var out = [Info]()
         for row in onScreen {
@@ -1239,8 +1350,10 @@ enum HandsWindows {
         for row in all {
             guard var info = info(row), !seen.contains(info.id) else { continue }
             // Elsewhere: only titled windows of apps that show in the Dock, never their hidden helpers (when
-            // titles can be read at all).
+            // titles can be read at all). Also reject zero-memory ordered-out ghosts.
+            if let mem = row[kCGWindowMemoryUsage as String] as? Int, mem <= 0 { continue }
             guard !info.title.isEmpty || !titled, !info.app.isEmpty, !isHelper(title: info.title), regular(info.pid) else { continue }
+            if let verifyOffScreen, !verifyOffScreen(info, row) { continue }
             seen.insert(info.id)
             info.onScreen = false
             out.append(info)

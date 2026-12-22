@@ -172,7 +172,14 @@ struct HandsBarView: View {
         case .looking, .thinking, .idle:
             if snapshot.unconfirmed && snapshot.state != .looking { return compact ? "Unconfirmed" : snapshot.title }
             return snapshot.holdNewPlans ? "New plans paused" : "Working with \(snapshot.agent)"
-        case .paused: return snapshot.handback ? "Your turn" : (compact ? "Paused" : "You have control")
+        case .paused:
+            if snapshot.handback {
+                if let secureApp = snapshot.secureInputApp, !secureApp.isEmpty {
+                    return compact ? "Password in \(secureApp)" : "Password box active in \(secureApp)"
+                }
+                return "Your turn"
+            }
+            return compact ? "Paused" : "You have control"
         default: return snapshot.title
         }
     }

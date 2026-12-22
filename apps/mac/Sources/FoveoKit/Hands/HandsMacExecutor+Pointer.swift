@@ -36,6 +36,138 @@ extension HandsMacExecutor {
         }
     }
 
+    /// Pure Y-mirror coordinate calculation inside a container's bounds (Quartz top-left coordinates),
+    /// used to correct bottom-left AppKit/SceneKit views (such as Apple Chess 3D) that report unflipped `AXPosition` Y.
+    static func mirrorY(_ point: CGPoint, in container: CGRect) -> CGPoint {
+        CGPoint(x: point.x, y: container.minY + (container.maxY - point.y))
+    }
+
+    enum VerifiedPoint: Equatable {
+        case matched(CGPoint, mirrored: Bool)
+        case mismatch(foundDescription: String)
+    }
+
+    /// Pure pre-click hit verification: verifies `point` hits the intended element, and on a mismatch
+    /// probes the Y-mirrored point inside `containerFrame`. Succeeds ONLY when `hitAt` confirms the
+    /// exact intended target; fails closed otherwise.
+    static func verifyOrMirrorPoint(
+        _ point: CGPoint,
+        containerFrame: CGRect,
+        matchesAt: (CGPoint) -> (matches: Bool, description: String)
+    ) -> VerifiedPoint {
+        let direct = matchesAt(point)
+        if direct.matches { return .matched(point, mirrored: false) }
+        guard containerFrame.height > 2 else { return .mismatch(foundDescription: direct.description) }
+        let mirrored = mirrorY(point, in: containerFrame)
+        if abs(mirrored.y - point.y) > 1, containerFrame.contains(mirrored) {
+            let probed = matchesAt(mirrored)
+            if probed.matches { return .matched(mirrored, mirrored: true) }
+        }
+        return .mismatch(foundDescription: direct.description)
+    }
+
+    /// Pure post-switch Z-order settle loop: returns immediately with zero sleep when already frontmost
+    /// and uncovered, aborts immediately on `.security` or cancellation, and otherwise polls up to `timeout`.
+    static func settleZOrder(
+        timeout: TimeInterval,
+        pollInterval: TimeInterval = 0.025,
+        running: () -> Bool,
+        isFrontmost: () -> Bool,
+        checkCover: () -> HandsWindows.Cover,
+        sleep: (TimeInterval) -> Void
+    ) -> HandsWindows.Cover {
+        var state = checkCover()
+        if state == .security || (isFrontmost() && state == .clear) { return state }
+        let deadline = Date().addingTimeInterval(timeout)
+        while running(), Date() < deadline {
+            sleep(pollInterval)
+            guard running() else { break }
+            state = checkCover()
+            if state == .security || (isFrontmost() && state == .clear) { return state }
+        }
+        return state
+    }
+
+    /// Finds the nearest enclosing coordinate container (`AXGroup`, `AXLayoutArea`, `AXScrollArea`)
+    /// larger than `targetNode.frame` and containing `point`, falling back to `windowFrame` content area.
+    private static func enclosingContainerFrame(for targetNode: HandsNode, point: CGPoint, windowFrame: CGRect) -> CGRect {
+        let targetArea = (targetNode.frame?.width ?? 0) * (targetNode.frame?.height ?? 0)
+        var current = HandsAX.parent(targetNode.element)
+        for _ in 0..<8 {
+            guard let el = current, let parentNode = HandsAX.node(el) else { break }
+            if ["AXWindow", "AXApplication"].contains(parentNode.axRole) { break }
+            if ["AXGroup", "AXLayoutArea", "AXScrollArea"].contains(parentNode.axRole),
+               let rect = parentNode.frame,
+               rect.width * rect.height > targetArea + 1,
+               rect.contains(point) {
+                return rect
+            }
+            current = HandsAX.parent(el)
+        }
+        let titlebar: CGFloat = windowFrame.height > 60 ? 28 : 0
+        return CGRect(x: windowFrame.minX, y: windowFrame.minY + titlebar,
+                      width: windowFrame.width, height: max(1, windowFrame.height - titlebar))
+    }
+
+    enum PointVerification {
+        case verified(CGPoint)
+        case refused(Outcome)
+    }
+
+    /// Live pre-click/pre-drag hit verification for a semantic target: confirms `point` actually hits
+    /// `targetNode` via in-app `AXUIElementCopyElementAtPosition`; if it hits a mismatched sibling
+    /// (e.g. Apple Chess's upside-down 3D board `AXPosition`), probes the Y-mirrored point inside the
+    /// container and fails closed with `target_changed` if neither hits the intended element.
+    func verifyAndCorrectPoint(for targetNode: HandsNode, point: CGPoint, bound: Bound, windowFrame: CGRect) -> PointVerification {
+        Self.onOwner(bound.pid) {
+            let container = Self.enclosingContainerFrame(for: targetNode, point: point, windowFrame: windowFrame)
+            func probe(_ pt: CGPoint) -> (exactMatch: Bool, containerOnly: Bool, description: String) {
+                guard let hitElement = HandsAX.hit(at: pt, in: bound.pid) else {
+                    return (false, false, "nothing")
+                }
+                if CFEqual(hitElement, targetNode.element) || HandsAX.isInside(hitElement, targetNode.element, limit: 8) {
+                    return (true, false, Self.describe(targetNode))
+                }
+                // Walk up from hitElement (e.g. static text inside a button) to see if it belongs to targetNode.
+                var cur: AXUIElement? = hitElement
+                var topHitNode: HandsNode?
+                for _ in 0..<6 {
+                    guard let el = cur, let read = HandsAX.node(el) else { break }
+                    if topHitNode == nil && HandsAX.interactive.contains(read.role) { topHitNode = read }
+                    if CFEqual(el, targetNode.element) || (!targetNode.fingerprint.isEmpty && read.fingerprint == targetNode.fingerprint) {
+                        return (true, false, Self.describe(targetNode))
+                    }
+                    if ["AXWindow", "AXApplication"].contains(read.axRole) { break }
+                    cur = HandsAX.parent(el)
+                }
+                let hitNode = topHitNode ?? HandsAX.node(hitElement)
+                if let hitNode, !HandsAX.interactive.contains(hitNode.role),
+                   HandsAX.isInside(targetNode.element, hitNode.element, limit: 6) {
+                    return (false, true, Self.describe(hitNode))
+                }
+                let desc = hitNode.map(Self.describe) ?? "another element"
+                return (false, false, desc)
+            }
+
+            let direct = probe(point)
+            if direct.exactMatch { return .verified(point) }
+            let mirrored = Self.mirrorY(point, in: container)
+            if abs(mirrored.y - point.y) > 1, container.contains(mirrored) {
+                let mirrorProbe = probe(mirrored)
+                if mirrorProbe.exactMatch { return .verified(mirrored) }
+            }
+            // If the view's accessibilityHitTest only returns the enclosing non-interactive container
+            // (and mirror did not hit the target directly), accept the reported point rather than falsely failing.
+            if direct.containerOnly { return .verified(point) }
+            let targetLabel = HandsAX.clean(targetNode.name.isEmpty ? Self.describe(targetNode) : targetNode.name, 60)
+            return .refused(Outcome(
+                status: "failed",
+                stop: "target_changed",
+                detail: "Target \"\(targetLabel)\" is not at its reported frame (found \(direct.description) there). Use image coordinates from a fresh look."
+            ))
+        }
+    }
+
     /// A control as the pill and the agent read it: its role and name.
     static func describe(_ node: HandsNode) -> String {
         let role = node.role.isEmpty ? "the control" : "the \(node.role)"
@@ -298,7 +430,14 @@ extension HandsMacExecutor {
                     read.hits.append(HitReport(submitName: ""))
                     continue
                 }
-                var hit = Self.onOwner(bound.pid) { hitAt(CGPoint(x: box.midX, y: box.midY), pid: bound.pid) }
+                let center = CGPoint(x: box.midX, y: box.midY)
+                let targetPoint: CGPoint
+                if let frame, case .verified(let verified) = verifyAndCorrectPoint(for: node, point: center, bound: bound, windowFrame: frame) {
+                    targetPoint = verified
+                } else {
+                    targetPoint = center
+                }
+                var hit = Self.onOwner(bound.pid) { hitAt(targetPoint, pid: bound.pid) }
                 if hit.submitName == nil, tier(press, node) == "submit" { hit.submitName = node.name }
                 if hit.ref == nil, let reached = hit.node, CFEqual(reached.element, node.element) { hit.ref = ref }
                 read.hits.append(hit)
@@ -394,12 +533,13 @@ extension HandsMacExecutor {
     func gesture(_ step: JSONObject, bound: Bound, settle: HandsSettle, quiet: TimeInterval,
                          checkApproval: () -> Outcome? = { nil }) -> Outcome {
         guard canPost else { return Outcome(status: "failed", stop: liveInput ? "needs_accessibility" : "live_input_off") }
-        if HandsGuard.secureInputOn { return Outcome(status: "not_run", stop: "secure_input") }
+        if isSecureInputActive { return Outcome(status: "not_run", stop: "secure_input") }
         let verb = step.string("do")
         let space = step["space"] as? String ?? "normalized"
         // Real pointer input lands on whatever is in front: bring the window there first.
         let front = NSWorkspace.shared.frontmostApplication
-        if front?.processIdentifier != bound.pid || windowFrame(bound) == nil {
+        let switchedApp = front?.processIdentifier != bound.pid || windowFrame(bound) == nil
+        if switchedApp {
             activateWindow(pid: bound.pid, window: bound.id, element: bound.window, allowed: { [gate] in gate.isRunning })
             guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
         }
@@ -414,11 +554,31 @@ extension HandsMacExecutor {
                            detail: "Get a fresh look or proof picture of this window before pointing at pixels.")
         }
 
-        func mapped(_ value: Any?) -> CGPoint? {
-            if let (x, y) = HandsPointer.coordinates(value) { return mapPoint(x, y, space: space, bound: bound, frame: frame, captured: captured) }
-            guard let target = value as? JSONObject, case .node(let node, _) = resolve(target, in: bound), let box = node.frame,
-                  frame.contains(CGPoint(x: box.midX, y: box.midY)) else { return nil }
-            return CGPoint(x: box.midX, y: box.midY)
+        enum MappedPoint {
+            case point(CGPoint, node: HandsNode?)
+            case missing(isTarget: Bool)
+            case rejected(Outcome)
+        }
+
+        func mapped(_ value: Any?) -> MappedPoint {
+            if let (x, y) = HandsPointer.coordinates(value) {
+                guard let pt = mapPoint(x, y, space: space, bound: bound, frame: frame, captured: captured) else {
+                    return .missing(isTarget: false)
+                }
+                return .point(pt, node: nil)
+            }
+            guard let target = value as? JSONObject, case .node(let node, _) = resolve(target, in: bound), let box = node.frame else {
+                return .missing(isTarget: value is JSONObject)
+            }
+            let center = CGPoint(x: box.midX, y: box.midY)
+            guard frame.contains(center) else { return .missing(isTarget: true) }
+            switch verifyAndCorrectPoint(for: node, point: center, bound: bound, windowFrame: frame) {
+            case .verified(let verified):
+                guard frame.contains(verified) else { return .missing(isTarget: true) }
+                return .point(verified, node: node)
+            case .refused(let refusal):
+                return .rejected(refusal)
+            }
         }
         var anchors = [CGPoint]()
         switch verb {
@@ -429,7 +589,12 @@ extension HandsMacExecutor {
             }
             anchors = [point]
         case "drag":
-            guard var from = mapped(step["from"]), var to = mapped(step["to"]) else {
+            let fromMapped = mapped(step["from"])
+            let toMapped = mapped(step["to"])
+            if case .rejected(let refusal) = fromMapped { return refusal }
+            if case .rejected(let refusal) = toMapped { return refusal }
+            guard case .point(var from, let fromNode) = fromMapped,
+                  case .point(var to, _) = toMapped else {
                 let target = [step["from"], step["to"]].contains { $0 is JSONObject && HandsPointer.coordinates($0) == nil }
                 return Outcome(status: "failed", stop: target ? "not_found" : "out_of_bounds")
             }
@@ -437,10 +602,7 @@ extension HandsMacExecutor {
             // and map an endpoint inside the same slider into the thumb's active travel range so aiming
             // at e.g. 85% lands accurately instead of overshooting.
             let sliderNode: HandsNode? = {
-                if let target = step["from"] as? JSONObject, HandsPointer.coordinates(target) == nil,
-                   case .node(let node, _) = resolve(target, in: bound), node.role == "slider" {
-                    return node
-                }
+                if let fromNode, fromNode.role == "slider" { return fromNode }
                 return Self.onOwner(bound.pid) {
                     let hit = hitAt(from, pid: bound.pid).node
                     return hit?.role == "slider" ? hit : nil
@@ -458,9 +620,16 @@ extension HandsMacExecutor {
             anchors = [from, to]
         default:
             let raw: [Any] = step["points"] as? [Any] ?? []
-            let points: [CGPoint?] = raw.map { mapped($0) }
-            guard points.count >= 2, points.allSatisfy({ $0 != nil }) else { return Outcome(status: "failed", stop: "out_of_bounds") }
-            anchors = points.compactMap { $0 }
+            var resolved = [CGPoint]()
+            for item in raw {
+                switch mapped(item) {
+                case .point(let pt, _): resolved.append(pt)
+                case .rejected(let refusal): return refusal
+                case .missing: return Outcome(status: "failed", stop: "out_of_bounds")
+                }
+            }
+            guard resolved.count >= 2 else { return Outcome(status: "failed", stop: "out_of_bounds") }
+            anchors = resolved
         }
         // A point on no display (the window runs off the screen there) reaches nothing the person can see.
         if anchors.contains(where: { !Self.onDisplay($0) }) { return Outcome(status: "failed", stop: "off_display") }
@@ -478,7 +647,46 @@ extension HandsMacExecutor {
         let onScreen = { HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)) }
         // The bar moves out of the pointer's way, and the gate knows where it went, before anything is checked.
         clearPath(HandsPillPlacement.keepOut(target: CGRect(origin: anchors[0], size: .zero), path: path, window: frame))
-        let rows = onScreen()
+        var rows = onScreen()
+        // Wait cleanly for WindowServer Z-order to settle after switching apps so the first drag/click
+        // does not falsely fail `occluded` while the previous app is still moving behind.
+        var waitedForZOrder = false
+        if switchedApp || (liveInput && NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid) {
+            if case .covered = cover(anchors[0], rows) {
+                waitedForZOrder = true
+                _ = Self.settleZOrder(
+                    timeout: 0.4,
+                    pollInterval: 0.025,
+                    running: { [gate] in gate.isRunning },
+                    isFrontmost: { !self.liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid },
+                    checkCover: { cover(anchors[0], onScreen()) },
+                    sleep: { Thread.sleep(forTimeInterval: $0) }
+                )
+                rows = onScreen()
+            }
+        }
+        // If we waited for Z-order to settle, revalidate any semantic targets so a control that moved
+        // during the wait is never pressed at stale coordinates.
+        if waitedForZOrder {
+            guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+            guard windowFrame(bound) == frame else {
+                return Outcome(status: "failed", stop: windowFrame(bound)?.size == frame.size ? "target_changed" : "window_resized")
+            }
+            if verb == "drag" {
+                let endpoints: [(Any?, CGPoint)] = [(step["from"], anchors[0]), (step["to"], anchors[1])]
+                for (rawEnd, savedPoint) in endpoints where rawEnd is JSONObject && HandsPointer.coordinates(rawEnd) == nil {
+                    switch mapped(rawEnd) {
+                    case .point(let freshPoint, let freshNode):
+                        if freshNode?.role == "slider" { continue }
+                        if hypot(freshPoint.x - savedPoint.x, freshPoint.y - savedPoint.y) > 2 {
+                            return Outcome(status: "failed", stop: "target_changed")
+                        }
+                    case .rejected(let refusal): return refusal
+                    case .missing: return Outcome(status: "failed", stop: "target_changed")
+                    }
+                }
+            }
+        }
         for point in path {
             if gate.pillContains(point) { return Outcome(status: "failed", stop: "occluded", detail: "Foveo's pill covers part of that path.") }
             switch cover(point, rows) {
@@ -523,7 +731,7 @@ extension HandsMacExecutor {
                     verb == "stroke" ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil as HandsObserved.DocumentSaveState?)
         }
         let strokeRegion = box.insetBy(dx: -24, dy: -24).intersection(frame)
-        let regionBefore: CGImage? = (verb == "stroke" && !HandsGuard.secureInputOn
+        let regionBefore: CGImage? = (verb == "stroke" && !isSecureInputActive
             && HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, chromeHands: chromeHands) == nil)
             ? HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: strokeRegion)
             : nil
