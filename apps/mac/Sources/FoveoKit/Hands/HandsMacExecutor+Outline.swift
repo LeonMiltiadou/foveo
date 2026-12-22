@@ -38,12 +38,20 @@ extension HandsMacExecutor {
     /// One line of the outline. `focused`: this is the app's focused element (only that one, whatever the
     /// others report). `truncated` turns true when a value was cut.
     /// `place`: an unnamed text or combo box shows where it sits instead ("(unnamed, in toolbar 'Format')").
-    func line(_ node: HandsNode, ref: String, focused: Bool = false, full: Bool = false, place: String? = nil, truncated: inout Bool) -> String {
+    func line(_ node: HandsNode, ref: String, focused: Bool = false, full: Bool = false, place: String? = nil,
+              parents: [HandsNode] = [], truncated: inout Bool) -> String {
         let limit = Self.valueLimit(full: full)
         let value = node.secure ? nil : node.valueText.flatMap { $0.isEmpty ? nil : $0 }
+        let effectiveName = HandsAX.normalizedButtonLabel(
+            axRole: node.axRole,
+            subrole: node.subrole,
+            name: node.name,
+            identifier: node.identifier,
+            ancestors: parents.reversed().map { ($0.axRole, $0.subrole) }
+        )
         // Static text named by its own text shows that text once, at the value's length.
-        let textOnly = node.role == "text" && value.map { HandsAX.clean($0) == node.name } == true
-        let shownName: (text: String, cut: Bool) = textOnly ? HandsAX.cutLines(value ?? "", limit) : (HandsAX.escaped(HandsAX.cut(node.name, 80).text), false)
+        let textOnly = node.role == "text" && value.map { HandsAX.clean($0) == effectiveName } == true
+        let shownName: (text: String, cut: Bool) = textOnly ? HandsAX.cutLines(value ?? "", limit) : (HandsAX.escaped(HandsAX.cut(effectiveName, 80).text), false)
         var text = "\(node.role.isEmpty ? "element" : node.role)\(shownName.text.isEmpty ? "" : " \"\(shownName.text)\"")"
         if shownName.text.isEmpty, let place { text += " (unnamed, in \(HandsAX.escaped(place)))" }
         text += " [\(ref)]"
@@ -256,7 +264,7 @@ extension HandsMacExecutor {
                 state.candidates.append(.init(ref: ref, box: box, unnamed: node.name.isEmpty))
             }
             var text = String(repeating: "  ", count: min(level, 8) + 1)
-                + line(node, ref: ref, focused: focused, full: full, place: place, truncated: &state.truncated)
+                + line(node, ref: ref, focused: focused, full: full, place: place, parents: parents, truncated: &state.truncated)
             if page && (surface || interactive), !node.secure, let frame = node.frame, let origin = state.windowOrigin {
                 let values = [frame.minX - origin.x, frame.minY - origin.y, frame.width, frame.height]
                 if values.allSatisfy({ $0.isFinite && abs($0) < 1_000_000 }) {
@@ -277,7 +285,10 @@ extension HandsMacExecutor {
                     ["AXSystemDialog", "AXApplicationAlertDialog", "AXApplicationDialog", "AXApplicationAlert"].contains($0.subrole)
                 }) {
                     text += " in dialog"
-                } else if node.subrole == "AXCloseButton" {
+                } else if node.subrole == "AXCloseButton",
+                          !HandsAX.isFieldClearButton(axRole: node.axRole, subrole: node.subrole, name: node.name,
+                                                      identifier: node.identifier,
+                                                      ancestors: parents.reversed().map { ($0.axRole, $0.subrole) }) {
                     text += " (window control)"
                 } else if page {
                     // Chromium can expose a layout table as nested AXGroups.

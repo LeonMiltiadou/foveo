@@ -365,7 +365,9 @@ extension HandsMacExecutor {
             let sheetsBeforeKey = HandsWindows.sheetElements(of: bound.window).count
             let modalsBeforeKey = modalCount(bound)
             let isFinderOpen = bound.bundle == "com.apple.finder" && chord == HandsRules.chord("Meta+ArrowDown")
-            let isFinderGoTo = bound.bundle == "com.apple.finder" && bound.panel == nil && chord == SavePanel.goToFolder
+            let isStandaloneGoToFolder = bound.panel == nil && isGoToFolderTarget(bound, focused: field)
+            let isXpcPanelTarget = bound.panel == nil && (isStandaloneGoToFolder || hasPanelServiceCompanion(bound))
+            let isGoToShortcut = (bound.bundle == "com.apple.finder" || isXpcPanelTarget) && bound.panel == nil && chord == SavePanel.goToFolder
             let isSaveKey = chord == HandsRules.chord("Meta+s")
             let saveBefore = isSaveKey ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil
             let addressBefore = (toolbarReturn || isFinderOpen) ? Self.documentAddress(of: bound) : ""
@@ -384,28 +386,53 @@ extension HandsMacExecutor {
                       gate.isRunning, !gate.recentInput, keyboardWindow(bound) else { return focusFailure(bound) }
                 _ = AXUIElementPerformAction(panel.cancel, kAXPressAction as CFString)
                 settle.wait(quiet: settleTime)
-                return panel.dismissed(bound)
+                return awaitDismissal(deadline: 0.45, settle: settle, check: { panel.dismissed(bound) })
                     ? Outcome(effect: "confirmed", evidence: "window_closed")
                     : Outcome(effect: "sent", verification: "dispatch_only")
             }
-            // AppKit routes both opening Go to Folder and accepting its path
-            // through the front responder chain. Never use this for text or
-            // Return in the parent Save sheet. Do not retry via another route.
+            // AppKit routes opening Go to Folder and navigating/confirming/dismissing
+            // XPC-backed Open/Save panels and Go to Folder popovers through the front
+            // responder chain (HID tap). Never use this for text or Return in the parent
+            // Save sheet. Do not retry via another route.
             var recipient: pid_t? = bound.pid
-            if let panel = bound.panel, panel.routesFolderKey(key) {
-                guard let mark = destination.panelShortcut, keyboardWindow(bound),
-                      HandsAX.openMenus(pid: bound.pid).isEmpty, menuWatch.menus(pid: bound.pid).isEmpty else {
+            if shouldRouteKeyViaHID(key, bound: bound, field: field,
+                                    isGoToFolder: isStandaloneGoToFolder, hasPanelCompanion: isXpcPanelTarget) {
+                let menusClear = key == "Escape" || (HandsAX.openMenus(pid: bound.pid).isEmpty && menuWatch.menus(pid: bound.pid).isEmpty)
+                guard let mark = destination.panelShortcut, keyboardWindow(bound), menusClear else {
                     return focusFailure(bound)
                 }
-                if panel.location != nil {
-                    guard let path = mark.folder, let now = Self.readBack(panel.field),
-                          now.utf8.elementsEqual(path.utf8), Self.selectedRange(panel.field) == destination.range else {
-                        return focusFailure(bound, "The folder path or selection changed. Nothing was sent.")
+                if let panel = bound.panel {
+                    if panel.location != nil, let path = mark.folder {
+                        guard let now = Self.readBack(panel.field),
+                              now.utf8.elementsEqual(path.utf8), Self.selectedRange(panel.field) == destination.range else {
+                            return focusFailure(bound, "The folder path or selection changed. Nothing was sent.")
+                        }
+                    }
+                    guard HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, panel.location ?? panel.sheet) }) == true,
+                          HandsAX.focusedElement(pid: bound.pid).map({ CFEqual($0, panel.field) }) == true else {
+                        return focusFailure(bound)
+                    }
+                } else {
+                    if let path = mark.folder {
+                        guard let now = Self.readBack(focusedBefore),
+                              now.utf8.elementsEqual(path.utf8), Self.selectedRange(focusedBefore) == destination.range else {
+                            return focusFailure(bound, "The folder path or selection changed. Nothing was sent.")
+                        }
+                    }
+                    let windowMatches: Bool
+                    if let attached = bound.attachedSheet {
+                        windowMatches = attached.current(bound)
+                    } else {
+                        windowMatches = HandsAX.focusedWindow(pid: bound.pid).map {
+                            CFEqual($0, bound.window) || HandsAX.windowID($0) == bound.id
+                        } == true
+                    }
+                    guard windowMatches,
+                          keyboardFocus(bound).map({ CFEqual($0, focusedBefore) }) == true else {
+                        return focusFailure(bound)
                     }
                 }
-                guard HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, panel.location ?? panel.sheet) }) == true,
-                      HandsAX.focusedElement(pid: bound.pid).map({ CFEqual($0, panel.field) }) == true,
-                      NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid,
+                guard frontmostMatches(bound),
                       takeover.isActive, !HandsGuard.secureInputOn,
                       gate.inputStamp == mark.input, gate.observe().pauses == mark.pauses,
                       gate.isRunning, !gate.recentInput else { return focusFailure(bound) }
@@ -433,8 +460,19 @@ extension HandsMacExecutor {
                 }
             }
             var openedNestedPicker = false
-            if let mark = destination.panelShortcut, HandsRules.chord(key) == SavePanel.goToFolder {
+            var openedSeparatePicker = false
+            if let mark = destination.panelShortcut, let panel = bound.panel, HandsRules.chord(key) == SavePanel.goToFolder {
                 openedNestedPicker = observeFolderPicker(bound, input: mark.input, pauses: mark.pauses, settle: settle)
+                if !openedNestedPicker {
+                    let sheetID = HandsAX.windowID(panel.sheet)
+                    if let active = HandsAX.focusedWindow(pid: bound.pid),
+                       HandsAX.string(active, kAXRoleAttribute) != "AXSheet",
+                       let activeID = HandsAX.windowID(active),
+                       activeID != bound.id, activeID != sheetID,
+                       !CFEqual(active, bound.window), !CFEqual(active, panel.sheet) {
+                        openedSeparatePicker = true
+                    }
+                }
             }
             if tabKey {
                 return tabResult(bound, opening: openingTab, before: tabsBefore, previous: focusedBefore)
@@ -442,7 +480,7 @@ extension HandsMacExecutor {
             if let pasteboardBefore, NSPasteboard.general.changeCount != pasteboardBefore {
                 return Outcome(effect: "confirmed", evidence: "clipboard_changed", focus: focusedBefore)
             }
-            if isFinderGoTo {
+            if isGoToShortcut {
                 let deadline = ProcessInfo.processInfo.systemUptime + 0.45
                 while gate.isRunning, !gate.recentInput {
                     if HandsWindows.sheetElements(of: bound.window).count > sheetsBeforeKey || modalCount(bound) > modalsBeforeKey {
@@ -477,18 +515,29 @@ extension HandsMacExecutor {
             if bound.bundle == "com.apple.finder", HandsRules.chord(key) == HandsRules.chord("Meta+d") {
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
-            if bound.panel != nil, key == "Enter" || HandsRules.chord(key) == SavePanel.goToFolder {
-                if openedNestedPicker {
+            if let panel = bound.panel, ["Enter", "Return"].contains(key) || HandsRules.chord(key) == SavePanel.goToFolder {
+                if openedNestedPicker || openedSeparatePicker {
                     return Outcome(effect: "confirmed", evidence: "sheet_opened")
+                }
+                if panel.location != nil, ["Enter", "Return"].contains(key),
+                   awaitDismissal(deadline: 0.45, settle: settle, check: { panel.dismissed(bound) }) {
+                    return Outcome(effect: "confirmed", evidence: "window_closed")
                 }
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
             if let panel = bound.panel, key == "Escape" {
-                return panel.dismissed(bound) ? Outcome(effect: "confirmed", evidence: "window_closed")
+                return awaitDismissal(deadline: 0.45, settle: settle, check: { panel.dismissed(bound) })
+                    ? Outcome(effect: "confirmed", evidence: "window_closed")
                     : Outcome(effect: "sent", verification: "dispatch_only")
             }
-            if let attached = bound.attachedSheet, ["Enter", "Escape"].contains(HandsKeys.split(key).base),
-               attached.dismissed(bound) {
+            if let attached = bound.attachedSheet, ["Enter", "Return", "Escape"].contains(HandsKeys.split(key).base),
+               awaitDismissal(deadline: 0.45, settle: settle, check: { attached.dismissed(bound) }) {
+                return Outcome(effect: "confirmed", evidence: "window_closed")
+            }
+            if bound.panel == nil, bound.attachedSheet == nil,
+               (isStandaloneGoToFolder || (isXpcPanelTarget && key == "Escape")),
+               ["Enter", "Return", "Escape"].contains(HandsKeys.split(key).base),
+               awaitDismissal(deadline: 0.5, settle: settle, check: { self.isStandaloneWindowDismissed(bound) }) {
                 return Outcome(effect: "confirmed", evidence: "window_closed")
             }
             if key == "Enter", let item = destination.item { return beginRename(item, in: bound) }
@@ -594,7 +643,9 @@ extension HandsMacExecutor {
                 : Outcome.read(HandsObserved.evidence(before: before, after: after), interrupted: !gate.isRunning)
             // Do not adopt another document (or another selection) as the next key's destination.
             // Tab and Return can intentionally move focus within this same window.
-            let navigation = ["Tab", "Enter", "Escape"].contains(HandsKeys.split(key).base)
+            let baseKey = HandsKeys.split(key).base
+            let navigation = ["Tab", "Enter", "Return", "Escape"].contains(baseKey)
+                || ((isStandaloneGoToFolder || bound.panel?.location != nil) && ["ArrowUp", "ArrowDown"].contains(baseKey))
             if let row = destination.row, !CFEqual(nextFocus, focusedBefore), !HandsAX.isInside(nextFocus, row) {
                 return movedAfterDispatch()
             }

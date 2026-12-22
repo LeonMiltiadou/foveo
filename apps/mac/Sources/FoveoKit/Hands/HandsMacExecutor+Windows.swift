@@ -259,7 +259,9 @@ extension HandsMacExecutor {
     static func closes(_ step: JSONObject, _ node: HandsNode?) -> Bool {
         switch step.string("do") {
         case "key": return closeChords.contains(HandsRules.chord(step.string("key")))
-        case "press": return node?.subrole == "AXCloseButton"
+        case "press":
+            guard let node, node.subrole == "AXCloseButton" else { return false }
+            return node.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "clear"
         default: return false
         }
     }

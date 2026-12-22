@@ -121,10 +121,50 @@ enum HandsAX {
 
     /// Names for the window buttons and other controls that carry only a subrole.
     static let subroleNames: [String: String] = [
-        "AXCloseButton": "Close", "AXMinimizeButton": "Minimize", "AXZoomButton": "Zoom",
+        "AXCloseButton": "Close", "AXClearButton": "Clear", "AXMinimizeButton": "Minimize", "AXZoomButton": "Zoom",
         "AXFullScreenButton": "Full Screen", "AXSortButton": "Sort", "AXIncrementArrow": "Increment",
         "AXDecrementArrow": "Decrement", "AXSearchField": "Search", "AXToolbarButton": "Toolbar",
     ]
+
+    /// True when an ancestor chain (nearest-first; stops at window/sheet/popover/web boundaries)
+    /// places a control inside an editable text, path, combo, or search field.
+    static func isInsideTextField(ancestors: [(axRole: String, subrole: String)]) -> Bool {
+        for ancestor in ancestors {
+            if ["AXWindow", "AXSheet", "AXPopover", "AXWebArea"].contains(ancestor.axRole) { break }
+            if ["AXTextField", "AXComboBox"].contains(ancestor.axRole) || ancestor.subrole == "AXSearchField" {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// True when a button is an inline field clear button (such as PathTextField's ⊗ or NSSearchField's clear control)
+    /// rather than a window or dialog close control.
+    static func isFieldClearButton(axRole: String, subrole: String, name: String, identifier: String = "",
+                                   ancestors: [(axRole: String, subrole: String)]) -> Bool {
+        guard axRole == "AXButton" else { return false }
+        if subrole == "AXClearButton" { return true }
+        guard isInsideTextField(ancestors: ancestors) else { return false }
+        if subrole == "AXCloseButton" { return true }
+        let idLower = identifier.lowercased()
+        if idLower.contains("clear") || idLower.contains("cancel") { return true }
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.isEmpty || lower == "close" || lower == "cancel" || lower == "clear"
+    }
+
+    /// Normalizes inline field clear-button labels so agents never mistake a text/path field's ⊗ button
+    /// for a window or dialog "Close" button.
+    static func normalizedButtonLabel(axRole: String, subrole: String, name: String, identifier: String = "",
+                                      ancestors: [(axRole: String, subrole: String)]) -> String {
+        guard isFieldClearButton(axRole: axRole, subrole: subrole, name: name, identifier: identifier, ancestors: ancestors) else {
+            return name
+        }
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.isEmpty || lower == "close" || lower == "cancel" || lower == "clear" {
+            return "Clear"
+        }
+        return name
+    }
 
     /// Role descriptions that only restate the role ("text field"): never a name.
     static let genericRoleDescriptions: Set<String> = [
@@ -347,6 +387,25 @@ enum HandsAX {
         var name = label(title: at(2) as? String, description: at(3) as? String, titleText: titleText, value: at(4),
                          placeholder: at(5) as? String, help: at(14) as? String, axRole: axRole, subrole: subrole,
                          identifier: at(10) as? String ?? "", roleDescription: at(15) as? String)
+        if axRole == "AXButton" {
+            let lowerName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let buttonID = at(10) as? String ?? ""
+            let mayBeFieldClear = subrole == "AXClearButton" || subrole == "AXCloseButton"
+                || lowerName.isEmpty || lowerName == "close" || lowerName == "cancel"
+                || buttonID.lowercased().contains("clear")
+            if mayBeFieldClear {
+                var ancestors = [(axRole: String, subrole: String)]()
+                var cur = parent(element)
+                for _ in 0..<4 {
+                    guard let up = cur, let upRole = string(up, kAXRoleAttribute) else { break }
+                    let upSubrole = string(up, kAXSubroleAttribute) ?? ""
+                    ancestors.append((upRole, upSubrole))
+                    if ["AXWindow", "AXSheet", "AXPopover", "AXWebArea"].contains(upRole) { break }
+                    cur = parent(up)
+                }
+                name = normalizedButtonLabel(axRole: axRole, subrole: subrole, name: name, identifier: buttonID, ancestors: ancestors)
+            }
+        }
         if deriveLabel, axRole == "AXRow", let owner = pid(element), HandsWindows.bundleID(owner) == "com.apple.finder" {
             // The title element can belong to a nested cell instead of the row.
             name = listLabel(children, finderRow: true) ?? name
@@ -870,6 +929,26 @@ enum HandsWindows {
             }
         }
         return out
+    }
+
+    /// True when `windowFrame` hosts an XPC Open/Save panel service layer, or (for a non-standard popover/sheet
+    /// such as macOS Tahoe's standalone Go to Folder window) sits directly inside one.
+    static func hasPanelServiceOverlap(for windowFrame: CGRect?, isStandardWindow: Bool, rows: [[String: Any]],
+                                       bundleOf: (pid_t) -> String = bundleID) -> Bool {
+        if !panelServiceCompanions(of: windowFrame, rows: rows, bundleOf: bundleOf).isEmpty {
+            return true
+        }
+        guard !isStandardWindow, let frame = windowFrame, !frame.isEmpty else { return false }
+        for entry in rows {
+            guard let owner = (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init),
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = (entry[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
+                  bounds.insetBy(dx: -16, dy: -16).contains(frame) else { continue }
+            if isPanelService(bundle: bundleOf(owner)) {
+                return true
+            }
+        }
+        return false
     }
 
     /// The window list as plain rows, so the merge below can be tested without a screen.

@@ -2,6 +2,157 @@ import AppKit
 import ApplicationServices
 
 extension HandsMacExecutor {
+    /// Keys that AppKit's XPC-backed Open/Save panels and Go to Folder popovers route through the
+    /// front responder chain (HID tap) rather than a host-PID-targeted CGEvent.
+    static let panelNavigationKeys: Set<String> = [
+        "Enter", "Return", "Escape", "Tab",
+        "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+    ]
+
+    /// True when the window title or focused control identifies a Go to Folder sheet or popover.
+    static func isGoToFolderContext(windowTitle: String, fieldName: String, fieldIdentifier: String, fieldRole: String) -> Bool {
+        let titleWords = HandsRules.words(windowTitle).joined(separator: " ")
+        if titleWords == "go to folder" || titleWords == "go to the folder" { return true }
+        let idLower = fieldIdentifier.lowercased()
+        if idLower.contains("pathtextfield") || idLower.contains("gotofolder") || idLower.contains("go_to_folder") {
+            return true
+        }
+        let nameLower = fieldName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["textbox", "combobox", "searchbox"].contains(fieldRole),
+           nameLower.contains("pathtextfield") || nameLower == "go to folder" || nameLower == "go to the folder" {
+            return true
+        }
+        return false
+    }
+
+    /// Pure routing decision for `key` steps: returns `nil` (post via HID tap / front responder)
+    /// when targeting an XPC-backed Open/Save panel or Go to Folder sheet/popover; otherwise returns `pid`.
+    static func keyEventRecipient(
+        key: String,
+        pid: pid_t,
+        bundle: String,
+        hasSavePanel: Bool,
+        savePanelInFolderPicker: Bool,
+        isGoToFolder: Bool,
+        hasPanelServiceCompanion: Bool
+    ) -> pid_t? {
+        let chord = HandsRules.chord(key)
+        let isNavKey = panelNavigationKeys.contains(key) || panelNavigationKeys.contains(chord)
+        let isGoToShortcut = chord == SavePanel.goToFolder
+        if hasSavePanel {
+            if savePanelInFolderPicker {
+                return isNavKey ? nil : pid
+            }
+            return isGoToShortcut ? nil : pid
+        }
+        if isGoToFolder || HandsWindows.isPanelService(bundle: bundle) || hasPanelServiceCompanion {
+            return (isNavKey || isGoToShortcut) ? nil : pid
+        }
+        return pid
+    }
+
+    func hasPanelServiceCompanion(_ bound: Bound) -> Bool {
+        if HandsWindows.isPanelService(bundle: bound.bundle) { return true }
+        let container = bound.attachedSheet?.sheet ?? bound.window
+        let subrole = HandsAX.string(container, kAXSubroleAttribute) ?? ""
+        let targetFrame: CGRect? = {
+            if let attached = bound.attachedSheet,
+               let origin = HandsAX.point(HandsAX.attribute(attached.sheet, kAXPositionAttribute)),
+               let size = HandsAX.size(HandsAX.attribute(attached.sheet, kAXSizeAttribute)),
+               size.width > 0, size.height > 0 {
+                return CGRect(origin: origin, size: size)
+            }
+            return windowFrame(bound)
+        }()
+        let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        return HandsWindows.hasPanelServiceOverlap(for: targetFrame, isStandardWindow: subrole == "AXStandardWindow", rows: rows)
+    }
+
+    func isGoToFolderTarget(_ bound: Bound, focused field: HandsNode?) -> Bool {
+        let attachedTitle = bound.attachedSheet.flatMap { HandsAX.string($0.sheet, kAXTitleAttribute) } ?? ""
+        let windowTitle = HandsAX.string(bound.window, kAXTitleAttribute) ?? bound.title
+        let title = attachedTitle.isEmpty ? windowTitle : attachedTitle
+        if Self.isGoToFolderContext(
+            windowTitle: title,
+            fieldName: field?.name ?? "",
+            fieldIdentifier: field?.identifier ?? "",
+            fieldRole: field?.role ?? ""
+        ) {
+            return true
+        }
+        // When focus has moved from PathTextField into the completions table/row of an untitled
+        // Go to Folder popover window, inspect a small prefix of the non-standard container.
+        let container = bound.attachedSheet?.sheet ?? bound.window
+        let subrole = HandsAX.string(container, kAXSubroleAttribute) ?? ""
+        guard subrole != "AXStandardWindow" else { return false }
+        var matched = false
+        _ = HandsAX.walk(container, budget: 0.05, maxNodes: 24, includeOffscreen: true) { item, _, _ in
+            if Self.isGoToFolderContext(
+                windowTitle: "",
+                fieldName: item.name,
+                fieldIdentifier: item.identifier,
+                fieldRole: item.role
+            ) {
+                matched = true
+                return false
+            }
+            if item.axRole == "AXStaticText" {
+                let words = HandsRules.words(item.name).joined(separator: " ")
+                if words == "go to folder" || words == "go to the folder" {
+                    matched = true
+                    return false
+                }
+            }
+            return item.axRole != "AXTable" && item.axRole != "AXOutline" && item.axRole != "AXBrowser"
+        }
+        return matched
+    }
+
+    func shouldRouteKeyViaHID(_ key: String, bound: Bound, field: HandsNode?,
+                              isGoToFolder: Bool? = nil, hasPanelCompanion: Bool? = nil) -> Bool {
+        if let panel = bound.panel {
+            return panel.routesFolderKey(key)
+        }
+        let chord = HandsRules.chord(key)
+        guard Self.panelNavigationKeys.contains(key) || Self.panelNavigationKeys.contains(chord) || chord == SavePanel.goToFolder else {
+            return false
+        }
+        let goTo = isGoToFolder ?? isGoToFolderTarget(bound, focused: field)
+        let companion = goTo ? false : (hasPanelCompanion ?? hasPanelServiceCompanion(bound))
+        return Self.keyEventRecipient(
+            key: key,
+            pid: bound.pid,
+            bundle: bound.bundle,
+            hasSavePanel: false,
+            savePanelInFolderPicker: false,
+            isGoToFolder: goTo,
+            hasPanelServiceCompanion: companion
+        ) == nil
+    }
+
+    /// True when a standalone modal/popover window (such as macOS Tahoe's Go to Folder) has closed or ordered out.
+    func isStandaloneWindowDismissed(_ bound: Bound) -> Bool {
+        if HandsAX.isGone(bound.window) { return true }
+        if HandsWindows.presence(bound.id, pid: bound.pid) == false { return true }
+        if !HandsWindows.list().contains(where: { $0.id == bound.id && $0.pid == bound.pid && $0.onScreen }) {
+            if HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, bound.window) || HandsAX.windowID($0) == bound.id }) == true {
+                return false
+            }
+            return true
+        }
+        return false
+    }
+
+    func awaitDismissal(deadline seconds: TimeInterval, settle: HandsSettle, check: () -> Bool) -> Bool {
+        if check() { return true }
+        let deadline = ProcessInfo.processInfo.systemUptime + seconds
+        while gate.isRunning, !gate.recentInput, ProcessInfo.processInfo.systemUptime < deadline {
+            settle.wait(quiet: 0.02, cap: 0.04)
+            if check() { return true }
+        }
+        return check()
+    }
+
     /// AppKit can expose a Save sheet as the keyboard window. Only the single
     /// sheet attached to this document, with its own focused name field, counts.
     struct SavePanel {
@@ -17,7 +168,11 @@ extension HandsMacExecutor {
         var needsLook = false
 
         static let goToFolder = HandsRules.chord("Meta+Shift+g")
-        static let allowedKeys: Set<String> = ["Escape", "Enter", "Meta+a", goToFolder]
+        static let allowedKeys: Set<String> = [
+            "Escape", "Enter", "Return", "Tab",
+            "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+            "Backspace", "Delete", "Meta+a", goToFolder,
+        ]
 
         /// AppKit puts the file browser before the collapse button in an
         /// expanded sheet. Find the panel controls without traversing any
@@ -37,7 +192,15 @@ extension HandsMacExecutor {
         }
 
         func routesFolderKey(_ key: String) -> Bool {
-            location == nil ? HandsRules.chord(key) == Self.goToFolder : key == "Enter"
+            HandsMacExecutor.keyEventRecipient(
+                key: key,
+                pid: 1,
+                bundle: "",
+                hasSavePanel: true,
+                savePanelInFolderPicker: location != nil,
+                isGoToFolder: false,
+                hasPanelServiceCompanion: false
+            ) == nil
         }
 
         /// A failed AX read and a dismissed sheet can both yield an empty list.
@@ -173,8 +336,9 @@ extension HandsMacExecutor {
         guard let panel = bound.panel, panel.location == nil else { return false }
         let deadline = ProcessInfo.processInfo.systemUptime + 0.55
         var first: AXUIElement?
+        let sheetID = HandsAX.windowID(panel.sheet)
         while gate.isRunning, gate.inputStamp == input, gate.observe().pauses == pauses, takeover.isActive,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid {
+              frontmostMatches(bound) {
             let nested = HandsWindows.sheetElements(of: panel.sheet)
             if let child = nested.first {
                 guard nested.count == 1, HandsAX.pid(child) == bound.pid else { return false }
@@ -192,6 +356,12 @@ extension HandsMacExecutor {
                     }
                     return true
                 }
+            } else if let active = HandsAX.focusedWindow(pid: bound.pid),
+                      HandsAX.string(active, kAXRoleAttribute) != "AXSheet",
+                      let activeID = HandsAX.windowID(active),
+                      activeID != bound.id, activeID != sheetID,
+                      !CFEqual(active, bound.window), !CFEqual(active, panel.sheet) {
+                return false
             }
             guard ProcessInfo.processInfo.systemUptime < deadline else { return false }
             settle.wait(quiet: 0.02, cap: 0.04)

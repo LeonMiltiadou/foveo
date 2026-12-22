@@ -17,6 +17,7 @@ import {
   createMacTasks,
   extractCalculatorDisplay,
   extractEditorText,
+  extractLookOutline,
   extractNotesBody,
   startBrowserPrivacyFixture,
 } from './tasks.mjs';
@@ -106,8 +107,7 @@ async function inspectWindowOutline(appName, titleHint = '') {
       undefined,
       { timeout: 15000 },
     );
-    const look = parseJsonReply(lookReply);
-    return typeof look?.outline === 'string' ? look.outline : '';
+    return extractLookOutline(lookReply);
   } catch {
     return '';
   }

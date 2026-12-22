@@ -261,16 +261,32 @@ extension HandsMacExecutor {
             }
         } else {
             var destination = KeyboardDestination(focused: focused, target: target, range: range, row: row, item: item)
-            if let panel = bound.panel, panel.routesFolderKey(key) {
-                guard tapOn, HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, panel.location ?? panel.sheet) }) == true else {
-                    return focusFailure(bound, "Check the active Save panel before navigating.")
+            let targetNode = HandsAX.node(target)
+            if shouldRouteKeyViaHID(key, bound: bound, field: targetNode) {
+                let windowReady: Bool
+                if let panel = bound.panel {
+                    windowReady = HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, panel.location ?? panel.sheet) }) == true
+                } else if let attached = bound.attachedSheet {
+                    windowReady = attached.current(bound)
+                } else {
+                    windowReady = HandsAX.focusedWindow(pid: bound.pid).map({ CFEqual($0, bound.window) || HandsAX.windowID($0) == bound.id }) == true
+                }
+                guard tapOn, windowReady else {
+                    return focusFailure(bound, "Check the active Save panel or Go to Folder window before navigating.")
                 }
                 var folder: String?
-                if panel.location != nil {
-                    guard let path = Self.readBack(panel.field), !path.isEmpty else {
-                        return focusFailure(bound, "Check the path in Go to Folder before pressing Return.")
+                if let panel = bound.panel, panel.location != nil {
+                    let path = Self.readBack(panel.field)
+                    if ["Enter", "Return"].contains(HandsKeys.split(key).base) {
+                        guard let path, !path.isEmpty else {
+                            return focusFailure(bound, "Check the path in Go to Folder before pressing Return.")
+                        }
                     }
                     folder = path
+                } else if bound.panel == nil,
+                          ["Enter", "Return"].contains(HandsKeys.split(key).base),
+                          let targetNode, ["textbox", "combobox", "searchbox"].contains(targetNode.role) {
+                    folder = Self.readBack(target)
                 }
                 destination.panelShortcut = (initialInput, initialPauses, folder)
             }
