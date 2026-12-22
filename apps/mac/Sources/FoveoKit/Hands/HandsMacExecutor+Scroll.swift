@@ -447,6 +447,10 @@ extension HandsMacExecutor {
             return false
         }
 
+        func stillAliveAndAllowed() -> Bool {
+            stillAllowed() && !HandsAX.isGone(node.element)
+        }
+
         func webViewport(for element: AXUIElement) -> CGRect? {
             guard let window = windowFrame(bound) else { return nil }
             if let page = Self.webArea(of: element) ?? Self.webArea(bound.window),
@@ -506,7 +510,7 @@ extension HandsMacExecutor {
         let result = Self.runSettlePageHit(
             maxPolls: maxPolls,
             allowStickyNudge: allowStickyNudge,
-            allowed: stillAllowed,
+            allowed: stillAliveAndAllowed,
             hitOK: checkHit,
             stickyOccluded: stickyHeaderDetected,
             emitUpwardNudge: sendUpwardNudge,
