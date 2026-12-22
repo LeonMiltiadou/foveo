@@ -844,6 +844,10 @@ extension HandsMacExecutor {
             }()
             let windowBeforeStep = bound?.id
             let hadPanelBeforeStep = bound?.panel != nil
+            let attachedBeforeStep = bound?.attachedSheet
+            let focusedWindowBeforeStep = bound.flatMap { current in
+                Self.onOwner(current.pid) { HandsAX.focusedWindow(pid: current.pid).flatMap(HandsAX.windowID) }
+            }
             let started = ProcessInfo.processInfo.systemUptime
             gate.acting.value = 1
             gate.pointerInFlight.value = pointer ? 1 : 0
@@ -924,7 +928,8 @@ extension HandsMacExecutor {
             // the plan has no window after it.
             var windowClosed = false
             let isEscapeClose = verb == "key" && step.string("key") == "Escape"
-            let closing = verb != "open" && (Self.closes(step, node) || isEscapeClose)
+            let panelDismissed = outcome.evidence == "window_closed" && bound?.panel == nil && bound?.attachedSheet == nil
+            let closing = verb != "open" && (Self.closes(step, node) || isEscapeClose || panelDismissed)
             let newDocument = verb == "key" && HandsRules.chord(step.string("key")) == HandsRules.chord("Meta+n")
                 || verb == "press" && node?.name == "New Document"
             if newDocument, let current = bound, outcome.status == "ok" || outcome.verification == "focus_moved",
@@ -935,26 +940,47 @@ extension HandsMacExecutor {
                 rebound = .some(next)
                 outcome = Outcome(effect: "confirmed", evidence: "window_opened")
             }
-            // Finder's Cmd+Shift+G opens Go to Folder as a separate focused floating/modal panel.
-            // Rebind cleanly to that panel so subsequent steps or hands_look target it directly.
-            let finderGoTo = verb == "key" && HandsRules.chord(step.string("key")) == SavePanel.goToFolder
-            if finderGoTo, rebound == nil, let current = bound, current.bundle == "com.apple.finder", current.panel == nil,
+            // Cmd+Shift+G in Finder or an XPC Open/Save panel (e.g. macOS Tahoe) can open Go to Folder
+            // as a separate focused floating/modal panel window. Rebind cleanly so subsequent steps target it.
+            let goToShortcut = verb == "key" && HandsRules.chord(step.string("key")) == SavePanel.goToFolder
+            if goToShortcut, rebound == nil, let current = bound,
                outcome.status == "ok" || outcome.verification == "focus_moved",
                gate.isRunning, !gate.recentInput {
-                if let activeID = Self.onOwner(current.pid, { HandsAX.focusedWindow(pid: current.pid).flatMap(HandsAX.windowID) }),
-                   activeID != current.id,
-                   let next = try? bind("window:\(activeID)", bringForward: false) {
-                    rebound = .some(next)
-                    outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
-                } else if let attached = Self.onOwner(current.pid, { AttachedSheet.read(current) }) {
-                    var updated = current
-                    updated.attachedSheet = attached
-                    bound = updated
-                    outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
+                let separateWindowAllowed: Bool = {
+                    if let panel = current.panel {
+                        // Only rebind away from a SavePanel when Tahoe opened a separate non-sheet window
+                        // instead of a nested AXSheet under panel.sheet.
+                        return Self.onOwner(current.pid) {
+                            HandsWindows.sheetElements(of: panel.sheet).isEmpty
+                        }
+                    }
+                    return current.bundle == "com.apple.finder" || Self.onOwner(current.pid) { hasPanelServiceCompanion(current) }
+                }()
+                if separateWindowAllowed {
+                    let sheetID = current.panel.flatMap { panel in Self.onOwner(current.pid) { HandsAX.windowID(panel.sheet) } }
+                    if let activeID = Self.onOwner(current.pid, {
+                        guard let active = HandsAX.focusedWindow(pid: current.pid),
+                              HandsAX.string(active, kAXRoleAttribute) != "AXSheet" || current.panel == nil else { return nil as CGWindowID? }
+                        return HandsAX.windowID(active)
+                    }),
+                       activeID != current.id, activeID != sheetID,
+                       activeID != focusedWindowBeforeStep, activeID != attachedBeforeStep?.windowID,
+                       let next = try? bind("window:\(activeID)", bringForward: false) {
+                        rebound = .some(next)
+                        outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
+                    } else if current.panel == nil, let attached = Self.onOwner(current.pid, { AttachedSheet.read(current) }),
+                              attachedBeforeStep.map({
+                                  !CFEqual($0.sheet, attached.sheet) && ($0.windowID == nil || $0.windowID != attached.windowID)
+                              }) ?? true {
+                        var updated = current
+                        updated.attachedSheet = attached
+                        bound = updated
+                        outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
+                    }
                 }
             }
             if verb != "open", rebound == nil, outcome.stop == nil, gate.isRunning, let current = bound,
-               closed(current) || (!isEscapeClose && closing && outcome.evidence != "tab_closed" && closes(current, within: 0.6))
+               panelDismissed || closed(current) || (!isEscapeClose && closing && outcome.evidence != "tab_closed" && closes(current, within: 0.6))
                 || (isEscapeClose && closes(current, within: 0.25)) {
                 if let next = replacement(for: current, before: windowsBefore, timeout: closing ? 0.3 : 1.0) {
                     rebound = .some(next)

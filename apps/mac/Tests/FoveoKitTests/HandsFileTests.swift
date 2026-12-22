@@ -921,8 +921,10 @@ struct HandsFileTests {
             try #require(exact && HandsAX.isInside(focus, picker))
             let navigateResult = try await run(document, [key("Enter")])
             let dispatch = try #require((navigateResult["steps"] as? [JSONObject])?.first)
-            try #require(dispatch.string("effect") == "sent" && dispatch.string("verification") == "dispatch_only")
-            #expect(navigateResult.string("status") == "unconfirmed")
+            let confirmedClose = dispatch.string("effect") == "confirmed" && dispatch.string("evidence") == "window_closed"
+            let dispatchedOnly = dispatch.string("effect") == "sent" && dispatch.string("verification") == "dispatch_only"
+            try #require(confirmedClose || dispatchedOnly)
+            #expect(navigateResult.string("status") == (confirmedClose ? "done" : "unconfirmed"))
             try await Task.sleep(for: .milliseconds(600))
             print("Navigated panel", layout(), "child sheets", HandsWindows.sheetElements(of: sheet).count)
             if !layout().destination {

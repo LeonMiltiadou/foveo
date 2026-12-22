@@ -258,4 +258,126 @@ struct HandsGauntletRegressionTests {
         #expect(HandsObserved.removedText(before: before, after: after, key: "Meta+k", bundle: "com.apple.TextEdit"))
         #expect(HandsObserved.removedText(before: before, after: after, key: "Enter", bundle: "com.apple.Terminal"))
     }
+
+    // MARK: macOS Tahoe XPC Go to Folder key routing & clear-button labeling
+
+    @Test func xpcGoToFolderAndSavePanelRouteNavigationKeysViaHIDTap() {
+        let hostPid: pid_t = 501
+        let navKeys = ["Enter", "Return", "Escape", "Tab", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]
+
+        // 1. Attached SavePanel with nested Go to Folder (`location != nil`): all navigation/confirm/dismiss
+        // keys (including Escape and arrows) route via HID tap (`recipient == nil`), while typing stays on PID.
+        for key in navKeys {
+            let recipient = HandsMacExecutor.keyEventRecipient(
+                key: key, pid: hostPid, bundle: "com.apple.TextEdit",
+                hasSavePanel: true, savePanelInFolderPicker: true,
+                isGoToFolder: false, hasPanelServiceCompanion: false
+            )
+            #expect(recipient == nil, "Expected HID tap (nil) for \(key) in attached Go to Folder")
+            #expect(HandsMacExecutor.SavePanel.folderAllowedKeys.contains(HandsRules.chord(key)),
+                    "SavePanel.folderAllowedKeys must permit \(key)")
+        }
+        #expect(HandsMacExecutor.keyEventRecipient(
+            key: "Meta+a", pid: hostPid, bundle: "com.apple.TextEdit",
+            hasSavePanel: true, savePanelInFolderPicker: true,
+            isGoToFolder: false, hasPanelServiceCompanion: false
+        ) == hostPid)
+        // Parent Save sheet keeps the tight key boundary (Tab and Meta+n remain blocked).
+        #expect(!HandsMacExecutor.SavePanel.allowedKeys.contains("Tab"))
+        #expect(!HandsMacExecutor.SavePanel.allowedKeys.contains(HandsRules.chord("Meta+n")))
+        #expect(!HandsMacExecutor.SavePanel.folderAllowedKeys.contains(HandsRules.chord("Meta+n")))
+
+        // Parent Save sheet (`location == nil`): only Cmd+Shift+G uses HID tap; Enter stays on PID.
+        #expect(HandsMacExecutor.keyEventRecipient(
+            key: "Meta+Shift+g", pid: hostPid, bundle: "com.apple.TextEdit",
+            hasSavePanel: true, savePanelInFolderPicker: false,
+            isGoToFolder: false, hasPanelServiceCompanion: false
+        ) == nil)
+        #expect(HandsMacExecutor.keyEventRecipient(
+            key: "Enter", pid: hostPid, bundle: "com.apple.TextEdit",
+            hasSavePanel: true, savePanelInFolderPicker: false,
+            isGoToFolder: false, hasPanelServiceCompanion: false
+        ) == hostPid)
+
+        // 2. Standalone macOS Tahoe XPC Go to Folder window (`bound.panel == nil`):
+        // detected by PathTextField/Go to Folder context, XPC bundle, or panel service overlap.
+        #expect(HandsMacExecutor.isGoToFolderContext(windowTitle: "Go to Folder", fieldName: "", fieldIdentifier: "", fieldRole: "table"))
+        #expect(HandsMacExecutor.isGoToFolderContext(windowTitle: "", fieldName: "PathTextField", fieldIdentifier: "PathTextField", fieldRole: "textbox"))
+        #expect(!HandsMacExecutor.isGoToFolderContext(windowTitle: "Untitled.txt", fieldName: "Document", fieldIdentifier: "NSTextView", fieldRole: "textbox"))
+
+        for key in navKeys + ["Meta+Shift+g"] {
+            // Standalone Go to Folder window owned by TextEdit
+            #expect(HandsMacExecutor.keyEventRecipient(
+                key: key, pid: hostPid, bundle: "com.apple.TextEdit",
+                hasSavePanel: false, savePanelInFolderPicker: false,
+                isGoToFolder: true, hasPanelServiceCompanion: false
+            ) == nil, "Expected HID tap for \(key) in standalone Go to Folder")
+            // Directly attributed XPC openAndSavePanelService window
+            #expect(HandsMacExecutor.keyEventRecipient(
+                key: key, pid: 502, bundle: "com.apple.appkit.xpc.openAndSavePanelService",
+                hasSavePanel: false, savePanelInFolderPicker: false,
+                isGoToFolder: false, hasPanelServiceCompanion: false
+            ) == nil, "Expected HID tap for \(key) in openAndSavePanelService")
+            // Host window with XPC panel service companion layer
+            #expect(HandsMacExecutor.keyEventRecipient(
+                key: key, pid: hostPid, bundle: "com.apple.TextEdit",
+                hasSavePanel: false, savePanelInFolderPicker: false,
+                isGoToFolder: false, hasPanelServiceCompanion: true
+            ) == nil, "Expected HID tap for \(key) in XPC companion panel")
+        }
+
+        // Ordinary TextEdit document window keeps PID routing for every navigation key.
+        for key in navKeys {
+            #expect(HandsMacExecutor.keyEventRecipient(
+                key: key, pid: hostPid, bundle: "com.apple.TextEdit",
+                hasSavePanel: false, savePanelInFolderPicker: false,
+                isGoToFolder: false, hasPanelServiceCompanion: false
+            ) == hostPid, "Ordinary document must keep PID routing for \(key)")
+        }
+
+        // Non-standard Go to Folder popover sitting inside a larger openAndSavePanelService window is detected.
+        let panelServiceBounds = CGRect(x: 200, y: 150, width: 720, height: 480)
+        let popoverBounds = CGRect(x: 320, y: 220, width: 420, height: 180)
+        let serviceRows = [row(901, pid: 502, app: "com.apple.appkit.xpc.openAndSavePanelService", title: "Open and Save Panel Service", bounds: panelServiceBounds)]
+        let bundleLookup: (pid_t) -> String = { $0 == 502 ? "com.apple.appkit.xpc.openAndSavePanelService" : "com.apple.TextEdit" }
+        #expect(HandsWindows.hasPanelServiceOverlap(for: popoverBounds, isStandardWindow: false, rows: serviceRows, bundleOf: bundleLookup))
+        #expect(!HandsWindows.hasPanelServiceOverlap(for: popoverBounds, isStandardWindow: true, rows: serviceRows, bundleOf: bundleLookup))
+    }
+
+    @Test func clearButtonInsideTextOrPathFieldIsLabeledClearNeverClose() {
+        let executor = HandsMacExecutor(liveInput: false)
+        let pathField = node(96_100, "AXTextField", "PathTextField", identifier: "PathTextField")
+        let comboField = node(96_101, "AXComboBox", "Go to Folder", identifier: "GoToFolderCombo")
+        let searchField = node(96_102, "AXTextField", "Search", subrole: "AXSearchField")
+        let windowNode = node(96_103, "AXWindow", "Go to Folder", subrole: "AXDialog")
+        let sheetNode = node(96_104, "AXSheet", "")
+
+        // PathTextField's ⊗ clear button exposed as AXCloseButton or "Close" must be labeled "Clear".
+        let closeSubroleInPath = node(96_110, "AXButton", "Close", subrole: "AXCloseButton")
+        var cut = false
+        let renderedPathClear = executor.line(closeSubroleInPath, ref: "g1:e5", parents: [windowNode, pathField], truncated: &cut)
+        #expect(renderedPathClear == "button \"Clear\" [g1:e5]", "\(renderedPathClear)")
+        #expect(!renderedPathClear.contains("Close"))
+        #expect(HandsAX.isFieldClearButton(axRole: "AXButton", subrole: "AXCloseButton", name: "Close", ancestors: [("AXTextField", ""), ("AXWindow", "AXDialog")]))
+
+        // Explicit AXClearButton subrole always labels as "Clear" even without ancestors.
+        #expect(HandsAX.label(title: nil, description: nil, titleText: nil, value: nil, placeholder: nil, help: nil,
+                              axRole: "AXButton", subrole: "AXClearButton") == "Clear")
+        #expect(HandsAX.normalizedButtonLabel(axRole: "AXButton", subrole: "AXClearButton", name: "Close", ancestors: []) == "Clear")
+
+        // Clear button inside AXComboBox or AXSearchField with "Close", "cancel", or clear identifier -> "Clear".
+        let closeNamedInCombo = node(96_111, "AXButton", "Close")
+        #expect(executor.line(closeNamedInCombo, ref: "g1:e6", parents: [comboField], truncated: &cut) == "button \"Clear\" [g1:e6]")
+        let cancelInSearch = node(96_112, "AXButton", "cancel")
+        #expect(executor.line(cancelInSearch, ref: "g1:e7", parents: [searchField], truncated: &cut) == "button \"Clear\" [g1:e7]")
+        let idClearInPath = node(96_113, "AXButton", "", identifier: "clearButton")
+        #expect(executor.line(idClearInPath, ref: "g1:e8", parents: [pathField], truncated: &cut) == "button \"Clear\" [g1:e8]")
+
+        // A real window close button or dialog Close button outside a text field keeps "Close".
+        let windowClose = node(96_114, "AXButton", "Close", subrole: "AXCloseButton")
+        #expect(executor.line(windowClose, ref: "g1:e9", parents: [windowNode], truncated: &cut) == "button \"Close\" [g1:e9]")
+        #expect(!HandsAX.isFieldClearButton(axRole: "AXButton", subrole: "AXCloseButton", name: "Close", ancestors: [("AXWindow", "AXStandardWindow")]))
+        let dialogClose = node(96_115, "AXButton", "Close")
+        #expect(executor.line(dialogClose, ref: "g1:e10", parents: [sheetNode], truncated: &cut) == "button \"Close\" [g1:e10]")
+    }
 }

@@ -154,14 +154,25 @@ extension HandsMacExecutor {
         }
     }
 
+    func frontmostMatches(_ bound: Bound) -> Bool {
+        guard liveInput else { return true }
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier == bound.pid { return true }
+        if HandsWindows.isPanelService(bundle: bound.bundle),
+           HandsGuard.stop(app: front?.bundleIdentifier ?? "") == nil {
+            return true
+        }
+        return false
+    }
+
     func keyboardWindow(_ bound: Bound) -> Bool {
         if let panel = bound.panel {
-            return (!liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid) && panel.current(bound)
+            return frontmostMatches(bound) && panel.current(bound)
         }
         if let attached = bound.attachedSheet {
-            return (!liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid) && attached.current(bound)
+            return frontmostMatches(bound) && attached.current(bound)
         }
-        guard !liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid,
+        guard frontmostMatches(bound),
               HandsWindows.sheetElements(of: bound.window).isEmpty else { return false }
         if hasFinderEditor(bound) { return true }
         guard let focused = HandsAX.focusedWindow(pid: bound.pid) else { return false }
