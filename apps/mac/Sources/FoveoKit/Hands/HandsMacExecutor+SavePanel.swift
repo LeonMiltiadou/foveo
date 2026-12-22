@@ -418,16 +418,19 @@ extension HandsMacExecutor {
         }
 
         /// Pure check for whether a Save/Export sheet has cleanly detached from its parent window.
-        /// Requires a live bound window, a readable parent child list with no remaining sheet,
-        /// and either an invalid sheet element or a cached sheet that is no longer focused or inside the parent.
+        /// Requires a live bound window, readable parent children and sheet lists with no remaining sheet,
+        /// and either an invalid sheet element or positively verified detachment (readable focus and parent chain).
         static func dismissalConfirmed(boundWindowAlive: Bool, parentChildrenReadable: Bool,
-                                       parentContainsSheet: Bool, parentSheetsEmpty: Bool,
-                                       sheetIsGone: Bool, sheetStillFocused: Bool,
-                                       sheetStillInsideParent: Bool) -> Bool {
-            guard boundWindowAlive, parentChildrenReadable, !parentContainsSheet, parentSheetsEmpty else {
+                                       parentContainsSheet: Bool, parentSheetsReadable: Bool = true,
+                                       parentSheetsEmpty: Bool, sheetIsGone: Bool,
+                                       sheetDetachmentReadable: Bool = true,
+                                       sheetStillFocused: Bool, sheetStillInsideParent: Bool) -> Bool {
+            guard boundWindowAlive, parentChildrenReadable, !parentContainsSheet,
+                  parentSheetsReadable, parentSheetsEmpty else {
                 return false
             }
             if sheetIsGone { return true }
+            guard sheetDetachmentReadable else { return false }
             return !sheetStillFocused && !sheetStillInsideParent
         }
 
@@ -439,17 +442,69 @@ extension HandsMacExecutor {
             let boundAlive = HandsAX.windowID(bound.window) == bound.id
             let children = boundAlive ? (HandsAX.attribute(parent, kAXChildrenAttribute) as? [AXUIElement]) : nil
             let containsSheet = children?.contains(where: { CFEqual($0, target) }) ?? true
-            let sheetsEmpty = boundAlive && HandsWindows.sheetElements(of: parent).isEmpty
+            var sheetsReadable = false
+            var sheetsEmpty = false
+            if boundAlive, let children {
+                var rawSheets: CFTypeRef?
+                let err = AXUIElementCopyAttributeValue(parent, "AXSheets" as CFString, &rawSheets)
+                let attrReadable = err == .success || err == .noValue || err == .attributeUnsupported
+                let attrEmpty = err != .success || (rawSheets as? [AXUIElement])?.isEmpty ?? true
+                var childSheetFound = false
+                var childRolesReadable = true
+                for child in children {
+                    let role = HandsAX.readString(child, kAXRoleAttribute)
+                    if !role.ok { childRolesReadable = false; break }
+                    if role.value == "AXSheet" { childSheetFound = true; break }
+                }
+                sheetsReadable = attrReadable && childRolesReadable
+                sheetsEmpty = attrEmpty && !childSheetFound
+            }
             let isGone = HandsAX.isGone(target)
-            let focused = isGone ? nil : HandsAX.focusedWindow(pid: bound.pid)
-            let stillFocused = focused.map { CFEqual($0, target) } == true
-            let stillInside = !isGone && HandsAX.isInside(target, parent)
+            var detachmentReadable = isGone
+            var stillFocused = false
+            var stillInside = false
+            if boundAlive && !isGone {
+                let app = AXUIElementCreateApplication(bound.pid)
+                HandsAX.setTimeout(app)
+                var rawFocused: CFTypeRef?
+                let focusErr = AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &rawFocused)
+                let focusReadable = focusErr == .success || focusErr == .noValue || focusErr == .attributeUnsupported
+                if focusErr == .success, let focused = rawFocused,
+                   CFGetTypeID(focused) == AXUIElementGetTypeID(),
+                   CFEqual(focused as! AXUIElement, target) {
+                    stillFocused = true
+                }
+                var parentChainReadable = true
+                var cursor: AXUIElement? = target
+                for _ in 0..<16 {
+                    guard let current = cursor else { break }
+                    var rawParent: CFTypeRef?
+                    let parentErr = AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &rawParent)
+                    if parentErr == .noValue || parentErr == .attributeUnsupported || parentErr == .invalidUIElement {
+                        break
+                    }
+                    guard parentErr == .success else {
+                        parentChainReadable = false
+                        break
+                    }
+                    guard let next = rawParent, CFGetTypeID(next) == AXUIElementGetTypeID() else { break }
+                    let parentEl = next as! AXUIElement
+                    if CFEqual(parentEl, parent) {
+                        stillInside = true
+                        break
+                    }
+                    cursor = parentEl
+                }
+                detachmentReadable = focusReadable && parentChainReadable
+            }
             return Self.dismissalConfirmed(
                 boundWindowAlive: boundAlive,
                 parentChildrenReadable: children != nil,
                 parentContainsSheet: containsSheet,
+                parentSheetsReadable: sheetsReadable,
                 parentSheetsEmpty: sheetsEmpty,
                 sheetIsGone: isGone,
+                sheetDetachmentReadable: detachmentReadable,
                 sheetStillFocused: stillFocused,
                 sheetStillInsideParent: stillInside
             )

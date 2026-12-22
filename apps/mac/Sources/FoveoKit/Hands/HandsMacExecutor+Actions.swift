@@ -257,22 +257,25 @@ extension HandsMacExecutor {
                 }
                 // Keep keyboard focus on the selected Finder view container so subsequent Enter / Rename
                 // shortcuts act on the chosen icon/row rather than staying stranded on a sidebar or toolbar.
-                let focusedNow = HandsAX.focusedElement(pid: bound.pid)
-                let focusOnItemView = focusedNow.map {
-                    CFEqual($0, item.list) || HandsAX.isInside($0, item.list) || Self.finderSameItem($0, item.row)
-                } == true
-                if !focusOnItemView {
-                    if settable(item.list, kAXFocusedAttribute) {
-                        AXUIElementSetAttributeValue(item.list, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                        settle.wait(quiet: settleTime)
-                    } else if settable(item.row, kAXFocusedAttribute) {
-                        AXUIElementSetAttributeValue(item.row, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                        settle.wait(quiet: settleTime)
-                    } else if let scrollParent = HandsAX.parent(item.list),
-                              HandsAX.string(scrollParent, kAXRoleAttribute) == "AXScrollArea",
-                              settable(scrollParent, kAXFocusedAttribute) {
-                        AXUIElementSetAttributeValue(scrollParent, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                        settle.wait(quiet: settleTime)
+                // Recheck the input gate and window ownership before performing this second AX write.
+                if gate.isRunning, !gate.recentInput, keyboardWindow(bound), !HandsGuard.secureInputOn {
+                    let focusedNow = HandsAX.focusedElement(pid: bound.pid)
+                    let focusOnItemView = focusedNow.map {
+                        CFEqual($0, item.list) || HandsAX.isInside($0, item.list) || Self.finderSameItem($0, item.row)
+                    } == true
+                    if !focusOnItemView {
+                        if settable(item.list, kAXFocusedAttribute) {
+                            AXUIElementSetAttributeValue(item.list, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                            settle.wait(quiet: settleTime)
+                        } else if settable(item.row, kAXFocusedAttribute) {
+                            AXUIElementSetAttributeValue(item.row, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                            settle.wait(quiet: settleTime)
+                        } else if let scrollParent = HandsAX.parent(item.list),
+                                  HandsAX.string(scrollParent, kAXRoleAttribute) == "AXScrollArea",
+                                  settable(scrollParent, kAXFocusedAttribute) {
+                            AXUIElementSetAttributeValue(scrollParent, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                            settle.wait(quiet: settleTime)
+                        }
                     }
                 }
                 let confirmedSelection = settle.reconcile {
@@ -388,9 +391,10 @@ extension HandsMacExecutor {
                 var sawBusy = false
                 let isStandaloneSheetOrPanel = bound.panel == nil && bound.attachedSheet == nil
                     && (HandsAX.string(bound.window, kAXRoleAttribute) == "AXSheet" || isStandaloneFilePanel(bound))
+                let allowStandaloneDismissal = isStandaloneSheetOrPanel && step["expect"] == nil
                 func readReceiver() -> String? {
                     if let attached = bound.attachedSheet, attached.dismissed(bound) { return "window_closed" }
-                    if isStandaloneSheetOrPanel, isStandaloneWindowDismissed(bound) { return "window_closed" }
+                    if allowStandaloneDismissal, isStandaloneWindowDismissed(bound) { return "window_closed" }
                     if HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element)) { return "element_gone" }
                     if let direct = control?.change(on: node.element) { return direct }
                     if let calcDisplayBefore, let calcDisplayAfter = HandsCalculator.displaySnapshot(in: bound.window),
@@ -511,7 +515,7 @@ extension HandsMacExecutor {
                         ) {
                             return Outcome(effect: "confirmed", evidence: confirmed)
                         }
-                    } else if isStandaloneSheetOrPanel {
+                    } else if allowStandaloneDismissal {
                         var openedAlert = false
                         var dismissed = isStandaloneWindowDismissed(bound)
                         if !dismissed {

@@ -167,19 +167,45 @@ struct HandsObserved: Equatable {
         switch read(window, "AXSheets") {
         case .value(let sheets):
             var list = sheets as? [AXUIElement] ?? []
-            if case .value(let children) = read(window, kAXChildrenAttribute),
-               let kids = children as? [AXUIElement] {
-                for child in kids where HandsAX.string(child, kAXRoleAttribute) == "AXSheet" && !list.contains(where: { CFEqual($0, child) }) {
-                    list.append(child)
+            switch read(window, kAXChildrenAttribute) {
+            case .value(let children):
+                if let kids = children as? [AXUIElement] {
+                    var childReadFailed = false
+                    for child in kids {
+                        let role = HandsAX.readString(child, kAXRoleAttribute)
+                        if !role.ok { childReadFailed = true; break }
+                        if role.value == "AXSheet", !list.contains(where: { CFEqual($0, child) }) {
+                            list.append(child)
+                        }
+                    }
+                    out.sheets = childReadFailed ? nil : list.count
+                } else {
+                    out.sheets = list.count
                 }
+            case .none:
+                out.sheets = list.count
+            case .failed:
+                out.sheets = nil
             }
-            out.sheets = list.count
         case .none:
-            if case .value(let children) = read(window, kAXChildrenAttribute),
-               let kids = children as? [AXUIElement] {
-                out.sheets = kids.filter { HandsAX.string($0, kAXRoleAttribute) == "AXSheet" }.count
-            } else {
+            switch read(window, kAXChildrenAttribute) {
+            case .value(let children):
+                if let kids = children as? [AXUIElement] {
+                    var count = 0
+                    var childReadFailed = false
+                    for child in kids {
+                        let role = HandsAX.readString(child, kAXRoleAttribute)
+                        if !role.ok { childReadFailed = true; break }
+                        if role.value == "AXSheet" { count += 1 }
+                    }
+                    out.sheets = childReadFailed ? nil : count
+                } else {
+                    out.sheets = 0
+                }
+            case .none:
                 out.sheets = 0
+            case .failed:
+                out.sheets = nil
             }
         case .failed: out.sheets = nil
         }

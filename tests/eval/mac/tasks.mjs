@@ -132,14 +132,16 @@ function paethPredictor(a, b, c) {
   return c;
 }
 
-/// Validates PNG structure (signature, IHDR, inflatable IDAT, IEND) and decodes 8-bit non-interlaced
-/// Grayscale/RGB/Grayscale+Alpha/RGBA pixels into an RGBA Uint8Array when supported.
+/// Validates PNG structure (signature, IHDR, inflatable IDAT, IEND) and decodes non-interlaced
+/// 8-bit/16-bit Grayscale/RGB/Grayscale+Alpha/RGBA and 8-bit indexed-palette PNG pixels into RGBA.
 export function decodePngPixels(buf) {
   if (!Buffer.isBuffer(buf) || buf.length <= 32 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
     return null;
   }
   let offset = 8;
   let ihdr = null;
+  let palette = null;
+  let trns = null;
   const idats = [];
   let sawIend = false;
   while (offset + 12 <= buf.length) {
@@ -159,6 +161,12 @@ export function decodePngPixels(buf) {
         filter: buf[dataStart + 11],
         interlace: buf[dataStart + 12],
       };
+    } else if (type === 'PLTE') {
+      if (!ihdr || length % 3 !== 0) return null;
+      palette = buf.subarray(dataStart, dataEnd);
+    } else if (type === 'tRNS') {
+      if (!ihdr) return null;
+      trns = buf.subarray(dataStart, dataEnd);
     } else if (type === 'IDAT') {
       if (!ihdr) return null;
       idats.push(buf.subarray(dataStart, dataEnd));
@@ -177,11 +185,15 @@ export function decodePngPixels(buf) {
   } catch {
     return null;
   }
-  const bppByColorType = { 0: 1, 2: 3, 4: 2, 6: 4 };
-  const bpp = bppByColorType[ihdr.colorType];
-  if (ihdr.bitDepth !== 8 || ihdr.interlace !== 0 || !bpp || ihdr.width * ihdr.height > 8_000_000) {
+  const channelsByColorType = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+  const channels = channelsByColorType[ihdr.colorType];
+  const validDepth =
+    ihdr.colorType === 3 ? ihdr.bitDepth === 8 && palette !== null : ihdr.bitDepth === 8 || ihdr.bitDepth === 16;
+  if (!channels || !validDepth || ihdr.interlace !== 0 || ihdr.width * ihdr.height > 8_000_000) {
     return { valid: true, width: ihdr.width, height: ihdr.height, rgba: null };
   }
+  const bytesPerSample = ihdr.bitDepth === 16 ? 2 : 1;
+  const bpp = channels * bytesPerSample;
   const stride = ihdr.width * bpp;
   if (raw.length !== ihdr.height * (stride + 1)) return null;
   const recon = new Uint8Array(ihdr.height * stride);
@@ -208,25 +220,34 @@ export function decodePngPixels(buf) {
   for (let i = 0, p = 0; i < ihdr.width * ihdr.height; i += 1, p += bpp) {
     const o = i * 4;
     if (ihdr.colorType === 0) {
-      rgba[o] = recon[p];
-      rgba[o + 1] = recon[p];
-      rgba[o + 2] = recon[p];
+      const g = recon[p];
+      rgba[o] = g;
+      rgba[o + 1] = g;
+      rgba[o + 2] = g;
       rgba[o + 3] = 255;
     } else if (ihdr.colorType === 2) {
       rgba[o] = recon[p];
-      rgba[o + 1] = recon[p + 1];
-      rgba[o + 2] = recon[p + 2];
+      rgba[o + 1] = recon[p + bytesPerSample];
+      rgba[o + 2] = recon[p + 2 * bytesPerSample];
       rgba[o + 3] = 255;
+    } else if (ihdr.colorType === 3) {
+      const idx = recon[p];
+      if (idx * 3 + 2 >= palette.length) return null;
+      rgba[o] = palette[idx * 3];
+      rgba[o + 1] = palette[idx * 3 + 1];
+      rgba[o + 2] = palette[idx * 3 + 2];
+      rgba[o + 3] = trns && idx < trns.length ? trns[idx] : 255;
     } else if (ihdr.colorType === 4) {
-      rgba[o] = recon[p];
-      rgba[o + 1] = recon[p];
-      rgba[o + 2] = recon[p];
-      rgba[o + 3] = recon[p + 1];
+      const g = recon[p];
+      rgba[o] = g;
+      rgba[o + 1] = g;
+      rgba[o + 2] = g;
+      rgba[o + 3] = recon[p + bytesPerSample];
     } else {
       rgba[o] = recon[p];
-      rgba[o + 1] = recon[p + 1];
-      rgba[o + 2] = recon[p + 2];
-      rgba[o + 3] = recon[p + 3];
+      rgba[o + 1] = recon[p + bytesPerSample];
+      rgba[o + 2] = recon[p + 2 * bytesPerSample];
+      rgba[o + 3] = recon[p + 3 * bytesPerSample];
     }
   }
   return { valid: true, width: ihdr.width, height: ihdr.height, rgba };
@@ -235,10 +256,10 @@ export function decodePngPixels(buf) {
 /// Returns true iff `outBuf` is a valid non-empty PNG whose decoded pixels genuinely differ from `origBuf`.
 export function pngPixelsDiffer(origBuf, outBuf) {
   const out = decodePngPixels(outBuf);
-  if (!out) return false;
+  if (!out || !out.rgba) return false;
   if (origBuf.equals(outBuf)) return false;
   const orig = decodePngPixels(origBuf);
-  if (!orig || !orig.rgba || !out.rgba) return true;
+  if (!orig || !orig.rgba) return false;
   if (orig.width === out.width && orig.height === out.height) {
     for (let i = 0; i < orig.rgba.length; i += 1) {
       if (orig.rgba[i] !== out.rgba[i]) return true;

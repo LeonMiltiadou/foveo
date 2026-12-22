@@ -35,7 +35,7 @@ import {
   shouldTriggerTask9Takeover,
 } from './score.mjs';
 
-function makePng(width, height, rgbaBytes, extraTextChunk = null) {
+function makePng(width, height, rgbaBytes, extraTextChunk = null, bitDepth = 8) {
   const crcTable = new Uint32Array(256);
   for (let n = 0; n < 256; n += 1) {
     let c = n;
@@ -58,12 +58,23 @@ function makePng(width, height, rgbaBytes, extraTextChunk = null) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
+  ihdr[8] = bitDepth; // bit depth (8 or 16)
   ihdr[9] = 6; // RGBA
-  const raw = Buffer.alloc(height * (1 + width * 4));
+  const bps = bitDepth === 16 ? 2 : 1;
+  const rowBytes = width * 4 * bps;
+  const raw = Buffer.alloc(height * (1 + rowBytes));
   for (let y = 0; y < height; y += 1) {
-    raw[y * (1 + width * 4)] = 0;
-    Buffer.from(rgbaBytes.slice(y * width * 4, (y + 1) * width * 4)).copy(raw, y * (1 + width * 4) + 1);
+    const dstRow = y * (1 + rowBytes);
+    raw[dstRow] = 0;
+    for (let x = 0; x < width * 4; x += 1) {
+      const v = rgbaBytes[y * width * 4 + x];
+      if (bitDepth === 16) {
+        raw[dstRow + 1 + x * 2] = v;
+        raw[dstRow + 1 + x * 2 + 1] = v;
+      } else {
+        raw[dstRow + 1 + x] = v;
+      }
+    }
   }
   const parts = [
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -290,6 +301,22 @@ try {
   );
   assert.equal(t9Fire.trigger, true);
   assert(t9Fire.delayMs >= 1000 && t9Fire.delayMs <= 2000);
+  // Preview of Step 1 must NEVER mark task9Step1Typed = true.
+  observeMacToolCall(
+    t9Trial,
+    'hands_run',
+    { content: [{ type: 'text', text: '{"ok":true,"status":"previewed"}' }] },
+    false,
+    { target: 'window:77', mode: 'preview', steps: [{ do: 'type', text: 'Step 1 done' }] },
+  );
+  assert.equal(t9Trial.task9Step1Typed, false, 'Preview must not count as completed Step 1');
+  // Preceding waits before Step 1 + terminal wait must delay takeover until the qualifying pause.
+  const t9DelayedFire = shouldTriggerTask9Takeover(
+    { target: 'window:77', steps: [{ do: 'wait', ms: 2000 }, { do: 'type', text: 'Step 1 done' }, { do: 'wait', ms: 4000 }] },
+    t9Trial,
+  );
+  assert.equal(t9DelayedFire.trigger, true);
+  assert.equal(t9DelayedFire.delayMs, 3800, 'Delay must include preceding waits before the qualifying pause');
   // 3-way split-plan mode: Plan 1 typed Step 1, Plan 2 runs standalone wait >= 2500.
   observeMacToolCall(
     t9Trial,
@@ -404,11 +431,21 @@ try {
           ],
           'Software\0Preview',
         );
+        const reencodedWhite16BitPng = makePng(1, 1, [255, 255, 255, 255], null, 16);
+        const drawn16BitPng = makePng(
+          2,
+          2,
+          [220, 30, 30, 255, 255, 255, 255, 255, 255, 255, 255, 255, 220, 30, 30, 255],
+          null,
+          16,
+        );
         const origBytes = readFileSync(join(sandboxDir, 'board.png'));
         assert.equal(pngPixelsDiffer(origBytes, origBytes), false, 'Identical PNG bytes must fail pixel diff');
         assert.equal(pngPixelsDiffer(origBytes, reencodedWhitePng), false, 'Metadata-only white re-encode must fail pixel diff');
+        assert.equal(pngPixelsDiffer(origBytes, reencodedWhite16BitPng), false, '16-bit white re-encode must fail pixel diff');
         assert.equal(pngPixelsDiffer(origBytes, Buffer.from('not a png at all')), false, 'Non-PNG bytes must fail');
         assert.equal(pngPixelsDiffer(origBytes, modifiedPng), true, 'Drawn red pixels must pass pixel diff');
+        assert.equal(pngPixelsDiffer(origBytes, drawn16BitPng), true, 'Drawn 16-bit red pixels must pass pixel diff');
 
         // Overwrite board.png as macOS Preview NSDocument auto-save does, and export annotated.png with identical drawn bytes.
         writeFileSync(join(sandboxDir, 'board.png'), modifiedPng);

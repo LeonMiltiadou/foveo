@@ -867,6 +867,19 @@ struct HandsGauntletRegressionTests {
             parentContainsSheet: false, parentSheetsEmpty: true,
             sheetIsGone: false, sheetStillFocused: false, sheetStillInsideParent: true
         ))
+        // Failed AXSheets or cached-panel detachment reads NEVER falsely confirm dismissal.
+        #expect(!HandsMacExecutor.SavePanel.dismissalConfirmed(
+            boundWindowAlive: true, parentChildrenReadable: true,
+            parentContainsSheet: false, parentSheetsReadable: false, parentSheetsEmpty: true,
+            sheetIsGone: false, sheetDetachmentReadable: true,
+            sheetStillFocused: false, sheetStillInsideParent: false
+        ))
+        #expect(!HandsMacExecutor.SavePanel.dismissalConfirmed(
+            boundWindowAlive: true, parentChildrenReadable: true,
+            parentContainsSheet: false, parentSheetsReadable: true, parentSheetsEmpty: true,
+            sheetIsGone: false, sheetDetachmentReadable: false,
+            sheetStillFocused: false, sheetStillInsideParent: false
+        ))
     }
 
     @Test func finderIconViewInlineRenameAcceptsTextAreaBelowIconAndRejectsUnrelatedFields() {
@@ -916,10 +929,12 @@ struct HandsGauntletRegressionTests {
             ancestorRoles: [("AXScrollArea", ""), ("AXWindow", "AXStandardWindow"), ("AXApplication", "")]
         ))
 
-        // 4. Value matching accepts full filename, stem-only, and trailing newline from Icon View AXTextArea.
+        // 4. Value matching accepts full filename, stem-only, leading-space filenames, and trailing newline from Icon View AXTextArea.
         #expect(HandsMacExecutor.finderRenameValueMatches(editorValue: "draft-v1.txt", itemName: "draft-v1.txt"))
         #expect(HandsMacExecutor.finderRenameValueMatches(editorValue: "draft-v1.txt\n", itemName: "draft-v1.txt"))
         #expect(HandsMacExecutor.finderRenameValueMatches(editorValue: "draft-v1", itemName: "draft-v1.txt"))
+        #expect(HandsMacExecutor.finderRenameValueMatches(editorValue: " draft.txt", itemName: " draft.txt"))
+        #expect(HandsMacExecutor.finderRenameValueMatches(editorValue: " draft.txt\n", itemName: " draft.txt"))
         #expect(!HandsMacExecutor.finderRenameValueMatches(editorValue: "keep-here.txt", itemName: "draft-v1.txt"))
         #expect(!HandsMacExecutor.finderRenameValueMatches(editorValue: "   \n", itemName: "draft-v1.txt"))
     }

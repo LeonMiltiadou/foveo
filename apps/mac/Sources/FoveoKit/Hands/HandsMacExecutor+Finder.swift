@@ -90,13 +90,16 @@ extension HandsMacExecutor {
     }
 
     /// Pure check that Finder's newly opened inline rename editor initially displays the selected item's name
-    /// (with or without its filename extension, ignoring any trailing newline from Icon View `AXTextArea`).
+    /// (with or without its filename extension, preserving meaningful spaces while ignoring an optional
+    /// trailing newline from Icon View `AXTextArea`).
     static func finderRenameValueMatches(editorValue: String, itemName: String) -> Bool {
-        let trimmed = editorValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !itemName.isEmpty else { return false }
-        return trimmed == itemName
-            || (trimmed as NSString).deletingPathExtension == itemName
-            || (itemName as NSString).deletingPathExtension == trimmed
+        guard !editorValue.isEmpty, !itemName.isEmpty else { return false }
+        if editorValue == itemName { return true }
+        let normalized = editorValue.trimmingCharacters(in: .newlines)
+        guard !normalized.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        return normalized == itemName
+            || (normalized as NSString).deletingPathExtension == itemName
+            || (itemName as NSString).deletingPathExtension == normalized
     }
 
     /// Resolves `(list, item)` for a Finder rename/duplicate keyboard step whether focus sits on the
