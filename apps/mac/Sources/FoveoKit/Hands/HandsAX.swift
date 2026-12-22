@@ -478,6 +478,14 @@ enum HandsAX {
         return out
     }
 
+    /// Only fall back to enclosing `<label>` group sibling text when the field has neither
+    /// an explicit title/description nor `AXTitleUIElement` labels, so arbitrary group text
+    /// (such as "We will send a one-time code" next to an "Email address" field) never overrides
+    /// an explicitly named ordinary field.
+    static func shouldReadEnclosingLabelFallback(field: Bool, alreadySensitive: Bool, titled: Bool, hasTitleElementLabels: Bool) -> Bool {
+        field && !alreadySensitive && !titled && !hasTitleElementLabels
+    }
+
     /// Reads passive sibling static text when a web field sits directly inside a single-field `<label>`
     /// wrapper (`AXGroup`) without an explicit `AXTitleUIElement` or `AXDescription`.
     private static func enclosingLabelTexts(for field: AXUIElement) -> [String] {
@@ -485,7 +493,7 @@ enum HandsAX {
               let containerRole = string(container, kAXRoleAttribute),
               ["AXGroup", "AXGenericElement"].contains(containerRole),
               let siblings = attribute(container, kAXChildrenAttribute) as? [AXUIElement],
-              siblings.count <= 8 else { return [] }
+              siblings.count <= 4 else { return [] }
         var editableCount = 0
         var texts = [String]()
         for sibling in siblings {
@@ -501,9 +509,11 @@ enum HandsAX {
             }
             if labelStopAXRoles.contains(sibRole) { return [] }
             if sibRole == "AXStaticText" {
-                if let text = string(sibling, kAXValueAttribute) ?? string(sibling, kAXTitleAttribute),
-                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    texts.append(text)
+                if let raw = string(sibling, kAXValueAttribute) ?? string(sibling, kAXTitleAttribute) {
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty, trimmed.count <= 40 {
+                        texts.append(trimmed)
+                    }
                 }
             }
         }
@@ -533,7 +543,7 @@ enum HandsAX {
         }
         let metadata = [2, 3, 5, 10, 14, 15, 19, 20].compactMap { at($0) as? String }
         var sensitive = field && isPrivateFieldMetadata(metadata + labels)
-        if field && !sensitive && (labels.isEmpty || !titled) {
+        if shouldReadEnclosingLabelFallback(field: field, alreadySensitive: sensitive, titled: titled, hasTitleElementLabels: !labels.isEmpty) {
             let siblingLabels = enclosingLabelTexts(for: element)
             if !siblingLabels.isEmpty {
                 labels.append(contentsOf: siblingLabels)

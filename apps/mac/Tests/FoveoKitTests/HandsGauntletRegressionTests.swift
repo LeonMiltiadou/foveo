@@ -707,10 +707,14 @@ struct HandsGauntletRegressionTests {
         ] {
             #expect(HandsAX.isPrivateFieldMetadata(meta), "Expected private metadata for \(meta)")
         }
-        // Ordinary fields stay visible and editable.
+        // Ordinary fields stay visible and editable, and explicitly titled fields never fall back to arbitrary sibling group text.
         for safe in [["Delivery note"], ["Notes"], ["Search contacts"], ["Email address"]] {
             #expect(!HandsAX.isPrivateFieldMetadata(safe), "Did not expect private metadata for \(safe)")
         }
+        #expect(HandsAX.shouldReadEnclosingLabelFallback(field: true, alreadySensitive: false, titled: false, hasTitleElementLabels: false))
+        #expect(!HandsAX.shouldReadEnclosingLabelFallback(field: true, alreadySensitive: false, titled: true, hasTitleElementLabels: false))
+        #expect(!HandsAX.shouldReadEnclosingLabelFallback(field: true, alreadySensitive: false, titled: false, hasTitleElementLabels: true))
+        #expect(!HandsAX.shouldReadEnclosingLabelFallback(field: false, alreadySensitive: false, titled: false, hasTitleElementLabels: false))
 
         // 2. Chromium `<label>Card number<input value="macsample1"></label>` AccName echo is sanitized.
         #expect(HandsAX.sanitizeLabelGroupName("Card number macsample1", passiveText: "Card number", childValues: ["macsample1"]) == "Card number")

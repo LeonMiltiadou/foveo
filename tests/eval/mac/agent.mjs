@@ -245,10 +245,10 @@ async function stopActiveRuntimeHooks() {
   if (task10PolicySnapshot) {
     try {
       restorePolicyFile(task10PolicySnapshot);
-    } catch {
-      // ignore restore noise
+      task10PolicySnapshot = null;
+    } catch (error) {
+      console.error('Mac eval warning: failed to restore hands.json (will retry on cleanup):', error instanceof Error ? error.message : String(error));
     }
-    task10PolicySnapshot = null;
   }
   if (activeFixture) {
     await activeFixture.close().catch(() => {});

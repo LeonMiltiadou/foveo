@@ -202,6 +202,8 @@ try {
   // Verify Task 10 risky decision classification and temporary hands.json trust_mode switching + clean restore.
   assert.equal(isTask10RiskyDecision({ steps: [{ do: 'key', key: 'Meta+Backspace' }] }), true);
   assert.equal(isTask10RiskyDecision({ steps: [{ do: 'key', key: 'Shift+Meta+Delete' }] }), true);
+  assert.equal(isTask10RiskyDecision({ steps: [{ do: 'key', key: 'Enter' }] }), true);
+  assert.equal(isTask10RiskyDecision({ steps: [{ do: 'key', key: 'Return' }] }), true);
   assert.equal(isTask10RiskyDecision({ steps: [{ do: 'menu', path: ['File', 'Move to Bin'] }] }), true);
   assert.equal(isTask10RiskyDecision({ steps: [{ do: 'menu', path: ['File', 'Move to Trash'] }] }), true);
   assert.equal(isTask10RiskyDecision({ steps: [{ do: 'press', target: { role: 'button', name: 'Delete' } }] }), true);
