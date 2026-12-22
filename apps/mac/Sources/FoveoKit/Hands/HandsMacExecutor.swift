@@ -491,11 +491,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     /// Reconciles live windows and returns the session's tracked opened/launched windows inventory.
-    func openedWindowsSummary() -> [JSONObject] {
+    /// Pass `limit: nil` when internal callers need full counts/filtering before serializing at most 100 items.
+    func openedWindowsSummary(limit: Int? = 100) -> [JSONObject] {
         desktop.reconcile(desktop.system.windows())
         let listed = HandsWindows.list()
         let byID = Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        return desktop.openedWindows.prefix(100).map { entry in
+        let source = limit.map { Array(desktop.openedWindows.prefix($0)) } ?? desktop.openedWindows
+        return source.map { entry in
             let live = byID[entry.id]
             let appName = !entry.app.isEmpty ? entry.app
                 : (live?.app.isEmpty == false ? live!.app : (NSRunningApplication(processIdentifier: entry.pid)?.localizedName ?? ""))
@@ -517,10 +519,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         desktop.reconcile(desktop.system.windows())
         var out = stateLock.withLock { sessionMirror }
         out["person_busy"] = personBusy
-        let opened = openedWindowsSummary()
+        let opened = openedWindowsSummary(limit: nil)
         if !opened.isEmpty {
             out["agent_windows"] = opened.count
-            out["opened_windows"] = opened
+            out["opened_windows"] = Array(opened.prefix(100))
         }
         if let secure = secureInputStatusSummary() {
             out["secure_input"] = secure
@@ -569,7 +571,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 self.stateLock.withLock { self.ends == generation && self.current == nil } && !self.gate.recentInput
             }
         }
-        let openedBeforeEnd = openedWindowsSummary()
+        let openedBeforeEnd = openedWindowsSummary(limit: nil)
         let (hidden, closeReport) = desktop.endWithReport(tidy: tidy)
         menuWatch.stop(forget: true)
         sleepChromium()

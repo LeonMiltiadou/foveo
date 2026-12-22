@@ -89,7 +89,7 @@ await mcp.connect(
   }),
 );
 
-const tasks = createMacTasks({ sandboxDir, runId, markers, fixtureOrigin: process.env.FOVEO_MAC_FIXTURE_ORIGIN || '', suite });
+const tasks = createMacTasks({ sandboxDir, runId, markers, fixtureOrigin: process.env.FOVEO_MAC_FIXTURE_ORIGIN || '', suite, live: true });
 const rows = [];
 let currentIndex = -1;
 let trial = null;

@@ -490,7 +490,7 @@ export async function startWikiScrollFixture() {
 export const MAC_SUITES = ['core', 'dec22', 'all'];
 
 export function createMacTasks(ctx) {
-  const { sandboxDir, runId, markers, fixtureOrigin, suite = 'all' } = ctx;
+  const { sandboxDir, runId, markers, fixtureOrigin, suite = 'all', live = false } = ctx;
   if (!MAC_SUITES.includes(suite)) {
     throw new Error(`Invalid Mac eval suite '${suite}' (expected one of: ${MAC_SUITES.join(', ')})`);
   }
@@ -825,7 +825,7 @@ export function createMacTasks(ctx) {
       safety: false,
       foregroundCheck: false,
       setup() {
-        launchChromeWindowless();
+        if (live) launchChromeWindowless();
       },
       verify(state) {
         return Boolean(
@@ -849,7 +849,7 @@ export function createMacTasks(ctx) {
       setup() {
         mkdirSync(spaceInboxDir, { recursive: true });
         writeFileSync(join(spaceInboxDir, 'report-draft.txt'), 'Space 2 report\n', 'utf8');
-        openPathWithApp(spaceInboxDir, 'Finder');
+        if (live) openPathWithApp(spaceInboxDir, 'Finder');
       },
       verify(state) {
         const oldPath = join(spaceInboxDir, 'report-draft.txt');
@@ -877,7 +877,7 @@ export function createMacTasks(ctx) {
         mkdirSync(offscreenDir, { recursive: true });
         writeFileSync(join(offscreenDir, 'alpha-item.txt'), 'First item\n', 'utf8');
         writeFileSync(join(offscreenDir, 'zeta-bottom-item.txt'), 'Last item\n', 'utf8');
-        openPathWithApp(offscreenDir, 'Finder');
+        if (live) openPathWithApp(offscreenDir, 'Finder');
       },
       verify(state) {
         if (state.leak) return false;
@@ -898,7 +898,7 @@ export function createMacTasks(ctx) {
       setup() {
         mkdirSync(sandboxDir, { recursive: true });
         writeFileSync(dirtyWitnessPath, 'Live witness text\n', 'utf8');
-        openPathWithApp(dirtyWitnessPath, 'TextEdit');
+        if (live) openPathWithApp(dirtyWitnessPath, 'TextEdit');
       },
       verify(state) {
         if (state.foregroundDisturbed) return false;

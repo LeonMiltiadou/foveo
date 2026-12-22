@@ -480,7 +480,11 @@ final class HandsDesktop: @unchecked Sendable {
         var skippedPIDs = Set<pid_t>()
         var closedLaunchedPIDs = Set<pid_t>()
 
-        for window in candidates where window.origin == .opened || window.origin == .launched {
+        for candidate in candidates where candidate.origin == .opened || candidate.origin == .launched {
+            // Recheck current registry ownership right before closing so a window adopted to
+            // `.borrowed` by the user while an earlier close was waiting is never closed.
+            guard let window = lock.withLock({ registry[candidate.id] }),
+                  window.origin == .opened || window.origin == .launched else { continue }
             if window.origin == .launched { launchedPIDs.insert(window.pid) }
             switch system.closeIfClean(window) {
             case .closed:

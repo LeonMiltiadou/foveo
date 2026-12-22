@@ -478,7 +478,14 @@ extension HandsMacExecutor {
                     if isFront(work) { return true }
                     if work.pid != planOrigin.pid,
                        NSWorkspace.shared.frontmostApplication?.processIdentifier == work.pid {
-                        return true
+                        // Allow restoration when the work window holds an attached sheet/popover or was
+                        // just closed, but never override if focus moved to a sibling AXStandardWindow.
+                        return Self.onOwner(work.pid) {
+                            guard let focused = HandsAX.focusedWindow(pid: work.pid) else { return true }
+                            if CFEqual(focused, work.element) || HandsAX.windowID(focused) == work.id { return true }
+                            let subrole = HandsAX.string(focused, kAXSubroleAttribute) ?? ""
+                            return subrole != "AXStandardWindow"
+                        }
                     }
                     return false
                 }

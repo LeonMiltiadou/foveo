@@ -119,18 +119,24 @@ export function observeMacToolCall(trial, name, reply, beforePassed, args = null
             trial.sawFalseNumbersStop = true;
           }
           const planSteps = Array.isArray(args?.steps) ? args.steps : [];
+          const resultSteps = Array.isArray(body.steps) ? body.steps : [];
           if (body.ok === true || body.status === 'done') {
-            for (const ps of planSteps) {
+            for (let idx = 0; idx < planSteps.length; idx += 1) {
+              const ps = planSteps[idx];
               if ((ps?.do === 'type' || ps?.do === 'fill') && /=\s*sum\(\s*b2\s*:\s*b5\s*\)/i.test(String(ps.text || ''))) {
                 trial.numbersFormulaEntered = true;
               }
-              const targetText = JSON.stringify(ps?.target || ps?.path || '');
-              if ((ps?.do === 'press' || ps?.do === 'menu') && /chart/i.test(targetText)) {
-                trial.numbersChartInserted = true;
+              if (ps?.do === 'press' || ps?.do === 'menu') {
+                const targetText = JSON.stringify(ps?.target || ps?.path || '');
+                const resStep = resultSteps.find((st) => Number(st?.i) === idx + 1);
+                const hitText = String(resStep?.hit?.name || '');
+                const contextText = String(body.context || '');
+                if (/chart/i.test(targetText) || /chart/i.test(hitText) || /chart/i.test(contextText)) {
+                  trial.numbersChartInserted = true;
+                }
               }
             }
           }
-          const resultSteps = Array.isArray(body.steps) ? body.steps : [];
           for (const st of resultSteps) {
             const idx = Number(st?.i) - 1;
             const planStep = Number.isInteger(idx) && idx >= 0 ? planSteps[idx] : undefined;

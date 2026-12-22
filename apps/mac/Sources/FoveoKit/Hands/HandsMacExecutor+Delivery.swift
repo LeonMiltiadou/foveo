@@ -76,7 +76,7 @@ extension HandsMacExecutor {
                 element = bound.window
             } else if verb == "menu" {
                 guard bound.panel == nil, !isSecureInputActive,
-                      HandsWindows.sheetElements(of: bound.window).isEmpty,
+                      menuWindow(bound),
                       let path = step["path"] as? [String],
                       case .success(let item) = HandsApplicationMenu.item(pid: bound.pid, step: step),
                       item.enabled,
@@ -149,9 +149,11 @@ extension HandsMacExecutor {
               delivery(step, node: node, in: bound).receiver == receiver,
               keyboardMenu(bound) == nil else { return refused }
         if verb == "menu" {
-            guard case .success(let current) = HandsApplicationMenu.item(pid: bound.pid, step: step),
+            guard menuWindow(bound),
+                  case .success(let current) = HandsApplicationMenu.item(pid: bound.pid, step: step),
                   current.enabled, actions(current.element).contains(kAXPressAction as String) else { return refused }
             if let failure = checkApproval() { return failure }
+            guard menuWindow(bound) else { return refused }
             let menuBefore = HandsObserved.read(pid: bound.pid, window: bound.window)
             let controlsBefore = HandsObserved.WindowControls.read(window: bound.window)
             let markBeforeRead = HandsAX.readString(current.element, "AXMenuItemMarkChar")
