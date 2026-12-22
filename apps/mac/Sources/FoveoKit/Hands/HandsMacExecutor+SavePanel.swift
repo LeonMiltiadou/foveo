@@ -240,6 +240,9 @@ extension HandsMacExecutor {
         let field: AXUIElement
         let save: AXUIElement
         let cancel: AXUIElement
+        /// The parent Save sheet's name field preserved when binding a nested `location` (Go to Folder)
+        /// sheet, so mid-plan dismissal of Go to Folder can unwind cleanly to the parent Save sheet.
+        var parentField: AXUIElement?
 
         var location: AXUIElement?
         // Remember the transition, without making the new field addressable
@@ -521,6 +524,7 @@ extension HandsMacExecutor {
                let node = HandsAX.node(field), ["textbox", "combobox"].contains(node.role),
                node.focused, !node.secure, !node.refuses {
                 let panel = SavePanel(sheet: sheet, field: field, save: previous.save, cancel: previous.cancel,
+                                      parentField: previous.parentField ?? previous.field,
                                       location: child, openedPicker: previous.openedPicker)
                 return panel.current(bound) ? panel : nil
             }
@@ -600,6 +604,56 @@ extension HandsMacExecutor {
             return HandsWindows.sheetElements(of: sheet).contains(where: { CFEqual($0, location) })
         }
 
+        /// Pure decision rule for mid-plan unwinding of a nested `location` (Go to Folder) sheet back
+        /// to its parent Save sheet. Allows targeted parent-sheet actions (e.g. `press "Save"`,
+        /// `requireFieldFocus == false`) to proceed immediately once the nested sheet has dismissed
+        /// cleanly, while still blocking stale untargeted keyboard events (`requireFieldFocus == true`)
+        /// unless explicitly re-focused on the parent Save field.
+        static func canUnwindLocation(
+            hasLocation: Bool,
+            needsLook: Bool,
+            locationDismissed: Bool,
+            parentSheetAttached: Bool,
+            parentNestedSheetsEmpty: Bool,
+            parentControlsIntact: Bool,
+            activeMatchesParent: Bool,
+            requireFieldFocus: Bool,
+            parentFieldFocused: Bool = false
+        ) -> Bool {
+            guard hasLocation, !needsLook, locationDismissed,
+                  parentSheetAttached, parentNestedSheetsEmpty,
+                  parentControlsIntact, activeMatchesParent else {
+                return false
+            }
+            if !requireFieldFocus { return true }
+            return parentFieldFocused
+        }
+
+        /// Returns a parent Save sheet `SavePanel` (`location == nil`) if `location` has cleanly
+        /// dismissed while the parent Save sheet remains attached and intact; otherwise returns `self`.
+        func unwound(in bound: Bound) -> SavePanel {
+            guard !needsLook, location != nil, dismissed(bound) else { return self }
+            let sheets = HandsWindows.sheetElements(of: bound.window)
+            guard sheets.count == 1, CFEqual(sheets[0], sheet),
+                  HandsAX.windowID(bound.window) == bound.id,
+                  HandsAX.pid(sheet) == bound.pid,
+                  HandsWindows.sheetElements(of: sheet).isEmpty,
+                  HandsAX.isInside(save, sheet), HandsAX.isInside(cancel, sheet),
+                  HandsAX.node(save)?.name == "Save", HandsAX.node(cancel)?.name == "Cancel" else {
+                return self
+            }
+            return SavePanel(
+                sheet: sheet,
+                field: parentField ?? field,
+                save: save,
+                cancel: cancel,
+                parentField: nil,
+                location: nil,
+                openedPicker: openedPicker,
+                needsLook: false
+            )
+        }
+
         func current(_ bound: Bound, requireFieldFocus: Bool = true, executor: HandsMacExecutor? = nil) -> Bool {
             guard !needsLook else { return false }
             let sheets = HandsWindows.sheetElements(of: bound.window)
@@ -615,11 +669,33 @@ extension HandsMacExecutor {
                    HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(activeID) {
                     return true
                 }
+                if HandsWindows.matchesOwnedWindow(active, in: bound, allowUnobservedSheets: true) {
+                    return true
+                }
                 return executor?.panelFocusMatches(bound, active: active, sheets: sheetTargets, hasPanelContext: true) ?? false
             }()
             guard activeMatches else { return false }
             let nested = HandsWindows.sheetElements(of: sheet)
             if let location {
+                // Mid-plan Go-to-Folder dismissal unwind: when a targeted action on the parent Save sheet
+                // (e.g. `press "Save"`, `requireFieldFocus == false`) runs right after Go to Folder closed,
+                // verify the nested sheet is cleanly dismissed and the parent Save sheet is intact.
+                // Untargeted keyboard input (`requireFieldFocus == true`) stays rejected so a stale Return
+                // in a new plan can never accidentally fall through to Save.
+                if !requireFieldFocus, nested.isEmpty, dismissed(bound) {
+                    let parentControlsIntact = HandsAX.isInside(save, sheet) && HandsAX.isInside(cancel, sheet)
+                        && HandsAX.node(save)?.name == "Save" && HandsAX.node(cancel)?.name == "Cancel"
+                    return Self.canUnwindLocation(
+                        hasLocation: true,
+                        needsLook: needsLook,
+                        locationDismissed: true,
+                        parentSheetAttached: true,
+                        parentNestedSheetsEmpty: true,
+                        parentControlsIntact: parentControlsIntact,
+                        activeMatchesParent: activeMatches,
+                        requireFieldFocus: false
+                    )
+                }
                 guard let owner = HandsAX.focusedElement(pid: bound.pid), CFEqual(owner, field),
                       HandsAX.isInside(field, location), HandsAX.pid(field) == bound.pid,
                       let node = HandsAX.node(field), node.focused, !node.secure, !node.refuses else { return false }
@@ -754,8 +830,24 @@ extension HandsMacExecutor {
                 if let windowID, windowID != bound.id, activeID == windowID { return true }
                 if !isChildWindow, HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(activeID) { return true }
             }
+            if HandsWindows.matchesOwnedWindow(active, in: bound, allowUnobservedSheets: true) { return true }
             let knownSheets = parentSheet.map { [sheet, $0] } ?? [sheet]
             return executor?.panelFocusMatches(bound, active: active, sheets: knownSheets, hasPanelContext: true) ?? false
+        }
+
+        /// Unwinds a dismissed nested sheet back to its `parentSheet` (or `nil` when returning to
+        /// `bound.window`), returning `self` unchanged if still attached.
+        func unwound(in bound: Bound) -> AttachedSheet? {
+            guard dismissed(bound) else { return self }
+            if let parentSheet {
+                let sheets = HandsWindows.sheetElements(of: bound.window)
+                guard sheets.count == 1, CFEqual(sheets[0], parentSheet),
+                      HandsWindows.sheetElements(of: parentSheet).isEmpty else {
+                    return self
+                }
+                return AttachedSheet(sheet: parentSheet, windowID: HandsAX.windowID(parentSheet), isChildWindow: false)
+            }
+            return nil
         }
 
         func dismissed(_ bound: Bound) -> Bool {

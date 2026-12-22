@@ -623,10 +623,21 @@ enum HandsKeys {
         return base.count == 1 || base == "Space"
     }
 
-    /// A key that only extends or makes a selection the plan then owns: Shift with a movement key, or select all.
-    static func selects(_ key: String) -> Bool {
+    /// A browser shortcut that focuses a toolbar/find field and selects its existing contents
+    /// (Cmd+L for the address bar, Cmd+F for the find bar).
+    static func focusesAndSelects(_ key: String, inBrowser: Bool) -> Bool {
+        guard inBrowser else { return false }
+        let (mods, base) = split(key)
+        guard mods == ["Meta"] else { return false }
+        return ["l", "f"].contains(base.lowercased())
+    }
+
+    /// A key that only extends or makes a selection the plan then owns: Shift with a movement key,
+    /// select all, or (in browsers) address/find bar focus-and-select chords (`Meta+l`, `Meta+f`).
+    static func selects(_ key: String, inBrowser: Bool = false) -> Bool {
         let (mods, base) = split(key)
         if (mods.contains("Meta") || mods.contains("Control")) && base.lowercased() == "a" { return true }
+        if focusesAndSelects(key, inBrowser: inBrowser) { return true }
         return mods.contains("Shift") && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].contains(base)
     }
 

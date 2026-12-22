@@ -17,7 +17,9 @@ extension HandsMacExecutor {
         if let panel = bound.panel { return CFEqual(element, panel.field) && panel.current(bound) }
         if let attached = bound.attachedSheet { return attached.owns(element, in: bound) }
         if let match = isFinderEditor(element, in: bound) { return match }
-        return HandsAX.windowID(bound.window) == bound.id && HandsAX.belongs(element, to: bound.window)
+        guard HandsAX.windowID(bound.window) == bound.id else { return false }
+        if HandsAX.belongs(element, to: bound.window) { return true }
+        return HandsWindows.ownsFocusElement(element, in: bound, allowUnobservedSheets: false)
     }
 
     /// Only used to corroborate a transiently unreadable toolbar editor.
@@ -298,26 +300,63 @@ extension HandsMacExecutor {
         return nil
     }
 
+    /// Pure decision rule for whether a step should capture `keyboard.planSelection` on the
+    /// settled focused field (select-all, Shift-selection, browser `Meta+l`/`Meta+f`, or browser
+    /// toolbar `focus`).
+    static func shouldTrackSelection(verb: String, key: String, inBrowser: Bool, isBrowserToolbarFocus: Bool) -> Bool {
+        switch verb {
+        case "key":
+            return HandsKeys.selects(key, inBrowser: inBrowser)
+        case "focus":
+            return inBrowser && isBrowserToolbarFocus
+        case "select_text":
+            return true
+        default:
+            return false
+        }
+    }
+
     func recordKeyboard(_ step: JSONObject, index n: Int, node: HandsNode?, in current: Bound,
                         outcome: Outcome, keyboard: inout PlanKeyboard) {
         let verb = step.string("do")
+        let inBrowser = Self.webBrowsers.contains(current.bundle) || isChromium(current.pid)
         if !["wait", "assert", "scroll", "hover"].contains(verb) { keyboard.waitingForEditor = false; keyboard.returnRow = nil }
         switch verb {
         case "press" where current.bundle == "com.apple.finder":
             keyboard.finderSelection = node.flatMap { FinderItem.read($0.element, in: current) }
             keyboard.focusIntent = nil
             keyboard.planSelection = nil
-        case "fill", "type", "focus":
+        case "press":
+            // Preserve focus intent when pressing a toolbar/popover control moves focus into an
+            // owned inline child editor or popover (for example Numbers' formula box / Chart picker).
+            keyboard.focusIntent = outcome.focus
+            keyboard.planSelection = nil
+        case "fill", "type":
             if let element = outcome.focus ?? node?.element {
                 keyboard.focusIntent = element
             }
             keyboard.planSelection = nil
+        case "focus":
+            if let element = outcome.focus ?? node?.element {
+                keyboard.focusIntent = element
+                keyboard.planSelection = Self.onOwner(current.pid) {
+                    guard let now = keyboardFocus(current), CFEqual(now, element),
+                          let focusedNode = HandsAX.node(now),
+                          Self.shouldTrackSelection(
+                              verb: "focus", key: "", inBrowser: inBrowser,
+                              isBrowserToolbarFocus: Self.browserToolbar(focusedNode, bundle: current.bundle)
+                          ) else { return nil }
+                    return SelectionMark.read(now)
+                }
+            } else {
+                keyboard.planSelection = nil
+            }
         case "key":
             let key = step.string("key")
             keyboard.focusIntent = outcome.focus
             keyboard.waitingForEditor = HandsKeys.split(key).base == "Enter"
             keyboard.returnRow = keyboard.destinations[n]?.row
-            if HandsKeys.selects(key) {
+            if Self.shouldTrackSelection(verb: "key", key: key, inBrowser: inBrowser, isBrowserToolbarFocus: false) {
                 keyboard.planSelection = Self.onOwner(current.pid) {
                     guard let expected = outcome.focus, let now = keyboardFocus(current), CFEqual(now, expected) else { return nil }
                     return SelectionMark.read(now)

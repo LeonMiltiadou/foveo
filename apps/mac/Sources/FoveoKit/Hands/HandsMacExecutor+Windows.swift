@@ -28,10 +28,128 @@ extension HandsMacExecutor {
         return list
     }
 
+    /// Classifies why a window is currently off-screen (`"minimized"` vs `"other_space"`).
+    /// Returns `nil` when the window is visible on screen.
+    static func offScreenReason(visible: Bool, parkedAsMinimized: Bool, axMinimized: Bool?) -> String? {
+        guard !visible else { return nil }
+        if parkedAsMinimized || axMinimized == true { return "minimized" }
+        return "other_space"
+    }
+
+    /// Exact unique `Window` menu item lookup for a window title (used by cross-Space `bringForward`).
+    static func windowMenuChoice(matching title: String, in choices: [HandsNode]) -> HandsNode? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let exact = choices.filter { $0.name == title && $0.enabled }
+        if exact.count == 1 { return exact.first }
+        guard exact.isEmpty else { return nil }
+        let trimmedMatches = choices.filter {
+            $0.name.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed && $0.enabled
+        }
+        return trimmedMatches.count == 1 ? trimmedMatches.first : nil
+    }
+
+    /// Descriptive diagnostic message when an app only has off-Space windows and macOS
+    /// did not switch Spaces (exported for Wave 3's `open` `new_window: true` fallback).
+    static func offSpaceWindowDetail(app: String, windows: [HandsWindows.Info]) -> String {
+        let count = windows.count
+        let noun = count == 1 ? "1 open window" : "\(count) open windows"
+        let sample = windows.first.map { info in
+            let cleanTitle = info.title.isEmpty ? "" : " \"\(HandsAX.clean(info.title, 60))\""
+            return " (window:\(info.id)\(cleanTitle))"
+        } ?? ""
+        return "\(app) has \(noun) on another desktop\(sample), and macOS did not switch Spaces (check System Settings > Desktop & Dock > When switching to an application, switch to a Space with open windows). Call open with new_window: true to open a window on this desktop."
+    }
+
+    /// Ordered steps in the public cross-Space `bringForward` escalation ladder (zero private SkyLight APIs).
+    enum BringForwardStep: String, Equatable {
+        case resolveAXBeforeActivate
+        case axMainAndRaise
+        case activateApplication
+        case openApplicationSpaceSwitch
+        case windowMenuFallback
+    }
+
+    /// Pure runner for the public 4-step cross-Space `bringForward` escalation ladder:
+    /// 1. Resolve the AX window element BEFORE activating, then set `AXMain` + `AXRaise`.
+    /// 2. Public `NSRunningApplication.activate` (with activation yield) and `NSWorkspace.openApplication`
+    ///    to invoke macOS's native Space-jump policy when still off-screen.
+    /// 3. Public `Window` menu fallback (`Window > <title>`) when `AXWindows` omits off-Space windows
+    ///    or Finder focuses Desktop on the current Space, waiting up to 1.2s for the Space switch animation.
+    static func runBringForwardLadder(
+        hasInitialElement: Bool,
+        windowTitle: String,
+        canFocusWindow: Bool,
+        isLiveExternalApp: Bool,
+        allowSpaceSwitchFallback: Bool = true,
+        resolveAX: () -> Bool,
+        axMainAndRaise: () -> Void,
+        activateApp: () -> Void,
+        openAppForSpaceSwitch: () -> Void,
+        pressWindowMenu: (String) -> Bool,
+        isVisible: () -> Bool,
+        waitVisible: (TimeInterval) -> Bool,
+        allowed: () -> Bool
+    ) -> (visible: Bool, steps: [BringForwardStep]) {
+        var executed = [BringForwardStep]()
+        guard allowed() else { return (false, executed) }
+
+        var hasAX = hasInitialElement
+        if !hasAX {
+            executed.append(.resolveAXBeforeActivate)
+            hasAX = resolveAX()
+        }
+
+        // Step 1: Set AXMain + AXRaise BEFORE activating the application when AX exposes the window.
+        if hasAX, canFocusWindow, allowed() {
+            executed.append(.axMainAndRaise)
+            axMainAndRaise()
+        }
+
+        // Step 2a: Yield activation cleanly and activate the target application.
+        if isLiveExternalApp, allowed() {
+            executed.append(.activateApplication)
+            activateApp()
+            if !hasAX, allowed() {
+                hasAX = resolveAX()
+            }
+            if hasAX, canFocusWindow, allowed() {
+                axMainAndRaise()
+            }
+            if waitVisible(allowSpaceSwitchFallback ? 0.35 : 1.5) { return (true, executed) }
+        } else {
+            if waitVisible(1.5) { return (true, executed) }
+            return (isVisible(), executed)
+        }
+
+        guard allowSpaceSwitchFallback else { return (isVisible(), executed) }
+
+        // Step 2b: Invoke NSWorkspace.openApplication (activates = true) for native Space switching.
+        if allowed(), !isVisible() {
+            executed.append(.openApplicationSpaceSwitch)
+            openAppForSpaceSwitch()
+            if waitVisible(0.45) { return (true, executed) }
+        }
+
+        // Step 3: Public Window menu fallback (handles AXWindows omitting off-Space windows and
+        // Finder's Desktop-on-every-Space trap). Waits up to 1.2s for macOS Space-switch animation.
+        let trimmedTitle = windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if allowed(), !isVisible(), !trimmedTitle.isEmpty {
+            executed.append(.windowMenuFallback)
+            if pressWindowMenu(windowTitle) {
+                if waitVisible(1.2) { return (true, executed) }
+            }
+        }
+
+        if allowed(), waitVisible(0.3) { return (true, executed) }
+        return (isVisible(), executed)
+    }
+
     func targets() -> [JSONObject] {
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let chrome = chromeHands
         let displays = desktop.system.displays()
+        let trusted = AXIsProcessTrusted()
         var seenFront = false
         return windows().compactMap { info -> JSONObject? in
             guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chrome) == nil else { return nil }
@@ -40,9 +158,22 @@ extension HandsMacExecutor {
                                       "width": Int(info.bounds.width.rounded()), "height": Int(info.bounds.height.rounded())]
             if !info.title.isEmpty { target["title"] = String(info.title.prefix(300)) }
             if visible, info.pid == front, !seenFront { target["active"] = true; seenFront = true }
-            if let agent = desktop.window(info.id), agent.pid == info.pid {
+            let agent = desktop.window(info.id).flatMap { $0.pid == info.pid ? $0 : nil }
+            if let agent {
                 target["agent"] = agent.origin.rawValue
                 if let parked = agent.parked { target["parked"] = parked.rawValue }
+            }
+            if !visible {
+                let parkedMinimized = agent?.parked == .minimized
+                let axMinimized: Bool? = (!parkedMinimized && trusted)
+                    ? Self.onOwner(info.pid) {
+                        HandsWindows.element(for: info.id, pid: info.pid)
+                            .flatMap { HandsAX.attribute($0, kAXMinimizedAttribute) as? Bool }
+                    }
+                    : nil
+                if let reason = Self.offScreenReason(visible: false, parkedAsMinimized: parkedMinimized, axMinimized: axMinimized) {
+                    target["off_screen_reason"] = reason
+                }
             }
             return target
         }.prefix(200).map { $0 }
@@ -139,7 +270,16 @@ extension HandsMacExecutor {
         }
         let minimized = parked?.parked == .minimized ? parked?.minimizedElement : nil
         let needsRestore = !info.onScreen || minimized != nil
-        let activated = needsRestore && bringForward && activateWindow(pid: info.pid, window: info.id, element: minimized, allowed: allowed)
+        // Resolve the AX window element BEFORE activating even for off-Space windows (not only
+        // minimized ones) so Step 1 can set AXMain + AXRaise prior to app activation.
+        let preElement: AXUIElement? = {
+            if let minimized { return minimized }
+            guard needsRestore, bringForward, allowed() else { return nil }
+            return Self.onOwner(info.pid) { HandsWindows.element(for: info.id, pid: info.pid) }
+        }()
+        let activated = needsRestore && bringForward && activateWindow(
+            pid: info.pid, window: info.id, element: preElement, title: info.title, allowed: allowed
+        )
         if bringForward, needsRestore, !activated, parked?.parked != nil, allowed() {
             throw Failure(code: "window_parked")
         }
@@ -190,8 +330,8 @@ extension HandsMacExecutor {
         let bundle = currentBundle.isEmpty ? initialBundle : currentBundle
         if let stop = HandsGuard.stop(bundle: bundle, own: info.pid == getpid(), window: info.id,
                                       title: title, chromeHands: chrome) { throw Failure(code: stop.rawValue) }
-        if !info.onScreen, bringForward {
-            _ = activateWindow(pid: info.pid, window: info.id, element: element, allowed: allowed)
+        if !info.onScreen, bringForward, !windowIsVisible(info.id, pid: info.pid) {
+            _ = activateWindow(pid: info.pid, window: info.id, element: element, title: title.isEmpty ? info.title : title, allowed: allowed)
         }
         if bringForward, desktop.window(info.id)?.parked != nil, windowIsVisible(info.id, pid: info.pid) {
             desktop.shown(info.id)
@@ -211,78 +351,156 @@ extension HandsMacExecutor {
     /// Space), then a short wait for it to show. Never in tests or Foveo Dev (no live input): nothing there
     /// may take focus.
     @discardableResult
-    func activateWindow(pid: pid_t, window: CGWindowID, element: AXUIElement?, allowed: () -> Bool = { true }) -> Bool {
+    func activateWindow(pid: pid_t, window: CGWindowID, element: AXUIElement?, title: String? = nil, allowed: () -> Bool = { true }) -> Bool {
         // A Stop (or Pause) that already landed means nothing comes forward.
         guard allowed() else { return false }
         if tidies, let entry = desktop.window(window), entry.pid == pid, entry.parked != nil {
             HandsSynthetic.lastActivation.value = HandsClockNs.now()
             return desktop.unpark(window, reserve: true) { restored in
                 guard restored.pid == pid, restored.id == window else { return false }
-                return bringForward(pid: pid, window: window, element: restored.minimizedElement ?? element, allowed: allowed)
+                return bringForward(pid: pid, window: window, element: restored.minimizedElement ?? element, title: title, allowed: allowed)
             }
         }
-        return liveInput && bringForward(pid: pid, window: window, element: element, allowed: allowed)
+        return liveInput && bringForward(pid: pid, window: window, element: element, title: title, allowed: allowed)
     }
 
-    func bringForward(pid: pid_t, window: CGWindowID, element: AXUIElement?, restoreMinimized: Bool = true, allowed: () -> Bool) -> Bool {
+    func bringForward(pid: pid_t, window: CGWindowID, element: AXUIElement?, title: String? = nil, restoreMinimized: Bool = true, allowed: () -> Bool) -> Bool {
         guard allowed() else { return false }
-        if liveInput, pid != getpid() {
+        var axElement = element
+        let isExternal = liveInput && pid != getpid()
+        let canFocusWindow = canFocus(pid, window)
+
+        if isExternal {
             HandsSynthetic.lastActivation.value = HandsClockNs.now()
-            if !restoreMinimized, let element {
+            if !restoreMinimized, let el = axElement {
                 // Select the exact document before activating a multi-window
                 // app. Never raise an arbitrary sibling if selection fails.
                 func selected() -> Bool {
                     guard let current = HandsAX.focusedWindow(pid: pid) else { return false }
-                    if HandsAX.windowID(current) == window && CFEqual(current, element) { return true }
-                    if HandsAX.string(element, kAXRoleAttribute) == "AXSheet",
-                       HandsWindows.sheetElements(of: current).contains(where: { CFEqual($0, element) }) {
+                    if HandsAX.windowID(current) == window && CFEqual(current, el) { return true }
+                    if HandsAX.string(el, kAXRoleAttribute) == "AXSheet",
+                       HandsWindows.sheetElements(of: current).contains(where: { CFEqual($0, el) }) {
                         return true
                     }
                     return false
                 }
                 if !selected() {
-                    guard allowed(), HandsAX.windowID(element) == window else { return false }
-                    let elementRole = HandsAX.string(element, kAXRoleAttribute) ?? ""
-                    let elementSubrole = HandsAX.string(element, kAXSubroleAttribute) ?? ""
+                    guard allowed(), HandsAX.windowID(el) == window else { return false }
+                    let elementRole = HandsAX.string(el, kAXRoleAttribute) ?? ""
+                    let elementSubrole = HandsAX.string(el, kAXSubroleAttribute) ?? ""
                     let isSheetOrChildDialog = elementRole == "AXSheet"
                         || ["AXDialog", "AXSystemDialog", "AXFloatingWindow", "AXSystemFloatingWindow"].contains(elementSubrole)
                     let mainTarget: AXUIElement = {
                         if elementRole == "AXSheet",
-                           let parent = HandsAX.related(element, kAXWindowAttribute) ?? HandsAX.parent(element),
+                           let parent = HandsAX.related(el, kAXWindowAttribute) ?? HandsAX.parent(el),
                            HandsAX.string(parent, kAXRoleAttribute) == "AXWindow" {
                             return parent
                         }
-                        return element
+                        return el
                     }()
                     let result = AXUIElementSetAttributeValue(mainTarget, kAXMainAttribute as CFString, kCFBooleanTrue)
                     let singleWindow = HandsWindows.list().filter { $0.pid == pid && $0.onScreen }.count <= 1
                     let isMain = HandsAX.attribute(AXUIElementCreateApplication(pid), kAXMainWindowAttribute)
-                        .map { CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() && (CFEqual($0 as! AXUIElement, element) || CFEqual($0 as! AXUIElement, mainTarget)) } == true
+                        .map { CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() && (CFEqual($0 as! AXUIElement, el) || CFEqual($0 as! AXUIElement, mainTarget)) } == true
                     guard result == .success || selected() || singleWindow || isMain || isSheetOrChildDialog else { return false }
                 }
             }
-            guard allowed() else { return false }
-            NSRunningApplication(processIdentifier: pid)?.activate(options: [])
         }
-        if canFocus(pid, window), let element, allowed() {
-            Self.onOwner(pid) {
-                guard allowed(), HandsAX.windowID(element) == window else { return }
-                // A minimized window comes back first; activating its app never does that by itself.
-                if restoreMinimized, HandsAX.attribute(element, kAXMinimizedAttribute) as? Bool == true {
-                    AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+
+        let resolvedTitle: String = {
+            if let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return title }
+            if let el = axElement,
+               let axTitle = Self.onOwner(pid, { HandsAX.string(el, kAXTitleAttribute) }),
+               !axTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return axTitle
+            }
+            return HandsWindows.list().first(where: { $0.id == window && $0.pid == pid })?.title ?? ""
+        }()
+
+        func waitUntilVisible(_ seconds: TimeInterval) -> Bool {
+            if windowIsVisible(window, pid: pid) { return true }
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end && allowed() {
+                if windowIsVisible(window, pid: pid) { return true }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            return windowIsVisible(window, pid: pid)
+        }
+
+        let outcome = Self.runBringForwardLadder(
+            hasInitialElement: axElement != nil,
+            windowTitle: resolvedTitle,
+            canFocusWindow: canFocusWindow,
+            isLiveExternalApp: isExternal,
+            allowSpaceSwitchFallback: restoreMinimized,
+            resolveAX: {
+                guard allowed() else { return false }
+                if let resolved = Self.onOwner(pid, { HandsWindows.element(for: window, pid: pid) }) {
+                    axElement = resolved
+                    return true
                 }
+                return false
+            },
+            axMainAndRaise: {
+                guard let el = axElement, allowed() else { return }
+                Self.onOwner(pid) {
+                    guard allowed(), HandsAX.windowID(el) == window else { return }
+                    // A minimized window comes back first; activating its app never does that by itself.
+                    if restoreMinimized, HandsAX.attribute(el, kAXMinimizedAttribute) as? Bool == true {
+                        AXUIElementSetAttributeValue(el, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                    }
+                    guard allowed() else { return }
+                    AXUIElementSetAttributeValue(el, kAXMainAttribute as CFString, kCFBooleanTrue)
+                    guard allowed() else { return }
+                    _ = AXUIElementPerformAction(el, kAXRaiseAction as CFString)
+                }
+            },
+            activateApp: {
                 guard allowed() else { return }
-                _ = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
-                guard allowed() else { return }
-                AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+                HandsSynthetic.lastActivation.value = HandsClockNs.now()
+                _ = Self.onMain(timeout: 0.15) {
+                    if let running = NSRunningApplication(processIdentifier: pid) {
+                        NSApp?.yieldActivation(to: running)
+                    }
+                }
+                NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows])
+            },
+            openAppForSpaceSwitch: {
+                guard allowed(), let bundleURL = NSRunningApplication(processIdentifier: pid)?.bundleURL else { return }
+                HandsSynthetic.lastActivation.value = HandsClockNs.now()
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                configuration.addsToRecentItems = false
+                configuration.createsNewApplicationInstance = false
+                NSWorkspace.shared.openApplication(at: bundleURL, configuration: configuration, completionHandler: nil)
+            },
+            pressWindowMenu: { matchTitle in
+                guard allowed() else { return false }
+                return Self.onOwner(pid) {
+                    guard allowed(),
+                          case .success(let choices) = HandsApplicationMenu.choices(pid: pid, path: ["Window"]),
+                          let item = Self.windowMenuChoice(matching: matchTitle, in: choices) else {
+                        return false
+                    }
+                    return axDone(AXUIElementPerformAction(item.element, kAXPressAction as CFString))
+                }
+            },
+            isVisible: { windowIsVisible(window, pid: pid) },
+            waitVisible: waitUntilVisible,
+            allowed: allowed
+        )
+
+        if outcome.visible, canFocusWindow, allowed() {
+            let liveEl = axElement ?? Self.onOwner(pid) { HandsWindows.element(for: window, pid: pid) }
+            if let liveEl {
+                Self.onOwner(pid) {
+                    guard allowed(), HandsAX.windowID(liveEl) == window else { return }
+                    _ = AXUIElementPerformAction(liveEl, kAXRaiseAction as CFString)
+                    AXUIElementSetAttributeValue(liveEl, kAXMainAttribute as CFString, kCFBooleanTrue)
+                }
             }
         }
-        let end = Date().addingTimeInterval(1.5)
-        while Date() < end && allowed() {
-            if windowIsVisible(window, pid: pid) { return true }
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        return false
+        return outcome.visible
     }
 
     /// Chords that close the front window or quit its app (quitting still asks first), and the Close button.

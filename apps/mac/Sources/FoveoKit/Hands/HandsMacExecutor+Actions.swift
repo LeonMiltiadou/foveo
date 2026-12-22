@@ -17,10 +17,145 @@ extension HandsMacExecutor {
 
     func axDone(_ error: AXError) -> Bool { error == .success || error == .cannotComplete }
 
+    /// Candidate metadata used by `selectPostScrollWebCandidate` for bounded, fail-closed
+    /// post-scroll web element re-resolution inside the same `AXWebArea`.
+    struct WebNodeMatchCandidate: Equatable {
+        let id: Int
+        let role: String
+        let name: String
+        let fingerprint: String
+        let matchesParent: Bool
+        let occurrenceInParent: Int?
+        let secure: Bool
+        let refuses: Bool
+    }
+
+    /// Pure fail-closed selector for post-scroll web element re-resolution:
+    /// - Requires exact `role`, normalized `name`, and `fingerprint` on a non-secure, non-refusing node.
+    /// - Resolves when there is a unique match (`count == 1`).
+    /// - When multiple identical nodes exist, resolves ONLY if there is a unique match inside the
+    ///   exact recorded parent container at the exact recorded sibling occurrence index.
+    /// - Otherwise returns `nil` (never guesses among ambiguous links).
+    static func selectPostScrollWebCandidate(
+        targetRole: String,
+        targetName: String,
+        targetFingerprint: String,
+        targetOccurrenceInParent: Int?,
+        candidates: [WebNodeMatchCandidate],
+        partialWalk: Bool = false
+    ) -> Int? {
+        guard !partialWalk, HandsRefs.identifiable(targetFingerprint) else { return nil }
+        let wantName = HandsText.normalize(targetName)
+        let matches = candidates.filter { candidate in
+            !candidate.secure && !candidate.refuses
+                && candidate.role == targetRole
+                && HandsText.normalize(candidate.name) == wantName
+                && candidate.fingerprint == targetFingerprint
+        }
+        if matches.count == 1 { return matches[0].id }
+        guard matches.count > 1, let wantOccurrence = targetOccurrenceInParent else { return nil }
+        let parentMatches = matches.filter { $0.matchesParent && $0.occurrenceInParent == wantOccurrence }
+        return parentMatches.count == 1 ? parentMatches[0].id : nil
+    }
+
+    /// Records the sibling occurrence index of `element` among children of `parent` sharing the same
+    /// `(role, normalizedName, fingerprint)` so post-scroll re-resolution can disambiguate repeat links
+    /// inside the same parent without ever guessing across unrelated containers.
+    private static func siblingOccurrenceIndex(
+        of element: AXUIElement,
+        in parent: AXUIElement?,
+        role: String,
+        normalizedName: String,
+        fingerprint: String
+    ) -> Int? {
+        guard let parent, let children = HandsAX.attribute(parent, kAXChildrenAttribute) as? [AXUIElement] else {
+            return nil
+        }
+        var occurrence = 0
+        for child in children.prefix(400) {
+            if CFEqual(child, element) { return occurrence }
+            if let childNode = HandsAX.node(child),
+               childNode.role == role,
+               HandsText.normalize(childNode.name) == normalizedName,
+               childNode.fingerprint == fingerprint {
+                occurrence += 1
+            }
+        }
+        return nil
+    }
+
+    /// Bounded, single-pass narrow re-resolution inside the same `AXWebArea` after `revealForAction`
+    /// actually scrolled a web page and Chromium recycled or drifted the AX handle.
+    private func reResolveScrolledWebNode(
+        original: HandsNode,
+        webArea: AXUIElement?,
+        parentBefore: AXUIElement?,
+        occurrenceInParent: Int?,
+        in bound: Bound
+    ) -> HandsNode? {
+        guard HandsRefs.identifiable(original.fingerprint),
+              let page = webArea.flatMap({ !HandsAX.isGone($0) && owns($0, in: bound) ? $0 : nil })
+                ?? Self.webArea(bound.window),
+              owns(page, in: bound) else {
+            return nil
+        }
+        let targetNormName = HandsText.normalize(original.name)
+        var nodesByIndex = [HandsNode]()
+        var candidates = [WebNodeMatchCandidate]()
+        var parentOccurrenceCounters = [HandsRefs.AXElementKey: Int]()
+        let partial = HandsAX.walk(page, budget: 0.25, maxNodes: 2500, strict: true, includeOffscreen: true) { item, _, parents in
+            guard item.role == original.role,
+                  HandsText.normalize(item.name) == targetNormName,
+                  item.fingerprint == original.fingerprint else {
+                return true
+            }
+            let directParent = parents.last?.element
+            let matchesParent = parentBefore.flatMap { want in
+                directParent.map { CFEqual($0, want) }
+            } ?? false
+            let occIndex: Int?
+            if let directParent {
+                let key = HandsRefs.AXElementKey(element: directParent)
+                let currentCount = parentOccurrenceCounters[key, default: 0]
+                parentOccurrenceCounters[key] = currentCount + 1
+                occIndex = currentCount
+            } else {
+                occIndex = nil
+            }
+            let idx = nodesByIndex.count
+            nodesByIndex.append(item)
+            candidates.append(WebNodeMatchCandidate(
+                id: idx,
+                role: item.role,
+                name: item.name,
+                fingerprint: item.fingerprint,
+                matchesParent: matchesParent,
+                occurrenceInParent: occIndex,
+                secure: item.secure,
+                refuses: item.refuses
+            ))
+            return true
+        }
+        guard let selected = Self.selectPostScrollWebCandidate(
+            targetRole: original.role,
+            targetName: original.name,
+            targetFingerprint: original.fingerprint,
+            targetOccurrenceInParent: occurrenceInParent,
+            candidates: candidates,
+            partialWalk: partial
+        ) else {
+            return nil
+        }
+        let found = nodesByIndex[selected]
+        guard owns(found.element, in: bound), !found.secure, !found.refuses else { return nil }
+        return found
+    }
+
     func perform(_ step: JSONObject, node: HandsNode?, destination: KeyboardDestination?, bound: Bound,
                          settle: HandsSettle, checkApproval: () -> Outcome?, approvedButton: ApprovedButton? = nil) -> Outcome {
         let settleTime = Self.settleQuiet
         let verb = step.string("do")
+        var bound = bound
         // A disabled control refuses; a gallery tile SwiftUI reports as disabled still selects and opens.
         if let node, node.refuses, ["press", "fill", "type", "select", "toggle", "key"].contains(verb) {
             return Outcome(status: "failed", stop: "disabled")
@@ -29,53 +164,95 @@ extension HandsMacExecutor {
         // reports the previous editor as focused. Keep Escape available.
         if ["fill", "type", "key", "select_text", "menu"].contains(verb), step.string("key") != "Escape",
            let menu = keyboardMenu(bound) { return menu }
-        if let panel = bound.panel, verb != "wait", verb != "assert" {
+        if let rawPanel = bound.panel, verb != "wait", verb != "assert" {
             let requireFieldFocus = verb != "press"
+            // Mid-plan Go-to-Folder dismissal unwind: for targeted parent Save-sheet presses
+            // (e.g. `press "Save"` right after `Enter` dismissed Go to Folder in the same plan),
+            // unwind `location` cleanly once dismissed while keeping stale untargeted keys rejected.
+            let panel = requireFieldFocus ? rawPanel : rawPanel.unwound(in: bound)
+            bound.panel = panel
             var focusedOK = keyboardWindow(bound, requirePanelFieldFocus: requireFieldFocus)
             if !focusedOK, gate.isRunning, !gate.recentInput {
                 let deadline = ProcessInfo.processInfo.systemUptime + 0.25
                 while !focusedOK, gate.isRunning, !gate.recentInput, ProcessInfo.processInfo.systemUptime < deadline {
                     settle.wait(quiet: 0.02, cap: 0.04)
+                    if !requireFieldFocus {
+                        bound.panel = rawPanel.unwound(in: bound)
+                    }
                     focusedOK = keyboardWindow(bound, requirePanelFieldFocus: requireFieldFocus)
                 }
             }
             guard focusedOK, !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
+            let livePanel = bound.panel ?? panel
             if verb == "press" {
-                guard panel.location == nil, let node, HandsAX.isInside(node.element, panel.sheet) else { return Outcome(status: "failed", stop: "dialog") }
-            } else if verb == "key", !panel.allowsKey(step.string("key")) {
+                guard livePanel.location == nil, let node, HandsAX.isInside(node.element, livePanel.sheet) else { return Outcome(status: "failed", stop: "dialog") }
+            } else if verb == "key", !livePanel.allowsKey(step.string("key")) {
                 return Outcome(status: "failed", stop: "dialog")
             }
         }
-        if let attached = bound.attachedSheet, verb != "wait", verb != "assert" {
-            var focusedOK = keyboardWindow(bound)
-            if !focusedOK, gate.isRunning, !gate.recentInput {
-                let deadline = ProcessInfo.processInfo.systemUptime + 0.25
-                while !focusedOK, gate.isRunning, !gate.recentInput, ProcessInfo.processInfo.systemUptime < deadline {
-                    settle.wait(quiet: 0.02, cap: 0.04)
-                    focusedOK = keyboardWindow(bound)
-                }
+        if let rawAttached = bound.attachedSheet, verb != "wait", verb != "assert" {
+            if verb == "press", rawAttached.dismissed(bound) {
+                bound.attachedSheet = rawAttached.unwound(in: bound)
             }
-            guard focusedOK, !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
-            if let node, !attached.owns(node.element, in: bound) {
-                return Outcome(status: "failed", stop: "dialog")
+            if let attached = bound.attachedSheet {
+                var focusedOK = keyboardWindow(bound)
+                if !focusedOK, gate.isRunning, !gate.recentInput {
+                    let deadline = ProcessInfo.processInfo.systemUptime + 0.25
+                    while !focusedOK, gate.isRunning, !gate.recentInput, ProcessInfo.processInfo.systemUptime < deadline {
+                        settle.wait(quiet: 0.02, cap: 0.04)
+                        focusedOK = keyboardWindow(bound)
+                    }
+                }
+                guard focusedOK, !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
+                if let node, !attached.owns(node.element, in: bound) {
+                    return Outcome(status: "failed", stop: "dialog")
+                }
             }
         }
         if let node, ["fill", "focus", "select_text"].contains(verb) {
             guard owns(node.element, in: bound) else { return focusFailure(bound) }
             if bound.panel == nil, bound.attachedSheet == nil, !HandsWindows.sheetElements(of: bound.window).isEmpty { return Outcome(status: "failed", stop: "dialog") }
         }
-        func revealForAction(_ node: HandsNode) -> Outcome? {
-            let shown = reveal(node, in: bound, settle: settle, quiet: settleTime)
+        func revealForAction(_ node: HandsNode, scrolled: inout Bool) -> Outcome? {
+            let shown = reveal(node, in: bound, settle: settle, quiet: settleTime, scrolled: &scrolled)
             // Scrolling can change the approved form or remove the control.
             // Report that before suggesting another scroll. Preserve takeover
             // and interruption results, and never retry the action.
             if shown.stop == "not_visible", let failure = checkApproval() { return failure }
             return shown.status == "ok" ? nil : shown
         }
-        if let node, ["fill", "select_text", "focus", "type"].contains(verb), Self.inWebArea(node.element) {
-            if let failure = revealForAction(node) { return failure }
-            guard gate.isRunning, let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
-                  !fresh.secure, !fresh.refuses else { return Outcome(status: "failed", stop: "target_changed") }
+        var node = node
+        if let webNode = node, ["fill", "select_text", "focus", "type"].contains(verb), Self.inWebArea(webNode.element) {
+            let webAreaBefore = Self.webArea(of: webNode.element)
+            let parentBefore = HandsAX.parent(webNode.element)
+            let occurrenceBefore = Self.siblingOccurrenceIndex(
+                of: webNode.element, in: parentBefore, role: webNode.role,
+                normalizedName: HandsText.normalize(webNode.name), fingerprint: webNode.fingerprint
+            )
+            var didScroll = false
+            let revealFailure = revealForAction(webNode, scrolled: &didScroll)
+            if let revealFailure {
+                if didScroll, revealFailure.stop == "not_visible", approvedButton == nil, gate.isRunning,
+                   let rebuilt = reResolveScrolledWebNode(
+                       original: webNode, webArea: webAreaBefore, parentBefore: parentBefore,
+                       occurrenceInParent: occurrenceBefore, in: bound
+                   ) {
+                    node = rebuilt
+                } else {
+                    return revealFailure
+                }
+            } else if gate.isRunning, let fresh = HandsAX.node(webNode.element),
+                      fresh.fingerprint == webNode.fingerprint, !fresh.secure, !fresh.refuses {
+                node = fresh
+            } else if didScroll, approvedButton == nil, gate.isRunning,
+                      let rebuilt = reResolveScrolledWebNode(
+                          original: webNode, webArea: webAreaBefore, parentBefore: parentBefore,
+                          occurrenceInParent: occurrenceBefore, in: bound
+                      ) {
+                node = rebuilt
+            } else {
+                return Outcome(status: "failed", stop: "target_changed")
+            }
         }
         switch verb {
         case "menu":
@@ -295,16 +472,41 @@ extension HandsMacExecutor {
             let web = approvedButton != nil || Self.inWebArea(node.element)
             let pauses = gate.observe().pauses
             if web {
-                if let failure = revealForAction(node) { return failure }
+                let webAreaBefore = Self.webArea(of: node.element)
+                let parentBefore = HandsAX.parent(node.element)
+                let occurrenceBefore = Self.siblingOccurrenceIndex(
+                    of: node.element, in: parentBefore, role: node.role,
+                    normalizedName: HandsText.normalize(node.name), fingerprint: node.fingerprint
+                )
+                var didScroll = false
+                if let failure = revealForAction(node, scrolled: &didScroll) {
+                    if didScroll, failure.stop == "not_visible", approvedButton == nil, gate.isRunning,
+                       gate.observe().pauses == pauses,
+                       let rebuilt = reResolveScrolledWebNode(
+                           original: node, webArea: webAreaBefore, parentBefore: parentBefore,
+                           occurrenceInParent: occurrenceBefore, in: bound
+                       ) {
+                        node = rebuilt
+                    } else {
+                        return failure
+                    }
+                }
                 if let approvedButton, HandsAX.isGone(node.element) {
                     if let failure = checkApproval() { return failure }
                     node = approvedButton.current
                 }
-                guard let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
-                      !fresh.secure, !fresh.refuses, gate.observe().pauses == pauses else {
+                if let fresh = HandsAX.node(node.element), fresh.fingerprint == node.fingerprint,
+                   !fresh.secure, !fresh.refuses, gate.observe().pauses == pauses {
+                    node = fresh
+                } else if didScroll, approvedButton == nil, gate.isRunning, gate.observe().pauses == pauses,
+                          let rebuilt = reResolveScrolledWebNode(
+                              original: node, webArea: webAreaBefore, parentBefore: parentBefore,
+                              occurrenceInParent: occurrenceBefore, in: bound
+                          ) {
+                    node = rebuilt
+                } else {
                     return Outcome(status: "failed", stop: "target_changed")
                 }
-                node = fresh
             }
             if actions(node.element).contains(kAXPressAction as String) {
                 let menuItem = node.role == "menuitem" && !web
@@ -349,14 +551,28 @@ extension HandsMacExecutor {
                     pid: bound.pid,
                     rows: HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
                 )
-                let hit = !web || pageHit(node, bound: bound, system: false)
+                let hit: Bool
+                if !web {
+                    hit = true
+                } else if let settled = settlePageHit(
+                    node, bound: bound, settle: settle, pauses: pauses,
+                    timeout: 0.30, allowStickyNudge: approvedButton == nil
+                ) {
+                    node = settled
+                    hit = true
+                } else {
+                    hit = false
+                }
                 let input = gate.inputStamp
                 if let failure = checkApproval() { return failure }
                 if let fresh = approvedButton?.current, !CFEqual(node.element, fresh.element) {
                     // A hit on the old button cannot authorize its replacement.
-                    guard pageHit(fresh, bound: bound, system: false) else { return Outcome(status: "failed", stop: "target_changed") }
+                    guard let settledFresh = settlePageHit(
+                        fresh, bound: bound, settle: settle, pauses: pauses,
+                        timeout: 0.30, allowStickyNudge: false
+                    ) else { return Outcome(status: "failed", stop: "target_changed") }
                     guard gate.inputStamp == input else { return Outcome(status: "failed", stop: "input_during_approval") }
-                    node = fresh
+                    node = settledFresh
                 } else if !hit {
                     return Outcome(status: "failed", stop: "target_changed",
                                    detail: "The page no longer reports the same control at the press point. Nothing was pressed.")
@@ -538,7 +754,12 @@ extension HandsMacExecutor {
                         }
                     }
                 }
-                return Outcome.read(evidence, otherwise: "unverified")
+                var result = Outcome.read(evidence, otherwise: "unverified")
+                if !web, let childFocus = keyboardFocus(bound),
+                   HandsWindows.isInsideOwnedChild(childFocus, of: bound, allowUnobservedSheets: false) {
+                    result.focus = childFocus
+                }
+                return result
             }
             gate.backgroundWork(in: nil)
             if gate.recentInput, gate.pauseByYou(.pointer) { return Outcome(status: "not_run", interrupted: true) }
@@ -576,7 +797,15 @@ extension HandsMacExecutor {
                 if let blocked = Self.componentGuard(node ?? field) ?? checkApproval() { return blocked }
                 var typed = insert(step.string("text"), into: field, bound: bound, settle: settle, quiet: settleTime,
                                    formatted: expectedEdit(step, editor: focusedBefore, bound: bound))
-                typed.focus = focusedBefore
+                if typed.status == "ok", let liveFocus = keyboardFocus(bound),
+                   !CFEqual(liveFocus, focusedBefore),
+                   HandsWindows.isInsideOwnedChild(liveFocus, of: bound, allowUnobservedSheets: false),
+                   let editorNode = HandsAX.node(liveFocus), !editorNode.secure, !editorNode.refuses,
+                   ["textbox", "searchbox", "combobox"].contains(editorNode.role) {
+                    typed.focus = liveFocus
+                } else {
+                    typed.focus = focusedBefore
+                }
                 return editorResult(typed, field: field, in: bound)
             }
             let key = step.string("key")
@@ -913,10 +1142,32 @@ extension HandsMacExecutor {
             var out = save || toolbarReturn ? Outcome(effect: "sent", verification: "dispatch_only")
                 : Outcome.read(HandsObserved.evidence(before: before, after: after), interrupted: !gate.isRunning)
             // Do not adopt another document (or another selection) as the next key's destination.
-            // Tab and Return can intentionally move focus within this same window.
+            // Tab and Return can intentionally move focus within this same window; typing a trigger
+            // key (e.g. `=` in Numbers) can intentionally move focus into an owned inline child editor,
+            // and Cmd+F in a browser moves focus into its Find bar.
             let baseKey = HandsKeys.split(key).base
+            let inBrowser = Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid)
+            let browserFindFocus: Bool = {
+                guard HandsKeys.focusesAndSelects(key, inBrowser: inBrowser),
+                      !CFEqual(nextFocus, focusedBefore),
+                      let nextNode = HandsAX.node(nextFocus), !nextNode.secure, !nextNode.refuses else {
+                    return false
+                }
+                return Self.browserChrome(nextNode, bundle: bound.bundle)
+                    || (isChromium(bound.pid) && ["textbox", "searchbox", "combobox"].contains(nextNode.role) && !Self.inWebArea(nextFocus))
+            }()
+            let ownedChildEditorTransition: Bool = {
+                guard !CFEqual(nextFocus, focusedBefore),
+                      let nextNode = HandsAX.node(nextFocus), !nextNode.secure, !nextNode.refuses,
+                      ["textbox", "searchbox", "combobox"].contains(nextNode.role) else {
+                    return false
+                }
+                return HandsWindows.isInsideOwnedChild(nextFocus, of: bound, allowUnobservedSheets: false)
+            }()
             let navigation = ["Tab", "Enter", "Return", "Escape"].contains(baseKey)
                 || ((isStandaloneGoToFolder || bound.panel?.location != nil) && ["ArrowUp", "ArrowDown"].contains(baseKey))
+                || browserFindFocus
+                || ownedChildEditorTransition
             if let row = destination.row, !CFEqual(nextFocus, focusedBefore), !HandsAX.isInside(nextFocus, row) {
                 return movedAfterDispatch()
             }
