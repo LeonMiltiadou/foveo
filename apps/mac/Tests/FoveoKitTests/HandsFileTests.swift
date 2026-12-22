@@ -975,7 +975,13 @@ struct HandsFileTests {
         } else {
             let button = try #require(lines.first { $0.contains(cancel ? "button \"Cancel\"" : "button \"Save\"") })
             let response = try await run(document, [["do": "press", "target": try ref(button)]])
-            if !cancel { #expect(response.string("status") == "unconfirmed") }
+            if !cancel {
+                let dispatch = receipt(response)
+                let confirmedClose = dispatch.string("effect") == "confirmed" && dispatch.string("evidence") == "window_closed"
+                let dispatchedOnly = dispatch.string("effect") == "sent" && dispatch.string("verification") == "dispatch_only"
+                #expect(confirmedClose || dispatchedOnly, "\(response)")
+                #expect(response.string("status") == (confirmedClose ? "done" : "unconfirmed"), "\(response)")
+            }
         }
         try await wait("Save panel dismissal") { HandsWindows.sheetElements(of: document).isEmpty }
         let targetFile = folder.appendingPathComponent("SampleName.txt")

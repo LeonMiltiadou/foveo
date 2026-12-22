@@ -793,4 +793,134 @@ struct HandsGauntletRegressionTests {
         #expect(HandsObserved.WindowControls.confirmedAppearance(before: nil, after: afterFindBar) == nil)
         #expect(HandsObserved.WindowControls.confirmedAppearance(before: beforeMenu, after: nil) == nil)
     }
+
+    // MARK: Run 6 regressions — Preview Export menu & Save dismissal confirmation, Finder Icon View inline rename
+
+    @Test func previewExportMenuAndSaveButtonConfirmationDistinguishRealTransitionsFromNoOps() {
+        // 1. Menu command (e.g. Preview File > Export…) opening a sheet, dialog, or alert confirms `sheet_opened`.
+        #expect(HandsObserved.menuSheetEvidence(
+            sheetCountBefore: 0, sheetCountAfter: 1, hasNewSheetElement: true,
+            modalCountBefore: 0, modalCountAfter: 1,
+            focusedChangedToDialogOrSheet: false, newAlertWindowDetected: false
+        ) == "sheet_opened")
+        #expect(HandsObserved.menuSheetEvidence(
+            sheetCountBefore: 0, sheetCountAfter: 0, hasNewSheetElement: false,
+            modalCountBefore: 0, modalCountAfter: 1,
+            focusedChangedToDialogOrSheet: false, newAlertWindowDetected: false
+        ) == "sheet_opened")
+        #expect(HandsObserved.menuSheetEvidence(
+            sheetCountBefore: 0, sheetCountAfter: 0, hasNewSheetElement: false,
+            modalCountBefore: 0, modalCountAfter: 0,
+            focusedChangedToDialogOrSheet: true, newAlertWindowDetected: false
+        ) == "sheet_opened")
+        #expect(HandsObserved.menuSheetEvidence(
+            sheetCountBefore: 0, sheetCountAfter: 0, hasNewSheetElement: false,
+            modalCountBefore: 0, modalCountAfter: 0,
+            focusedChangedToDialogOrSheet: false, newAlertWindowDetected: true
+        ) == "sheet_opened")
+        // Genuine no-op menu command stays nil (unconfirmed).
+        #expect(HandsObserved.menuSheetEvidence(
+            sheetCountBefore: 0, sheetCountAfter: 0, hasNewSheetElement: false,
+            modalCountBefore: 0, modalCountAfter: 0,
+            focusedChangedToDialogOrSheet: false, newAlertWindowDetected: false
+        ) == nil)
+
+        // 2. Pressing Save/Export confirms `window_closed` when sheet dismisses, `sheet_opened` on Replace alert,
+        // and stays nil (unconfirmed) on genuine no-op where the sheet stays open.
+        #expect(HandsObserved.saveButtonEvidence(isSaveButton: true, openedNestedAlert: false, sheetDismissed: true) == "window_closed")
+        #expect(HandsObserved.saveButtonEvidence(isSaveButton: true, openedNestedAlert: true, sheetDismissed: false) == "sheet_opened")
+        #expect(HandsObserved.saveButtonEvidence(isSaveButton: true, openedNestedAlert: true, sheetDismissed: true) == "sheet_opened")
+        #expect(HandsObserved.saveButtonEvidence(isSaveButton: false, openedNestedAlert: false, sheetDismissed: true) == "window_closed")
+        #expect(HandsObserved.saveButtonEvidence(isSaveButton: true, openedNestedAlert: false, sheetDismissed: false) == nil)
+        #expect(HandsObserved.saveButtonEvidence(isSaveButton: false, openedNestedAlert: false, sheetDismissed: false) == nil)
+
+        // 3. SavePanel dismissal confirms both destroyed sheets and cached/reused NSSavePanel sheets that
+        // detached cleanly from their parent, while rejecting unreadable AX reads and still-attached sheets.
+        #expect(HandsMacExecutor.SavePanel.dismissalConfirmed(
+            boundWindowAlive: true, parentChildrenReadable: true,
+            parentContainsSheet: false, parentSheetsEmpty: true,
+            sheetIsGone: true, sheetStillFocused: false, sheetStillInsideParent: false
+        ))
+        #expect(HandsMacExecutor.SavePanel.dismissalConfirmed(
+            boundWindowAlive: true, parentChildrenReadable: true,
+            parentContainsSheet: false, parentSheetsEmpty: true,
+            sheetIsGone: false, sheetStillFocused: false, sheetStillInsideParent: false
+        ))
+        // Unreadable parent children or still-attached/focused sheet NEVER falsely confirms dismissal.
+        #expect(!HandsMacExecutor.SavePanel.dismissalConfirmed(
+            boundWindowAlive: true, parentChildrenReadable: false,
+            parentContainsSheet: false, parentSheetsEmpty: true,
+            sheetIsGone: true, sheetStillFocused: false, sheetStillInsideParent: false
+        ))
+        #expect(!HandsMacExecutor.SavePanel.dismissalConfirmed(
+            boundWindowAlive: true, parentChildrenReadable: true,
+            parentContainsSheet: true, parentSheetsEmpty: false,
+            sheetIsGone: false, sheetStillFocused: false, sheetStillInsideParent: false
+        ))
+        #expect(!HandsMacExecutor.SavePanel.dismissalConfirmed(
+            boundWindowAlive: true, parentChildrenReadable: true,
+            parentContainsSheet: false, parentSheetsEmpty: true,
+            sheetIsGone: false, sheetStillFocused: true, sheetStillInsideParent: false
+        ))
+        #expect(!HandsMacExecutor.SavePanel.dismissalConfirmed(
+            boundWindowAlive: true, parentChildrenReadable: true,
+            parentContainsSheet: false, parentSheetsEmpty: true,
+            sheetIsGone: false, sheetStillFocused: false, sheetStillInsideParent: true
+        ))
+    }
+
+    @Test func finderIconViewInlineRenameAcceptsTextAreaBelowIconAndRejectsUnrelatedFields() {
+        // 1. Both List View AXTextField and Icon View AXTextArea inline editors are accepted as rename editors.
+        #expect(HandsMacExecutor.isFinderRenameEditorRole("AXTextField", role: "textbox"))
+        #expect(HandsMacExecutor.isFinderRenameEditorRole("AXTextArea", role: "textbox"))
+        #expect(!HandsMacExecutor.isFinderRenameEditorRole("AXTextField", role: "searchbox"))
+        #expect(!HandsMacExecutor.isFinderRenameEditorRole("AXStaticText", role: "text"))
+
+        // 2. Geometry: List View row overlap and Icon View label directly below icon thumbnail both match,
+        // while toolbar Search field or far-away editors are rejected.
+        let iconContainer = CGRect(x: 200, y: 120, width: 600, height: 420)
+        let iconThumbnail = CGRect(x: 260, y: 180, width: 64, height: 64)
+        let labelBelowIcon = CGRect(x: 242, y: 248, width: 100, height: 22)
+        let overlappingRow = CGRect(x: 220, y: 180, width: 420, height: 22)
+        let listEditor = CGRect(x: 250, y: 181, width: 180, height: 20)
+        let toolbarSearch = CGRect(x: 540, y: 82, width: 200, height: 24)
+        let distantOtherIcon = CGRect(x: 560, y: 400, width: 100, height: 22)
+
+        #expect(HandsMacExecutor.finderRenameFrameMatches(editor: listEditor, item: overlappingRow, container: iconContainer))
+        #expect(HandsMacExecutor.finderRenameFrameMatches(editor: labelBelowIcon, item: iconThumbnail, container: iconContainer))
+        #expect(!HandsMacExecutor.finderRenameFrameMatches(editor: toolbarSearch, item: iconThumbnail, container: iconContainer))
+        #expect(!HandsMacExecutor.finderRenameFrameMatches(editor: distantOtherIcon, item: iconThumbnail, container: iconContainer))
+        #expect(!HandsMacExecutor.finderRenameFrameMatches(editor: .zero, item: iconThumbnail, container: iconContainer))
+
+        // 3. Lineage: accepts editor inside item/list/window, or detached AXTextArea inside AXScrollArea ->
+        // non-document floating window / AXApplication; rejects AXToolbar, AXSheet, and sibling AXStandardWindow.
+        #expect(HandsMacExecutor.finderRenameLineageAllowed(insideItemOrListOrWindow: true, ancestorRoles: []))
+        #expect(HandsMacExecutor.finderRenameLineageAllowed(
+            insideItemOrListOrWindow: false,
+            ancestorRoles: [("AXScrollArea", ""), ("AXWindow", ""), ("AXApplication", "")]
+        ))
+        #expect(HandsMacExecutor.finderRenameLineageAllowed(
+            insideItemOrListOrWindow: false,
+            ancestorRoles: [("AXApplication", "")]
+        ))
+        #expect(!HandsMacExecutor.finderRenameLineageAllowed(
+            insideItemOrListOrWindow: false,
+            ancestorRoles: [("AXToolbar", ""), ("AXWindow", "AXStandardWindow"), ("AXApplication", "")]
+        ))
+        #expect(!HandsMacExecutor.finderRenameLineageAllowed(
+            insideItemOrListOrWindow: false,
+            ancestorRoles: [("AXSheet", ""), ("AXWindow", "AXStandardWindow"), ("AXApplication", "")]
+        ))
+        #expect(!HandsMacExecutor.finderRenameLineageAllowed(
+            insideItemOrListOrWindow: false,
+            ancestorRoles: [("AXScrollArea", ""), ("AXWindow", "AXStandardWindow"), ("AXApplication", "")]
+        ))
+
+        // 4. Value matching accepts full filename, stem-only, and trailing newline from Icon View AXTextArea.
+        #expect(HandsMacExecutor.finderRenameValueMatches(editorValue: "draft-v1.txt", itemName: "draft-v1.txt"))
+        #expect(HandsMacExecutor.finderRenameValueMatches(editorValue: "draft-v1.txt\n", itemName: "draft-v1.txt"))
+        #expect(HandsMacExecutor.finderRenameValueMatches(editorValue: "draft-v1", itemName: "draft-v1.txt"))
+        #expect(!HandsMacExecutor.finderRenameValueMatches(editorValue: "keep-here.txt", itemName: "draft-v1.txt"))
+        #expect(!HandsMacExecutor.finderRenameValueMatches(editorValue: "   \n", itemName: "draft-v1.txt"))
+    }
 }

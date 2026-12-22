@@ -90,10 +90,21 @@ extension HandsMacExecutor {
             if let failure = inputBlocker(destination.focused, bound) ?? checkApproval() { return failure }
             let leaf = (step["path"] as? [String])?.last?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             let isCopyMenu = leaf == "copy" || leaf == "cut"
+            let isFinderRenameMenu = bound.bundle == "com.apple.finder" && leaf == "rename"
+            let renameItem = isFinderRenameMenu
+                ? Self.finderSelectedItem(from: destination.focused, in: bound).flatMap { FinderItem.read($0.item, in: bound) }
+                : nil
             // Read-only counter check (never reads or writes pasteboard contents).
             let pasteboardBefore = isCopyMenu ? NSPasteboard.general.changeCount : nil
             let menuBefore = HandsObserved.read(pid: bound.pid, window: bound.window)
             let controlsBefore = HandsObserved.WindowControls.read(window: bound.window)
+            let sheetsBeforeMenu = HandsWindows.sheetElements(of: bound.window)
+            let modalsBeforeMenu = modalCount(bound)
+            let focusedWindowBeforeMenu = HandsAX.focusedWindow(pid: bound.pid).flatMap(HandsAX.windowID)
+            let alertIDsBeforeMenu = HandsWindows.alertWindowIDs(
+                pid: bound.pid,
+                rows: HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+            )
             let markBeforeRead = HandsAX.readString(current.element, "AXMenuItemMarkChar")
             let markBefore: String? = markBeforeRead.ok ? (markBeforeRead.value ?? "") : nil
             let result = AXUIElementPerformAction(current.element, kAXPressAction as CFString)
@@ -102,6 +113,9 @@ extension HandsMacExecutor {
                 return Outcome(status: "failed", stop: result == .cannotComplete ? "app_not_responding" : "target_changed",
                                detail: "Check the command's effect before trying it again.")
             }
+            if let renameItem {
+                return beginRename(renameItem, in: bound)
+            }
             if HandsRules.layoutMenu(step, in: bound.bundle),
                let app = NSRunningApplication(processIdentifier: bound.pid),
                app.bundleIdentifier == bound.bundle, app.bundleURL?.path == "/System/Applications/TextEdit.app" {
@@ -109,6 +123,38 @@ extension HandsMacExecutor {
             }
             if let pasteboardBefore, NSPasteboard.general.changeCount != pasteboardBefore {
                 return Outcome(effect: "confirmed", evidence: "clipboard_changed")
+            }
+            func menuSheetOpened() -> String? {
+                let sheetsNow = HandsWindows.sheetElements(of: bound.window)
+                let hasNewSheet = sheetsNow.contains { candidate in !sheetsBeforeMenu.contains { CFEqual(candidate, $0) } }
+                let modalsNow = modalCount(bound)
+                let focusedChangedToModal: Bool = {
+                    guard let active = HandsAX.focusedWindow(pid: bound.pid),
+                          let activeID = HandsAX.windowID(active),
+                          activeID != bound.id, activeID != focusedWindowBeforeMenu else { return false }
+                    let role = HandsAX.string(active, kAXRoleAttribute) ?? ""
+                    let subrole = HandsAX.string(active, kAXSubroleAttribute) ?? ""
+                    let modal = HandsAX.attribute(active, kAXModalAttribute) as? Bool == true
+                    return role == "AXSheet" || modal || ["AXDialog", "AXSystemDialog"].contains(subrole)
+                }()
+                let rowsNow = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+                let newAlert = HandsWindows.newAlertWindow(
+                    pid: bound.pid, boundID: bound.id,
+                    beforeAppIDs: alertIDsBeforeMenu.app, beforePanelServiceIDs: alertIDsBeforeMenu.panelService,
+                    rows: rowsNow, panelFrame: windowFrame(bound)
+                ) != nil
+                return HandsObserved.menuSheetEvidence(
+                    sheetCountBefore: sheetsBeforeMenu.count,
+                    sheetCountAfter: sheetsNow.count,
+                    hasNewSheetElement: hasNewSheet,
+                    modalCountBefore: modalsBeforeMenu,
+                    modalCountAfter: modalsNow,
+                    focusedChangedToDialogOrSheet: focusedChangedToModal,
+                    newAlertWindowDetected: newAlert
+                )
+            }
+            if let evidence = menuSheetOpened() {
+                return Outcome(effect: "confirmed", evidence: evidence)
             }
             let menuAfter = HandsObserved.read(pid: bound.pid, window: bound.window)
             if let evidence = HandsObserved.menuEvidence(before: menuBefore, after: menuAfter) {
@@ -120,20 +166,23 @@ extension HandsMacExecutor {
             ) {
                 return Outcome(effect: "confirmed", evidence: evidence)
             }
-            if let path = step["path"] as? [String], path.count >= 2 {
-                let parentPath = Array(path.dropLast())
-                let deadline = ProcessInfo.processInfo.systemUptime + 0.45
-                while gate.isRunning && keyboardWindow(bound) {
-                    if let evidence = HandsObserved.menuEvidence(before: menuBefore, after: HandsObserved.read(pid: bound.pid, window: bound.window)) {
-                        return Outcome(effect: "confirmed", evidence: evidence)
-                    }
+            let parentPath: [String]? = (step["path"] as? [String]).flatMap { $0.count >= 2 ? Array($0.dropLast()) : nil }
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.75
+            while gate.isRunning && !gate.recentInput && frontmostMatches(bound) {
+                if let evidence = menuSheetOpened() {
+                    return Outcome(effect: "confirmed", evidence: evidence)
+                }
+                if let evidence = HandsObserved.menuEvidence(before: menuBefore, after: HandsObserved.read(pid: bound.pid, window: bound.window)) {
+                    return Outcome(effect: "confirmed", evidence: evidence)
+                }
+                if keyboardWindow(bound) {
                     if let evidence = HandsObserved.WindowControls.confirmedAppearance(
                         before: controlsBefore,
                         after: HandsObserved.WindowControls.read(window: bound.window)
                     ) {
                         return Outcome(effect: "confirmed", evidence: evidence)
                     }
-                    if case .success = HandsApplicationMenu.choices(pid: bound.pid, path: parentPath) {
+                    if let parentPath, case .success = HandsApplicationMenu.choices(pid: bound.pid, path: parentPath) {
                         let status: String
                         let markAfter: String?
                         switch HandsApplicationMenu.item(pid: bound.pid, step: step) {
@@ -149,9 +198,9 @@ extension HandsMacExecutor {
                             return Outcome(effect: "confirmed", evidence: evidence)
                         }
                     }
-                    guard ProcessInfo.processInfo.systemUptime < deadline else { break }
-                    settle.wait(quiet: 0.03, cap: 0.05)
                 }
+                guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+                settle.wait(quiet: 0.03, cap: 0.05)
             }
             return Outcome(effect: "sent")
         case "press":
@@ -205,6 +254,26 @@ extension HandsMacExecutor {
                         guard attempt.status == "ok" else { return attempt }
                     }
                     settle.wait(quiet: settleTime)
+                }
+                // Keep keyboard focus on the selected Finder view container so subsequent Enter / Rename
+                // shortcuts act on the chosen icon/row rather than staying stranded on a sidebar or toolbar.
+                let focusedNow = HandsAX.focusedElement(pid: bound.pid)
+                let focusOnItemView = focusedNow.map {
+                    CFEqual($0, item.list) || HandsAX.isInside($0, item.list) || Self.finderSameItem($0, item.row)
+                } == true
+                if !focusOnItemView {
+                    if settable(item.list, kAXFocusedAttribute) {
+                        AXUIElementSetAttributeValue(item.list, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                        settle.wait(quiet: settleTime)
+                    } else if settable(item.row, kAXFocusedAttribute) {
+                        AXUIElementSetAttributeValue(item.row, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                        settle.wait(quiet: settleTime)
+                    } else if let scrollParent = HandsAX.parent(item.list),
+                              HandsAX.string(scrollParent, kAXRoleAttribute) == "AXScrollArea",
+                              settable(scrollParent, kAXFocusedAttribute) {
+                        AXUIElementSetAttributeValue(scrollParent, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                        settle.wait(quiet: settleTime)
+                    }
                 }
                 let confirmedSelection = settle.reconcile {
                     guard gate.isRunning, keyboardWindow(bound) else { return nil }
@@ -317,7 +386,11 @@ extension HandsMacExecutor {
                 let busyPattern = #"(…|\.\.\.|\b(saving|loading|pending)\b)"#
                 let errorPattern = #"\b(error|failed|failure)\b"#
                 var sawBusy = false
+                let isStandaloneSheetOrPanel = bound.panel == nil && bound.attachedSheet == nil
+                    && (HandsAX.string(bound.window, kAXRoleAttribute) == "AXSheet" || isStandaloneFilePanel(bound))
                 func readReceiver() -> String? {
+                    if let attached = bound.attachedSheet, attached.dismissed(bound) { return "window_closed" }
+                    if isStandaloneSheetOrPanel, isStandaloneWindowDismissed(bound) { return "window_closed" }
                     if HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element)) { return "element_gone" }
                     if let direct = control?.change(on: node.element) { return direct }
                     if let calcDisplayBefore, let calcDisplayAfter = HandsCalculator.displaySnapshot(in: bound.window),
@@ -393,13 +466,73 @@ extension HandsMacExecutor {
                 let evidence = step["expect"] != nil || Self.opensMenu(step, node) ? readReceiver() : settle.reconcile(readReceiver)
                 guard pressed || evidence != nil || settle.changed else { return Outcome(status: "failed", stop: "step_failed") }
                 if let panel = bound.panel, CFEqual(panel.save, node.element) || CFEqual(panel.cancel, node.element) {
-                    if CFEqual(panel.cancel, node.element), panel.dismissed(bound) {
-                        return Outcome(effect: "confirmed", evidence: "window_closed")
+                    let isSave = CFEqual(panel.save, node.element)
+                    var openedAlert = isSave && evidence == "sheet_opened"
+                    var dismissed = panel.dismissed(bound)
+                    if !openedAlert && !dismissed {
+                        _ = awaitDismissal(deadline: isSave ? 0.75 : 0.45, settle: settle) {
+                            if isSave, readReceiver() == "sheet_opened" {
+                                openedAlert = true
+                                return true
+                            }
+                            if panel.dismissed(bound) {
+                                dismissed = true
+                                return true
+                            }
+                            return false
+                        }
                     }
-                    if CFEqual(panel.save, node.element), evidence == "sheet_opened" {
-                        return Outcome(effect: "confirmed", evidence: "sheet_opened")
+                    if let confirmed = HandsObserved.saveButtonEvidence(
+                        isSaveButton: isSave, openedNestedAlert: openedAlert, sheetDismissed: dismissed
+                    ) {
+                        return Outcome(effect: "confirmed", evidence: confirmed)
                     }
                     return Outcome(effect: "sent", verification: "dispatch_only")
+                }
+                if evidence == nil, node.role == "button" {
+                    if let attached = bound.attachedSheet {
+                        var openedAlert = false
+                        var dismissed = attached.dismissed(bound)
+                        if !dismissed {
+                            _ = awaitDismissal(deadline: 0.65, settle: settle) {
+                                if readReceiver() == "sheet_opened" {
+                                    openedAlert = true
+                                    return true
+                                }
+                                if attached.dismissed(bound) {
+                                    dismissed = true
+                                    return true
+                                }
+                                return false
+                            }
+                        }
+                        if let confirmed = HandsObserved.saveButtonEvidence(
+                            isSaveButton: true, openedNestedAlert: openedAlert, sheetDismissed: dismissed
+                        ) {
+                            return Outcome(effect: "confirmed", evidence: confirmed)
+                        }
+                    } else if isStandaloneSheetOrPanel {
+                        var openedAlert = false
+                        var dismissed = isStandaloneWindowDismissed(bound)
+                        if !dismissed {
+                            _ = awaitDismissal(deadline: 0.65, settle: settle) {
+                                if readReceiver() == "sheet_opened" {
+                                    openedAlert = true
+                                    return true
+                                }
+                                if self.isStandaloneWindowDismissed(bound) {
+                                    dismissed = true
+                                    return true
+                                }
+                                return false
+                            }
+                        }
+                        if let confirmed = HandsObserved.saveButtonEvidence(
+                            isSaveButton: true, openedNestedAlert: openedAlert, sheetDismissed: dismissed
+                        ) {
+                            return Outcome(effect: "confirmed", evidence: confirmed)
+                        }
+                    }
                 }
                 return Outcome.read(evidence, otherwise: "unverified")
             }
@@ -491,7 +624,10 @@ extension HandsMacExecutor {
             let saveBefore = isSaveKey ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil
             let addressBefore = (toolbarReturn || isFinderOpen) ? Self.documentAddress(of: bound) : ""
             let currentSelectedRow = Self.finderSelectedItem(from: focusedBefore, in: bound)?.item ?? Self.selectedRow(focusedBefore)
-            if HandsKeys.split(key).base == "Enter", destination.row != currentSelectedRow {
+            let sameRow = destination.row.map { prev in
+                currentSelectedRow.map { Self.finderSameItem(prev, $0) } == true
+            } ?? (currentSelectedRow == nil)
+            if HandsKeys.split(key).base == "Enter", !sameRow {
                 return focusFailure(bound, "The selected item changed before Return.")
             }
             if let item = destination.item, !item.selected(in: bound) {

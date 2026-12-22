@@ -417,16 +417,42 @@ extension HandsMacExecutor {
             ) == nil
         }
 
+        /// Pure check for whether a Save/Export sheet has cleanly detached from its parent window.
+        /// Requires a live bound window, a readable parent child list with no remaining sheet,
+        /// and either an invalid sheet element or a cached sheet that is no longer focused or inside the parent.
+        static func dismissalConfirmed(boundWindowAlive: Bool, parentChildrenReadable: Bool,
+                                       parentContainsSheet: Bool, parentSheetsEmpty: Bool,
+                                       sheetIsGone: Bool, sheetStillFocused: Bool,
+                                       sheetStillInsideParent: Bool) -> Bool {
+            guard boundWindowAlive, parentChildrenReadable, !parentContainsSheet, parentSheetsEmpty else {
+                return false
+            }
+            if sheetIsGone { return true }
+            return !sheetStillFocused && !sheetStillInsideParent
+        }
+
         /// A failed AX read and a dismissed sheet can both yield an empty list.
         /// Require a live document and positive evidence the old sheet went away.
         func dismissed(_ bound: Bound) -> Bool {
             let target = location ?? sheet
             let parent = location == nil ? bound.window : sheet
-            guard HandsAX.windowID(bound.window) == bound.id,
-                  let children = HandsAX.attribute(parent, kAXChildrenAttribute) as? [AXUIElement],
-                  !children.contains(where: { CFEqual($0, target) }),
-                  HandsWindows.sheetElements(of: parent).isEmpty else { return false }
-            return HandsAX.isGone(target)
+            let boundAlive = HandsAX.windowID(bound.window) == bound.id
+            let children = boundAlive ? (HandsAX.attribute(parent, kAXChildrenAttribute) as? [AXUIElement]) : nil
+            let containsSheet = children?.contains(where: { CFEqual($0, target) }) ?? true
+            let sheetsEmpty = boundAlive && HandsWindows.sheetElements(of: parent).isEmpty
+            let isGone = HandsAX.isGone(target)
+            let focused = isGone ? nil : HandsAX.focusedWindow(pid: bound.pid)
+            let stillFocused = focused.map { CFEqual($0, target) } == true
+            let stillInside = !isGone && HandsAX.isInside(target, parent)
+            return Self.dismissalConfirmed(
+                boundWindowAlive: boundAlive,
+                parentChildrenReadable: children != nil,
+                parentContainsSheet: containsSheet,
+                parentSheetsEmpty: sheetsEmpty,
+                sheetIsGone: isGone,
+                sheetStillFocused: stillFocused,
+                sheetStillInsideParent: stillInside
+            )
         }
 
         static func read(_ bound: Bound, previous: SavePanel?) -> SavePanel? {

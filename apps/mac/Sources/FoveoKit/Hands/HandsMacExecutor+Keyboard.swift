@@ -251,7 +251,7 @@ extension HandsMacExecutor {
         var item: FinderItem?
         if duplicate || (key == "Enter" && bound.bundle == "com.apple.finder" && HandsAX.node(target)?.role != "textbox") {
             guard let row, let selected = keyboard.finderSelection ?? FinderItem.read(row, in: bound),
-                  selected.selected(in: bound), CFEqual(selected.row, row),
+                  selected.selected(in: bound), Self.finderSameItem(selected.row, row),
                   CFEqual(selected.list, target) || finderSelectionNow.map({ CFEqual(selected.list, $0.list) }) == true else {
                 return focusFailure(bound, "Select exactly one Finder item and check its name before continuing.")
             }
@@ -331,6 +331,9 @@ extension HandsMacExecutor {
                 keyboard.focusIntent = element
                 keyboard.planSelection = Self.onOwner(current.pid) { SelectionMark.read(element) }
             }
+        case "menu":
+            keyboard.focusIntent = outcome.focus
+            keyboard.planSelection = nil
         case "wait", "assert", "scroll", "hover": break
         default:
             keyboard.focusIntent = nil
