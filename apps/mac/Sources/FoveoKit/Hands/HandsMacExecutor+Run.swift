@@ -1183,7 +1183,9 @@ extension HandsMacExecutor {
             gate.pointerInFlight.value = 0
             if strict, !strictForegroundOK(for: bound) {
                 if let witness = foregroundWitness, let current = bound,
-                   witness.pid != current.pid, gate.isRunning, !gate.recentInput {
+                   witness.pid != current.pid, gate.isRunning,
+                   gate.observe().pauses == initialPauses,
+                   gate.inputStamp == initialInput, !gate.recentInput {
                     restoreForegroundWitness(witness)
                 }
                 outcome = Outcome(status: "failed", effect: "unverified", stop: "foreground_changed")

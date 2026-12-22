@@ -206,6 +206,12 @@ struct HandsDec22Wave3Tests {
         let deniedFlags = HandsHub.outcomeFlags(status: "denied", steps: [["i": 1, "status": "not_run"]])
         #expect(deniedFlags.ok == false && deniedFlags.verified == false && deniedFlags.dispatched == false && deniedFlags.needsCheck == false)
 
+        let deniedAfterUncertain = HandsHub.outcomeFlags(status: "denied", steps: [
+            ["i": 1, "status": "ok", "effect": "sent"],
+            ["i": 2, "status": "not_run"],
+        ])
+        #expect(deniedAfterUncertain.ok == false && deniedAfterUncertain.verified == false && deniedAfterUncertain.dispatched == true && deniedAfterUncertain.needsCheck == true)
+
         let stoppedAfterSend = HandsHub.outcomeFlags(status: "stopped", steps: [["i": 1, "status": "unknown"]])
         #expect(stoppedAfterSend.ok == false && stoppedAfterSend.verified == false && stoppedAfterSend.dispatched == true && stoppedAfterSend.needsCheck == true)
 
@@ -284,8 +290,11 @@ struct HandsDec22Wave3Tests {
     }
 
     @Test func testEndSessionCloseOpenedSkipsDirtyWindows() {
-        // Pure safety-gate truth table.
+        // Pure safety-gate truth table (fail-closed when clean state cannot be established).
         #expect(HandsDesktop.closeSafetyDecision(edited: false, editedBadge: false, sheetCount: 0, hasCloseButton: true) == nil)
+        #expect(HandsDesktop.closeSafetyDecision(edited: nil, editedBadge: false, sheetCount: 0, hasCloseButton: true, hasDocument: false, bundle: "com.apple.calculator") == nil)
+        #expect(HandsDesktop.closeSafetyDecision(edited: nil, editedBadge: nil, sheetCount: 0, hasCloseButton: true, hasDocument: false, bundle: "com.apple.calculator") == .closeUnavailable)
+        #expect(HandsDesktop.closeSafetyDecision(edited: nil, editedBadge: false, sheetCount: 0, hasCloseButton: true, hasDocument: true, bundle: "com.apple.TextEdit") == .closeUnavailable)
         #expect(HandsDesktop.closeSafetyDecision(edited: true, editedBadge: false, sheetCount: 0, hasCloseButton: true) == .unsavedChanges)
         #expect(HandsDesktop.closeSafetyDecision(edited: false, editedBadge: true, sheetCount: 0, hasCloseButton: true) == .unsavedChanges)
         #expect(HandsDesktop.closeSafetyDecision(edited: false, editedBadge: false, sheetCount: 1, hasCloseButton: true) == .sheetOpen)
@@ -374,8 +383,20 @@ struct HandsDec22Wave3Tests {
         #expect(!HandsMacExecutor.finderRenameCommitConfirmed(
             beforeName: "draft-v1.txt", editedText: "approved-final.txt", editorClosed: true, observedItemName: "draft-v1.txt"
         ))
+        // Extension-only edit with unchanged observed item must not confirm.
+        #expect(!HandsMacExecutor.finderRenameCommitConfirmed(
+            beforeName: "report.txt", editedText: "report.txt.bak", editorClosed: true, observedItemName: "report.txt"
+        ))
 
-        // Browser/app press navigation & title confirmation.
+        // Browser/app press navigation & title confirmation (recovered read from nil/empty must not confirm).
+        #expect(HandsObserved.navigationOrTitleEvidence(
+            titleBefore: nil, titleAfter: "Home",
+            addressBefore: nil, addressAfter: "https://example.test/a"
+        ) == nil)
+        #expect(HandsObserved.navigationOrTitleEvidence(
+            titleBefore: "", titleAfter: "Home",
+            addressBefore: "", addressAfter: "https://example.test/a"
+        ) == nil)
         #expect(HandsObserved.navigationOrTitleEvidence(
             titleBefore: "Home", titleAfter: "Home",
             addressBefore: "https://example.test/a", addressAfter: "https://example.test/b"

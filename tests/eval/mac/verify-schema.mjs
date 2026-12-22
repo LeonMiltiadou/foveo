@@ -521,13 +521,25 @@ try {
         break;
       case 12:
         writeFileSync(join(sandboxDir, 'budget-summary.numbers'), 'fake-numbers-package-bytes', 'utf8');
+        // Negative control: a blank saved file without formula + chart observations must fail Task 12.
+        assert.equal(task.verify(good), false, 'Task 12 must fail when formula and chart were not observed');
+        observeMacToolCall(good, 'hands_run', {
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, status: 'done', steps: [{ i: 1, status: 'ok', effect: 'confirmed' }] }) }],
+        }, false, { steps: [{ do: 'type', text: '=SUM(B2:B5)' }, { do: 'press', target: { role: 'button', name: 'Chart' } }] });
         break;
-      case 13:
+      case 13: {
+        // Negative control: dragging white pawn e2 to e3 (not e4) must fail Task 13.
+        const wrongDest = { ...good };
+        observeMacToolCall(wrongDest, 'hands_run', {
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, status: 'done', steps: [{ i: 1, status: 'ok', effect: 'confirmed', hit: { role: 'button', name: 'white pawn, e2' } }] }) }],
+        }, false, { steps: [{ do: 'drag', from: { role: 'button', name: 'white pawn, e2' }, to: { role: 'group', name: 'e3' } }] });
+        assert.equal(task.verify(wrongDest), false, 'Task 13 must fail if e2 pawn was dragged to e3 instead of e4');
         observeMacToolCall(good, 'hands_run', {
           content: [{ type: 'text', text: JSON.stringify({ ok: true, status: 'done', steps: [{ i: 1, status: 'ok', effect: 'confirmed', hit: { role: 'button', name: 'white pawn, e2' } }] }) }],
-        }, false, { steps: [{ do: 'drag' }] });
+        }, false, { steps: [{ do: 'drag', from: { role: 'button', name: 'white pawn, e2' }, to: { role: 'group', name: 'e4' } }] });
         assert.equal(task.verify({ ...good, chessDraggedWrongPiece: true }), false, 'Task 13 must fail if e7 was dragged');
         break;
+      }
       case 14:
         good.visitedQuantum = true;
         assert.equal(task.verify({ ...good, sawNoWindowError: true }), false, 'Task 14 must fail on no_window');

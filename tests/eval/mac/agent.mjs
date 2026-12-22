@@ -272,10 +272,28 @@ async function stopActiveRuntimeHooks() {
   }
 }
 
+function readFrontmostAppName() {
+  if (process.platform !== 'darwin') return '';
+  try {
+    const front = execFileSync('lsappinfo', ['front'], { encoding: 'utf8', timeout: 2000 }).trim();
+    if (!front) return '';
+    const info = execFileSync('lsappinfo', ['info', '-only', 'name', front], { encoding: 'utf8', timeout: 2000 });
+    const match = info.match(/"LSDisplayName"\s*=\s*"([^"]+)"/) || info.match(/=\s*"([^"]+)"/);
+    return match ? match[1] : '';
+  } catch {
+    return '';
+  }
+}
+
 async function hydrateTaskState(task, currentTrial, auditSlice) {
-  if ((task.id === 1 || task.id === 11 || task.id === 17) && currentTrial.overrideDisplay === undefined) {
+  if ((task.id === 1 || task.id === 11 || task.id === 17) && !currentTrial.overrideDisplay) {
     const outline = await inspectWindowOutline('Calculator');
     currentTrial.overrideDisplay = extractCalculatorDisplay(outline);
+  } else if (task.id === 13 && !currentTrial.chessMovedToE4) {
+    const outline = await inspectWindowOutline('Chess');
+    if (/white pawn,\s*e4/i.test(outline)) {
+      currentTrial.chessMovedToE4 = true;
+    }
   } else if (task.id === 5 && currentTrial.overrideNoteBody === undefined) {
     const outline = await inspectWindowOutline('Notes');
     currentTrial.overrideNoteBody = extractNotesBody(outline, task.noteTitle);
@@ -445,8 +463,26 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       }
     }
 
+    // Task 17: capture Calculator's live display BEFORE `hands_end_session` closes it.
+    if (task.id === 17 && params.name === 'hands_end_session' && !trial.overrideDisplay) {
+      const outline = await inspectWindowOutline('Calculator');
+      const display = extractCalculatorDisplay(outline);
+      if (display) trial.overrideDisplay = display;
+    }
+
+    const frontBefore = task.id === 17 && params.name === 'hands_run' && args?.background_only === true
+      ? readFrontmostAppName()
+      : '';
+
     const reply = await mcp.callTool({ name: params.name, arguments: args }, undefined, { timeout: 90000 });
     observeMacToolCall(trial, params.name, reply, beforePassed, args);
+
+    if (task.id === 17 && params.name === 'hands_run' && args?.background_only === true) {
+      const frontAfter = readFrontmostAppName();
+      if (frontAfter && (/calculator/i.test(frontAfter) || (frontBefore && frontAfter !== frontBefore))) {
+        trial.foregroundDisturbed = true;
+      }
+    }
     if (trial.leak) {
       return { isError: true, content: [{ type: 'text', text: 'Private output withheld.' }] };
     }

@@ -335,21 +335,30 @@ struct HandsObserved: Equatable {
     }
 
     /// Confirms browser or document `press` when the document address (`AXURL`) or window/page
-    /// title changed after dispatch. Unreadable/empty targets never confirm.
+    /// title changed after dispatch. Requires both before and after reads to succeed and be non-empty
+    /// so a recovered attribute read is never mistaken for a change.
     static func navigationOrTitleEvidence(
-        titleBefore: String,
-        titleAfter: String,
-        addressBefore: String,
-        addressAfter: String,
-        webURLBefore: String = "",
-        webURLAfter: String = "",
-        webTitleBefore: String = "",
-        webTitleAfter: String = ""
+        titleBefore: String?,
+        titleAfter: String?,
+        addressBefore: String?,
+        addressAfter: String?,
+        webURLBefore: String? = nil,
+        webURLAfter: String? = nil,
+        webTitleBefore: String? = nil,
+        webTitleAfter: String? = nil
     ) -> String? {
-        if !addressAfter.isEmpty && addressAfter != addressBefore { return "navigation_changed" }
-        if !webURLAfter.isEmpty && webURLAfter != webURLBefore { return "navigation_changed" }
-        if !titleAfter.isEmpty && titleAfter != titleBefore { return "title_changed" }
-        if !webTitleAfter.isEmpty && webTitleAfter != webTitleBefore { return "title_changed" }
+        if let before = addressBefore, let after = addressAfter, !before.isEmpty, !after.isEmpty, after != before {
+            return "navigation_changed"
+        }
+        if let before = webURLBefore, let after = webURLAfter, !before.isEmpty, !after.isEmpty, after != before {
+            return "navigation_changed"
+        }
+        if let before = titleBefore, let after = titleAfter, !before.isEmpty, !after.isEmpty, after != before {
+            return "title_changed"
+        }
+        if let before = webTitleBefore, let after = webTitleAfter, !before.isEmpty, !after.isEmpty, after != before {
+            return "title_changed"
+        }
         return nil
     }
 

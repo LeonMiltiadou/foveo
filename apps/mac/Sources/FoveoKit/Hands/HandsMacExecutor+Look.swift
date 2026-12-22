@@ -275,7 +275,7 @@ extension HandsMacExecutor {
             }
             return !unreadableSecure
         }
-        if unreadableSecure || walk.unreadable { return nil }
+        if unreadableSecure || walk.unreadable || walk.capped { return nil }
         return masks
     }
 

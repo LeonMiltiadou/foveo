@@ -532,10 +532,11 @@ extension HandsMacExecutor {
                 let calcDisplayBefore = !web && bound.bundle == "com.apple.calculator" ? HandsCalculator.displaySnapshot(in: bound.window) : nil
                 let notesBefore = !web && !menuItem && bound.bundle == "com.apple.Notes"
                     ? HandsObserved.NotesState.read(pid: bound.pid, window: bound.window) : nil
-                let titleBeforePress = HandsAX.string(bound.window, kAXTitleAttribute) ?? ""
-                let addressBeforePress = Self.documentAddress(of: bound)
-                let webURLBeforePress = web ? (webAreaBefore.flatMap { HandsAX.string($0, "AXURL") } ?? "") : ""
-                let webTitleBeforePress = web ? (webAreaBefore.flatMap { HandsAX.string($0, kAXTitleAttribute) } ?? "") : ""
+                let titleBeforePress = HandsAX.string(bound.window, kAXTitleAttribute)
+                let addressBeforeRaw = Self.documentAddress(of: bound)
+                let addressBeforePress: String? = addressBeforeRaw.isEmpty ? nil : addressBeforeRaw
+                let webURLBeforePress = web ? webAreaBefore.flatMap { HandsAX.string($0, "AXURL") } : nil
+                let webTitleBeforePress = web ? webAreaBefore.flatMap { HandsAX.string($0, kAXTitleAttribute) } : nil
                 let saveStateBeforePress: HandsObserved.DocumentSaveState? = (bound.panel != nil || bound.attachedSheet != nil)
                     ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil
                 let docPathBeforePress = (bound.panel != nil || bound.attachedSheet != nil)
@@ -700,11 +701,12 @@ extension HandsMacExecutor {
                     ) != nil {
                         return "sheet_opened"
                     }
-                    let titleAfterPress = HandsAX.string(bound.window, kAXTitleAttribute) ?? ""
-                    let addressAfterPress = Self.documentAddress(of: bound)
+                    let titleAfterPress = HandsAX.string(bound.window, kAXTitleAttribute)
+                    let addressAfterRaw = Self.documentAddress(of: bound)
+                    let addressAfterPress: String? = addressAfterRaw.isEmpty ? nil : addressAfterRaw
                     let webAreaNow = web ? (webAreaBefore.flatMap { !HandsAX.isGone($0) ? $0 : nil } ?? Self.webArea(bound.window)) : nil
-                    let webURLAfterPress = web ? (webAreaNow.flatMap { HandsAX.string($0, "AXURL") } ?? "") : ""
-                    let webTitleAfterPress = web ? (webAreaNow.flatMap { HandsAX.string($0, kAXTitleAttribute) } ?? "") : ""
+                    let webURLAfterPress = web ? webAreaNow.flatMap { HandsAX.string($0, "AXURL") } : nil
+                    let webTitleAfterPress = web ? webAreaNow.flatMap { HandsAX.string($0, kAXTitleAttribute) } : nil
                     if let navEvidence = HandsObserved.navigationOrTitleEvidence(
                         titleBefore: titleBeforePress,
                         titleAfter: titleAfterPress,

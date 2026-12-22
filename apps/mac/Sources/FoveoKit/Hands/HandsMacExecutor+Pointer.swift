@@ -893,13 +893,19 @@ extension HandsMacExecutor {
                             break
                         }
                     } else {
-                        // One delayed retry for async canvas/3D render frames.
+                        // One delayed retry for async canvas/3D render frames, followed by a
+                        // second sample 80ms later to confirm persistence before reporting confirmed.
                         Thread.sleep(forTimeInterval: 0.08)
                         guard gate.isRunning, !isSecureInputActive else { break }
                         if let secondAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []),
                            HandsShot.lumaPixelsDiffer(imgBefore, secondAfter, deltaThreshold: 14, minChangedPixels: 6) {
-                            persistentChange = true
-                            break
+                            Thread.sleep(forTimeInterval: 0.08)
+                            guard gate.isRunning, !isSecureInputActive else { break }
+                            if let thirdAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []),
+                               HandsShot.lumaPixelsDiffer(imgBefore, thirdAfter, deltaThreshold: 14, minChangedPixels: 6) {
+                                persistentChange = true
+                                break
+                            }
                         }
                     }
                 }

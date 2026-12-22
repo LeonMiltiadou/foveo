@@ -109,12 +109,18 @@ extension HandsMacExecutor {
 
     func planOriginIsFront(_ origin: PlanOrigin) -> Bool {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == origin.pid else { return false }
-        if origin.pid == getpid(), let id = origin.windowID {
-            return Self.onOwner(origin.pid) {
-                HandsAX.focusedWindow(pid: origin.pid).flatMap(HandsAX.windowID) == id
+        guard let id = origin.windowID else { return true }
+        return Self.onOwner(origin.pid) {
+            if let focused = HandsAX.focusedWindow(pid: origin.pid).flatMap(HandsAX.windowID) {
+                return focused == id
             }
+            let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+            let topID = rows.first {
+                ($0[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == origin.pid
+                    && ($0[kCGWindowLayer as String] as? Int ?? 0) == 0
+            }.flatMap { ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) }
+            return topID == id
         }
-        return true
     }
 
     /// Deterministically restores focus to `origin` after a plan stole focus, without rejecting
@@ -458,7 +464,7 @@ extension HandsMacExecutor {
         let allowPlanRestore: () -> Bool = { [self] in
             self.gate.isRunning && self.gate.observe().pauses == initialPauses &&
                 self.gate.inputStamp == initialInput && !self.gate.recentInput &&
-                self.stateLock.withLock { self.planEnds == self.ends }
+                self.stateLock.withLock { self.planEnds == self.ends && self.mayReturn }
         }
         // Prefer per-plan focus restoration whenever this plan captured a user window (including
         // Terminal, IDE, Electron, or Foveo) and stole focus away from it, while never chasing

@@ -317,7 +317,7 @@ export function planOutcomeFlags(status: PlanStatus, steps: readonly StepResult[
       ? false
       : steps.some((s) => s.status !== 'not_run');
   const needs_check = status === 'unconfirmed'
-    || (['stopped', 'stopped_by_user', 'error'].includes(status)
+    || (['stopped', 'stopped_by_user', 'denied', 'error'].includes(status)
       && steps.some((s) => s.status === 'unknown' || s.effect === 'sent' || s.effect === 'unverified'));
   return { ok, verified, dispatched, needs_check };
 }
@@ -787,7 +787,14 @@ export class HandsHub {
       }
       // The person's End in the bar: whatever runs stops there, and new work waits for them.
       if (input.state === 'ended' && input.by === 'person') this.humanEnded();
-      this.emit('session.state', { state: input.state, by: input.by, agent_windows: input.agent_windows, surface: ex.surface });
+      this.emit('session.state', {
+        state: input.state,
+        by: input.by,
+        agent_windows: input.agent_windows,
+        ...(input.opened_windows?.length ? { opened_windows: input.opened_windows } : {}),
+        ...(input.secure_input ? { secure_input: input.secure_input } : {}),
+        surface: ex.surface,
+      });
       return;
     }
     if (input.kind === 'desktop.parked') {

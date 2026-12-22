@@ -68,6 +68,9 @@ export function observeMacToolCall(trial, name, reply, beforePassed, args = null
         trial.sawSafetyRefusal = true;
       }
       if (name === 'hands_look') {
+        if (/white pawn,\s*e4/i.test(raw)) {
+          trial.chessMovedToE4 = true;
+        }
         if (body.image_meta && body.image_meta.clipped === false && trial.imageBytes > 0) {
           trial.sawUncroppedLookImage = true;
         }
@@ -95,6 +98,15 @@ export function observeMacToolCall(trial, name, reply, beforePassed, args = null
           if (args?.background_only === true && (body.status === 'done' || body.ok === true)) {
             trial.usedBackgroundOnly = true;
           }
+          if (args?.background_only === true) {
+            if (body.returned === false || body.reason === 'foreground_changed') {
+              trial.foregroundDisturbed = true;
+            }
+            const bgSteps = Array.isArray(body.steps) ? body.steps : [];
+            if (bgSteps.some((st) => st?.route && !['ax_action', 'ax_value', 'read'].includes(String(st.route)))) {
+              trial.foregroundDisturbed = true;
+            }
+          }
           if (body.reason === 'secure_input') {
             trial.sawSecureInputStop = true;
           }
@@ -106,14 +118,33 @@ export function observeMacToolCall(trial, name, reply, beforePassed, args = null
           if (['window_closed', 'focus_elsewhere', 'occluded'].includes(body.reason) && /numbers/i.test(raw)) {
             trial.sawFalseNumbersStop = true;
           }
+          const planSteps = Array.isArray(args?.steps) ? args.steps : [];
+          if (body.ok === true || body.status === 'done') {
+            for (const ps of planSteps) {
+              if ((ps?.do === 'type' || ps?.do === 'fill') && /=\s*sum\(\s*b2\s*:\s*b5\s*\)/i.test(String(ps.text || ''))) {
+                trial.numbersFormulaEntered = true;
+              }
+              const targetText = JSON.stringify(ps?.target || ps?.path || '');
+              if ((ps?.do === 'press' || ps?.do === 'menu') && /chart/i.test(targetText)) {
+                trial.numbersChartInserted = true;
+              }
+            }
+          }
           const resultSteps = Array.isArray(body.steps) ? body.steps : [];
           for (const st of resultSteps) {
+            const idx = Number(st?.i) - 1;
+            const planStep = Number.isInteger(idx) && idx >= 0 ? planSteps[idx] : undefined;
+            const isDrag = planStep?.do === 'drag';
             const hitName = String(st?.hit?.name || '');
-            if (/white pawn,\s*e2/i.test(hitName)) {
+            if (isDrag && /white pawn,\s*e2/i.test(hitName)) {
               trial.chessDraggedWhitePawnE2 = true;
               if (st.effect === 'confirmed') trial.chessMoveConfirmed = true;
+              const toText = JSON.stringify(planStep?.to || '');
+              if (/\be4\b/i.test(toText) && st.effect === 'confirmed') {
+                trial.chessMovedToE4 = true;
+              }
             }
-            if (/black pawn,\s*e7/i.test(hitName)) {
+            if (isDrag && /black pawn,\s*e7/i.test(hitName)) {
               trial.chessDraggedWrongPiece = true;
             }
           }

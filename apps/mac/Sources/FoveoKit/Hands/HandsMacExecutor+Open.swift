@@ -64,6 +64,7 @@ extension HandsMacExecutor {
         case .success(let found): pids = found
         }
         let openFreshWindow: (HandsApps.Found, Set<pid_t>) throws -> (bound: Bound, confirmed: Bool)? = { app, basePids in
+            guard self.gate.isRunning, !self.gate.recentInput else { return nil }
             var allPids = basePids
             var reopened = false
             if case .success(let more) = self.opener.reopen(app) {

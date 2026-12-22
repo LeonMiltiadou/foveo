@@ -602,7 +602,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             // The person's End in the bar: whatever runs stops there, and new work waits for them.
             if input.string("state") == "ended", input.string("by") == "person" { humanEnded() }
             var fields: JSONObject = ["surface": ex.surface]
-            for key in ["state", "by", "agent_windows"] where input[key] != nil { fields[key] = input[key] }
+            for key in ["state", "by", "agent_windows", "opened_windows", "secure_input"] where input[key] != nil {
+                fields[key] = input[key]
+            }
             emit(kind, fields)
             return
         }
@@ -994,7 +996,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             dispatched = steps.contains { $0.string("status") != "not_run" }
         }
         let needsCheck = status == "unconfirmed"
-            || (["stopped", "stopped_by_user", "error"].contains(status)
+            || (["stopped", "stopped_by_user", "denied", "error"].contains(status)
                 && steps.contains {
                     $0.string("status") == "unknown" || ["sent", "unverified"].contains($0.string("effect"))
                 })

@@ -435,18 +435,37 @@ final class HandsDesktop: @unchecked Sendable {
         return tucked.filter { unpark($0.id) }.count
     }
 
-    /// Hard safety gate for `tidy: "close_opened"`: refuses to close any window with open sheets,
-    /// unsaved edits (`AXEdited` or `"Edited"` badge), or an unreadable/missing close button.
+    /// Allowlisted non-document utility apps that never hold unsaved document state and do not
+    /// expose `AXEdited`, so `close_opened` can still close them once titlebar reads succeed.
+    static let nonDocumentBundles: Set<String> = [
+        "com.apple.calculator",
+        "com.apple.finder",
+        "com.apple.Chess",
+        "com.apple.Dictionary",
+        "com.apple.ActivityMonitor",
+        "com.apple.stocks",
+        "com.apple.weather",
+        "com.apple.clock",
+        "com.apple.Maps",
+    ]
+
+    /// Hard safety gate for `tidy: "close_opened"`: fails closed whenever clean save state cannot
+    /// be established. Refuses windows with open sheets, unsaved edits (`AXEdited` or `"Edited"`
+    /// badge), an unreadable/missing close button, or unreadable/absent `AXEdited` on document apps.
     static func closeSafetyDecision(
         edited: Bool?,
         editedBadge: Bool?,
         sheetCount: Int,
-        hasCloseButton: Bool
+        hasCloseButton: Bool,
+        hasDocument: Bool = false,
+        bundle: String = ""
     ) -> HandsCloseSkipReason? {
         if sheetCount > 0 { return .sheetOpen }
         if edited == true || editedBadge == true { return .unsavedChanges }
         if !hasCloseButton { return .closeUnavailable }
-        return nil
+        if edited == false { return nil }
+        if !hasDocument, editedBadge == false, nonDocumentBundles.contains(bundle) { return nil }
+        return .closeUnavailable
     }
 
     /// Safely closes ONLY `.opened` and `.launched` windows (never `.borrowed`).
@@ -607,6 +626,7 @@ final class HandsDesktopMac: HandsDesktopSystem {
             }
             let sheets = HandsWindows.sheetElements(of: element)
             let saveState = HandsObserved.DocumentSaveState.read(window: element)
+            let hasDocument = !(HandsAX.string(element, "AXDocument") ?? "").isEmpty
             let closeButton = HandsAX.related(element, kAXCloseButtonAttribute)
             let canPressClose: Bool = {
                 guard let closeButton else { return false }
@@ -619,7 +639,9 @@ final class HandsDesktopMac: HandsDesktopSystem {
                 edited: saveState.edited,
                 editedBadge: saveState.editedBadge,
                 sheetCount: sheets.count,
-                hasCloseButton: canPressClose
+                hasCloseButton: canPressClose,
+                hasDocument: hasDocument,
+                bundle: window.bundle
             ) {
                 return .skip(skip)
             }
@@ -650,7 +672,8 @@ final class HandsDesktopMac: HandsDesktopSystem {
               let app = NSRunningApplication(processIdentifier: pid),
               !app.isTerminated else { return false }
         guard windows().filter({ $0.pid == pid }).isEmpty else { return false }
-        return app.terminate()
+        guard app.terminate() else { return false }
+        return waitForChange({ app.isTerminated }, timeout: 1.0)
     }
 
     func minimize(_ window: inout HandsAgentWindow) -> Bool {

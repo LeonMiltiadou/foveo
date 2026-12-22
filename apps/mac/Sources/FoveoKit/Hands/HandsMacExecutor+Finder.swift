@@ -116,7 +116,7 @@ extension HandsMacExecutor {
             return false
         }
         guard finderRenameValueMatches(editorValue: cleanEdited, itemName: observed) else { return false }
-        if !beforeName.isEmpty, !finderRenameValueMatches(editorValue: cleanEdited, itemName: beforeName) {
+        if !beforeName.isEmpty, cleanEdited != beforeName {
             return observed != beforeName
         }
         return true
