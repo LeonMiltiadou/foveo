@@ -44,9 +44,13 @@ extension HandsMacExecutor {
         recentInput: Bool,
         originPID: pid_t?,
         originBundle: String,
-        boundPID: pid_t?
+        boundPID: pid_t?,
+        permitted: Bool = true,
+        workStillFront: Bool = true,
+        focusChangedStop: Bool = false
     ) -> Bool {
-        guard stoleFocus, !handback, isRunning, pausesUnchanged, inputUnchanged, !recentInput else {
+        guard stoleFocus, !handback, isRunning, pausesUnchanged, inputUnchanged, !recentInput,
+              permitted, workStillFront, !focusChangedStop else {
             return false
         }
         guard let originPID, !HandsGuard.systemSecurity.contains(originBundle) else { return false }
@@ -440,7 +444,8 @@ extension HandsMacExecutor {
         initialPauses: Int64,
         initialInput: Int64,
         planOrigin: PlanOrigin? = nil,
-        stoleFocus: Bool = false
+        stoleFocus: Bool = false,
+        workAppPID: pid_t? = nil
     ) -> JSONObject {
         var out = reply
         let safe = !handback && gate.isRunning && gate.observe().pauses == initialPauses &&
@@ -456,10 +461,28 @@ extension HandsMacExecutor {
                 self.stateLock.withLock { self.planEnds == self.ends }
         }
         // Prefer per-plan focus restoration whenever this plan captured a user window (including
-        // Terminal, IDE, Electron, or Foveo) and stole focus away from it.
+        // Terminal, IDE, Electron, or Foveo) and stole focus away from it, while never chasing
+        // a person who switched to another window during approval or execution.
         if let planOrigin {
+            let focusChangedStop = [
+                "approval_focus_changed", "focus_elsewhere", "foreground_changed", "input_during_approval",
+            ].contains(out.string("reason"))
+            let workIsFront: Bool = {
+                if let work {
+                    if isFront(work) { return true }
+                    if work.pid != planOrigin.pid,
+                       NSWorkspace.shared.frontmostApplication?.processIdentifier == work.pid {
+                        return true
+                    }
+                    return false
+                }
+                if let workAppPID, workAppPID != planOrigin.pid {
+                    return NSWorkspace.shared.frontmostApplication?.processIdentifier == workAppPID
+                }
+                return false
+            }()
             let needsRestore = Self.shouldRestorePlanOrigin(
-                stoleFocus: stoleFocus || !planOriginIsFront(planOrigin),
+                stoleFocus: stoleFocus,
                 handback: handback,
                 isRunning: gate.isRunning,
                 pausesUnchanged: gate.observe().pauses == initialPauses,
@@ -467,7 +490,10 @@ extension HandsMacExecutor {
                 recentInput: gate.recentInput,
                 originPID: planOrigin.pid,
                 originBundle: planOrigin.bundle,
-                boundPID: nil
+                boundPID: nil,
+                permitted: permitted,
+                workStillFront: workIsFront,
+                focusChangedStop: focusChangedStop
             )
             if needsRestore, !planOriginIsFront(planOrigin) {
                 _ = restorePlanOrigin(planOrigin, allowed: allowPlanRestore)
@@ -482,6 +508,10 @@ extension HandsMacExecutor {
                 out["return_reason"] = "The work window was left for the person to take over."
             } else if !safe || gate.observe().pauses != initialPauses || gate.recentInput || gate.inputStamp != initialInput {
                 out["return_reason"] = "Focus was left alone after a pause, stop or change of activity."
+            } else if focusChangedStop || (work != nil && !workIsFront) {
+                out["return_reason"] = "The work window lost focus. Foveo left the new window alone."
+            } else if !permitted {
+                out["return_reason"] = "Foveo could not safely monitor changes of focus."
             } else {
                 out["return_reason"] = "The starting window could not be restored safely."
             }

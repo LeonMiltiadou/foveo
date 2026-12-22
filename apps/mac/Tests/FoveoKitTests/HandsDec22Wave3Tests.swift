@@ -172,6 +172,19 @@ struct HandsDec22Wave3Tests {
             pausesUnchanged: true, inputUnchanged: true, recentInput: false,
             originPID: 1001, originBundle: "com.apple.Terminal", boundPID: 9999
         ))
+        // Never chase a user who switched away to a third window during approval or execution.
+        #expect(!HandsMacExecutor.shouldRestorePlanOrigin(
+            stoleFocus: true, handback: false, isRunning: true,
+            pausesUnchanged: true, inputUnchanged: true, recentInput: false,
+            originPID: 1001, originBundle: "com.apple.Terminal", boundPID: 9999,
+            permitted: true, workStillFront: false, focusChangedStop: false
+        ))
+        #expect(!HandsMacExecutor.shouldRestorePlanOrigin(
+            stoleFocus: true, handback: false, isRunning: true,
+            pausesUnchanged: true, inputUnchanged: true, recentInput: false,
+            originPID: 1001, originBundle: "com.apple.Terminal", boundPID: 9999,
+            permitted: true, workStillFront: true, focusChangedStop: true
+        ))
     }
 
     // MARK: 3. Three-tier outcome schema parity (#4 Phase B + #9 + #3)

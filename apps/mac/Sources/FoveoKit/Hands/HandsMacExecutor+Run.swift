@@ -235,6 +235,9 @@ extension HandsMacExecutor {
         }
 
         var bound: Bound?
+        /// Frontmost regular app with 0 open windows (e.g. after `open Chrome` with no windows):
+        /// permits app-bound `menu` and window-creation chords (`Meta+n`/`Meta+t`/`Meta+o`).
+        var boundApp: (pid: pid_t, app: String, bundle: String)?
 
         func complete(_ reply: JSONObject) -> JSONObject {
             if strict {
@@ -255,13 +258,11 @@ extension HandsMacExecutor {
                 initialPauses: initialPauses,
                 initialInput: initialInput,
                 planOrigin: effectiveOrigin,
-                stoleFocus: actuallyStole
+                stoleFocus: actuallyStole,
+                workAppPID: boundApp?.pid
             )
         }
 
-        /// Frontmost regular app with 0 open windows (e.g. after `open Chrome` with no windows):
-        /// permits app-bound `menu` and window-creation chords (`Meta+n`/`Meta+t`/`Meta+o`).
-        var boundApp: (pid: pid_t, app: String, bundle: String)?
         let usesPicture = steps.contains { $0.string("space") == "image" }
         if !Self.startsUnbound(plan) {
             do {
