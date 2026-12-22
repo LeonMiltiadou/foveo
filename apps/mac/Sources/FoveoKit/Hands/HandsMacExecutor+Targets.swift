@@ -356,6 +356,28 @@ extension HandsMacExecutor {
             }
         }
         if body.isEmpty {
+            // If an open sheet sits over the bound window (e.g. unknown_ref while a sheet is up),
+            // surface only that sheet's top 6 interactive controls (never the background window).
+            if let activeSheet = bound.panel?.location ?? bound.panel?.sheet ?? bound.attachedSheet?.sheet
+                ?? HandsWindows.sheetElements(of: bound.window).first {
+                var sheetControls = [HandsNode]()
+                var seen = Set<HandsRefs.AXElementKey>()
+                HandsAX.walk(activeSheet, budget: 0.15, maxNodes: 600) { item, _, _ in
+                    guard seen.insert(.init(element: item.element)).inserted else { return false }
+                    if isBrowser && (item.role == "tab" || item.describedAsTab || Self.browserStrip(item)) { return false }
+                    guard HandsAX.interactive.contains(item.role), !item.secure, !item.refuses else { return true }
+                    sheetControls.append(item)
+                    return sheetControls.count < 6
+                }
+                if !sheetControls.isEmpty {
+                    body.append("sheet:")
+                    for control in sheetControls.prefix(6) {
+                        body.append("  " + line(control, ref: refs.register(control)))
+                    }
+                }
+            }
+        }
+        if body.isEmpty {
             body.append("Use hands_look for full outline.")
         }
         return Self.formatCompactContext(header: header, lines: body, maxLines: maxLines, maxChars: maxChars)

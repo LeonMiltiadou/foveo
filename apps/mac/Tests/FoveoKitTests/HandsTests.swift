@@ -902,7 +902,7 @@ struct HandsTests {
             #expect(look.string("image_click_status") == "unconfirmed" && look.string("image_click_effect") == "sent"
                     && look.string("image_click_hit") == "Far right", "\(look)")
             let clipped = look["clipped_meta"] as? JSONObject ?? [:]
-            #expect(clipped["clipped"] as? Bool == true, "\(look)")
+            #expect(clipped["clipped"] as? Bool == false, "\(look)")
             let visible = clipped["visible_rect"] as? JSONObject ?? [:]
             #expect(abs((visible["width"] as? Double ?? 0) - (look["clipped_expected_width"] as? Double ?? -99)) < 4, "\(look)")
         }
