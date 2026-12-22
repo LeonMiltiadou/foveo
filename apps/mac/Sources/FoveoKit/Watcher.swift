@@ -45,12 +45,31 @@ final class FolderWatcher {
 /// This is what lets the native ⌘⇧3 / ⌘⇧4 / ⌘⇧5 keep working exactly as before.
 @MainActor
 final class ScreenshotWatcher {
+    struct Item: Sendable {
+        let url: URL
+        let created: Date
+        let modified: Date
+    }
+
     private let store: ShotStore
-    private(set) var folder: URL = ScreenshotPrefs.screenshotFolder
+    private let folderProvider: @MainActor () -> URL
+    private let listDirectory: @Sendable (URL) -> [Item]
+    /// Off-main concurrent queue so a folder blocked on a macOS TCC prompt never stalls launch,
+    /// the main run loop, Swift's cooperative pool, or a later switch to another folder.
+    private let listQueue = DispatchQueue(
+        label: AppIdentity.current.queueLabel("watcher"),
+        qos: .utility,
+        attributes: .concurrent
+    )
+    private(set) var folder: URL
     private var watcher: FolderWatcher?
     private var known: [URL: Date] = [:]
     private let launched = Date()
     private var locationTimer: Timer?
+    private var watchGeneration: UInt64 = 0
+    private(set) var isPrimed = false
+    private var scanInFlight = false
+    private var scanPending = false
 
     private let mediaTypes: Set<String> = ["png", "jpg", "jpeg", "heic", "tiff", "tif", "gif", "pdf", "bmp", "mov", "mp4"]
     /// A movie that newly appears is a capture even when its creation date is old. Stills keep the 30-second rule.
@@ -69,48 +88,94 @@ final class ScreenshotWatcher {
     private static let readyRetry: TimeInterval = 0.04
     private static let readyAttempts = 8
 
-    init(store: ShotStore) {
+    init(
+        store: ShotStore,
+        folderProvider: @escaping @MainActor () -> URL = { ScreenshotPrefs.screenshotFolder },
+        listDirectory: @escaping @Sendable (URL) -> [Item] = ScreenshotWatcher.listContents(of:)
+    ) {
         self.store = store
+        self.folderProvider = folderProvider
+        self.listDirectory = listDirectory
+        self.folder = folderProvider()
     }
 
     func start() {
-        watch(ScreenshotPrefs.screenshotFolder)
+        locationTimer?.invalidate()
+        watch(folderProvider())
         locationTimer = Timer.scheduledTimer(withTimeInterval: Self.locationCheckInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkLocation() }
         }
     }
 
+    func stop() {
+        watchGeneration &+= 1
+        locationTimer?.invalidate()
+        locationTimer = nil
+        watcher = nil
+        isPrimed = false
+        scanInFlight = false
+        scanPending = false
+    }
+
     func checkLocation() {
-        let current = ScreenshotPrefs.screenshotFolder
+        let current = folderProvider()
         guard current.standardizedFileURL != folder.standardizedFileURL else { return }
         Log.library.notice("save-folder.changed from=\(self.folder.path, privacy: .public) to=\(current.path, privacy: .public)")
         watch(current)
     }
 
     private func watch(_ url: URL) {
-        rememberExisting(in: url)
-        Log.library.notice("watch.start path=\(url.path, privacy: .public) existing=\(self.known.count)")
+        watchGeneration &+= 1
+        let generation = watchGeneration
+        folder = url
+        known.removeAll()
+        isPrimed = false
+        scanInFlight = false
+        scanPending = false
         watcher = FolderWatcher(url: url) { [weak self] in
-            MainActor.assumeIsolated { self?.scan() }
+            MainActor.assumeIsolated { self?.scheduleScan() }
+        }
+        let listDirectory = self.listDirectory
+        listQueue.async { [weak self] in
+            let items = listDirectory(url)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.finishPriming(url: url, items: items, generation: generation)
+                }
+            }
+        }
+    }
+
+    private func finishPriming(url: URL, items: [Item], generation: UInt64) {
+        guard generation == watchGeneration else { return }
+        known.removeAll(keepingCapacity: true)
+        for item in items { known[item.url] = item.modified }
+        isPrimed = true
+        Log.library.notice("watch.start path=\(url.path, privacy: .public) existing=\(self.known.count)")
+        if scanPending {
+            scanPending = false
+            scheduleScan()
         }
     }
 
     /// Files already in `url` stay unimported. A later scan adds only what appears after this.
     func rememberExisting(in url: URL) {
+        watchGeneration &+= 1
         folder = url
         known.removeAll()
-        for item in listing() { known[item.url] = item.modified }
+        for item in listDirectory(url) { known[item.url] = item.modified }
+        isPrimed = true
+        scanInFlight = false
+        scanPending = false
     }
 
-    private struct Item { let url: URL; let created: Date; let modified: Date }
-
-    private func listing() -> [Item] {
+    nonisolated static func listContents(of folder: URL) -> [Item] {
         let keys: [URLResourceKey] = [.creationDateKey, .contentModificationDateKey, .isRegularFileKey]
         let urls: [URL]
         do {
             urls = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
         } catch {
-            Log.library.error("watch.list-failed path=\(self.folder.path, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+            Log.library.error("watch.list-failed path=\(folder.path, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
             return []
         }
         return urls.compactMap { url in
@@ -119,9 +184,46 @@ final class ScreenshotWatcher {
         }
     }
 
+    private func scheduleScan() {
+        guard isPrimed else {
+            scanPending = true
+            return
+        }
+        guard !scanInFlight else {
+            scanPending = true
+            return
+        }
+        scanInFlight = true
+        let generation = watchGeneration
+        let url = folder
+        let listDirectory = self.listDirectory
+        listQueue.async { [weak self] in
+            let items = listDirectory(url)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.finishScan(items: items, generation: generation)
+                }
+            }
+        }
+    }
+
+    private func finishScan(items: [Item], generation: UInt64) {
+        guard generation == watchGeneration else { return }
+        scanInFlight = false
+        process(items: items, now: Date())
+        if scanPending {
+            scanPending = false
+            scheduleScan()
+        }
+    }
+
     func scan(now: Date = Date()) {
+        process(items: listDirectory(folder), now: now)
+    }
+
+    private func process(items: [Item], now: Date) {
         let startedWatching = launched.addingTimeInterval(-Self.launchGrace)
-        for item in listing() {
+        for item in items {
             if let previous = known[item.url] {
                 if item.modified > previous {
                     known[item.url] = item.modified

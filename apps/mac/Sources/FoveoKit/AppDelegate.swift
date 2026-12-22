@@ -6,12 +6,12 @@ import Carbon
 /// the Mac you're using (menu bar, Dock, screenshot settings, files, global keys) or the real app's things.
 enum LaunchStep: CaseIterable {
     case mainMenu, stackPanel, statusItem, dockBadge, dockPolicy, nativeThumbnail, adoptDesktopShots
-    case restoreStack, watchScreenshots, tidying, libraryIndex, warmUpGrabber, observeSettings, excludeStackFromCaptures
-    case shortcuts, localInbox, hands, updater, welcome
+    case restoreStack, localInbox, hands, watchScreenshots, tidying, libraryIndex, warmUpGrabber, observeSettings, excludeStackFromCaptures
+    case shortcuts, updater, welcome
 
     static let touchesTheMac: Set<LaunchStep> = [
-        .statusItem, .dockBadge, .dockPolicy, .nativeThumbnail, .adoptDesktopShots, .watchScreenshots,
-        .tidying, .libraryIndex, .warmUpGrabber, .observeSettings, .shortcuts, .localInbox, .hands, .updater, .welcome,
+        .statusItem, .dockBadge, .dockPolicy, .nativeThumbnail, .adoptDesktopShots, .localInbox, .hands,
+        .watchScreenshots, .tidying, .libraryIndex, .warmUpGrabber, .observeSettings, .shortcuts, .updater, .welcome,
     ]
 
     static func plan(dev: Bool) -> [LaunchStep] { dev ? [.stackPanel] : allCases }
