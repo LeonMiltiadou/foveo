@@ -1682,7 +1682,10 @@ async function run(command: RunCommand, loop: number): Promise<void> {
     ? { width: command.binding.width, height: command.binding.height } : undefined;
   const active = new ActivePlan(command, tab.id!);
   plan = active;
+  const ownPrefix = chrome.runtime.getURL('');
   const popup = (created: chrome.tabs.Tab) => {
+    const targetUrl = created.pendingUrl || created.url || '';
+    if (targetUrl.startsWith(ownPrefix)) return;
     if (active.is('running') && created.openerTabId === active.tabId) active.halt('stopped', 'unexpected_popup');
   };
   const activated = (info: chrome.tabs.TabActiveInfo) => {

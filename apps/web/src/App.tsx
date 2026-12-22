@@ -44,7 +44,7 @@ function Hero() {
   }, []);
   return <section className="hero">
     <div className="wrap">
-      <a className="eyebrow-chip" href="#mac"><b>New</b>Foveo for Mac 0.1.2 - screenshots &amp; video keyframes<I name="send"/></a>
+      <a className="eyebrow-chip" href="#mac"><b>v0.2.0</b>Visual pins across Mac &amp; Chrome, agent driving in Chrome<I name="send"/></a>
       <h1>
         {/* A toy pin on the headline: click it to resolve it. Decorative: screen readers skip it and its
             number is drawn by CSS, so the heading's text stays "Point at it." */}
@@ -55,7 +55,7 @@ function Hero() {
         <span className="l2">Your agent gets the code.</span>
       </h1>
       <p className="sub">Show exactly what you <em>mean</em>.</p>
-      <p className="lede">Pin a note on a web page or Mac screenshot. Black out private details, then copy the marked-up image or send it to your coding agent.</p>
+      <p className="lede">Pin a note on any web page or Mac screen, or let your agent drive tabs and apps smoothly with Foveo Hands. Copy with zero setup or pair over MCP - with silent secret redaction and Esc twice takeover built in.</p>
 
       <div className="cta-row os-mac">
         <a className="btn btn-primary" href={macDownload}><I name="down"/>Download for Mac</a>

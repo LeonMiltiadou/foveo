@@ -84,10 +84,10 @@ struct StudioUpgradeTests {
         let folder = try TempFolder()
         let app = folder.url.appendingPathComponent("Probe.app/Contents", isDirectory: true)
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
-        let plist: NSDictionary = ["CFBundleShortVersionString": "0.1.2", "CFBundleIdentifier": "probe.\(UUID().uuidString)"]
+        let plist: NSDictionary = ["CFBundleShortVersionString": "0.2.0", "CFBundleIdentifier": "probe.\(UUID().uuidString)"]
         #expect(plist.write(to: app.appendingPathComponent("Info.plist"), atomically: true))
         let bundle = try #require(Bundle(url: folder.url.appendingPathComponent("Probe.app")))
-        #expect(AppVersion.current(bundle) == "0.1.2")
+        #expect(AppVersion.current(bundle) == "0.2.0")
     }
 
     @Test func topOfTodayIsFeaturedOnlyWhenItEarnsIt() throws {
@@ -212,7 +212,7 @@ struct StudioUpgradeTests {
         let activity = InboxActivity()
         activity.online = true
         activity.clients = ["Claude Code", "Cursor", "Codex"]
-        let rail = NSHostingView(rootView: StudioRail(index: index, state: StudioState(), activity: activity, version: "0.1.2")
+        let rail = NSHostingView(rootView: StudioRail(index: index, state: StudioState(), activity: activity, version: "0.2.0")
             .frame(height: 720))
         #expect(rail.fittingSize.width == StudioRail.width)
         let card = NSHostingView(rootView: HubCard(status: HubStatus(activity)).frame(width: 198))

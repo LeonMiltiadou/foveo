@@ -165,7 +165,7 @@ final class HubRoutes {
         case ("GET", "/identify"):
             let challenge = query.string("challenge")
             guard challenge.range(of: "^[a-fA-F0-9]{16,128}$", options: .regularExpression) != nil else { return .answered(.error(400)) }
-            let version = AppVersion.current() ?? "0.1.2"
+            let version = AppVersion.current() ?? "0.2.0"
             return .answered(try .json(["ok": true, "service": "foveo", "version": version,
                                         "proof": HubIdentity.proof(token, challenge: challenge)]))
         case ("GET", "/pair"):
@@ -255,7 +255,7 @@ final class HubRoutes {
         for item in request.url.queryItems ?? [] { query[item.name] = item.value ?? "" }
         switch (method, path) {
         case ("GET", "/health"):
-            let version = AppVersion.current() ?? "0.1.2"
+            let version = AppVersion.current() ?? "0.2.0"
             let handsEnabled = HandsPolicyStore(directory: store.directory).enabled
             let handsBrowserConnected = (provider as? HandsHub).map { $0.connectedExecutors(surface: "browser") > 0 } ?? false
             let handsMacConnected = (provider as? HandsHub).map { $0.connectedExecutors(surface: "mac") > 0 } ?? false

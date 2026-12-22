@@ -27,7 +27,7 @@ async function ask(t, order) {
   await page.waitForFunction(() => document.querySelector('form').dataset.pending);
   const old = await button.elementHandle();
   await page.waitForFunction(el => !el.isConnected, old);
-  if (order === 'West') await expect(page.locator('input')).toHaveValue('North');
+  if (order === 'West') await expect(page.locator('form input')).toHaveValue('North');
   await pill.getByRole('button', { name: 'Allow' }).click();
   await expect.poll(async () => (await lab.status()).plan.status).toMatch(/^(done|unconfirmed|stopped)$/);
 }
@@ -75,15 +75,17 @@ async function exercise(t) {
     case 4: {
       await p.locator('input').fill('Ada');
       await expect(p.getByRole('button')).toHaveCount(2);
+      const popup = await p.context().newPage();
+      const worker = p.context().serviceWorkers()[0];
+      await popup.goto(new URL('/popup.html', worker.url()).href);
+      await p.bringToFront();
       const pending = t.call('hands_run', { intent: 'Open the contact', request_id: 'contact', steps: [
         { do: 'press', target: { role: 'button', name: 'Ada Lovelace · Bristol' } },
         { do: 'wait', ms: 4000 },
       ] });
       const stop = async () => {
         await expect(output).toContainText('Opened');
-        const popup = await p.context().newPage();
-        const worker = p.context().serviceWorkers()[0];
-        await popup.goto(new URL('/popup.html', worker.url()).href);
+        await popup.bringToFront();
         await popup.locator('#hands-stop').click({ timeout: 3000 });
         await popup.close();
       };

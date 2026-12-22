@@ -80,7 +80,7 @@ test('install the site ZIP, copy a pin, then build and pair from the visible com
     await expect(install).not.toContainText('review pending');
     await expect(install.getByText('Load unpacked', { exact: true })).toBeVisible();
     await expect(install.getByText('Copied prompt + screenshot', { exact: true })).toBeVisible();
-    await expect(install.getByText(/Hands needs matching source builds/)).toBeVisible();
+    await expect(install.getByText(/Unified Connect, Promptless Hands/)).toBeVisible();
     await expect(install.locator('.cmd')).toBeHidden();
     await expect(install.locator('.cli-setup a[href^="cursor:"]')).toHaveAttribute('href', /name=foveo/);
     await expect(install.locator('.cli-setup a[href^="cursor:"]')).not.toHaveAttribute('href', /Foveo\.app/);

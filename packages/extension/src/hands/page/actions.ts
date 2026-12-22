@@ -118,8 +118,9 @@ export function quietReceiver(step: Step, el?: Element): string | undefined {
   return receivers.get(el);
 }
 
-// Only the declared output or an adjacent native output belongs to the
-// receiver. Never promote an arbitrary mutation (even on the control).
+// Declared output (`aria-controls`), adjacent `<output>`, or a single semantic
+// `<output>` / `role="status"` in the control's form/main/root scope.
+// Never promote an arbitrary DOM mutation (like a ticking clock or counter).
 function outputFor(el?: Element): Element | undefined {
   if (!el) return;
   const root = el.getRootNode();
@@ -127,9 +128,22 @@ function outputFor(el?: Element): Element | undefined {
   if (id && (root instanceof Document || root instanceof ShadowRoot)) {
     const matches = root.querySelectorAll('#' + CSS.escape(id));
     if (matches.length === 1 && !isSecure(matches[0])) return matches[0];
+    return;
   }
   const adjacent = el.nextElementSibling;
-  if (adjacent instanceof HTMLOutputElement) return adjacent;
+  if (adjacent instanceof HTMLOutputElement && !isSecure(adjacent)) return adjacent;
+  if (el instanceof HTMLInputElement && (el.type === 'radio' || el.type === 'checkbox')) return;
+  const scopes: Array<ParentNode | null> = [
+    el.closest('form'),
+    el.closest('main, [role="main"], dialog, [role="dialog"]'),
+    root instanceof Document || root instanceof ShadowRoot ? root : null,
+  ];
+  for (const scope of scopes) {
+    if (!scope) continue;
+    const candidates = [...scope.querySelectorAll('output, [role="status"]')].filter((n) => !isFoveo(n) && !isSecure(n));
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1) return;
+  }
 }
 
 class Watch {

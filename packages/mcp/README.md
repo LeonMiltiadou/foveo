@@ -42,20 +42,21 @@ node packages/mcp/dist/cli.js init --local --no-open
 
 ## Commands
 
-Check the CLI your agent actually runs with `--help`. If it lists `--version`, use `--version` or `-V` to print the package version without starting the bridge or changing the inbox. The published 0.1.2 CLI treats an unknown flag as a request to start MCP. Check the help output for specific features such as Hands, since a source build can share a release number.
+Check the CLI version with `foveo --version` (or `-V`), which prints the package version and exits cleanly without starting the bridge or touching `~/.foveo` or `~/.config/foveo`. Check available commands with `foveo --help`.
 
 | Command | What it does |
 | --- | --- |
 | `npx foveo` | Start the stdio MCP server and localhost bridge (`127.0.0.1:47832`) |
 | `npx foveo init` | Configure detected agents and open/print the Chrome pairing link |
-| `npx foveo status` | Check bridge health, configured agents, installed skills and open batches |
-| `npx foveo pair` | Print a short code, Mac link and local Chrome link |
+| `npx foveo status [--json]` | Check bridge health, readiness, configured agents, installed skills and open batches |
+| `npx foveo pair [--connect]` | Print a short code, Mac link, and local Chrome link (`--connect` pairs Eyes + Hands with separate grants) |
 | `npx foveo devices` | List devices paired through Tailscale or chat, with creation and last use times |
 | `npx foveo revoke <deviceId>` | Disconnect one of those devices |
-| `node packages/mcp/dist/cli.js hands ...` | Configure and drive Foveo Hands (off by default, see below) |
+| `npx foveo hands ...` | Configure and drive Foveo Hands (off by default, see below) |
 | `npx foveo --daemon` | Run an HTTP-only bridge with Streamable HTTP MCP at `/mcp` |
 | `npx foveo --setup` | Print the private pairing token and manual configuration |
 | `npx foveo --print-token` | Print only the private pairing token |
+| `npx foveo --version` | Print the CLI package version and exit |
 
 ## Pair another device
 
@@ -161,16 +162,17 @@ Pass `--targets-url <base-url>` (or `FOVEO_TARGETS_URL`) and optional `--targets
 - `GET <targets-url>/targets` -> `{ "targets": [{ "id": "...", "name": "...", "subtitle": "...", "status": "active" }] }`
 - `POST <targets-url>/dispatch` -> receives `{ batchId, targetId, targetName, url, origin, title, pinCount, pins }` after saving the batch to `PinStore`.
 
-## Hands (preview, off by default)
+## Hands (opt-in, off by default)
 
-The published 0.1.2 CLI predates Hands. For this preview, build the bridge and extension from the [same checkout](https://github.com/LeonMiltiadou/foveo#compatibility). Check that your agent runs that build, then look for `foveo hands` in its `--help` and **Hands** in the extension settings. A matching version number alone is insufficient.
+Hands ships in `v0.2.0` across the CLI, Chrome extension, and Foveo for Mac. To drive Chrome tabs on a fresh install, pair both grants with `foveo pair --connect` (independent Eyes + Hands grants plus instant `/sample` verification), or run `foveo hands config --enable` to turn on hub policy and then enable the **Hands** switch in the Chrome extension settings.
 
-Hands lets an agent act on a page: it reads one compact outline, sends one plan of up to 15 steps, and Foveo runs it locally, stopping at the first surprise. Plans run inside an executor (the Chrome extension, shipping separately); the bridge only validates, applies your policy, relays and records. Everything here is generated from one file, [`hands/hands.schema.json`](hands/hands.schema.json).
+Hands lets an agent drive Chrome tabs and native Mac apps directly: it reads one compact outline (with optional `since_revision` deltas and local Apple Vision OCR hints on Mac), sends one batched plan of up to 15 steps, and runs locally with a frosted coral Live HUD. **Promptless** is the default trust mode for smooth, uninterrupted driving; **Confirm risky** and **Strict** modes are available in Studio or `hands.json`. Quiet `background_only` steps run without stealing focus on supported inputs, selects, checkboxes, radios, and native AX controls (keystroke-sensitive editors, shortcuts, canvas/drag gestures, and controls requiring trusted clicks still use foreground access). Recognized password, one-time code, and card fields are masked and left untouched based on field metadata (input type, autocomplete hints, and English labels — review sensitive or custom-labeled content separately), and **Esc ×2** hands control straight back. Everything here is generated from one file, [`hands/hands.schema.json`](hands/hands.schema.json).
 
 ```bash
-node packages/mcp/dist/cli.js hands config --enable          # writes ~/.foveo/hands.json (0600)
-node packages/mcp/dist/cli.js hands status
-node packages/mcp/dist/cli.js hands token create --scopes hands:read,hands:run --ttl 12h
+npx foveo pair --connect                                     # pair Eyes + Hands with separate grants
+npx foveo hands config --enable                              # writes ~/.foveo/hands.json (0600)
+npx foveo hands status
+npx foveo hands token create --scopes hands:read,hands:run --ttl 12h
 ```
 
 While Hands is on and `clients` is `mcp`, agents can call `hands_status`, `hands_look`, `hands_run`, `hands_stop` and `hands_end_session`. Only the person at the screen can resume a plan after taking over. Agents cannot approve their own plans. With Hands off, or with `clients: "driver-only"`, agents see only the Eyes tools.
@@ -200,6 +202,7 @@ A wrapper can drive Hands itself over `http://127.0.0.1:47832/v1/hands/` with a 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Hands is off until you turn it on |
+| `trust_mode` | `"promptless"` | `"promptless"` runs smoothly without routine prompts; `"confirm_risky"` asks before destructive/external actions and sensitive apps; `"strict"` asks before every submit, non-allowlisted menu, and built-in ask-first app |
 | `clients` | `"mcp"` | `"driver-only"` hides the tools from every MCP client |
 | `approval` | `"builtin"` | `"external"`: emit `decision.needed` and wait for a `hands:decide` holder. No decider listening, or no answer within `decision_timeout_ms`, means deny |
 | `decision_timeout_ms` | `120000` | Each approval has one deadline. Time spent waiting for an external decision counts toward the pill's limit when the decider asks the person. Expiry denies the action. Pause has its own limit. |
