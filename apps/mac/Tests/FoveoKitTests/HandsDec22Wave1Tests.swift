@@ -15,40 +15,44 @@ import Testing
 /// - #10f: `open` candidate classification keeps document windows with attached sheets bindable instead of throwing `dialog`
 /// - #10g: Apple Numbers custom canvas 1-line cell hint
 /// - #10h: Compact blocker-first failure context cap (`<= 10 lines / <= 600 chars`) and noiseless `reasonText`
+private final class Wave1SecureTestState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _secureOn = true
+    private var _openedApps = [String]()
+
+    var secureOn: Bool {
+        get { lock.withLock { _secureOn } }
+        set { lock.withLock { _secureOn = newValue } }
+    }
+
+    func recordOpen(_ bundle: String) {
+        lock.withLock { _openedApps.append(bundle) }
+    }
+
+    var openedApps: [String] {
+        lock.withLock { _openedApps }
+    }
+}
+
+private final class Wave1FakeDesktop: HandsDesktopSystem {
+    var live = [HandsDesktopWindow]()
+    var screens = [HandsDesktopDisplay(id: 1, frame: CGRect(x: 0, y: 0, width: 1440, height: 900))]
+    func windows() -> [HandsDesktopWindow] { live }
+    func displays() -> [HandsDesktopDisplay] { screens }
+    func busy(_ window: HandsAgentWindow) -> Bool { false }
+    func hide(pid: pid_t) -> Bool { true }
+    func unhide(pid: pid_t) -> Bool { true }
+    func minimize(_ window: inout HandsAgentWindow) -> Bool { true }
+    func restore(_ window: HandsAgentWindow) -> Bool { true }
+}
+
+@MainActor
 @Suite
 struct HandsDec22Wave1Tests {
     init() { Outside.makeInert() }
 
-    private final class SecureTestState: @unchecked Sendable {
-        private let lock = NSLock()
-        private var _secureOn = true
-        private var _openedApps = [String]()
-
-        var secureOn: Bool {
-            get { lock.withLock { _secureOn } }
-            set { lock.withLock { _secureOn = newValue } }
-        }
-
-        func recordOpen(_ bundle: String) {
-            lock.withLock { _openedApps.append(bundle) }
-        }
-
-        var openedApps: [String] {
-            lock.withLock { _openedApps }
-        }
-    }
-
-    private final class FakeDesktop: HandsDesktopSystem {
-        var live = [HandsDesktopWindow]()
-        var screens = [HandsDesktopDisplay(id: 1, frame: CGRect(x: 0, y: 0, width: 1440, height: 900))]
-        func windows() -> [HandsDesktopWindow] { live }
-        func displays() -> [HandsDesktopDisplay] { screens }
-        func busy(_ window: HandsAgentWindow) -> Bool { false }
-        func hide(pid: pid_t) -> Bool { true }
-        func unhide(pid: pid_t) -> Bool { true }
-        func minimize(_ window: inout HandsAgentWindow) -> Bool { true }
-        func restore(_ window: HandsAgentWindow) -> Bool { true }
-    }
+    private typealias SecureTestState = Wave1SecureTestState
+    private typealias FakeDesktop = Wave1FakeDesktop
 
     // MARK: 1. Secure input non-trapping handback & honest owner (#1)
 
