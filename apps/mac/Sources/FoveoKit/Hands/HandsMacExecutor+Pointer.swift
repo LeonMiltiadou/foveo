@@ -650,8 +650,10 @@ extension HandsMacExecutor {
         var rows = onScreen()
         // Wait cleanly for WindowServer Z-order to settle after switching apps so the first drag/click
         // does not falsely fail `occluded` while the previous app is still moving behind.
+        var waitedForZOrder = false
         if switchedApp || (liveInput && NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid) {
             if case .covered = cover(anchors[0], rows) {
+                waitedForZOrder = true
                 _ = Self.settleZOrder(
                     timeout: 0.4,
                     pollInterval: 0.025,
@@ -661,6 +663,28 @@ extension HandsMacExecutor {
                     sleep: { Thread.sleep(forTimeInterval: $0) }
                 )
                 rows = onScreen()
+            }
+        }
+        // If we waited for Z-order to settle, revalidate any semantic targets so a control that moved
+        // during the wait is never pressed at stale coordinates.
+        if waitedForZOrder {
+            guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+            guard windowFrame(bound) == frame else {
+                return Outcome(status: "failed", stop: windowFrame(bound)?.size == frame.size ? "target_changed" : "window_resized")
+            }
+            if verb == "drag" {
+                let endpoints: [(Any?, CGPoint)] = [(step["from"], anchors[0]), (step["to"], anchors[1])]
+                for (rawEnd, savedPoint) in endpoints where rawEnd is JSONObject && HandsPointer.coordinates(rawEnd) == nil {
+                    switch mapped(rawEnd) {
+                    case .point(let freshPoint, let freshNode):
+                        if freshNode?.role == "slider" { continue }
+                        if hypot(freshPoint.x - savedPoint.x, freshPoint.y - savedPoint.y) > 2 {
+                            return Outcome(status: "failed", stop: "target_changed")
+                        }
+                    case .rejected(let refusal): return refusal
+                    case .missing: return Outcome(status: "failed", stop: "target_changed")
+                    }
+                }
             }
         }
         for point in path {

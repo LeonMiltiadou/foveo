@@ -82,10 +82,14 @@ enum HandsGuard {
     }
 
     /// Actionable message naming the holding app and how to escape or clear Secure Event Input.
+    /// Uses neutral phrasing when the owner was only inferred from the frontmost application.
     static func secureInputDetail(owner: SecureInputOwner?, fallbackApp: String? = nil) -> String {
         let rawApp = owner?.app ?? fallbackApp ?? ""
         let app = HandsAX.clean(rawApp, 60)
         guard !app.isEmpty else { return text[.secureInput] ?? "Secure typing is active." }
+        if owner?.inferredFromFrontmost == true {
+            return "Secure typing is active on this Mac (frontmost app: \(app), though another app may be holding Secure Event Input). Foveo will not type, click, or take pictures while it is active. Switch away with open <other app>, or ask the person to close any password box or disable Secure Keyboard Entry."
+        }
         return "Secure typing is active in \(app) (a password box is focused). Foveo will not type, click, or take pictures in \(app) while it is active. Switch away with open <other app>, or ask the person to click out of the password box in \(app)."
     }
 

@@ -257,6 +257,9 @@ extension HandsMacExecutor {
 
         refsLock.lock()
         defer { refsLock.unlock() }
+        // Advance generation before registering any compact-context refs so existing refs from
+        // the prior generation never have their fingerprints overwritten.
+        refs.nextGeneration()
 
         let focusedSummary: String = {
             guard let focusedEl = HandsAX.focusedElement(pid: bound.pid),

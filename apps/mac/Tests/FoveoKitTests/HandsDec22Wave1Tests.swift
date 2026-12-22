@@ -66,6 +66,11 @@ struct HandsDec22Wave1Tests {
         #expect(HandsGuard.parseSecureInputPID(from: [["kCGSessionOnConsoleKey": true, "kCGSSessionSecureInputPID": 0]]) == nil)
         #expect(HandsGuard.parseSecureInputPID(from: []) == nil)
 
+        // Verified vs inferred owner wording stays honest.
+        let inferredOwner = HandsGuard.SecureInputOwner(pid: 501, app: "Safari", bundle: "com.apple.Safari", inferredFromFrontmost: true)
+        let inferredDetail = HandsGuard.secureInputDetail(owner: inferredOwner)
+        #expect(inferredDetail.contains("frontmost app: Safari") && inferredDetail.contains("another app may be holding"))
+
         // Session machine shows truthful secure-input title & detail instead of "Paused · you have control".
         var machine = HandsSessionMachine()
         machine.apply(.touch(agent: "claude-code"), now: 0)
@@ -304,6 +309,13 @@ struct HandsDec22Wave1Tests {
         // Lone window with an open Save sheet is returned as a valid candidate (never rejected as `.modal`).
         let loneRanked = HandsMacExecutor.rankOpenCandidates([(docWithSheet, sheetKind)])
         #expect(loneRanked.map(\.id) == [201])
+
+        // True modal / system dialog windows remain `.modal` (distinct from document-with-sheet).
+        let modalKind = HandsMacExecutor.classifyOpenCandidate(
+            isModalAttr: true, subrole: "AXDialog", hasSheets: false,
+            isBrowser: false, hasTabs: false, hasPage: false
+        )
+        #expect(modalKind == .modal)
 
         // When both a plain document and a document with a sheet exist, plain document ranks first and sheet doc remains eligible.
         let bothRanked = HandsMacExecutor.rankOpenCandidates([(docWithSheet, .documentWithSheet), (plainDoc, .document)])

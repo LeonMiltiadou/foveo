@@ -82,8 +82,15 @@ extension HandsMacExecutor {
                        !isSecureInputActive {
                         let fallbacks: [[String]] = [["File", "New Window"], ["File", "New"], ["File", "New Document"]]
                         for path in fallbacks {
+                            guard gate.isRunning, !gate.recentInput, !isSecureInputActive,
+                                  NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
+                                  allWindows().filter({ allPids.contains($0.pid) }).isEmpty else { break }
                             let pressed: Bool = Self.onOwner(frontPid) {
                                 guard case .success(let item) = HandsApplicationMenu.item(pid: frontPid, step: ["path": path]) else { return false }
+                                // Recheck dispatch guards and late window arrival right after the AX menu traversal.
+                                guard gate.isRunning, !gate.recentInput, !isSecureInputActive,
+                                      NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
+                                      allWindows().filter({ allPids.contains($0.pid) }).isEmpty else { return false }
                                 return AXUIElementPerformAction(item.element, kAXPressAction as CFString) == .success
                             }
                             if pressed { break }
@@ -205,6 +212,7 @@ extension HandsMacExecutor {
                     hasPage: page
                 )
             }
+            if kind == .modal { throw Failure(code: "dialog") }
             classified.append((info, kind))
             if kind == .tabs { break }
         }

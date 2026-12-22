@@ -368,6 +368,7 @@ enum HandsShot {
                 config.captureResolution = .best
                 config.showsCursor = false
                 config.ignoreShadowsSingleWindow = true
+                config.ignoreGlobalClipSingleWindow = true
                 config.scalesToFit = true
                 if #available(macOS 14.2, *) { config.includeChildWindows = false }
                 let contentRect = filter.contentRect.isEmpty ? target.frame : filter.contentRect

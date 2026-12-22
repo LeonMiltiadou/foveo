@@ -476,6 +476,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if !owner.app.isEmpty { info["app"] = HandsAX.clean(owner.app, 80) }
             info["pid"] = Int(owner.pid)
             if !owner.bundle.isEmpty { info["bundle"] = owner.bundle }
+            if owner.inferredFromFrontmost { info["inferred"] = true }
         } else if case .secureInput(let pid, let app, let bundle) = stateLock.withLock({ handbackState }) {
             if !app.isEmpty { info["app"] = HandsAX.clean(app, 80) }
             if let pid { info["pid"] = Int(pid) }
