@@ -30,7 +30,16 @@ extension HandsMacExecutor {
         if ["fill", "type", "key", "select_text", "menu"].contains(verb), step.string("key") != "Escape",
            let menu = keyboardMenu(bound) { return menu }
         if let panel = bound.panel, verb != "wait", verb != "assert" {
-            guard keyboardWindow(bound), !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
+            let requireFieldFocus = verb != "press"
+            var focusedOK = keyboardWindow(bound, requirePanelFieldFocus: requireFieldFocus)
+            if !focusedOK, gate.isRunning, !gate.recentInput {
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.25
+                while !focusedOK, gate.isRunning, !gate.recentInput, ProcessInfo.processInfo.systemUptime < deadline {
+                    settle.wait(quiet: 0.02, cap: 0.04)
+                    focusedOK = keyboardWindow(bound, requirePanelFieldFocus: requireFieldFocus)
+                }
+            }
+            guard focusedOK, !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
             if verb == "press" {
                 guard panel.location == nil, let node, HandsAX.isInside(node.element, panel.sheet) else { return Outcome(status: "failed", stop: "dialog") }
             } else if verb == "key", !panel.allowsKey(step.string("key")) {
@@ -38,7 +47,15 @@ extension HandsMacExecutor {
             }
         }
         if let attached = bound.attachedSheet, verb != "wait", verb != "assert" {
-            guard keyboardWindow(bound), !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
+            var focusedOK = keyboardWindow(bound)
+            if !focusedOK, gate.isRunning, !gate.recentInput {
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.25
+                while !focusedOK, gate.isRunning, !gate.recentInput, ProcessInfo.processInfo.systemUptime < deadline {
+                    settle.wait(quiet: 0.02, cap: 0.04)
+                    focusedOK = keyboardWindow(bound)
+                }
+            }
+            guard focusedOK, !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
             if let node, !attached.owns(node.element, in: bound) {
                 return Outcome(status: "failed", stop: "dialog")
             }
@@ -76,6 +93,7 @@ extension HandsMacExecutor {
             // Read-only counter check (never reads or writes pasteboard contents).
             let pasteboardBefore = isCopyMenu ? NSPasteboard.general.changeCount : nil
             let menuBefore = HandsObserved.read(pid: bound.pid, window: bound.window)
+            let controlsBefore = HandsObserved.WindowControls.read(window: bound.window)
             let markBeforeRead = HandsAX.readString(current.element, "AXMenuItemMarkChar")
             let markBefore: String? = markBeforeRead.ok ? (markBeforeRead.value ?? "") : nil
             let result = AXUIElementPerformAction(current.element, kAXPressAction as CFString)
@@ -96,10 +114,25 @@ extension HandsMacExecutor {
             if let evidence = HandsObserved.menuEvidence(before: menuBefore, after: menuAfter) {
                 return Outcome(effect: "confirmed", evidence: evidence)
             }
+            if let evidence = HandsObserved.WindowControls.confirmedAppearance(
+                before: controlsBefore,
+                after: HandsObserved.WindowControls.read(window: bound.window)
+            ) {
+                return Outcome(effect: "confirmed", evidence: evidence)
+            }
             if let path = step["path"] as? [String], path.count >= 2 {
                 let parentPath = Array(path.dropLast())
                 let deadline = ProcessInfo.processInfo.systemUptime + 0.45
                 while gate.isRunning && keyboardWindow(bound) {
+                    if let evidence = HandsObserved.menuEvidence(before: menuBefore, after: HandsObserved.read(pid: bound.pid, window: bound.window)) {
+                        return Outcome(effect: "confirmed", evidence: evidence)
+                    }
+                    if let evidence = HandsObserved.WindowControls.confirmedAppearance(
+                        before: controlsBefore,
+                        after: HandsObserved.WindowControls.read(window: bound.window)
+                    ) {
+                        return Outcome(effect: "confirmed", evidence: evidence)
+                    }
                     if case .success = HandsApplicationMenu.choices(pid: bound.pid, path: parentPath) {
                         let status: String
                         let markAfter: String?
@@ -173,7 +206,11 @@ extension HandsMacExecutor {
                     }
                     settle.wait(quiet: settleTime)
                 }
-                guard item.selected(in: bound), keyboardWindow(bound) else {
+                let confirmedSelection = settle.reconcile {
+                    guard gate.isRunning, keyboardWindow(bound) else { return nil }
+                    return item.selected(in: bound) ? "selection_changed" : nil
+                }
+                guard confirmedSelection != nil, keyboardWindow(bound) else {
                     return Outcome(status: "failed", effect: "unverified", stop: "target_changed",
                                    detail: "Finder did not confirm the requested selection. No shortcut followed.")
                 }

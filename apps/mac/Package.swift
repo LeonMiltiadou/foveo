@@ -23,6 +23,8 @@ let package = Package(
         .executableTarget(name: "foveo-mcp", dependencies: ["FoveoTransport"], path: "Sources/FoveoMCP"),
         // Test host only: runs the Hands Accessibility scenarios in a running app process.
         .executableTarget(name: "foveo-hands-lab", dependencies: ["FoveoKit"], path: "Sources/HandsLabHost"),
+        // Test/eval helper only: zero-CLT CGEvent Escape takeover trigger for disposable macOS VMs. Never shipped in Foveo.app.
+        .executableTarget(name: "foveo-eval-helper", path: "Sources/HandsEvalHelper"),
         .testTarget(name: "FoveoKitTests", dependencies: ["FoveoKit"], path: "Tests/FoveoKitTests"),
     ]
 )

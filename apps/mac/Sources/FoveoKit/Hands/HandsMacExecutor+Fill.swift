@@ -202,7 +202,12 @@ extension HandsMacExecutor {
         }
         if let blocked = Self.componentGuard(node, web: web) { return blocked }
         let chrome = !web && Self.browserChrome(node, bundle: bound.bundle)
+        let richTextArea = !web && !chrome && node.axRole == "AXTextArea"
         let valueSettable = settable(element, kAXValueAttribute)
+        func matchesFill(_ value: String?, before: String?) -> Bool {
+            verifiedEdit(value, expected: text, before: before, formatted: formatted)
+                || (richTextArea && Self.verifiedRichTextInsert(before: before, after: value, expected: text, text: text))
+        }
         guard ["textbox", "searchbox", "combobox"].contains(node.role) || valueSettable else {
             return Outcome(status: "failed", stop: "not_editable")
         }
@@ -248,7 +253,7 @@ extension HandsMacExecutor {
                 let confirmed = settle.reconcile {
                     guard gate.isRunning, owns(element, in: bound), editableWindow(bound),
                           let field = HandsAX.node(element), !field.secure, field.fingerprint == node.fingerprint else { return nil }
-                    return verifiedEdit(Self.readBack(element), expected: text, before: before, formatted: formatted) ? "value_changed" : nil
+                    return matchesFill(Self.readBack(element), before: before) ? "value_changed" : nil
                 }
                 guard confirmed != nil else { return unverified }
             }
@@ -288,7 +293,12 @@ extension HandsMacExecutor {
             guard readyForInput(editor, bound), owns(element, in: bound) else { return focusFailure(bound) }
             _ = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
             settle.wait(quiet: quiet)
-            guard owns(element, in: bound), HandsText.exact(Self.readBack(element), text) else { return unverified }
+            let confirmed = settle.reconcile {
+                guard gate.isRunning, owns(element, in: bound),
+                      let field = HandsAX.node(element), !field.secure else { return nil }
+                return matchesFill(Self.readBack(element), before: readable) ? "value_changed" : nil
+            }
+            guard owns(element, in: bound), confirmed != nil else { return unverified }
             var done = Outcome(effect: "confirmed", evidence: "value_changed")
             done.focus = editor
             return done
@@ -330,9 +340,26 @@ extension HandsMacExecutor {
         settle.wait(quiet: quiet)
         if let lost = lostFocus(partial: true) { return lost }
         // Read back what the field now holds, every character of it.
-        let after = web ? settledEdit(element, editor: editor, bound: bound, settle: settle,
-                                         expected: text, before: readable, formatted: formatted) : Self.readBack(element)
-        guard verifiedEdit(after, expected: text, before: readable, formatted: formatted) else { return unverified }
+        let after: String?
+        if web {
+            after = settledEdit(element, editor: editor, bound: bound, settle: settle,
+                                expected: text, before: readable, formatted: formatted)
+        } else if richTextArea {
+            var settled: String? = Self.readBack(element)
+            if !matchesFill(settled, before: readable) {
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.35
+                while gate.isRunning, !gate.recentInput, readyForInput(editor, bound),
+                      ProcessInfo.processInfo.systemUptime < deadline {
+                    settle.wait(quiet: 0.02, cap: 0.04)
+                    settled = Self.readBack(element)
+                    if matchesFill(settled, before: readable) { break }
+                }
+            }
+            after = settled
+        } else {
+            after = Self.readBack(element)
+        }
+        guard matchesFill(after, before: readable) else { return unverified }
         var done = Outcome(effect: "confirmed", evidence: "value_changed")
         done.focus = element
         return done

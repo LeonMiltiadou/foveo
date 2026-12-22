@@ -20,6 +20,19 @@ extension HandsMacExecutor {
         return nil
     }
 
+    /// Pure confirmation check for Finder Icon View item selection after a press/click:
+    /// succeeds when either the container's single selection matches the item (or its wrapper)
+    /// or (when not multi-selected) the item's own `AXSelected` attribute is true, AND the item
+    /// still has the same filename.
+    static func finderIconSelectionConfirmed(containerSelectedMatchesTarget: Bool, directSelectedAttribute: Bool?,
+                                             containerSelectionCount: Int = 0,
+                                             targetNameBefore: String, targetNameAfter: String?) -> Bool {
+        guard !targetNameBefore.isEmpty, targetNameAfter == targetNameBefore else { return false }
+        if containerSelectedMatchesTarget { return true }
+        guard containerSelectionCount <= 1 else { return false }
+        return directSelectedAttribute == true
+    }
+
     /// Reads the single selected item from a Finder view container (List, Column, or Icon View).
     static func finderSingleSelected(in container: AXUIElement) -> AXUIElement? {
         guard let role = HandsAX.string(container, kAXRoleAttribute),
@@ -100,10 +113,24 @@ extension HandsMacExecutor {
                 }
                 if row == nil, HandsMacExecutor.finderItemRoles.contains(role) {
                     if let container = HandsAX.parent(here),
-                       let selected = HandsMacExecutor.finderSingleSelected(in: container),
-                       CFEqual(selected, here),
-                       let found = HandsMacExecutor.finderItemLabel(here) {
-                        return FinderItem(list: container, row: here, label: found.element, name: found.name)
+                       let containerRole = HandsAX.string(container, kAXRoleAttribute),
+                       HandsMacExecutor.finderContainerRoles.contains(containerRole) {
+                        if let selected = HandsMacExecutor.finderSingleSelected(in: container),
+                           CFEqual(selected, here),
+                           let found = HandsMacExecutor.finderItemLabel(here) {
+                            return FinderItem(list: container, row: here, label: found.element, name: found.name)
+                        }
+                        // Unselected Finder Icon View item (e.g. `img "draft-v1.txt"` inside an AXGroup/AXLayoutArea
+                        // exposing AXSelectedChildren) so `press` selects and confirms it cleanly.
+                        let isIconFile = HandsAX.string(here, "AXFilename") != nil
+                            || HandsAX.attribute(here, "AXURL") != nil
+                            || containerRole == "AXLayoutArea"
+                        let containerSupportsSelection = containerRole == "AXLayoutArea"
+                            || HandsAX.attribute(container, kAXSelectedChildrenAttribute) != nil
+                        if isIconFile, containerSupportsSelection,
+                           let found = HandsMacExecutor.finderItemLabel(here) {
+                            return FinderItem(list: container, row: here, label: found.element, name: found.name)
+                        }
                     }
                     row = here
                 }
@@ -114,13 +141,25 @@ extension HandsMacExecutor {
 
         func selected(in bound: Bound) -> Bool {
             guard HandsAX.belongs(list, to: bound.window),
-                  HandsMacExecutor.finderSingleSelected(in: list).map({ CFEqual($0, row) }) == true,
                   CFEqual(label, row) || HandsAX.isInside(label, row),
                   let current = HandsAX.node(label), !current.secure else { return false }
+            let selectedRows = HandsAX.attribute(list, kAXSelectedRowsAttribute) as? [AXUIElement]
+            let selectedKids = HandsAX.attribute(list, kAXSelectedChildrenAttribute) as? [AXUIElement]
+            let selectionCount = max(selectedRows?.count ?? 0, selectedKids?.count ?? 0)
+            let containerMatches = HandsMacExecutor.finderSingleSelected(in: list).map {
+                CFEqual($0, row) || HandsAX.isInside(row, $0) || HandsAX.isInside($0, row)
+            } == true
+            let directSelected = HandsAX.attribute(row, kAXSelectedAttribute) as? Bool
             let currentName = CFEqual(label, row)
                 ? (HandsAX.string(label, "AXFilename") ?? current.valueText ?? current.name)
                 : (current.valueText ?? current.name)
-            return currentName == name
+            return HandsMacExecutor.finderIconSelectionConfirmed(
+                containerSelectedMatchesTarget: containerMatches,
+                directSelectedAttribute: directSelected,
+                containerSelectionCount: selectionCount,
+                targetNameBefore: name,
+                targetNameAfter: currentName
+            )
         }
     }
 

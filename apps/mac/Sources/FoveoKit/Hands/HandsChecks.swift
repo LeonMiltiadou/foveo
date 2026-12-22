@@ -243,6 +243,33 @@ struct HandsObserved: Equatable {
         return nil
     }
 
+    /// Snapshot of interactive controls and toolbars in a window, used to confirm menu commands
+    /// that reveal in-window UI (such as Edit > Find > Find and Replace… or View > Show Markup Toolbar).
+    /// Returns `nil` when the walk is capped or unreadable so partial reads never falsely confirm.
+    struct WindowControls: Equatable {
+        let items: [String: Int]
+
+        static func read(window: AXUIElement) -> WindowControls? {
+            var counts = [String: Int]()
+            let partial = HandsAX.walk(window, budget: 0.12, maxNodes: 600, strict: true) { node, _, _ in
+                if node.axRole == "AXToolbar" || HandsAX.interactive.contains(node.role) {
+                    let key = node.secure ? "\(node.axRole)|\(node.subrole)|secure" : node.fingerprint
+                    counts[key, default: 0] += 1
+                }
+                return !["AXWebArea", "AXTable", "AXOutline", "AXBrowser"].contains(node.axRole)
+            }
+            return partial ? nil : WindowControls(items: counts)
+        }
+
+        static func confirmedAppearance(before: WindowControls?, after: WindowControls?) -> String? {
+            guard let before, let after else { return nil }
+            for (key, count) in after.items where count > (before.items[key] ?? 0) {
+                return "display_changed"
+            }
+            return nil
+        }
+    }
+
     /// Observable dirty/edited document state around a Save (`Meta+s`) command.
     /// Reads only Accessibility metadata and read-only file modification timestamp (never file bytes).
     /// Nil fields indicate an unreadable attribute and are never treated as a cleared dirty state.

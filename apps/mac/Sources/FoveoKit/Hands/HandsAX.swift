@@ -117,6 +117,7 @@ enum HandsAX {
         kAXPlaceholderValueAttribute, kAXEnabledAttribute, kAXFocusedAttribute, kAXPositionAttribute,
         kAXSizeAttribute, kAXIdentifierAttribute, "AXVisibleChildren", kAXChildrenAttribute, kAXTitleUIElementAttribute,
         kAXHelpAttribute, kAXRoleDescriptionAttribute, kAXSelectedAttribute, kAXSelectedChildrenAttribute, kAXSelectedRowsAttribute,
+        "AXDOMIdentifier", "AXAutocompleteValue",
     ] as [CFString]
 
     /// Names for the window buttons and other controls that carry only a subrole.
@@ -391,7 +392,7 @@ enum HandsAX {
     private static let privateField = try! NSRegularExpression(pattern:
         #"(?i)pass\W*(?:word|code|phrase)|one\W*time(?:\W*(?:code|password|passcode))?|[2m]\W*fa|(?:^|\W)t?otp(?:\b|code)|(?:verification|security|auth(?:entication)?)\W*code|"# +
         #"\b(?:pin|iban|ssn|pan|cv[cv]2?|csc|card|expiry|expiration|expires)\b|card\W*(?:holder|number|num|no\b|exp|code)|"# +
-        #"\bcc\W*(?:num|name|exp|csc|cv[cv])|(?:exp|expiry|expiration)\W*(?:date|month|year)|\bmm\W*yy(?:yy)?\b|^\s*(?:mm|yy|yyyy)\s*$"#)
+        #"\bcc\W*(?:num|name|exp|csc|cv[cv]|type|given|family|additional)|(?:exp|expiry|expiration)\W*(?:date|month|year)|\bmm\W*yy(?:yy)?\b|^\s*(?:mm|yy|yyyy)\s*$"#)
 
     // If a value cannot be checked for an echo, only a field label in
     // its entirety is safe. A label with extra text might include the value.
@@ -406,6 +407,108 @@ enum HandsAX {
             text = boundary.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: text.utf16.count), withTemplate: "$1 $2")
         }
         return privateField.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    static func isPrivateFieldMetadata(_ metadata: [String]) -> Bool {
+        metadata.contains(where: privateHint)
+    }
+
+    static func isTabRoleDescription(_ roleDescription: String?) -> Bool {
+        guard let raw = roleDescription?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else { return false }
+        return ["tab", "pinned tab", "tab, pinned", "tab button"].contains(raw)
+    }
+
+    /// Sanitizes an enclosing `<label>` group's accessible name when a browser (such as Chromium)
+    /// computes AccName by concatenating the label text with an embedded sensitive control's value.
+    static func sanitizeLabelGroupName(_ groupName: String, passiveText: String?, childValues: [String]) -> String {
+        let cleaned = clean(groupName)
+        guard !cleaned.isEmpty, privateHint(cleaned) else { return groupName }
+        let safePassive = passiveText.map { clean($0) }.flatMap { $0.isEmpty ? nil : $0 }
+        for raw in childValues {
+            let trimmed = clean(raw)
+            if !trimmed.isEmpty, cleaned.contains(trimmed) {
+                return safePassive ?? ""
+            }
+        }
+        if let safePassive, cleaned != safePassive {
+            return safePassive
+        }
+        if privateLabel.firstMatch(in: cleaned, range: NSRange(location: 0, length: cleaned.utf16.count)) == nil {
+            return safePassive ?? ""
+        }
+        return groupName
+    }
+
+    private static let editableFieldAXRoles: Set<String> = [
+        "AXTextField", "AXSecureTextField", "AXTextArea", "AXComboBox", "AXPopUpButton", "AXDateField", "AXDateTimeArea", "AXIncrementor",
+    ]
+    private static let labelStopAXRoles: Set<String> = [
+        "AXWebArea", "AXWindow", "AXSheet", "AXPopover", "AXMenu", "AXToolbar", "AXTabGroup", "AXTable", "AXOutline",
+    ]
+
+    /// Collects passive static-text labels from an `AXTitleUIElement` (including Chromium's `<label>`
+    /// `AXGroup` containers) without ever reading any editable control's value.
+    private static func passiveLabelTexts(in container: AXUIElement, excluding field: AXUIElement) -> [String] {
+        var out = [String]()
+        var remaining = 16
+        func visit(_ current: AXUIElement, depth: Int) {
+            guard remaining > 0, depth <= 3, !CFEqual(current, field) else { return }
+            remaining -= 1
+            guard let curRole = string(current, kAXRoleAttribute),
+                  !editableFieldAXRoles.contains(curRole),
+                  !labelStopAXRoles.contains(curRole) else { return }
+            if curRole == "AXStaticText" {
+                if let text = string(current, kAXValueAttribute), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    out.append(text)
+                }
+            }
+            if let title = string(current, kAXTitleAttribute), !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                out.append(title)
+            }
+            if let desc = string(current, kAXDescriptionAttribute), !desc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                out.append(desc)
+            }
+            if curRole != "AXStaticText", let kids = attribute(current, kAXChildrenAttribute) as? [AXUIElement] {
+                for kid in kids.prefix(8) {
+                    visit(kid, depth: depth + 1)
+                }
+            }
+        }
+        visit(container, depth: 0)
+        return out
+    }
+
+    /// Reads passive sibling static text when a web field sits directly inside a single-field `<label>`
+    /// wrapper (`AXGroup`) without an explicit `AXTitleUIElement` or `AXDescription`.
+    private static func enclosingLabelTexts(for field: AXUIElement) -> [String] {
+        guard let container = parent(field),
+              let containerRole = string(container, kAXRoleAttribute),
+              ["AXGroup", "AXGenericElement"].contains(containerRole),
+              let siblings = attribute(container, kAXChildrenAttribute) as? [AXUIElement],
+              siblings.count <= 8 else { return [] }
+        var editableCount = 0
+        var texts = [String]()
+        for sibling in siblings {
+            if CFEqual(sibling, field) {
+                editableCount += 1
+                continue
+            }
+            guard let sibRole = string(sibling, kAXRoleAttribute) else { continue }
+            if editableFieldAXRoles.contains(sibRole) {
+                editableCount += 1
+                if editableCount > 1 { return [] }
+                continue
+            }
+            if labelStopAXRoles.contains(sibRole) { return [] }
+            if sibRole == "AXStaticText" {
+                if let text = string(sibling, kAXValueAttribute) ?? string(sibling, kAXTitleAttribute),
+                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    texts.append(text)
+                }
+            }
+        }
+        guard editableCount == 1 else { return [] }
+        return texts
     }
 
     private static func node(_ element: AXUIElement, includeOffscreen: Bool, deriveLabel: Bool = true) -> HandsNode? {
@@ -426,18 +529,44 @@ enum HandsAX {
         var labels = [String]()
         let titled = [at(2), at(3)].contains { !(($0 as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if let titleElement, !CFEqual(titleElement, element), field || !titled {
-            let titleRole = string(titleElement, kAXRoleAttribute)
-            if titleRole == "AXStaticText", let text = string(titleElement, kAXValueAttribute) {
-                labels.append(text)
+            labels.append(contentsOf: passiveLabelTexts(in: titleElement, excluding: element))
+        }
+        let metadata = [2, 3, 5, 10, 14, 15, 19, 20].compactMap { at($0) as? String }
+        var sensitive = field && isPrivateFieldMetadata(metadata + labels)
+        if field && !sensitive && (labels.isEmpty || !titled) {
+            let siblingLabels = enclosingLabelTexts(for: element)
+            if !siblingLabels.isEmpty {
+                labels.append(contentsOf: siblingLabels)
+                sensitive = isPrivateFieldMetadata(siblingLabels)
             }
-            if let title = string(titleElement, kAXTitleAttribute) { labels.append(title) }
-            if let description = string(titleElement, kAXDescriptionAttribute) { labels.append(description) }
         }
         let titleText = labels.first
-        let sensitive = field && ([2, 3, 5, 10, 14, 15].compactMap { at($0) as? String } + labels).contains(where: privateHint)
         var name = label(title: at(2) as? String, description: at(3) as? String, titleText: titleText, value: at(4),
                          placeholder: at(5) as? String, help: at(14) as? String, axRole: axRole, subrole: subrole,
                          identifier: at(10) as? String ?? "", roleDescription: at(15) as? String)
+        if axRole == "AXGroup", !name.isEmpty, privateHint(name), children.count <= 8 {
+            var hasEditableChild = false
+            var passiveParts = [String]()
+            var childValues = [String]()
+            for child in children {
+                guard let childRole = string(child, kAXRoleAttribute) else { continue }
+                if editableFieldAXRoles.contains(childRole) {
+                    hasEditableChild = true
+                    if let rawVal = string(child, kAXValueAttribute), !rawVal.isEmpty {
+                        childValues.append(rawVal)
+                    }
+                } else if childRole == "AXStaticText" {
+                    if let text = string(child, kAXValueAttribute) ?? string(child, kAXTitleAttribute),
+                       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        passiveParts.append(text)
+                    }
+                }
+            }
+            if hasEditableChild {
+                let passive = passiveParts.isEmpty ? nil : passiveParts.joined(separator: " ")
+                name = sanitizeLabelGroupName(name, passiveText: passive, childValues: childValues)
+            }
+        }
         if axRole == "AXButton" {
             let lowerName = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let buttonID = at(10) as? String ?? ""
@@ -513,8 +642,7 @@ enum HandsAX {
             focused: (at(7) as? Bool) ?? false, frame: frame, identifier: at(10) as? String ?? "",
             // Rich editors and pickers can repeat the value as static children.
             children: secure ? [] : children, titleElement: titleElement, said: secure ? name : said, sensitiveLabel: sensitive)
-        node.describedAsTab = ["button", "radio", "row"].contains(mappedRole) &&
-            ["tab", "pinned tab"].contains((at(15) as? String)?.lowercased() ?? "")
+        node.describedAsTab = ["button", "radio", "row"].contains(mappedRole) && isTabRoleDescription(at(15) as? String)
         node.visibleSubset = useVisible && (at(12) as? [AXUIElement])?.count != children.count
         node.selected = at(16) as? Bool == true || (node.role == "tab" && (node.value as? NSNumber)?.intValue == 1)
         node.selectedChildren = (at(17) as? [AXUIElement] ?? []) + (at(18) as? [AXUIElement] ?? [])

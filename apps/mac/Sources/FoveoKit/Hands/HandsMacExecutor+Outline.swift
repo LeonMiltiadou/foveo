@@ -137,9 +137,18 @@ extension HandsMacExecutor {
     static func browserStrip(_ node: HandsNode) -> Bool {
         if node.role == "tablist" { return true }
         guard ["group", "list", "toolbar", "tree", "table", ""].contains(node.role) else { return false }
-        let hint = (node.identifier + " " + node.name).lowercased().filter(\.isLetter)
+        let hint = (node.identifier + " " + node.name + " " + node.said).lowercased().filter(\.isLetter)
         return ["tabstrip", "tabbar", "tablist", "pinnedtabs", "pinnedtabgroup"].contains(where: { hint.contains($0) })
             || ["tabs", "pinned", "pins"].contains(node.name.lowercased())
+    }
+
+    /// Under a `find:` query on a browser window, inactive/pinned/background tabs stay hidden from
+    /// short probes and value/child searches; only an explicit tab-title search (>= 3 chars matching
+    /// the tab's own name) may reveal a specific tab without exposing any other tab.
+    static func allowsInactiveBrowserTabInFind(want: String, tabName: String, match: HandsText.Mode) -> Bool {
+        let normalized = HandsText.normalize(want)
+        guard normalized.count >= 3 else { return false }
+        return HandsText.matches(tabName, want, mode: match)
     }
 
     /// The tabs in a tab strip (a tablist, or a group of tab buttons), one level of grouping deep, and the title
@@ -190,30 +199,66 @@ extension HandsMacExecutor {
                HandsAX.attribute(node.element, "AXLoaded") as? Bool != false { state.pageReady = true }
             if state.browser, node.visibleSubset { state.visibleSubset = true }
             let page = parents.contains { $0.axRole == "AXWebArea" }
-            if hideTabs, !page, node.axRole != "AXWebArea" {
+            // Never walk into a hidden or zero-size top-level AXWebArea belonging to a background tab.
+            if state.browser, !page, node.axRole == "AXWebArea" {
+                let hidden = HandsAX.attribute(node.element, "AXHidden") as? Bool == true
+                let emptyFrame = node.frame.map { $0.width < 1 || $0.height < 1 } ?? false
+                if hidden || emptyFrame { return false }
+            }
+            if state.browser, !page, node.axRole != "AXWebArea" {
                 if Self.browserStrip(node) {
                     strips[HandsRefs.AXElementKey(element: node.element)] = node
-                    return true
+                    if hideTabs { return true }
                 }
                 let strip = parents.reversed().lazy.compactMap { strips[HandsRefs.AXElementKey(element: $0.element)] }.first
-                // Some sidebars expose pinned pages as plain buttons or rows.
-                if node.role == "tab" || node.describedAsTab || (strip != nil && ["button", "radio", "row"].contains(node.role)) {
-                    let owner = strip ?? parents.last ?? node
-                    let key = HandsRefs.AXElementKey(element: owner.element)
-                    let index = stripIndex[key] ?? summaries.count
-                    if index == summaries.count {
-                        summaries.append(TabSummary(root: owner))
-                        stripIndex[key] = index
+                let isTabItem = node.role == "tab" || node.describedAsTab
+                if hideTabs {
+                    // Some sidebars expose pinned pages as plain buttons or rows.
+                    if isTabItem || (strip != nil && ["button", "radio", "row"].contains(node.role)) {
+                        let owner = strip ?? parents.last ?? node
+                        let key = HandsRefs.AXElementKey(element: owner.element)
+                        let index = stripIndex[key] ?? summaries.count
+                        if index == summaries.count {
+                            summaries.append(TabSummary(root: owner))
+                            stripIndex[key] = index
+                        }
+                        if isTabItem {
+                            summaries[index].tabs += 1
+                            if node.selected { summaries[index].selected.append(node.name) }
+                        } else {
+                            summaries[index].otherItems += 1
+                        }
+                        return false
                     }
-                    if node.role == "tab" || node.describedAsTab {
-                        summaries[index].tabs += 1
-                        if node.selected { summaries[index].selected.append(node.name) }
-                    } else {
-                        summaries[index].otherItems += 1
+                    if strip != nil { return true }
+                } else if let want {
+                    // Never leak inactive/pinned/background tab titles via strip containers,
+                    // child buttons/tooltips, value matches, or short probes during `find:`.
+                    if isTabItem && !node.selected {
+                        if node.frame.map({ $0.width < 1 || $0.height < 1 }) != true,
+                           Self.allowsInactiveBrowserTabInFind(want: want, tabName: node.name, match: state.match) {
+                            let ref = refs.register(node, parent: parents.last?.element)
+                            let text = "  " + line(node, ref: ref, focused: false, full: full, parents: parents, truncated: &state.truncated)
+                            entries.append(Entry(text: text, key: HandsRefs.AXElementKey(element: node.element), droppable: false))
+                            state.controls += 1
+                        }
+                        return false
                     }
-                    return false
+                    if strip != nil && ["button", "radio", "row"].contains(node.role) && !node.selected {
+                        if node.subrole != "AXCloseButton",
+                           node.frame.map({ $0.width < 1 || $0.height < 1 }) != true,
+                           Self.allowsInactiveBrowserTabInFind(want: want, tabName: node.name, match: state.match) {
+                            let ref = refs.register(node, parent: parents.last?.element)
+                            let text = "  " + line(node, ref: ref, focused: false, full: full, parents: parents, truncated: &state.truncated)
+                            entries.append(Entry(text: text, key: HandsRefs.AXElementKey(element: node.element), droppable: false))
+                            state.controls += 1
+                        }
+                        return false
+                    }
+                    if Self.browserStrip(node) || (strip != nil && ["tablist", "group", "toolbar", "list"].contains(node.role)) {
+                        return true
+                    }
                 }
-                if strip != nil { return true }
             }
             if node.repeatsListLabel(in: parents), !node.secure { return true }
             if compact, !node.name.isEmpty || !(node.valueText ?? "").isEmpty {

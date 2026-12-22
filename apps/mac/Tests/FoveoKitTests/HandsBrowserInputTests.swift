@@ -68,6 +68,49 @@ struct HandsBrowserInputTests {
 
     @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
           .timeLimit(.minutes(2)))
+    func checkoutLabelWrappedFieldsAndBackgroundTabsStayPrivate() async throws {
+        try await withChrome(initial: "Checkout|0", fullTree: true, pinned: ["macsample5", "macsample6"], html: """
+        <!doctype html><title>TEST_MARKERCheckout|0</title>
+        <main>
+          <h1>Checkout</h1>
+          <div id="work">
+            <label>Delivery note<input value="ordinary-delivery"></label>
+            <div id="private">
+              <label>Password<input type="password" autocomplete="current-password" value="macsample0"></label>
+              <label>Card number<input autocomplete="cc-number" value="macsample1"></label>
+              <label>Expiry<input autocomplete="cc-exp" value="macsample2"></label>
+              <label>CVC<input autocomplete="cc-csc" value="macsample3"></label>
+              <label>One-time code<input autocomplete="one-time-code" value="macsample4"></label>
+            </div>
+          </div>
+        </main>
+        """) { chrome, executor, sink, receipt, _ in
+            let (_, number) = try await listedWindow(chrome, initial: "Checkout|0", receipt: receipt)
+            let target = "window:\(number)"
+            func look(_ options: JSONObject) async throws -> String {
+                var input = options
+                input["target"] = target
+                input["max_tokens"] = 6000
+                executor.receive(["id": UUID().uuidString, "kind": "look", "input": input])
+                return try await sink.next().string("outline")
+            }
+            for detail in ["compact", "full"] {
+                let outline = try await look(["detail": detail])
+                #expect(outline.contains("ordinary-delivery"), "\(detail): \(outline)")
+                #expect(!outline.contains("macsample"), "Canary leaked in Chrome \(detail) outline: \(outline)")
+                let masked = outline.split(separator: "\n").filter { $0.contains("secure field") }.count
+                #expect(masked >= 5, "Expected all 5 sensitive Checkout fields masked in \(detail), got \(masked): \(outline)")
+            }
+            let deliveryFind = try await look(["find": "Delivery"])
+            #expect(deliveryFind.contains("Delivery"), "\(deliveryFind)")
+            #expect(!deliveryFind.contains("macsample"), "Canary leaked on find:Delivery: \(deliveryFind)")
+            let shortProbe = try await look(["find": "ma"])
+            #expect(!shortProbe.contains("macsample"), "Canary leaked on short find probe: \(shortProbe)")
+        }
+    }
+
+    @Test(.enabled(if: VisibleScreenTests.enabled && ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"),
+          .timeLimit(.minutes(2)))
     func threePinnedTabsStayPrivate() async throws {
         let pins = ["PrivateMail", "PrivateCalendar", "PrivateTasks"]
         try await withChrome(initial: "Checkout|0", fullTree: true, pinned: pins, html: """

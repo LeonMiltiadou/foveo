@@ -519,24 +519,40 @@ extension HandsMacExecutor {
             return HandsWindows.sheetElements(of: sheet).contains(where: { CFEqual($0, location) })
         }
 
-        func current(_ bound: Bound) -> Bool {
+        func current(_ bound: Bound, requireFieldFocus: Bool = true, executor: HandsMacExecutor? = nil) -> Bool {
             guard !needsLook else { return false }
             let sheets = HandsWindows.sheetElements(of: bound.window)
             guard sheets.count == 1, let now = sheets.first, CFEqual(now, sheet),
                   HandsAX.windowID(bound.window) == bound.id, HandsAX.pid(sheet) == bound.pid,
-                  let active = HandsAX.focusedWindow(pid: bound.pid),
-                  CFEqual(active, bound.window) || CFEqual(active, sheet) || location.map({ CFEqual(active, $0) }) == true,
-                  let owner = HandsAX.focusedElement(pid: bound.pid), CFEqual(owner, field),
-                  HandsAX.isInside(field, location ?? sheet), HandsAX.pid(field) == bound.pid,
-                  let node = HandsAX.node(field), node.focused, !node.secure, !node.refuses else { return false }
+                  let active = HandsAX.focusedWindow(pid: bound.pid) else { return false }
+            let sheetTargets = location.map { [sheet, $0] } ?? [sheet]
+            let activeMatches: Bool = {
+                if CFEqual(active, bound.window) || CFEqual(active, sheet) || location.map({ CFEqual(active, $0) }) == true {
+                    return true
+                }
+                if let activeID = HandsAX.windowID(active),
+                   HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(activeID) {
+                    return true
+                }
+                return executor?.panelFocusMatches(bound, active: active, sheets: sheetTargets, hasPanelContext: true) ?? false
+            }()
+            guard activeMatches else { return false }
             let nested = HandsWindows.sheetElements(of: sheet)
             if let location {
+                guard let owner = HandsAX.focusedElement(pid: bound.pid), CFEqual(owner, field),
+                      HandsAX.isInside(field, location), HandsAX.pid(field) == bound.pid,
+                      let node = HandsAX.node(field), node.focused, !node.secure, !node.refuses else { return false }
                 // AppKit rebuilds the background panel as it displays path
                 // completions. Only the exact previously identified child and
                 // field may receive input. A new look must rebind Save afterwards.
                 return nested.count == 1 && CFEqual(nested[0], location) && CFEqual(active, location)
                     && HandsAX.pid(location) == bound.pid && HandsWindows.sheetElements(of: location).isEmpty
                     && ["textbox", "combobox"].contains(node.role)
+            }
+            if requireFieldFocus {
+                guard let owner = HandsAX.focusedElement(pid: bound.pid), CFEqual(owner, field),
+                      HandsAX.isInside(field, sheet), HandsAX.pid(field) == bound.pid,
+                      let node = HandsAX.node(field), node.focused, !node.secure, !node.refuses else { return false }
             }
             return nested.isEmpty && HandsAX.isInside(save, sheet) && HandsAX.isInside(cancel, sheet)
                 && HandsAX.node(save)?.name == "Save" && HandsAX.node(cancel)?.name == "Cancel"
@@ -636,7 +652,7 @@ extension HandsMacExecutor {
             return AttachedSheet(sheet: active, windowID: activeID, isChildWindow: true)
         }
 
-        func current(_ bound: Bound) -> Bool {
+        func current(_ bound: Bound, executor: HandsMacExecutor? = nil) -> Bool {
             guard HandsAX.windowID(bound.window) == bound.id,
                   !HandsAX.isGone(sheet),
                   HandsAX.pid(sheet) == bound.pid,
@@ -657,7 +673,8 @@ extension HandsMacExecutor {
                 if let windowID, windowID != bound.id, activeID == windowID { return true }
                 if !isChildWindow, HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(activeID) { return true }
             }
-            return false
+            let knownSheets = parentSheet.map { [sheet, $0] } ?? [sheet]
+            return executor?.panelFocusMatches(bound, active: active, sheets: knownSheets, hasPanelContext: true) ?? false
         }
 
         func dismissed(_ bound: Bound) -> Bool {
