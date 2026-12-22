@@ -36,11 +36,10 @@ async function setupBackground() {
   await session.send('Emulation.setFocusEmulationEnabled', { enabled: false });
   expect(await form.evaluate(() => document.hasFocus())).toBe(false);
 
-  // Default hands_status hides inactive tabs; include_hidden=1 exposes the background target.
+  // Default hands_status hides inactive tabs once the debounced inventory update arrives; include_hidden=1 exposes it.
   await expect.poll(async () => (await status(rig, true)).targets.some((t: { id: string }) => t.id === target)).toBe(true);
-  const defaultStatus = await status(rig, false);
-  expect(defaultStatus.targets.some((t: { id: string }) => t.id === target)).toBe(false);
-  expect(defaultStatus.surfaces.browser.hidden_tabs).toBeGreaterThanOrEqual(1);
+  await expect.poll(async () => (await status(rig, false)).targets.some((t: { id: string }) => t.id === target)).toBe(false);
+  expect((await status(rig, false)).surfaces.browser.hidden_tabs).toBeGreaterThanOrEqual(1);
 
   const worker = rig.browser.serviceWorker;
   const switches = await worker.evaluateHandle(() => {

@@ -240,7 +240,10 @@ export function formStateOf(el: Element): string {
   const form = ('form' in el && (el as HTMLButtonElement).form) || el.closest('form');
   if (!form) return '';
   const parts: string[] = [];
-  for (const node of form.querySelectorAll('input, select, textarea')) {
+  const controls = Array.from(form.elements).filter(
+    (n) => n instanceof HTMLInputElement || n instanceof HTMLSelectElement || n instanceof HTMLTextAreaElement,
+  );
+  for (const node of controls) {
     if (isFoveo(node)) continue;
     const tag = node.tagName;
     const type = node.getAttribute('type') ?? '';
@@ -249,7 +252,9 @@ export function formStateOf(el: Element): string {
       parts.push(`${tag}|${type}|${name}|[secure]`);
       continue;
     }
-    const val = node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement ? node.value : '';
+    const val = node instanceof HTMLSelectElement && node.multiple
+      ? Array.from(node.selectedOptions).map((o) => o.value).join('\u001e')
+      : node.value;
     parts.push(`${tag}|${type}|${name}|${checkedOf(node) ?? ''}|${val}`);
   }
   const raw = parts.join('\u001f');

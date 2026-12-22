@@ -106,25 +106,27 @@ async function main() {
   fs.mkdirSync(rawVideosDir, { recursive: true });
 
   const storeDir = path.join(tempRoot, 'store');
-  const port = await getFreePort();
-  const daemon = await startBuiltDaemon({ homeDir: tempRoot, storeDir, port });
-  const lab = await startHandsLab(`canary${randomBytes(6).toString('hex')}`);
   const mcp = new Client({ name: 'claude-code', version: '1.0' });
-  const context = await chromium.launchPersistentContext(path.join(tempRoot, 'profile'), {
-    headless: false,
-    viewport: { width: 1280, height: 800 },
-    recordVideo: { dir: rawVideosDir, size: { width: 1280, height: 800 } },
-    args: [
-      `--disable-extensions-except=${EXTENSION_DIST_PATH}`,
-      `--load-extension=${EXTENSION_DIST_PATH}`,
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--hide-scrollbars',
-    ],
-  });
-
+  let daemon;
+  let lab;
+  let context;
   const manifest = [];
   try {
+    const port = await getFreePort();
+    daemon = await startBuiltDaemon({ homeDir: tempRoot, storeDir, port });
+    lab = await startHandsLab(`canary${randomBytes(6).toString('hex')}`);
+    context = await chromium.launchPersistentContext(path.join(tempRoot, 'profile'), {
+      headless: false,
+      viewport: { width: 1280, height: 800 },
+      recordVideo: { dir: rawVideosDir, size: { width: 1280, height: 800 } },
+      args: [
+        `--disable-extensions-except=${EXTENSION_DIST_PATH}`,
+        `--load-extension=${EXTENSION_DIST_PATH}`,
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--hide-scrollbars',
+      ],
+    });
     let sw = context.serviceWorkers()[0];
     if (!sw) sw = await context.waitForEvent('serviceworker', { timeout: 15_000 });
     const extensionId = new URL(sw.url()).host;
@@ -293,9 +295,9 @@ async function main() {
     }
   } finally {
     await mcp.close().catch(() => {});
-    await context.close().catch(() => {});
-    await lab.close().catch(() => {});
-    await daemon.stop().catch(() => {});
+    await context?.close().catch(() => {});
+    await lab?.close().catch(() => {});
+    await daemon?.stop().catch(() => {});
     removeDirSafe(tempRoot);
   }
 }

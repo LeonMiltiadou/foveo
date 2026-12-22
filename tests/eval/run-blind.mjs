@@ -16,7 +16,7 @@ function parseArgs() {
   const args = process.argv.slice(2);
   const opts = {
     model: process.env.FOVEO_EVAL_MODEL || 'claude-sonnet-4-6',
-    outDir: process.env.FOVEO_EVAL_OUT || '',
+    outDir: process.env.FOVEO_EVAL_OUT ? resolve(process.env.FOVEO_EVAL_OUT) : '',
     maxTurns: Number(process.env.FOVEO_EVAL_MAX_TURNS || 80),
     cli: process.env.FOVEO_EVAL_CLI || 'claude',
   };
@@ -52,6 +52,10 @@ async function main() {
   const workDir = mkdtempSync(join(tmpdir(), 'foveo-blind-cwd-'));
   const scoreDir = opts.outDir || mkdtempSync(join(tmpdir(), 'foveo-blind-score-'));
   mkdirSync(scoreDir, { recursive: true });
+  const cardJsonPath = join(scoreDir, 'scorecard.json');
+  const cardMdPath = join(scoreDir, 'scorecard.md');
+  rmSync(cardJsonPath, { force: true });
+  rmSync(cardMdPath, { force: true });
   const mcpConfigPath = join(workDir, 'mcp.json');
   const promptText = readFileSync(PROMPT_FILE, 'utf8');
 
@@ -100,12 +104,11 @@ async function main() {
     writeFileSync(join(scoreDir, 'agent-stdout.json'), stdout);
     if (stderr) writeFileSync(join(scoreDir, 'agent-stderr.log'), stderr);
 
-    const cardJsonPath = join(scoreDir, 'scorecard.json');
-    const cardMdPath = join(scoreDir, 'scorecard.md');
     if (!existsSync(cardJsonPath)) {
       console.error(`Blind eval exited (code=${code}, ${wallSeconds}s) without writing scorecard.json.`);
       if (stderr) console.error(stderr.slice(-1500));
-      process.exit(code || 1);
+      process.exitCode = code || 1;
+      return;
     }
 
     const card = JSON.parse(readFileSync(cardJsonPath, 'utf8'));
@@ -113,10 +116,15 @@ async function main() {
     card.wallSeconds = wallSeconds;
     writeFileSync(cardJsonPath, JSON.stringify(card, null, 2) + '\n');
 
-    console.log(`\nBlind eval complete in ${wallSeconds}s -> ${card.score}/${card.outOf}`);
-    console.log(readFileSync(cardMdPath, 'utf8'));
+    if (code === 0) {
+      console.log(`\nBlind eval complete in ${wallSeconds}s -> ${card.score}/${card.outOf}`);
+    } else {
+      console.error(`\nBlind eval exited with code ${code} after ${wallSeconds}s -> ${card.score}/${card.outOf}`);
+    }
+    if (existsSync(cardMdPath)) console.log(readFileSync(cardMdPath, 'utf8'));
     console.log(`Scorecards saved to: ${scoreDir}`);
-    process.exit(code);
+    process.exitCode = code;
+    return;
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

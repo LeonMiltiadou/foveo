@@ -828,7 +828,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let macs = list.filter { $0.string("surface") == "mac" && $0["connected"] as? Bool == true }.count
         let inventory = executorOrder.compactMap { executors[$0] }.filter(\.connected).flatMap(\.liveTargets)
         let browserTabs = inventory.filter { $0.string("surface") == "browser" }
-        let hiddenBrowserTabs = browserTabs.filter { $0["active"] as? Bool == false }.count
+        let hiddenBrowserTabs = browserTabs.filter { ($0["active"] as? Bool) != true }.count
         var browserSurface: JSONObject = ["available": enabled && browsers > 0, "executors": browsers]
         if hiddenBrowserTabs > 0 { browserSurface["hidden_tabs"] = hiddenBrowserTabs }
         let windows = inventory.filter { $0.string("surface") == "mac" }
@@ -870,7 +870,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             "surfaces": ["browser": browserSurface, "mac": mac] as JSONObject,
             "executors": list,
             "targets": inventory.filter {
-                includeHidden || ($0.string("surface") == "mac" ? $0["on_screen"] as? Bool != false : $0["active"] as? Bool != false)
+                includeHidden || ($0.string("surface") == "mac" ? $0["on_screen"] as? Bool != false : ($0["active"] as? Bool) == true)
             },
             "person_busy": active?.status == "paused_by_user" || session?.string("state") == "paused" || macExecutors.contains { ($0.local as? HandsMacExecutor)?.personBusy ?? ($0.busyUntil > Date()) },
             "plan": plan.map { compact ? summary($0) : view($0) } ?? NSNull(),

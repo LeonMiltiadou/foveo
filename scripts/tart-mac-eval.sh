@@ -136,7 +136,7 @@ if [[ "$HEADLESS" == "1" ]]; then
 fi
 
 echo "==> Booting '$CLONE_VM'..."
-tart run "$CLONE_VM" "${RUN_ARGS[@]}" >/dev/null 2>&1 &
+tart run "$CLONE_VM" ${RUN_ARGS[@]+"${RUN_ARGS[@]}"} >/dev/null 2>&1 &
 TART_RUN_PID=$!
 
 echo "==> Waiting for VM IP..."
@@ -184,29 +184,43 @@ vm_ssh "rm -rf '$REMOTE_DIR' && mkdir -p '$REMOTE_DIR/out'"
 
 SYNC_ITEMS=(
   package.json
+  package-lock.json
   tests/eval
   scripts/record-mac-hud-clips.sh
 )
 [[ -d "$REPO_ROOT/packages/extension/dist" ]] && SYNC_ITEMS+=(packages/extension/dist)
 [[ -d "$REPO_ROOT/packages/mcp/dist" ]] && SYNC_ITEMS+=(packages/mcp/dist)
-[[ -d "$REPO_ROOT/apps/mac/.build/release" ]] && SYNC_ITEMS+=(apps/mac/.build/release)
 
 tar -C "$REPO_ROOT" -czf - "${SYNC_ITEMS[@]}" | vm_ssh "tar -C '$REMOTE_DIR' -xzf -"
+if [[ -d "$REPO_ROOT/apps/mac/.build/release" ]]; then
+  RELEASE_REAL="$(cd "$REPO_ROOT/apps/mac/.build/release" && pwd -P)"
+  vm_ssh "mkdir -p '$REMOTE_DIR/apps/mac/.build/release'"
+  tar -C "$RELEASE_REAL" -czf - . | vm_ssh "tar -C '$REMOTE_DIR/apps/mac/.build/release' -xzf -"
+fi
+vm_ssh "cd '$REMOTE_DIR' && if command -v npm >/dev/null 2>&1 && [[ ! -d node_modules/@modelcontextprotocol ]]; then npm ci --omit=dev --ignore-scripts >/dev/null 2>&1 || true; fi"
 
+RUN_STATUS=0
 echo "==> Running Mac verification mode '$MODE' inside '$CLONE_VM'..."
 if [[ "$MODE" == "gauntlet" || "$MODE" == "both" ]]; then
   if [[ -n "$AGENT_CMD" ]]; then
-    vm_ssh "cd '$REMOTE_DIR' && FOVEO_MAC_EVAL_OUT='$REMOTE_DIR/out' $AGENT_CMD"
+    vm_ssh "cd '$REMOTE_DIR' && FOVEO_MAC_EVAL_OUT='$REMOTE_DIR/out' $AGENT_CMD" || RUN_STATUS=$?
   else
     echo "    No --agent-cmd supplied; running Mac gauntlet schema & environment preflight inside VM..."
-    vm_ssh "cd '$REMOTE_DIR' && node tests/eval/mac/verify-schema.mjs"
+    vm_ssh "cd '$REMOTE_DIR' && node tests/eval/mac/verify-schema.mjs" || RUN_STATUS=$?
   fi
 fi
 
 if [[ "$MODE" == "clips" || "$MODE" == "both" ]]; then
-  vm_ssh "cd '$REMOTE_DIR' && bash scripts/record-mac-hud-clips.sh --out '$REMOTE_DIR/out/clips'"
+  vm_ssh "cd '$REMOTE_DIR' && bash scripts/record-mac-hud-clips.sh --out '$REMOTE_DIR/out/clips'" || RUN_STATUS=$?
 fi
 
 echo "==> Pulling results back to '$OUT_DIR'..."
-vm_scp_from "${REMOTE_DIR}/out/." "$OUT_DIR/" || true
+if ! vm_scp_from "${REMOTE_DIR}/out/." "$OUT_DIR/"; then
+  echo "ERROR: Failed to retrieve artifacts from VM '$CLONE_VM'." >&2
+  exit 1
+fi
+if [[ "$RUN_STATUS" != "0" ]]; then
+  echo "ERROR: VM verification exited with status $RUN_STATUS (partial artifacts saved in: $OUT_DIR)" >&2
+  exit "$RUN_STATUS"
+fi
 echo "==> Done! Artifacts saved in: $OUT_DIR"

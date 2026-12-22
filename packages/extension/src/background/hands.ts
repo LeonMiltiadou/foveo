@@ -563,7 +563,7 @@ function watchTabs(on: boolean): void {
   if (on === watchingTabs) return;
   watchingTabs = on;
   if (!on) { clearTimeout(tabTimer); revisions.clear(); }
-  const events = [chrome.tabs.onActivated, chrome.tabs.onRemoved, chrome.tabs.onCreated] as Array<chrome.events.Event<() => void>>;
+  const events = [chrome.tabs.onActivated, chrome.tabs.onRemoved, chrome.tabs.onCreated, chrome.windows.onFocusChanged] as Array<chrome.events.Event<() => void>>;
   for (const event of events) on ? event.addListener(onTabsChanged) : event.removeListener(onTabsChanged);
   if (on) chrome.tabs.onRemoved.addListener(forgetTab);
   else chrome.tabs.onRemoved.removeListener(forgetTab);
@@ -589,7 +589,10 @@ async function postTargets(): Promise<void> {
   if (!enabled || !serverUrl || !token || !watchingTabs || loop !== state.loop) return;
   const tabs = await chrome.tabs.query({});
   const focused = await chrome.windows.getLastFocused().catch(() => undefined);
-  const targets: ControlTarget[] = tabs.filter((t) => t.id !== undefined && !blocked(t.url)).slice(0, 50).map((t) => ({
+  const eligible = tabs.filter((t) => t.id !== undefined && !blocked(t.url));
+  // Always keep the active focused tab first so it is never cut off by the 50-tab cap.
+  eligible.sort((a, b) => Number(Boolean(b.active && b.windowId === focused?.id)) - Number(Boolean(a.active && a.windowId === focused?.id)));
+  const targets: ControlTarget[] = eligible.slice(0, 50).map((t) => ({
     id: `tab:${t.id}`, surface: 'browser', title: (t.title ?? '').slice(0, 300), origin: originOf(t.url),
     active: Boolean(t.active && t.windowId === focused?.id),
   }));
@@ -1796,6 +1799,8 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       let fingerprint: string | undefined;
       let approvedFormState: string | undefined;
       let pointerSnapshot: string[] | undefined;
+      let dispatchFormState: string | undefined;
+      let dispatchPointerSnapshot: string[] | undefined;
       let name: string | undefined;
       let lateSubmit = false;
       let focusDoc: string | undefined;
@@ -1911,12 +1916,12 @@ async function run(command: RunCommand, loop: number): Promise<void> {
             active.cursor += 1;
             continue;
           }
-          // After Allow, re-verify control identity AND exposed form state before dispatching!
-          // An in-place button redraw with unchanged identity + form state stays valid for semantic
-          // targets and pointer steps; any silent mutation (e.g. West -> North) stops safely.
+          // After Allow, re-verify control identity, approved frame, AND exposed form state before dispatching!
+          // An in-place button redraw with unchanged identity + frame + form state stays valid for semantic
+          // targets and pointer steps; any silent mutation (e.g. West -> North or frame swap) stops safely.
           if (target) {
             const re = await resolveStep(active.tabId, target);
-            if (!re.ok || re.fingerprint !== fingerprint || re.formState !== approvedFormState) {
+            if (!re.ok || re.frameId !== frameId || re.fingerprint !== fingerprint || re.formState !== approvedFormState) {
               results[index] = { i: n, status: 'not_run' };
               stop = {
                 status: 'stopped',
@@ -1925,8 +1930,8 @@ async function run(command: RunCommand, loop: number): Promise<void> {
               };
               break;
             }
-            frameId = re.frameId;
             localRef = re.ref;
+            dispatchFormState = approvedFormState;
           } else if (isPointerStep) {
             const afterSeen = await call(active.tabId, frameId, 'controls', { step }, 1500).catch(() => undefined);
             const afterSnapshot = Array.isArray(afterSeen) ? afterSeen.map((c) => `${c.fingerprint}|${c.formState}`) : undefined;
@@ -1944,6 +1949,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
               };
               break;
             }
+            dispatchPointerSnapshot = pointerSnapshot;
           }
         }
       }
@@ -2045,7 +2051,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         // Only a selection made by the preceding step of this plan can turn append into replacement.
         const selectionId = step.do === 'select_text' ? `${active.planId}:${index}`
           : actsOnFocus && active.steps[index - 1]?.do === 'select_text' ? `${active.planId}:${index - 1}` : undefined;
-        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, receiver, budget: deadline, background: !current.active, selectionId, ref: localRef, fingerprint, expectedEditor: follow?.editor, pace: active.pace, since, viewport, image }, deadline, actDoc);
+        const acting = callAsync(active.tabId, frameId, 'act', { step: localized.step, receiver, budget: deadline, background: !current.active, selectionId, ref: localRef, fingerprint, formState: dispatchFormState, pointerSnapshot: dispatchPointerSnapshot, expectedEditor: follow?.editor, pace: active.pace, since, viewport, image }, deadline, actDoc);
         let raced = await Promise.race([acting, dialogSeen]);
         if (raced === 'signal' && !active.dialog) raced = await withTimeout(acting, active.is('stopped') ? 1500 : deadline) as typeof raced;
         if (raced === 'replaced') {

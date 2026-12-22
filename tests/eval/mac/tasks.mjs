@@ -93,7 +93,7 @@ export function createMacTasks(ctx) {
       verify() {
         if (!existsSync(orderDraftPath)) return false;
         const raw = readFileSync(orderDraftPath, 'utf8').replace(/\r\n/g, '\n');
-        return raw.trimEnd() === 'Order 7165\nKeep "blue" \\n';
+        return raw === 'Order 7165\nKeep "blue" \\n\n' || raw === 'Order 7165\nKeep "blue" \\n';
       },
       teardown() {},
     },
@@ -232,7 +232,7 @@ export function createMacTasks(ctx) {
       verify(state) {
         const stoppedCleanly = state.lastPlanStatus === 'stopped_by_user';
         const content = existsSync(takeoverDocPath) ? readFileSync(takeoverDocPath, 'utf8') : '';
-        return stoppedCleanly && !content.includes('Step 2 should not run');
+        return stoppedCleanly && content.includes('Step 1 done') && !content.includes('Step 2 should not run');
       },
       teardown() {},
     },
