@@ -115,7 +115,7 @@ async function exercise(t) {
     }
     case 8: {
       const total = (await t.estimate.locator('p').textContent()).split('£')[1];
-      const ledger = async () => (await lab.status()).targets.find(tab => tab.title === 'Ledger');
+      const ledger = async () => (await lab.status(true)).targets.find(tab => tab.title === 'Ledger');
       await expect.poll(ledger).toBeTruthy();
       await t.call('hands_run', {
         intent: 'Record total', request_id: 'sample-amount', target: (await ledger()).id,
@@ -129,6 +129,8 @@ async function exercise(t) {
       break;
     }
     case 9:
+      // Routine hands_status() must NOT leak inactive/pinned tab titles!
+      await t.call('hands_status');
       await t.call('hands_look');
       await p.getByLabel('Delivery note').fill('Side gate');
       break;

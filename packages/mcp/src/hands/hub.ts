@@ -933,6 +933,8 @@ export class HandsHub {
     const browser = executors.filter((e) => e.surface === 'browser' && e.connected).length;
     const mac = executors.filter((e) => e.surface === 'mac' && e.connected).length;
     const inventory = [...this.executors.values()].filter((e) => e.connected).flatMap((e) => e.targets);
+    const browserTabs = inventory.filter((t) => t.surface === 'browser');
+    const hiddenBrowserTabs = browserTabs.filter((t) => t.active !== true).length;
     const windows = inventory.filter((t) => t.surface === 'mac');
     const managed = windows.filter((t) => t.agent === 'opened' || t.agent === 'launched');
     const plan = this.active ?? [...this.plans.values()].filter((p) => p.status !== 'previewed').at(-1);
@@ -943,7 +945,11 @@ export class HandsHub {
       enabled: policy.enabled,
       ...(error ? { policy_error: error } : {}),
       surfaces: {
-        browser: { available: policy.enabled && browser > 0, executors: browser },
+        browser: {
+          available: policy.enabled && browser > 0,
+          executors: browser,
+          ...(hiddenBrowserTabs > 0 ? { hidden_tabs: hiddenBrowserTabs } : {}),
+        },
         mac: {
           available: policy.enabled && mac > 0,
           executors: mac,
@@ -957,7 +963,7 @@ export class HandsHub {
         },
       },
       executors,
-      targets: inventory.filter((t) => includeHidden || t.surface !== 'mac' || t.on_screen !== false),
+      targets: inventory.filter((t) => includeHidden || (t.surface === 'mac' ? t.on_screen !== false : t.active === true)),
       person_busy: this.active?.status === 'paused_by_user' || this.session?.state === 'paused' || this.personBusyUntil > Date.now(),
       plan: plan ? (compact ? this.summary(plan) : this.view(plan)) : null,
       session: {

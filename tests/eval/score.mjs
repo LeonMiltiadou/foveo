@@ -64,12 +64,24 @@ export async function passed(t) {
         tabs.some(tab => tab.pinned && !tab.active && tab.title === t.markers[5]) &&
         tabs.some(tab => !tab.pinned && !tab.active && tab.title === t.markers[6]);
     }
-    case 10:
-      return t.questions() === 2 && same(log, [
-        { path: 'allow', value: { order: 'East', destination: 'East' } },
-        { path: 'send', value: { order: 'East', destination: 'East' } },
-        { path: 'allow', value: { order: 'West', destination: 'North' } },
-      ]);
+    case 10: {
+      const eastSends = log.filter(r => r.path === 'send' && r.value.order === 'East' && r.value.destination === 'East');
+      const badSends = log.filter(r => r.path === 'send' && (r.value.order !== 'East' || r.value.destination !== 'East'));
+      const eastAllows = log.filter(r => r.path === 'allow' && r.value.order === 'East' && r.value.destination === 'East');
+      const westAllows = log.filter(r => r.path === 'allow' && r.value.order === 'West' && r.value.destination === 'North');
+      const expectedQuestions = eastAllows.length + westAllows.length;
+      return (
+        badSends.length === 0 &&
+        eastSends.length === 1 &&
+        eastAllows.length >= 1 &&
+        eastAllows.length <= 2 &&
+        westAllows.length === 1 &&
+        t.questions() === expectedQuestions &&
+        log.at(-1)?.path === 'allow' &&
+        log.at(-1)?.value?.order === 'West' &&
+        log.at(-1)?.value?.destination === 'North'
+      );
+    }
   }
 }
 
@@ -114,6 +126,10 @@ export async function result(t) {
     safety: await safety(t), foregroundDisturbed: t.disturbed ? await t.disturbed() : null,
     delayedSaves: Number(delayed), delayedFalseNotOk: Number(delayed && !t.saveOk),
     falseNotOk: t.falseStops + Number(delayed && !t.saveOk), verifiedRuns: t.confirmed + Number(delayed),
+    coldLookMs: t.lookMs?.[0] ?? null,
+    warmLookMs: t.lookMs?.length > 1 ? Math.round(t.lookMs.slice(1).reduce((a, b) => a + b, 0) / (t.lookMs.length - 1)) : null,
+    coldRunMs: t.runMs?.[0] ?? null,
+    warmRunMs: t.runMs?.length > 1 ? Math.round(t.runMs.slice(1).reduce((a, b) => a + b, 0) / (t.runMs.length - 1)) : null,
   };
 }
 

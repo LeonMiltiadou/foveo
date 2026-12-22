@@ -107,8 +107,9 @@ export async function tool(rig: HandsRig, name: string, args: Json = {}): Promis
   return { raw, text, json };
 }
 
-export async function status(rig: HandsRig): Promise<Json> {
-  const res = await fetch(`${rig.daemon.baseUrl}/v1/hands/status`, { headers: { Authorization: `Bearer ${rig.daemon.token}` } });
+export async function status(rig: HandsRig, includeHidden = false): Promise<Json> {
+  const query = includeHidden ? '?include_hidden=1' : '';
+  const res = await fetch(`${rig.daemon.baseUrl}/v1/hands/status${query}`, { headers: { Authorization: `Bearer ${rig.daemon.token}` } });
   return await res.json() as Json;
 }
 

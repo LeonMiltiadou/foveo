@@ -3,7 +3,7 @@
 
 import type { Evidence, Expect, Near, Point, PointTarget, Space, Step, Target } from '../generated';
 import { normalizeText, regexOf, textMatches, withinOf } from '../match';
-import { checkedOf, composedParent, deepActive, fingerprint, isDisabled, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, walk } from './dom';
+import { checkedOf, composedParent, deepActive, fingerprint, formStateOf, isDisabled, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, walk } from './dom';
 import { humanSeq, interruptNow, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, valuePreview, type Resolved } from './refs';
 import { bracket, dodgePill, dragTrail, ripple, stepChip } from './ui';
@@ -24,6 +24,10 @@ export interface ActArgs {
   ref?: string;
   /** The target's identity when it was resolved (and approved, for a step that asked first). */
   fingerprint?: string;
+  /** Exposed form-state hash captured before approval; checked synchronously at dispatch. */
+  formState?: string;
+  /** Pointer-target snapshot captured before approval; checked synchronously at dispatch. */
+  pointerSnapshot?: string[];
   pace: 'calm' | 'fast';
   /** When the worker made its last checks before sending this step. Input here since then means do not start. */
   since?: number;
@@ -724,9 +728,20 @@ export async function act(args: ActArgs): Promise<ActOut> {
   if (resolved && !resolved.ok) return { status: 'failed', stop: resolved.error, acted: false, candidates: resolved.candidates, near: resolved.near };
   const el = resolved?.ok ? resolved.el : undefined;
   if (el && isFoveo(el)) return { status: 'not_run', stop: 'foveo_ui', acted: false };
-  // The control must still be the one that was resolved (and approved): same role, name and kind.
-  const changed = () => Boolean(el && (!el.isConnected || (args.fingerprint && fingerprint(el) !== args.fingerprint)));
-  if (changed()) return { status: 'not_run', stop: 'stale_ref', detail: 'The control changed before Foveo acted.', acted: false };
+  // The control must still be the one that was resolved (and approved): same role, name, kind, and approved form state.
+  const changed = () => Boolean(
+    el && (
+      !el.isConnected ||
+      (args.fingerprint && fingerprint(el) !== args.fingerprint) ||
+      (args.formState !== undefined && formStateOf(el) !== args.formState)
+    ),
+  );
+  const pointerChanged = () => {
+    if (!args.pointerSnapshot) return false;
+    const after = controlsAt(step).map((c) => `${c.fingerprint}|${c.formState}`);
+    return after.length !== args.pointerSnapshot.length || after.some((v, idx) => v !== args.pointerSnapshot![idx]);
+  };
+  if (changed() || pointerChanged()) return { status: 'not_run', stop: args.formState !== undefined || args.pointerSnapshot ? 'target_changed' : 'stale_ref', detail: 'The control or form changed before Foveo acted.', acted: false };
 
   if (args.receiver && quietReceiver(step, el) !== args.receiver) {
     return { status: 'not_run', stop: 'background_unavailable', acted: false };
@@ -809,7 +824,7 @@ export async function act(args: ActArgs): Promise<ActOut> {
   try {
     if (performance.now() >= expires) return { status: 'not_run', stop: 'timeout', acted: false };
     expectHeld = (step.do === 'press' || step.do === 'key') && !!step.expect && !checkExpect(step.expect, control);
-    if (humanSeq !== seq || changed() || (args.receiver && quietReceiver(step, el) !== args.receiver)) {
+    if (humanSeq !== seq || changed() || pointerChanged() || (args.receiver && quietReceiver(step, el) !== args.receiver)) {
       return { status: 'not_run', stop: 'target_changed', acted: false };
     }
     switch (step.do) {
@@ -1301,8 +1316,11 @@ function ownedList(el: Element): Element | undefined {
 }
 
 /** What the service worker needs to classify a resolved target before acting. */
-export function inspect(el: Element): { role: string; name: string; secure: boolean; foveo: boolean; modal: boolean } {
-  return { role: roleOf(el), name: nameOf(el, 200), secure: isSecure(el), foveo: isFoveo(el), modal: isModal(el) };
+export function inspect(el: Element): { role: string; name: string; secure: boolean; foveo: boolean; modal: boolean; fingerprint: string; formState: string } {
+  return {
+    role: roleOf(el), name: nameOf(el, 200), secure: isSecure(el), foveo: isFoveo(el), modal: isModal(el),
+    fingerprint: fingerprint(el), formState: formStateOf(el),
+  };
 }
 
 export function targetOf(step: Step): Target | undefined {

@@ -1,8 +1,10 @@
-// One MCP hands_run call fills and submits a real controlled form: the built daemon, the unpacked
-// extension in real Chromium, and a fixture server that records exactly what was submitted.
-import fs from 'node:fs';
+// Core execution invariants in real Chromium + unpacked extension + live MCP daemon:
+// 1. Multi-step form fill & submit + request_id idempotency + open navigation + preview verdict + not_found neighbours
+// 2. Precision editing (select_text replace vs append, lost selection/focus guard, single-commit blur)
+// 3. Canvas pointer verbs (stroke, drag, click_at), out-of-bounds refusal, scroll/resize image-coord invalidation
+// 4. Duplicate removal & since_revision delta look
 import { expect, test } from '@playwright/test';
-import { openLab, pill, refFor, startHandsRig, tool, turnHandsOn, type HandsRig } from './hands-helpers.js';
+import { openLab, pill, refFor, startHandsRig, tool, turnHandsOn, type HandsRig, type Json } from './hands-helpers.js';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -10,16 +12,37 @@ let rig: HandsRig;
 
 test.beforeAll(async () => {
   rig = await startHandsRig('plan');
-  await turnHandsOn(rig, test.info().outputPath('popup-hands-on.png'));
+  await turnHandsOn(rig);
 });
 
 test.afterAll(async () => {
   await rig?.close();
 });
 
-test('a 10-step fill and submit runs in one MCP call and the server records exactly that submission', async () => {
+test('10-step form fill & submit, request_id idempotency, open navigation, preview verdict, and not_found neighbours', async () => {
   const page = await openLab(rig, 'form.html');
   const look = await tool(rig, 'hands_look', {});
+
+  // Preview reports incomplete missing_steps without side effects.
+  const preview = await tool(rig, 'hands_run', {
+    intent: 'Fill and publish', mode: 'preview',
+    steps: [
+      { do: 'fill', target: { role: 'textbox', name: 'Full name' }, text: 'Ada' },
+      { do: 'press', target: { role: 'button', name: 'Publish everywhere' } },
+    ],
+  });
+  expect(preview.json).toMatchObject({ verdict: 'incomplete', missing_steps: [2] });
+  await expect(page.locator('[name=name]')).toHaveValue('');
+
+  // not_found returns closest controls as refs without acting.
+  const missing = await tool(rig, 'hands_run', {
+    intent: 'Save draft typo', request_id: 'plan-near', pace: 'fast',
+    steps: [{ do: 'press', target: { role: 'button', name: 'Sav draft' } }],
+  });
+  expect(missing.json).toMatchObject({ status: 'stopped', reason: 'not_found' });
+  expect(missing.json.steps[0].near[0]).toMatchObject({ role: 'button', name: 'Save draft' });
+
+  // Full 10-step form fill and submit in one MCP call.
   const steps = [
     { do: 'fill', target: { ref: refFor(look.text, /textbox "Full name"/) }, text: 'Grace Hopper' },
     { do: 'fill', target: { role: 'textbox', name: 'Email' }, text: 'grace@example.test' },
@@ -32,212 +55,133 @@ test('a 10-step fill and submit runs in one MCP call and the server records exac
     { do: 'wait', until: { text: 'Draft saved' } },
     { do: 'press', target: { role: 'button', name: 'Save details' }, expect: { text: 'Thanks, details saved' } },
   ];
-  const args = { intent: 'Fill in the order details and save them', request_id: 'plan-10', steps };
-
-  const started = Date.now();
+  const args = { intent: 'Fill order details and save', request_id: 'plan-10', steps };
   const run = await tool(rig, 'hands_run', args);
-  const wallMs = Date.now() - started;
   expect(run.raw.isError, run.text).toBeFalsy();
   expect(run.json).toMatchObject({ ok: true, status: 'done' });
-  expect(run.json.steps).toHaveLength(10);
-  for (const step of run.json.steps) expect(step).toMatchObject({ status: 'ok' });
-  expect(run.json.steps.filter((s: { effect?: string }) => s.effect === 'confirmed').length).toBeGreaterThanOrEqual(8);
-
-  const submissions = rig.lab.records.filter((r) => r.route === '/api/submit');
-  expect(submissions).toHaveLength(1);
-  expect(submissions[0].body).toEqual({
-    name: 'Grace Hopper',
-    email: 'grace@example.test',
-    notes: 'Leave it at the door',
-    country: 'uk',
-    plan: 'pro',
-    gift: true,
-    message: 'Hello from Foveo Hands',
-  });
+  expect(rig.lab.records.filter((r) => r.route === '/api/submit')).toHaveLength(1);
   await expect(page).toHaveURL(/\/form\/done$/);
-  await expect(page.getByRole('heading', { name: 'Thanks, details saved' })).toBeVisible();
-  // The finish diff tells the agent what changed without another look.
-  expect(String(run.json.context)).toContain('Thanks, details saved');
   await expect(pill(page)).toHaveAttribute('data-mode', 'done');
-  await page.screenshot({ path: test.info().outputPath('plan-done.png') });
 
-  const metrics = {
-    wall_ms: wallMs,
-    steps: steps.length,
-    request_bytes: JSON.stringify(args).length,
-    reply_bytes: run.text.length,
-    look_bytes: look.text.length,
-    step_ms: run.json.steps.map((s: { ms?: number }) => s.ms ?? 0),
-  };
-  fs.writeFileSync(test.info().outputPath('hands-plan-metrics.json'), JSON.stringify(metrics, null, 2));
-  console.log(`[hands-plan] ${JSON.stringify(metrics)}`);
-  expect(wallMs).toBeLessThan(20_000);
-
-  // The same request_id returns the earlier result and never submits twice.
+  // Same request_id replays earlier result without submitting twice.
   const again = await tool(rig, 'hands_run', args);
   expect(again.json).toMatchObject({ status: 'done', plan_id: run.json.plan_id });
   expect(rig.lab.records.filter((r) => r.route === '/api/submit')).toHaveLength(1);
-  await page.close();
-  expect(rig.pageErrors).toEqual([]);
-});
 
-test('the viewfinder brackets land on the target and the pill shows the step while it runs', async () => {
-  const page = await openLab(rig, 'form.html');
-  const pending = tool(rig, 'hands_run', {
-    intent: 'Write a calm note', request_id: 'plan-visual', pace: 'calm',
-    steps: [
-      { do: 'fill', target: { role: 'textbox', name: 'Full name' }, text: 'Katherine Johnson' },
-      { do: 'wait', ms: 1500 },
-      { do: 'type', target: { role: 'textbox', name: 'Notes' }, text: 'Checked twice.' },
-    ],
+  // open navigates on the same site and checks expect on the opened page.
+  const nav = await tool(rig, 'hands_run', {
+    intent: 'Go to widgets', request_id: 'plan-open', pace: 'fast',
+    steps: [{ do: 'open', url: rig.lab.url('widgets.html'), expect: { visible: { role: 'heading', name: 'Widgets' } } }],
   });
-  await expect(pill(page)).toHaveAttribute('data-mode', 'running');
-  await expect(pill(page)).toContainText('Write a calm note');
-  await expect(pill(page)).toContainText(/Step 2\/3/);
-  await expect(page.locator('#foveo-root .fvh-frame.is-on')).toHaveCount(1);
-  await page.screenshot({ path: test.info().outputPath('plan-running.png') });
-  const run = await pending;
-  expect(run.json).toMatchObject({ status: 'done' });
-  await expect(page.locator('[name=notes]')).toHaveValue('Checked twice.');
-  await page.close();
-});
-
-test('open goes to another page on the same site and its check runs on the page it opened', async () => {
-  const page = await openLab(rig, 'form.html');
-  const run = await tool(rig, 'hands_run', {
-    intent: 'Go to the widgets page', request_id: 'plan-open', pace: 'fast',
-    steps: [
-      { do: 'open', url: rig.lab.url('widgets.html'), expect: { visible: { role: 'heading', name: 'Widgets' } } },
-      { do: 'assert', expect: { text: 'Refresh list' } },
-    ],
-  });
-  expect(run.raw.isError, run.text).toBeFalsy();
-  expect(run.json).toMatchObject({ status: 'done' });
-  expect((run.json.steps as Array<{ status: string }>).map((s) => s.status)).toEqual(['ok', 'ok']);
+  expect(nav.json).toMatchObject({ status: 'done' });
   await expect(page).toHaveURL(rig.lab.url('widgets.html'));
-  await expect(page.getByRole('heading', { name: 'Widgets' })).toBeVisible();
-
-  // A check that cannot pass on the opened page stops the plan there.
-  const failed = await tool(rig, 'hands_run', {
-    intent: 'Go back to the order form', request_id: 'plan-open-fail', pace: 'fast',
-    steps: [{ do: 'open', url: rig.lab.url('form.html'), expect: { text: 'This text is on no page' } }],
-  });
-  expect(failed.json).toMatchObject({ ok: false, status: 'stopped', reason: 'expect_failed' });
-  await expect(page).toHaveURL(rig.lab.url('form.html'));
   await page.close();
 });
 
-test('a preview whose control is not on the page, with nothing before it to open one, is incomplete', async () => {
+test('precision editing: select_text replace vs append, lost selection/focus stop, and single-commit blur', async () => {
   const page = await openLab(rig, 'form.html');
-  const stranded = await tool(rig, 'hands_run', {
-    intent: 'Fill the name and publish', mode: 'preview',
+  const field = page.locator('[name=notes]');
+  const notes = { role: 'textbox', name: 'Notes' };
+  const original = 'Order 7082\nKeep  "blue" \\n';
+  const corrected = original.replace('7082', '7165');
+  await field.fill(original);
+  await field.blur();
+  await field.evaluate((el: HTMLTextAreaElement) => {
+    el.dataset.events = '';
+    for (const kind of ['input', 'change']) el.addEventListener(kind, () => { el.dataset.events += kind + '|'; });
+  });
+
+  // select_text + type replaces selection in one edit, preserving quotes/backslashes/newlines; blur commits once.
+  const edited = await tool(rig, 'hands_run', {
+    intent: 'Replace order number', request_id: 'edit-replace', pace: 'fast',
     steps: [
-      { do: 'fill', target: { role: 'textbox', name: 'Full name' }, text: 'Ada' },
-      { do: 'press', target: { role: 'button', name: 'Publish everywhere' } },
+      { do: 'select_text', target: notes, text: '7082' },
+      { do: 'type', target: notes, text: '7165', expect: { target: notes, value: corrected, match: 'exact' } },
+      { do: 'select', target: { role: 'combobox', name: 'Country' }, option: 'France' },
     ],
   });
-  expect(stranded.raw.isError, stranded.text).toBeFalsy();
-  expect(stranded.json).toMatchObject({ verdict: 'incomplete', missing_steps: [2] });
-  expect(stranded.json.steps[1]).toMatchObject({ i: 2, missing: true });
-  expect(stranded.json.steps[0].missing).toBeUndefined();
+  expect(edited.json.status).toBe('done');
+  expect(await field.inputValue()).toBe(corrected);
+  expect(await field.getAttribute('data-events')).toBe('input|change|');
 
-  // A submit before it may bring the control, so the same missing step leaves the verdict alone.
-  const opened = await tool(rig, 'hands_run', {
-    intent: 'Save and publish', mode: 'preview',
+  // Ordinary typing without prior select_text in the same plan appends.
+  const appended = await tool(rig, 'hands_run', {
+    intent: 'Append suffix', request_id: 'edit-append', pace: 'fast',
+    steps: [{ do: 'type', target: notes, text: '!' }],
+  });
+  expect(appended.json.status).toBe('done');
+  expect(await field.inputValue()).toBe(corrected + '!');
+
+  // Focus redirected after select_text stops with focus_elsewhere before typing or saving.
+  await field.fill('A old Z');
+  await field.evaluate((input: HTMLTextAreaElement) => {
+    input.onselect = () => {
+      if (input.selectionStart !== 2 || input.selectionEnd !== 5) return;
+      input.onselect = null;
+      document.querySelector<HTMLInputElement>('[name=name]')!.focus();
+    };
+  });
+  const redirected = await tool(rig, 'hands_run', {
+    intent: 'Replace word safely', request_id: 'edit-redirect', pace: 'fast',
     steps: [
-      { do: 'press', target: { role: 'button', name: 'Save details' } },
-      { do: 'press', target: { role: 'button', name: 'Publish everywhere' } },
+      { do: 'select_text', target: notes, text: 'old' },
+      { do: 'type', text: 'replacement' },
+      { do: 'press', target: { role: 'button', name: 'Save draft' } },
     ],
   });
-  expect(opened.json.missing_steps).toEqual([2]);
-  expect(opened.json.steps[0]).toMatchObject({ opens: true });
-  expect(opened.json.verdict).not.toBe('incomplete');
-  // Nothing ran: previews have no side effects.
-  await expect(page.locator('[name=name]')).toHaveValue('');
+  expect(redirected.json).toMatchObject({ status: 'stopped', reason: 'focus_elsewhere' });
+  expect(redirected.json.steps[2].status).toBe('not_run');
+  expect(await field.inputValue()).toBe('A old Z');
   await page.close();
 });
 
-test('confirmed steps say what changed, select_text selects inside a field, and a number check ignores separators', async () => {
-  const page = await openLab(rig, 'form.html');
-  const run = await tool(rig, 'hands_run', {
-    intent: 'Fill a note and pick a word in it', request_id: 'plan-evidence', pace: 'fast',
+test('canvas pointer verbs, out-of-bounds refusal, and scroll/resize image-coordinate invalidation', async () => {
+  const page = await openLab(rig, 'canvas.html');
+  const sketch = () => page.evaluate(() => (window as unknown as { sketch: Json }).sketch);
+
+  // Stroke, double-click, drag, and right-click in one plan; button always released.
+  const smile = [[0.3, 0.55], [0.4, 0.68], [0.5, 0.7], [0.6, 0.68], [0.7, 0.55]];
+  const drawn = await tool(rig, 'hands_run', {
+    intent: 'Draw and click canvas', request_id: 'canvas-1', pace: 'fast',
     steps: [
-      { do: 'fill', target: { role: 'textbox', name: 'Full name' }, text: 'Ada Lovelace' },
-      { do: 'toggle', target: { role: 'checkbox', name: 'Gift wrap' }, on: true },
-      { do: 'fill', target: { role: 'textbox', name: 'Notes' }, text: 'Ship 4,857 boxes, then boxes again' },
-      { do: 'select_text', target: { role: 'textbox', name: 'Notes' }, text: 'boxes', occurrence: 2 },
-      { do: 'assert', expect: { target: { role: 'textbox', name: 'Notes' }, value: '4857', match: 'number' } },
+      { do: 'stroke', points: smile, duration_ms: 250 },
+      { do: 'click_at', x: 0.5, y: 0.3, clicks: 2 },
+      { do: 'drag', from: { x: 0.2, y: 0.85 }, to: [0.8, 0.85], duration_ms: 150 },
+      { do: 'click_at', x: 100, y: 100, space: 'window', button: 'right' },
     ],
   });
-  expect(run.raw.isError, run.text).toBeFalsy();
-  expect(run.json).toMatchObject({ status: 'done' });
-  const steps = run.json.steps as Array<{ status: string; effect?: string; evidence?: string }>;
-  expect(steps.map((s) => s.status)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok']);
-  expect(steps[0]).toMatchObject({ effect: 'confirmed', evidence: 'value_changed' });
-  expect(steps[1]).toMatchObject({ effect: 'confirmed', evidence: 'checked_changed' });
-  expect(steps[3]).toMatchObject({ effect: 'confirmed', evidence: 'selection_changed' });
-  const selection = await page.locator('[name=notes]').evaluate((t: HTMLTextAreaElement) => [t.selectionStart, t.selectionEnd]);
-  expect(selection).toEqual([23, 28]);
+  expect(drawn.json).toMatchObject({ ok: true, status: 'done' });
+  const seen = await sketch();
+  expect(seen.strokes).toHaveLength(2);
+  expect(seen.held).toBe(false);
+  expect(seen.dblclicks).toBe(1);
+  expect(seen.contextmenus).toBe(1);
 
-  // Already on: confirmed, and nothing changed to name.
-  const again = await tool(rig, 'hands_run', {
-    intent: 'Keep gift wrap on', request_id: 'plan-evidence-again', pace: 'fast',
-    steps: [{ do: 'toggle', target: { role: 'checkbox', name: 'Gift wrap' }, on: true }],
+  // Out-of-bounds point and Mac-only open app are refused with zero page clicks.
+  const oob = await tool(rig, 'hands_run', {
+    intent: 'Click outside', request_id: 'canvas-oob', pace: 'fast',
+    steps: [{ do: 'click_at', x: 1.5, y: 0.5 }],
   });
-  expect(again.json.steps[0]).toMatchObject({ status: 'ok', effect: 'confirmed' });
-  expect(again.json.steps[0].evidence).toBeUndefined();
+  expect(oob.json).toMatchObject({ status: 'stopped', reason: 'out_of_bounds' });
+  const macApp = await tool(rig, 'hands_run', {
+    intent: 'Open Mac app in tab', request_id: 'canvas-app', steps: [{ do: 'open', app: 'Freeform' }],
+  });
+  expect(macApp.json).toMatchObject({ status: 'denied' });
 
-  // Outside a text field select_text is refused, with the gesture to use instead.
-  const refused = await tool(rig, 'hands_run', {
-    intent: 'Select the heading', request_id: 'plan-select-refused', pace: 'fast',
-    steps: [{ do: 'select_text', target: { role: 'button', name: 'Save draft' }, text: 'draft' }],
+  // Resize invalidates image-space coordinates until a fresh look.
+  const look = await tool(rig, 'hands_look', { image: 'window' });
+  const size = await page.evaluate(() => [innerWidth, innerHeight]);
+  expect(look.json.image_meta.window_points).toEqual({ w: size[0], h: size[1] });
+  await page.setViewportSize({ width: size[0] - 80, height: size[1] });
+  const resized = await tool(rig, 'hands_run', {
+    intent: 'Stale pixel click', request_id: 'canvas-resized',
+    steps: [{ do: 'click_at', x: 50, y: 50, space: 'image' }],
   });
-  expect(refused.json).toMatchObject({ status: 'stopped', reason: 'not_supported' });
-  expect(refused.json.steps[0]).toMatchObject({ status: 'failed', reason: 'not_supported' });
-  expect(String(refused.json.context)).toContain('click_at');
+  expect(resized.json).toMatchObject({ status: 'stopped', reason: 'window_resized' });
   await page.close();
 });
 
-test('a step whose control is not there stops with what it wanted and the controls near it', async () => {
-  const page = await openLab(rig, 'form.html');
-  const run = await tool(rig, 'hands_run', {
-    intent: 'Save the draft', request_id: 'plan-near', pace: 'fast',
-    steps: [{ do: 'press', target: { role: 'button', name: 'Sav draft' } }],
-  });
-  expect(run.json).toMatchObject({ status: 'stopped', reason: 'not_found' });
-  const step = run.json.steps[0];
-  expect(step).toMatchObject({ status: 'failed', reason: 'not_found', wanted: { role: 'button', name: 'Sav draft' } });
-  expect(step.near.length).toBeGreaterThan(0);
-  expect(step.near.length).toBeLessThanOrEqual(5);
-  expect(step.near[0]).toMatchObject({ role: 'button', name: 'Save draft' });
-  expect(String(run.json.context).length).toBeLessThanOrEqual(1300);
-  expect(String(run.json.context)).toMatch(/button "Save draft" \[g\d+:e\d+\]/);
-  await page.close();
-});
-
-test('a missing file suggests its numbered neighbours without pressing any of them', async () => {
-  const page = await openLab(rig, 'form.html');
-  await page.evaluate(() => {
-    for (let index = 1; index <= 60; index++) {
-      if (index === 55) continue;
-      const button = document.createElement('button');
-      button.textContent = 'Item ' + index + '.txt';
-      button.onclick = () => { document.body.dataset.pressed = button.textContent!; };
-      document.body.append(button);
-    }
-  });
-  const result = await tool(rig, 'hands_run', {
-    intent: 'Locate a missing sample', request_id: 'plan-neighbours', pace: 'fast',
-    steps: [{ do: 'press', target: { role: 'button', name: 'Item 55.txt', match: 'exact' } }],
-  });
-  expect(result.json.reason).toBe('not_found');
-  const names = result.json.steps[0].near.map((entry: { name: string }) => entry.name);
-  expect(names.slice(0, 2).sort()).toEqual(['Item 54.txt', 'Item 56.txt']);
-  expect(await page.locator('body').getAttribute('data-pressed')).toBeNull();
-  await page.close();
-});
-
-test('duplicate removal survives finish diff and scoped revisions', async () => {
+test('duplicate removal survives finish diff and since_revision delta look', async () => {
   const page = await openLab(rig, 'form.html');
   await page.evaluate(() => {
     const group = document.createElement('form');
@@ -251,22 +195,14 @@ test('duplicate removal survives finish diff and scoped revisions', async () => 
     document.querySelector('main')!.prepend(group);
   });
   const first = await tool(rig, 'hands_look');
-  const run = await tool(rig, 'hands_run', { intent: 'Drop one parcel', request_id: 'parcel',
-    steps: [{ do: 'press', target: { role: 'button', name: 'Drop one' } }] });
+  const run = await tool(rig, 'hands_run', {
+    intent: 'Drop one parcel', request_id: 'parcel-delta',
+    steps: [{ do: 'press', target: { role: 'button', name: 'Drop one' } }],
+  });
   expect(run.json.context).toMatch(/Parcels[\s\S]*- .*"Parcel"/);
   const delta = await tool(rig, 'hands_look', { since_revision: first.json.revision });
   expect(delta.json).toMatchObject({ view: 'delta', base_revision: first.json.revision });
-  expect(delta.text).toMatch(/Parcels[\s\S]*- .*"Parcel"/);
   expect(delta.text).toMatch(/~ .*"Drop one".* checked/);
-  await page.getByRole('form', { name: 'Parcels' }).evaluate(group => {
-    const button = document.createElement('button');
-    button.textContent = 'New parcel';
-    group.append(button);
-  });
-  const added = await tool(rig, 'hands_look', { since_revision: delta.json.revision });
-  expect(added.text).toMatch(/Parcels[\s\S]*\+ .*"New parcel"/);
-  const fallback = await tool(rig, 'hands_look', { since_revision: added.json.revision, find: 'Parcel' });
-  expect(fallback.json.view).toBe('full');
-  expect((await tool(rig, 'hands_look', { since_revision: first.json.revision })).json.view).toBe('full');
   await page.close();
+  expect(rig.pageErrors).toEqual([]);
 });

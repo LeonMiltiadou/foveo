@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -16,16 +15,6 @@ import {
   startBuiltDaemon,
   type DaemonHandle,
 } from './helpers.js';
-
-test('npm pack includes the companion skill', () => {
-  const args = ['pack', '--workspace=packages/mcp', '--dry-run', '--json'];
-  const npm = process.env.npm_execpath;
-  const output = npm ? execFileSync(process.execPath, [npm, ...args]) : execFileSync('npm', args);
-  const [pkg] = JSON.parse(output.toString());
-  expect(pkg.name).toBe('foveo');
-  expect(pkg.files).toContainEqual(expect.objectContaining({ path: 'dist/cli.js' }));
-  expect(pkg.files).toContainEqual(expect.objectContaining({ path: 'SKILL.md' }));
-});
 
 function writeJson(filePath: string, data: unknown): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });

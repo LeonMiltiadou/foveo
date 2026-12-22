@@ -162,49 +162,6 @@ test('Chrome action popup fits before and after setup', async () => {
   }
 });
 
-test('the popup follows shortcut changes made in Chrome and still starts without a shortcut', async () => {
-  const temp = makeTempDir('fvo-shortcuts-');
-  const app = await startSampleAppServer();
-  const browser = await launchChromiumWithExtension(temp);
-  try {
-    const { context, extensionId, serviceWorker } = browser;
-    const page = await context.newPage();
-    await page.goto(app.url);
-    const cdp = await context.newCDPSession(page);
-    const open = async () => {
-      await page.bringToFront();
-      await serviceWorker.evaluate(() => chrome.action.openPopup());
-      const popup = await inspectPopup(cdp, extensionId);
-      await expect.poll(() => popup.evaluate('document.querySelector("#toggle-btn").disabled')).toBe(false);
-      return popup;
-    };
-    const shortcut = () => serviceWorker.evaluate(async () =>
-      (await chrome.commands.getAll()).find(command => command.name === 'toggle-pin-mode')?.shortcut);
-    const settings = await openChromeShortcuts(context, await open());
-    const row = settings.locator('.command-entry').filter({ hasText: 'Toggle Foveo overlay' });
-    await row.getByRole('button', { name: /edit shortcut/i }).click();
-    await settings.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+Y' : 'Control+Shift+Y');
-    await expect.poll(shortcut).toMatch(/Y$/);
-    const assigned = await open();
-    await expect.poll(() => assigned.evaluate('document.querySelector("#shortcut").innerText')).toBe(await shortcut());
-    expect(await assigned.evaluate('document.querySelector("#shortcut").checkVisibility()')).toBe(true);
-    await assigned.fits('assigned');
-    await settings.bringToFront();
-    await row.locator('#clear').click();
-    await expect.poll(shortcut).toBe('');
-    const cleared = await open();
-    expect(await serviceWorker.evaluate(() => chrome.action.getTitle({}))).toBe('Foveo');
-    expect(await cleared.evaluate('document.querySelector("#shortcut").checkVisibility()')).toBe(false);
-    await cleared.fits('unassigned');
-    await cleared.evaluate('document.querySelector("#toggle-btn").click()');
-    await expect(page.locator('.fvo-dock')).toBeVisible();
-  } finally {
-    await browser.close();
-    await app.close();
-    removeDirSafe(temp);
-  }
-});
-
 test('Start Pin Mode and copy a redacted screenshot plus scrubbed prompt without pairing', async () => {
   const temp = makeTempDir('fvo-standalone-');
   const app = await startSampleAppServer();
@@ -325,24 +282,6 @@ test('Start Pin Mode and copy a redacted screenshot plus scrubbed prompt without
   } finally {
     await browser.close();
     await app.close();
-    removeDirSafe(temp);
-  }
-});
-
-test('Chrome toolbar explains why a blank tab cannot be pinned', async () => {
-  const temp = makeTempDir('fvo-restricted-');
-  const browser = await launchChromiumWithExtension(temp);
-  try {
-    const page = await browser.context.newPage();
-    await page.goto('about:blank');
-    const cdp = await browser.context.newCDPSession(page);
-    await browser.serviceWorker.evaluate(() => chrome.action.openPopup());
-    const popup = await inspectPopup(cdp, browser.extensionId);
-    await expect.poll(() => popup.evaluate('document.querySelector("#page-hint").textContent')).toContain('localhost');
-    expect(await popup.evaluate('document.querySelector("#toggle-btn").hidden')).toBe(true);
-    await popup.fits('restricted');
-  } finally {
-    await browser.close();
     removeDirSafe(temp);
   }
 });

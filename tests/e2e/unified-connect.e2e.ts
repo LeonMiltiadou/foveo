@@ -5,7 +5,9 @@
 // - Remote Eyes + Local Hands preservation and loopback-only enforcement (never silently pairs another machine)
 // - Non-destructive version & address mismatch diagnostics
 // - Instant harmless local /sample verification + truthful 4-state readiness (Configured, Agent, Browser, Sample)
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { once } from 'node:events';
@@ -14,7 +16,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
-  getFreePort, launchChromiumWithExtension, makeTempDir, removeDirSafe, runBuiltCli, startBuiltDaemon,
+  EXTENSION_DIST_PATH, REPO_ROOT, getFreePort, launchChromiumWithExtension, makeTempDir, removeDirSafe, runBuiltCli, startBuiltDaemon,
   testCertificate, type DaemonHandle, type ExtensionBrowserHandle,
 } from './helpers.js';
 import { toolText } from './hands-helpers.js';
@@ -387,4 +389,43 @@ test('version mismatch and unauthorized diagnostics are non-destructive and expl
     diagServer.closeAllConnections();
     await new Promise((resolve) => diagServer.close(resolve));
   }
+});
+
+test('service worker restart auto-resumes Hands and in-place extension rebuild keeps dist/ intact', async () => {
+  test.setTimeout(90_000);
+  // Re-connect Hands cleanly via mode=hands link.
+  const minted = await (await fetch(`${localHub.baseUrl}/pair/create`, {
+    method: 'POST',
+    headers: { 'X-Foveo-Token': localHub.token, 'Content-Type': 'application/json' },
+    body: '{"mode":"hands"}',
+  })).json() as { pairUrl: string };
+  const page = await browser.context.newPage();
+  await page.goto(minted.pairUrl);
+  await expect(page.locator('#fvo-pair-title')).toHaveText('Chrome Hands connected.');
+  await expect.poll(() => browserExecutors(localHub), { timeout: 15_000 }).toBe(1);
+
+  // Terminate the extension service worker and verify a fresh worker auto-resumes Hands.
+  const old = worker();
+  const cdp = await browser.context.newCDPSession(page);
+  const workers = async () => (await cdp.send('Target.getTargets')).targetInfos
+    .filter((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${browser.extensionId}/`));
+  const [target] = await workers();
+  await cdp.send('Target.closeTarget', { targetId: target.targetId });
+  await expect.poll(() => old.evaluate(() => 1).catch(() => 0), { timeout: 15_000 }).toBe(0);
+
+  const other = await browser.context.newPage();
+  await other.goto(`${localHub.baseUrl}/sample`, { waitUntil: 'load' });
+  await page.bringToFront();
+  await expect.poll(async () => (await workers()).length, { timeout: 15_000 }).toBe(1);
+  await expect.poll(() => browserExecutors(localHub), { timeout: 20_000 }).toBe(1);
+  await other.close();
+
+  // Rebuilding extension dist/ updates in place (same inode) and removes stale files.
+  const beforeInode = fs.statSync(EXTENSION_DIST_PATH).ino;
+  fs.writeFileSync(path.join(EXTENSION_DIST_PATH, 'stale-from-old-build.js'), '// stale');
+  const build = spawnSync('npm', ['run', 'build', '--workspace', 'packages/extension'], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 120_000 });
+  expect(build.status, `${build.stdout}\n${build.stderr}`).toBe(0);
+  expect(fs.statSync(EXTENSION_DIST_PATH).ino).toBe(beforeInode);
+  expect(fs.existsSync(path.join(EXTENSION_DIST_PATH, 'stale-from-old-build.js'))).toBe(false);
+  await page.close();
 });
