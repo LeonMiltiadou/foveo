@@ -26,9 +26,11 @@ struct HandsGauntletRegressionTests {
     // MARK: Attached sheets and child modal panels
 
     @Test func attachedSheetAndChildPanelOwnershipDistinguishesParentChildFromSiblingDocument() {
-        // An AXSheet or explicit child sheet of the parent always belongs to the parent.
-        #expect(HandsWindows.isAttachedChild(role: "AXSheet", subrole: "", modal: false, isSheetOfParent: false, parentIsMain: false))
+        // An explicit child sheet of the parent always belongs to the parent; a focused AXSheet
+        // only attaches when this document window is main (never stealing a sibling document's sheet).
         #expect(HandsWindows.isAttachedChild(role: "AXWindow", subrole: "", modal: false, isSheetOfParent: true, parentIsMain: false))
+        #expect(HandsWindows.isAttachedChild(role: "AXSheet", subrole: "", modal: false, isSheetOfParent: false, parentIsMain: true))
+        #expect(!HandsWindows.isAttachedChild(role: "AXSheet", subrole: "", modal: false, isSheetOfParent: false, parentIsMain: false))
         // A modal or floating child panel (e.g. Finder Go to Folder) belongs to the parent while the parent is main.
         #expect(HandsWindows.isAttachedChild(role: "AXWindow", subrole: "AXDialog", modal: true, isSheetOfParent: false, parentIsMain: true))
         #expect(HandsWindows.isAttachedChild(role: "AXWindow", subrole: "AXFloatingWindow", modal: false, isSheetOfParent: false, parentIsMain: true))
@@ -105,25 +107,39 @@ struct HandsGauntletRegressionTests {
         let externalFrame = CGRect(x: 300, y: 200, width: 400, height: 300)
         let rows = [
             row(801, pid: 502, app: "com.apple.appkit.xpc.openAndSavePanelService", title: "Open and Save Panel Service", bounds: serviceFrame),
+            row(803, pid: 601, app: "FakeHelper", title: "Save Panel Accessory View", bounds: serviceFrame),
             row(800, pid: 501, app: "TextEdit", title: "Open", bounds: panelFrame),
         ]
-        #expect(HandsWindows.isPanelService(bundle: "com.apple.appkit.xpc.openAndSavePanelService", app: "", title: ""))
-        #expect(HandsWindows.isPanelService(bundle: "", app: "TextEdit", title: "Save Panel Accessory View"))
-        #expect(!HandsWindows.isPanelService(bundle: "com.apple.Notes", app: "Notes", title: "Notes"))
+        #expect(HandsWindows.isPanelService(bundle: "com.apple.appkit.xpc.openAndSavePanelService"))
+        #expect(!HandsWindows.isPanelService(bundle: ""))
+        #expect(!HandsWindows.isPanelService(bundle: "com.apple.Notes"))
 
         let helpers = HandsWindows.panelServiceCompanions(of: panelFrame, rows: rows) { pid in
-            pid == 502 ? "com.apple.appkit.xpc.openAndSavePanelService" : "com.apple.TextEdit"
+            if pid == 502 { return "com.apple.appkit.xpc.openAndSavePanelService" }
+            if pid == 601 { return "com.example.spoofed" }
+            return "com.apple.TextEdit"
         }
+        // Only the verified XPC bundle is exempted; a spoofed window titled "Save Panel Accessory View" is NOT.
         #expect(helpers == [801])
 
         // Clicking inside the NSOpenPanel host window passes through its embedded XPC service layer.
+        let legitRows = [rows[0], rows[2]]
         let point = CGPoint(x: 420, y: 320)
-        let clear = HandsWindows.cover(at: point, in: rows, me: 1, window: 800, pid: 501,
+        let clear = HandsWindows.cover(at: point, in: legitRows, me: 1, window: 800, pid: 501,
                                        companions: [], panelHelpers: helpers, security: { _ in false })
         #expect(clear == .clear)
 
+        // A spoofed foreign window titled "Save Panel Accessory View" STILL blocks as .covered.
+        let spoofCovered = HandsWindows.cover(at: point, in: [rows[1], rows[2]], me: 1, window: 800, pid: 501,
+                                              companions: [], panelHelpers: helpers, security: { _ in false })
+        guard case .covered(let spoofBlocker) = spoofCovered else {
+            Issue.record("Expected spoofed helper window to occlude panel")
+            return
+        }
+        #expect(spoofBlocker.id == 803)
+
         // A real external app window on top STILL blocks as .covered.
-        let blockedRows = [row(802, pid: 600, app: "Notes", title: "Notes", bounds: externalFrame)] + rows
+        let blockedRows = [row(802, pid: 600, app: "Notes", title: "Notes", bounds: externalFrame)] + legitRows
         let covered = HandsWindows.cover(at: point, in: blockedRows, me: 1, window: 800, pid: 501,
                                          companions: [], panelHelpers: helpers, security: { _ in false })
         guard case .covered(let blocker) = covered else {
@@ -133,7 +149,7 @@ struct HandsGauntletRegressionTests {
         #expect(blocker.id == 802)
 
         // A security prompt always wins over panelHelpers.
-        let sec = HandsWindows.cover(at: point, in: rows, me: 1, window: 800, pid: 501,
+        let sec = HandsWindows.cover(at: point, in: legitRows, me: 1, window: 800, pid: 501,
                                      companions: [], panelHelpers: helpers, security: { $0 == 502 })
         #expect(sec == .security)
     }
@@ -181,6 +197,10 @@ struct HandsGauntletRegressionTests {
         let newDisk = HandsObserved.DocumentSaveState(edited: false, title: "order-draft.txt", editedBadge: false, documentMtime: 1001.5)
         #expect(HandsObserved.DocumentSaveState.confirmedSave(before: oldDisk, after: newDisk) == "title_changed")
 
+        // Unreadable post-save badge state (nil) NEVER falsely confirms a cleared badge.
+        let unreadableAfter = HandsObserved.DocumentSaveState(edited: nil, title: nil, editedBadge: nil, documentMtime: nil)
+        #expect(HandsObserved.DocumentSaveState.confirmedSave(before: badgeBefore, after: unreadableAfter) == nil)
+
         // Genuine no-op (already clean, no title change, no disk mtime change) stays nil (unconfirmed).
         let synthetic = HandsObserved.DocumentSaveState(edited: false, title: "Document A", editedBadge: false, documentMtime: nil)
         #expect(HandsObserved.DocumentSaveState.confirmedSave(before: synthetic, after: synthetic) == nil)
@@ -195,6 +215,10 @@ struct HandsGauntletRegressionTests {
         #expect(HandsObserved.menuItemEvidence(markBefore: "", markAfter: "✓", itemStatus: "ok", parentValid: true) == "checked_changed")
         // Unchanged menu item stays nil (unconfirmed).
         #expect(HandsObserved.menuItemEvidence(markBefore: "", markAfter: "", itemStatus: "ok", parentValid: true) == nil)
+        // Unreadable mark reads or unresponsive menu lookups NEVER falsely confirm.
+        #expect(HandsObserved.menuItemEvidence(markBefore: "✓", markAfter: nil, itemStatus: "ok", parentValid: true) == nil)
+        #expect(HandsObserved.menuItemEvidence(markBefore: nil, markAfter: "✓", itemStatus: "ok", parentValid: true) == nil)
+        #expect(HandsObserved.menuItemEvidence(markBefore: "", markAfter: nil, itemStatus: "app_not_responding", parentValid: true) == nil)
         // Invalid parent menu never confirms.
         #expect(HandsObserved.menuItemEvidence(markBefore: "", markAfter: nil, itemStatus: "not_found", parentValid: false) == nil)
     }
@@ -211,9 +235,16 @@ struct HandsGauntletRegressionTests {
         #expect(!HandsMacExecutor.verifiedTerminalInsert(before: before, after: dropped, text: "echo hello world"))
         // Unchanged buffer never verifies.
         #expect(!HandsMacExecutor.verifiedTerminalInsert(before: before, after: before, text: "echo hello"))
-        // Multiline command that executed and produced output verifies via the typed command line.
+        // Multiline command that executed and produced output verifies when all lines appear in order.
         let ran = "file2\nuser@mac ~ % pwd\n/tmp/sandbox\nuser@mac ~ % \n"
         #expect(HandsMacExecutor.verifiedTerminalInsert(before: before, after: ran, text: "pwd\n"))
+        // Missing second line in a multiline paste must NOT verify.
+        #expect(!HandsMacExecutor.verifiedTerminalInsert(before: before, after: ran, text: "pwd\necho second\n"))
+        // Requested trailing space must actually be present, not trimmed away.
+        let noTrailingSpace = "file1\nfile2\nuser@mac ~ % echo"
+        let withTrailingSpace = "file1\nfile2\nuser@mac ~ % echo   "
+        #expect(!HandsMacExecutor.verifiedTerminalInsert(before: before, after: noTrailingSpace, text: "echo "))
+        #expect(HandsMacExecutor.verifiedTerminalInsert(before: before, after: withTrailingSpace, text: "echo "))
     }
 
     @Test func terminalClearShortcutsAreNotFlaggedAsAccidentalRemovedText() {

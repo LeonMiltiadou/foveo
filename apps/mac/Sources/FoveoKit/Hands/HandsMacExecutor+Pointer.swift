@@ -71,8 +71,10 @@ extension HandsMacExecutor {
         return current.contains(point) && abs(current.midY - original.midY) <= 4 && abs(current.height - original.height) <= 6
     }
 
-    /// Re-verify a recycled native list/browser row right under `point` with the exact same identity.
-    private func reboundRow(at point: CGPoint, matching node: HandsNode, in bound: Bound, originalFrame: CGRect) -> HandsNode? {
+    /// Re-verify a recycled native list/browser row right under `point` with the exact same identity,
+    /// parent container, and unique fingerprint so another same-name row can never substitute.
+    private func reboundRow(at point: CGPoint, matching node: HandsNode, originalParent: AXUIElement?,
+                            in bound: Bound, originalFrame: CGRect) -> HandsNode? {
         guard !node.name.isEmpty, let hit = HandsAX.hit(at: point, in: bound.pid) else { return nil }
         var current: AXUIElement? = hit
         for _ in 0..<8 {
@@ -82,6 +84,12 @@ extension HandsMacExecutor {
                !candidate.secure, !candidate.refuses,
                let rect = candidate.frame,
                Self.clickFrameMatches(original: originalFrame, current: rect, point: point, flexibleRow: true) {
+                guard let originalParent, let candidateParent = HandsAX.parent(candidate.element),
+                      CFEqual(originalParent, candidateParent) else { return nil }
+                let siblings = (HandsAX.attribute(candidateParent, kAXVisibleChildrenAttribute) as? [AXUIElement])
+                    ?? (HandsAX.attribute(candidateParent, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+                let matches = siblings.prefix(200).compactMap(HandsAX.node).filter { $0.fingerprint == node.fingerprint }
+                guard matches.count == 1 else { return nil }
                 return candidate
             }
             current = HandsAX.parent(here)
@@ -96,6 +104,7 @@ extension HandsMacExecutor {
         guard let frame = node.frame, canPost else { return Outcome(status: "failed", stop: "needs_accessibility") }
         let point = CGPoint(x: frame.midX, y: frame.midY)
         let flexibleRow = webPauses == nil && approvedButton == nil && ["row", "cell"].contains(node.role)
+        let originalParent = flexibleRow ? HandsAX.parent(node.element) : nil
         var liveNode = node
         func stillThere(_ node: HandsNode) -> Bool {
             if let webPauses {
@@ -112,7 +121,7 @@ extension HandsMacExecutor {
                let currentFrame = fresh.frame,
                Self.clickFrameMatches(original: frame, current: currentFrame, point: point, flexibleRow: flexibleRow) {
                 liveNode = fresh
-            } else if flexibleRow, let rebuilt = reboundRow(at: point, matching: node, in: bound, originalFrame: frame) {
+            } else if flexibleRow, let rebuilt = reboundRow(at: point, matching: node, originalParent: originalParent, in: bound, originalFrame: frame) {
                 liveNode = rebuilt
             } else {
                 return false

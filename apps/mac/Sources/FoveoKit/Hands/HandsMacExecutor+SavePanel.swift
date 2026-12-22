@@ -247,7 +247,7 @@ extension HandsMacExecutor {
             guard let active = HandsAX.focusedWindow(pid: bound.pid) else { return false }
             if CFEqual(active, sheet) || CFEqual(active, bound.window) { return true }
             if let activeID = HandsAX.windowID(active) {
-                if let windowID, activeID == windowID { return true }
+                if let windowID, windowID != bound.id, activeID == windowID { return true }
                 if !isChildWindow, HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(activeID) { return true }
             }
             return false
@@ -272,7 +272,7 @@ extension HandsMacExecutor {
         func owns(_ element: AXUIElement, in bound: Bound) -> Bool {
             guard current(bound) else { return false }
             if CFEqual(element, sheet) || HandsAX.isInside(element, sheet) || HandsAX.belongs(element, to: sheet) { return true }
-            if let windowID, HandsAX.pid(element) == bound.pid, HandsAX.windowID(element) == windowID { return true }
+            if let windowID, windowID != bound.id, HandsAX.pid(element) == bound.pid, HandsAX.windowID(element) == windowID { return true }
             return false
         }
     }

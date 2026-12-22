@@ -293,10 +293,14 @@ extension HandsMacExecutor {
         guard !gate.pillContains(point) else {
             return Outcome(status: "failed", stop: "occluded", detail: "Foveo's pill covers the scroll area.")
         }
-        let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
-        let panelHelpers = HandsWindows.panelServiceCompanions(of: window, rows: rows)
-        guard HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
-                                 companions: companions(bound), panelHelpers: panelHelpers, security: Self.protectedWindow) == .clear else {
+        func surfaceClear() -> Bool {
+            guard windowFrame(bound) == window, !gate.pillContains(point) else { return false }
+            let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+            let panelHelpers = HandsWindows.panelServiceCompanions(of: window, rows: rows)
+            return HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
+                                      companions: companions(bound), panelHelpers: panelHelpers, security: Self.protectedWindow) == .clear
+        }
+        guard surfaceClear() else {
             return Outcome(status: "failed", stop: "occluded", detail: "Another window covers the scroll area.")
         }
         var anchors = [(element: AXUIElement, midY: CGFloat)]()
@@ -314,17 +318,33 @@ extension HandsMacExecutor {
             guard gate.isRunning, !gate.recentInput else {
                 return Outcome(status: index == 0 ? "not_run" : "unknown", interrupted: true)
             }
+            guard surfaceClear(), HandsAX.node(container)?.frame == containerFrame else {
+                return Outcome(status: "failed", effect: index == 0 ? nil : "sent", stop: "target_changed",
+                               detail: "The scroll surface changed before dispatch.")
+            }
             guard let event = synthetic.scroll(at: point, pixels: pixels) else { return unavailable }
             post(event)
             if index + 1 < pulses { Thread.sleep(forTimeInterval: 0.04) }
         }
         settle.wait(quiet: max(quiet, 0.06))
-        if let bar, let barBefore, let barAfter = (HandsAX.attribute(bar, kAXValueAttribute) as? NSNumber)?.doubleValue, barAfter != barBefore {
+        guard windowFrame(bound) == window, HandsAX.node(container)?.frame == containerFrame else {
+            return Outcome(effect: "sent")
+        }
+        let scrollingDown = pixels < 0
+        if by == "top" || by == "bottom" {
+            if let bar, let barAfter = (HandsAX.attribute(bar, kAXValueAttribute) as? NSNumber)?.doubleValue {
+                let reachedEdge = by == "top" ? barAfter <= 0.001 : barAfter >= 0.999
+                if reachedEdge && barBefore != barAfter { return Outcome.read("scroll_changed") }
+            }
+            return Outcome(effect: "sent")
+        }
+        if let bar, let barBefore, let barAfter = (HandsAX.attribute(bar, kAXValueAttribute) as? NSNumber)?.doubleValue,
+           scrollingDown ? barAfter > barBefore : barAfter < barBefore {
             return Outcome.read("scroll_changed")
         }
         let moved = anchors.contains { anchor in
-            guard let rect = HandsAX.node(anchor.element)?.frame else { return true }
-            return abs(rect.midY - anchor.midY) > 1
+            guard let rect = HandsAX.node(anchor.element)?.frame else { return false }
+            return scrollingDown ? rect.midY < anchor.midY - 1 : rect.midY > anchor.midY + 1
         }
         return Outcome.read(moved ? "scroll_changed" : nil)
     }

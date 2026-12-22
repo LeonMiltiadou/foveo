@@ -23,6 +23,8 @@ struct HandsNode {
     var said: String = ""
     /// Its children could not be read (an error, not an empty list): a walk that must be complete is not.
     var childrenFailed = false
+    /// Reading AXValue returned a real Accessibility error (not merely noValue/attributeUnsupported).
+    var valueReadFailed = false
     var visibleSubset = false
     /// Selection is independent of keyboard focus and checkbox state.
     var selected = false
@@ -208,6 +210,17 @@ enum HandsAX {
 
     static func string(_ element: AXUIElement, _ name: String) -> String? { attribute(element, name) as? String }
 
+    /// Reads an optional string attribute while distinguishing absent/unsupported (`ok: true, value: nil`)
+    /// from an actual Accessibility error (`ok: false`).
+    static func readString(_ element: AXUIElement, _ name: String) -> (value: String?, ok: Bool) {
+        var value: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(element, name as CFString, &value) {
+        case .success: return (value as? String, true)
+        case .noValue, .attributeUnsupported: return (nil, true)
+        default: return (nil, false)
+        }
+    }
+
     /// Gone from the app (closed window, removed control) rather than merely slow.
     static func isGone(_ element: AXUIElement) -> Bool {
         var value: CFTypeRef?
@@ -362,9 +375,13 @@ enum HandsAX {
         // A renderer may omit the control value from a batch as the page
         // becomes accessible. Ask that control directly before giving up.
         var value = at(4)
+        var valueReadFailed = readFailed(4)
         if !password, sensitive || ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole),
            value == nil || value is NSNull || value as? String == "" {
-            value = attribute(element, kAXValueAttribute) ?? value
+            if let direct = attribute(element, kAXValueAttribute) {
+                value = direct
+                valueReadFailed = false
+            }
         }
         if secure {
             // Secure text controls may return bullets even if the name
@@ -392,6 +409,7 @@ enum HandsAX {
         node.focusOrSelectionFailed = readFailed(7) || readFailed(16) || readFailed(17) || readFailed(18)
         // A missing subrole on an unreadable text field can hide AXSecureTextField.
         node.childrenFailed = childrenFailed || (axRole == "AXTextField" && readFailed(1))
+        node.valueReadFailed = valueReadFailed
         return node
     }
 
@@ -828,12 +846,10 @@ enum HandsWindows {
         return lower.hasSuffix("panel accessory view") || lower == "open and save panel service"
     }
 
-    /// True when a window row belongs to macOS's remote Open/Save panel XPC view service.
-    static func isPanelService(bundle: String, app: String, title: String) -> Bool {
-        if isHelper(title: title) { return true }
-        if bundle.lowercased() == "com.apple.appkit.xpc.openandsavepanelservice" { return true }
-        let lowerApp = app.lowercased()
-        return lowerApp.contains("openandsavepanelservice") || lowerApp == "open and save panel service"
+    /// True when a window row belongs to macOS's verified remote Open/Save panel XPC view service.
+    /// Cross-process exemptions must verify the bundle identity, never window title or app name alone.
+    static func isPanelService(bundle: String) -> Bool {
+        bundle.lowercased() == "com.apple.appkit.xpc.openandsavepanelservice"
     }
 
     /// On-screen remote Open/Save panel service layers hosted inside `windowFrame` (e.g. macOS's
@@ -849,9 +865,7 @@ enum HandsWindows {
                   (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let bounds = (entry[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
                   container.contains(bounds) else { continue }
-            let app = entry[kCGWindowOwnerName as String] as? String ?? ""
-            let title = entry[kCGWindowName as String] as? String ?? ""
-            if isPanelService(bundle: bundleOf(owner), app: app, title: title) {
+            if isPanelService(bundle: bundleOf(owner)) {
                 out.insert(id)
             }
         }
@@ -1161,8 +1175,8 @@ enum HandsWindows {
     /// Whether an active window of the same app is an attached sheet or child modal/floating panel
     /// belonging to the bound document window, rather than a separate sibling document.
     static func isAttachedChild(role: String, subrole: String, modal: Bool, isSheetOfParent: Bool, parentIsMain: Bool) -> Bool {
-        if isSheetOfParent || role == "AXSheet" { return true }
+        if isSheetOfParent { return true }
         guard parentIsMain else { return false }
-        return modal || ["AXDialog", "AXSystemDialog", "AXFloatingWindow", "AXSystemFloatingWindow"].contains(subrole)
+        return role == "AXSheet" || modal || ["AXDialog", "AXSystemDialog", "AXFloatingWindow", "AXSystemFloatingWindow"].contains(subrole)
     }
 }

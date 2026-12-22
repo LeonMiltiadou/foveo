@@ -31,17 +31,55 @@ extension HandsMacExecutor {
     /// where macOS pads grid lines or drops older scrollback lines as characters are appended.
     static func verifiedTerminalInsert(before: String?, after: String?, text: String) -> Bool {
         guard let after, !after.isEmpty, after != before else { return false }
-        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normAfter = after.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let normBefore = (before ?? "").replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let normText = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let trimmedText = normText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedText.isEmpty {
-            return after.hasSuffix(text) || after.utf16.count >= (before?.utf16.count ?? 0)
+            return normAfter.hasSuffix(normText) || normAfter == normBefore + normText
         }
-        let trimmedAfter = after.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.contains("\n") || text.contains("\r") {
-            let firstLine = text.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) }
-                .first(where: { !$0.isEmpty }) ?? trimmedText
-            return trimmedAfter.contains(firstLine)
+        // Strip only trailing blank grid lines; preserve each line's content without erasing requested trailing spaces.
+        let afterLines = normAfter.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard let lastNonBlankIdx = afterLines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+            return false
         }
-        return trimmedAfter.hasSuffix(trimmedText)
+        if normText.contains("\n") {
+            let wantedLines = normText.split(separator: "\n", omittingEmptySubsequences: true).map {
+                String($0).trimmingCharacters(in: .whitespaces)
+            }.filter { !$0.isEmpty }
+            guard !wantedLines.isEmpty else { return false }
+            // Restrict search to the newly added suffix after the unchanged prefix of `before` (if any),
+            // and require every requested line to appear in order.
+            let beforeLines = normBefore.split(separator: "\n", omittingEmptySubsequences: false).map {
+                String($0).trimmingCharacters(in: .whitespaces)
+            }
+            let nonBlankAfter = afterLines[...lastNonBlankIdx].map { $0.trimmingCharacters(in: .whitespaces) }
+            var commonPrefix = 0
+            while commonPrefix < beforeLines.count && commonPrefix < nonBlankAfter.count && beforeLines[commonPrefix] == nonBlankAfter[commonPrefix] {
+                commonPrefix += 1
+            }
+            // Start at the last shared prompt line (which may have been extended by the first command).
+            let startIdx = max(0, commonPrefix - 1)
+            let searchText = nonBlankAfter[startIdx...].joined(separator: "\n")
+            var cursor = searchText.startIndex
+            for wanted in wantedLines {
+                guard let found = searchText.range(of: wanted, range: cursor..<searchText.endIndex) else {
+                    return false
+                }
+                cursor = found.upperBound
+            }
+            return true
+        }
+        let lastLine = afterLines[lastNonBlankIdx]
+        // If requested text ends with whitespace, require the raw line (before padding strip) to preserve it,
+        // rather than trimming the requested trailing space away.
+        if normText.last?.isWhitespace == true {
+            guard let range = lastLine.range(of: normText, options: .backwards) else { return false }
+            let trailing = lastLine[range.upperBound...]
+            return trailing.allSatisfy(\.isWhitespace)
+        }
+        let strippedLastLine = lastLine.replacingOccurrences(of: #"[ \t]+$"#, with: "", options: .regularExpression)
+        return strippedLastLine.hasSuffix(normText)
     }
 
     func verifiedEdit(_ after: String?, expected: String, before: String?, formatted: String?) -> Bool {

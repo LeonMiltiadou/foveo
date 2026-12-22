@@ -76,7 +76,8 @@ extension HandsMacExecutor {
             // Read-only counter check (never reads or writes pasteboard contents).
             let pasteboardBefore = isCopyMenu ? NSPasteboard.general.changeCount : nil
             let menuBefore = HandsObserved.read(pid: bound.pid, window: bound.window)
-            let markBefore = HandsAX.string(current.element, "AXMenuItemMarkChar") ?? ""
+            let markBeforeRead = HandsAX.readString(current.element, "AXMenuItemMarkChar")
+            let markBefore: String? = markBeforeRead.ok ? (markBeforeRead.value ?? "") : nil
             let result = AXUIElementPerformAction(current.element, kAXPressAction as CFString)
             settle.wait(quiet: settleTime)
             guard result == .success else {
@@ -105,7 +106,8 @@ extension HandsMacExecutor {
                         switch HandsApplicationMenu.item(pid: bound.pid, step: step) {
                         case .success(let item):
                             status = "ok"
-                            markAfter = HandsAX.string(item.element, "AXMenuItemMarkChar") ?? ""
+                            let read = HandsAX.readString(item.element, "AXMenuItemMarkChar")
+                            markAfter = read.ok ? (read.value ?? "") : nil
                         case .failure(let failure):
                             status = failure.code
                             markAfter = nil
@@ -485,8 +487,15 @@ extension HandsMacExecutor {
                 return panel.dismissed(bound) ? Outcome(effect: "confirmed", evidence: "window_closed")
                     : Outcome(effect: "sent", verification: "dispatch_only")
             }
+            if let attached = bound.attachedSheet, ["Enter", "Escape"].contains(HandsKeys.split(key).base),
+               attached.dismissed(bound) {
+                return Outcome(effect: "confirmed", evidence: "window_closed")
+            }
             if key == "Enter", let item = destination.item { return beginRename(item, in: bound) }
-            if bound.bundle == "com.apple.finder", ["Enter", "Escape"].contains(key), field.role == "textbox" {
+            if bound.bundle == "com.apple.finder", bound.attachedSheet == nil, bound.panel == nil,
+               HandsAX.string(bound.window, kAXRoleAttribute) == "AXWindow",
+               HandsAX.string(bound.window, kAXSubroleAttribute) == "AXStandardWindow",
+               ["Enter", "Escape"].contains(key), field.role == "textbox" {
                 stateLock.withLock { finderEditor = nil }
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
@@ -519,10 +528,6 @@ extension HandsMacExecutor {
                 moved.verification = "focus_moved"
                 return moved
             }
-            if let attached = bound.attachedSheet, ["Enter", "Escape"].contains(HandsKeys.split(key).base),
-               attached.dismissed(bound) {
-                return Outcome(effect: "confirmed", evidence: "window_closed")
-            }
             let nextFocus = keyboardFocus(bound)
             if bound.bundle == "com.apple.finder", chord == HandsRules.chord("Meta+2"),
                let nextFocus, let role = HandsAX.string(nextFocus, kAXRoleAttribute),
@@ -539,7 +544,7 @@ extension HandsMacExecutor {
                 return Outcome(effect: "confirmed", evidence: "sheet_opened", focus: focusedBefore)
             }
             if save, let saveBefore, !HandsAX.isGone(bound.window),
-               saveBefore.edited == true || saveBefore.editedBadge || saveBefore.documentMtime != nil {
+               saveBefore.edited == true || saveBefore.editedBadge == true || saveBefore.documentMtime != nil {
                 let deadline = ProcessInfo.processInfo.systemUptime + 0.45
                 while gate.isRunning, !gate.recentInput {
                     let saveAfter = HandsObserved.DocumentSaveState.read(window: bound.window)

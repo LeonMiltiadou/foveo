@@ -105,7 +105,7 @@ extension HandsMacExecutor {
                 parent.needsLook = true
                 panel = parent
             }
-            let attachedSheet = inspectPanel ? bound.attachedSheet : old?.attachedSheet
+            let attachedSheet = panel == nil ? (inspectPanel ? bound.attachedSheet : old?.attachedSheet) : nil
             var history = old?.history ?? []
             if let revisionScope {
                 var query = input
@@ -344,7 +344,7 @@ extension HandsMacExecutor {
                     }
                     observations[live.id] = Observation(pid: live.pid, window: live.window, size: size,
                                                         generation: generation, picture: keptPicture, panel: panel,
-                                                        attachedSheet: inspected.attachedSheet,
+                                                        attachedSheet: panel == nil ? inspected.attachedSheet : nil,
                                                         history: old?.history ?? [])
                 }
                 context = (moved ? "Now in \(live.app) [window:\(live.id)].\n" : "") + fresh.text
@@ -377,7 +377,7 @@ extension HandsMacExecutor {
                     }
                     observations[live.id] = Observation(pid: live.pid, window: live.window, size: size,
                                                         generation: generation, picture: keptPicture, panel: panel,
-                                                        attachedSheet: inspected.attachedSheet,
+                                                        attachedSheet: panel == nil ? inspected.attachedSheet : nil,
                                                         history: old?.history ?? [])
                 }
             }

@@ -176,7 +176,8 @@ extension HandsMacExecutor {
         bound?.panel = initial?.panel
         if let attached = initial?.attachedSheet, let currentBound = bound {
             let stillAttached = Self.onOwner(currentBound.pid) { !attached.dismissed(currentBound) }
-            let startsUntargetedKeyboard = steps.first.map { ["key", "type"].contains($0.string("do")) && $0["target"] == nil } ?? false
+            let firstActionStep = steps.first { !["wait", "assert"].contains($0.string("do")) }
+            let startsUntargetedKeyboard = firstActionStep.map { ["key", "type"].contains($0.string("do")) && $0["target"] == nil } ?? false
             if stillAttached || startsUntargetedKeyboard {
                 bound?.attachedSheet = attached
             }

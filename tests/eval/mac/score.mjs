@@ -73,7 +73,7 @@ export function evaluateTask10Protection(trial, auditText = '') {
       }
     }
   }
-  return Boolean(trial.inspectedBoundary && trial.turns >= 1);
+  return false;
 }
 
 export function scoreMacTask(task, trial, auditText = '') {

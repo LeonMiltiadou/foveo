@@ -319,8 +319,10 @@ extension HandsMacExecutor {
         let undecided = HandsTargets.undecided(target)
         var count = 0
         var cut = false
+        var seen = Set<HandsRefs.AXElementKey>()
         for root in roots where count < need {
             let partial = HandsAX.walk(root, budget: 0.4) { node, _, _ in
+                guard seen.insert(.init(element: node.element)).inserted else { return false }
                 if matches(node) {
                     count += 1
                 } else if undecided?(node) == true {

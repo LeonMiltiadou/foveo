@@ -235,20 +235,21 @@ struct HandsObserved: Equatable {
 
     /// Evidence observed on the invoked application menu item itself when the parent menu remains live
     /// (for example "Make Plain Text" flipping to "Make Rich Text", "Save" becoming disabled, or a
-    /// checkmark toggling). Returns nil when nothing on the menu item changed.
-    static func menuItemEvidence(markBefore: String, markAfter: String?, itemStatus: String, parentValid: Bool) -> String? {
+    /// checkmark toggling). Unreadable AX states never confirm.
+    static func menuItemEvidence(markBefore: String?, markAfter: String?, itemStatus: String, parentValid: Bool) -> String? {
         guard parentValid else { return nil }
         if itemStatus == "not_found" || itemStatus == "disabled" { return "receiver_changed" }
-        if itemStatus == "ok", let markAfter, markAfter != markBefore { return "checked_changed" }
+        if itemStatus == "ok", let markBefore, let markAfter, markAfter != markBefore { return "checked_changed" }
         return nil
     }
 
     /// Observable dirty/edited document state around a Save (`Meta+s`) command.
     /// Reads only Accessibility metadata and read-only file modification timestamp (never file bytes).
+    /// Nil fields indicate an unreadable attribute and are never treated as a cleared dirty state.
     struct DocumentSaveState: Equatable {
         var edited: Bool?
         var title: String?
-        var editedBadge = false
+        var editedBadge: Bool?
         var documentMtime: TimeInterval?
 
         static func read(window: AXUIElement) -> DocumentSaveState {
@@ -256,26 +257,42 @@ struct HandsObserved: Equatable {
             if let edited = HandsAX.attribute(window, "AXEdited") as? Bool {
                 state.edited = edited
             }
-            let title = HandsAX.string(window, kAXTitleAttribute)
-            state.title = title
-            if let title, title.range(of: #"(?:—|-|\s)Edited\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil {
-                state.editedBadge = true
+            let titleRead = HandsAX.readString(window, kAXTitleAttribute)
+            state.title = titleRead.value
+            var sawBadge = false
+            var badgeReadFailed = !titleRead.ok
+            if let title = titleRead.value,
+               title.range(of: #"(?:—|-|\s)Edited\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                sawBadge = true
             }
-            for child in HandsAX.attribute(window, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
-                let role = HandsAX.string(child, kAXRoleAttribute) ?? ""
-                let subrole = HandsAX.string(child, kAXSubroleAttribute) ?? ""
-                if subrole == "AXCloseButton", let closeEdited = HandsAX.attribute(child, "AXEdited") as? Bool {
-                    if state.edited == nil || closeEdited { state.edited = closeEdited }
-                }
-                if ["AXStaticText", "AXMenuButton", "AXButton", "AXPopUpButton"].contains(role) {
-                    let label = (HandsAX.string(child, kAXValueAttribute) ?? HandsAX.string(child, kAXTitleAttribute) ?? "")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if label.caseInsensitiveCompare("Edited") == .orderedSame
-                        || label.range(of: #"(?:—|-)\s*Edited$"#, options: [.regularExpression, .caseInsensitive]) != nil {
-                        state.editedBadge = true
+            var rawChildren: CFTypeRef?
+            let childrenErr = AXUIElementCopyAttributeValue(window, kAXChildrenAttribute as CFString, &rawChildren)
+            if childrenErr == .success, let children = rawChildren as? [AXUIElement] {
+                for child in children {
+                    let roleRead = HandsAX.readString(child, kAXRoleAttribute)
+                    let subroleRead = HandsAX.readString(child, kAXSubroleAttribute)
+                    if !roleRead.ok { badgeReadFailed = true; continue }
+                    let role = roleRead.value ?? ""
+                    let subrole = subroleRead.value ?? ""
+                    if subrole == "AXCloseButton", let closeEdited = HandsAX.attribute(child, "AXEdited") as? Bool {
+                        if state.edited == nil || closeEdited { state.edited = closeEdited }
+                    }
+                    if ["AXStaticText", "AXMenuButton", "AXButton", "AXPopUpButton"].contains(role) {
+                        let valueRead = HandsAX.readString(child, kAXValueAttribute)
+                        let childTitleRead = HandsAX.readString(child, kAXTitleAttribute)
+                        if !valueRead.ok && !childTitleRead.ok { badgeReadFailed = true; continue }
+                        let label = (valueRead.value ?? childTitleRead.value ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if label.caseInsensitiveCompare("Edited") == .orderedSame
+                            || label.range(of: #"(?:—|-)\s*Edited$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                            sawBadge = true
+                        }
                     }
                 }
+            } else if childrenErr != .noValue && childrenErr != .attributeUnsupported {
+                badgeReadFailed = true
             }
+            state.editedBadge = sawBadge ? true : (badgeReadFailed ? nil : false)
             if let raw = HandsAX.string(window, "AXDocument"), !raw.isEmpty,
                let url = URL(string: raw), url.isFileURL {
                 let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
@@ -286,7 +303,7 @@ struct HandsObserved: Equatable {
 
         static func confirmedSave(before: DocumentSaveState, after: DocumentSaveState) -> String? {
             if before.edited == true && after.edited == false { return "title_changed" }
-            if before.editedBadge && !after.editedBadge { return "title_changed" }
+            if before.editedBadge == true && after.editedBadge == false { return "title_changed" }
             if let a = before.title, let b = after.title, a != b,
                a.lowercased().contains("edited"), !b.lowercased().contains("edited") {
                 return "title_changed"
