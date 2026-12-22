@@ -398,10 +398,26 @@ if [[ -d "$APP_BUNDLE" ]]; then
   else
     echo "    WARN: Foveo.app launched, but 127.0.0.1:47832/health did not respond within 10s." >&2
   fi
+  EVAL_HELPER_LOCAL=""
+  for candidate in \
+    "$REPO_ROOT/apps/mac/.build/release/foveo-eval-helper" \
+    "$REPO_ROOT/apps/mac/.build/apple/Products/Release/foveo-eval-helper" \
+    "$REPO_ROOT/apps/mac/.build/debug/foveo-eval-helper"; do
+    if [[ -f "$candidate" ]]; then
+      EVAL_HELPER_LOCAL="$candidate"
+      break
+    fi
+  done
+  if [[ -n "$EVAL_HELPER_LOCAL" ]]; then
+    echo "==> Syncing zero-CLT eval helper 'foveo-eval-helper'..."
+    vm_ssh "mkdir -p '$REMOTE_DIR/apps/mac/.build/release'"
+    vm_scp_to "$EVAL_HELPER_LOCAL" "${REMOTE_DIR}/apps/mac/.build/release/foveo-eval-helper"
+    vm_ssh "chmod +x '$REMOTE_DIR/apps/mac/.build/release/foveo-eval-helper' && xattr -dr com.apple.quarantine '$REMOTE_DIR/apps/mac/.build/release/foveo-eval-helper' >/dev/null 2>&1 || true"
+  fi
 elif [[ -d "$REPO_ROOT/apps/mac/.build/release" ]]; then
   RELEASE_REAL="$(cd "$REPO_ROOT/apps/mac/.build/release" && pwd -P)"
   CLEAN_BINS=()
-  for bin in Foveo foveo-mcp foveo-hands-lab; do
+  for bin in Foveo foveo-mcp foveo-hands-lab foveo-eval-helper; do
     if [[ -f "$RELEASE_REAL/$bin" ]]; then
       CLEAN_BINS+=("$bin")
     fi
@@ -463,7 +479,7 @@ RUN_STATUS=0
 echo "==> Running Mac verification mode '$MODE' inside '$CLONE_VM' (app launched: $APP_LAUNCHED)..."
 if [[ "$MODE" == "gauntlet" || "$MODE" == "both" ]]; then
   if [[ -n "$AGENT_CMD" ]]; then
-    vm_ssh "export PATH='${VM_NODE_DIR}':\"\$PATH\"; cd '$REMOTE_DIR' && FOVEO_MAC_EVAL_OUT='$REMOTE_DIR/out' $AGENT_CMD" || RUN_STATUS=$?
+    vm_ssh "export PATH='${VM_NODE_DIR}':\"\$PATH\"; cd '$REMOTE_DIR' && FOVEO_MAC_EVAL_OUT='$REMOTE_DIR/out' FOVEO_EVAL_HELPER_BIN='$REMOTE_DIR/apps/mac/.build/release/foveo-eval-helper' $AGENT_CMD" || RUN_STATUS=$?
   else
     echo "    No --agent-cmd supplied; running Mac gauntlet schema & environment preflight inside VM..."
     vm_ssh "export PATH='${VM_NODE_DIR}':\"\$PATH\"; cd '$REMOTE_DIR' && node tests/eval/mac/verify-schema.mjs" || RUN_STATUS=$?

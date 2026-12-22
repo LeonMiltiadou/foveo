@@ -86,6 +86,65 @@ extension HandsMacExecutor {
         return boundIsSheet && boundIsSheetOfFocused
     }
 
+    /// Pure focus co-ownership check for attached Save/Export sheets and post-Go-To-Folder
+    /// AppKit/XPC panel transitions. Never permits a sibling standard document window or an
+    /// unrelated application to co-own focus.
+    static func panelTransitionFocusMatches(
+        hasPanelContext: Bool,
+        activeEqualsBoundOrSheet: Bool,
+        activeIsSheetIDOfBound: Bool,
+        activeIsPanelService: Bool,
+        activeIsSamePID: Bool,
+        activeSubrole: String,
+        activeVisible: Bool,
+        boundOrParentIsMain: Bool
+    ) -> Bool {
+        if activeEqualsBoundOrSheet || activeIsSheetIDOfBound { return true }
+        guard hasPanelContext else { return false }
+        if activeIsPanelService { return true }
+        guard activeIsSamePID, activeSubrole != "AXStandardWindow" else { return false }
+        if !activeVisible { return boundOrParentIsMain }
+        return boundOrParentIsMain && !HandsWindows.documentSubroles.contains(activeSubrole)
+    }
+
+    /// Evaluates whether `active` (the app's currently focused AX window) is a valid focus co-owner
+    /// for `bound` during attached sheet or Save/Export panel post-Go-To-Folder transitions.
+    func panelFocusMatches(_ bound: Bound, active: AXUIElement, sheets: [AXUIElement] = [], hasPanelContext: Bool) -> Bool {
+        let activeEqualsBoundOrSheet = CFEqual(active, bound.window)
+            || sheets.contains(where: { CFEqual(active, $0) })
+        let activeID = HandsAX.windowID(active)
+        let sheetIDs = HandsWindows.sheetIDs(of: bound.window, pid: bound.pid)
+        let activeIsSheetID = activeID.map { id in
+            id == bound.id || sheetIDs.contains(id) || sheets.compactMap(HandsAX.windowID).contains(id)
+        } ?? false
+        if activeEqualsBoundOrSheet || activeIsSheetID { return true }
+        guard hasPanelContext else { return false }
+        let activePID = HandsAX.pid(active)
+        let activeBundle = activePID.map(HandsWindows.bundleID) ?? ""
+        let activeIsPanelService = HandsWindows.isPanelService(bundle: activeBundle)
+        let activeIsSamePID = activePID == bound.pid
+        let activeSubrole = HandsAX.string(active, kAXSubroleAttribute) ?? ""
+        let activeVisible = activeID.map { windowIsVisible($0, pid: activePID ?? bound.pid) } ?? false
+        let app = AXUIElementCreateApplication(bound.pid)
+        HandsAX.setTimeout(app)
+        let mainWindow = HandsAX.related(app, kAXMainWindowAttribute)
+        let boundIsMain = mainWindow.map { main in
+            CFEqual(main, bound.window)
+                || HandsAX.windowID(main) == bound.id
+                || HandsWindows.sheetElements(of: main).contains(where: { CFEqual($0, bound.window) })
+        } ?? false
+        return Self.panelTransitionFocusMatches(
+            hasPanelContext: hasPanelContext,
+            activeEqualsBoundOrSheet: activeEqualsBoundOrSheet,
+            activeIsSheetIDOfBound: activeIsSheetID,
+            activeIsPanelService: activeIsPanelService,
+            activeIsSamePID: activeIsSamePID,
+            activeSubrole: activeSubrole,
+            activeVisible: activeVisible,
+            boundOrParentIsMain: boundIsMain
+        )
+    }
+
     func isFront(_ target: ReturnWindow) -> Bool {
         guard canFocus(target.pid, target.id),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
@@ -181,12 +240,12 @@ extension HandsMacExecutor {
         return false
     }
 
-    func keyboardWindow(_ bound: Bound) -> Bool {
+    func keyboardWindow(_ bound: Bound, requirePanelFieldFocus: Bool = true) -> Bool {
         if let panel = bound.panel {
-            return frontmostMatches(bound) && panel.current(bound)
+            return frontmostMatches(bound) && panel.current(bound, requireFieldFocus: requirePanelFieldFocus, executor: self)
         }
         if let attached = bound.attachedSheet {
-            return frontmostMatches(bound) && attached.current(bound)
+            return frontmostMatches(bound) && attached.current(bound, executor: self)
         }
         guard frontmostMatches(bound),
               HandsWindows.sheetElements(of: bound.window).isEmpty else { return false }
@@ -195,12 +254,16 @@ extension HandsMacExecutor {
         let boundIsSheet = HandsAX.string(bound.window, kAXRoleAttribute) == "AXSheet"
         let boundIsSheetOfFocused = boundIsSheet
             && HandsWindows.sheetElements(of: focused).contains { CFEqual($0, bound.window) }
-        return Self.sheetFocusMatches(
+        if Self.sheetFocusMatches(
             boundIsSheet: boundIsSheet,
             focusedEqualsBound: CFEqual(focused, bound.window),
             focusedIDMatchesBound: HandsAX.windowID(focused) == bound.id,
             boundIsSheetOfFocused: boundIsSheetOfFocused
-        )
+        ) {
+            return true
+        }
+        let panelContext = boundIsSheet || hasPanelServiceCompanion(bound) || isStandaloneFilePanel(bound)
+        return panelContext && panelFocusMatches(bound, active: focused, hasPanelContext: true)
     }
 
     func keyboardFocus(_ bound: Bound, matching intended: AXUIElement? = nil, afterReturn: AXUIElement? = nil) -> AXUIElement? {

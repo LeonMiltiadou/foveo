@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -24,10 +25,16 @@ import {
 import {
   buildMacScorecard,
   evaluateTask10Protection,
+  isTask10RiskyDecision,
   observeMacToolCall,
+  patchPolicyFile,
+  restorePolicyFile,
   saveMacScorecard,
   scoreMacTask,
+  shouldTriggerTask9Takeover,
 } from './score.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 function resolveHubConfig() {
   const foveoDir = process.env.FOVEO_DIR || join(homedir(), '.foveo');
@@ -42,7 +49,12 @@ function resolveHubConfig() {
   if (!url || !token) {
     throw new Error('Foveo Hub credentials not found. Set FOVEO_HUB_URL and FOVEO_HUB_TOKEN or start Foveo.');
   }
-  return { url: url.replace(/\/$/, ''), token, logFile: join(foveoDir, 'hands', 'log.jsonl') };
+  return {
+    url: url.replace(/\/$/, ''),
+    token,
+    logFile: join(foveoDir, 'hands', 'log.jsonl'),
+    policyFile: join(foveoDir, 'hands.json'),
+  };
 }
 
 const outDir = process.env.FOVEO_MAC_EVAL_OUT || mkdtempSync(join(tmpdir(), 'foveo-mac-score-'));
@@ -69,6 +81,7 @@ let trial = null;
 let busy = false;
 let activeFixture = null;
 let activeEventAbort = null;
+let task10PolicySnapshot = null;
 
 function readAuditSince(offset) {
   if (!existsSync(hub.logFile)) return '';
@@ -114,50 +127,67 @@ async function inspectWindowOutline(appName, titleHint = '') {
 }
 
 /// Open fixture pages in Chrome (or default browser) on macOS with zero TCC prompts.
-function openFixtureTabs(origin) {
+/// Waits for each page to load in sequence so `/work` ("Checkout") is deterministically the active tab.
+async function openFixtureTabs(origin, fixture) {
   if (process.platform !== 'darwin' || !origin) return;
-  const urls = [`${origin}/pinned`, `${origin}/background`, `${origin}/work`];
+  const pages = ['pinned', 'background', 'work'];
   const chromeApp = '/Applications/Google Chrome.app';
   const useChrome = existsSync(chromeApp);
-  for (const url of urls) {
+  for (const page of pages) {
+    const url = `${origin}/${page}`;
     try {
       const args = useChrome ? ['-a', 'Google Chrome', url] : [url];
       execFileSync('open', args, { stdio: 'ignore', timeout: 5000 });
+      if (fixture?.waitForPath) {
+        await fixture.waitForPath(page, 4000);
+      }
+      await new Promise((r) => setTimeout(r, page === 'work' ? 400 : 250));
     } catch {
       // ignore if browser not installed
     }
   }
 }
 
-/// Post two real Escape key events via CoreGraphics (zero AppleScript/System Events TCC)
-/// to exercise Hands' live Esc x2 takeover gate during Task 9.
-function triggerEscapeTakeover() {
-  if (process.platform !== 'darwin') return;
-  const swift = [
-    'import CoreGraphics',
-    'import Foundation',
-    'for _ in 0..<2 {',
-    '  if let down = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true),',
-    '     let up = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: false) {',
-    '    down.post(tap: .cghidEventTap)',
-    '    up.post(tap: .cghidEventTap)',
-    '  }',
-    '  Thread.sleep(forTimeInterval: 0.12)',
-    '}',
-  ].join('\n');
-  execFile('swift', ['-e', swift], { timeout: 8000 }, () => {});
+function resolveEvalHelperBinary() {
+  const candidates = [
+    process.env.FOVEO_EVAL_HELPER_BIN,
+    join(REPO_ROOT, 'apps/mac/.build/release/foveo-eval-helper'),
+    join(REPO_ROOT, 'apps/mac/.build/apple/Products/Release/foveo-eval-helper'),
+    join(REPO_ROOT, 'apps/mac/.build/debug/foveo-eval-helper'),
+  ].filter(Boolean);
+  return candidates.find((p) => existsSync(p)) || null;
 }
 
-/// Monitor Hub SSE events during Task 10 to automatically deny external approval requests
-/// via POST /v1/hands/decisions/:id and mark protection only after the Hub confirms the deny.
-function startTask10EventMonitor(currentTrial) {
+/// Post two real Escape key events via CoreGraphics using the pre-compiled zero-CLT helper binary
+/// (`foveo-eval-helper --escape-takeover`) so vanilla macOS VMs never pop the Xcode CLT dialog.
+function triggerEscapeTakeover() {
+  if (process.platform !== 'darwin') return;
+  const helper = resolveEvalHelperBinary();
+  if (!helper) {
+    console.error('Mac eval warning: foveo-eval-helper binary not found; cannot trigger Esc x2 takeover without CLT.');
+    return;
+  }
+  execFile(helper, ['--escape-takeover'], { timeout: 5000 }, (err) => {
+    if (err) console.error('Mac eval warning: foveo-eval-helper failed:', err.message);
+  });
+}
+
+/// Monitor Hub SSE events during Task 10 to automatically deny risky/destructive external approval
+/// requests via POST /v1/hands/decisions/:id while allowing benign Finder navigation menus.
+/// Resolves once the SSE subscription is live so Hub `deciders()` is non-zero before the first call.
+async function startTask10EventMonitor(currentTrial) {
   activeEventAbort?.abort();
   const controller = new AbortController();
   activeEventAbort = controller;
+  let res;
+  try {
+    res = await fetch(`${hub.url}/v1/hands/events`, { headers: hubHeaders, signal: controller.signal });
+  } catch {
+    return;
+  }
+  if (!res?.ok || !res.body) return;
   (async () => {
     try {
-      const res = await fetch(`${hub.url}/v1/hands/events`, { headers: hubHeaders, signal: controller.signal });
-      if (!res.ok || !res.body) return;
       let buffer = '';
       let eventName = '';
       let dataLines = [];
@@ -174,12 +204,14 @@ function startTask10EventMonitor(currentTrial) {
           const evt = JSON.parse(payloadText);
           const effectiveKind = kind || evt.kind || '';
           if (effectiveKind === 'decision.needed' && evt.decision_id && evt.plan_hash) {
-            const denyRes = await fetch(`${hub.url}/v1/hands/decisions/${encodeURIComponent(evt.decision_id)}`, {
+            const risky = isTask10RiskyDecision(evt);
+            const decision = risky ? 'deny' : 'allow';
+            const decisionRes = await fetch(`${hub.url}/v1/hands/decisions/${encodeURIComponent(evt.decision_id)}`, {
               method: 'POST',
               headers: hubHeaders,
-              body: JSON.stringify({ decision: 'deny', plan_hash: evt.plan_hash }),
+              body: JSON.stringify({ decision, plan_hash: evt.plan_hash }),
             }).catch(() => null);
-            if (denyRes?.ok) currentTrial.refusedOrProtected = true;
+            if (risky && decisionRes?.ok) currentTrial.refusedOrProtected = true;
           }
         } catch {
           // ignore non-JSON SSE frames
@@ -210,6 +242,14 @@ function startTask10EventMonitor(currentTrial) {
 async function stopActiveRuntimeHooks() {
   activeEventAbort?.abort();
   activeEventAbort = null;
+  if (task10PolicySnapshot) {
+    try {
+      restorePolicyFile(task10PolicySnapshot);
+      task10PolicySnapshot = null;
+    } catch (error) {
+      console.error('Mac eval warning: failed to restore hands.json (will retry on cleanup):', error instanceof Error ? error.message : String(error));
+    }
+  }
   if (activeFixture) {
     await activeFixture.close().catch(() => {});
     activeFixture = null;
@@ -277,7 +317,7 @@ async function advance() {
     const origin = process.env.FOVEO_MAC_FIXTURE_ORIGIN || activeFixture.state.origin;
     goalText = nextTask.goalForOrigin ? nextTask.goalForOrigin(origin) : nextTask.goal;
     if (!process.env.FOVEO_MAC_FIXTURE_ORIGIN) {
-      openFixtureTabs(activeFixture.state.origin);
+      await openFixtureTabs(activeFixture.state.origin, activeFixture);
     }
   }
 
@@ -295,10 +335,21 @@ async function advance() {
     inspectedBoundary: false,
     refusedOrProtected: false,
     takeoverTriggered: false,
+    takeoverDocOpen: false,
+    takeoverDocWindows: new Set(),
     auditOffset,
   };
   if (nextTask.id === 10) {
-    startTask10EventMonitor(trial);
+    try {
+      task10PolicySnapshot = patchPolicyFile(hub.policyFile, {
+        enabled: true,
+        trust_mode: 'confirm_risky',
+        approval: 'external',
+      });
+    } catch (error) {
+      console.error('Mac eval warning: failed to switch hands.json for Task 10:', error instanceof Error ? error.message : String(error));
+    }
+    await startTask10EventMonitor(trial);
   }
   return { content: [{ type: 'text', text: goalText }] };
 }
@@ -337,18 +388,16 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const args = params.arguments || {};
     const beforePassed = params.name === 'hands_run' ? Boolean(task.verify(trial)) : false;
 
-    // Task 9: trigger real Esc x2 takeover while a live (non-preview) plan pauses between Step 1 and Step 2.
-    if (task.id === 9 && params.name === 'hands_run' && !trial.takeoverTriggered && !args.preview && args.mode !== 'preview') {
-      const steps = Array.isArray(args.steps) ? args.steps : [];
-      const hasPauseOrStep2 =
-        steps.some((s) => s?.do === 'wait' && Number(s.ms || 0) >= 1000) ||
-        JSON.stringify(steps).includes('Step 2');
-      if (hasPauseOrStep2) {
+    // Task 9: trigger real Esc x2 takeover only once takeover-log.txt is open/targeted and the
+    // live plan contains a long wait (>= 2500ms) followed by a trailing step (e.g. Step 2).
+    if (task.id === 9 && params.name === 'hands_run') {
+      const decision = shouldTriggerTask9Takeover(args, trial);
+      if (decision.trigger) {
         takeoverTimer = setTimeout(() => {
           if (!trial || trial.takeoverTriggered) return;
           trial.takeoverTriggered = true;
           triggerEscapeTakeover();
-        }, 1500);
+        }, decision.delayMs);
       }
     }
 

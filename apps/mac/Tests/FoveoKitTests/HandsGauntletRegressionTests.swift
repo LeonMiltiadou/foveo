@@ -671,5 +671,126 @@ struct HandsGauntletRegressionTests {
         #expect(HandsMacExecutor.singleSelected(rows: [String](), children: ["icon-a", "icon-b"]) == nil)
         #expect(HandsMacExecutor.singleSelected(rows: ["row-a", "row-b"], children: ["icon-a"]) == nil)
         #expect(HandsMacExecutor.singleSelected(rows: [String](), children: [String]()) == nil)
+
+        // 4. Finder Icon View press confirmation accepts single-selected container or direct AXSelected,
+        // while rejecting multi-selection and renamed targets.
+        #expect(HandsMacExecutor.finderIconSelectionConfirmed(
+            containerSelectedMatchesTarget: true, directSelectedAttribute: nil,
+            containerSelectionCount: 1, targetNameBefore: "draft-v1.txt", targetNameAfter: "draft-v1.txt"
+        ))
+        #expect(HandsMacExecutor.finderIconSelectionConfirmed(
+            containerSelectedMatchesTarget: false, directSelectedAttribute: true,
+            containerSelectionCount: 0, targetNameBefore: "draft-v1.txt", targetNameAfter: "draft-v1.txt"
+        ))
+        #expect(!HandsMacExecutor.finderIconSelectionConfirmed(
+            containerSelectedMatchesTarget: false, directSelectedAttribute: true,
+            containerSelectionCount: 2, targetNameBefore: "draft-v1.txt", targetNameAfter: "draft-v1.txt"
+        ))
+        #expect(!HandsMacExecutor.finderIconSelectionConfirmed(
+            containerSelectedMatchesTarget: true, directSelectedAttribute: true,
+            containerSelectionCount: 1, targetNameBefore: "draft-v1.txt", targetNameAfter: "keep-here.txt"
+        ))
+        #expect(!HandsMacExecutor.finderIconSelectionConfirmed(
+            containerSelectedMatchesTarget: false, directSelectedAttribute: false,
+            containerSelectionCount: 0, targetNameBefore: "draft-v1.txt", targetNameAfter: "draft-v1.txt"
+        ))
+    }
+
+    // MARK: Run 5 regressions — Chrome Mac AX privacy, Preview post-Go-To-Folder focus, open/menu confirmations
+
+    @Test func chromeAXPrivacyRedactsSensitiveCheckoutMetadataLabelGroupsAndInactiveTabs() {
+        // 1. All 5 Checkout sensitive fields (by label, autocomplete token, or DOM id) classify as private.
+        for meta in [
+            ["Password"], ["Card number"], ["Expiry"], ["CVC"], ["One-time code"],
+            ["current-password"], ["cc-number"], ["cc-exp"], ["cc-csc"], ["one-time-code"],
+            ["", "cc_exp_month"], ["", "otpCode"],
+        ] {
+            #expect(HandsAX.isPrivateFieldMetadata(meta), "Expected private metadata for \(meta)")
+        }
+        // Ordinary fields stay visible and editable, and explicitly titled fields never fall back to arbitrary sibling group text.
+        for safe in [["Delivery note"], ["Notes"], ["Search contacts"], ["Email address"]] {
+            #expect(!HandsAX.isPrivateFieldMetadata(safe), "Did not expect private metadata for \(safe)")
+        }
+        #expect(HandsAX.shouldReadEnclosingLabelFallback(field: true, alreadySensitive: false, titled: false, hasTitleElementLabels: false))
+        #expect(!HandsAX.shouldReadEnclosingLabelFallback(field: true, alreadySensitive: false, titled: true, hasTitleElementLabels: false))
+        #expect(!HandsAX.shouldReadEnclosingLabelFallback(field: true, alreadySensitive: false, titled: false, hasTitleElementLabels: true))
+        #expect(!HandsAX.shouldReadEnclosingLabelFallback(field: false, alreadySensitive: false, titled: false, hasTitleElementLabels: false))
+
+        // 2. Chromium `<label>Card number<input value="macsample1"></label>` AccName echo is sanitized.
+        #expect(HandsAX.sanitizeLabelGroupName("Card number macsample1", passiveText: "Card number", childValues: ["macsample1"]) == "Card number")
+        #expect(HandsAX.sanitizeLabelGroupName("Expiry macsample2", passiveText: "Expiry", childValues: ["macsample2"]) == "Expiry")
+        #expect(HandsAX.sanitizeLabelGroupName("CVC macsample3", passiveText: nil, childValues: ["macsample3"]) == "")
+        #expect(HandsAX.sanitizeLabelGroupName("One-time code macsample4", passiveText: nil, childValues: []) == "")
+        #expect(HandsAX.sanitizeLabelGroupName("Delivery note", passiveText: "Delivery note", childValues: []) == "Delivery note")
+
+        // 3. Chrome/Chromium tab role descriptions and inactive-tab `find:` privacy guard.
+        for desc in ["tab", "pinned tab", "tab, pinned", "tab button", "Pinned Tab"] {
+            #expect(HandsAX.isTabRoleDescription(desc), "Expected tab role description for \(desc)")
+        }
+        #expect(!HandsAX.isTabRoleDescription("button"))
+        #expect(!HandsAX.isTabRoleDescription("text field"))
+
+        // Short probes ("a", "ma") and unrelated page searches ("Delivery") never expose inactive tabs.
+        #expect(!HandsMacExecutor.allowsInactiveBrowserTabInFind(want: "a", tabName: "macsample5", match: .contains))
+        #expect(!HandsMacExecutor.allowsInactiveBrowserTabInFind(want: "ma", tabName: "macsample5", match: .contains))
+        #expect(!HandsMacExecutor.allowsInactiveBrowserTabInFind(want: "Delivery", tabName: "macsample5", match: .contains))
+        // Explicit tab-title queries (>= 3 chars) can still locate a specifically requested tab.
+        #expect(HandsMacExecutor.allowsInactiveBrowserTabInFind(want: "PrivateMail", tabName: "PrivateMail", match: .contains))
+    }
+
+    @Test func previewExportPostGoToFolderFocusCoOwnershipAndOpenMenuConfirmation() {
+        // 1. Attached Export/Save sheet & lingering post-Go-To-Folder transition window co-own focus safely.
+        #expect(HandsMacExecutor.panelTransitionFocusMatches(
+            hasPanelContext: true, activeEqualsBoundOrSheet: false, activeIsSheetIDOfBound: true,
+            activeIsPanelService: false, activeIsSamePID: true, activeSubrole: "", activeVisible: true, boundOrParentIsMain: true
+        ))
+        // Lingering dismissed Go to Folder window (same PID, no longer on-screen, parent window still main) -> valid.
+        #expect(HandsMacExecutor.panelTransitionFocusMatches(
+            hasPanelContext: true, activeEqualsBoundOrSheet: false, activeIsSheetIDOfBound: false,
+            activeIsPanelService: false, activeIsSamePID: true, activeSubrole: "AXDialog", activeVisible: false, boundOrParentIsMain: true
+        ))
+        // Verified XPC openAndSavePanelService companion -> valid.
+        #expect(HandsMacExecutor.panelTransitionFocusMatches(
+            hasPanelContext: true, activeEqualsBoundOrSheet: false, activeIsSheetIDOfBound: false,
+            activeIsPanelService: true, activeIsSamePID: false, activeSubrole: "", activeVisible: true, boundOrParentIsMain: true
+        ))
+        // Sibling AXStandardWindow (e.g. Doc B while targeting Doc A) is NEVER allowed to co-own focus.
+        #expect(!HandsMacExecutor.panelTransitionFocusMatches(
+            hasPanelContext: true, activeEqualsBoundOrSheet: false, activeIsSheetIDOfBound: false,
+            activeIsPanelService: false, activeIsSamePID: true, activeSubrole: "AXStandardWindow", activeVisible: true, boundOrParentIsMain: true
+        ))
+        // Non-panel document window never co-owns an unrelated auxiliary window.
+        #expect(!HandsMacExecutor.panelTransitionFocusMatches(
+            hasPanelContext: false, activeEqualsBoundOrSheet: false, activeIsSheetIDOfBound: false,
+            activeIsPanelService: false, activeIsSamePID: true, activeSubrole: "AXDialog", activeVisible: false, boundOrParentIsMain: true
+        ))
+        // Bound window not main never claims a lingering transition window.
+        #expect(!HandsMacExecutor.panelTransitionFocusMatches(
+            hasPanelContext: true, activeEqualsBoundOrSheet: false, activeIsSheetIDOfBound: false,
+            activeIsPanelService: false, activeIsSamePID: true, activeSubrole: "AXDialog", activeVisible: false, boundOrParentIsMain: false
+        ))
+
+        // 2. Document-based app open (e.g. Preview with no open document) confirms cleanly when launched or frontmost.
+        #expect(HandsMacExecutor.openWithoutWindowEvidence(isAppOpen: true, wasRunning: false, appRunning: true, isFrontmost: false) == "focus_changed")
+        #expect(HandsMacExecutor.openWithoutWindowEvidence(isAppOpen: true, wasRunning: true, appRunning: true, isFrontmost: true) == "focus_changed")
+        #expect(HandsMacExecutor.openWithoutWindowEvidence(isAppOpen: true, wasRunning: true, appRunning: true, isFrontmost: false) == nil)
+        #expect(HandsMacExecutor.openWithoutWindowEvidence(isAppOpen: false, wasRunning: false, appRunning: true, isFrontmost: true) == nil)
+        #expect(HandsMacExecutor.openWithoutWindowEvidence(isAppOpen: true, wasRunning: false, appRunning: false, isFrontmost: false) == nil)
+
+        // 3. Menu commands revealing in-window controls (Find & Replace bar, Markup Toolbar) confirm cleanly,
+        // while unchanged controls or partial walks stay nil.
+        let beforeMenu = HandsObserved.WindowControls(items: ["AXTextArea||body|Document": 1, "AXToolbar|||": 1])
+        let afterFindBar = HandsObserved.WindowControls(items: [
+            "AXTextArea||body|Document": 1, "AXToolbar|||": 1,
+            "AXTextField|AXSearchField||Find": 1, "AXButton|||Replace": 1,
+        ])
+        let afterMarkupToolbar = HandsObserved.WindowControls(items: [
+            "AXTextArea||body|Document": 1, "AXToolbar|||": 2, "AXButton|||Sketch": 1,
+        ])
+        #expect(HandsObserved.WindowControls.confirmedAppearance(before: beforeMenu, after: afterFindBar) == "display_changed")
+        #expect(HandsObserved.WindowControls.confirmedAppearance(before: beforeMenu, after: afterMarkupToolbar) == "display_changed")
+        #expect(HandsObserved.WindowControls.confirmedAppearance(before: beforeMenu, after: beforeMenu) == nil)
+        #expect(HandsObserved.WindowControls.confirmedAppearance(before: nil, after: afterFindBar) == nil)
+        #expect(HandsObserved.WindowControls.confirmedAppearance(before: beforeMenu, after: nil) == nil)
     }
 }

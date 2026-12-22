@@ -103,7 +103,8 @@ extension HandsMacExecutor {
                        checkApproval: () -> Outcome? = { nil }, approvedButton: ApprovedButton? = nil) -> Outcome {
         guard let frame = node.frame, canPost else { return Outcome(status: "failed", stop: "needs_accessibility") }
         let point = CGPoint(x: frame.midX, y: frame.midY)
-        let flexibleRow = webPauses == nil && approvedButton == nil && ["row", "cell"].contains(node.role)
+        let flexibleRow = webPauses == nil && approvedButton == nil
+            && (["row", "cell"].contains(node.role) || (bound.bundle == "com.apple.finder" && ["img", "group"].contains(node.role)))
         let originalParent = flexibleRow ? HandsAX.parent(node.element) : nil
         var liveNode = node
         var securityBlocker: HandsWindows.Blocker?
@@ -150,6 +151,8 @@ extension HandsMacExecutor {
         guard gate.isRunning, let move = synthetic.move(to: point) else { return Outcome(status: "not_run", interrupted: true) }
         let before = HandsObserved.read(pid: bound.pid, window: bound.window)
         let controlBefore = webPauses == nil ? HandsObserved.ControlState.read(node.element) : nil
+        let finderSelectedBefore = webPauses == nil && bound.bundle == "com.apple.finder"
+            && FinderItem.read(node.element, in: bound)?.selected(in: bound) == true
         func verifyPosition() -> Outcome? {
             let candidate = approvedButton?.current ?? node
             if stillThere(candidate) { return nil }
@@ -197,8 +200,12 @@ extension HandsMacExecutor {
         }
         let gone = webPauses == nil && HandsAX.isGone(liveNode.element)
         let after = HandsObserved.read(pid: bound.pid, window: bound.window)
+        let finderSelectedAfter = webPauses == nil && bound.bundle == "com.apple.finder" && !gone
+            && FinderItem.read(liveNode.element, in: bound)?.selected(in: bound) == true
+        let finderSelectionChanged = !finderSelectedBefore && finderSelectedAfter
         let evidence = gone ? "element_gone"
             : (controlBefore?.change(on: liveNode.element)
+               ?? (finderSelectionChanged ? "selection_changed" : nil)
                ?? HandsObserved.evidence(before: before, after: after, includeFocus: webPauses == nil || node.role != "button"))
         return Outcome.read(evidence, interrupted: !gate.isRunning)
     }

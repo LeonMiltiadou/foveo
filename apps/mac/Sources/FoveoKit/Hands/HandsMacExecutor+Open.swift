@@ -2,6 +2,13 @@ import AppKit
 import ApplicationServices
 
 extension HandsMacExecutor {
+    /// Confirms an app `open` when the target app cleanly launched or became frontmost
+    /// without opening a document window yet (for example Preview with no open document).
+    static func openWithoutWindowEvidence(isAppOpen: Bool, wasRunning: Bool, appRunning: Bool, isFrontmost: Bool) -> String? {
+        guard isAppOpen, appRunning else { return nil }
+        return (!wasRunning || isFrontmost) ? "focus_changed" : nil
+    }
+
     /// http and https only, and never a browser's own pages. The hub checked this; the executor checks again.
     static func openable(_ raw: String) -> Bool {
         guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
@@ -80,6 +87,14 @@ extension HandsMacExecutor {
             stateLock.withLock {
                 openedFresh[window.pid] = app != nil && !wasRunning
                 openedBefore = existing
+            }
+        }
+        if found == nil {
+            let appRunning = pids.contains { NSRunningApplication(processIdentifier: $0)?.isTerminated == false }
+            let isFrontmost = NSWorkspace.shared.frontmostApplication.map { pids.contains($0.processIdentifier) } == true
+            if let evidence = Self.openWithoutWindowEvidence(isAppOpen: app != nil, wasRunning: wasRunning,
+                                                             appRunning: appRunning, isFrontmost: isFrontmost) {
+                return (Outcome(effect: "confirmed", evidence: evidence), .some(nil))
             }
         }
         return (Outcome(effect: found?.confirmed == true ? "confirmed" : "unverified",

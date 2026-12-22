@@ -324,12 +324,20 @@ extension HandsMacExecutor {
             guard Self.selectedRange(element) == initialRange, readyForInput(element, bound) else { return focusFailure(bound) }
             let write = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
             settle.wait(quiet: quiet)
-            let after = (richTextArea && expected != nil) ? settledRichInsert(expected: expected!) : Self.readBack(element)
+            let after: String?
+            if richTextArea {
+                let richTarget = expected ?? ((before ?? "") + text)
+                after = settledRichInsert(expected: richTarget)
+            } else {
+                after = Self.readBack(element)
+            }
             guard readyForInput(element, bound) else { return focusFailure(bound, "Focus changed during the edit. Check the result.") }
             if let expected, matchesInsert(after, expected: expected) { return Outcome.read(after != before ? "value_changed" : nil) }
             if write != .attributeUnsupported || after != before {
-                if expected == nil, let before,
-                   after == before + text || (richTextArea && Self.verifiedRichTextInsert(before: before, after: after, expected: before + text, text: text)) {
+                if expected == nil,
+                   after == (before ?? "") + text || after == text
+                    || (richTextArea && (Self.verifiedRichTextInsert(before: before, after: after, expected: (before ?? "") + text, text: text)
+                                         || Self.verifiedRichTextInsert(before: before, after: after, expected: text, text: text))) {
                     return Outcome.read("value_changed")
                 }
                 return Outcome(status: "failed", stop: "fill_unverified", detail: "Check the edit before continuing. Foveo did not type it a second time.")
