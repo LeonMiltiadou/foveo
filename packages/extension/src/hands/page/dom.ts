@@ -231,6 +231,38 @@ export function fingerprint(el: Element): string {
   return `${roleOf(el) || el.tagName.toLowerCase()}:${hash.toString(16)}`;
 }
 
+/**
+ * Deterministic hash of exposed (non-secure) form control values surrounding `el`.
+ * Never reads secure/password/card/OTP fields. Used after Allow to verify that the
+ * visible form state did not silently mutate while the approval pill was open.
+ */
+export function formStateOf(el: Element): string {
+  const form = ('form' in el && (el as HTMLButtonElement).form) || el.closest('form');
+  if (!form) return '';
+  const parts: string[] = [];
+  for (const node of form.querySelectorAll('input, select, textarea')) {
+    if (isFoveo(node)) continue;
+    const tag = node.tagName;
+    const type = node.getAttribute('type') ?? '';
+    const name = node.getAttribute('name') ?? '';
+    if (isSecure(node)) {
+      parts.push(`${tag}|${type}|${name}|[secure]`);
+      continue;
+    }
+    const val = node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement ? node.value : '';
+    parts.push(`${tag}|${type}|${name}|${checkedOf(node) ?? ''}|${val}`);
+  }
+  const raw = parts.join('\u001f');
+  let h1 = 5381;
+  let h2 = 2166136261;
+  for (let i = 0; i < raw.length; i += 1) {
+    const c = raw.charCodeAt(i);
+    h1 = ((h1 << 5) + h1 + c) >>> 0;
+    h2 = Math.imul(h2 ^ c, 16777619) >>> 0;
+  }
+  return `${h1.toString(16)}:${h2.toString(16)}`;
+}
+
 /** Every element in the composed tree, in document order, skipping Foveo's own UI. */
 export function* walk(root: Element | Document | ShadowRoot, inspectRoot?: (root: ShadowRoot) => void,
                      parents?: WeakMap<Element, Element>): Generator<Element> {

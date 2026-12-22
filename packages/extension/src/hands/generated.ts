@@ -625,7 +625,7 @@ export type Step = PressStep | MenuStep | FillStep | TypeStep | KeyStep | Select
 export type StatusInput = {
   /** Full includes plan steps, binding, evidence, context and the complete policy summary. */
   detail?: "compact" | "full";
-  /** Include off-screen and tucked Mac windows */
+  /** Include inactive browser tabs, other Spaces, and tucked Mac windows */
   include_hidden?: boolean;
 };
 

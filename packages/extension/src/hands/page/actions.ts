@@ -3,7 +3,7 @@
 
 import type { Evidence, Expect, Near, Point, PointTarget, Space, Step, Target } from '../generated';
 import { normalizeText, regexOf, textMatches, withinOf } from '../match';
-import { checkedOf, composedParent, deepActive, fingerprint, isDisabled, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, walk } from './dom';
+import { checkedOf, composedParent, deepActive, fingerprint, formStateOf, isDisabled, isFoveo, isModal, isSecure, isVisible, nameOf, openModals, roleOf, walk } from './dom';
 import { humanSeq, interruptNow, lastHumanAt } from './guard';
 import { describe, register, refText, resolveTarget, valuePreview, type Resolved } from './refs';
 import { bracket, dodgePill, dragTrail, ripple, stepChip } from './ui';
@@ -1301,8 +1301,11 @@ function ownedList(el: Element): Element | undefined {
 }
 
 /** What the service worker needs to classify a resolved target before acting. */
-export function inspect(el: Element): { role: string; name: string; secure: boolean; foveo: boolean; modal: boolean } {
-  return { role: roleOf(el), name: nameOf(el, 200), secure: isSecure(el), foveo: isFoveo(el), modal: isModal(el) };
+export function inspect(el: Element): { role: string; name: string; secure: boolean; foveo: boolean; modal: boolean; fingerprint: string; formState: string } {
+  return {
+    role: roleOf(el), name: nameOf(el, 200), secure: isSecure(el), foveo: isFoveo(el), modal: isModal(el),
+    fingerprint: fingerprint(el), formState: formStateOf(el),
+  };
 }
 
 export function targetOf(step: Step): Target | undefined {

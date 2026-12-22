@@ -1794,6 +1794,8 @@ async function run(command: RunCommand, loop: number): Promise<void> {
       let frameId = 0;
       let localRef: string | undefined;
       let fingerprint: string | undefined;
+      let approvedFormState: string | undefined;
+      let pointerSnapshot: string[] | undefined;
       let name: string | undefined;
       let lateSubmit = false;
       let focusDoc: string | undefined;
@@ -1829,6 +1831,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         frameId = resolved.frameId;
         localRef = resolved.ref;
         fingerprint = resolved.fingerprint;
+        approvedFormState = resolved.formState;
         name = resolved.name;
         if (resolved.foveo) {
           stop = { status: 'stopped', reason: 'foveo_ui' };
@@ -1844,15 +1847,21 @@ async function run(command: RunCommand, loop: number): Promise<void> {
         lateSubmit = !promptless && tierFor(step, resolved) === 'submit' && !active.ask.has(n);
       }
       const promptless = active.approval === 'builtin' && (command.trust_mode ?? 'promptless') === 'promptless';
-      if (!promptless && (step.do === 'click_at' || step.do === 'drag' || step.do === 'stroke') && !lateSubmit && !active.ask.has(n)) {
-        // A point can land on Send or Pay as surely as a ref can: the controls under it are classified too,
-        // and when the page cannot say what is there, the person is asked.
+      const isPointerStep = step.do === 'click_at' || step.do === 'drag' || step.do === 'stroke';
+      if (isPointerStep && ((!promptless && !lateSubmit) || active.ask.has(n))) {
+        // A point can land on Send or Pay as surely as a ref can: classify the controls under it AND
+        // snapshot their identity + exposed form state so mutations during approval are refused.
         const seen = await call(active.tabId, frameId, 'controls', { step }, 1500).catch(() => undefined);
-        const press = { do: 'press', target: { ref: 'g0:e0' } } as Step;
-        const submit = Array.isArray(seen) ? seen.find((control) => tierFor(press, control) === 'submit') : { name: '' };
-        if (submit) {
-          lateSubmit = true;
-          name = submit.name || name;
+        if (Array.isArray(seen)) {
+          pointerSnapshot = seen.map((c) => `${c.fingerprint}|${c.formState}`);
+        }
+        if (!promptless && !lateSubmit && !active.ask.has(n)) {
+          const press = { do: 'press', target: { ref: 'g0:e0' } } as Step;
+          const submit = Array.isArray(seen) ? seen.find((control) => tierFor(press, control) === 'submit') : { name: '' };
+          if (submit) {
+            lateSubmit = true;
+            name = submit.name || name;
+          }
         }
       }
       if (step.do === 'menu' || (step.do === 'open' && step.url === undefined)) {
@@ -1901,6 +1910,40 @@ async function run(command: RunCommand, loop: number): Promise<void> {
             void active.post({ kind: 'step.finished', step: n, do: step.do, status: 'not_run', reason: 'skipped_by_user', ...(answer.note ? { user_note: answer.note } : {}) });
             active.cursor += 1;
             continue;
+          }
+          // After Allow, re-verify control identity AND exposed form state before dispatching!
+          // An in-place button redraw with unchanged identity + form state stays valid for semantic
+          // targets and pointer steps; any silent mutation (e.g. West -> North) stops safely.
+          if (target) {
+            const re = await resolveStep(active.tabId, target);
+            if (!re.ok || re.fingerprint !== fingerprint || re.formState !== approvedFormState) {
+              results[index] = { i: n, status: 'not_run' };
+              stop = {
+                status: 'stopped',
+                reason: !re.ok && 'ref' in target ? re.error : 'target_changed',
+                detail: 'The control or form changed while waiting for approval.',
+              };
+              break;
+            }
+            frameId = re.frameId;
+            localRef = re.ref;
+          } else if (isPointerStep) {
+            const afterSeen = await call(active.tabId, frameId, 'controls', { step }, 1500).catch(() => undefined);
+            const afterSnapshot = Array.isArray(afterSeen) ? afterSeen.map((c) => `${c.fingerprint}|${c.formState}`) : undefined;
+            const matched =
+              afterSnapshot &&
+              pointerSnapshot &&
+              afterSnapshot.length === pointerSnapshot.length &&
+              afterSnapshot.every((v, idx) => v === pointerSnapshot![idx]);
+            if (!matched) {
+              results[index] = { i: n, status: 'not_run' };
+              stop = {
+                status: 'stopped',
+                reason: 'target_changed',
+                detail: 'The control or form under this point changed while waiting for approval.',
+              };
+              break;
+            }
           }
         }
       }
@@ -2199,7 +2242,7 @@ async function run(command: RunCommand, loop: number): Promise<void> {
 }
 
 type Resolution =
-  | { ok: true; frameId: number; ref: string; role: string; name: string; secure: boolean; foveo: boolean; fingerprint: string; opens: boolean }
+  | { ok: true; frameId: number; ref: string; role: string; name: string; secure: boolean; foveo: boolean; fingerprint: string; formState: string; opens: boolean }
   | { ok: false; error: string; candidates?: string[]; near?: Near[] };
 
 /** Near controls a frame offered, with refs that carry the frame. */
@@ -2210,7 +2253,7 @@ async function resolveStep(tabId: number, target: Target): Promise<Resolution> {
   const ask = async (frameId: number) => call(tabId, frameId, 'resolve', { target: local.target });
   const done = (frameId: number, found: Extract<ResolveOut, { ok: true }>) => ({
     ok: true as const, frameId, ref: found.ref, role: found.role, name: found.name, secure: found.secure, foveo: found.foveo,
-    fingerprint: found.fingerprint, opens: found.opens,
+    fingerprint: found.fingerprint, formState: found.formState, opens: found.opens,
   });
   if (local.frameId !== undefined) {
     const found = await ask(local.frameId);

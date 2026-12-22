@@ -339,10 +339,17 @@ try {
   assert.equal(mac.previews.length, 1);
   assert.equal(loopback.previews.length, 0);
   assert.equal(loopback.runs, 0);
-  await loopback.post('event', { kind: 'targets', targets: [{ id: 'tab:7', surface: 'browser', title: 'Shop', origin: ORIGIN, active: true }] });
+  await loopback.post('event', { kind: 'targets', targets: [
+    { id: 'tab:7', surface: 'browser', title: 'Shop', origin: ORIGIN, active: true },
+    { id: 'tab:8', surface: 'browser', title: 'Private Vault', origin: ORIGIN, active: false },
+  ] });
   const status = await api('GET', '/v1/hands/status', tokens.read);
   assert.deepEqual(status.body.targets.map((t) => t.id), ['tab:7']);
+  assert.equal(status.body.surfaces.browser.hidden_tabs, 1);
   assert.deepEqual(status.body.scopes, ['hands:read']);
+  const allTabs = await api('GET', '/v1/hands/status?include_hidden=1', tokens.read);
+  assert.deepEqual(allTabs.body.targets.map((t) => t.id), ['tab:7', 'tab:8']);
+  await loopback.post('event', { kind: 'targets', targets: [{ id: 'tab:7', surface: 'browser', title: 'Shop', origin: ORIGIN, active: true }] });
   const look = await api('POST', '/v1/hands/look', tokens.run, { find: 'Send' });
   assert.equal(look.status, 200);
   assert.match(look.body.outline, /button "Send" \[g4:e3\]/);

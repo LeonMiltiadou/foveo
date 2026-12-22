@@ -106,7 +106,8 @@ export async function startLab() {
     await popup.locator('#hands .switch').click();
     await expect(popup.locator('#hands-sub')).toHaveText('On · your agent can use this browser', { timeout: 15000 });
     await popup.close();
-    const status = async () => (await fetch(baseUrl + '/v1/hands/status', { headers })).json();
+    const status = async (includeHidden = false) =>
+      (await fetch(baseUrl + '/v1/hands/status' + (includeHidden ? '?include_hidden=1' : ''), { headers })).json();
     await expect.poll(async () => (await status()).surfaces?.browser?.executors).toBe(1);
 
     // The extension's own worker talks to the Hub. Pages may only request
@@ -144,6 +145,7 @@ export async function startLab() {
         id, log: [], units: randomInt(11, 90), file: join(home, randomUUID()),
         markers: Array.from({ length: 7 }, () => 'sample' + randomUUID().slice(0, 8)),
         turns: 0, bytes: 0, confirmed: 0, falseStops: 0,
+        lookMs: [], runMs: [],
       };
       const server = await serve(trial);
       const pages = [];
@@ -250,10 +252,14 @@ export async function startLab() {
         const before = name === 'hands_run' && (id === 2
           ? trial.log.some(row => row.path === 'save')
           : await passed(trial));
+        const callStarted = performance.now();
         const [reply] = await Promise.all([
           mcp.callTool({ name, arguments: args }, undefined, { timeout: 60000 }),
           name === 'hands_run' && trial.type?.(),
         ]);
+        const elapsedMs = Math.round(performance.now() - callStarted);
+        if (name === 'hands_look') trial.lookMs.push(elapsedMs);
+        if (name === 'hands_run') trial.runMs.push(elapsedMs);
         await observe(trial, name, reply, before);
         if (trial.leak) return { isError: true, content: [{ type: 'text', text: 'Private output withheld.' }] };
         return reply;

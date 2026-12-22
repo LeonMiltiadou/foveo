@@ -4,7 +4,7 @@
 
 import type { Expect, Near, Step, Target } from '../generated';
 import { act, clearSelection, controlsAt, inspect, opensOf, quietReceiver, pollExpect, type ActArgs } from './actions';
-import { deepActive, fingerprint } from './dom';
+import { deepActive } from './dom';
 import { arm, humanSeq, interruptNow, post, watchPointerMoves } from './guard';
 import { byRef, currentGen, look, masks, watchCapture, rectForRef, refText, resolveTarget, type LookArgs } from './refs';
 import { bracket, setActionHandler, setCapture, setPill, type PillState } from './ui';
@@ -34,7 +34,7 @@ export interface HandsPageApi {
 }
 
 export type ResolveOut =
-  | { ok: true; ref: string; role: string; name: string; fingerprint: string; secure: boolean; foveo: boolean; opens: boolean }
+  | { ok: true; ref: string; role: string; name: string; fingerprint: string; formState: string; secure: boolean; foveo: boolean; opens: boolean }
   | { ok: false; error: string; candidates?: string[]; near?: Near[] };
 
 const api: HandsPageApi = {
@@ -50,8 +50,8 @@ const api: HandsPageApi = {
     }
     const info = inspect(found.el);
     return {
-      ok: true, ref: refText(found.n), role: info.role, name: info.name, fingerprint: fingerprint(found.el),
-      secure: info.secure, foveo: info.foveo, opens: opensOf(found.el),
+      ok: true, ref: refText(found.n), role: info.role, name: info.name, fingerprint: info.fingerprint,
+      formState: info.formState, secure: info.secure, foveo: info.foveo, opens: opensOf(found.el),
     };
   },
   act,
