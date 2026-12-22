@@ -82,23 +82,39 @@ tart clone ghcr.io/cirruslabs/macos-tahoe-vanilla:26.5 foveo-test-base
 # Dry-run configuration check (works on any OS)
 bash scripts/tart-mac-eval.sh --dry-run
 
-# Clone, sync built Foveo + fixtures, run Mac gauntlet + 5s HUD clips, pull artifacts, delete clone
+# Clone, sync built Foveo.app + fixtures, launch Foveo.app, run Mac gauntlet + 5s HUD clips, pull artifacts, delete clone
 FOVEO_TART_BASE=foveo-test-base \
 FOVEO_TART_USER=admin \
+FOVEO_TART_PASSWORD=admin \
 bash scripts/tart-mac-eval.sh --build --mode both --out ./test-results/mac-eval
 ```
+
+### One-time `foveo-test-base` image setup
+
+Before running automated gauntlets against `foveo-test-base`, boot the base image once (`tart run foveo-test-base`) and complete these steps inside the VM, then shut it down cleanly:
+
+1. **Node.js 22+:** install Node 22 (e.g., `brew install node@22` or `brew install node`, ensuring `node` and `npm` are reachable at `/opt/homebrew/bin/node`, `/usr/local/bin/node`, or passed via `FOVEO_TART_NODE_BIN`).
+2. **SSH access:** enable Remote Login (`System Settings -> General -> Sharing -> Remote Login`) and either authorize your SSH key (`FOVEO_TART_SSH_KEY`) or keep password auth (`FOVEO_TART_PASSWORD`, handled via `sshpass` or macOS built-in `expect`).
+3. **Install `Foveo.app` and grant macOS TCC permissions (for real Hands runs):**
+   - Build `Foveo.app` on the host (`cd apps/mac && ./scripts/build.sh`, using a consistent code-signing identity so macOS preserves TCC grants across builds), copy `apps/mac/build/Foveo.app` into the base VM (e.g., `/Applications/Foveo.app`), and launch it once.
+   - **Accessibility:** grant Accessibility to `Foveo.app` in `System Settings -> Privacy & Security -> Accessibility` if testing Mac Hands execution inside the VM (subsequent runs copy the matching signed `Foveo.app` into the disposable clone).
+   - **Screen Recording (`kTCCServiceScreenCapture`):** macOS `tccd` denies `screencapture` when invoked from an SSH session even when Screen Recording is enabled in GUI settings. `scripts/tart-mac-eval.sh` handles this automatically by booting Tart with `--vnc-experimental` and falling back to host-side VNC recording (`scripts/record-vnc-clip.mjs`, requires host `ffmpeg`), or you can force host-side capture directly with `--vnc-clips`.
 
 Configurable environment variables:
 - `FOVEO_TART_BASE` (default: `foveo-test-base`)
 - `FOVEO_TART_USER` (default: `admin`)
-- `FOVEO_TART_PASSWORD` / `FOVEO_TART_SSH_KEY` (SSH auth for the disposable VM)
+- `FOVEO_TART_PASSWORD` / `FOVEO_TART_SSH_KEY` (SSH auth; `FOVEO_TART_PASSWORD` uses `sshpass` or non-interactive `expect` fallback)
 - `FOVEO_TART_CLONE` (default: `foveo-eval-<timestamp>-<pid>`)
 - `FOVEO_TART_MODE` (`gauntlet`, `clips`, or `both`)
 - `FOVEO_TART_OUT` (output directory for scorecards & recordings)
 - `FOVEO_TART_HEADLESS` (`1` for `--no-graphics`, default `0` for real screen capture)
+- `FOVEO_TART_VNC_CLIPS` (`auto`, `1`, or `0`; default `auto` — boots `--vnc-experimental` for clip modes and falls back to host-side VNC capture if guest `screencapture` hits TCC denial)
+- `FOVEO_TART_NODE_BIN` (optional explicit path to `node` inside the VM)
+- `FOVEO_APP_BUNDLE` (path to built `Foveo.app`, default: `apps/mac/build/Foveo.app`; falls back to clean release binaries if absent)
+- `FOVEO_CLIP_SECONDS` (duration in seconds for HUD clips, default: `5`)
 - `FOVEO_TART_AGENT_CMD` (optional blind agent command executed inside the VM against `tests/eval/mac/agent.mjs`)
 
-A `trap cleanup EXIT INT TERM` handler always stops and deletes the temporary Tart clone on exit or error.
+A `trap cleanup EXIT INT TERM` handler always stops and deletes the temporary Tart clone (and local staging temp dir) on exit or error.
 
 ---
 
