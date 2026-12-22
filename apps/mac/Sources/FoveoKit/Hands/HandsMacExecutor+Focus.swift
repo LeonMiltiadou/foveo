@@ -275,7 +275,7 @@ extension HandsMacExecutor {
             // Return can open the editor after the step settles. Only accept a new
             // focused field within the original list's one selected row.
             if let row = afterReturn, owns(intended, in: bound),
-               (Self.finderSelectedItem(from: intended, in: bound)?.item ?? Self.selectedRow(intended)) == row,
+               (Self.finderSelectedItem(from: intended, in: bound)?.item ?? Self.selectedRow(intended)).map({ Self.finderSameItem($0, row) }) == true,
                HandsAX.isInside(focused, row), let field = HandsAX.node(focused),
                field.role == "textbox", field.focused, !field.secure, Self.selectedRange(focused) != nil { return focused }
             guard owns(intended, in: bound), let role = HandsAX.node(intended)?.role,

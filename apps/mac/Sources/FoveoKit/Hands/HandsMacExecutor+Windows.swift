@@ -469,7 +469,7 @@ extension HandsMacExecutor {
     func modalCount(_ bound: Bound) -> Int { Self.onOwner(bound.pid) { modalCountNow(bound) } }
 
     private func modalCountNow(_ bound: Bound) -> Int {
-        let sheets = (HandsAX.attribute(bound.window, "AXSheets") as? [AXUIElement])?.count ?? 0
+        let sheets = HandsWindows.sheetElements(of: bound.window).count
         let app = AXUIElementCreateApplication(bound.pid)
         HandsAX.setTimeout(app)
         let overlays = bound.pid == getpid() ? HandsHUD.activeOverlayWindowIDs() : []

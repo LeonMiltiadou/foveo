@@ -44,24 +44,94 @@ extension HandsMacExecutor {
         return item
     }
 
+    /// True when two Finder AX elements represent the same selectable item (exact match or wrapper/child containment,
+    /// as in Finder Icon View where an icon `AXImage` sits inside a selectable `AXGroup`/`AXLayoutItem`).
+    static func finderSameItem(_ a: AXUIElement, _ b: AXUIElement) -> Bool {
+        CFEqual(a, b) || HandsAX.isInside(a, b) || HandsAX.isInside(b, a)
+    }
+
+    /// True when an AX element is an inline Finder filename editor (`AXTextField` in List/Column View,
+    /// or `AXTextArea` in Icon View where long filenames wrap across lines).
+    static func isFinderRenameEditorRole(_ axRole: String, role: String) -> Bool {
+        ["AXTextField", "AXTextArea"].contains(axRole) && role == "textbox"
+    }
+
+    /// Pure geometry check for Finder's inline rename editor relative to its selected item and container.
+    /// In List/Column View the editor intersects the row; in Icon View the rename box opens directly below
+    /// the icon thumbnail within the icon view container. Unrelated fields (such as toolbar Search) fail.
+    static func finderRenameFrameMatches(editor: CGRect, item: CGRect, container: CGRect?) -> Bool {
+        guard !editor.isEmpty, !item.isEmpty else { return false }
+        if editor.intersects(item) { return true }
+        if let container, !container.isEmpty, !editor.intersects(container.insetBy(dx: -12, dy: -12)) {
+            return false
+        }
+        let verticallyAligned = editor.minY >= item.minY - 8 && editor.minY <= item.maxY + 48
+        let horizontallyAligned = editor.maxX >= item.minX - 80 && editor.minX <= item.maxX + 80
+        return verticallyAligned && horizontallyAligned
+    }
+
+    /// Pure ancestor-lineage check for Finder's inline rename editor. Accepts editors inside the selected
+    /// item/list/window, or detached under `AXApplication` or a non-document floating window (optionally
+    /// wrapped in `AXScrollArea`/`AXGroup` as in Icon View `AXTextArea`). Always rejects toolbars, sheets,
+    /// web areas, menus, and sibling document windows.
+    static func finderRenameLineageAllowed(insideItemOrListOrWindow: Bool,
+                                           ancestorRoles: [(role: String, subrole: String)]) -> Bool {
+        if insideItemOrListOrWindow { return true }
+        for ancestor in ancestorRoles {
+            if ["AXSheet", "AXToolbar", "AXWebArea", "AXMenu", "AXMenuBar"].contains(ancestor.role) {
+                return false
+            }
+            if ancestor.role == "AXApplication" { return true }
+            if ancestor.role == "AXWindow" {
+                return !HandsWindows.documentSubroles.contains(ancestor.subrole)
+            }
+        }
+        return false
+    }
+
+    /// Pure check that Finder's newly opened inline rename editor initially displays the selected item's name
+    /// (with or without its filename extension, preserving meaningful spaces while ignoring an optional
+    /// trailing newline from Icon View `AXTextArea`).
+    static func finderRenameValueMatches(editorValue: String, itemName: String) -> Bool {
+        guard !editorValue.isEmpty, !itemName.isEmpty else { return false }
+        if editorValue == itemName { return true }
+        let normalized = editorValue.trimmingCharacters(in: .newlines)
+        guard !normalized.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        return normalized == itemName
+            || (normalized as NSString).deletingPathExtension == itemName
+            || (itemName as NSString).deletingPathExtension == normalized
+    }
+
     /// Resolves `(list, item)` for a Finder rename/duplicate keyboard step whether focus sits on the
-    /// List/Outline/Browser/Icon-View container, an enclosing ScrollArea, or the selected icon item itself.
+    /// List/Outline/Browser/Icon-View container, an enclosing ScrollArea/Group, or the selected icon item itself.
     static func finderSelectedItem(from target: AXUIElement, in bound: Bound) -> (list: AXUIElement, item: AXUIElement)? {
         guard bound.bundle == "com.apple.finder" else { return nil }
         if let item = finderSingleSelected(in: target) {
             return (target, item)
         }
         let role = HandsAX.string(target, kAXRoleAttribute) ?? ""
-        if role == "AXScrollArea", let children = HandsAX.attribute(target, kAXChildrenAttribute) as? [AXUIElement] {
-            for child in children.prefix(8) {
-                if let item = finderSingleSelected(in: child) {
-                    return (child, item)
+        if ["AXScrollArea", "AXGroup", "AXSplitGroup", "AXWindow"].contains(role) {
+            let targetIsSidebar = HandsAX.node(target).map { isSidebar($0) } ?? false
+            var found: (list: AXUIElement, item: AXUIElement)?
+            HandsAX.walk(target, budget: 0.05, maxNodes: 64) { node, depth, _ in
+                if depth == 0 { return true }
+                if depth > 7 { return false }
+                if !targetIsSidebar, isSidebar(node) { return false }
+                if let item = finderSingleSelected(in: node.element) {
+                    found = (node.element, item)
+                    return false
                 }
+                return ["AXScrollArea", "AXGroup", "AXSplitGroup", "AXLayoutArea", "AXBrowser"].contains(node.axRole)
             }
+            if let found { return found }
         }
-        if finderItemRoles.contains(role), let parent = HandsAX.parent(target),
-           let selected = finderSingleSelected(in: parent), CFEqual(selected, target) {
-            return (parent, target)
+        var current: AXUIElement? = HandsAX.parent(target)
+        for _ in 0..<5 {
+            guard let parent = current else { break }
+            if let selected = finderSingleSelected(in: parent), finderSameItem(selected, target) {
+                return (parent, selected)
+            }
+            current = HandsAX.parent(parent)
         }
         return nil
     }
@@ -186,33 +256,76 @@ extension HandsMacExecutor {
             guard let role = HandsAX.string(active, kAXRoleAttribute), role == "AXWindow",
                   !HandsWindows.documentSubroles.contains(HandsAX.string(active, kAXSubroleAttribute) ?? "") else { return false }
             return HandsAX.related(field, kAXWindowAttribute).map { CFEqual($0, active) } == true
+                || HandsAX.isInside(field, active)
         }
 
         func current(_ bound: Bound) -> Bool {
             guard HandsAX.pid(field) == bound.pid, HandsAX.windowID(bound.window) == bound.id,
                   ownerMatches(bound),
                   HandsWindows.sheetElements(of: bound.window).isEmpty,
-                  HandsAX.focusedElement(pid: bound.pid).map({ CFEqual($0, field) }) == true,
+                  HandsAX.focusedElement(pid: bound.pid).map({
+                      CFEqual($0, field) || HandsMacExecutor.inlineEditor($0).map({ CFEqual($0, field) }) == true
+                  }) == true,
                   HandsAX.belongs(item.list, to: bound.window),
-                  HandsMacExecutor.finderSingleSelected(in: item.list).map({ CFEqual($0, item.row) }) == true,
+                  HandsMacExecutor.finderSingleSelected(in: item.list).map({ HandsMacExecutor.finderSameItem($0, item.row) }) == true,
                   let row = HandsAX.node(item.row)?.frame, let editor = HandsAX.node(field),
-                  editor.axRole == "AXTextField", editor.role == "textbox", !editor.refuses, !editor.secure,
-                  let frame = editor.frame, !frame.isEmpty, frame.intersects(row),
+                  HandsMacExecutor.isFinderRenameEditorRole(editor.axRole, role: editor.role),
+                  !editor.refuses, !editor.secure,
+                  let frame = editor.frame,
+                  HandsMacExecutor.finderRenameFrameMatches(editor: frame, item: row, container: HandsAX.node(item.list)?.frame),
                   HandsMacExecutor.selectedRange(field) != nil else { return false }
-            return HandsAX.isInside(field, item.row) || HandsAX.isInside(field, item.list) ||
-                HandsAX.parent(field).flatMap { HandsAX.string($0, kAXRoleAttribute) } == "AXApplication"
+            let inside = HandsAX.isInside(field, item.row) || HandsAX.isInside(field, item.list)
+                || HandsAX.belongs(field, to: bound.window)
+            var ancestors = [(role: String, subrole: String)]()
+            var cursor = HandsAX.parent(field)
+            for _ in 0..<6 {
+                guard let parent = cursor else { break }
+                let role = HandsAX.string(parent, kAXRoleAttribute) ?? ""
+                let subrole = HandsAX.string(parent, kAXSubroleAttribute) ?? ""
+                if ["AXToolbar", "AXSheet"].contains(role) { return false }
+                ancestors.append((role: role, subrole: subrole))
+                cursor = HandsAX.parent(parent)
+            }
+            return HandsMacExecutor.finderRenameLineageAllowed(insideItemOrListOrWindow: inside, ancestorRoles: ancestors)
         }
     }
 
+    /// Recognizes an already-open Finder inline rename editor (for example after `File > Rename` or
+    /// when Finder Icon View hosts its temporary `AXTextArea` under a floating non-document window)
+    /// only when it strictly matches the single selected item in `bound.window`.
+    private func liveFinderEditor(in bound: Bound) -> FinderEditor? {
+        guard bound.bundle == "com.apple.finder", bound.panel == nil, bound.attachedSheet == nil,
+              HandsWindows.sheetElements(of: bound.window).isEmpty,
+              let rawFocus = HandsAX.focusedElement(pid: bound.pid) else { return nil }
+        let focus = Self.inlineEditor(rawFocus) ?? rawFocus
+        guard let node = HandsAX.node(focus),
+              Self.isFinderRenameEditorRole(node.axRole, role: node.role),
+              !node.refuses, !node.secure, Self.selectedRange(focus) != nil else { return nil }
+        guard let selection = Self.finderSelectedItem(from: bound.window, in: bound),
+              let item = FinderItem.read(selection.item, in: bound) else { return nil }
+        let edit = FinderEditor(item: item, field: focus, keyWindow: HandsAX.focusedWindow(pid: bound.pid))
+        guard edit.current(bound) else { return nil }
+        return edit
+    }
+
     func hasFinderEditor(_ bound: Bound) -> Bool {
-        guard bound.bundle == "com.apple.finder", let editor = stateLock.withLock({ finderEditor }) else { return false }
-        return editor.current(bound)
+        guard bound.bundle == "com.apple.finder" else { return false }
+        if let editor = stateLock.withLock({ finderEditor }) {
+            if editor.current(bound) { return true }
+        }
+        return liveFinderEditor(in: bound) != nil
     }
 
     func isFinderEditor(_ element: AXUIElement, in bound: Bound) -> Bool? {
-        guard bound.bundle == "com.apple.finder", let editor = stateLock.withLock({ finderEditor }),
-              CFEqual(element, editor.field) else { return nil }
-        return editor.current(bound)
+        guard bound.bundle == "com.apple.finder" else { return nil }
+        if let editor = stateLock.withLock({ finderEditor }), CFEqual(element, editor.field) {
+            return editor.current(bound)
+        }
+        if let live = liveFinderEditor(in: bound), CFEqual(element, live.field) {
+            stateLock.withLock { finderEditor = live }
+            return true
+        }
+        return nil
     }
 
     func beginRename(_ item: FinderItem, in bound: Bound) -> Outcome {
@@ -220,16 +333,18 @@ extension HandsMacExecutor {
         repeat {
             guard gate.isRunning, !gate.recentInput,
                   !liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid else { break }
-            if let focus = HandsAX.focusedElement(pid: bound.pid), !CFEqual(focus, item.list) {
-                let edit = FinderEditor(item: item, field: focus, keyWindow: HandsAX.focusedWindow(pid: bound.pid))
-                if edit.current(bound), let value = HandsAX.string(focus, kAXValueAttribute),
-                   !value.isEmpty, value == item.name || (value as NSString).deletingPathExtension == item.name
-                    || (item.name as NSString).deletingPathExtension == value,
-                   gate.isRunning, !gate.recentInput {
-                    stateLock.withLock { finderEditor = edit }
-                    var result = Outcome(effect: "confirmed", evidence: "focus_changed")
-                    result.focus = focus
-                    return result
+            if let rawFocus = HandsAX.focusedElement(pid: bound.pid) {
+                let focus = Self.inlineEditor(rawFocus) ?? rawFocus
+                if !CFEqual(focus, item.list) {
+                    let edit = FinderEditor(item: item, field: focus, keyWindow: HandsAX.focusedWindow(pid: bound.pid))
+                    if edit.current(bound), let value = HandsAX.string(focus, kAXValueAttribute),
+                       Self.finderRenameValueMatches(editorValue: value, itemName: item.name),
+                       gate.isRunning, !gate.recentInput {
+                        stateLock.withLock { finderEditor = edit }
+                        var result = Outcome(effect: "confirmed", evidence: "focus_changed")
+                        result.focus = focus
+                        return result
+                    }
                 }
             }
             Thread.sleep(forTimeInterval: 0.025)
@@ -253,7 +368,7 @@ extension HandsMacExecutor {
     }
 
     static func inlineEditor(_ list: AXUIElement) -> AXUIElement? {
-        guard let row = selectedRow(list) else { return nil }
+        guard let row = selectedRow(list) ?? finderSingleSelected(in: list) else { return nil }
         var editors = [AXUIElement]()
         let partial = HandsAX.walk(row, budget: 0.08, maxNodes: 80, strict: true, includeOffscreen: true) { item, _, _ in
             if item.focused, item.role == "textbox" { editors.append(item.element) }

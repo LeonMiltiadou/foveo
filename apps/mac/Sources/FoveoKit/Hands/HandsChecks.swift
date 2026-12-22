@@ -165,8 +165,48 @@ struct HandsObserved: Equatable {
         case .failed: out.title = nil
         }
         switch read(window, "AXSheets") {
-        case .value(let sheets): out.sheets = (sheets as? [AXUIElement])?.count ?? 0
-        case .none: out.sheets = 0
+        case .value(let sheets):
+            var list = sheets as? [AXUIElement] ?? []
+            switch read(window, kAXChildrenAttribute) {
+            case .value(let children):
+                if let kids = children as? [AXUIElement] {
+                    var childReadFailed = false
+                    for child in kids {
+                        let role = HandsAX.readString(child, kAXRoleAttribute)
+                        if !role.ok { childReadFailed = true; break }
+                        if role.value == "AXSheet", !list.contains(where: { CFEqual($0, child) }) {
+                            list.append(child)
+                        }
+                    }
+                    out.sheets = childReadFailed ? nil : list.count
+                } else {
+                    out.sheets = list.count
+                }
+            case .none:
+                out.sheets = list.count
+            case .failed:
+                out.sheets = nil
+            }
+        case .none:
+            switch read(window, kAXChildrenAttribute) {
+            case .value(let children):
+                if let kids = children as? [AXUIElement] {
+                    var count = 0
+                    var childReadFailed = false
+                    for child in kids {
+                        let role = HandsAX.readString(child, kAXRoleAttribute)
+                        if !role.ok { childReadFailed = true; break }
+                        if role.value == "AXSheet" { count += 1 }
+                    }
+                    out.sheets = childReadFailed ? nil : count
+                } else {
+                    out.sheets = 0
+                }
+            case .none:
+                out.sheets = 0
+            case .failed:
+                out.sheets = nil
+            }
         case .failed: out.sheets = nil
         }
         switch read(app, kAXWindowsAttribute) {
@@ -240,6 +280,26 @@ struct HandsObserved: Equatable {
         guard parentValid else { return nil }
         if itemStatus == "not_found" || itemStatus == "disabled" { return "receiver_changed" }
         if itemStatus == "ok", let markBefore, let markAfter, markAfter != markBefore { return "checked_changed" }
+        return nil
+    }
+
+    /// Evidence that an application menu command (such as File > Export… or File > Save…) opened
+    /// a sheet, modal dialog, or alert window. Unchanged counts and non-modal focus shifts stay nil.
+    static func menuSheetEvidence(sheetCountBefore: Int, sheetCountAfter: Int, hasNewSheetElement: Bool,
+                                  modalCountBefore: Int, modalCountAfter: Int,
+                                  focusedChangedToDialogOrSheet: Bool, newAlertWindowDetected: Bool) -> String? {
+        if hasNewSheetElement || sheetCountAfter > sheetCountBefore { return "sheet_opened" }
+        if modalCountAfter > modalCountBefore { return "sheet_opened" }
+        if focusedChangedToDialogOrSheet || newAlertWindowDetected { return "sheet_opened" }
+        return nil
+    }
+
+    /// Evidence for pressing a Save/Export or Cancel button on an attached Save/Export sheet or panel.
+    /// A nested Replace alert confirms as `sheet_opened`; a verified dismissal confirms as `window_closed`;
+    /// a genuine no-op where the sheet stays open returns nil (unconfirmed).
+    static func saveButtonEvidence(isSaveButton: Bool, openedNestedAlert: Bool, sheetDismissed: Bool) -> String? {
+        if isSaveButton && openedNestedAlert { return "sheet_opened" }
+        if sheetDismissed { return "window_closed" }
         return nil
     }
 
