@@ -330,10 +330,14 @@ async function recordClip(opts) {
     for (let i = 3; i < framebuffer.length; i += 4) framebuffer[i] = 255;
 
     let gotFirstFrame = false;
+    let recordingWidth = 0;
+    let recordingHeight = 0;
+    let readLoopError = null;
     let stopReading = false;
     let updatePending = false;
 
     const readLoop = (async () => {
+      try {
       while (!stopReading) {
         let msgTypeBuf;
         try {
@@ -379,6 +383,9 @@ async function recordClip(opts) {
                 tmp.copy(framebuffer, dstOff, row * rw * 4, (row + 1) * rw * 4);
               }
             } else if (enc === -223) {
+              if (recordingWidth > 0 && (rw !== recordingWidth || rh !== recordingHeight)) {
+                throw new Error(`VNC framebuffer resized during recording (${recordingWidth}x${recordingHeight} -> ${rw}x${rh})`);
+              }
               width = rw;
               height = rh;
               framebuffer = Buffer.alloc(width * height * 4, 0);
@@ -403,19 +410,25 @@ async function recordClip(opts) {
           throw new Error(`Unsupported RFB server message type: ${msgType}`);
         }
       }
+      } catch (err) {
+        if (!stopReading) readLoopError = err;
+      }
     })();
 
     // Request initial full framebuffer
     updatePending = true;
     sendFramebufferUpdateRequest(socket, false, 0, 0, width, height);
     const firstDeadline = Date.now() + 15000;
-    while (!gotFirstFrame && Date.now() < firstDeadline) {
+    while (!gotFirstFrame && !readLoopError && Date.now() < firstDeadline) {
       await new Promise((r) => setTimeout(r, 25));
     }
+    if (readLoopError) throw readLoopError;
     if (!gotFirstFrame) throw new Error('Timed out waiting for initial VNC framebuffer');
 
     const recordWidth = width;
     const recordHeight = height;
+    recordingWidth = recordWidth;
+    recordingHeight = recordHeight;
     const useFfmpeg = hasFfmpeg();
     if (useFfmpeg) {
       ffmpegProc = spawn(
@@ -454,20 +467,20 @@ async function recordClip(opts) {
     let keyframeCopy = null;
 
     for (let f = 0; f < totalFrames; f += 1) {
+      if (readLoopError) throw readLoopError;
       const frameStart = Date.now();
-      if (!updatePending && width === recordWidth && height === recordHeight) {
+      if (!updatePending) {
         updatePending = true;
-        sendFramebufferUpdateRequest(socket, true, 0, 0, width, height);
+        sendFramebufferUpdateRequest(socket, true, 0, 0, recordWidth, recordHeight);
       }
-      if (width === recordWidth && height === recordHeight) {
-        if (ffmpegProc && !ffmpegProc.stdin.destroyed) {
-          if (!ffmpegProc.stdin.write(framebuffer)) {
-            await new Promise((r) => ffmpegProc.stdin.once('drain', r));
-          }
+      const frameSnapshot = Buffer.from(framebuffer);
+      if (ffmpegProc && !ffmpegProc.stdin.destroyed) {
+        if (!ffmpegProc.stdin.write(frameSnapshot)) {
+          await new Promise((r) => ffmpegProc.stdin.once('drain', r));
         }
-        if (f === keyframeIdx) {
-          keyframeCopy = Buffer.from(framebuffer);
-        }
+      }
+      if (f === keyframeIdx) {
+        keyframeCopy = frameSnapshot;
       }
       const sleepMs = Math.max(0, Math.round(intervalMs - (Date.now() - frameStart)));
       if (f + 1 < totalFrames && sleepMs > 0) {
@@ -475,9 +488,11 @@ async function recordClip(opts) {
       }
     }
 
+    if (readLoopError) throw readLoopError;
     stopReading = true;
     socket.destroy();
-    await readLoop.catch(() => {});
+    await readLoop;
+    if (readLoopError) throw readLoopError;
 
     if (ffmpegProc) {
       ffmpegProc.stdin.end();
@@ -495,6 +510,9 @@ async function recordClip(opts) {
     console.log(`==> Saved VNC keyframe: ${pngPath}`);
   } finally {
     if (!socket.destroyed) socket.destroy();
+    if (ffmpegProc && ffmpegProc.exitCode === null) {
+      ffmpegProc.kill('SIGKILL');
+    }
   }
 }
 

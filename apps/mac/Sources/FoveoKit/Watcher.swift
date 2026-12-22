@@ -70,6 +70,8 @@ final class ScreenshotWatcher {
     private(set) var isPrimed = false
     private var scanInFlight = false
     private var scanPending = false
+    /// Test hook called on the main actor whenever an initial listing result arrives.
+    var onPrimeResult: (@MainActor (_ url: URL, _ accepted: Bool) -> Void)?
 
     private let mediaTypes: Set<String> = ["png", "jpg", "jpeg", "heic", "tiff", "tif", "gif", "pdf", "bmp", "mov", "mp4"]
     /// A movie that newly appears is a capture even when its creation date is old. Stills keep the 30-second rule.
@@ -127,6 +129,7 @@ final class ScreenshotWatcher {
     private func watch(_ url: URL) {
         watchGeneration &+= 1
         let generation = watchGeneration
+        let primeStarted = Date()
         folder = url
         known.removeAll()
         isPrimed = false
@@ -140,18 +143,35 @@ final class ScreenshotWatcher {
             let items = listDirectory(url)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self?.finishPriming(url: url, items: items, generation: generation)
+                    self?.finishPriming(url: url, items: items, generation: generation, primeStarted: primeStarted)
                 }
             }
         }
     }
 
-    private func finishPriming(url: URL, items: [Item], generation: UInt64) {
-        guard generation == watchGeneration else { return }
+    private func finishPriming(url: URL, items: [Item], generation: UInt64, primeStarted: Date) {
+        guard generation == watchGeneration else {
+            onPrimeResult?(url, false)
+            return
+        }
         known.removeAll(keepingCapacity: true)
-        for item in items { known[item.url] = item.modified }
+        var arrivedDuringPrime: [Item] = []
+        for item in items {
+            let ext = item.url.pathExtension.lowercased()
+            let arrivedAfterStart = item.created > primeStarted
+                || (Self.movieExtensions.contains(ext) && item.modified > primeStarted)
+            if arrivedAfterStart {
+                arrivedDuringPrime.append(item)
+            } else {
+                known[item.url] = item.modified
+            }
+        }
         isPrimed = true
+        onPrimeResult?(url, true)
         Log.library.notice("watch.start path=\(url.path, privacy: .public) existing=\(self.known.count)")
+        if !arrivedDuringPrime.isEmpty {
+            process(items: arrivedDuringPrime, now: Date())
+        }
         if scanPending {
             scanPending = false
             scheduleScan()
@@ -196,21 +216,22 @@ final class ScreenshotWatcher {
         scanInFlight = true
         let generation = watchGeneration
         let url = folder
+        let scanStarted = Date()
         let listDirectory = self.listDirectory
         listQueue.async { [weak self] in
             let items = listDirectory(url)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self?.finishScan(items: items, generation: generation)
+                    self?.finishScan(items: items, generation: generation, now: scanStarted)
                 }
             }
         }
     }
 
-    private func finishScan(items: [Item], generation: UInt64) {
+    private func finishScan(items: [Item], generation: UInt64, now: Date) {
         guard generation == watchGeneration else { return }
         scanInFlight = false
-        process(items: items, now: Date())
+        process(items: items, now: now)
         if scanPending {
             scanPending = false
             scheduleScan()

@@ -92,19 +92,27 @@ import Testing
         #expect(inbox.isRunning)
         #expect(handsService.hub != nil)
 
-        // Release the simulated TCC prompt stall and verify priming completes cleanly with no duplicates.
+        // Create a recording while initial enumeration is still blocked (simulating a capture taken during TCC wait).
+        let duringPrimeMovie = try folder.file("Screen Recording during-tcc.mov", created: now.addingTimeInterval(-120))
+
+        // Release the simulated TCC prompt stall and verify priming completes cleanly:
+        // pre-existing movie stays unimported, while the recording created during priming is preserved.
         release.signal()
         let primeDeadline = Date().addingTimeInterval(3)
         while !watcher.isPrimed, Date() < primeDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(watcher.isPrimed)
-        #expect(store.shots.isEmpty, "existing movie stays unimported once initial listing finishes")
+        #expect(
+            store.shots.map { $0.url.standardizedFileURL } == [duringPrimeMovie.standardizedFileURL],
+            "a recording arriving during initial enumeration is preserved while pre-existing files stay unimported"
+        )
 
         let freshMovie = try folder.file("Screen Recording after-tcc.mov", created: now.addingTimeInterval(-120))
         watcher.scan(now: now)
         let added = store.shots.map { $0.url.standardizedFileURL }
-        #expect(added == [freshMovie.standardizedFileURL], "only the post-prime recording is added, once")
+        #expect(Set(added) == Set([duringPrimeMovie.standardizedFileURL, freshMovie.standardizedFileURL]))
+        #expect(added.count == 2, "each recording is imported exactly once")
         #expect(!added.contains(already.standardizedFileURL))
     }
 
@@ -149,9 +157,20 @@ import Testing
         #expect(watcher.isPrimed, "switching to folder B must prime immediately without waiting on stalled folder A")
         #expect(watcher.folder.standardizedFileURL == folderB.url.standardizedFileURL)
 
-        // Release stale folder A listing and ensure it does not clobber folder B's known snapshot.
+        var staleRejected = false
+        watcher.onPrimeResult = { url, accepted in
+            if url.standardizedFileURL == folderAURL, !accepted {
+                staleRejected = true
+            }
+        }
+
+        // Release stale folder A listing and wait deterministically until finishPriming rejects it.
         releaseA.signal()
-        try await Task.sleep(for: .milliseconds(100))
+        let staleDeadline = Date().addingTimeInterval(3)
+        while !staleRejected, Date() < staleDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(staleRejected, "stale folder A listing must reach finishPriming and be rejected")
         watcher.scan(now: Date())
         let added = Set(store.shots.map { $0.url.standardizedFileURL })
         #expect(!added.contains(existingB.standardizedFileURL), "stale folder A completion must not reset folder B snapshot")

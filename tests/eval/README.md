@@ -95,9 +95,10 @@ Before running automated gauntlets against `foveo-test-base`, boot the base imag
 
 1. **Node.js 22+:** install Node 22 (e.g., `brew install node@22` or `brew install node`, ensuring `node` and `npm` are reachable at `/opt/homebrew/bin/node`, `/usr/local/bin/node`, or passed via `FOVEO_TART_NODE_BIN`).
 2. **SSH access:** enable Remote Login (`System Settings -> General -> Sharing -> Remote Login`) and either authorize your SSH key (`FOVEO_TART_SSH_KEY`) or keep password auth (`FOVEO_TART_PASSWORD`, handled via `sshpass` or macOS built-in `expect`).
-3. **macOS TCC permissions (for real Hands runs):**
-   - **Accessibility:** grant Accessibility to `Foveo.app` in `System Settings -> Privacy & Security -> Accessibility` if testing Mac Hands execution inside the VM.
-   - **Screen Recording (`kTCCServiceScreenCapture`):** macOS `tccd` denies `screencapture` when invoked from an SSH session even when Screen Recording is enabled in GUI settings. `scripts/tart-mac-eval.sh` handles this automatically by booting Tart with `--vnc-experimental` and falling back to host-side VNC recording (`scripts/record-vnc-clip.mjs`), or you can force host-side capture directly with `--vnc-clips`.
+3. **Install `Foveo.app` and grant macOS TCC permissions (for real Hands runs):**
+   - Build `Foveo.app` on the host (`cd apps/mac && ./scripts/build.sh`, using a consistent code-signing identity so macOS preserves TCC grants across builds), copy `apps/mac/build/Foveo.app` into the base VM (e.g., `/Applications/Foveo.app`), and launch it once.
+   - **Accessibility:** grant Accessibility to `Foveo.app` in `System Settings -> Privacy & Security -> Accessibility` if testing Mac Hands execution inside the VM (subsequent runs copy the matching signed `Foveo.app` into the disposable clone).
+   - **Screen Recording (`kTCCServiceScreenCapture`):** macOS `tccd` denies `screencapture` when invoked from an SSH session even when Screen Recording is enabled in GUI settings. `scripts/tart-mac-eval.sh` handles this automatically by booting Tart with `--vnc-experimental` and falling back to host-side VNC recording (`scripts/record-vnc-clip.mjs`, requires host `ffmpeg`), or you can force host-side capture directly with `--vnc-clips`.
 
 Configurable environment variables:
 - `FOVEO_TART_BASE` (default: `foveo-test-base`)

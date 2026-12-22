@@ -93,6 +93,11 @@ case "$VNC_CLIPS" in
   *) echo "Invalid FOVEO_TART_VNC_CLIPS '$VNC_CLIPS' (expected auto, 1, or 0)" >&2; exit 2 ;;
 esac
 
+if [[ "$HEADLESS" == "1" && "$VNC_CLIPS" == "1" ]]; then
+  echo "ERROR: --headless (--no-graphics) cannot be combined with --vnc-clips (Tart --vnc-experimental already runs without a host UI window while keeping a virtual display for VNC capture)." >&2
+  exit 2
+fi
+
 USE_VNC_BOOT=0
 if [[ "$HEADLESS" == "0" ]]; then
   if [[ "$VNC_CLIPS" == "1" ]]; then
@@ -402,6 +407,9 @@ elif [[ -d "$REPO_ROOT/apps/mac/.build/release" ]]; then
     fi
   done
   if [[ ${#CLEAN_BINS[@]} -gt 0 ]]; then
+    if [[ -d "$RELEASE_REAL/Sparkle.framework" ]]; then
+      CLEAN_BINS+=(Sparkle.framework)
+    fi
     echo "==> Foveo.app not found at '$APP_BUNDLE'; syncing clean release binaries (${CLEAN_BINS[*]})..."
     BINS_TGZ="${WORK_TMP}/release-bins.tgz"
     tar -C "$RELEASE_REAL" -czf "$BINS_TGZ" "${CLEAN_BINS[@]}"
@@ -436,11 +444,19 @@ record_vnc_clips_host() {
     echo "ERROR: Host 'node' is required for scripts/record-vnc-clip.mjs." >&2
     return 1
   fi
+  if ! command -v ffmpeg >/dev/null 2>&1; then
+    echo "ERROR: Host 'ffmpeg' is required to encode host-side VNC video clips (install with: brew install ffmpeg)." >&2
+    return 1
+  fi
   echo "==> Recording ${CLIP_SECONDS}s Retina clip host-side via Tart --vnc-experimental..."
   FOVEO_VNC_URL="$VNC_URL" node "$REPO_ROOT/scripts/record-vnc-clip.mjs" \
     --out "$clips_out" \
     --seconds "$CLIP_SECONDS" \
     --name mac-live-hud
+  if [[ ! -s "${clips_out}/mac-live-hud.mp4" ]]; then
+    echo "ERROR: Host-side VNC clip recording did not produce a non-empty '${clips_out}/mac-live-hud.mp4'." >&2
+    return 1
+  fi
 }
 
 RUN_STATUS=0
@@ -476,7 +492,12 @@ if [[ "$MODE" == "clips" || "$MODE" == "both" ]]; then
 fi
 
 echo "==> Pulling results back to '$OUT_DIR'..."
-if vm_ssh "ls -A '$REMOTE_DIR/out' 2>/dev/null | grep -q ."; then
+OUT_ENTRIES=""
+if ! OUT_ENTRIES="$(vm_ssh "ls -A '$REMOTE_DIR/out'" | tr -d '\r')"; then
+  echo "ERROR: Failed to inspect remote output directory in VM '$CLONE_VM'." >&2
+  exit 1
+fi
+if [[ -n "$OUT_ENTRIES" ]]; then
   if ! vm_scp_from "${REMOTE_DIR}/out/." "$OUT_DIR/"; then
     echo "ERROR: Failed to retrieve artifacts from VM '$CLONE_VM'." >&2
     exit 1
