@@ -255,9 +255,18 @@ extension HandsMacExecutor {
 
         func dismissed(_ bound: Bound) -> Bool {
             if isChildWindow {
-                return HandsAX.isGone(sheet) || windowID.flatMap { HandsWindows.presence($0, pid: bound.pid) } == false
+                if HandsAX.isGone(sheet) { return true }
+                if let windowID, HandsWindows.presence(windowID, pid: bound.pid) == false { return true }
+                if let windowID, !HandsWindows.list().contains(where: { $0.id == windowID && $0.pid == bound.pid && $0.onScreen }) {
+                    return true
+                }
+                return false
             }
-            return HandsAX.windowID(bound.window) == bound.id && HandsWindows.sheetElements(of: bound.window).isEmpty && HandsAX.isGone(sheet)
+            guard HandsAX.windowID(bound.window) == bound.id,
+                  let children = HandsAX.attribute(bound.window, kAXChildrenAttribute) as? [AXUIElement],
+                  !children.contains(where: { CFEqual($0, sheet) }),
+                  HandsWindows.sheetElements(of: bound.window).isEmpty else { return false }
+            return true
         }
 
         func owns(_ element: AXUIElement, in bound: Bound) -> Bool {

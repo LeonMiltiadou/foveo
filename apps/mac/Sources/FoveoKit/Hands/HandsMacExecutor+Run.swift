@@ -174,7 +174,13 @@ extension HandsMacExecutor {
         // If that sheet disappeared or stopped responding, do not redirect
         // untargeted input into the document. A fresh semantic look can rebind.
         bound?.panel = initial?.panel
-        bound?.attachedSheet = initial?.attachedSheet
+        if let attached = initial?.attachedSheet, let currentBound = bound {
+            let stillAttached = Self.onOwner(currentBound.pid) { !attached.dismissed(currentBound) }
+            let startsUntargetedKeyboard = steps.first.map { ["key", "type"].contains($0.string("do")) && $0["target"] == nil } ?? false
+            if stillAttached || startsUntargetedKeyboard {
+                bound?.attachedSheet = attached
+            }
+        }
         var layout = bound.flatMap { initial?.size ?? approvedSize ?? windowFrame($0)?.size }
         var planImage = initial?.picture?.map
         func resized(_ window: Bound) -> Bool {
