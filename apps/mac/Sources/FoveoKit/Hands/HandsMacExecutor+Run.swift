@@ -962,14 +962,21 @@ extension HandsMacExecutor {
                         activeID != focusedWindowBeforeStep, activeID != attachedBeforeStep?.windowID {
                         return activeID
                     }
-                    if let before = alertIDsBeforeStep,
-                       let found = HandsWindows.newAlertWindow(
-                           pid: current.pid, boundID: current.id,
-                           beforeAppIDs: before.app, beforePanelServiceIDs: before.panelService,
-                           rows: rowsNow
-                       ),
-                       found.id != sheetID, found.id != attachedBeforeStep?.windowID {
-                        return found.id
+                    if let before = alertIDsBeforeStep {
+                        let alertHostFrame: CGRect? = Self.onOwner(current.pid) {
+                            if let panel = current.panel { return HandsAX.node(panel.sheet)?.frame ?? windowFrame(current) }
+                            if let attached = current.attachedSheet { return HandsAX.node(attached.sheet)?.frame ?? windowFrame(current) }
+                            if hasPanelServiceCompanion(current) || isStandaloneFilePanel(current) { return windowFrame(current) }
+                            return nil
+                        }
+                        if let found = HandsWindows.newAlertWindow(
+                            pid: current.pid, boundID: current.id,
+                            beforeAppIDs: before.app, beforePanelServiceIDs: before.panelService,
+                            rows: rowsNow, panelFrame: alertHostFrame
+                        ),
+                           found.id != sheetID, found.id != attachedBeforeStep?.windowID {
+                            return found.id
+                        }
                     }
                     return nil
                 }()

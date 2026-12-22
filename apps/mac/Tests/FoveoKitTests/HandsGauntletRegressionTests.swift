@@ -427,27 +427,41 @@ struct HandsGauntletRegressionTests {
         #expect(beforeIDs.app == [100])
         #expect(beforeIDs.panelService == [101])
 
+        let panelFrame = CGRect(x: 100, y: 100, width: 600, height: 400)
         // 1. Host-owned modal Replace alert (e.g. window:184 at modal layer 8) is detected immediately.
         let hostAlertRows = [
             row(184, pid: Int(hostPid), app: "Preview", title: "", layer: 8, bounds: CGRect(x: 340, y: 260, width: 420, height: 180)),
         ] + beforeRows
         let detectedHost = HandsWindows.newAlertWindow(
             pid: hostPid, boundID: 100, beforeAppIDs: beforeIDs.app, beforePanelServiceIDs: beforeIDs.panelService,
-            rows: hostAlertRows, bundleOf: bundleLookup
+            rows: hostAlertRows, panelFrame: panelFrame, bundleOf: bundleLookup
         )
         #expect(detectedHost?.id == 184 && detectedHost?.pid == hostPid)
         let modalInfo = HandsWindows.modalInfo(id: 184, in: hostAlertRows)
         #expect(modalInfo?.id == 184 && modalInfo?.pid == hostPid)
 
-        // 2. XPC openAndSavePanelService Replace alert (e.g. window:199) is also detected.
+        // 2. XPC openAndSavePanelService Replace alert overlapping the current panel (e.g. window:199) is detected.
         let xpcAlertRows = [
             row(199, pid: Int(xpcPid), app: "Open and Save Panel Service", title: "", layer: 8, bounds: CGRect(x: 340, y: 260, width: 420, height: 180)),
         ] + beforeRows
         let detectedXPC = HandsWindows.newAlertWindow(
             pid: hostPid, boundID: 100, beforeAppIDs: beforeIDs.app, beforePanelServiceIDs: beforeIDs.panelService,
-            rows: xpcAlertRows, bundleOf: bundleLookup
+            rows: xpcAlertRows, panelFrame: panelFrame, bundleOf: bundleLookup
         )
         #expect(detectedXPC?.id == 199 && detectedXPC?.pid == xpcPid)
+
+        // 2b. An unrelated XPC service alert far from this panel (or with no active panel) is NEVER adopted.
+        let distantXPCAlertRows = [
+            row(205, pid: Int(xpcPid), app: "Open and Save Panel Service", title: "", layer: 8, bounds: CGRect(x: 1600, y: 900, width: 420, height: 180)),
+        ] + beforeRows
+        #expect(HandsWindows.newAlertWindow(
+            pid: hostPid, boundID: 100, beforeAppIDs: beforeIDs.app, beforePanelServiceIDs: beforeIDs.panelService,
+            rows: distantXPCAlertRows, panelFrame: panelFrame, bundleOf: bundleLookup
+        ) == nil)
+        #expect(HandsWindows.newAlertWindow(
+            pid: hostPid, boundID: 100, beforeAppIDs: beforeIDs.app, beforePanelServiceIDs: beforeIDs.panelService,
+            rows: xpcAlertRows, panelFrame: nil, bundleOf: bundleLookup
+        ) == nil)
 
         // 3. Helper accessory views and unrelated apps never falsely trigger alert detection.
         let noiseRows = [
@@ -456,7 +470,7 @@ struct HandsGauntletRegressionTests {
         ] + beforeRows
         #expect(HandsWindows.newAlertWindow(
             pid: hostPid, boundID: 100, beforeAppIDs: beforeIDs.app, beforePanelServiceIDs: beforeIDs.panelService,
-            rows: noiseRows, bundleOf: bundleLookup
+            rows: noiseRows, panelFrame: panelFrame, bundleOf: bundleLookup
         ) == nil)
     }
 
@@ -464,7 +478,9 @@ struct HandsGauntletRegressionTests {
         // Where:/directory popups match while Format/Encoding/Sort/View popups are excluded.
         #expect(HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "Where:", identifier: "", said: "Where:", titleLabel: nil))
         #expect(HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "inbox", identifier: "NSNavDirectoryPopup", said: "", titleLabel: nil))
+        #expect(HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "View", identifier: "NSNavDirectoryPopup", said: "", titleLabel: nil))
         #expect(HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "t", identifier: "", said: "", titleLabel: "Where:"))
+        #expect(HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "Format", identifier: "", said: "", titleLabel: "Where:"))
         #expect(!HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "PNG", identifier: "", said: "Format:", titleLabel: "Format:"))
         #expect(!HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "Unicode (UTF-8)", identifier: "", said: "Plain Text Encoding", titleLabel: nil))
         #expect(!HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "Name", identifier: "", said: "Sort by", titleLabel: nil))
@@ -570,18 +586,25 @@ struct HandsGauntletRegressionTests {
             completedCleanly: true, interrupted: false, targetVerifiedFocused: true, isNonAXCanvas: true
         ) == "display_changed")
 
-        // 3. Verified-focus non-AX canvas confirms cleanly when Screen Recording is unavailable; interrupted,
-        // occluded, non-canvas, or Screen-Recording-verified no-op strokes stay unconfirmed.
+        // 3. Verified-focus non-AX canvas confirms cleanly when Screen Recording is off; capture failures
+        // when Screen Recording is on, interrupted/occluded strokes, and zero-pixel-diff strokes stay unconfirmed.
         #expect(HandsObserved.isNonAXCanvas(axRole: "AXImage", role: "img", readable: true, inMenu: false))
         #expect(HandsObserved.isNonAXCanvas(axRole: "AXGroup", role: "group", readable: true, inMenu: false))
         #expect(!HandsObserved.isNonAXCanvas(axRole: "AXButton", role: "button", readable: true, inMenu: false))
         #expect(!HandsObserved.isNonAXCanvas(axRole: "AXImage", role: "img", readable: true, inMenu: true))
         #expect(HandsObserved.strokeEvidence(
             pointerEvidence: nil, dirtyBefore: dirty, dirtyAfter: dirty, pixelsChanged: nil,
+            screenRecordingAvailable: false,
             completedCleanly: true, interrupted: false, targetVerifiedFocused: true, isNonAXCanvas: true
         ) == "display_changed")
         #expect(HandsObserved.strokeEvidence(
-            pointerEvidence: nil, dirtyBefore: dirty, dirtyAfter: dirty, pixelsChanged: false,
+            pointerEvidence: nil, dirtyBefore: dirty, dirtyAfter: dirty, pixelsChanged: nil,
+            screenRecordingAvailable: true,
+            completedCleanly: true, interrupted: false, targetVerifiedFocused: true, isNonAXCanvas: true
+        ) == nil)
+        #expect(HandsObserved.strokeEvidence(
+            pointerEvidence: nil, dirtyBefore: clean, dirtyAfter: dirty, pixelsChanged: false,
+            screenRecordingAvailable: true,
             completedCleanly: true, interrupted: false, targetVerifiedFocused: true, isNonAXCanvas: true
         ) == nil)
         #expect(HandsObserved.strokeEvidence(
@@ -620,6 +643,10 @@ struct HandsGauntletRegressionTests {
         #expect(!HandsMacExecutor.verifiedRichTextInsert(before: "", after: "Weekly Groceries\nMilk\nEggs\n", expected: fourLines, text: fourLines))
         #expect(!HandsMacExecutor.verifiedRichTextInsert(before: "", after: "Weekly Groceris\nMilk\nEggs\nBread\n", expected: fourLines, text: fourLines))
         #expect(!HandsMacExecutor.verifiedRichTextInsert(before: fourLines, after: fourLines, expected: fourLines + "\nMore", text: "\nMore"))
+        // Semantic joiners (ZWJ/ZWNJ) and requested leading/trailing newlines are strictly preserved.
+        #expect(!HandsMacExecutor.verifiedRichTextInsert(before: "", after: "👩💻", expected: "👩‍💻", text: "👩‍💻"))
+        #expect(HandsMacExecutor.verifiedRichTextInsert(before: "", after: "👩‍💻\n", expected: "👩‍💻", text: "👩‍💻"))
+        #expect(!HandsMacExecutor.verifiedRichTextInsert(before: "", after: "Body", expected: "\nBody", text: "\nBody"))
 
         // 2. Apple Notes "New Note" press confirms when title, note count, selection, focus, or body updates.
         let beforeNotes = HandsObserved.NotesState(

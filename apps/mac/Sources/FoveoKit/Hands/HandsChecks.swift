@@ -392,24 +392,26 @@ struct HandsObserved: Equatable {
 
     /// Confirmation evidence for a `stroke` gesture on graphical canvases (such as Preview Markup):
     /// 1. Explicit AX evidence (`pointerEvidence`: created shape, opened sheet, etc.)
-    /// 2. Document dirty/edited state transition (`AXEdited` / titlebar "Edited" badge)
-    /// 3. Canvas pixel diff when Screen Recording is available (`pixelsChanged == true`)
-    /// 4. Honest canvas stroke confirmation when Screen Recording is unavailable (`pixelsChanged == nil`),
+    /// 2. Measured zero-pixel-diff guard (`pixelsChanged == false` always stays unconfirmed)
+    /// 3. Document dirty/edited state transition (`AXEdited` / titlebar "Edited" badge)
+    /// 4. Canvas pixel diff when Screen Recording is available (`pixelsChanged == true`)
+    /// 5. Honest canvas stroke confirmation when Screen Recording is off (`!screenRecordingAvailable`),
     ///    the full pointer down->drag->up completed cleanly without interruption or occlusion, and the
     ///    bound window is verified focused on a non-AX graphical canvas.
-    /// Interrupted, occluded, failed, or Screen-Recording-verified no-op strokes (`pixelsChanged == false`) stay unconfirmed.
+    /// Interrupted, occluded, failed, capture-failed, or zero-pixel-diff strokes stay unconfirmed.
     static func strokeEvidence(pointerEvidence: String?, dirtyBefore: DocumentSaveState?, dirtyAfter: DocumentSaveState?,
-                               pixelsChanged: Bool?, completedCleanly: Bool, interrupted: Bool,
+                               pixelsChanged: Bool?, screenRecordingAvailable: Bool = false,
+                               completedCleanly: Bool, interrupted: Bool,
                                targetVerifiedFocused: Bool, isNonAXCanvas: Bool) -> String? {
         guard completedCleanly, !interrupted else { return nil }
         if let pointerEvidence { return pointerEvidence }
+        if pixelsChanged == false { return nil }
         if let dirtyBefore, let dirtyAfter,
            let dirty = DocumentSaveState.confirmedDirty(before: dirtyBefore, after: dirtyAfter) {
             return dirty
         }
         if pixelsChanged == true { return "display_changed" }
-        if pixelsChanged == false { return nil }
-        if targetVerifiedFocused, isNonAXCanvas { return "display_changed" }
+        if !screenRecordingAvailable, targetVerifiedFocused, isNonAXCanvas { return "display_changed" }
         return nil
     }
 

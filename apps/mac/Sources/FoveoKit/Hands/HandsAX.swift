@@ -964,8 +964,10 @@ enum HandsWindows {
 
     /// Pure lookup for a newly spawned child modal/alert window (e.g. a Save/Export "already exists.
     /// Do you want to replace it?" alert owned by the host app or XPC `openAndSavePanelService`).
+    /// Service alerts require `panelFrame` overlap so an unrelated app's panel service window is never adopted.
     static func newAlertWindow(pid: pid_t, boundID: CGWindowID, beforeAppIDs: Set<CGWindowID>,
                                beforePanelServiceIDs: Set<CGWindowID>, rows: [[String: Any]],
+                               panelFrame: CGRect? = nil,
                                bundleOf: (pid_t) -> String = bundleID) -> (id: CGWindowID, pid: pid_t)? {
         for entry in rows {
             guard let id = (entry[kCGWindowNumber as String] as? Int).map(CGWindowID.init),
@@ -979,7 +981,9 @@ enum HandsWindows {
             guard !isHelper(title: title) else { continue }
             if owner == pid {
                 if !beforeAppIDs.contains(id) { return (id, owner) }
-            } else if isPanelService(bundle: bundleOf(owner)) {
+            } else if isPanelService(bundle: bundleOf(owner)),
+                      let hostFrame = panelFrame, !hostFrame.isEmpty,
+                      hostFrame.insetBy(dx: -80, dy: -80).intersects(bounds) {
                 if !beforePanelServiceIDs.contains(id) { return (id, owner) }
             }
         }

@@ -382,11 +382,16 @@ extension HandsMacExecutor {
             if let attached = bound.attachedSheet, !overlays.contains(where: { CFEqual($0, attached.sheet) }) {
                 overlays.insert(attached.sheet, at: 0)
             }
-            // Surface nested sheets (such as a Save "Replace" alert or nested Go to Folder) first,
-            // before their parent Save/Export sheet, so alert buttons are never buried under a truncated browser.
+            // Surface nested alert sheets (such as a Save "Replace" alert) first, before their parent
+            // Save/Export sheet, so alert buttons are never buried under a truncated browser.
+            // Keep SavePanel's Go to Folder picker (`panel.location`) under its parent SavePanel section
+            // so `panel.leadingControls()` prioritizes the focused path field first without duplication.
             var nestedOverlays = [AXUIElement]()
             for parentSheet in overlays {
-                for child in HandsWindows.sheetElements(of: parentSheet) where !overlays.contains(where: { CFEqual($0, child) }) && !nestedOverlays.contains(where: { CFEqual($0, child) }) {
+                for child in HandsWindows.sheetElements(of: parentSheet)
+                where !overlays.contains(where: { CFEqual($0, child) })
+                    && !nestedOverlays.contains(where: { CFEqual($0, child) })
+                    && bound.panel?.location.map({ CFEqual($0, child) }) != true {
                     nestedOverlays.append(child)
                 }
             }
@@ -423,7 +428,7 @@ extension HandsMacExecutor {
                 }
                 let found = lines(overlay, want: want, full: full, budget: 0.15, state: state) { child, _ in
                     priority.contains { CFEqual(child.element, $0) }
-                        || nestedOverlays.contains { !CFEqual(overlay, $0) && CFEqual(child.element, $0) }
+                        || overlays.contains { !CFEqual(overlay, $0) && CFEqual(child.element, $0) }
                 }
                 partial = partial || found.partial
                 sections.append(("\(kind)\(node.name.isEmpty ? "" : " \"\(HandsAX.clean(node.name, 60))\"") (open on top: answer or close it before the window behind)", first + found.lines))

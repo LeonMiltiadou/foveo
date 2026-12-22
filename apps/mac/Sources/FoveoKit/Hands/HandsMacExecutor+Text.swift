@@ -84,8 +84,10 @@ extension HandsMacExecutor {
 
     /// Verification for rich multiline text views (such as Apple Notes' "Note Body Text View" `AXTextArea`)
     /// where macOS may normalize Unicode line/paragraph separators (`\u{2028}`/`\u{2029}`), non-breaking spaces,
-    /// zero-width marks, checklist attachment markers (`\u{FFFC}`), or append a trailing paragraph newline.
-    /// Still rejects unchanged text, dropped characters, extra interior spaces, or missing lines.
+    /// invisible direction/BOM marks (while preserving semantic joiners U+200C/U+200D), checklist attachment
+    /// markers (`\u{FFFC}`), or append a trailing paragraph newline.
+    /// Still rejects unchanged text, dropped characters or joiners, dropped requested boundary newlines,
+    /// extra interior spaces, or missing lines.
     static func verifiedRichTextInsert(before: String?, after: String?, expected: String, text: String) -> Bool {
         guard let after else { return false }
         if HandsText.exact(after, expected) { return true }
@@ -93,7 +95,8 @@ extension HandsMacExecutor {
         func cleanRich(_ raw: String, stripAttachments: Bool) -> String {
             var scalars = String.UnicodeScalarView()
             for s in raw.unicodeScalars {
-                if HandsText.marks.contains(s.value) || HandsText.zeroWidth.contains(s.value) { continue }
+                // Strip direction marks, ZWSP, and BOM only; preserve semantic joiners U+200C and U+200D.
+                if HandsText.marks.contains(s.value) || s.value == 0x200B || s.value == 0xFEFF { continue }
                 if stripAttachments && s.value == 0xFFFC { continue }
                 if s == "\u{2028}" || s == "\u{2029}" {
                     scalars.append("\n")
@@ -120,23 +123,6 @@ extension HandsMacExecutor {
         if strippedAfter.hasPrefix(strippedExpected) {
             let tail = strippedAfter[strippedExpected.endIndex...]
             if !tail.isEmpty, tail.allSatisfy({ $0 == "\n" }) { return true }
-        }
-        let normText = cleanRich(text, stripAttachments: true)
-        if !normText.isEmpty, normText.contains("\n") {
-            let trimNewlines: (String) -> String = { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\n")) }
-            if trimNewlines(strippedAfter) == trimNewlines(strippedExpected) {
-                let wantedLines = normText.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-                var cursor = strippedAfter.startIndex
-                var allFound = true
-                for line in wantedLines where !line.isEmpty {
-                    guard let range = strippedAfter.range(of: line, range: cursor..<strippedAfter.endIndex) else {
-                        allFound = false
-                        break
-                    }
-                    cursor = range.upperBound
-                }
-                if allFound { return true }
-            }
         }
         return false
     }

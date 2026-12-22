@@ -263,21 +263,25 @@ extension HandsMacExecutor {
 
         /// True when an `AXPopUpButton` is an `NSSavePanel` / `NSOpenPanel` "Where:" destination popup
         /// rather than a format, encoding, sort, or view option popup.
+        /// Checks explicit location identifiers and `Where:` title labels first so a valid folder named
+        /// e.g. `"View"` or `"Format"` is never rejected.
         static func isWherePopUp(axRole: String, name: String, identifier: String, said: String, titleLabel: String?) -> Bool {
             guard axRole == "AXPopUpButton" else { return false }
-            let combined = ([name, identifier, said, titleLabel ?? ""]).joined(separator: " ").lowercased()
-            if ["format", "encoding", "sort", "group", "view", "resolution", "quality", "color", "quartz", "depth"].contains(where: {
-                HandsRules.words(combined).contains($0)
-            }) {
-                return false
-            }
             let idLower = identifier.lowercased()
             if idLower.contains("directory") || idLower.contains("where") || idLower.contains("location")
                 || idLower.contains("folderpopup") || idLower.contains("pathpopup") {
                 return true
             }
-            let words = HandsRules.words(([name, said, titleLabel ?? ""]).joined(separator: " "))
-            return words.contains("where") || words.contains("location") || words.contains("directory")
+            let titleWords = HandsRules.words(titleLabel ?? "")
+            if titleWords.contains("where") || titleWords.contains("location") || titleWords.contains("directory") {
+                return true
+            }
+            let nonWhere: Set<String> = ["format", "encoding", "sort", "group", "view", "resolution", "quality", "color", "quartz", "depth"]
+            let labelWords = HandsRules.words(([titleLabel ?? "", said, name]).joined(separator: " "))
+            if labelWords.contains(where: nonWhere.contains) {
+                return false
+            }
+            return labelWords.contains("where") || labelWords.contains("location") || labelWords.contains("directory")
         }
 
         /// Formats the concise destination header line placed near the top of `NSSavePanel` / `NSOpenPanel`
@@ -335,9 +339,9 @@ extension HandsMacExecutor {
                                     said: node.said, titleLabel: titleLabel) {
                         if explicitPopUp == nil { explicitPopUp = node }
                     } else if fallbackPopUp == nil {
-                        let nonWhere = ["format", "encoding", "sort", "group", "view", "resolution", "quality", "color", "quartz", "depth"]
-                        let words = HandsRules.words(node.name + " " + node.said + " " + (titleLabel ?? ""))
-                        if sawWhereLabel || !words.contains(where: nonWhere.contains) {
+                        let nonWhere: Set<String> = ["format", "encoding", "sort", "group", "view", "resolution", "quality", "color", "quartz", "depth"]
+                        let labelWords = HandsRules.words((titleLabel ?? "") + " " + node.said)
+                        if sawWhereLabel || (!labelWords.contains(where: nonWhere.contains) && !HandsRules.words(node.name).contains(where: nonWhere.contains)) {
                             fallbackPopUp = node
                         }
                     }
@@ -366,16 +370,17 @@ extension HandsMacExecutor {
         }
 
         /// True when a nested sheet (such as a Save "already exists. Do you want to replace it?" alert)
-        /// contains action buttons and no text/combo input field, distinguishing it from a Go to Folder picker.
+        /// completes a strict Accessibility read with action buttons and no text/combo input field,
+        /// distinguishing it from a Go to Folder picker. Partial or unreadable walks return `false`.
         static func isAlertSheet(_ candidate: AXUIElement) -> Bool {
             var buttons = 0
             var fields = 0
-            HandsAX.walk(candidate, budget: 0.08, maxNodes: 48, includeOffscreen: true) { item, _, _ in
+            let partial = HandsAX.walk(candidate, budget: 0.08, maxNodes: 48, strict: true, includeOffscreen: true) { item, _, _ in
                 if ["AXTextField", "AXComboBox"].contains(item.axRole) { fields += 1; return false }
                 if item.axRole == "AXButton" { buttons += 1 }
                 return !["AXTable", "AXOutline", "AXBrowser"].contains(item.axRole)
             }
-            return fields == 0 && buttons >= 1
+            return !partial && fields == 0 && buttons >= 1
         }
 
         /// AppKit puts the file browser before the collapse button in an
@@ -666,7 +671,11 @@ extension HandsMacExecutor {
             }
             if let parentSheet {
                 if HandsAX.isGone(sheet) { return true }
-                return !HandsWindows.sheetElements(of: parentSheet).contains(where: { CFEqual($0, sheet) })
+                guard HandsAX.windowID(bound.window) == bound.id,
+                      let children = HandsAX.attribute(parentSheet, kAXChildrenAttribute) as? [AXUIElement],
+                      !children.contains(where: { CFEqual($0, sheet) }),
+                      HandsWindows.sheetElements(of: parentSheet).isEmpty else { return false }
+                return true
             }
             guard HandsAX.windowID(bound.window) == bound.id,
                   let children = HandsAX.attribute(bound.window, kAXChildrenAttribute) as? [AXUIElement],

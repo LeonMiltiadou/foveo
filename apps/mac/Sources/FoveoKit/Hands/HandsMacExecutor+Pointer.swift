@@ -490,6 +490,7 @@ extension HandsMacExecutor {
         }
         var geometryFailure: String?
         var securityMidGesture: HandsWindows.Blocker?
+        var dispatchedPress = false
         let clear: (CGPoint) -> Bool = { [self, gate] point in
             let rows = onScreen()
             guard let row = rows.first(where: { $0[kCGWindowNumber as String] as? Int == Int(bound.id) }),
@@ -521,7 +522,10 @@ extension HandsMacExecutor {
             : nil
 
         let post: (CGEvent) -> Void = { [weak self, gate] event in
-            if [.leftMouseDown, .rightMouseDown].contains(event.type) { self?.menuWatch.notePress(event.location, pid: bound.pid) }
+            if [.leftMouseDown, .rightMouseDown].contains(event.type) {
+                dispatchedPress = true
+                self?.menuWatch.notePress(event.location, pid: bound.pid)
+            }
             self?.post(event)
             gate.anchor(event.location)
         }
@@ -582,8 +586,15 @@ extension HandsMacExecutor {
         case .interrupted: out = Outcome(status: "unknown", interrupted: true)
         case .blocked:
             if let blocker = securityMidGesture {
-                return Outcome(status: "not_run", stop: "system_security",
-                               detail: HandsWindows.describeSecurityBlocker(blocker, over: frame))
+                let msg = HandsWindows.describeSecurityBlocker(blocker, over: frame)
+                if dispatchedPress {
+                    out = Outcome(status: "failed", effect: "sent", stop: "system_security",
+                                  detail: msg + " Input already started before the alert appeared; check the result before continuing.",
+                                  verification: "dispatch_only")
+                    out.hit = hit.json
+                    return out
+                }
+                return Outcome(status: "not_run", stop: "system_security", detail: msg)
             }
             if let geometryFailure { return Outcome(status: "failed", stop: geometryFailure, detail: Self.reasonText[geometryFailure]) }
             out = Outcome(status: "failed", stop: "occluded", detail: "Something came over the window during the gesture. Foveo stopped and let go of the button.")
@@ -598,6 +609,7 @@ extension HandsMacExecutor {
             let pointerEvidence = HandsObserved.pointerEvidence(before: before, after: after, hitBefore: hitBefore, hitAfter: hitAfter,
                                                                 createdInPath: HandsObserved.createdInPath(before: elementsBefore, after: elementsAfter))
             if verb == "stroke" {
+                let screenRecording = CGPreflightScreenCaptureAccess()
                 var pixelsChanged: Bool?
                 if let regionBefore, gate.isRunning {
                     if let regionAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: strokeRegion) {
@@ -618,6 +630,7 @@ extension HandsMacExecutor {
                     dirtyBefore: dirtyBefore,
                     dirtyAfter: dirtyAfter,
                     pixelsChanged: pixelsChanged,
+                    screenRecordingAvailable: screenRecording,
                     completedCleanly: true,
                     interrupted: !gate.isRunning,
                     targetVerifiedFocused: frontmostMatches(bound) && focusedMatches,

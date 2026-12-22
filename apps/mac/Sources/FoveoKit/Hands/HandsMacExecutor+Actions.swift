@@ -337,10 +337,16 @@ extension HandsMacExecutor {
                         }
                     }
                     let rowsNow = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+                    let alertHostFrame: CGRect? = {
+                        if let panel = bound.panel { return HandsAX.node(panel.sheet)?.frame ?? windowFrame(bound) }
+                        if let attached = bound.attachedSheet { return HandsAX.node(attached.sheet)?.frame ?? windowFrame(bound) }
+                        if hasPanelServiceCompanion(bound) || isStandaloneFilePanel(bound) { return windowFrame(bound) }
+                        return nil
+                    }()
                     if HandsWindows.newAlertWindow(
                         pid: bound.pid, boundID: bound.id,
                         beforeAppIDs: alertIDsBefore.app, beforePanelServiceIDs: alertIDsBefore.panelService,
-                        rows: rowsNow
+                        rows: rowsNow, panelFrame: alertHostFrame
                     ) != nil {
                         return "sheet_opened"
                     }
