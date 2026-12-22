@@ -37,14 +37,13 @@ if ! otool -l "$APP/Contents/MacOS/Foveo" | grep -q '@executable_path/../Framewo
 fi
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 # Release builds stamp the version from the tag (VERSION=v0.2.0 or 0.2.0) and the CI run number.
-# Local builds take the latest tag and the commit count, so About always says which build you're on.
-if [ -z "$VERSION" ] && git describe --tags --abbrev=0 >/dev/null 2>&1; then
-  VERSION=$(git describe --tags --abbrev=0)
-  BUILD_NUMBER=${BUILD_NUMBER:-$(git rev-list --count HEAD)}
-fi
+# Local source builds keep Info.plist's CFBundleShortVersionString (e.g. 0.2.0) rather than downgrading
+# to the last published git tag, and optionally stamp the commit count as CFBundleVersion.
 if [ -n "$VERSION" ]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION#v}" "$APP/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER:-1}" "$APP/Contents/Info.plist"
+elif [ -n "$BUILD_NUMBER" ]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER}" "$APP/Contents/Info.plist"
 fi
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # Package the extension's existing page without a Node dependency.

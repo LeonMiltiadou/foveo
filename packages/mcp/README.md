@@ -164,9 +164,9 @@ Pass `--targets-url <base-url>` (or `FOVEO_TARGETS_URL`) and optional `--targets
 
 ## Hands (opt-in, off by default)
 
-Hands ships in `v0.2.0` across the CLI, Chrome extension, and Foveo for Mac. Enable it with `foveo pair --connect` (independent Eyes + Hands grants plus instant `/sample` verification), the switch in Chrome settings, or `foveo hands config --enable`.
+Hands ships in `v0.2.0` across the CLI, Chrome extension, and Foveo for Mac. To drive Chrome tabs on a fresh install, pair both grants with `foveo pair --connect` (independent Eyes + Hands grants plus instant `/sample` verification), or run `foveo hands config --enable` to turn on hub policy and then enable the **Hands** switch in the Chrome extension settings.
 
-Hands lets an agent drive Chrome tabs and native Mac apps directly: it reads one compact outline (with optional `since_revision` deltas and local Apple Vision OCR hints on Mac), sends one batched plan of up to 15 steps, and runs locally with a frosted coral Live HUD. **Promptless** is the default trust mode for smooth, uninterrupted driving; **Confirm risky** and **Strict** modes are available in Studio or `hands.json`. Quiet `background_only` steps run without stealing focus on supported inputs, selects, checkboxes, radios, and native AX controls (keystroke-sensitive editors, shortcuts, canvas/drag gestures, and controls requiring trusted clicks still use foreground access). Secret fields stay masked and untouched, and **Esc ×2** hands control straight back. Everything here is generated from one file, [`hands/hands.schema.json`](hands/hands.schema.json).
+Hands lets an agent drive Chrome tabs and native Mac apps directly: it reads one compact outline (with optional `since_revision` deltas and local Apple Vision OCR hints on Mac), sends one batched plan of up to 15 steps, and runs locally with a frosted coral Live HUD. **Promptless** is the default trust mode for smooth, uninterrupted driving; **Confirm risky** and **Strict** modes are available in Studio or `hands.json`. Quiet `background_only` steps run without stealing focus on supported inputs, selects, checkboxes, radios, and native AX controls (keystroke-sensitive editors, shortcuts, canvas/drag gestures, and controls requiring trusted clicks still use foreground access). Recognized password, one-time code, and card fields are masked and left untouched based on field metadata (input type, autocomplete hints, and English labels — review sensitive or custom-labeled content separately), and **Esc ×2** hands control straight back. Everything here is generated from one file, [`hands/hands.schema.json`](hands/hands.schema.json).
 
 ```bash
 npx foveo pair --connect                                     # pair Eyes + Hands with separate grants
@@ -202,7 +202,7 @@ A wrapper can drive Hands itself over `http://127.0.0.1:47832/v1/hands/` with a 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Hands is off until you turn it on |
-| `trust_mode` | `"promptless"` | `"promptless"` runs smoothly without routine prompts; `"confirm_risky"` asks before submits/deletes; `"strict"` asks on every step |
+| `trust_mode` | `"promptless"` | `"promptless"` runs smoothly without routine prompts; `"confirm_risky"` asks before destructive/external actions and sensitive apps; `"strict"` asks before every submit, non-allowlisted menu, and built-in ask-first app |
 | `clients` | `"mcp"` | `"driver-only"` hides the tools from every MCP client |
 | `approval` | `"builtin"` | `"external"`: emit `decision.needed` and wait for a `hands:decide` holder. No decider listening, or no answer within `decision_timeout_ms`, means deny |
 | `decision_timeout_ms` | `120000` | Each approval has one deadline. Time spent waiting for an external decision counts toward the pill's limit when the decider asks the person. Expiry denies the action. Pause has its own limit. |

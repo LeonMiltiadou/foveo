@@ -40,11 +40,11 @@ npx foveo init
 
 Turn on **Hands** in Foveo Studio on Mac or in the Chrome popup once you want your agent to click, fill, scroll, and draw directly alongside your visual pins.
 
-- **Fast, effortless driving by default:** Hands runs **Promptless** out of the box (with opt-in **Confirm risky** and **Strict** modes in Studio > Hands whenever you want per-step approval prompts).
+- **Fast, effortless driving by default:** Hands runs **Promptless** out of the box (with opt-in **Confirm risky** for destructive/external actions and **Strict** for submits, non-allowlisted menus, and built-in ask-first apps in Studio > Hands).
 - **Quiet background tabs & native AX:** standard text inputs, checkboxes, radios, native selects, and verified AX controls update quietly without stealing your active tab or window. Controls that still need foreground access include keystroke-sensitive or rich-text editors, keyboard shortcuts, canvas/drag/pixel gestures, browser controls that require trusted user activation, and native controls without writable AX actions.
 - **Unified Connect:** `foveo pair --connect` (or **Connect** in Mac Studio) pairs Eyes (captures) and Hands (control) with independent grants and verifies readiness on a harmless local `/sample` page. Revoking one grant keeps the other working.
 - **Frosted coral Live HUD & Vision hints:** a click-through active-window halo and compact frosted coral pill show live progress, expand to a 6-step drawer, and let you send an inline steer note on Pause or Skip. On Mac, local Apple Vision OCR supplies candidate hints for unnamed buttons.
-- **Built-in bonuses, zero friction:** password, one-time code, and payment card fields are silently masked and left to you, and pressing **Esc twice** (or moving/clicking into the target) hands control straight back.
+- **Built-in bonuses, zero friction:** recognized password, one-time code, and payment card fields are masked and left to you based on field metadata (input type, autocomplete hints, and recognized English labels — always review sensitive or custom-labeled content before sharing), and pressing **Esc twice** (or moving/clicking into the target) hands control straight back.
 
 ### Compatibility
 

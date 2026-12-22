@@ -210,7 +210,7 @@ export function Install() {
       </div>
 
       <div className="steps-foot">
-        <span>Foveo v0.2.0: Unified Connect, Promptless Hands (Confirm risky &amp; Strict modes in Studio), quiet background tabs/AX, and the frosted coral Live HUD.</span>
+        <span>Foveo v0.2.0: Unified Connect, Promptless Hands (Confirm risky &amp; Strict modes in Studio), quiet background tabs/AX, and the frosted coral Live HUD. Signed Mac DMG currently ships 0.1.2 until v0.2.0 cuts.</span>
         <a href={repo + '#foveo-hands'} target="_blank" rel="noopener">Hands &amp; compatibility<I name="ur"/></a>
       </div>
     </div>

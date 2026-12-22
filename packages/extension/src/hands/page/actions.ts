@@ -140,10 +140,9 @@ function outputFor(el?: Element): Element | undefined {
   ];
   for (const scope of scopes) {
     if (!scope) continue;
-    const outputs = [...scope.querySelectorAll('output')].filter((n) => !isFoveo(n) && !isSecure(n));
-    if (outputs.length === 1) return outputs[0];
-    const statuses = [...scope.querySelectorAll('[role="status"]')].filter((n) => !isFoveo(n) && !isSecure(n));
-    if (statuses.length === 1) return statuses[0];
+    const candidates = [...scope.querySelectorAll('output, [role="status"]')].filter((n) => !isFoveo(n) && !isSecure(n));
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1) return;
   }
 }
 

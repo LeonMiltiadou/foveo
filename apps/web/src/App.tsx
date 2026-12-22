@@ -44,7 +44,7 @@ function Hero() {
   }, []);
   return <section className="hero">
     <div className="wrap">
-      <a className="eyebrow-chip" href="#mac"><b>v0.2.0</b>Visual pins + effortless agent driving across Mac &amp; Chrome<I name="send"/></a>
+      <a className="eyebrow-chip" href="#mac"><b>v0.2.0</b>Visual pins across Mac &amp; Chrome, agent driving in Chrome<I name="send"/></a>
       <h1>
         {/* A toy pin on the headline: click it to resolve it. Decorative: screen readers skip it and its
             number is drawn by CSS, so the heading's text stays "Point at it." */}
