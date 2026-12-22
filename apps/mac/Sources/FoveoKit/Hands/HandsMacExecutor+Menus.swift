@@ -294,17 +294,51 @@ extension HandsMacExecutor {
         return gate.isRunning ? found : nil
     }
 
+    /// Pure check for whether typing into a verified native browser toolbar address/search field
+    /// with the entire current value selected should be permitted to replace the selection.
+    /// Document `AXTextArea` editors and web page inputs are never eligible (`isBrowserToolbar == false`).
+    static func allowsBrowserToolbarFullSelection(
+        verb: String,
+        isBrowserToolbar: Bool,
+        selectedRange: CFRange?,
+        valueLengthUTF16: Int?,
+        selectedText: String
+    ) -> Bool {
+        guard verb == "type", isBrowserToolbar, let len = valueLengthUTF16, len > 0 else { return false }
+        if let range = selectedRange {
+            return range.location == 0 && range.length == len
+        }
+        return !selectedText.isEmpty && selectedText.utf16.count == len
+    }
+
     /// Never read a selection from whichever document happens to be in front.
     func selectionGuard(_ step: JSONObject, element: AXUIElement, selection: SelectionMark?) -> (reason: String, detail: String)? {
+        let verb = step.string("do")
         let key = step.string("key")
-        guard step.string("do") == "type" || HandsKeys.replacesSelection(key) else { return nil }
+        guard verb == "type" || HandsKeys.replacesSelection(key) else { return nil }
         // Return in a one-line field submits it rather than typing over what is selected there.
         let role = HandsAX.string(element, kAXRoleAttribute) ?? ""
         if HandsKeys.split(key).base == "Enter", ["AXTextField", "AXComboBox", "AXSearchField"].contains(role) { return nil }
         let selected = HandsAX.string(element, kAXSelectedTextAttribute) ?? ""
-        guard !selected.isEmpty || (Self.selectionRange(element)?.length ?? 0) > 0 else { return nil }
+        let range = Self.selectionRange(element)
+        guard !selected.isEmpty || (range?.length ?? 0) > 0 else { return nil }
         if let selection, CFEqual(selection.element, element), selection.range == Self.selectedRange(element) { return nil }
-        let place = HandsAX.node(element).map(Self.describe) ?? "the focused field"
+        let node = HandsAX.node(element)
+        if verb == "type", let node {
+            let bundle = HandsAX.pid(element).map(HandsWindows.bundleID) ?? ""
+            let isToolbar = Self.browserToolbar(node, bundle: bundle)
+            let valueLen = isToolbar ? Self.readBack(element)?.utf16.count : nil
+            if Self.allowsBrowserToolbarFullSelection(
+                verb: verb,
+                isBrowserToolbar: isToolbar,
+                selectedRange: range,
+                valueLengthUTF16: valueLen,
+                selectedText: selected
+            ) {
+                return nil
+            }
+        }
+        let place = node.map(Self.describe) ?? "the focused field"
         return ("would_replace_selection", "The plan did not select the text in \(place). This input would replace it.")
     }
 

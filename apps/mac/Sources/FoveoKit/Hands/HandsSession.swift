@@ -148,6 +148,8 @@ enum HandsSessionFact: Equatable {
     case resumed
     /// A plan finished. `handback`: the person has to do something (a password) before the agent carries on.
     case planEnded(status: String, text: String, handback: Bool)
+    /// Secure Event Input is active in a specific app (e.g. a focused password box in Safari).
+    case secureInputHandback(app: String, text: String)
     case backTo(String?)
     case end(by: HandsSessionEndedBy)
     /// Agent windows Foveo tucked away right now.
@@ -181,6 +183,8 @@ struct HandsSessionSnapshot: Equatable {
     var asking: HandsAsking?
     var pausedByYou = true
     var handback = false
+    /// When `handback` is due to macOS Secure Event Input, names the holding app truthfully.
+    var secureInputApp: String?
     /// A line under the title: how the last plan ended, or why the bar is paused.
     var detail: String?
     var unconfirmed = false
@@ -209,7 +213,14 @@ struct HandsSessionSnapshot: Equatable {
         case .thinking, .idle: unconfirmed ? "Result unconfirmed" : "\(agent) is working with Foveo"
         case .acting: [acting?.step ?? "Working", acting?.progress].compactMap { $0 }.joined(separator: " · ")
         case .asking: asking.map { "About to \($0.what)" } ?? "Allow this step?"
-        case .paused: handback ? "Your turn" : (pausedByYou ? "Paused · you have control" : "Paused by your agent")
+        case .paused:
+            if handback {
+                if let secureApp = secureInputApp, !secureApp.isEmpty {
+                    return "Password box active in \(secureApp)"
+                }
+                return "Your turn"
+            }
+            return pausedByYou ? "Paused · you have control" : "Paused by your agent"
         case .ended: "Session ended"
         }
     }
@@ -269,7 +280,7 @@ struct HandsSessionMachine: Equatable {
         if state != .acting { snapshot.acting = nil }
         if state != .asking { snapshot.asking = nil }
         if state != .looking { lookingSince = nil; lookDone = false }
-        if state != .paused { snapshot.handback = false }
+        if state != .paused { snapshot.handback = false; snapshot.secureInputApp = nil }
         if state == .off || state == .ended || state == .idle { snapshot.drawerOpen = false }
     }
 
@@ -318,6 +329,7 @@ struct HandsSessionMachine: Equatable {
             move(.paused, now: now, wall: wall)
             snapshot.pausedByYou = byYou
             snapshot.handback = false
+            snapshot.secureInputApp = nil
             snapshot.detail = byYou ? "Resume when you are ready." : "Resume to let it carry on."
         case .resumed:
             guard snapshot.state == .paused else { return }
@@ -334,12 +346,26 @@ struct HandsSessionMachine: Equatable {
             if handback {
                 move(.paused, now: now, wall: wall)
                 snapshot.handback = true
+                snapshot.secureInputApp = nil
                 snapshot.pausedByYou = true
                 snapshot.detail = text.isEmpty ? "Foveo does not type passwords." : text
             } else {
                 move(.thinking, now: now, wall: wall)
                 snapshot.detail = text.isEmpty ? (status == "done" ? nil : "Stopped") : text
             }
+        case .secureInputHandback(let app, let text):
+            guard snapshot.state != .off, snapshot.state != .ended else { return }
+            snapshot.unconfirmed = false
+            lastActivity = now
+            move(.paused, now: now, wall: wall)
+            snapshot.handback = true
+            let cleanApp = HandsAX.clean(app, 60)
+            snapshot.secureInputApp = cleanApp.isEmpty ? nil : cleanApp
+            snapshot.pausedByYou = false
+            let fallback = cleanApp.isEmpty
+                ? "Click out of the password field, or Resume once done."
+                : "Click out of the password field in \(cleanApp), or Resume once done."
+            snapshot.detail = text.isEmpty ? fallback : text
         case .backTo(let app):
             snapshot.backTo = app
         case .end(let by):

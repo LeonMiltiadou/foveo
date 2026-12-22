@@ -2,6 +2,62 @@ import AppKit
 import ApplicationServices
 
 extension HandsMacExecutor {
+    /// Window-creation chords allowed when a regular app is frontmost with 0 open windows.
+    static let windowlessKeyChords: Set<String> = Set(["Meta+n", "Meta+Shift+n", "Meta+t", "Meta+o"].map(HandsRules.chord))
+
+    /// True when `step` can run without an existing bound window (either inherently windowless, or
+    /// an app-level `menu` / window-creation chord when `hasBoundApp` is true).
+    static func allowsWindowlessStep(_ step: JSONObject, hasBoundApp: Bool) -> Bool {
+        if !needsWindow(step) { return true }
+        guard hasBoundApp else { return false }
+        switch step.string("do") {
+        case "menu": return true
+        case "key": return windowlessKeyChords.contains(HandsRules.chord(step.string("key")))
+        default: return false
+        }
+    }
+
+    /// Chooser / dialog confirmation button labels (e.g. Numbers Template Chooser "Create")
+    /// that intentionally close the chooser window and open a replacement document window.
+    static let chooserConfirmLabels: Set<String> = ["create", "choose", "open", "done", "ok"]
+
+    static func isChooserConfirmation(_ step: JSONObject, node: HandsNode?, windowSubrole: String, isDefaultButton: Bool) -> Bool {
+        guard step.string("do") == "press", let node else { return false }
+        let label = node.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if chooserConfirmLabels.contains(label) { return true }
+        return isDefaultButton && windowSubrole != "AXStandardWindow"
+    }
+
+    /// True when a plan starts with `open` targeting a different, non-hard-stopped app so it can
+    /// cleanly escape Secure Event Input held by another app (e.g. Safari password box -> Calculator).
+    static func planEscapesSecureInput(
+        _ plan: JSONObject,
+        holderBundle: String,
+        holderApp: String,
+        findApp: (String) -> HandsApps.Found?,
+        findURLHandler: (URL) -> HandsApps.Found?
+    ) -> Bool {
+        guard let steps = plan["steps"] as? [JSONObject], let first = steps.first, first.string("do") == "open" else {
+            return false
+        }
+        let targetApp: HandsApps.Found?
+        if let query = first["app"] as? String {
+            targetApp = findApp(query)
+        } else if let raw = first["url"] as? String, openable(raw), let url = URL(string: raw) {
+            targetApp = findURLHandler(url)
+        } else {
+            return false
+        }
+        guard let targetApp, HandsGuard.stop(app: targetApp.bundle) == nil else { return false }
+        if !holderBundle.isEmpty {
+            return targetApp.bundle.caseInsensitiveCompare(holderBundle) != .orderedSame
+        }
+        if !holderApp.isEmpty {
+            return targetApp.name.caseInsensitiveCompare(holderApp) != .orderedSame
+        }
+        return true
+    }
+
     func run(_ command: JSONObject) throws -> JSONObject {
         let planId = command.string("plan_id")
         let plan = command["plan"] as? JSONObject ?? [:]
@@ -37,8 +93,34 @@ extension HandsMacExecutor {
         scopedQuestions = command["decision_timeout_ms"] != nil
         decisionTimeout = Double(command["decision_timeout_ms"] as? Int ?? 120_000) / 1000
         handoffDeadline = (command["decision_deadline_ms"] as? Int).map { Date(timeIntervalSince1970: Double($0) / 1000) }
-        let admitted = stateLock.withLock { () -> [CGWindowID: Observation]? in
-            guard !handingBack else { return nil }
+        enum PlanAdmission {
+            case admitted(observed: [CGWindowID: Observation], escapingSecureInput: (pid: pid_t?, app: String, bundle: String)?)
+            case pausedForSecureField
+            case blockedBySecureInput(owner: HandsGuard.SecureInputOwner?, fallbackApp: String)
+        }
+        let liveSecureStatus = secureInputProvider()
+        let admission = stateLock.withLock { () -> PlanAdmission in
+            var escaping: (pid: pid_t?, app: String, bundle: String)?
+            switch handbackState {
+            case .none:
+                break
+            case .secureField:
+                return .pausedForSecureField
+            case .secureInput(let holderPid, let holderApp, let holderBundle):
+                if !liveSecureStatus.active {
+                    handbackState = .none
+                } else {
+                    let effBundle = liveSecureStatus.owner?.bundle.isEmpty == false ? liveSecureStatus.owner!.bundle : holderBundle
+                    let effApp = liveSecureStatus.owner?.app.isEmpty == false ? liveSecureStatus.owner!.app : holderApp
+                    let effPid = liveSecureStatus.owner?.pid ?? holderPid
+                    if Self.planEscapesSecureInput(plan, holderBundle: effBundle, holderApp: effApp,
+                                                   findApp: opener.find, findURLHandler: opener.handler) {
+                        escaping = (effPid, effApp, effBundle)
+                    } else {
+                        return .blockedBySecureInput(owner: liveSecureStatus.owner, fallbackApp: effApp)
+                    }
+                }
+            }
             gate.begin()
             if holdNext.value == 1 { gate.pauseByYou(.pill) }
             current = planId
@@ -48,9 +130,19 @@ extension HandsMacExecutor {
             runTrustMode = trustMode
             pauseSentForPlan = nil
             pendingUserNote = nil
-            return observations
+            return .admitted(observed: observations, escapingSecureInput: escaping)
         }
-        guard let observed = admitted else { return finish("stopped_by_user", "paused_by_user", context: "Wait for the person to Resume or End.") }
+        let observed: [CGWindowID: Observation]
+        var escapingSecureInput: (pid: pid_t?, app: String, bundle: String)?
+        switch admission {
+        case .admitted(let obs, let escaping):
+            observed = obs
+            escapingSecureInput = escaping
+        case .pausedForSecureField:
+            return finish("stopped_by_user", "paused_by_user", context: "Wait for the person to Resume or End.")
+        case .blockedBySecureInput(let owner, let fallbackApp):
+            return finish("stopped", "secure_input", context: HandsGuard.secureInputDetail(owner: owner, fallbackApp: fallbackApp))
+        }
         defer {
             stateLock.withLock {
                 gate.end()
@@ -112,6 +204,7 @@ extension HandsMacExecutor {
         var attemptedSwitch = false
         let firstAction = steps.firstIndex { !["wait", "assert"].contains($0.string("do")) }
         var handback = false
+        var secureInputHandbackInfo: (pid: pid_t?, app: String, bundle: String)?
         stateLock.withLock {
             if ends == planEnds {
                 sessionWork = nil
@@ -133,6 +226,9 @@ extension HandsMacExecutor {
         }
 
         var bound: Bound?
+        /// Frontmost regular app with 0 open windows (e.g. after `open Chrome` with no windows):
+        /// permits app-bound `menu` and window-creation chords (`Meta+n`/`Meta+t`/`Meta+o`).
+        var boundApp: (pid: pid_t, app: String, bundle: String)?
         let usesPicture = steps.contains { $0.string("space") == "image" }
         if !Self.startsUnbound(plan) {
             do {
@@ -146,6 +242,14 @@ extension HandsMacExecutor {
                 let status = ["foveo_ui", "system_security", "browser_window", "password_manager"].contains(failure.code) ? "denied" : "error"
                 return complete(finish(status, failure.code, context: Self.reasonText[failure.code]))
             }
+        } else if liveInput, let firstStep = steps.first, Self.needsWindow(firstStep),
+                  Self.allowsWindowlessStep(firstStep, hasBoundApp: true),
+                  let front = NSWorkspace.shared.frontmostApplication,
+                  front.activationPolicy == .regular,
+                  let bundle = front.bundleIdentifier,
+                  HandsGuard.stop(app: bundle) == nil,
+                  allWindows().filter({ $0.pid == front.processIdentifier && $0.onScreen }).isEmpty {
+            boundApp = (front.processIdentifier, front.localizedName ?? bundle, bundle)
         }
         // The hub approved one window (or none). Never run anywhere else.
         if let approved = command["binding"] as? JSONObject {
@@ -298,16 +402,26 @@ extension HandsMacExecutor {
                     stop = ("denied", hard.rawValue, nil, [])
                     break
                 }
-            } else if Self.needsWindow(step) {
+            } else if !Self.allowsWindowlessStep(step, hasBoundApp: boundApp != nil) {
                 results[index] = ["i": n, "status": "failed"]
                 stop = ("stopped", "no_window", nil, [])
                 break
             }
             // Ask-first apps (terminals, System Settings, messaging and mail): before any step
-            // uses the window, also after a Pause or an open that moved the plan. Allowed once, asked never again.
+            // uses the window (or a windowless bound app), also after a Pause or an open that moved the plan.
             if let current = bound {
                 switch allowApp(current.app, bundle: current.bundle, planId: planId, step: n, verb: verb, intent: intent,
                                 opened: current.id != startWindow, unverified: unverified) {
+                case .allowed: break
+                case .granted(let stamp): appInput[n] = appInput[n] ?? stamp
+                case .paused: continue
+                case .refused(let status, let reason):
+                    stop = (status, reason, nil, [])
+                }
+                if stop != nil { break }
+            } else if let app = boundApp, Self.needsWindow(step) {
+                switch allowApp(app.app, bundle: app.bundle, planId: planId, step: n, verb: verb, intent: intent,
+                                opened: true, unverified: unverified) {
                 case .allowed: break
                 case .granted(let stamp): appInput[n] = appInput[n] ?? stamp
                 case .paused: continue
@@ -376,9 +490,14 @@ extension HandsMacExecutor {
                     }
                 }
             }
-            if Self.typing.contains(verb) || verb == "fill" || verb == "menu", HandsGuard.secureInputOn {
-                stop = ("stopped", "secure_input", nil, [])
+            if Self.typing.contains(verb) || verb == "fill" || verb == "menu", isSecureInputActive {
+                let owner = currentSecureInputOwner()
+                let holderApp = owner?.app ?? bound?.app ?? boundApp?.app ?? "another app"
+                let holderBundle = owner?.bundle ?? bound?.bundle ?? boundApp?.bundle ?? ""
+                let holderPid = owner?.pid ?? bound?.pid ?? boundApp?.pid
+                stop = ("stopped", "secure_input", HandsGuard.secureInputDetail(owner: owner, fallbackApp: holderApp), [])
                 handback = true
+                secureInputHandbackInfo = (holderPid, holderApp, holderBundle)
                 break
             }
 
@@ -461,6 +580,21 @@ extension HandsMacExecutor {
                         stop = ("stopped", failure.code, "Check the exact, enabled menu path with hands_look and menu_path.", [])
                     }
                     break
+                }
+                if stop != nil { break }
+            } else if verb == "menu", bound == nil, let app = boundApp {
+                if liveInput, NSWorkspace.shared.frontmostApplication?.processIdentifier != app.pid {
+                    results[index] = ["i": n, "status": "failed", "reason": "focus_elsewhere"]
+                    stop = ("stopped", "focus_elsewhere", "app_not_frontmost: \(app.app) must be frontmost before running a menu command.", [])
+                    break
+                }
+                switch Self.onOwner(app.pid, { HandsApplicationMenu.item(pid: app.pid, step: step) }) {
+                case .success(let item):
+                    node = item
+                    name = item.name
+                case .failure(let failure):
+                    results[index] = ["i": n, "status": "failed", "reason": failure.code]
+                    stop = ("stopped", failure.code, "Check the exact, enabled menu path with hands_look and menu_path.", [])
                 }
                 if stop != nil { break }
             }
@@ -560,7 +694,7 @@ extension HandsMacExecutor {
 
             // Send, delete, pay: ask first, saying which step, what it would do and why.
             let asks = (ask.contains(n) || lateSubmit || menuChoice != nil) && !preApproved
-            let appName = bound?.app ?? opening?.name ?? "this Mac"
+            let appName = bound?.app ?? boundApp?.app ?? opening?.name ?? "this Mac"
             var what = asks ? askWhat(step, name, app: appName) : ""
             var why = asks ? askWhy(step, node, pointerSubmit: pointerAt?.submit, returnWhy: returnWhy, hubAsked: ask.contains(n)) : ""
             if let menuChoice, asks {
@@ -897,6 +1031,75 @@ extension HandsMacExecutor {
                     if gate.isPaused { emitStepFinished(planId: planId, step: n, verb: verb, entry: ["status": "not_run"]) }
                     continue
                 }
+                // Escaping Secure Event Input by switching to another app: wait briefly for macOS to clear
+                // Secure Event Input automatically; if a background app still holds it globally, report it honestly.
+                if escapingSecureInput != nil, outcome.status == "ok" {
+                    let clearDeadline = Date().addingTimeInterval(0.35)
+                    while isSecureInputActive, gate.isRunning, Date() < clearDeadline {
+                        Thread.sleep(forTimeInterval: 0.025)
+                    }
+                    if !isSecureInputActive {
+                        stateLock.withLock {
+                            if ends == planEnds { handbackState = .none }
+                        }
+                        escapingSecureInput = nil
+                        report(.resumed)
+                    } else {
+                        let owner = currentSecureInputOwner()
+                        let holderApp = owner?.app ?? escapingSecureInput?.app ?? "another app"
+                        let holderBundle = owner?.bundle ?? escapingSecureInput?.bundle ?? ""
+                        let holderPid = owner?.pid ?? escapingSecureInput?.pid
+                        outcome = Outcome(status: "failed", stop: "secure_input",
+                                          detail: HandsGuard.secureInputDetail(owner: owner, fallbackApp: holderApp))
+                        secureInputHandbackInfo = (holderPid, holderApp, holderBundle)
+                    }
+                }
+                if outcome.status == "ok", case .some(.none) = rebound, let opening {
+                    let runningPid = NSRunningApplication.runningApplications(withBundleIdentifier: opening.bundle).first?.processIdentifier
+                        ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
+                    if let runningPid {
+                        boundApp = (runningPid, opening.name, opening.bundle)
+                    }
+                }
+            } else if bound == nil, let app = boundApp, verb == "menu" || verb == "key" {
+                if liveInput, NSWorkspace.shared.frontmostApplication?.processIdentifier != app.pid {
+                    outcome = Outcome(status: "failed", stop: "focus_elsewhere",
+                                      detail: "\(app.app) is no longer frontmost.")
+                } else if isSecureInputActive {
+                    let owner = currentSecureInputOwner()
+                    outcome = Outcome(status: "not_run", stop: "secure_input",
+                                      detail: HandsGuard.secureInputDetail(owner: owner, fallbackApp: owner?.app ?? app.app))
+                } else {
+                    let existingNow = Set(desktop.system.windows().map(\.id))
+                    var dispatched = false
+                    var failureOutcome: Outcome?
+                    if verb == "menu", let node {
+                        dispatched = Self.onOwner(app.pid) {
+                            axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString))
+                        }
+                    } else if verb == "key" {
+                        if canPost, let (code, flags) = HandsSynthetic.parse(step.string("key")),
+                           let down = synthetic.key(code, down: true, flags: flags),
+                           let up = synthetic.key(code, down: false, flags: flags) {
+                            post(down, pid: app.pid)
+                            post(up, pid: app.pid)
+                            dispatched = true
+                        } else {
+                            failureOutcome = Outcome(status: "failed", stop: liveInput ? "needs_accessibility" : "live_input_off")
+                        }
+                    }
+                    if dispatched {
+                        if let opened = try? frontWindow(of: [app.pid], before: nil, existing: existingNow, activateIfNeeded: false, timeout: 1.5) {
+                            rebound = .some(opened.bound)
+                            boundApp = nil
+                            outcome = Outcome(effect: "confirmed", evidence: "window_opened")
+                        } else {
+                            outcome = Outcome(effect: "sent", verification: "dispatch_only")
+                        }
+                    } else {
+                        outcome = failureOutcome ?? Outcome(status: "failed", stop: "step_failed")
+                    }
+                }
             } else if let calculation = keyboard.calculations[n], let current = bound, let settle {
                 outcome = calculate(calculation.input, display: calculation.display, in: current, settle: settle)
             } else if let item = closedMenuItem, let current = bound, let settle, let opener = menuOpener {
@@ -935,7 +1138,17 @@ extension HandsMacExecutor {
             var windowClosed = false
             let isEscapeClose = verb == "key" && step.string("key") == "Escape"
             let panelDismissed = outcome.evidence == "window_closed" && bound?.panel == nil && bound?.attachedSheet == nil
-            let closing = verb != "open" && (Self.closes(step, node) || isEscapeClose || panelDismissed)
+            let chooserClosing: Bool = {
+                guard verb == "press", let node, let current = bound else { return false }
+                return Self.onOwner(current.pid) {
+                    let subrole = HandsAX.string(current.window, kAXSubroleAttribute) ?? ""
+                    let defaultButton = HandsAX.related(current.window, kAXDefaultButtonAttribute)
+                    let isDefault = defaultButton.map { CFEqual($0, node.element) } == true
+                    return Self.isChooserConfirmation(step, node: node, windowSubrole: subrole, isDefaultButton: isDefault)
+                }
+            }()
+            let explicitClose = verb != "open" && (Self.closes(step, node) || isEscapeClose || panelDismissed)
+            let closing = explicitClose || chooserClosing
             let newDocument = verb == "key" && HandsRules.chord(step.string("key")) == HandsRules.chord("Meta+n")
                 || verb == "press" && node?.name == "New Document"
             if newDocument, let current = bound, outcome.status == "ok" || outcome.verification == "focus_moved",
@@ -1038,11 +1251,17 @@ extension HandsMacExecutor {
                     }
                 }
             }
+            let chooserDidClose = chooserClosing && !explicitClose
+                && (outcome.evidence == nil || outcome.evidence == "element_gone" || outcome.evidence == "window_closed")
+                && bound.map { closed($0) || closes($0, within: 0.4) } == true
             if verb != "open", rebound == nil, outcome.stop == nil, gate.isRunning, let current = bound,
-               panelDismissed || closed(current) || (!isEscapeClose && closing && outcome.evidence != "tab_closed" && closes(current, within: 0.6))
+               panelDismissed || closed(current) || chooserDidClose
+                || (!isEscapeClose && explicitClose && outcome.evidence != "tab_closed" && closes(current, within: 0.6))
                 || (isEscapeClose && closes(current, within: 0.25)) {
-                if let next = replacement(for: current, before: windowsBefore, timeout: closing ? 0.3 : 1.0) {
+                let replaceTimeout: TimeInterval = chooserClosing ? 2.5 : (explicitClose ? 0.3 : 1.0)
+                if let next = replacement(for: current, before: windowsBefore, timeout: replaceTimeout) {
                     rebound = .some(next)
+                    if chooserClosing { outcome = Outcome(effect: "confirmed", evidence: "window_opened") }
                 } else if closing {
                     windowClosed = true
                     outcome = Outcome(effect: "confirmed", evidence: "window_closed")
@@ -1091,8 +1310,10 @@ extension HandsMacExecutor {
                 settle = rebound.map { HandsSettle(pid: $0.pid) }
                 newTarget = rebound.map { "window:\($0.id)" }
                 if let next = rebound {
+                    boundApp = nil
                     menuWatch.watch(next.pid)
                     registerOpened(next, step: step, before: windowsBefore, opening: opening)
+                    desktop.used(next.id, app: next.app, title: next.title)
                     recordWork(next)
                     approvedSize = nil
                     layout = observed[next.id]?.matching(next)?.size ?? windowFrame(next)?.size
@@ -1135,9 +1356,22 @@ extension HandsMacExecutor {
             }
             if let reason = outcome.stop {
                 blockedByMenu = outcome.blockedByMenu
-                stop = ("stopped", reason, outcome.detail, [])
+                var detail = outcome.detail
+                if reason == "secure_input" {
+                    handback = true
+                    if secureInputHandbackInfo == nil {
+                        let owner = currentSecureInputOwner()
+                        let holderApp = owner?.app ?? bound?.app ?? boundApp?.app ?? "another app"
+                        let holderBundle = owner?.bundle ?? bound?.bundle ?? boundApp?.bundle ?? ""
+                        let holderPid = owner?.pid ?? bound?.pid ?? boundApp?.pid
+                        secureInputHandbackInfo = (holderPid, holderApp, holderBundle)
+                        if detail == nil { detail = HandsGuard.secureInputDetail(owner: owner, fallbackApp: holderApp) }
+                    }
+                } else if reason == "secure_field" {
+                    handback = true
+                }
+                stop = ("stopped", reason, detail, [])
                 stopNode = node
-                if reason == "secure_field" || reason == "secure_input" { handback = true }
                 break
             }
             if outcome.verification == "focus_moved", n < steps.count {
@@ -1292,8 +1526,8 @@ extension HandsMacExecutor {
                     if plan.string("failure_context") == "full" {
                         parts.append(outline(live, maxChars: 4800).text)
                     } else {
-                        let node = stopNode, ref = stopRef, near = stopNear
-                        parts.append(Self.onOwner(live.pid) { compactContextNow(live, node: node, ref: ref, near: near) })
+                        let node = stopNode, ref = stopRef, near = stopNear, stopReason = stop.reason
+                        parts.append(Self.onOwner(live.pid) { compactContextNow(live, node: node, ref: ref, near: near, reason: stopReason) })
                     }
                 }
             }
@@ -1321,7 +1555,27 @@ extension HandsMacExecutor {
             let why = (Self.reasonText[final.reason] ?? "").replacingOccurrences(of: " Fresh refs:", with: "").replacingOccurrences(of: " Use one of these refs:", with: "")
             text = final.status == "stopped_by_user" ? "Stopped" : (why.isEmpty ? "Stopped" : "Stopped: \(HandsAX.clean(why, 120))")
         }
-        report(.planEnded(status: final.status, text: text, handback: handback))
+        if let info = secureInputHandbackInfo {
+            stateLock.withLock {
+                if ends == planEnds {
+                    handbackState = .secureInput(pid: info.pid, app: info.app, bundle: info.bundle)
+                }
+            }
+            let cleanApp = HandsAX.clean(info.app, 60)
+            let hudDetail = cleanApp.isEmpty
+                ? "Click out of the password field, or Resume once done."
+                : "Click out of the password field in \(cleanApp), or Resume once done."
+            report(.secureInputHandback(app: cleanApp, text: hudDetail))
+        } else {
+            if handback {
+                stateLock.withLock {
+                    if ends == planEnds {
+                        handbackState = .secureField(windowID: bound?.id ?? 0, app: bound?.app ?? "")
+                    }
+                }
+            }
+            report(.planEnded(status: final.status, text: text, handback: handback))
+        }
         var reply = finish(final.status, final.reason, context: context)
         appendProof(to: &reply, plan: plan, status: final.status, live: live, bound: bound,
                     handback: handback, observed: observed)

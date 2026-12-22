@@ -60,7 +60,32 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     let desktop: HandsDesktop
     /// The person's "Pause new plans" in the bar: the next plan starts paused.
     let holdNext = HandsAtomic(0)
-    var handingBack = false
+    /// Explicit handback state so Secure Event Input in one app (e.g. a Safari password box)
+    /// keeps password protection ironclad without trapping `open <otherApp>` or `hands_end_session`.
+    enum HandbackState: Equatable {
+        case none
+        case secureInput(pid: pid_t?, app: String, bundle: String)
+        case secureField(windowID: CGWindowID, app: String)
+    }
+
+    var handbackState: HandbackState = .none
+    var handingBack: Bool {
+        get { handbackState != .none }
+        set {
+            if !newValue { handbackState = .none }
+            else if handbackState == .none { handbackState = .secureField(windowID: 0, app: "") }
+        }
+    }
+    /// Overridable in tests so secure-input handling can be verified deterministically without live macOS state.
+    var secureInputProvider: () -> (active: Bool, owner: HandsGuard.SecureInputOwner?) = {
+        let active = HandsGuard.secureInputOn
+        return (active, active ? HandsGuard.secureInputOwner() : nil)
+    }
+    var isSecureInputActive: Bool { secureInputProvider().active }
+    func currentSecureInputOwner() -> HandsGuard.SecureInputOwner? {
+        let status = secureInputProvider()
+        return status.active ? status.owner : nil
+    }
     var sessionWork: ReturnWindow?
     /// Sessions ended so far, and that count when the running plan began (both under `stateLock`, with
     /// `current`, so an End and a plan starting are always one before the other): see `report`.
@@ -309,7 +334,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // Resume lets new plans run too, whether or not one is waiting here.
         stateLock.withLock {
             holdNext.value = 0
-            handingBack = false
+            handbackState = .none
             if let clean { pendingUserNote = clean }
         }
         report(.holdNewPlans(false))
@@ -408,7 +433,15 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             switch fact {
             case .planEnded(_, _, let handback):
                 from = planEnds
-                if handback && from == ends { handingBack = true }
+                if handback && from == ends && handbackState == .none {
+                    handbackState = .secureField(windowID: 0, app: "")
+                }
+            case .secureInputHandback(let app, _):
+                from = planEnds
+                if from == ends {
+                    if case .secureInput = handbackState { }
+                    else { handbackState = .secureInput(pid: nil, app: app, bundle: "") }
+                }
             case .acting, .asking, .paused, .activeWindow, .stepLog: from = planEnds
             default: from = ends
             }
@@ -434,15 +467,56 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
 
     var personBusy: Bool { gate.current == .pausedByYou || holdNext.value != 0 || gate.recentInput }
 
+    /// Structured summary of active Secure Event Input for status/diagnostics (wired into schema in Wave 3).
+    func secureInputStatusSummary() -> JSONObject? {
+        let status = secureInputProvider()
+        guard status.active else { return nil }
+        var info: JSONObject = ["active": true]
+        if let owner = status.owner {
+            if !owner.app.isEmpty { info["app"] = HandsAX.clean(owner.app, 80) }
+            info["pid"] = Int(owner.pid)
+            if !owner.bundle.isEmpty { info["bundle"] = owner.bundle }
+        } else if case .secureInput(let pid, let app, let bundle) = stateLock.withLock({ handbackState }) {
+            if !app.isEmpty { info["app"] = HandsAX.clean(app, 80) }
+            if let pid { info["pid"] = Int(pid) }
+            if !bundle.isEmpty { info["bundle"] = bundle }
+        }
+        return info
+    }
+
+    /// Reconciles live windows and returns the session's tracked opened/launched windows inventory.
+    func openedWindowsSummary() -> [JSONObject] {
+        desktop.reconcile(desktop.system.windows())
+        let listed = HandsWindows.list()
+        let byID = Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return desktop.openedWindows.map { entry in
+            let live = byID[entry.id]
+            let appName = !entry.app.isEmpty ? entry.app
+                : (live?.app.isEmpty == false ? live!.app : (NSRunningApplication(processIdentifier: entry.pid)?.localizedName ?? ""))
+            let title = !entry.title.isEmpty ? entry.title : (live?.title ?? "")
+            var row: JSONObject = [
+                "id": "window:\(entry.id)",
+                "pid": Int(entry.pid),
+                "bundle": entry.bundle,
+                "origin": entry.origin.rawValue,
+            ]
+            if !appName.isEmpty { row["app"] = String(appName.prefix(200)) }
+            if !title.isEmpty { row["title"] = String(title.prefix(300)) }
+            return row
+        }
+    }
+
     func sessionResult() -> JSONObject {
+        desktop.reconcile(desktop.system.windows())
         var out = stateLock.withLock { sessionMirror }
         out["person_busy"] = personBusy
-        let opened = desktop.all.filter(\.tidy).count
+        let opened = desktop.openedWindows.count
         if opened > 0 { out["agent_windows"] = opened }
         return out
     }
 
-    /// Only the person can end a running or paused plan. Nil means cleanup was refused.
+    /// Only the person can end a running or paused plan (or an explicit secure-field handback).
+    /// Secure Event Input in a browser/app never blocks `hands_end_session`. Nil means cleanup was refused.
     @discardableResult
     func endSession(by: HandsSessionEndedBy, tidy: String? = nil) -> JSONObject? {
         // One locked step, against a plan registering (`run`): a plan registered before it is stopped; one that
@@ -450,14 +524,18 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         // person's yes to an ask-first app lasts for this session only.
         let closing = stateLock.withLock { () -> (ReturnWindow?, ReturnWindow?, Bool, Int)? in
             if by == .agent || by == .idle {
-                guard current == nil, holdNext.value == 0, !handingBack else { return nil }
+                let blockedBySecureField: Bool = {
+                    if case .secureField = handbackState { return true }
+                    return false
+                }()
+                guard current == nil, holdNext.value == 0, !blockedBySecureField else { return nil }
             }
             if current != nil {
                 gate.stop(byYou: true, .pill)
                 mailbox.answer("stop")
             }
             holdNext.value = 0
-            handingBack = false
+            handbackState = .none
             ends += 1
             receivers.removeAll()
             visualEpoch += 1
@@ -508,8 +586,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// A window the session works in: one it did not open is the person's (borrowed), and stays theirs.
     func noteUse(_ bound: Bound, acting: Bool = true) {
         if acting { recordWork(bound) }
-        if desktop.window(bound.id)?.pid != bound.pid { desktop.register(bound.id, pid: bound.pid, bundle: bound.bundle, origin: .borrowed) }
-        else { desktop.used(bound.id) }
+        if desktop.window(bound.id)?.pid != bound.pid {
+            desktop.register(bound.id, pid: bound.pid, bundle: bound.bundle, origin: .borrowed, app: bound.app, title: bound.title)
+        } else {
+            desktop.used(bound.id, app: bound.app, title: bound.title)
+        }
     }
 
     /// Keeps the session's windows within the budget, never touching the one the plan works in.

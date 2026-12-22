@@ -11,6 +11,8 @@ struct HandsAgentWindow: Equatable {
     let id: CGWindowID
     let pid: pid_t
     var bundle: String
+    var app: String = ""
+    var title: String = ""
     var origin: Origin
     /// Monotonic seconds: the least recently used window is tucked away first.
     var lastUsed: TimeInterval
@@ -107,29 +109,44 @@ final class HandsDesktop: @unchecked Sendable {
     }
 
     /// A window the session uses. A borrowed window stays borrowed; a window seen again only gets fresher.
-    func register(_ id: CGWindowID, pid: pid_t, bundle: String, origin: HandsAgentWindow.Origin) {
+    func register(_ id: CGWindowID, pid: pid_t, bundle: String, origin: HandsAgentWindow.Origin, app: String = "", title: String = "") {
         let now = clock()
         updateRegistry {
             tombstones.remove(id)
             if var known = registry[id], known.pid == pid {
                 // A second open observes an existing window. Only a human adoption transfers it.
                 known.lastUsed = now
+                if !app.isEmpty { known.app = app }
+                if !title.isEmpty { known.title = title }
                 registry[id] = known
             } else {
-                registry[id] = HandsAgentWindow(id: id, pid: pid, bundle: bundle, origin: origin, lastUsed: now)
+                registry[id] = HandsAgentWindow(id: id, pid: pid, bundle: bundle, app: app, title: title, origin: origin, lastUsed: now)
             }
         }
     }
 
-    func used(_ id: CGWindowID) {
+    func used(_ id: CGWindowID, app: String = "", title: String = "") {
         let now = clock()
-        lock.withLock { registry[id]?.lastUsed = now }
+        lock.withLock {
+            registry[id]?.lastUsed = now
+            if !app.isEmpty { registry[id]?.app = app }
+            if !title.isEmpty { registry[id]?.title = title }
+        }
     }
 
     func window(_ id: CGWindowID) -> HandsAgentWindow? { lock.withLock { registry[id] } }
     var all: [HandsAgentWindow] { lock.withLock { Array(registry.values) } }
-    var parked: [HandsAgentWindow] { lock.withLock { registry.values.filter { $0.parked != nil } } }
-    var tuckedCount: Int { parked.count }
+    /// Non-borrowed windows this session opened or launched, ordered by most recent use.
+    var openedWindows: [HandsAgentWindow] {
+        lock.withLock { registry.values.filter(\.tidy).sorted { $0.lastUsed > $1.lastUsed } }
+    }
+    /// Reconciles live windows before returning tucked windows so closed windows are pruned immediately
+    /// whenever `targets()` / `allWindows()` or `showAll()` inspects the desktop.
+    var parked: [HandsAgentWindow] {
+        reconcile(system.windows())
+        return lock.withLock { registry.values.filter { $0.parked != nil } }
+    }
+    var tuckedCount: Int { lock.withLock { registry.values.filter { $0.parked != nil }.count } }
 
     /// The person brought this app forward themselves: its windows are theirs now.
     func adopt(pid: pid_t) {
@@ -151,8 +168,9 @@ final class HandsDesktop: @unchecked Sendable {
     }
 
     /// A stale window number must never transfer ownership to a different process.
-    func reconcile(_ live: [HandsDesktopWindow]) {
-        guard !live.isEmpty else { return }
+    /// Pass `allowEmpty: true` only when the caller has positively verified zero windows exist.
+    func reconcile(_ live: [HandsDesktopWindow], allowEmpty: Bool = false) {
+        guard allowEmpty || !live.isEmpty else { return }
         let owners = Dictionary(live.map { ($0.id, $0.pid) }, uniquingKeysWith: { a, _ in a })
         updateRegistry {
             registry = registry.filter { owners[$0.key] == $0.value.pid }
@@ -386,8 +404,10 @@ final class HandsDesktopMac: HandsDesktopSystem {
         HandsWindows.rows(CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)).compactMap { row in
             guard row[kCGWindowLayer as String] as? Int == 0, let id = row[kCGWindowNumber as String] as? Int,
                   let pid = row[kCGWindowOwnerPID as String] as? Int else { return nil }
+            let onScreen = row[kCGWindowIsOnscreen as String] as? Bool ?? false
+            if !onScreen, let mem = row[kCGWindowMemoryUsage as String] as? Int, mem <= 0 { return nil }
             let bounds = (row[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero
-            return HandsDesktopWindow(id: CGWindowID(id), pid: pid_t(pid), bounds: bounds, onScreen: row[kCGWindowIsOnscreen as String] as? Bool ?? false)
+            return HandsDesktopWindow(id: CGWindowID(id), pid: pid_t(pid), bounds: bounds, onScreen: onScreen)
         }
     }
 

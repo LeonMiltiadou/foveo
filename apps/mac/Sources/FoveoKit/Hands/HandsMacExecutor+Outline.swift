@@ -105,11 +105,20 @@ extension HandsMacExecutor {
         var candidates = [HandsVision.Candidate]()
         /// Controls listed (a look's header counts them).
         var controls = 0
+        var sawTableOrCell = false
         init(focused: AXUIElement?, browser: Bool = false, match: HandsText.Mode = .contains) {
             self.focused = focused
             self.browser = browser
             self.match = match
         }
+    }
+
+    /// Concise 1-line guidance when Apple Numbers exposes no AXCell/AXTable rows on its custom iWork canvas.
+    static let numbersCanvasHint =
+        "(Numbers spreadsheet cells are drawn on a custom canvas and not exposed to Accessibility. Use image: true to read cell values, or select a cell and press '=' to inspect its formula box.)"
+
+    static func shouldAppendNumbersCanvasHint(bundle: String, scoped: Bool, hasFind: Bool, sawTableOrCell: Bool) -> Bool {
+        bundle == "com.apple.iWork.Numbers" && !scoped && !hasFind && !sawTableOrCell
     }
 
     /// Group-like roles an unnamed field is placed by: "(unnamed, in toolbar 'Format')".
@@ -195,6 +204,9 @@ extension HandsMacExecutor {
         let partial = HandsAX.walk(root, budget: budget, includeOffscreen: expand, searchRows: want != nil,
                                    prioritizing: focus) { node, depth, parents in
             if skip(node, depth) || !seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted { return false }
+            if ["AXCell", "AXTable", "AXRow"].contains(node.axRole) || ["cell", "table"].contains(node.role) {
+                state.sawTableOrCell = true
+            }
             if node.axRole == "AXWebArea", !node.children.isEmpty,
                HandsAX.attribute(node.element, "AXLoaded") as? Bool != false { state.pageReady = true }
             if state.browser, node.visibleSubset { state.visibleSubset = true }
@@ -528,6 +540,9 @@ extension HandsMacExecutor {
         } else if state.visibleSubset {
             partial = true
             out.append("(Visible controls only. Offscreen content may be missing. Try find or a full look.)")
+        }
+        if Self.shouldAppendNumbersCanvasHint(bundle: bound.bundle, scoped: scope != nil, hasFind: want != nil, sawTableOrCell: state.sawTableOrCell) {
+            out.append(Self.numbersCanvasHint)
         }
         let rendered = out.joined(separator: "\n")
         return Outline(text: rendered, partial: partial || more > 0, size: sizeNow(bound), truncated: state.truncated,

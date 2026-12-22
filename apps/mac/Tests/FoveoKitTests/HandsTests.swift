@@ -827,7 +827,7 @@ struct HandsTests {
         #expect(run["document"] as? Bool == true && run["after_open"] as? Bool == true, "\(run)")
         #expect(run["lost"] as? Bool == false && run["no_substitute"] as? Bool == true, "\(run)")
         #expect(!run.string("lost_return_reason").isEmpty)
-        #expect(run.string("modal") == "dialog", "\(run)")
+        #expect(run.string("modal_status") == "done" && run.string("modal").isEmpty && run.string("modal_target").hasPrefix("window:"), "\(run)")
     }
 
     /// The session on real windows in the lab host: the desktop stays within its budget and swaps cleanly, a

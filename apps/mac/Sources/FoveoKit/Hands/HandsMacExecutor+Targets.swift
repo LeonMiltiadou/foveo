@@ -225,68 +225,140 @@ extension HandsMacExecutor {
         return "e\(number) is now \(node.role.isEmpty ? "element" : node.role)\(name) [\(now)]"
     }
 
-    /// What a plan that stopped early says about the window by default: a header, then where the failed control
-    /// sits (two levels of ancestors and up to 6 controls either side), or the near list. At most 1,200 characters.
-    func compactContextNow(_ bound: Bound, node: HandsNode?, ref: String?, near: [JSONObject]) -> String {
-        let limit = 1200
-        // Nothing to look around (a ref no look gave, a step with no target) and nothing near: a short outline,
-        // so the agent still has fresh refs to carry on with.
-        // Only ever this window: a ref from another window says nothing about it.
-        let (refElement, refParent) = ref.map { r in refsLock.withLock { (refs.current(r)?.element, refs.parent(r)) } } ?? (nil, nil)
-        let ownElement = refElement.flatMap { belongs($0, to: bound) ? $0 : nil }
-        let ownParent = refParent.flatMap { belongs($0, to: bound) ? $0 : nil }
-        let placed = node != nil || ownElement != nil || ownParent != nil
-        // The neighbours of a stale browser ref may be unrelated tabs.
-        // Use the same privacy folding as an ordinary look.
-        if (!placed && near.isEmpty) || Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid) {
-            let text = outlineNow(bound, scope: nil, find: nil, full: false, maxChars: limit).text
-            return text.count <= limit ? text : String(text.prefix(limit))
-        }
-        let title = HandsAX.clean(HandsAX.string(bound.window, kAXTitleAttribute) ?? bound.title, 60)
-        var controls = 0
-        HandsAX.walk(bound.window, budget: 0.2) { node, _, _ in
-            if HandsAX.interactive.contains(node.role) { controls += 1 }
-            return true
-        }
-        var lines = ["window '\(title)' (\(bound.app)), \(controls) controls; full outline: hands_look"]
-        refsLock.lock()
-        defer { refsLock.unlock() }
-        // Where to look around: the control itself, or where a gone ref's control last was.
-        let element = node?.element ?? ownElement
-        let parent: AXUIElement? = element.flatMap { HandsAX.attribute($0, kAXParentAttribute).map { $0 as! AXUIElement } } ?? ownParent
-        // The parent too must be this window's (a window's own parent is the app, which holds every window).
-        if let parent, !HandsAX.isGone(parent), belongs(parent, to: bound) {
-            var chain = [String]()
-            var up: AXUIElement? = parent
-            for _ in 0..<2 {
-                guard let current = up, let read = HandsAX.node(current), read.axRole != "AXApplication" else { break }
-                chain.append("\(read.role.isEmpty ? "element" : read.role)\(read.name.isEmpty ? "" : " '\(HandsAX.clean(read.name, 40))'")")
-                up = HandsAX.attribute(current, kAXParentAttribute).map { $0 as! AXUIElement }
-            }
-            if !chain.isEmpty { lines.append("in " + chain.joined(separator: " < ")) }
-            let siblings = (HandsAX.attribute(parent, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(400)
-            let at = element.flatMap { mine in siblings.firstIndex { CFEqual($0, mine) } } ?? siblings.startIndex
-            let from = max(siblings.startIndex, at - 6), to = min(siblings.endIndex, at + 7)
-            for sibling in siblings[from..<to] {
-                guard let read = HandsAX.node(sibling) else { continue }
-                let mark = element.map { CFEqual($0, sibling) } == true ? "> " : "  "
-                lines.append(mark + line(read, ref: refs.register(read)))
-            }
-        } else if !near.isEmpty {
-            lines.append("near:")
-            for entry in near {
-                let name = (entry["name"] as? String).map { " \"\(HandsAX.clean($0, 60))\"" } ?? ""
-                lines.append("  \(entry["role"] as? String ?? "element")\(name) [\(entry["ref"] as? String ?? "")]")
-            }
-        }
+    /// Strict blocker-first cap for default failure contexts: at most `maxLines` (10) lines and `maxChars` (600) chars.
+    static func formatCompactContext(header: String, lines: [String], maxLines: Int = 10, maxChars: Int = 600) -> String {
+        guard maxLines > 0, maxChars > 0 else { return "" }
+        let all = [header] + lines
         var out = [String]()
         var chars = 0
-        for text in lines {
-            guard chars + text.count + 1 <= limit else { break }
-            chars += text.count + 1
-            out.append(text)
+        for raw in all {
+            guard out.count < maxLines else { break }
+            let trimmed = raw.count > maxChars ? String(raw.prefix(maxChars - 1)) + "…" : raw
+            let needed = out.isEmpty ? trimmed.count : trimmed.count + 1
+            if chars + needed > maxChars {
+                if out.isEmpty { out.append(String(trimmed.prefix(maxChars))) }
+                break
+            }
+            chars += needed
+            out.append(trimmed)
         }
         return out.joined(separator: "\n")
+    }
+
+    /// Blocker-first failure context (<= 10 lines / <= 600 chars). Never dumps 40 unrelated toolbar buttons
+    /// or full window outlines unless `failure_context: "full"` was explicitly requested.
+    func compactContextNow(_ bound: Bound, node: HandsNode?, ref: String?, near: [JSONObject], reason: String? = nil) -> String {
+        let maxLines = 10
+        let maxChars = 600
+        let isBrowser = Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid)
+        let title = HandsAX.clean(HandsAX.string(bound.window, kAXTitleAttribute) ?? bound.title, 60)
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let activeAppName = HandsAX.clean(frontApp?.localizedName ?? bound.app, 40)
+
+        refsLock.lock()
+        defer { refsLock.unlock() }
+
+        let focusedSummary: String = {
+            guard let focusedEl = HandsAX.focusedElement(pid: bound.pid),
+                  let focusedNode = HandsAX.node(focusedEl),
+                  !focusedNode.secure else { return "" }
+            if isBrowser && (focusedNode.role == "tab" || focusedNode.describedAsTab) { return "" }
+            let focusRef = belongs(focusedEl, to: bound) ? " [\(refs.register(focusedNode))]" : ""
+            let label = focusedNode.name.isEmpty ? "" : " '\(HandsAX.clean(focusedNode.name, 40))'"
+            let roleName = focusedNode.role.isEmpty ? "element" : focusedNode.role
+            return ", focus: \(roleName)\(label)\(focusRef)"
+        }()
+        let header = "window '\(title)' (\(bound.app)); active: \(activeAppName)\(focusedSummary)"
+        var body = [String]()
+
+        if reason == "focus_elsewhere" {
+            // Surface ONLY the focused sheet/popover/child window's top 6 interactive controls.
+            var blockerRoot: AXUIElement?
+            var blockerLabel = "focused overlay"
+            if let location = bound.panel?.location {
+                blockerRoot = location
+                blockerLabel = "sheet"
+            } else if let panelSheet = bound.panel?.sheet {
+                blockerRoot = panelSheet
+                blockerLabel = "sheet"
+            } else if let attached = bound.attachedSheet?.sheet {
+                blockerRoot = attached
+                blockerLabel = "sheet"
+            } else if let firstSheet = HandsWindows.sheetElements(of: bound.window).first {
+                blockerRoot = firstSheet
+                blockerLabel = "sheet"
+            } else if let focusedWin = HandsAX.focusedWindow(pid: bound.pid),
+                      !CFEqual(focusedWin, bound.window) {
+                let winID = HandsAX.windowID(focusedWin) ?? 0
+                let winTitle = HandsAX.string(focusedWin, kAXTitleAttribute) ?? ""
+                if HandsGuard.stop(pid: bound.pid, window: winID, title: winTitle, chromeHands: chromeHands) == nil {
+                    blockerRoot = focusedWin
+                    let cleanTitle = HandsAX.clean(winTitle, 40)
+                    blockerLabel = cleanTitle.isEmpty ? "focused child window" : "focused '\(cleanTitle)'"
+                }
+            }
+            if let blockerRoot {
+                var topControls = [HandsNode]()
+                var seen = Set<HandsRefs.AXElementKey>()
+                HandsAX.walk(blockerRoot, budget: 0.15, maxNodes: 600) { item, _, _ in
+                    guard seen.insert(.init(element: item.element)).inserted else { return false }
+                    if isBrowser && (item.role == "tab" || item.describedAsTab || Self.browserStrip(item)) { return false }
+                    guard HandsAX.interactive.contains(item.role), !item.secure, !item.refuses else { return true }
+                    topControls.append(item)
+                    return topControls.count < 6
+                }
+                if !topControls.isEmpty {
+                    body.append("\(blockerLabel):")
+                    for control in topControls.prefix(6) {
+                        body.append("  " + line(control, ref: refs.register(control)))
+                    }
+                }
+            }
+            if body.isEmpty {
+                body.append("Use hands_look on the active window for full refs.")
+            }
+            return Self.formatCompactContext(header: header, lines: body, maxLines: maxLines, maxChars: maxChars)
+        }
+
+        if !near.isEmpty {
+            body.append("near:")
+            for entry in near.prefix(5) {
+                let name = (entry["name"] as? String).map { " \"\(HandsAX.clean($0, 50))\"" } ?? ""
+                body.append("  \(entry["role"] as? String ?? "element")\(name) [\(entry["ref"] as? String ?? "")]")
+            }
+            return Self.formatCompactContext(header: header, lines: body, maxLines: maxLines, maxChars: maxChars)
+        }
+
+        // Only ever this window; never expose unrelated browser tab strips as raw siblings.
+        if !isBrowser {
+            let (refElement, refParent) = ref.map { (refs.current($0)?.element, refs.parent($0)) } ?? (nil, nil)
+            let ownElement = refElement.flatMap { belongs($0, to: bound) ? $0 : nil }
+            let ownParent = refParent.flatMap { belongs($0, to: bound) ? $0 : nil }
+            let element = node?.element ?? ownElement
+            let parent: AXUIElement? = element.flatMap { HandsAX.attribute($0, kAXParentAttribute).map { $0 as! AXUIElement } } ?? ownParent
+            if let parent, !HandsAX.isGone(parent), belongs(parent, to: bound) {
+                var chain = [String]()
+                var up: AXUIElement? = parent
+                for _ in 0..<2 {
+                    guard let current = up, let read = HandsAX.node(current), read.axRole != "AXApplication" else { break }
+                    chain.append("\(read.role.isEmpty ? "element" : read.role)\(read.name.isEmpty ? "" : " '\(HandsAX.clean(read.name, 40))'")")
+                    up = HandsAX.attribute(current, kAXParentAttribute).map { $0 as! AXUIElement }
+                }
+                if !chain.isEmpty { body.append("in " + chain.joined(separator: " < ")) }
+                let siblings = (HandsAX.attribute(parent, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(400)
+                let at = element.flatMap { mine in siblings.firstIndex { CFEqual($0, mine) } } ?? siblings.startIndex
+                let from = max(siblings.startIndex, at - 3), to = min(siblings.endIndex, at + 4)
+                for sibling in siblings[from..<to] {
+                    guard let read = HandsAX.node(sibling) else { continue }
+                    let mark = element.map { CFEqual($0, sibling) } == true ? "> " : "  "
+                    body.append(mark + line(read, ref: refs.register(read)))
+                }
+            }
+        }
+        if body.isEmpty {
+            body.append("Use hands_look for full outline.")
+        }
+        return Self.formatCompactContext(header: header, lines: body, maxLines: maxLines, maxChars: maxChars)
     }
 
     /// At least one control matches, by the same normalized reading a person gives the text (case, direction

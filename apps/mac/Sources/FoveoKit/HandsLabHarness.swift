@@ -1929,7 +1929,10 @@ package enum HandsLabHarness {
         defer { work.endSheet(sheet); sheet.orderOut(nil) }
         try await waitFor { work.attachedSheet === sheet && sheet.isVisible }
         run("modal", ask: false)
-        out["modal"] = try await sink.next().string("reason")
+        let modalReply = try await sink.next()
+        out["modal"] = modalReply.string("reason")
+        out["modal_status"] = modalReply.string("status")
+        out["modal_target"] = firstStep(modalReply).string("target")
         return out
     }
 
