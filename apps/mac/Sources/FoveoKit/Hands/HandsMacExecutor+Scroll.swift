@@ -216,25 +216,136 @@ extension HandsMacExecutor {
         return failure
     }
 
-    func scroll(_ by: String, in element: AXUIElement, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+    /// Walks up from a list/outline/table to its enclosing AXScrollArea, stopping at the window/sheet boundary.
+    static func enclosingScrollArea(of element: AXUIElement) -> AXUIElement? {
+        var current: AXUIElement? = HandsAX.parent(element)
+        for _ in 0..<12 {
+            guard let here = current, let role = HandsAX.string(here, kAXRoleAttribute) else { return nil }
+            if role == "AXScrollArea" { return here }
+            if ["AXWindow", "AXSheet", "AXApplication"].contains(role) { return nil }
+            current = HandsAX.parent(here)
+        }
+        return nil
+    }
+
+    /// Wheel delta and pulse count for smooth native scroll fallback when an AXScrollArea
+    /// has no settable vertical scrollbar (e.g. macOS overlay scrollbars in NSOpenPanel list view).
+    static func scrollWheelDelta(by: String, viewportHeight: CGFloat) -> (pixels: Int32, pulses: Int) {
+        let page = Int32(max(80, min(viewportHeight * 0.75, 800)))
+        switch by {
+        case "top": return (page, 4)
+        case "bottom": return (-page, 4)
+        case "page_up": return (page, 1)
+        default: return (-page, 1)
+        }
+    }
+
+    private func findScrollArea(for element: AXUIElement) -> AXUIElement? {
+        let role = HandsAX.string(element, kAXRoleAttribute) ?? ""
+        if role == "AXScrollArea" { return element }
+        if ["AXOutline", "AXTable", "AXList", "AXBrowser", "AXRow", "AXCell", "AXTextArea"].contains(role),
+           let enclosing = Self.enclosingScrollArea(of: element) {
+            return enclosing
+        }
         var area: AXUIElement?
         HandsAX.walk(element, budget: 0.2) { node, _, _ in
             if node.axRole == "AXScrollArea" { area = node.element }
             return area == nil
         }
-        guard let area, let bar = HandsAX.attribute(area, kAXVerticalScrollBarAttribute).map({ $0 as! AXUIElement }),
-              settable(bar, kAXValueAttribute) else { return Outcome(status: "failed", stop: "step_failed", detail: "Nothing here scrolls through Accessibility.") }
-        let current = (HandsAX.attribute(bar, kAXValueAttribute) as? NSNumber)?.doubleValue ?? 0
-        let next: Double
-        switch by {
-        case "top": next = 0
-        case "bottom": next = 1
-        case "page_up": next = max(0, current - 0.25)
-        default: next = min(1, current + 0.25)
+        return area ?? Self.enclosingScrollArea(of: element)
+    }
+
+    func scroll(_ by: String, in element: AXUIElement, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+        let area = findScrollArea(for: element)
+        if let area, let bar = HandsAX.related(area, kAXVerticalScrollBarAttribute), settable(bar, kAXValueAttribute) {
+            let current = (HandsAX.attribute(bar, kAXValueAttribute) as? NSNumber)?.doubleValue ?? 0
+            let next: Double
+            switch by {
+            case "top": next = 0
+            case "bottom": next = 1
+            case "page_up": next = max(0, current - 0.25)
+            default: next = min(1, current + 0.25)
+            }
+            AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: next))
+            settle.wait(quiet: quiet)
+            let now = (HandsAX.attribute(bar, kAXValueAttribute) as? NSNumber)?.doubleValue
+            return Outcome.read(now != nil && now != current ? "value_changed" : nil, otherwise: "unverified")
         }
-        AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: next))
-        settle.wait(quiet: quiet)
-        let now = (HandsAX.attribute(bar, kAXValueAttribute) as? NSNumber)?.doubleValue
-        return Outcome.read(now != nil && now != current ? "value_changed" : nil, otherwise: "unverified")
+        return scrollWheel(by, in: area ?? element, bound: bound, settle: settle, quiet: quiet)
+    }
+
+    private func scrollWheel(_ by: String, in container: AXUIElement, bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+        let unavailable = Outcome(status: "failed", stop: "step_failed", detail: "Nothing here scrolls through Accessibility.")
+        guard canPost, let containerFrame = HandsAX.node(container)?.frame, !containerFrame.isEmpty,
+              let window = windowFrame(bound) else { return unavailable }
+        let viewport = window.intersection(containerFrame)
+        guard viewport.width > 8, viewport.height > 8 else { return unavailable }
+        let front = NSWorkspace.shared.frontmostApplication
+        if front?.processIdentifier != bound.pid {
+            activateWindow(pid: bound.pid, window: bound.id, element: bound.window, allowed: { [gate] in gate.isRunning })
+            guard gate.isRunning else { return Outcome(status: "not_run", interrupted: true) }
+        }
+        let points = [(0.5, 0.5), (0.5, 0.25), (0.5, 0.75), (0.25, 0.5)].map { x, y in
+            CGPoint(x: viewport.minX + viewport.width * x, y: viewport.minY + viewport.height * y)
+        }
+        guard let point = points.first(where: Self.onDisplay) else { return unavailable }
+        clearPath(HandsPillPlacement.keepOut(target: CGRect(origin: point, size: .zero), path: [point], window: window))
+        guard !gate.pillContains(point) else {
+            return Outcome(status: "failed", stop: "occluded", detail: "Foveo's pill covers the scroll area.")
+        }
+        func surfaceClear() -> Bool {
+            guard windowFrame(bound) == window, !gate.pillContains(point) else { return false }
+            let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+            let panelHelpers = HandsWindows.panelServiceCompanions(of: window, rows: rows)
+            return HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
+                                      companions: companions(bound), panelHelpers: panelHelpers, security: Self.protectedWindow) == .clear
+        }
+        guard surfaceClear() else {
+            return Outcome(status: "failed", stop: "occluded", detail: "Another window covers the scroll area.")
+        }
+        var anchors = [(element: AXUIElement, midY: CGFloat)]()
+        HandsAX.walk(container, budget: 0.15, maxNodes: 250) { node, depth, _ in
+            guard depth > 0 else { return true }
+            if ["row", "cell", "text", "button"].contains(node.role), let rect = node.frame, viewport.intersects(rect) {
+                anchors.append((node.element, rect.midY))
+            }
+            return anchors.count < 8
+        }
+        let bar = HandsAX.related(container, kAXVerticalScrollBarAttribute)
+        let barBefore = bar.flatMap { (HandsAX.attribute($0, kAXValueAttribute) as? NSNumber)?.doubleValue }
+        let (pixels, pulses) = Self.scrollWheelDelta(by: by, viewportHeight: viewport.height)
+        for index in 0..<pulses {
+            guard gate.isRunning, !gate.recentInput else {
+                return Outcome(status: index == 0 ? "not_run" : "unknown", interrupted: true)
+            }
+            guard surfaceClear(), HandsAX.node(container)?.frame == containerFrame else {
+                return Outcome(status: "failed", effect: index == 0 ? nil : "sent", stop: "target_changed",
+                               detail: "The scroll surface changed before dispatch.")
+            }
+            guard let event = synthetic.scroll(at: point, pixels: pixels) else { return unavailable }
+            post(event)
+            if index + 1 < pulses { Thread.sleep(forTimeInterval: 0.04) }
+        }
+        settle.wait(quiet: max(quiet, 0.06))
+        guard windowFrame(bound) == window, HandsAX.node(container)?.frame == containerFrame else {
+            return Outcome(effect: "sent")
+        }
+        let scrollingDown = pixels < 0
+        if by == "top" || by == "bottom" {
+            if let bar, let barAfter = (HandsAX.attribute(bar, kAXValueAttribute) as? NSNumber)?.doubleValue {
+                let reachedEdge = by == "top" ? barAfter <= 0.001 : barAfter >= 0.999
+                if reachedEdge && barBefore != barAfter { return Outcome.read("scroll_changed") }
+            }
+            return Outcome(effect: "sent")
+        }
+        if let bar, let barBefore, let barAfter = (HandsAX.attribute(bar, kAXValueAttribute) as? NSNumber)?.doubleValue,
+           scrollingDown ? barAfter > barBefore : barAfter < barBefore {
+            return Outcome.read("scroll_changed")
+        }
+        let moved = anchors.contains { anchor in
+            guard let rect = HandsAX.node(anchor.element)?.frame else { return false }
+            return scrollingDown ? rect.midY < anchor.midY - 1 : rect.midY > anchor.midY + 1
+        }
+        return Outcome.read(moved ? "scroll_changed" : nil)
     }
 }

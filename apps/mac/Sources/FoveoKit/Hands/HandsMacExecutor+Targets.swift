@@ -21,9 +21,11 @@ extension HandsMacExecutor {
         let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
         let subroles = Self.onOwner(bound.pid) { HandsWindows.subroles(bound.pid) }
         let sheets = Self.onOwner(bound.pid) { HandsWindows.sheetIDs(of: bound.window, pid: bound.pid, rows: rows) }
+        let attachedID: Set<CGWindowID> = bound.attachedSheet?.windowID.map { $0 == bound.id ? [] : [$0] } ?? []
         return HandsWindows.companions(of: bound.id, pid: bound.pid, rows: rows, subroles: subroles)
             .filter { bound.pid != getpid() || HandsGuard.isOwnAllowed($0) }
             .union(sheets)
+            .union(attachedID)
     }
 
     /// A ref's element is in this window (a sheet attached to it included: macOS gives a sheet a window
@@ -31,6 +33,7 @@ extension HandsMacExecutor {
     /// A window number that cannot be read proves nothing: then only the element's place in the tree counts.
     func belongs(_ element: AXUIElement, to bound: Bound) -> Bool {
         if let panel = bound.panel, CFEqual(element, panel.field) { return panel.current(bound) }
+        if let attached = bound.attachedSheet, attached.owns(element, in: bound) { return true }
         if let match = isFinderEditor(element, in: bound) { return match }
         let window = HandsAX.windowID(element)
         if window == bound.id { return true }
@@ -48,7 +51,8 @@ extension HandsMacExecutor {
         var found = [HandsNode]()
         var partial = false
         var seen = Set<HandsRefs.AXElementKey>()
-        for root in [bound.window] + palettesNow(bound).map(\.element) + menusNow(bound) {
+        let extraSheet = bound.attachedSheet.map { [$0.sheet] } ?? []
+        for root in extraSheet + [bound.window] + palettesNow(bound).map(\.element) + menusNow(bound) {
             partial = HandsAX.walk(root, budget: 0.3) { node, _, _ in
                 guard seen.insert(HandsRefs.AXElementKey(element: node.element)).inserted else { return false }
                 if node.fingerprint == fingerprint { found.append(node) }
@@ -90,7 +94,10 @@ extension HandsMacExecutor {
     /// The roots a name, value or text target is looked for in: an open menu first (it is on top), then the
     /// window and its floating palettes, or only inside `within`.
     private func rootsNow(_ target: JSONObject, in bound: Bound) -> Result<[AXUIElement], HandsRefs.Failure> {
-        guard let within = target["within"] as? String else { return .success(menusNow(bound) + [bound.window] + palettesNow(bound).map(\.element)) }
+        guard let within = target["within"] as? String else {
+            let extraSheet = bound.attachedSheet.map { [$0.sheet] } ?? []
+            return .success(menusNow(bound) + extraSheet + [bound.window] + palettesNow(bound).map(\.element))
+        }
         return resolveRefNow(within, in: bound).map { [$0.element] }
     }
 
@@ -312,8 +319,10 @@ extension HandsMacExecutor {
         let undecided = HandsTargets.undecided(target)
         var count = 0
         var cut = false
+        var seen = Set<HandsRefs.AXElementKey>()
         for root in roots where count < need {
             let partial = HandsAX.walk(root, budget: 0.4) { node, _, _ in
+                guard seen.insert(.init(element: node.element)).inserted else { return false }
                 if matches(node) {
                     count += 1
                 } else if undecided?(node) == true {

@@ -142,7 +142,7 @@ extension HandsMacExecutor {
     }
 
     private func editableWindow(_ bound: Bound) -> Bool {
-        bound.panel == nil ? HandsWindows.sheetElements(of: bound.window).isEmpty : keyboardWindow(bound)
+        (bound.panel == nil && bound.attachedSheet == nil) ? HandsWindows.sheetElements(of: bound.window).isEmpty : keyboardWindow(bound)
     }
 
     /// Choose a single write path and read it back without replaying uncertain
@@ -210,7 +210,10 @@ extension HandsMacExecutor {
         unverified.focus = element
         // An AX write addressed directly to a native field needs no keyboard activation.
         // A slow or failed response does not mean the app ignored the edit. Never replay it.
-        if bound.bundle == "com.apple.finder", node.role == "textbox" {
+        let standardFinderWindow = bound.bundle == "com.apple.finder" && bound.panel == nil && bound.attachedSheet == nil
+            && HandsAX.string(bound.window, kAXRoleAttribute) == "AXWindow"
+            && HandsAX.string(bound.window, kAXSubroleAttribute) == "AXStandardWindow"
+        if standardFinderWindow, node.role == "textbox" {
             guard keyboardFocus(bound).map({ CFEqual($0, element) }) == true, Self.selectedRange(element) != nil else {
                 return focusFailure(bound, "Enter rename mode on the selected item before editing its name.")
             }

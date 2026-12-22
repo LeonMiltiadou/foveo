@@ -23,6 +23,8 @@ struct HandsNode {
     var said: String = ""
     /// Its children could not be read (an error, not an empty list): a walk that must be complete is not.
     var childrenFailed = false
+    /// Reading AXValue returned a real Accessibility error (not merely noValue/attributeUnsupported).
+    var valueReadFailed = false
     var visibleSubset = false
     /// Selection is independent of keyboard focus and checkbox state.
     var selected = false
@@ -82,8 +84,12 @@ struct HandsNode {
     }
 
     /// The whole identity (names are already capped at 200 characters): refs are found again by it, so two
-    /// controls that differ only late in their names are never taken for one another.
-    var fingerprint: String { [axRole, subrole, identifier, name].joined(separator: "|") }
+    /// controls that differ only late in their names are never taken for one another. Ephemeral AppKit `_NS:`
+    /// identifiers on named list/browser rows are omitted so row recycling does not break identity.
+    var fingerprint: String {
+        let stableId = ["AXRow", "AXCell", "AXLayoutItem"].contains(axRole) && !name.isEmpty && identifier.hasPrefix("_NS:") ? "" : identifier
+        return [axRole, subrole, stableId, name].joined(separator: "|")
+    }
 
     /// A tile in a collection or gallery (Freeform's boards, a photo grid). SwiftUI often reports these as
     /// AXEnabled false although they select and open, so a disabled tile is still pressed. A disabled button
@@ -203,6 +209,17 @@ enum HandsAX {
     }
 
     static func string(_ element: AXUIElement, _ name: String) -> String? { attribute(element, name) as? String }
+
+    /// Reads an optional string attribute while distinguishing absent/unsupported (`ok: true, value: nil`)
+    /// from an actual Accessibility error (`ok: false`).
+    static func readString(_ element: AXUIElement, _ name: String) -> (value: String?, ok: Bool) {
+        var value: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(element, name as CFString, &value) {
+        case .success: return (value as? String, true)
+        case .noValue, .attributeUnsupported: return (nil, true)
+        default: return (nil, false)
+        }
+    }
 
     /// Gone from the app (closed window, removed control) rather than merely slow.
     static func isGone(_ element: AXUIElement) -> Bool {
@@ -358,9 +375,13 @@ enum HandsAX {
         // A renderer may omit the control value from a batch as the page
         // becomes accessible. Ask that control directly before giving up.
         var value = at(4)
+        var valueReadFailed = readFailed(4)
         if !password, sensitive || ["AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(axRole),
            value == nil || value is NSNull || value as? String == "" {
-            value = attribute(element, kAXValueAttribute) ?? value
+            if let direct = attribute(element, kAXValueAttribute) {
+                value = direct
+                valueReadFailed = false
+            }
         }
         if secure {
             // Secure text controls may return bullets even if the name
@@ -388,6 +409,7 @@ enum HandsAX {
         node.focusOrSelectionFailed = readFailed(7) || readFailed(16) || readFailed(17) || readFailed(18)
         // A missing subrole on an unreadable text field can hide AXSecureTextField.
         node.childrenFailed = childrenFailed || (axRole == "AXTextField" && readFailed(1))
+        node.valueReadFailed = valueReadFailed
         return node
     }
 
@@ -792,7 +814,7 @@ enum HandsWindows {
         let pid = front.processIdentifier
         guard let focused: (id: CGWindowID, title: String) = HandsMacExecutor.onOwner(pid, {
             guard let window = HandsAX.focusedWindow(pid: pid),
-                  HandsAX.string(window, kAXRoleAttribute) == "AXWindow",
+                  ["AXWindow", "AXSheet"].contains(HandsAX.string(window, kAXRoleAttribute) ?? ""),
                   let id = HandsAX.windowID(window) else { return nil }
             let title = HandsAX.string(window, kAXTitleAttribute) ?? ""
             return (id, title)
@@ -822,6 +844,32 @@ enum HandsWindows {
     static func isHelper(title: String) -> Bool {
         let lower = title.lowercased()
         return lower.hasSuffix("panel accessory view") || lower == "open and save panel service"
+    }
+
+    /// True when a window row belongs to macOS's verified remote Open/Save panel XPC view service.
+    /// Cross-process exemptions must verify the bundle identity, never window title or app name alone.
+    static func isPanelService(bundle: String) -> Bool {
+        bundle.lowercased() == "com.apple.appkit.xpc.openandsavepanelservice"
+    }
+
+    /// On-screen remote Open/Save panel service layers hosted inside `windowFrame` (e.g. macOS's
+    /// XPC `openAndSavePanelService` embedded inside an NSOpenPanel or NSSavePanel).
+    static func panelServiceCompanions(of windowFrame: CGRect?, rows: [[String: Any]],
+                                       bundleOf: (pid_t) -> String = bundleID) -> Set<CGWindowID> {
+        guard let frame = windowFrame, !frame.isEmpty else { return [] }
+        let container = frame.insetBy(dx: -16, dy: -16)
+        var out = Set<CGWindowID>()
+        for entry in rows {
+            guard let id = (entry[kCGWindowNumber as String] as? Int).map(CGWindowID.init),
+                  let owner = (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init),
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = (entry[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
+                  container.contains(bounds) else { continue }
+            if isPanelService(bundle: bundleOf(owner)) {
+                out.insert(id)
+            }
+        }
+        return out
     }
 
     /// The window list as plain rows, so the merge below can be tested without a screen.
@@ -1056,7 +1104,7 @@ enum HandsWindows {
     /// Front to back. Foveo's own pill and brackets never count; neither do the app's own palettes, nor
     /// windows above the normal layer (menus, the Dock) of other apps, as before.
     static func cover(at point: CGPoint, in rows: [[String: Any]], me: pid_t, window: CGWindowID, pid: pid_t,
-                      companions: Set<CGWindowID>, security: (pid_t) -> Bool) -> Cover {
+                      companions: Set<CGWindowID>, panelHelpers: Set<CGWindowID> = [], security: (pid_t) -> Bool) -> Cover {
         for entry in rows {
             guard let id = (entry[kCGWindowNumber as String] as? Int).map(CGWindowID.init),
                   let owner = (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init),
@@ -1066,6 +1114,7 @@ enum HandsWindows {
             if id == window { return .clear }
             if owner == me, !HandsGuard.isOwnAllowed(id) { continue }
             if security(owner) { return .security }
+            if panelHelpers.contains(id) { continue }
             let layer = entry[kCGWindowLayer as String] as? Int ?? 0
             if owner == pid, layer != 0 || companions.contains(id) { continue }
             if layer != 0 { continue }
@@ -1104,13 +1153,30 @@ enum HandsWindows {
             }
             return first
         }
-        // An active modal/floating panel (such as Finder's Go to Folder box) can be exposed
-        // as AXFocusedWindow without appearing in AXWindows.
+        // An active modal/floating panel or attached sheet (such as Finder's Go to Folder)
+        // can be exposed as AXFocusedWindow or in a parent window's AXSheets without appearing in AXWindows.
         if let focused = HandsAX.focusedWindow(pid: pid),
-           HandsAX.string(focused, kAXRoleAttribute) == "AXWindow",
+           ["AXWindow", "AXSheet"].contains(HandsAX.string(focused, kAXRoleAttribute) ?? ""),
            HandsAX.windowID(focused) == id, HandsAX.pid(focused) == pid {
             return focused
         }
+        if let windows = respondingWindows(pid) {
+            for parent in windows {
+                for sheet in sheetElements(of: parent) {
+                    if HandsAX.windowID(sheet) == id, HandsAX.pid(sheet) == pid {
+                        return sheet
+                    }
+                }
+            }
+        }
         return nil
+    }
+
+    /// Whether an active window of the same app is an attached sheet or child modal/floating panel
+    /// belonging to the bound document window, rather than a separate sibling document.
+    static func isAttachedChild(role: String, subrole: String, modal: Bool, isSheetOfParent: Bool, parentIsMain: Bool) -> Bool {
+        if isSheetOfParent { return true }
+        guard parentIsMain else { return false }
+        return role == "AXSheet" || modal || ["AXDialog", "AXSystemDialog", "AXFloatingWindow", "AXSystemFloatingWindow"].contains(subrole)
     }
 }

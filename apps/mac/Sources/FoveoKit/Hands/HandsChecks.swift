@@ -233,6 +233,88 @@ struct HandsObserved: Equatable {
         return change == "element_gone" ? nil : change
     }
 
+    /// Evidence observed on the invoked application menu item itself when the parent menu remains live
+    /// (for example "Make Plain Text" flipping to "Make Rich Text", "Save" becoming disabled, or a
+    /// checkmark toggling). Unreadable AX states never confirm.
+    static func menuItemEvidence(markBefore: String?, markAfter: String?, itemStatus: String, parentValid: Bool) -> String? {
+        guard parentValid else { return nil }
+        if itemStatus == "not_found" || itemStatus == "disabled" { return "receiver_changed" }
+        if itemStatus == "ok", let markBefore, let markAfter, markAfter != markBefore { return "checked_changed" }
+        return nil
+    }
+
+    /// Observable dirty/edited document state around a Save (`Meta+s`) command.
+    /// Reads only Accessibility metadata and read-only file modification timestamp (never file bytes).
+    /// Nil fields indicate an unreadable attribute and are never treated as a cleared dirty state.
+    struct DocumentSaveState: Equatable {
+        var edited: Bool?
+        var title: String?
+        var editedBadge: Bool?
+        var documentMtime: TimeInterval?
+
+        static func read(window: AXUIElement) -> DocumentSaveState {
+            var state = DocumentSaveState()
+            if let edited = HandsAX.attribute(window, "AXEdited") as? Bool {
+                state.edited = edited
+            }
+            let titleRead = HandsAX.readString(window, kAXTitleAttribute)
+            state.title = titleRead.value
+            var sawBadge = false
+            var badgeReadFailed = !titleRead.ok
+            if let title = titleRead.value,
+               title.range(of: #"(?:—|-|\s)Edited\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                sawBadge = true
+            }
+            var rawChildren: CFTypeRef?
+            let childrenErr = AXUIElementCopyAttributeValue(window, kAXChildrenAttribute as CFString, &rawChildren)
+            if childrenErr == .success, let children = rawChildren as? [AXUIElement] {
+                for child in children {
+                    let roleRead = HandsAX.readString(child, kAXRoleAttribute)
+                    let subroleRead = HandsAX.readString(child, kAXSubroleAttribute)
+                    if !roleRead.ok { badgeReadFailed = true; continue }
+                    let role = roleRead.value ?? ""
+                    let subrole = subroleRead.value ?? ""
+                    if subrole == "AXCloseButton", let closeEdited = HandsAX.attribute(child, "AXEdited") as? Bool {
+                        if state.edited == nil || closeEdited { state.edited = closeEdited }
+                    }
+                    if ["AXStaticText", "AXMenuButton", "AXButton", "AXPopUpButton"].contains(role) {
+                        let valueRead = HandsAX.readString(child, kAXValueAttribute)
+                        let childTitleRead = HandsAX.readString(child, kAXTitleAttribute)
+                        if !valueRead.ok && !childTitleRead.ok { badgeReadFailed = true; continue }
+                        let label = (valueRead.value ?? childTitleRead.value ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if label.caseInsensitiveCompare("Edited") == .orderedSame
+                            || label.range(of: #"(?:—|-)\s*Edited$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+                            sawBadge = true
+                        }
+                    }
+                }
+            } else if childrenErr != .noValue && childrenErr != .attributeUnsupported {
+                badgeReadFailed = true
+            }
+            state.editedBadge = sawBadge ? true : (badgeReadFailed ? nil : false)
+            if let raw = HandsAX.string(window, "AXDocument"), !raw.isEmpty,
+               let url = URL(string: raw), url.isFileURL {
+                let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+                state.documentMtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970
+            }
+            return state
+        }
+
+        static func confirmedSave(before: DocumentSaveState, after: DocumentSaveState) -> String? {
+            if before.edited == true && after.edited == false { return "title_changed" }
+            if before.editedBadge == true && after.editedBadge == false { return "title_changed" }
+            if let a = before.title, let b = after.title, a != b,
+               a.lowercased().contains("edited"), !b.lowercased().contains("edited") {
+                return "title_changed"
+            }
+            if let a = before.documentMtime, let b = after.documentMtime, b > a {
+                return "title_changed"
+            }
+            return nil
+        }
+    }
+
     /// The evidence a pointer gesture (click_at, drag, stroke) may claim: only a change tied to what it hit or
     /// the path it drew. A window or sheet that opened, the hit control's own value or checked state, or a new
     /// element inside the path. A menu closing, or focus moving because Foveo brought the app forward, is
@@ -314,11 +396,11 @@ struct HandsObserved: Equatable {
     /// was not one that deletes, cuts or undoes. Enter replacing a selected heading is this; Backspace is not.
     /// `replacing`: the length of a selection the plan made itself and this key typed over, which the text may
     /// lose (less the one character that went in). Lengths in UTF-16 units, as the selection range counts them.
-    static func removedText(before: HandsObserved?, after: HandsObserved?, key: String, replacing: Int = 0) -> Bool {
+    static func removedText(before: HandsObserved?, after: HandsObserved?, key: String, replacing: Int = 0, bundle: String = "") -> Bool {
         guard let before, let after, let a = before.valueCount, let b = after.valueCount, let focus = before.focus,
               focus == after.focus, b < a, b > 0 else { return false }
         if replacing > 0, a - b <= replacing - 1 { return false }
-        return !HandsKeys.removes(key)
+        return !HandsKeys.removes(key, inTerminal: HandsGuard.terminals.contains(bundle))
     }
 }
 
@@ -331,11 +413,18 @@ enum HandsKeys {
         return (Set(parts), base)
     }
 
-    /// Keys meant to take text away: Backspace and Delete in any chord, cut, and undo or redo.
-    static func removes(_ key: String) -> Bool {
+    /// Keys meant to take text away: Backspace and Delete in any chord, cut, undo/redo,
+    /// and standard terminal clear/kill chords (Cmd+K, Ctrl+K/U/W/L) inside terminal apps.
+    static func removes(_ key: String, inTerminal: Bool = false) -> Bool {
         let (mods, base) = split(key)
         if ["Backspace", "Delete"].contains(base) { return true }
-        return (mods.contains("Meta") || mods.contains("Control")) && ["x", "z"].contains(base.lowercased())
+        let lower = base.lowercased()
+        if (mods.contains("Meta") || mods.contains("Control")) && ["x", "z"].contains(lower) { return true }
+        if inTerminal {
+            if mods == ["Meta"] && lower == "k" { return true }
+            if mods == ["Control"] && ["k", "u", "w", "l"].contains(lower) { return true }
+        }
+        return false
     }
 
     /// A key that types over a selection: a printable character or Space without Meta or Control, Return,

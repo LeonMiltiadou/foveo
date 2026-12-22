@@ -55,10 +55,14 @@ enum HandsApplicationMenu {
         guard let path = step["path"] as? [String], (2...5).contains(path.count), let last = path.last,
               title(step).utf16.count <= 120 else { return .failure(Failure(code: "invalid_input")) }
         return choices(pid: pid, path: Array(path.dropLast())).flatMap { unique($0, label: last) }.flatMap { node in
-            guard node.children.isEmpty, !node.childrenFailed,
-                  HandsAX.attribute(node.element, kAXEnabledAttribute) as? Bool == true else {
-                return .failure(Failure(code: "disabled"))
+            if node.childrenFailed { return .failure(Failure(code: "app_not_responding")) }
+            guard node.children.isEmpty else { return .failure(Failure(code: "disabled")) }
+            var enabledValue: CFTypeRef?
+            let err = AXUIElementCopyAttributeValue(node.element, kAXEnabledAttribute as CFString, &enabledValue)
+            guard err == .success else {
+                return .failure(Failure(code: err == .noValue || err == .attributeUnsupported ? "disabled" : "app_not_responding"))
             }
+            guard enabledValue as? Bool == true else { return .failure(Failure(code: "disabled")) }
             return .success(node)
         }
     }

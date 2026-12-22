@@ -27,6 +27,61 @@ extension HandsMacExecutor {
         return value
     }
 
+    /// Tail/append verification for terminal scrollback buffers (and very large truncated AX values),
+    /// where macOS pads grid lines or drops older scrollback lines as characters are appended.
+    static func verifiedTerminalInsert(before: String?, after: String?, text: String) -> Bool {
+        guard let after, !after.isEmpty, after != before else { return false }
+        let normAfter = after.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let normBefore = (before ?? "").replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let normText = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let trimmedText = normText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedText.isEmpty {
+            return normAfter.hasSuffix(normText) || normAfter == normBefore + normText
+        }
+        // Strip only trailing blank grid lines; preserve each line's content without erasing requested trailing spaces.
+        let afterLines = normAfter.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard let lastNonBlankIdx = afterLines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+            return false
+        }
+        if normText.contains("\n") {
+            let wantedLines = normText.split(separator: "\n", omittingEmptySubsequences: true).map {
+                String($0).trimmingCharacters(in: .whitespaces)
+            }.filter { !$0.isEmpty }
+            guard !wantedLines.isEmpty else { return false }
+            // Restrict search to the newly added suffix after the unchanged prefix of `before` (if any),
+            // and require every requested line to appear in order.
+            let beforeLines = normBefore.split(separator: "\n", omittingEmptySubsequences: false).map {
+                String($0).trimmingCharacters(in: .whitespaces)
+            }
+            let nonBlankAfter = afterLines[...lastNonBlankIdx].map { $0.trimmingCharacters(in: .whitespaces) }
+            var commonPrefix = 0
+            while commonPrefix < beforeLines.count && commonPrefix < nonBlankAfter.count && beforeLines[commonPrefix] == nonBlankAfter[commonPrefix] {
+                commonPrefix += 1
+            }
+            // Start at the last shared prompt line (which may have been extended by the first command).
+            let startIdx = max(0, commonPrefix - 1)
+            let searchText = nonBlankAfter[startIdx...].joined(separator: "\n")
+            var cursor = searchText.startIndex
+            for wanted in wantedLines {
+                guard let found = searchText.range(of: wanted, range: cursor..<searchText.endIndex) else {
+                    return false
+                }
+                cursor = found.upperBound
+            }
+            return true
+        }
+        let lastLine = afterLines[lastNonBlankIdx]
+        // If requested text ends with whitespace, require the raw line (before padding strip) to preserve it,
+        // rather than trimming the requested trailing space away.
+        if normText.last?.isWhitespace == true {
+            guard let range = lastLine.range(of: normText, options: .backwards) else { return false }
+            let trailing = lastLine[range.upperBound...]
+            return trailing.allSatisfy(\.isWhitespace)
+        }
+        let strippedLastLine = lastLine.replacingOccurrences(of: #"[ \t]+$"#, with: "", options: .regularExpression)
+        return strippedLastLine.hasSuffix(normText)
+    }
+
     func verifiedEdit(_ after: String?, expected: String, before: String?, formatted: String?) -> Bool {
         if HandsText.exact(after, expected) { return true }
         guard let before, let after, let formatted else { return false }
@@ -227,17 +282,22 @@ extension HandsMacExecutor {
         settle.wait(quiet: toolbar ? max(quiet, 0.15) : quiet)
         progress?.written = text.utf16.count
         if let failure = inputBlocker(element, bound, partial: true, toolbar: progress) { return failure }
+        let isTerminal = HandsGuard.terminals.contains(bound.bundle)
+        let truncatedScrollback = isTerminal || (before?.utf16.count ?? 0) >= 4096
         if let expected {
             let after = keyboardEdit ? settledEdit(element, editor: element, bound: bound, settle: settle,
                                             expected: expected, before: before, formatted: formatted, toolbar: progress) : Self.readBack(element)
-            guard verifiedEdit(after, expected: expected, before: before, formatted: formatted) else {
-                return Outcome(status: "failed", stop: "fill_unverified")
+            if verifiedEdit(after, expected: expected, before: before, formatted: formatted)
+                || (truncatedScrollback && !keyboardEdit && Self.verifiedTerminalInsert(before: before, after: after, text: text)) {
+                return Outcome.read(after != before ? "value_changed" : nil)
             }
-            return Outcome.read(after != before ? "value_changed" : nil)
+            return Outcome(status: "failed", stop: "fill_unverified")
         }
         // No selection range on a display. An unreadable receiver proves only dispatch.
         guard let after = Self.readBack(element) else { return before == nil ? Outcome(effect: "sent") : Outcome(status: "failed", stop: "fill_unverified") }
-        guard after == text || after == (before ?? "") + text, after != before else {
+        let matched = after == text || after == (before ?? "") + text
+            || (truncatedScrollback && Self.verifiedTerminalInsert(before: before, after: after, text: text))
+        guard matched, after != before else {
             return Outcome(status: "failed", stop: "fill_unverified", detail: "The field did not confirm the complete text. Check for a partial edit before continuing.")
         }
         return Outcome.read("value_changed")

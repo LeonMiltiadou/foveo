@@ -36,6 +36,41 @@ struct HandsCalculator {
 
     var hasDigits: Bool { "0123456789".allSatisfy { buttons[$0]?.count == 1 } }
 
+    /// Captures all visible non-button display text in Calculator (both expression and result),
+    /// handling macOS Sequoia and Tahoe SwiftUI AX hierarchies where values may live on AXValue,
+    /// AXTitle, or AXDescription of static texts or display containers.
+    static func displaySnapshot(in window: AXUIElement) -> [String]? {
+        var display = [String]()
+        var unreadable = false
+        let partial = HandsAX.walk(window, budget: 0.35, strict: true) { node, _, _ in
+            guard !node.secure else { return false }
+            if node.axRole == "AXButton" { return false }
+            if node.axRole == "AXStaticText" || node.axRole == "AXTextField" {
+                if node.valueReadFailed { unreadable = true; return false }
+                let raw = (node.valueText?.isEmpty == false ? node.valueText : nil)
+                    ?? (node.name.isEmpty ? nil : node.name)
+                if let raw {
+                    let normalized = HandsText.normalized(raw)
+                    if !normalized.isEmpty { display.append(normalized) }
+                }
+            } else {
+                let id = node.identifier.lowercased()
+                if ["display", "result", "input", "expression", "formula"].contains(where: id.contains) {
+                    if node.valueReadFailed { unreadable = true; return false }
+                    let raw = (node.valueText?.isEmpty == false ? node.valueText : nil)
+                        ?? (node.name.isEmpty ? nil : node.name)
+                    if let raw {
+                        let normalized = HandsText.normalized(raw)
+                        if !normalized.isEmpty { display.append(normalized) }
+                    }
+                }
+            }
+            return true
+        }
+        guard !partial, !unreadable, !display.isEmpty else { return nil }
+        return display
+    }
+
     static func read(_ bound: Bound) -> HandsCalculator? {
         var display = [String]()
         var buttons = [Character: [HandsNode]]()
@@ -45,8 +80,12 @@ struct HandsCalculator {
                 if let symbol = symbols[node.identifier] { buttons[symbol, default: []].append(node) }
                 return false
             }
-            if node.axRole == "AXStaticText", let value = node.valueText, value.contains(where: \.isNumber) {
-                display.append(HandsText.normalized(value))
+            if node.axRole == "AXStaticText" {
+                let raw = (node.valueText?.isEmpty == false ? node.valueText : nil)
+                    ?? (node.name.isEmpty ? nil : node.name)
+                if let value = raw, value.contains(where: \.isNumber) {
+                    display.append(HandsText.normalized(value))
+                }
             }
             return true
         }

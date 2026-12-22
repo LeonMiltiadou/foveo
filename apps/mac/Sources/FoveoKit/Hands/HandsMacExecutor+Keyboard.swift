@@ -15,6 +15,7 @@ extension HandsMacExecutor {
 
     func owns(_ element: AXUIElement, in bound: Bound) -> Bool {
         if let panel = bound.panel { return CFEqual(element, panel.field) && panel.current(bound) }
+        if let attached = bound.attachedSheet { return attached.owns(element, in: bound) }
         if let match = isFinderEditor(element, in: bound) { return match }
         return HandsAX.windowID(bound.window) == bound.id && HandsAX.belongs(element, to: bound.window)
     }
@@ -169,7 +170,10 @@ extension HandsMacExecutor {
               ["textbox", "searchbox", "combobox"].contains(field.role) || bound.bundle == "com.apple.finder" else { return result }
         var edit = result
         edit.verification = "editor_only"
-        if bound.bundle == "com.apple.finder", field.role != "searchbox" {
+        let standardFinderWindow = bound.bundle == "com.apple.finder" && bound.panel == nil && bound.attachedSheet == nil
+            && HandsAX.string(bound.window, kAXRoleAttribute) == "AXWindow"
+            && HandsAX.string(bound.window, kAXSubroleAttribute) == "AXStandardWindow"
+        if standardFinderWindow, field.role != "searchbox" {
             edit.effect = "unverified"
             edit.evidence = nil
         }
