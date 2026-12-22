@@ -976,7 +976,7 @@ struct HandsFileTests {
             let button = try #require(lines.first { $0.contains(cancel ? "button \"Cancel\"" : "button \"Save\"") })
             let response = try await run(document, [["do": "press", "target": try ref(button)]])
             if !cancel {
-                let dispatch = receipt(response)
+                let dispatch = try #require((response["steps"] as? [JSONObject])?.first)
                 let confirmedClose = dispatch.string("effect") == "confirmed" && dispatch.string("evidence") == "window_closed"
                 let dispatchedOnly = dispatch.string("effect") == "sent" && dispatch.string("verification") == "dispatch_only"
                 #expect(confirmedClose || dispatchedOnly, "\(response)")
