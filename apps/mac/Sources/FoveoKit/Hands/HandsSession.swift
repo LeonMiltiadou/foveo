@@ -208,11 +208,11 @@ struct HandsSessionSnapshot: Equatable {
 
     var title: String {
         switch state {
-        case .off: ""
-        case .looking: planning ? "Planning in \(app)" : "Looking at \(app)"
-        case .thinking, .idle: unconfirmed ? "Result unconfirmed" : "\(agent) is working with Foveo"
-        case .acting: [acting?.step ?? "Working", acting?.progress].compactMap { $0 }.joined(separator: " · ")
-        case .asking: asking.map { "About to \($0.what)" } ?? "Allow this step?"
+        case .off: return ""
+        case .looking: return planning ? "Planning in \(app)" : "Looking at \(app)"
+        case .thinking, .idle: return unconfirmed ? "Result unconfirmed" : "\(agent) is working with Foveo"
+        case .acting: return [acting?.step ?? "Working", acting?.progress].compactMap { $0 }.joined(separator: " · ")
+        case .asking: return asking.map { "About to \($0.what)" } ?? "Allow this step?"
         case .paused:
             if handback {
                 if let secureApp = secureInputApp, !secureApp.isEmpty {
@@ -221,7 +221,7 @@ struct HandsSessionSnapshot: Equatable {
                 return "Your turn"
             }
             return pausedByYou ? "Paused · you have control" : "Paused by your agent"
-        case .ended: "Session ended"
+        case .ended: return "Session ended"
         }
     }
 }
