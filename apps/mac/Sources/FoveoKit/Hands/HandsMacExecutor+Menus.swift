@@ -29,17 +29,22 @@ extension HandsMacExecutor {
             appendIfNew(id: id, element: window, title: HandsAX.string(window, kAXTitleAttribute) ?? "")
         }
 
-        for child in HandsWindows.ownedChildren(of: bound, rows: rows) {
-            guard child.kind == .popover || child.kind == .floatingPanel,
-                  child.pid == bound.pid,
-                  let element = child.element,
-                  child.subrole != "AXStandardWindow" else { continue }
-            if let id = child.id {
-                guard id != bound.id, bound.pid != getpid() || HandsGuard.isOwnAllowed(id) else { continue }
-                if child.kind == .floatingPanel, !shown.contains(id) { continue }
+        // Extend palettes with owned non-standard popovers/floating panels (e.g. Numbers formula box
+        // & Chart picker) for native non-browser apps; browsers do not use floating inspector popovers
+        // and scanning their AXWindow children/popovers on every resolve adds latency and bubble noise.
+        if !Self.webBrowsers.contains(bound.bundle) && !isChromium(bound.pid) {
+            for child in HandsWindows.ownedChildren(of: bound, rows: rows) {
+                guard child.kind == .popover || child.kind == .floatingPanel,
+                      child.pid == bound.pid,
+                      let element = child.element,
+                      child.subrole != "AXStandardWindow" else { continue }
+                if let id = child.id {
+                    guard id != bound.id, bound.pid != getpid() || HandsGuard.isOwnAllowed(id) else { continue }
+                    if child.kind == .floatingPanel, !shown.contains(id) { continue }
+                }
+                let title = HandsAX.string(element, kAXTitleAttribute) ?? ""
+                appendIfNew(id: child.id ?? 0, element: element, title: title)
             }
-            let title = HandsAX.string(element, kAXTitleAttribute) ?? ""
-            appendIfNew(id: child.id ?? 0, element: element, title: title)
         }
         return out
     }

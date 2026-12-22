@@ -19,8 +19,13 @@ extension HandsMacExecutor {
     /// owned popovers/inline panels, never another standard document window of the app.
     func companions(_ bound: Bound) -> Set<CGWindowID> {
         let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
-        let owned = Self.onOwner(bound.pid) { HandsWindows.ownedCompanions(of: bound, rows: rows) }
         let attachedID: Set<CGWindowID> = bound.attachedSheet?.windowID.map { $0 == bound.id ? [] : [$0] } ?? []
+        let hasOtherSamePID = rows.contains {
+            ($0[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == bound.pid
+                && ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) != bound.id
+        }
+        guard hasOtherSamePID else { return attachedID }
+        let owned = Self.onOwner(bound.pid) { HandsWindows.ownedCompanions(of: bound, rows: rows) }
         return owned
             .filter { bound.pid != getpid() || HandsGuard.isOwnAllowed($0) }
             .union(attachedID)
