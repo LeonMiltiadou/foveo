@@ -109,11 +109,16 @@ extension HandsMacExecutor {
                       width: windowFrame.width, height: max(1, windowFrame.height - titlebar))
     }
 
+    enum PointVerification {
+        case verified(CGPoint)
+        case refused(Outcome)
+    }
+
     /// Live pre-click/pre-drag hit verification for a semantic target: confirms `point` actually hits
     /// `targetNode` via in-app `AXUIElementCopyElementAtPosition`; if it hits a mismatched sibling
     /// (e.g. Apple Chess's upside-down 3D board `AXPosition`), probes the Y-mirrored point inside the
     /// container and fails closed with `target_changed` if neither hits the intended element.
-    func verifyAndCorrectPoint(for targetNode: HandsNode, point: CGPoint, bound: Bound, windowFrame: CGRect) -> Result<CGPoint, Outcome> {
+    func verifyAndCorrectPoint(for targetNode: HandsNode, point: CGPoint, bound: Bound, windowFrame: CGRect) -> PointVerification {
         Self.onOwner(bound.pid) {
             let container = Self.enclosingContainerFrame(for: targetNode, point: point, windowFrame: windowFrame)
             func probe(_ pt: CGPoint) -> (exactMatch: Bool, containerOnly: Bool, description: String) {
@@ -145,17 +150,17 @@ extension HandsMacExecutor {
             }
 
             let direct = probe(point)
-            if direct.exactMatch { return .success(point) }
+            if direct.exactMatch { return .verified(point) }
             let mirrored = Self.mirrorY(point, in: container)
             if abs(mirrored.y - point.y) > 1, container.contains(mirrored) {
                 let mirrorProbe = probe(mirrored)
-                if mirrorProbe.exactMatch { return .success(mirrored) }
+                if mirrorProbe.exactMatch { return .verified(mirrored) }
             }
             // If the view's accessibilityHitTest only returns the enclosing non-interactive container
             // (and mirror did not hit the target directly), accept the reported point rather than falsely failing.
-            if direct.containerOnly { return .success(point) }
+            if direct.containerOnly { return .verified(point) }
             let targetLabel = HandsAX.clean(targetNode.name.isEmpty ? Self.describe(targetNode) : targetNode.name, 60)
-            return .failure(Outcome(
+            return .refused(Outcome(
                 status: "failed",
                 stop: "target_changed",
                 detail: "Target \"\(targetLabel)\" is not at its reported frame (found \(direct.description) there). Use image coordinates from a fresh look."
@@ -427,7 +432,7 @@ extension HandsMacExecutor {
                 }
                 let center = CGPoint(x: box.midX, y: box.midY)
                 let targetPoint: CGPoint
-                if let frame, case .success(let verified) = verifyAndCorrectPoint(for: node, point: center, bound: bound, windowFrame: frame) {
+                if let frame, case .verified(let verified) = verifyAndCorrectPoint(for: node, point: center, bound: bound, windowFrame: frame) {
                     targetPoint = verified
                 } else {
                     targetPoint = center
@@ -568,10 +573,10 @@ extension HandsMacExecutor {
             let center = CGPoint(x: box.midX, y: box.midY)
             guard frame.contains(center) else { return .missing(isTarget: true) }
             switch verifyAndCorrectPoint(for: node, point: center, bound: bound, windowFrame: frame) {
-            case .success(let verified):
+            case .verified(let verified):
                 guard frame.contains(verified) else { return .missing(isTarget: true) }
                 return .point(verified, node: node)
-            case .failure(let refusal):
+            case .refused(let refusal):
                 return .rejected(refusal)
             }
         }
