@@ -106,7 +106,9 @@ extension HandsMacExecutor {
         let flexibleRow = webPauses == nil && approvedButton == nil && ["row", "cell"].contains(node.role)
         let originalParent = flexibleRow ? HandsAX.parent(node.element) : nil
         var liveNode = node
+        var securityBlocker: HandsWindows.Blocker?
         func stillThere(_ node: HandsNode) -> Bool {
+            securityBlocker = nil
             if let webPauses {
                 guard keyboardWindow(bound), pageHit(node, bound: bound, system: true),
                       gate.observe().pauses == webPauses else { return false }
@@ -128,8 +130,12 @@ extension HandsMacExecutor {
             }
             let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
             let panelHelpers = HandsWindows.panelServiceCompanions(of: windowFrame(bound), rows: rows)
-            return HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
-                                      companions: companions(bound), panelHelpers: panelHelpers, security: Self.protectedWindow) == .clear
+            let state = HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
+                                           companions: companions(bound), panelHelpers: panelHelpers, security: Self.protectedWindow)
+            if state == .security {
+                securityBlocker = HandsWindows.securityBlocker(at: point, in: rows, me: getpid(), window: bound.id, security: Self.protectedWindow)
+            }
+            return state == .clear
         }
         let front = NSWorkspace.shared.frontmostApplication
         if front?.processIdentifier != bound.pid {
@@ -147,11 +153,21 @@ extension HandsMacExecutor {
         func verifyPosition() -> Outcome? {
             let candidate = approvedButton?.current ?? node
             if stillThere(candidate) { return nil }
+            if let blocker = securityBlocker {
+                return Outcome(status: "not_run", stop: "system_security",
+                               detail: HandsWindows.describeSecurityBlocker(blocker, over: windowFrame(bound) ?? frame))
+            }
             guard let approvedButton, HandsAX.isGone(candidate.element) else {
                 return Outcome(status: "failed", stop: "target_changed")
             }
             if let failure = checkApproval() { return failure }
-            guard stillThere(approvedButton.current) else { return Outcome(status: "failed", stop: "target_changed") }
+            guard stillThere(approvedButton.current) else {
+                if let blocker = securityBlocker {
+                    return Outcome(status: "not_run", stop: "system_security",
+                                   detail: HandsWindows.describeSecurityBlocker(blocker, over: windowFrame(bound) ?? frame))
+                }
+                return Outcome(status: "failed", stop: "target_changed")
+            }
             return nil
         }
         if approvedButton != nil, let failure = checkApproval() { return failure }
@@ -460,7 +476,10 @@ extension HandsMacExecutor {
             if gate.pillContains(point) { return Outcome(status: "failed", stop: "occluded", detail: "Foveo's pill covers part of that path.") }
             switch cover(point, rows) {
             case .clear: continue
-            case .security: return Outcome(status: "not_run", stop: "system_security")
+            case .security:
+                let blocker = HandsWindows.securityBlocker(at: point, in: rows, me: getpid(), window: bound.id, security: Self.protectedWindow)
+                return Outcome(status: "not_run", stop: "system_security",
+                               detail: HandsWindows.describeSecurityBlocker(blocker, over: frame))
             case .covered(let blocker): return Outcome(status: "failed", stop: "occluded", detail: blocker.describe(over: frame))
             case .missing: return Outcome(status: "failed", stop: "window_hidden")
             }
@@ -470,6 +489,8 @@ extension HandsMacExecutor {
             return Outcome(status: "failed", stop: windowFrame(bound)?.size == frame.size ? "target_changed" : "window_resized")
         }
         var geometryFailure: String?
+        var securityMidGesture: HandsWindows.Blocker?
+        var dispatchedPress = false
         let clear: (CGPoint) -> Bool = { [self, gate] point in
             let rows = onScreen()
             guard let row = rows.first(where: { $0[kCGWindowNumber as String] as? Int == Int(bound.id) }),
@@ -478,19 +499,33 @@ extension HandsMacExecutor {
                 geometryFailure = windowFrame(bound)?.size == frame.size ? "target_changed" : "window_resized"
                 return false
             }
-            return !gate.pillContains(point) && cover(point, rows) == .clear
+            if gate.pillContains(point) { return false }
+            let state = cover(point, rows)
+            if state == .security {
+                securityMidGesture = HandsWindows.securityBlocker(at: point, in: rows, me: getpid(), window: bound.id, security: Self.protectedWindow)
+            }
+            return state == .clear
         }
         // What the press lands on, its value, and every element already in the window, so only a change tied to
         // the hit or the path can confirm the gesture.
         let box = path.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -2, dy: -2)
-        let (hit, hitBefore, elementsBefore, before) = Self.onOwner(bound.pid) {
+        let (hit, hitBefore, elementsBefore, before, dirtyBefore) = Self.onOwner(bound.pid) {
             let hit = hitAt(anchors[0], pid: bound.pid)
             return (hit, HandsObserved.HitState.read(hit.node?.element), HandsObserved.elements(in: bound.window, box: box),
-                    HandsObserved.read(pid: bound.pid, window: bound.window))
+                    HandsObserved.read(pid: bound.pid, window: bound.window),
+                    verb == "stroke" ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil as HandsObserved.DocumentSaveState?)
         }
+        let strokeRegion = box.insetBy(dx: -24, dy: -24).intersection(frame)
+        let regionBefore: CGImage? = (verb == "stroke" && !HandsGuard.secureInputOn
+            && HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, chromeHands: chromeHands) == nil)
+            ? HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: strokeRegion)
+            : nil
 
         let post: (CGEvent) -> Void = { [weak self, gate] event in
-            if [.leftMouseDown, .rightMouseDown].contains(event.type) { self?.menuWatch.notePress(event.location, pid: bound.pid) }
+            if [.leftMouseDown, .rightMouseDown].contains(event.type) {
+                dispatchedPress = true
+                self?.menuWatch.notePress(event.location, pid: bound.pid)
+            }
             self?.post(event)
             gate.anchor(event.location)
         }
@@ -550,19 +585,61 @@ extension HandsMacExecutor {
         case .notStarted: out = Outcome(status: "not_run", interrupted: true)
         case .interrupted: out = Outcome(status: "unknown", interrupted: true)
         case .blocked:
+            if let blocker = securityMidGesture {
+                let msg = HandsWindows.describeSecurityBlocker(blocker, over: frame)
+                if dispatchedPress {
+                    out = Outcome(status: "failed", effect: "sent", stop: "system_security",
+                                  detail: msg + " Input already started before the alert appeared; check the result before continuing.",
+                                  verification: "dispatch_only")
+                    out.hit = hit.json
+                    return out
+                }
+                return Outcome(status: "not_run", stop: "system_security", detail: msg)
+            }
             if let geometryFailure { return Outcome(status: "failed", stop: geometryFailure, detail: Self.reasonText[geometryFailure]) }
             out = Outcome(status: "failed", stop: "occluded", detail: "Something came over the window during the gesture. Foveo stopped and let go of the button.")
         case .completed:
             settle.wait(quiet: quiet)
-            // A stroke on a canvas changes nothing Accessibility reads: it was sent, and a look with an image
-            // shows what it drew. A menu closing or focus moving is never proof.
-            let (hitAfter, elementsAfter, after) = Self.onOwner(bound.pid) {
+            let (hitAfter, elementsAfter, after, dirtyAfter, focusedMatches) = Self.onOwner(bound.pid) {
                 (HandsObserved.HitState.read(hit.node?.element), HandsObserved.elements(in: bound.window, box: box),
-                 HandsObserved.read(pid: bound.pid, window: bound.window))
+                 HandsObserved.read(pid: bound.pid, window: bound.window),
+                 verb == "stroke" ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil as HandsObserved.DocumentSaveState?,
+                 verb == "stroke" ? (HandsAX.focusedWindow(pid: bound.pid).map { CFEqual($0, bound.window) || HandsAX.windowID($0) == bound.id } == true) : false)
             }
-            let evidence = HandsObserved.pointerEvidence(before: before, after: after, hitBefore: hitBefore, hitAfter: hitAfter,
-                                                         createdInPath: HandsObserved.createdInPath(before: elementsBefore, after: elementsAfter))
-            out = Outcome.read(evidence, interrupted: !gate.isRunning)
+            let pointerEvidence = HandsObserved.pointerEvidence(before: before, after: after, hitBefore: hitBefore, hitAfter: hitAfter,
+                                                                createdInPath: HandsObserved.createdInPath(before: elementsBefore, after: elementsAfter))
+            if verb == "stroke" {
+                let screenRecording = CGPreflightScreenCaptureAccess()
+                var pixelsChanged: Bool?
+                if let regionBefore, gate.isRunning {
+                    if let regionAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: strokeRegion) {
+                        var differed = HandsShot.pixelsDiffer(regionBefore, regionAfter)
+                        if !differed, gate.isRunning {
+                            Thread.sleep(forTimeInterval: 0.08)
+                            if let retryAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: strokeRegion) {
+                                differed = HandsShot.pixelsDiffer(regionBefore, retryAfter)
+                            }
+                        }
+                        pixelsChanged = differed
+                    }
+                }
+                let isCanvas = HandsObserved.isNonAXCanvas(axRole: hit.node?.axRole, role: hit.node?.role,
+                                                           readable: hit.readable, inMenu: hit.inMenu)
+                let evidence = HandsObserved.strokeEvidence(
+                    pointerEvidence: pointerEvidence,
+                    dirtyBefore: dirtyBefore,
+                    dirtyAfter: dirtyAfter,
+                    pixelsChanged: pixelsChanged,
+                    screenRecordingAvailable: screenRecording,
+                    completedCleanly: true,
+                    interrupted: !gate.isRunning,
+                    targetVerifiedFocused: frontmostMatches(bound) && focusedMatches,
+                    isNonAXCanvas: isCanvas
+                )
+                out = Outcome.read(evidence, interrupted: !gate.isRunning)
+            } else {
+                out = Outcome.read(pointerEvidence, interrupted: !gate.isRunning)
+            }
         }
         out.hit = hit.json
         return out

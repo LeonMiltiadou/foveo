@@ -245,11 +245,14 @@ extension HandsMacExecutor {
         let range = Self.selectedRange(target)
         let key = step.string("key")
         let duplicate = bound.bundle == "com.apple.finder" && HandsRules.chord(key) == HandsRules.chord("Meta+d")
-        let row = key == "Enter" || duplicate ? Self.selectedRow(target) : nil
+        let finderSelectionNow = (key == "Enter" || duplicate) && bound.bundle == "com.apple.finder"
+            ? Self.finderSelectedItem(from: target, in: bound) : nil
+        let row = finderSelectionNow?.item ?? (key == "Enter" || duplicate ? Self.selectedRow(target) : nil)
         var item: FinderItem?
         if duplicate || (key == "Enter" && bound.bundle == "com.apple.finder" && HandsAX.node(target)?.role != "textbox") {
             guard let row, let selected = keyboard.finderSelection ?? FinderItem.read(row, in: bound),
-                  selected.selected(in: bound), CFEqual(selected.row, row), CFEqual(selected.list, target) else {
+                  selected.selected(in: bound), CFEqual(selected.row, row),
+                  CFEqual(selected.list, target) || finderSelectionNow.map({ CFEqual(selected.list, $0.list) }) == true else {
                 return focusFailure(bound, "Select exactly one Finder item and check its name before continuing.")
             }
             item = selected

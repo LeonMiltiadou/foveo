@@ -78,13 +78,29 @@ extension HandsMacExecutor {
         return origin
     }
 
+    /// Pure predicate for whether the bound window (including an attached `AXSheet` targeted by its own
+    /// window ID) matches the app's currently focused window.
+    static func sheetFocusMatches(boundIsSheet: Bool, focusedEqualsBound: Bool, focusedIDMatchesBound: Bool,
+                                  boundIsSheetOfFocused: Bool) -> Bool {
+        if focusedEqualsBound && focusedIDMatchesBound { return true }
+        return boundIsSheet && boundIsSheetOfFocused
+    }
+
     func isFront(_ target: ReturnWindow) -> Bool {
         guard canFocus(target.pid, target.id),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
-              windowIsVisible(target.id, pid: target.pid) else { return false }
+              windowIsVisible(target.id, pid: target.pid) || HandsWindows.presence(target.id, pid: target.pid) == true else { return false }
         return Self.onOwner(target.pid) {
             guard let current = HandsAX.focusedWindow(pid: target.pid) else { return false }
-            return HandsAX.windowID(current) == target.id && CFEqual(current, target.element)
+            let boundIsSheet = HandsAX.string(target.element, kAXRoleAttribute) == "AXSheet"
+            let boundIsSheetOfFocused = boundIsSheet
+                && HandsWindows.sheetElements(of: current).contains { CFEqual($0, target.element) }
+            return Self.sheetFocusMatches(
+                boundIsSheet: boundIsSheet,
+                focusedEqualsBound: CFEqual(current, target.element),
+                focusedIDMatchesBound: HandsAX.windowID(current) == target.id,
+                boundIsSheetOfFocused: boundIsSheetOfFocused
+            )
         }
     }
 
@@ -176,7 +192,15 @@ extension HandsMacExecutor {
               HandsWindows.sheetElements(of: bound.window).isEmpty else { return false }
         if hasFinderEditor(bound) { return true }
         guard let focused = HandsAX.focusedWindow(pid: bound.pid) else { return false }
-        return CFEqual(focused, bound.window) && HandsAX.windowID(focused) == bound.id
+        let boundIsSheet = HandsAX.string(bound.window, kAXRoleAttribute) == "AXSheet"
+        let boundIsSheetOfFocused = boundIsSheet
+            && HandsWindows.sheetElements(of: focused).contains { CFEqual($0, bound.window) }
+        return Self.sheetFocusMatches(
+            boundIsSheet: boundIsSheet,
+            focusedEqualsBound: CFEqual(focused, bound.window),
+            focusedIDMatchesBound: HandsAX.windowID(focused) == bound.id,
+            boundIsSheetOfFocused: boundIsSheetOfFocused
+        )
     }
 
     func keyboardFocus(_ bound: Bound, matching intended: AXUIElement? = nil, afterReturn: AXUIElement? = nil) -> AXUIElement? {
@@ -187,7 +211,8 @@ extension HandsMacExecutor {
         if let intended, !CFEqual(focused, intended) {
             // Return can open the editor after the step settles. Only accept a new
             // focused field within the original list's one selected row.
-            if let row = afterReturn, owns(intended, in: bound), Self.selectedRow(intended) == row,
+            if let row = afterReturn, owns(intended, in: bound),
+               (Self.finderSelectedItem(from: intended, in: bound)?.item ?? Self.selectedRow(intended)) == row,
                HandsAX.isInside(focused, row), let field = HandsAX.node(focused),
                field.role == "textbox", field.focused, !field.secure, Self.selectedRange(focused) != nil { return focused }
             guard owns(intended, in: bound), let role = HandsAX.node(intended)?.role,

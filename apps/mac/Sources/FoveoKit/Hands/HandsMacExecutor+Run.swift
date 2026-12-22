@@ -854,6 +854,12 @@ extension HandsMacExecutor {
             let sheetsBefore = bound.map(modalCount) ?? 0
             // The app's windows before the step, so a window it brings up after closing a dialog is known as new.
             let windowsBefore = bound.map { current in Set(HandsWindows.list().filter { $0.pid == current.pid }.map(\.id)) } ?? []
+            let alertIDsBeforeStep = bound.map { current in
+                HandsWindows.alertWindowIDs(
+                    pid: current.pid,
+                    rows: HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+                )
+            }
             if let bound { menuWatch.noteStep(window: bound.id) }
             let menusBefore = Self.opensMenu(step, node) ? bound.map { current in
                 Self.onOwner(current.pid) { visibleMenuCandidates(current) }
@@ -940,8 +946,48 @@ extension HandsMacExecutor {
                 rebound = .some(next)
                 outcome = Outcome(effect: "confirmed", evidence: "window_opened")
             }
+            // A Save/Export press that spawns a separate child modal alert (such as macOS's "already exists.
+            // Do you want to replace it?" dialog) rebinds cleanly to that alert so its Replace/Cancel buttons
+            // are returned immediately instead of showing a disabled Save button behind it.
+            if verb == "press", rebound == nil, outcome.evidence == "sheet_opened",
+               let current = bound, gate.isRunning, !gate.recentInput {
+                let sheetID = current.panel.flatMap { panel in Self.onOwner(current.pid) { HandsAX.windowID(panel.sheet) } }
+                let rowsNow = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+                let spawnedAlertID: CGWindowID? = {
+                    if let activeID = Self.onOwner(current.pid, {
+                        guard let active = HandsAX.focusedWindow(pid: current.pid),
+                              HandsAX.string(active, kAXRoleAttribute) != "AXSheet" else { return nil as CGWindowID? }
+                        return HandsAX.windowID(active)
+                    }), activeID != current.id, activeID != sheetID,
+                        activeID != focusedWindowBeforeStep, activeID != attachedBeforeStep?.windowID {
+                        return activeID
+                    }
+                    if let before = alertIDsBeforeStep {
+                        let alertHostFrame: CGRect? = Self.onOwner(current.pid) {
+                            if let panel = current.panel { return HandsAX.node(panel.sheet)?.frame ?? windowFrame(current) }
+                            if let attached = current.attachedSheet { return HandsAX.node(attached.sheet)?.frame ?? windowFrame(current) }
+                            if hasPanelServiceCompanion(current) || isStandaloneFilePanel(current) { return windowFrame(current) }
+                            return nil
+                        }
+                        if let found = HandsWindows.newAlertWindow(
+                            pid: current.pid, boundID: current.id,
+                            beforeAppIDs: before.app, beforePanelServiceIDs: before.panelService,
+                            rows: rowsNow, panelFrame: alertHostFrame
+                        ),
+                           found.id != sheetID, found.id != attachedBeforeStep?.windowID {
+                            return found.id
+                        }
+                    }
+                    return nil
+                }()
+                if let alertID = spawnedAlertID, let next = try? bind("window:\(alertID)", bringForward: false) {
+                    rebound = .some(next)
+                }
+            }
             // Cmd+Shift+G in Finder or an XPC Open/Save panel (e.g. macOS Tahoe) can open Go to Folder
-            // as a separate focused floating/modal panel window. Rebind cleanly so subsequent steps target it.
+            // as a sheet or separate focused floating/modal panel window. Keep Finder bound to its parent
+            // window with AttachedSheet when an attached Go to Folder sheet/child dialog opens, and rebind
+            // cleanly when an XPC panel opens a separate floating Go to Folder window.
             let goToShortcut = verb == "key" && HandsRules.chord(step.string("key")) == SavePanel.goToFolder
             if goToShortcut, rebound == nil, let current = bound,
                outcome.status == "ok" || outcome.verification == "focus_moved",
@@ -954,28 +1000,41 @@ extension HandsMacExecutor {
                             HandsWindows.sheetElements(of: panel.sheet).isEmpty
                         }
                     }
-                    return current.bundle == "com.apple.finder" || Self.onOwner(current.pid) { hasPanelServiceCompanion(current) }
+                    return current.bundle == "com.apple.finder"
+                        || Self.onOwner(current.pid) { hasPanelServiceCompanion(current) || isStandaloneFilePanel(current) }
                 }()
                 if separateWindowAllowed {
-                    let sheetID = current.panel.flatMap { panel in Self.onOwner(current.pid) { HandsAX.windowID(panel.sheet) } }
-                    if let activeID = Self.onOwner(current.pid, {
-                        guard let active = HandsAX.focusedWindow(pid: current.pid),
-                              HandsAX.string(active, kAXRoleAttribute) != "AXSheet" || current.panel == nil else { return nil as CGWindowID? }
-                        return HandsAX.windowID(active)
-                    }),
-                       activeID != current.id, activeID != sheetID,
-                       activeID != focusedWindowBeforeStep, activeID != attachedBeforeStep?.windowID,
-                       let next = try? bind("window:\(activeID)", bringForward: false) {
-                        rebound = .some(next)
-                        outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
-                    } else if current.panel == nil, let attached = Self.onOwner(current.pid, { AttachedSheet.read(current) }),
-                              attachedBeforeStep.map({
-                                  !CFEqual($0.sheet, attached.sheet) && ($0.windowID == nil || $0.windowID != attached.windowID)
-                              }) ?? true {
+                    if current.panel == nil,
+                       let attached = Self.onOwner(current.pid, { AttachedSheet.read(current) }),
+                       (current.bundle == "com.apple.finder" || !attached.isChildWindow),
+                       attachedBeforeStep.map({
+                           !CFEqual($0.sheet, attached.sheet) && ($0.windowID == nil || $0.windowID != attached.windowID)
+                       }) ?? true {
                         var updated = current
                         updated.attachedSheet = attached
                         bound = updated
                         outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
+                    } else {
+                        let sheetID = current.panel.flatMap { panel in Self.onOwner(current.pid) { HandsAX.windowID(panel.sheet) } }
+                        if let activeID = Self.onOwner(current.pid, {
+                            guard let active = HandsAX.focusedWindow(pid: current.pid),
+                                  HandsAX.string(active, kAXRoleAttribute) != "AXSheet" else { return nil as CGWindowID? }
+                            return HandsAX.windowID(active)
+                        }),
+                           activeID != current.id, activeID != sheetID,
+                           activeID != focusedWindowBeforeStep, activeID != attachedBeforeStep?.windowID,
+                           let next = try? bind("window:\(activeID)", bringForward: false) {
+                            rebound = .some(next)
+                            outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
+                        } else if current.panel == nil, let attached = Self.onOwner(current.pid, { AttachedSheet.read(current) }),
+                                  attachedBeforeStep.map({
+                                      !CFEqual($0.sheet, attached.sheet) && ($0.windowID == nil || $0.windowID != attached.windowID)
+                                  }) ?? true {
+                            var updated = current
+                            updated.attachedSheet = attached
+                            bound = updated
+                            outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
+                        }
                     }
                 }
             }
@@ -1050,7 +1109,7 @@ extension HandsMacExecutor {
             if outcome.effect == "confirmed", let evidence = outcome.evidence { entry["evidence"] = evidence }
             if let verification = outcome.verification { entry["verification"] = verification }
             if windowClosed { entry["closed"] = true }
-            if let hit = outcome.hit ?? (pointer ? pointerAt?.hits.first?.json : nil) { entry["hit"] = hit }
+            if let hit = outcome.hit ?? (pointer && outcome.stop != "system_security" ? pointerAt?.hits.first?.json : nil) { entry["hit"] = hit }
             if outcome.status == "failed", let reason = outcome.stop { entry["reason"] = String(reason.prefix(64)) }
             if let newTarget { entry["target"] = newTarget }
             results[index] = entry

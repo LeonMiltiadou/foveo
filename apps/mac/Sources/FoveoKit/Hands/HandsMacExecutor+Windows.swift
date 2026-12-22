@@ -52,10 +52,18 @@ extension HandsMacExecutor {
         if targets().contains(where: { $0.string("id") == target }) { return true }
         guard target.hasPrefix("window:"), let number = UInt32(target.dropFirst(7)) else { return false }
         let all = allWindows()
-        guard let info = all.first(where: { $0.id == number }),
-              HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chromeHands) == nil else {
+        let info: HandsWindows.Info
+        if let listed = all.first(where: { $0.id == number }) {
+            info = listed
+        } else {
+            let onScreen = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+            guard let modal = HandsWindows.modalInfo(id: number, in: onScreen) else { return false }
+            info = modal
+        }
+        guard HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chromeHands) == nil else {
             return false
         }
+        if HandsWindows.isPanelService(bundle: HandsWindows.bundleID(info.pid)) { return true }
         return Self.onOwner(info.pid) {
             if HandsWindows.sheets(info.pid)[info.id] != nil { return true }
             if let focused = HandsAX.focusedWindow(pid: info.pid),
@@ -102,9 +110,14 @@ extension HandsMacExecutor {
         let chrome = chromeHands
         let info: HandsWindows.Info
         if let target, target != "mac" {
-            guard target.hasPrefix("window:"), let number = UInt32(target.dropFirst(7)),
-                  let found = windows.first(where: { $0.id == number }) else { throw Failure(code: "window_closed") }
-            info = found
+            guard target.hasPrefix("window:"), let number = UInt32(target.dropFirst(7)) else { throw Failure(code: "window_closed") }
+            if let found = windows.first(where: { $0.id == number }) {
+                info = found
+            } else {
+                let onScreen = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+                guard let modal = HandsWindows.modalInfo(id: number, in: onScreen) else { throw Failure(code: "window_closed") }
+                info = modal
+            }
         } else {
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
             // The front document window, never a palette floating over it.
@@ -188,7 +201,9 @@ extension HandsMacExecutor {
     }
 
     func windowIsVisible(_ id: CGWindowID, pid: pid_t) -> Bool {
-        HandsWindows.list().contains { $0.id == id && $0.pid == pid && $0.onScreen }
+        if HandsWindows.list().contains(where: { $0.id == id && $0.pid == pid && $0.onScreen }) { return true }
+        let onScreen = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        return HandsWindows.modalInfo(id: id, pid: pid, in: onScreen) != nil
     }
 
     /// The one way a window comes forward, for an open, a bind and a window the session tucked away: back from
@@ -218,15 +233,32 @@ extension HandsMacExecutor {
                 // app. Never raise an arbitrary sibling if selection fails.
                 func selected() -> Bool {
                     guard let current = HandsAX.focusedWindow(pid: pid) else { return false }
-                    return HandsAX.windowID(current) == window && CFEqual(current, element)
+                    if HandsAX.windowID(current) == window && CFEqual(current, element) { return true }
+                    if HandsAX.string(element, kAXRoleAttribute) == "AXSheet",
+                       HandsWindows.sheetElements(of: current).contains(where: { CFEqual($0, element) }) {
+                        return true
+                    }
+                    return false
                 }
                 if !selected() {
                     guard allowed(), HandsAX.windowID(element) == window else { return false }
-                    let result = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+                    let elementRole = HandsAX.string(element, kAXRoleAttribute) ?? ""
+                    let elementSubrole = HandsAX.string(element, kAXSubroleAttribute) ?? ""
+                    let isSheetOrChildDialog = elementRole == "AXSheet"
+                        || ["AXDialog", "AXSystemDialog", "AXFloatingWindow", "AXSystemFloatingWindow"].contains(elementSubrole)
+                    let mainTarget: AXUIElement = {
+                        if elementRole == "AXSheet",
+                           let parent = HandsAX.related(element, kAXWindowAttribute) ?? HandsAX.parent(element),
+                           HandsAX.string(parent, kAXRoleAttribute) == "AXWindow" {
+                            return parent
+                        }
+                        return element
+                    }()
+                    let result = AXUIElementSetAttributeValue(mainTarget, kAXMainAttribute as CFString, kCFBooleanTrue)
                     let singleWindow = HandsWindows.list().filter { $0.pid == pid && $0.onScreen }.count <= 1
                     let isMain = HandsAX.attribute(AXUIElementCreateApplication(pid), kAXMainWindowAttribute)
-                        .map { CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() && CFEqual($0 as! AXUIElement, element) } == true
-                    guard result == .success || selected() || singleWindow || isMain else { return false }
+                        .map { CFGetTypeID($0 as CFTypeRef) == AXUIElementGetTypeID() && (CFEqual($0 as! AXUIElement, element) || CFEqual($0 as! AXUIElement, mainTarget)) } == true
+                    guard result == .success || selected() || singleWindow || isMain || isSheetOrChildDialog else { return false }
                 }
             }
             guard allowed() else { return false }
@@ -392,7 +424,11 @@ extension HandsMacExecutor {
 
     /// The window's frame in global display points (top-left origin, as CGEvent uses), while it is on screen.
     func windowFrame(_ bound: Bound) -> CGRect? {
-        HandsWindows.list().first { $0.id == bound.id && $0.pid == bound.pid && $0.onScreen }?.bounds
+        if let listed = HandsWindows.list().first(where: { $0.id == bound.id && $0.pid == bound.pid && $0.onScreen })?.bounds {
+            return listed
+        }
+        let onScreen = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        return HandsWindows.modalInfo(id: bound.id, pid: bound.pid, in: onScreen)?.bounds
     }
 
     /// AX frames are top-left origin; windows are placed bottom-left. Same display arrangement.

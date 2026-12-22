@@ -82,6 +82,51 @@ extension HandsMacExecutor {
         return strippedLastLine.hasSuffix(normText)
     }
 
+    /// Verification for rich multiline text views (such as Apple Notes' "Note Body Text View" `AXTextArea`)
+    /// where macOS may normalize Unicode line/paragraph separators (`\u{2028}`/`\u{2029}`), non-breaking spaces,
+    /// invisible direction/BOM marks (while preserving semantic joiners U+200C/U+200D), checklist attachment
+    /// markers (`\u{FFFC}`), or append a trailing paragraph newline.
+    /// Still rejects unchanged text, dropped characters or joiners, dropped requested boundary newlines,
+    /// extra interior spaces, or missing lines.
+    static func verifiedRichTextInsert(before: String?, after: String?, expected: String, text: String) -> Bool {
+        guard let after else { return false }
+        if HandsText.exact(after, expected) { return true }
+        guard text.isEmpty || after != before else { return false }
+        func cleanRich(_ raw: String, stripAttachments: Bool) -> String {
+            var scalars = String.UnicodeScalarView()
+            for s in raw.unicodeScalars {
+                // Strip direction marks, ZWSP, and BOM only; preserve semantic joiners U+200C and U+200D.
+                if HandsText.marks.contains(s.value) || s.value == 0x200B || s.value == 0xFEFF { continue }
+                if stripAttachments && s.value == 0xFFFC { continue }
+                if s == "\u{2028}" || s == "\u{2029}" {
+                    scalars.append("\n")
+                } else if s.value == 0x00A0 {
+                    scalars.append(" ")
+                } else {
+                    scalars.append(s)
+                }
+            }
+            return String(scalars)
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+        }
+        let normAfter = cleanRich(after, stripAttachments: false)
+        let normExpected = cleanRich(expected, stripAttachments: false)
+        if normAfter == normExpected { return true }
+        if normAfter.hasPrefix(normExpected) {
+            let tail = normAfter[normExpected.endIndex...]
+            if !tail.isEmpty, tail.allSatisfy({ $0 == "\n" }) { return true }
+        }
+        let strippedAfter = cleanRich(after, stripAttachments: true)
+        let strippedExpected = cleanRich(expected, stripAttachments: true)
+        if strippedAfter == strippedExpected { return true }
+        if strippedAfter.hasPrefix(strippedExpected) {
+            let tail = strippedAfter[strippedExpected.endIndex...]
+            if !tail.isEmpty, tail.allSatisfy({ $0 == "\n" }) { return true }
+        }
+        return false
+    }
+
     func verifiedEdit(_ after: String?, expected: String, before: String?, formatted: String?) -> Bool {
         if HandsText.exact(after, expected) { return true }
         guard let before, let after, let formatted else { return false }
@@ -253,6 +298,25 @@ extension HandsMacExecutor {
             return Outcome(status: "failed", stop: "not_supported", detail: "Use a separate key step for browser commands.")
         }
         let keyboardEdit = toolbar || Self.inWebArea(element)
+        let richTextArea = !keyboardEdit && field.axRole == "AXTextArea"
+        func matchesInsert(_ value: String?, expected: String) -> Bool {
+            verifiedEdit(value, expected: expected, before: before, formatted: formatted)
+                || (richTextArea && Self.verifiedRichTextInsert(before: before, after: value, expected: expected, text: text))
+        }
+        func settledRichInsert(expected: String) -> String? {
+            if let immediate = Self.readBack(element), matchesInsert(immediate, expected: expected) {
+                return immediate
+            }
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.35
+            while gate.isRunning, !gate.recentInput, readyForInput(element, bound),
+                  ProcessInfo.processInfo.systemUptime < deadline {
+                settle.wait(quiet: 0.02, cap: 0.04)
+                if let now = Self.readBack(element), matchesInsert(now, expected: expected) {
+                    return now
+                }
+            }
+            return Self.readBack(element)
+        }
         if keyboardEdit, expected == nil {
             return Outcome(status: "failed", stop: "fill_unverified", detail: "The insertion point is unreadable. No text was sent.")
         }
@@ -260,11 +324,14 @@ extension HandsMacExecutor {
             guard Self.selectedRange(element) == initialRange, readyForInput(element, bound) else { return focusFailure(bound) }
             let write = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
             settle.wait(quiet: quiet)
-            let after = Self.readBack(element)
+            let after = (richTextArea && expected != nil) ? settledRichInsert(expected: expected!) : Self.readBack(element)
             guard readyForInput(element, bound) else { return focusFailure(bound, "Focus changed during the edit. Check the result.") }
-            if let expected, verifiedEdit(after, expected: expected, before: before, formatted: formatted) { return Outcome.read(after != before ? "value_changed" : nil) }
+            if let expected, matchesInsert(after, expected: expected) { return Outcome.read(after != before ? "value_changed" : nil) }
             if write != .attributeUnsupported || after != before {
-                if expected == nil, let before, after == before + text { return Outcome.read("value_changed") }
+                if expected == nil, let before,
+                   after == before + text || (richTextArea && Self.verifiedRichTextInsert(before: before, after: after, expected: before + text, text: text)) {
+                    return Outcome.read("value_changed")
+                }
                 return Outcome(status: "failed", stop: "fill_unverified", detail: "Check the edit before continuing. Foveo did not type it a second time.")
             }
         }
@@ -285,9 +352,16 @@ extension HandsMacExecutor {
         let isTerminal = HandsGuard.terminals.contains(bound.bundle)
         let truncatedScrollback = isTerminal || (before?.utf16.count ?? 0) >= 4096
         if let expected {
-            let after = keyboardEdit ? settledEdit(element, editor: element, bound: bound, settle: settle,
-                                            expected: expected, before: before, formatted: formatted, toolbar: progress) : Self.readBack(element)
-            if verifiedEdit(after, expected: expected, before: before, formatted: formatted)
+            let after: String?
+            if keyboardEdit {
+                after = settledEdit(element, editor: element, bound: bound, settle: settle,
+                                    expected: expected, before: before, formatted: formatted, toolbar: progress)
+            } else if richTextArea {
+                after = settledRichInsert(expected: expected)
+            } else {
+                after = Self.readBack(element)
+            }
+            if matchesInsert(after, expected: expected)
                 || (truncatedScrollback && !keyboardEdit && Self.verifiedTerminalInsert(before: before, after: after, text: text)) {
                 return Outcome.read(after != before ? "value_changed" : nil)
             }
@@ -296,6 +370,7 @@ extension HandsMacExecutor {
         // No selection range on a display. An unreadable receiver proves only dispatch.
         guard let after = Self.readBack(element) else { return before == nil ? Outcome(effect: "sent") : Outcome(status: "failed", stop: "fill_unverified") }
         let matched = after == text || after == (before ?? "") + text
+            || (richTextArea && Self.verifiedRichTextInsert(before: before, after: after, expected: (before ?? "") + text, text: text))
             || (truncatedScrollback && Self.verifiedTerminalInsert(before: before, after: after, text: text))
         guard matched, after != before else {
             return Outcome(status: "failed", stop: "fill_unverified", detail: "The field did not confirm the complete text. Check for a partial edit before continuing.")
