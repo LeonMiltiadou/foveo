@@ -250,6 +250,74 @@ enum HandsShot {
         }
     }
 
+    /// Lightweight cropped capture of `region` (global points) from a single bound window for pixel-diff
+    /// verification of canvas strokes when Screen Recording is granted. Never persists or returns pixel data.
+    static func captureRegion(window: CGWindowID, frame: CGRect, pid: pid_t, region: CGRect) -> CGImage? {
+        guard CGPreflightScreenCaptureAccess() else { return nil }
+        let target = region.intersection(frame)
+        guard !target.isNull, target.width >= 2, target.height >= 2 else { return nil }
+        let box = Box()
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            box.result = await grab(window: window, frame: frame, pid: pid, windows: [window])
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + 1.5) == .success,
+              case .success(let (image, captured, windowFrame)) = box.result,
+              windowFrame == frame else { return nil }
+        let shown = target.intersection(captured)
+        guard !shown.isNull, shown.width >= 1, shown.height >= 1 else { return nil }
+        let sx = CGFloat(image.width) / max(1, captured.width)
+        let sy = CGFloat(image.height) / max(1, captured.height)
+        let pixels = CGRect(x: (shown.minX - captured.minX) * sx, y: (shown.minY - captured.minY) * sy,
+                            width: shown.width * sx, height: shown.height * sy).integral
+            .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !pixels.isEmpty else { return nil }
+        return image.cropping(to: pixels)
+    }
+
+    /// True when two canvas snapshots differ visibly (at least `minChangedPixels` pixels whose RGB channels
+    /// shifted by at least `threshold`), ignoring single-pixel compression/cursor noise.
+    static func pixelsDiffer(_ before: CGImage, _ after: CGImage, threshold: Int = 12, minChangedPixels: Int = 3) -> Bool {
+        let width = min(before.width, after.width)
+        let height = min(before.height, after.height)
+        guard width > 0, height > 0 else { return false }
+        let sampleW = min(width, 256)
+        let sampleH = min(height, 256)
+        let bytesPerRow = sampleW * 4
+        var bufA = [UInt8](repeating: 0, count: bytesPerRow * sampleH)
+        var bufB = [UInt8](repeating: 0, count: bytesPerRow * sampleH)
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let info = CGImageAlphaInfo.noneSkipLast.rawValue
+        let rect = CGRect(x: 0, y: 0, width: sampleW, height: sampleH)
+        let drewA = bufA.withUnsafeMutableBytes { ptr -> Bool in
+            guard let ctx = CGContext(data: ptr.baseAddress, width: sampleW, height: sampleH, bitsPerComponent: 8,
+                                      bytesPerRow: bytesPerRow, space: space, bitmapInfo: info) else { return false }
+            ctx.draw(before, in: rect)
+            return true
+        }
+        let drewB = bufB.withUnsafeMutableBytes { ptr -> Bool in
+            guard let ctx = CGContext(data: ptr.baseAddress, width: sampleW, height: sampleH, bitsPerComponent: 8,
+                                      bytesPerRow: bytesPerRow, space: space, bitmapInfo: info) else { return false }
+            ctx.draw(after, in: rect)
+            return true
+        }
+        guard drewA, drewB else { return false }
+        var changed = 0
+        let count = sampleW * sampleH
+        for i in 0..<count {
+            let offset = i * 4
+            let dr = abs(Int(bufA[offset]) - Int(bufB[offset]))
+            let dg = abs(Int(bufA[offset + 1]) - Int(bufB[offset + 1]))
+            let db = abs(Int(bufA[offset + 2]) - Int(bufB[offset + 2]))
+            if max(dr, max(dg, db)) >= threshold {
+                changed += 1
+                if changed >= minChangedPixels { return true }
+            }
+        }
+        return false
+    }
+
     private final class Box: @unchecked Sendable { var result: Result<(CGImage, CGRect, CGRect), Failure>? }
 
     /// Removes any Foveo overlay window IDs (pill, brackets, halo, trail) from a capture window set.

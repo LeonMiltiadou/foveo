@@ -39,7 +39,7 @@ extension HandsMacExecutor {
     /// others report). `truncated` turns true when a value was cut.
     /// `place`: an unnamed text or combo box shows where it sits instead ("(unnamed, in toolbar 'Format')").
     func line(_ node: HandsNode, ref: String, focused: Bool = false, full: Bool = false, place: String? = nil,
-              parents: [HandsNode] = [], truncated: inout Bool) -> String {
+              parents: [HandsNode] = [], adjacentToPathField: Bool = false, truncated: inout Bool) -> String {
         let limit = Self.valueLimit(full: full)
         let value = node.secure ? nil : node.valueText.flatMap { $0.isEmpty ? nil : $0 }
         let effectiveName = HandsAX.normalizedButtonLabel(
@@ -47,7 +47,8 @@ extension HandsMacExecutor {
             subrole: node.subrole,
             name: node.name,
             identifier: node.identifier,
-            ancestors: parents.reversed().map { ($0.axRole, $0.subrole) }
+            ancestors: parents.reversed().map { ($0.axRole, $0.subrole) },
+            adjacentToPathField: adjacentToPathField
         )
         // Static text named by its own text shows that text once, at the value's length.
         let textOnly = node.role == "text" && value.map { HandsAX.clean($0) == effectiveName } == true
@@ -263,8 +264,11 @@ extension HandsMacExecutor {
                state.candidates.count < 128, !parents.contains(where: { $0.secure || $0.axRole == "AXWebView" }) {
                 state.candidates.append(.init(ref: ref, box: box, unnamed: node.name.isEmpty))
             }
+            let adjacentPathClear = node.axRole == "AXButton" && node.subrole == "AXCloseButton"
+                && HandsAX.hasAdjacentPathField(node.element)
             var text = String(repeating: "  ", count: min(level, 8) + 1)
-                + line(node, ref: ref, focused: focused, full: full, place: place, parents: parents, truncated: &state.truncated)
+                + line(node, ref: ref, focused: focused, full: full, place: place, parents: parents,
+                       adjacentToPathField: adjacentPathClear, truncated: &state.truncated)
             if page && (surface || interactive), !node.secure, let frame = node.frame, let origin = state.windowOrigin {
                 let values = [frame.minX - origin.x, frame.minY - origin.y, frame.width, frame.height]
                 if values.allSatisfy({ $0.isFinite && abs($0) < 1_000_000 }) {
@@ -288,7 +292,8 @@ extension HandsMacExecutor {
                 } else if node.subrole == "AXCloseButton",
                           !HandsAX.isFieldClearButton(axRole: node.axRole, subrole: node.subrole, name: node.name,
                                                       identifier: node.identifier,
-                                                      ancestors: parents.reversed().map { ($0.axRole, $0.subrole) }) {
+                                                      ancestors: parents.reversed().map { ($0.axRole, $0.subrole) },
+                                                      adjacentToPathField: adjacentPathClear) {
                     text += " (window control)"
                 } else if page {
                     // Chromium can expose a layout table as nested AXGroups.
@@ -377,12 +382,26 @@ extension HandsMacExecutor {
             if let attached = bound.attachedSheet, !overlays.contains(where: { CFEqual($0, attached.sheet) }) {
                 overlays.insert(attached.sheet, at: 0)
             }
+            // Surface nested sheets (such as a Save "Replace" alert or nested Go to Folder) first,
+            // before their parent Save/Export sheet, so alert buttons are never buried under a truncated browser.
+            var nestedOverlays = [AXUIElement]()
+            for parentSheet in overlays {
+                for child in HandsWindows.sheetElements(of: parentSheet) where !overlays.contains(where: { CFEqual($0, child) }) && !nestedOverlays.contains(where: { CFEqual($0, child) }) {
+                    nestedOverlays.append(child)
+                }
+            }
+            if !nestedOverlays.isEmpty {
+                overlays = nestedOverlays + overlays
+            }
             for overlay in overlays.prefix(4) {
                 guard let node = HandsAX.node(overlay) else { continue }
                 let kind = node.axRole == "AXPopover" ? "popover" : "sheet"
                 var first = [String]()
                 var priority = [AXUIElement]()
                 if let panel = bound.panel, CFEqual(overlay, panel.sheet), want == nil {
+                    if panel.location == nil, let whereLine = SavePanel.destinationInfo(in: panel.sheet).summary {
+                        first.append("  \(whereLine)")
+                    }
                     priority = panel.leadingControls()
                     for item in priority {
                         guard let control = HandsAX.node(item) else { continue }
@@ -390,9 +409,21 @@ extension HandsMacExecutor {
                                                  full: full, truncated: &state.truncated))
                     }
                     state.listedFocus = true
+                } else if want == nil {
+                    let dest = SavePanel.destinationInfo(in: overlay, requireWhereSignal: !hasPanelServiceCompanion(bound))
+                    if let whereLine = dest.summary {
+                        first.append("  \(whereLine)")
+                    }
+                    if let popup = dest.popup, let control = HandsAX.node(popup) {
+                        priority.append(popup)
+                        first.append("  " + line(control, ref: refs.register(control),
+                                                 focused: state.focused.map { CFEqual($0, popup) } ?? false,
+                                                 full: full, truncated: &state.truncated))
+                    }
                 }
                 let found = lines(overlay, want: want, full: full, budget: 0.15, state: state) { child, _ in
                     priority.contains { CFEqual(child.element, $0) }
+                        || nestedOverlays.contains { !CFEqual(overlay, $0) && CFEqual(child.element, $0) }
                 }
                 partial = partial || found.partial
                 sections.append(("\(kind)\(node.name.isEmpty ? "" : " \"\(HandsAX.clean(node.name, 60))\"") (open on top: answer or close it before the window behind)", first + found.lines))
@@ -419,6 +450,15 @@ extension HandsMacExecutor {
             section.lines.forEach(add)
         }
         if !sections.isEmpty { add("window content") }
+        // Standalone NSOpenPanel / NSSavePanel: always surface the active Where: destination near the top
+        // even when the file browser columns truncate (`partial: true`).
+        if scope == nil, want == nil, overlays.isEmpty,
+           (hasPanelServiceCompanion(bound) || isStandaloneFilePanel(bound)) {
+            let dest = SavePanel.destinationInfo(in: bound.window)
+            if let whereLine = dest.summary {
+                add("  \(whereLine)")
+            }
+        }
         // An inline field editor can be the app's exact AX focus without being in
         // the list's visible children. Keep its own ref, even in a long outline.
         if scope == nil, !state.listedFocus, let focus = state.focused, owns(focus, in: bound),

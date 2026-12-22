@@ -379,5 +379,270 @@ struct HandsGauntletRegressionTests {
         #expect(!HandsAX.isFieldClearButton(axRole: "AXButton", subrole: "AXCloseButton", name: "Close", ancestors: [("AXWindow", "AXStandardWindow")]))
         let dialogClose = node(96_115, "AXButton", "Close")
         #expect(executor.line(dialogClose, ref: "g1:e10", parents: [sheetNode], truncated: &cut) == "button \"Close\" [g1:e10]")
+
+        // Sibling ⊗ clear button placed directly beside PathTextField inside a Go to Folder dialog -> "Clear".
+        #expect(HandsAX.isAdjacentToPathField(
+            containerRole: "AXSheet", containerSubrole: "", containerTitle: "Go to Folder",
+            siblingFields: [("AXTextField", "PathTextField", "PathTextField")]
+        ))
+        #expect(HandsAX.isAdjacentToPathField(
+            containerRole: "AXWindow", containerSubrole: "AXDialog", containerTitle: "Go to Folder",
+            siblingFields: [("AXTextField", "", "")]
+        ))
+        // Standard document window or dialog without a PathTextField sibling never triggers sibling clear relabeling.
+        #expect(!HandsAX.isAdjacentToPathField(
+            containerRole: "AXWindow", containerSubrole: "AXStandardWindow", containerTitle: "Go to Folder",
+            siblingFields: [("AXTextField", "PathTextField", "PathTextField")]
+        ))
+        #expect(!HandsAX.isAdjacentToPathField(
+            containerRole: "AXWindow", containerSubrole: "AXDialog", containerTitle: "Confirm",
+            siblingFields: [("AXTextField", "Name", "NameField")]
+        ))
+        #expect(HandsAX.isFieldClearButton(
+            axRole: "AXButton", subrole: "AXCloseButton", name: "Close",
+            ancestors: [("AXSheet", "")], adjacentToPathField: true
+        ))
+        let renderedSiblingClear = executor.line(
+            closeSubroleInPath, ref: "g1:e11", parents: [sheetNode], adjacentToPathField: true, truncated: &cut
+        )
+        #expect(renderedSiblingClear == "button \"Clear\" [g1:e11]", "\(renderedSiblingClear)")
+    }
+
+    // MARK: Run 4 regressions — Replace alerts, Save Where: summary, sheet ownership, standalone NSOpenPanel, canvas stroke, Notes & Finder Icon View
+
+    @Test func saveReplaceAlertWindowDetectionFindsHostAndXPCAlertsAndIgnoresHelpers() {
+        let hostPid: pid_t = 501
+        let xpcPid: pid_t = 502
+        let otherPid: pid_t = 600
+        let bundleLookup: (pid_t) -> String = { pid in
+            if pid == xpcPid { return "com.apple.appkit.xpc.openAndSavePanelService" }
+            if pid == hostPid { return "com.apple.Preview" }
+            return "com.apple.Notes"
+        }
+        let beforeRows = [
+            row(100, pid: Int(hostPid), app: "Preview", title: "photo.png"),
+            row(101, pid: Int(xpcPid), app: "Open and Save Panel Service", title: "Open and Save Panel Service"),
+        ]
+        let beforeIDs = HandsWindows.alertWindowIDs(pid: hostPid, rows: beforeRows, bundleOf: bundleLookup)
+        #expect(beforeIDs.app == [100])
+        #expect(beforeIDs.panelService == [101])
+
+        // 1. Host-owned modal Replace alert (e.g. window:184 at modal layer 8) is detected immediately.
+        let hostAlertRows = [
+            row(184, pid: Int(hostPid), app: "Preview", title: "", layer: 8, bounds: CGRect(x: 340, y: 260, width: 420, height: 180)),
+        ] + beforeRows
+        let detectedHost = HandsWindows.newAlertWindow(
+            pid: hostPid, boundID: 100, beforeAppIDs: beforeIDs.app, beforePanelServiceIDs: beforeIDs.panelService,
+            rows: hostAlertRows, bundleOf: bundleLookup
+        )
+        #expect(detectedHost?.id == 184 && detectedHost?.pid == hostPid)
+        let modalInfo = HandsWindows.modalInfo(id: 184, in: hostAlertRows)
+        #expect(modalInfo?.id == 184 && modalInfo?.pid == hostPid)
+
+        // 2. XPC openAndSavePanelService Replace alert (e.g. window:199) is also detected.
+        let xpcAlertRows = [
+            row(199, pid: Int(xpcPid), app: "Open and Save Panel Service", title: "", layer: 8, bounds: CGRect(x: 340, y: 260, width: 420, height: 180)),
+        ] + beforeRows
+        let detectedXPC = HandsWindows.newAlertWindow(
+            pid: hostPid, boundID: 100, beforeAppIDs: beforeIDs.app, beforePanelServiceIDs: beforeIDs.panelService,
+            rows: xpcAlertRows, bundleOf: bundleLookup
+        )
+        #expect(detectedXPC?.id == 199 && detectedXPC?.pid == xpcPid)
+
+        // 3. Helper accessory views and unrelated apps never falsely trigger alert detection.
+        let noiseRows = [
+            row(200, pid: Int(xpcPid), app: "Open and Save Panel Service", title: "Save Panel Accessory View", layer: 0),
+            row(201, pid: Int(otherPid), app: "Notes", title: "Notes", layer: 0),
+        ] + beforeRows
+        #expect(HandsWindows.newAlertWindow(
+            pid: hostPid, boundID: 100, beforeAppIDs: beforeIDs.app, beforePanelServiceIDs: beforeIDs.panelService,
+            rows: noiseRows, bundleOf: bundleLookup
+        ) == nil)
+    }
+
+    @Test func savePanelWhereSummaryIdentifiesDestinationPopupAndFormatsPath() {
+        // Where:/directory popups match while Format/Encoding/Sort/View popups are excluded.
+        #expect(HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "Where:", identifier: "", said: "Where:", titleLabel: nil))
+        #expect(HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "inbox", identifier: "NSNavDirectoryPopup", said: "", titleLabel: nil))
+        #expect(HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "t", identifier: "", said: "", titleLabel: "Where:"))
+        #expect(!HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "PNG", identifier: "", said: "Format:", titleLabel: "Format:"))
+        #expect(!HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "Unicode (UTF-8)", identifier: "", said: "Plain Text Encoding", titleLabel: nil))
+        #expect(!HandsMacExecutor.SavePanel.isWherePopUp(axRole: "AXPopUpButton", name: "Name", identifier: "", said: "Sort by", titleLabel: nil))
+
+        // Concise summary line always exposes folder name and decoded file path when available.
+        #expect(HandsMacExecutor.SavePanel.formatDestinationSummary(folder: "inbox", path: nil) == "Where: inbox")
+        #expect(HandsMacExecutor.SavePanel.formatDestinationSummary(folder: "t", path: "file:///var/folders/xx/t") == "Where: t (path: /var/folders/xx/t)")
+        #expect(HandsMacExecutor.SavePanel.formatDestinationSummary(folder: nil, path: "/var/folders/xx/t") == "Where: /var/folders/xx/t")
+        #expect(HandsMacExecutor.SavePanel.formatDestinationSummary(folder: nil, path: nil) == nil)
+    }
+
+    @Test func attachedSheetChildOwnershipAndFocusBindingPreventFocusElsewhere() {
+        // Child inside an AXSheet has AXTopLevelUIElement == sheet while AXWindow == parent document.
+        #expect(HandsAX.belongsCheck(isSame: false, hasTop: true, topMatches: true, hasOwner: true, ownerMatches: false, windowIsSheet: true, isInsideWindow: true))
+        // Parent document never claims a sheet's child when AXTopLevelUIElement != parent document.
+        #expect(!HandsAX.belongsCheck(isSame: false, hasTop: true, topMatches: false, hasOwner: true, ownerMatches: true, windowIsSheet: false, isInsideWindow: true))
+        // Sheet never claims an unrelated sibling document's child.
+        #expect(!HandsAX.belongsCheck(isSame: false, hasTop: true, topMatches: false, hasOwner: true, ownerMatches: false, windowIsSheet: true, isInsideWindow: false))
+        // Normal document child matches document window.
+        #expect(HandsAX.belongsCheck(isSame: false, hasTop: true, topMatches: true, hasOwner: true, ownerMatches: true, windowIsSheet: false, isInsideWindow: true))
+
+        // Targeting an attached sheet directly passes focus whether macOS reports the sheet or its parent as AXFocusedWindow.
+        #expect(HandsMacExecutor.sheetFocusMatches(boundIsSheet: true, focusedEqualsBound: true, focusedIDMatchesBound: true, boundIsSheetOfFocused: false))
+        #expect(HandsMacExecutor.sheetFocusMatches(boundIsSheet: true, focusedEqualsBound: false, focusedIDMatchesBound: false, boundIsSheetOfFocused: true))
+        #expect(!HandsMacExecutor.sheetFocusMatches(boundIsSheet: true, focusedEqualsBound: false, focusedIDMatchesBound: false, boundIsSheetOfFocused: false))
+        #expect(!HandsMacExecutor.sheetFocusMatches(boundIsSheet: false, focusedEqualsBound: false, focusedIDMatchesBound: false, boundIsSheetOfFocused: true))
+    }
+
+    @Test func standaloneOpenAndSavePanelRoutesShortcutAndNavigationKeysViaHIDTap() {
+        let hostPid: pid_t = 501
+        // Standalone TextEdit NSOpenPanel ("Open" dialog with Cancel, Open, and sidebar/browser) is detected.
+        #expect(HandsMacExecutor.isStandaloneFilePanelWindow(
+            bundle: "com.apple.TextEdit", windowIdentifier: "open-panel", windowTitle: "Open",
+            windowSubrole: "AXDialog", hasCancelButton: false, hasConfirmButton: false, hasFilePanelControl: false
+        ))
+        #expect(HandsMacExecutor.isStandaloneFilePanelWindow(
+            bundle: "com.apple.TextEdit", windowIdentifier: "", windowTitle: "Open",
+            windowSubrole: "AXStandardWindow", hasCancelButton: true, hasConfirmButton: true, hasFilePanelControl: true
+        ))
+        // Ordinary document window (even titled "Open") is never misclassified as a standalone file panel.
+        #expect(!HandsMacExecutor.isStandaloneFilePanelWindow(
+            bundle: "com.apple.TextEdit", windowIdentifier: "", windowTitle: "Open",
+            windowSubrole: "AXStandardWindow", hasCancelButton: false, hasConfirmButton: false, hasFilePanelControl: false
+        ))
+        #expect(!HandsMacExecutor.isStandaloneFilePanelWindow(
+            bundle: "com.apple.TextEdit", windowIdentifier: "", windowTitle: "Confirm",
+            windowSubrole: "AXDialog", hasCancelButton: true, hasConfirmButton: true, hasFilePanelControl: false
+        ))
+
+        let routedKeys = ["Meta+Shift+g", "Escape", "Enter", "Return", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]
+        for key in routedKeys {
+            #expect(HandsMacExecutor.keyEventRecipient(
+                key: key, pid: hostPid, bundle: "com.apple.TextEdit",
+                hasSavePanel: false, savePanelInFolderPicker: false,
+                isGoToFolder: false, hasPanelServiceCompanion: false,
+                isStandaloneFilePanel: true
+            ) == nil, "Expected HID tap (nil) for \(key) in standalone NSOpenPanel")
+        }
+        // Typing shortcuts like Meta+a stay on host PID even inside a standalone file panel.
+        #expect(HandsMacExecutor.keyEventRecipient(
+            key: "Meta+a", pid: hostPid, bundle: "com.apple.TextEdit",
+            hasSavePanel: false, savePanelInFolderPicker: false,
+            isGoToFolder: false, hasPanelServiceCompanion: false,
+            isStandaloneFilePanel: true
+        ) == hostPid)
+    }
+
+    @Test func canvasStrokeVerificationAndNamedSystemAlertOcclusionMessage() throws {
+        // 1. Document becoming dirty (AXEdited or Edited badge) confirms a stroke.
+        let clean = HandsObserved.DocumentSaveState(edited: false, title: "photo.png", editedBadge: false, documentMtime: 100)
+        let dirty = HandsObserved.DocumentSaveState(edited: true, title: "photo.png — Edited", editedBadge: true, documentMtime: 100)
+        #expect(HandsObserved.DocumentSaveState.confirmedDirty(before: clean, after: dirty) == "title_changed")
+        #expect(HandsObserved.DocumentSaveState.confirmedDirty(before: clean, after: clean) == nil)
+        #expect(HandsObserved.DocumentSaveState.confirmedDirty(before: dirty, after: dirty) == nil)
+        #expect(HandsObserved.strokeEvidence(
+            pointerEvidence: nil, dirtyBefore: clean, dirtyAfter: dirty, pixelsChanged: nil,
+            completedCleanly: true, interrupted: false, targetVerifiedFocused: true, isNonAXCanvas: true
+        ) == "title_changed")
+
+        // 2. Canvas pixel diff detects drawn strokes and rejects identical frames.
+        func makeCanvas(drawStroke: Bool) throws -> CGImage {
+            let ctx = try #require(CGContext(
+                data: nil, width: 40, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ))
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 40))
+            if drawStroke {
+                ctx.setStrokeColor(CGColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1))
+                ctx.setLineWidth(3)
+                ctx.move(to: CGPoint(x: 5, y: 20))
+                ctx.addLine(to: CGPoint(x: 35, y: 20))
+                ctx.strokePath()
+            }
+            return try #require(ctx.makeImage())
+        }
+        let blank = try makeCanvas(drawStroke: false)
+        let drawn = try makeCanvas(drawStroke: true)
+        #expect(!HandsShot.pixelsDiffer(blank, blank))
+        #expect(HandsShot.pixelsDiffer(blank, drawn))
+        #expect(HandsObserved.strokeEvidence(
+            pointerEvidence: nil, dirtyBefore: dirty, dirtyAfter: dirty, pixelsChanged: true,
+            completedCleanly: true, interrupted: false, targetVerifiedFocused: true, isNonAXCanvas: true
+        ) == "display_changed")
+
+        // 3. Verified-focus non-AX canvas confirms cleanly when Screen Recording is unavailable; interrupted,
+        // occluded, non-canvas, or Screen-Recording-verified no-op strokes stay unconfirmed.
+        #expect(HandsObserved.isNonAXCanvas(axRole: "AXImage", role: "img", readable: true, inMenu: false))
+        #expect(HandsObserved.isNonAXCanvas(axRole: "AXGroup", role: "group", readable: true, inMenu: false))
+        #expect(!HandsObserved.isNonAXCanvas(axRole: "AXButton", role: "button", readable: true, inMenu: false))
+        #expect(!HandsObserved.isNonAXCanvas(axRole: "AXImage", role: "img", readable: true, inMenu: true))
+        #expect(HandsObserved.strokeEvidence(
+            pointerEvidence: nil, dirtyBefore: dirty, dirtyAfter: dirty, pixelsChanged: nil,
+            completedCleanly: true, interrupted: false, targetVerifiedFocused: true, isNonAXCanvas: true
+        ) == "display_changed")
+        #expect(HandsObserved.strokeEvidence(
+            pointerEvidence: nil, dirtyBefore: dirty, dirtyAfter: dirty, pixelsChanged: false,
+            completedCleanly: true, interrupted: false, targetVerifiedFocused: true, isNonAXCanvas: true
+        ) == nil)
+        #expect(HandsObserved.strokeEvidence(
+            pointerEvidence: nil, dirtyBefore: clean, dirtyAfter: dirty, pixelsChanged: true,
+            completedCleanly: true, interrupted: true, targetVerifiedFocused: true, isNonAXCanvas: true
+        ) == nil)
+        #expect(HandsObserved.strokeEvidence(
+            pointerEvidence: nil, dirtyBefore: clean, dirtyAfter: dirty, pixelsChanged: true,
+            completedCleanly: false, interrupted: false, targetVerifiedFocused: true, isNonAXCanvas: true
+        ) == nil)
+
+        // 4. UserNotificationCenter alert occlusion produces an actionable message naming the system alert.
+        let previewFrame = CGRect(x: 100, y: 100, width: 800, height: 600)
+        let alertBounds = CGRect(x: 350, y: 260, width: 320, height: 140)
+        let rows = [
+            row(950, pid: 700, app: "UserNotificationCenter", title: "", layer: 10, bounds: alertBounds),
+            row(900, pid: 501, app: "Preview", title: "photo.png", layer: 0, bounds: previewFrame),
+        ]
+        let pt = CGPoint(x: 420, y: 310)
+        #expect(HandsWindows.cover(at: pt, in: rows, me: 1, window: 900, pid: 501, companions: [], security: { $0 == 700 }) == .security)
+        let blocker = HandsWindows.securityBlocker(at: pt, in: rows, me: 1, window: 900, security: { $0 == 700 })
+        #expect(blocker?.app == "UserNotificationCenter")
+        let message = HandsWindows.describeSecurityBlocker(blocker, over: previewFrame)
+        #expect(message.contains("UserNotificationCenter"), "\(message)")
+        #expect(message.contains("macOS system alert"), "\(message)")
+        #expect(message.contains("covering the target"), "\(message)")
+    }
+
+    @Test func notesRichTextInsertNewNoteStateAndFinderIconViewSelection() {
+        // 1. Apple Notes multiline type verification accepts rich-text newline/separator/checklist normalization
+        // while still rejecting dropped characters, dropped lines, or unchanged values.
+        let fourLines = "Weekly Groceries\nMilk\nEggs\nBread"
+        #expect(HandsMacExecutor.verifiedRichTextInsert(before: "", after: fourLines + "\n", expected: fourLines, text: fourLines))
+        #expect(HandsMacExecutor.verifiedRichTextInsert(before: "", after: "Weekly Groceries\u{2028}Milk\u{2029}Eggs\r\nBread", expected: fourLines, text: fourLines))
+        #expect(HandsMacExecutor.verifiedRichTextInsert(before: "", after: "Weekly\u{00A0}Groceries\n\u{FFFC}Milk\n\u{FFFC}Eggs\n\u{FFFC}Bread\n", expected: "Weekly Groceries\nMilk\nEggs\nBread", text: fourLines))
+        #expect(!HandsMacExecutor.verifiedRichTextInsert(before: "", after: "Weekly Groceries\nMilk\nEggs\n", expected: fourLines, text: fourLines))
+        #expect(!HandsMacExecutor.verifiedRichTextInsert(before: "", after: "Weekly Groceris\nMilk\nEggs\nBread\n", expected: fourLines, text: fourLines))
+        #expect(!HandsMacExecutor.verifiedRichTextInsert(before: fourLines, after: fourLines, expected: fourLines + "\nMore", text: "\nMore"))
+
+        // 2. Apple Notes "New Note" press confirms when title, note count, selection, focus, or body updates.
+        let beforeNotes = HandsObserved.NotesState(
+            title: "Old Note", focus: "btn#1", focusRole: "button", focusValue: nil,
+            noteCount: 2, selectedNotes: ["Old Note#1"]
+        )
+        var addedNote = beforeNotes
+        addedNote.noteCount = 3
+        addedNote.selectedNotes = ["New Note#2"]
+        #expect(HandsObserved.NotesState.confirmedChange(before: beforeNotes, after: addedNote) == "selection_changed")
+        var focusedBody = beforeNotes
+        focusedBody.focus = "AXTextArea||Note Body Text View#3"
+        focusedBody.focusRole = "textbox"
+        #expect(HandsObserved.NotesState.confirmedChange(before: beforeNotes, after: focusedBody) == "focus_changed")
+        #expect(HandsObserved.NotesState.confirmedChange(before: beforeNotes, after: beforeNotes) == nil)
+
+        // 3. Finder Icon View single-selection falls back to AXSelectedChildren when AXSelectedRows is empty `[]`,
+        // while keeping multi-selection and empty selection safely rejected.
+        #expect(HandsMacExecutor.singleSelected(rows: [String](), children: ["icon-a"]) == "icon-a")
+        #expect(HandsMacExecutor.singleSelected(rows: nil as [String]?, children: ["icon-a"]) == "icon-a")
+        #expect(HandsMacExecutor.singleSelected(rows: ["row-a"], children: ["row-a", "row-b"]) == "row-a")
+        #expect(HandsMacExecutor.singleSelected(rows: [String](), children: ["icon-a", "icon-b"]) == nil)
+        #expect(HandsMacExecutor.singleSelected(rows: ["row-a", "row-b"], children: ["icon-a"]) == nil)
+        #expect(HandsMacExecutor.singleSelected(rows: [String](), children: [String]()) == nil)
     }
 }

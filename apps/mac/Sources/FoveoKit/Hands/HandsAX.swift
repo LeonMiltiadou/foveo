@@ -139,12 +139,14 @@ enum HandsAX {
     }
 
     /// True when a button is an inline field clear button (such as PathTextField's ⊗ or NSSearchField's clear control)
-    /// rather than a window or dialog close control.
+    /// rather than a window or dialog close control. Matches both buttons inside a text/combo/search field
+    /// and the clear button placed as a sibling adjacent to `PathTextField` inside a `Go to Folder` dialog.
     static func isFieldClearButton(axRole: String, subrole: String, name: String, identifier: String = "",
-                                   ancestors: [(axRole: String, subrole: String)]) -> Bool {
+                                   ancestors: [(axRole: String, subrole: String)],
+                                   adjacentToPathField: Bool = false) -> Bool {
         guard axRole == "AXButton" else { return false }
         if subrole == "AXClearButton" { return true }
-        guard isInsideTextField(ancestors: ancestors) else { return false }
+        guard isInsideTextField(ancestors: ancestors) || adjacentToPathField else { return false }
         if subrole == "AXCloseButton" { return true }
         let idLower = identifier.lowercased()
         if idLower.contains("clear") || idLower.contains("cancel") { return true }
@@ -152,11 +154,60 @@ enum HandsAX {
         return lower.isEmpty || lower == "close" || lower == "cancel" || lower == "clear"
     }
 
+    /// True when a container (such as Finder's or AppKit's `Go to Folder` sheet/dialog) holds a sibling
+    /// `PathTextField` / Go to Folder field beside this button.
+    static func isAdjacentToPathField(containerRole: String, containerSubrole: String, containerTitle: String,
+                                      siblingFields: [(axRole: String, name: String, identifier: String)]) -> Bool {
+        if containerRole == "AXWindow", containerSubrole == "AXStandardWindow" { return false }
+        let hasPathField = siblingFields.contains { field in
+            guard ["AXTextField", "AXComboBox"].contains(field.axRole) else { return false }
+            let idLower = field.identifier.lowercased()
+            let nameLower = field.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return idLower.contains("pathtextfield") || idLower.contains("gotofolder") || idLower.contains("go_to_folder")
+                || nameLower.contains("pathtextfield") || nameLower == "go to folder" || nameLower == "go to the folder"
+        }
+        if hasPathField { return true }
+        let titleWords = HandsRules.words(containerTitle).joined(separator: " ")
+        if titleWords == "go to folder" || titleWords == "go to the folder" {
+            return siblingFields.contains { ["AXTextField", "AXComboBox"].contains($0.axRole) }
+        }
+        return false
+    }
+
+    /// Live AX check for a button placed as a sibling adjacent to `PathTextField` inside a `Go to Folder` dialog.
+    /// Never matches a window's own `AXCloseButton` attribute.
+    static func hasAdjacentPathField(_ element: AXUIElement) -> Bool {
+        guard let container = parent(element),
+              let containerRole = string(container, kAXRoleAttribute) else { return false }
+        if let closeAttr = related(container, "AXCloseButton"), CFEqual(closeAttr, element) {
+            return false
+        }
+        let containerSubrole = string(container, kAXSubroleAttribute) ?? ""
+        if containerRole == "AXWindow", containerSubrole == "AXStandardWindow" { return false }
+        let containerTitle = string(container, kAXTitleAttribute) ?? ""
+        guard let children = attribute(container, kAXChildrenAttribute) as? [AXUIElement] else { return false }
+        var fields = [(axRole: String, name: String, identifier: String)]()
+        for sibling in children.prefix(16) where !CFEqual(sibling, element) {
+            guard let sibRole = string(sibling, kAXRoleAttribute),
+                  ["AXTextField", "AXComboBox"].contains(sibRole) else { continue }
+            let sibID = string(sibling, kAXIdentifierAttribute) ?? ""
+            let sibName = string(sibling, kAXTitleAttribute)
+                ?? string(sibling, kAXDescriptionAttribute)
+                ?? string(sibling, kAXPlaceholderValueAttribute)
+                ?? ""
+            fields.append((sibRole, sibName, sibID))
+        }
+        return isAdjacentToPathField(containerRole: containerRole, containerSubrole: containerSubrole,
+                                     containerTitle: containerTitle, siblingFields: fields)
+    }
+
     /// Normalizes inline field clear-button labels so agents never mistake a text/path field's ⊗ button
     /// for a window or dialog "Close" button.
     static func normalizedButtonLabel(axRole: String, subrole: String, name: String, identifier: String = "",
-                                      ancestors: [(axRole: String, subrole: String)]) -> String {
-        guard isFieldClearButton(axRole: axRole, subrole: subrole, name: name, identifier: identifier, ancestors: ancestors) else {
+                                      ancestors: [(axRole: String, subrole: String)],
+                                      adjacentToPathField: Bool = false) -> String {
+        guard isFieldClearButton(axRole: axRole, subrole: subrole, name: name, identifier: identifier,
+                                 ancestors: ancestors, adjacentToPathField: adjacentToPathField) else {
             return name
         }
         let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -403,7 +454,9 @@ enum HandsAX {
                     if ["AXWindow", "AXSheet", "AXPopover", "AXWebArea"].contains(upRole) { break }
                     cur = parent(up)
                 }
-                name = normalizedButtonLabel(axRole: axRole, subrole: subrole, name: name, identifier: buttonID, ancestors: ancestors)
+                let adjacent = !isInsideTextField(ancestors: ancestors) && hasAdjacentPathField(element)
+                name = normalizedButtonLabel(axRole: axRole, subrole: subrole, name: name, identifier: buttonID,
+                                             ancestors: ancestors, adjacentToPathField: adjacent)
             }
         }
         if deriveLabel, axRole == "AXRow", let owner = pid(element), HandsWindows.bundleID(owner) == "com.apple.finder" {
@@ -483,12 +536,39 @@ enum HandsAX {
         return (value as! AXUIElement)
     }
 
+    /// Pure ownership predicate for `belongs(_:to:)`: distinguishes a sheet's children (whose `AXWindow`
+    /// points at the parent document while `AXTopLevelUIElement` is the sheet itself) from sibling windows.
+    static func belongsCheck(isSame: Bool, hasTop: Bool, topMatches: Bool, hasOwner: Bool, ownerMatches: Bool,
+                             windowIsSheet: Bool, isInsideWindow: Bool) -> Bool {
+        if isSame { return true }
+        if hasTop {
+            if !topMatches { return false }
+            if hasOwner, ownerMatches { return true }
+            return windowIsSheet || isInsideWindow
+        }
+        if hasOwner {
+            if ownerMatches { return true }
+            return windowIsSheet && isInsideWindow
+        }
+        return isInsideWindow
+    }
+
     /// AXWindow on a sheet's child points at the *document*. AXTopLevelUIElement
     /// distinguishes the sheet. Never resolve a missing owner by role, label or PID alone.
     static func belongs(_ element: AXUIElement, to window: AXUIElement) -> Bool {
         if CFEqual(element, window) { return true }
-        if let top = related(element, kAXTopLevelUIElementAttribute), !CFEqual(top, window) { return false }
-        if let owner = related(element, kAXWindowAttribute) { return CFEqual(owner, window) }
+        let top = related(element, kAXTopLevelUIElementAttribute)
+        let owner = related(element, kAXWindowAttribute)
+        let windowIsSheet = string(window, kAXRoleAttribute) == "AXSheet"
+        if let top {
+            if !CFEqual(top, window) { return false }
+            if let owner, CFEqual(owner, window) { return true }
+            return windowIsSheet || isInside(element, window)
+        }
+        if let owner {
+            if CFEqual(owner, window) { return true }
+            return windowIsSheet && isInside(element, window)
+        }
         return isInside(element, window)
     }
 
@@ -882,6 +962,59 @@ enum HandsWindows {
         return modalInfo(id: focused.id, pid: pid, fallbackTitle: focused.title, in: onScreen)
     }
 
+    /// Pure lookup for a newly spawned child modal/alert window (e.g. a Save/Export "already exists.
+    /// Do you want to replace it?" alert owned by the host app or XPC `openAndSavePanelService`).
+    static func newAlertWindow(pid: pid_t, boundID: CGWindowID, beforeAppIDs: Set<CGWindowID>,
+                               beforePanelServiceIDs: Set<CGWindowID>, rows: [[String: Any]],
+                               bundleOf: (pid_t) -> String = bundleID) -> (id: CGWindowID, pid: pid_t)? {
+        for entry in rows {
+            guard let id = (entry[kCGWindowNumber as String] as? Int).map(CGWindowID.init),
+                  id != boundID,
+                  let owner = (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init),
+                  let layer = entry[kCGWindowLayer as String] as? Int, (0...20).contains(layer),
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = (entry[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
+                  bounds.width > 40, bounds.height > 30 else { continue }
+            let title = entry[kCGWindowName as String] as? String ?? ""
+            guard !isHelper(title: title) else { continue }
+            if owner == pid {
+                if !beforeAppIDs.contains(id) { return (id, owner) }
+            } else if isPanelService(bundle: bundleOf(owner)) {
+                if !beforePanelServiceIDs.contains(id) { return (id, owner) }
+            }
+        }
+        return nil
+    }
+
+    /// Snapshot of on-screen layer 0..20 window IDs for `pid` and any XPC `openAndSavePanelService` process.
+    static func alertWindowIDs(pid: pid_t, rows: [[String: Any]],
+                               bundleOf: (pid_t) -> String = bundleID) -> (app: Set<CGWindowID>, panelService: Set<CGWindowID>) {
+        var appIDs = Set<CGWindowID>()
+        var serviceIDs = Set<CGWindowID>()
+        for entry in rows {
+            guard let id = (entry[kCGWindowNumber as String] as? Int).map(CGWindowID.init),
+                  let owner = (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init),
+                  let layer = entry[kCGWindowLayer as String] as? Int, (0...20).contains(layer),
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
+            if owner == pid {
+                appIDs.insert(id)
+            } else if isPanelService(bundle: bundleOf(owner)) {
+                serviceIDs.insert(id)
+            }
+        }
+        return (appIDs, serviceIDs)
+    }
+
+    /// Pure row lookup for any on-screen modal/alert window by window ID (layer 0..20), used when explicitly
+    /// binding a newly spawned alert or XPC panel dialog that is not listed at layer 0.
+    static func modalInfo(id: CGWindowID, in rows: [[String: Any]]) -> Info? {
+        guard let row = rows.first(where: {
+            ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) == id
+        }),
+        let owner = (row[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) else { return nil }
+        return modalInfo(id: id, pid: owner, in: rows)
+    }
+
     /// Pure row lookup for an active app-owned modal/floating window (layer 0..20), testable without a screen.
     static func modalInfo(id: CGWindowID, pid: pid_t, fallbackTitle: String = "", in rows: [[String: Any]]) -> Info? {
         guard let row = rows.first(where: {
@@ -1167,17 +1300,52 @@ enum HandsWindows {
         let title: String
         let bounds: CGRect
 
-        /// Which window, and where, so the agent can tell the person what to move.
-        func describe(over frame: CGRect) -> String {
-            let name = title.isEmpty ? app : "\(app) \"\(HandsAX.clean(title, 60))\""
+        /// Location summary for reuse in both ordinary and security-alert occlusion descriptions.
+        func describeLocation(over frame: CGRect) -> String {
             let screen = "at x \(Int(bounds.minX)), y \(Int(bounds.minY)), \(Int(bounds.width))×\(Int(bounds.height)) points on screen"
             let overlap = bounds.intersection(frame)
-            guard !overlap.isNull, frame.width > 0, frame.height > 0 else { return "\(name) covers that point (\(screen))." }
+            guard !overlap.isNull, frame.width > 0, frame.height > 0 else { return screen }
             let f = { (v: CGFloat) in String(format: "%.2f", Double(v)) }
             let part = "x \(f((overlap.minX - frame.minX) / frame.width))–\(f((overlap.maxX - frame.minX) / frame.width)), " +
                 "y \(f((overlap.minY - frame.minY) / frame.height))–\(f((overlap.maxY - frame.minY) / frame.height))"
-            return "\(name) covers that point (\(screen); over \(part) of the window in normalized space)."
+            return "\(screen); over \(part) of the window in normalized space"
         }
+
+        /// Which window, and where, so the agent can tell the person what to move.
+        func describe(over frame: CGRect) -> String {
+            let name = title.isEmpty ? app : "\(app) \"\(HandsAX.clean(title, 60))\""
+            return "\(name) covers that point (\(describeLocation(over: frame)))."
+        }
+    }
+
+    /// Identifies the specific system security / alert window covering `point` (e.g. `UserNotificationCenter`
+    /// or `SecurityAgent`) so callers can report an actionable occlusion message instead of an opaque stop.
+    static func securityBlocker(at point: CGPoint, in rows: [[String: Any]], me: pid_t, window: CGWindowID,
+                                security: (pid_t) -> Bool) -> Blocker? {
+        for entry in rows {
+            guard let id = (entry[kCGWindowNumber as String] as? Int).map(CGWindowID.init),
+                  let owner = (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init),
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = (entry[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
+                  bounds.contains(point) else { continue }
+            if id == window { return nil }
+            if owner == me, !HandsGuard.isOwnAllowed(id) { continue }
+            if security(owner) {
+                return Blocker(id: id, pid: owner, app: entry[kCGWindowOwnerName as String] as? String ?? "",
+                               title: entry[kCGWindowName as String] as? String ?? "", bounds: bounds)
+            }
+        }
+        return nil
+    }
+
+    /// Actionable message naming the occluding macOS system alert (such as `UserNotificationCenter`) and where it sits.
+    static func describeSecurityBlocker(_ blocker: Blocker?, over frame: CGRect) -> String {
+        guard let blocker else {
+            return "Blocked by a macOS system alert covering the target. Dismiss or move the alert before retrying."
+        }
+        let appName = blocker.app.isEmpty ? "system alert" : blocker.app
+        let name = blocker.title.isEmpty ? appName : "\(appName) \"\(HandsAX.clean(blocker.title, 60))\""
+        return "Blocked by a macOS system alert (\(name)) covering the target (\(blocker.describeLocation(over: frame))). Dismiss or move the system alert before retrying."
     }
 
     /// Front to back. Foveo's own pill and brackets never count; neither do the app's own palettes, nor

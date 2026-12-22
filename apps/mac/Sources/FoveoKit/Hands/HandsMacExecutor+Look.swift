@@ -17,7 +17,10 @@ extension HandsMacExecutor {
             // A look may race the picker opening. Preserve the same parent
             // for the next look, without permitting input into an unknown child.
             if bound.panel == nil, let previous, previous.location == nil,
-               Self.onOwner(bound.pid, { previous.attached(bound) && !HandsWindows.sheetElements(of: previous.sheet).isEmpty }) {
+               Self.onOwner(bound.pid, {
+                   let nested = HandsWindows.sheetElements(of: previous.sheet)
+                   return previous.attached(bound) && !nested.isEmpty && !(nested.count == 1 && SavePanel.isAlertSheet(nested[0]))
+               }) {
                 pendingSheet = previous.sheet
             }
             if bound.panel == nil && pendingSheet == nil {
@@ -323,7 +326,10 @@ extension HandsMacExecutor {
             inspected.panel = Self.onOwner(live.pid) { SavePanel.read(live, previous: previousPanel) }
             var pendingSheet: AXUIElement?
             if inspected.panel == nil, let previousPanel, previousPanel.location == nil,
-               Self.onOwner(live.pid, { previousPanel.attached(live) && !HandsWindows.sheetElements(of: previousPanel.sheet).isEmpty }) {
+               Self.onOwner(live.pid, {
+                   let nested = HandsWindows.sheetElements(of: previousPanel.sheet)
+                   return previousPanel.attached(live) && !nested.isEmpty && !(nested.count == 1 && SavePanel.isAlertSheet(nested[0]))
+               }) {
                 pendingSheet = previousPanel.sheet
             }
             if inspected.panel == nil && pendingSheet == nil {
@@ -358,7 +364,10 @@ extension HandsMacExecutor {
             inspected.panel = Self.onOwner(live.pid) { SavePanel.read(live, previous: previousPanel) }
             var pendingSheet: AXUIElement?
             if inspected.panel == nil, let previousPanel, previousPanel.location == nil,
-               Self.onOwner(live.pid, { previousPanel.attached(live) && !HandsWindows.sheetElements(of: previousPanel.sheet).isEmpty }) {
+               Self.onOwner(live.pid, {
+                   let nested = HandsWindows.sheetElements(of: previousPanel.sheet)
+                   return previousPanel.attached(live) && !nested.isEmpty && !(nested.count == 1 && SavePanel.isAlertSheet(nested[0]))
+               }) {
                 pendingSheet = previousPanel.sheet
             }
             if inspected.panel == nil && pendingSheet == nil {

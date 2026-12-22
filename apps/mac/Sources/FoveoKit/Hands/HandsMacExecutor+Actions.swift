@@ -163,6 +163,8 @@ extension HandsMacExecutor {
                     // One selection operation only. Never fall through to a second click.
                     if settable(item.list, kAXSelectedRowsAttribute) {
                         AXUIElementSetAttributeValue(item.list, kAXSelectedRowsAttribute as CFString, [item.row] as CFArray)
+                    } else if settable(item.list, kAXSelectedChildrenAttribute) {
+                        AXUIElementSetAttributeValue(item.list, kAXSelectedChildrenAttribute as CFString, [item.row] as CFArray)
                     } else if settable(item.row, kAXSelectedAttribute) {
                         AXUIElementSetAttributeValue(item.row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
                     } else {
@@ -213,7 +215,31 @@ extension HandsMacExecutor {
                 let status = linkedStatus()
                 let prior = status.flatMap { HandsAX.node($0)?.valueText }
                 let calcDisplayBefore = !web && bound.bundle == "com.apple.calculator" ? HandsCalculator.displaySnapshot(in: bound.window) : nil
+                let notesBefore = !web && !menuItem && bound.bundle == "com.apple.Notes"
+                    ? HandsObserved.NotesState.read(pid: bound.pid, window: bound.window) : nil
                 let sheets = HandsWindows.sheetElements(of: bound.window)
+                let nestedSheetsBefore: [AXUIElement] = {
+                    var list = [AXUIElement]()
+                    for sheet in sheets { list.append(contentsOf: HandsWindows.sheetElements(of: sheet)) }
+                    if let panelSheet = bound.panel?.sheet {
+                        for child in HandsWindows.sheetElements(of: panelSheet) where !list.contains(where: { CFEqual($0, child) }) {
+                            list.append(child)
+                        }
+                    }
+                    if let attached = bound.attachedSheet?.sheet {
+                        for child in HandsWindows.sheetElements(of: attached) where !list.contains(where: { CFEqual($0, child) }) {
+                            list.append(child)
+                        }
+                    }
+                    return list
+                }()
+                let modalsBeforePress = modalCount(bound)
+                let focusedWindowBeforePress = HandsAX.focusedWindow(pid: bound.pid).flatMap(HandsAX.windowID)
+                let panelSheetID = bound.panel.flatMap { HandsAX.windowID($0.sheet) }
+                let alertIDsBefore = HandsWindows.alertWindowIDs(
+                    pid: bound.pid,
+                    rows: HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+                )
                 let hit = !web || pageHit(node, bound: bound, system: false)
                 let input = gate.inputStamp
                 if let failure = checkApproval() { return failure }
@@ -261,6 +287,13 @@ extension HandsMacExecutor {
                        calcDisplayAfter != calcDisplayBefore {
                         return "display_changed"
                     }
+                    if let notesBefore,
+                       let notesChange = HandsObserved.NotesState.confirmedChange(
+                           before: notesBefore,
+                           after: HandsObserved.NotesState.read(pid: bound.pid, window: bound.window)
+                       ) {
+                        return notesChange
+                    }
                     if let status, let prior, let current = linkedStatus(), CFEqual(status, current),
                        let next = HandsAX.node(current)?.valueText, !next.isEmpty {
                         let busy = next.range(of: busyPattern, options: [.regularExpression, .caseInsensitive]) != nil
@@ -270,10 +303,48 @@ extension HandsMacExecutor {
                             return "display_changed"
                         }
                     }
-                    let opened = HandsWindows.sheetElements(of: bound.window).contains { candidate in
-                        !sheets.contains { CFEqual(candidate, $0) }
+                    let currentSheets = HandsWindows.sheetElements(of: bound.window)
+                    if currentSheets.contains(where: { candidate in !sheets.contains { CFEqual(candidate, $0) } }) {
+                        return "sheet_opened"
                     }
-                    return opened ? "sheet_opened" : nil
+                    // Detect nested child alerts (e.g. Save/Export "already exists. Do you want to replace it?")
+                    // attached to a Save sheet, or separate modal/XPC alert windows spawned by Save.
+                    var activeParentSheets = currentSheets
+                    if let panelSheet = bound.panel?.sheet, !activeParentSheets.contains(where: { CFEqual($0, panelSheet) }) {
+                        activeParentSheets.append(panelSheet)
+                    }
+                    if let attached = bound.attachedSheet?.sheet, !activeParentSheets.contains(where: { CFEqual($0, attached) }) {
+                        activeParentSheets.append(attached)
+                    }
+                    for parentSheet in activeParentSheets {
+                        if HandsWindows.sheetElements(of: parentSheet).contains(where: { candidate in
+                            !nestedSheetsBefore.contains { CFEqual(candidate, $0) }
+                        }) {
+                            return "sheet_opened"
+                        }
+                    }
+                    if modalCount(bound) > modalsBeforePress {
+                        return "sheet_opened"
+                    }
+                    if let active = HandsAX.focusedWindow(pid: bound.pid),
+                       let activeID = HandsAX.windowID(active),
+                       activeID != bound.id, activeID != focusedWindowBeforePress, activeID != panelSheetID {
+                        let role = HandsAX.string(active, kAXRoleAttribute) ?? ""
+                        let subrole = HandsAX.string(active, kAXSubroleAttribute) ?? ""
+                        let modal = HandsAX.attribute(active, kAXModalAttribute) as? Bool == true
+                        if role == "AXSheet" || modal || ["AXDialog", "AXSystemDialog"].contains(subrole) {
+                            return "sheet_opened"
+                        }
+                    }
+                    let rowsNow = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+                    if HandsWindows.newAlertWindow(
+                        pid: bound.pid, boundID: bound.id,
+                        beforeAppIDs: alertIDsBefore.app, beforePanelServiceIDs: alertIDsBefore.panelService,
+                        rows: rowsNow
+                    ) != nil {
+                        return "sheet_opened"
+                    }
+                    return nil
                 }
                 // An explicit check has its own receiver, pinned by run before dispatch.
                 let evidence = step["expect"] != nil || Self.opensMenu(step, node) ? readReceiver() : settle.reconcile(readReceiver)
@@ -281,6 +352,9 @@ extension HandsMacExecutor {
                 if let panel = bound.panel, CFEqual(panel.save, node.element) || CFEqual(panel.cancel, node.element) {
                     if CFEqual(panel.cancel, node.element), panel.dismissed(bound) {
                         return Outcome(effect: "confirmed", evidence: "window_closed")
+                    }
+                    if CFEqual(panel.save, node.element), evidence == "sheet_opened" {
+                        return Outcome(effect: "confirmed", evidence: "sheet_opened")
                     }
                     return Outcome(effect: "sent", verification: "dispatch_only")
                 }
@@ -367,12 +441,14 @@ extension HandsMacExecutor {
             let focusedWindowBeforeKey = HandsAX.focusedWindow(pid: bound.pid).flatMap(HandsAX.windowID)
             let isFinderOpen = bound.bundle == "com.apple.finder" && chord == HandsRules.chord("Meta+ArrowDown")
             let isStandaloneGoToFolder = bound.panel == nil && isGoToFolderTarget(bound, focused: field)
-            let isXpcPanelTarget = bound.panel == nil && (isStandaloneGoToFolder || hasPanelServiceCompanion(bound))
+            let isStandalonePanel = bound.panel == nil && !isStandaloneGoToFolder && isStandaloneFilePanel(bound)
+            let isXpcPanelTarget = bound.panel == nil && (isStandaloneGoToFolder || isStandalonePanel || hasPanelServiceCompanion(bound))
             let isGoToShortcut = (bound.bundle == "com.apple.finder" || isXpcPanelTarget) && bound.panel == nil && chord == SavePanel.goToFolder
             let isSaveKey = chord == HandsRules.chord("Meta+s")
             let saveBefore = isSaveKey ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil
             let addressBefore = (toolbarReturn || isFinderOpen) ? Self.documentAddress(of: bound) : ""
-            if HandsKeys.split(key).base == "Enter", destination.row != Self.selectedRow(focusedBefore) {
+            let currentSelectedRow = Self.finderSelectedItem(from: focusedBefore, in: bound)?.item ?? Self.selectedRow(focusedBefore)
+            if HandsKeys.split(key).base == "Enter", destination.row != currentSelectedRow {
                 return focusFailure(bound, "The selected item changed before Return.")
             }
             if let item = destination.item, !item.selected(in: bound) {
@@ -397,7 +473,8 @@ extension HandsMacExecutor {
             // Save sheet. Do not retry via another route.
             var recipient: pid_t? = bound.pid
             if shouldRouteKeyViaHID(key, bound: bound, field: field,
-                                    isGoToFolder: isStandaloneGoToFolder, hasPanelCompanion: isXpcPanelTarget) {
+                                    isGoToFolder: isStandaloneGoToFolder, hasPanelCompanion: isXpcPanelTarget,
+                                    standaloneFilePanel: isStandalonePanel) {
                 let menusClear = key == "Escape" || (HandsAX.openMenus(pid: bound.pid).isEmpty && menuWatch.menus(pid: bound.pid).isEmpty)
                 guard let mark = destination.panelShortcut, keyboardWindow(bound), menusClear else {
                     return focusFailure(bound)
@@ -494,6 +571,13 @@ extension HandsMacExecutor {
                        activeID != bound.attachedSheet?.windowID {
                         return Outcome(effect: "confirmed", evidence: "sheet_opened", focus: focusedBefore)
                     }
+                    if !isStandaloneGoToFolder,
+                       let nowFocused = HandsAX.focusedElement(pid: bound.pid),
+                       let nowNode = HandsAX.node(nowFocused),
+                       Self.isGoToFolderContext(windowTitle: "", fieldName: nowNode.name,
+                                                fieldIdentifier: nowNode.identifier, fieldRole: nowNode.role) {
+                        return Outcome(effect: "confirmed", evidence: "sheet_opened", focus: nowFocused)
+                    }
                     guard ProcessInfo.processInfo.systemUptime < deadline else { break }
                     settle.wait(quiet: 0.02, cap: 0.04)
                 }
@@ -539,7 +623,7 @@ extension HandsMacExecutor {
                 return Outcome(effect: "confirmed", evidence: "window_closed")
             }
             if bound.panel == nil, bound.attachedSheet == nil,
-               (isStandaloneGoToFolder || (isXpcPanelTarget && key == "Escape")),
+               (isStandaloneGoToFolder || isXpcPanelTarget),
                ["Enter", "Return", "Escape"].contains(HandsKeys.split(key).base),
                awaitDismissal(deadline: 0.5, settle: settle, check: { self.isStandaloneWindowDismissed(bound) }) {
                 return Outcome(effect: "confirmed", evidence: "window_closed")

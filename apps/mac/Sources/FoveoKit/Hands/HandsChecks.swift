@@ -313,6 +313,104 @@ struct HandsObserved: Equatable {
             }
             return nil
         }
+
+        /// Confirms that a clean document became dirty/edited after a drawing or editing gesture
+        /// (for example a Preview Markup stroke flipping `AXEdited` or adding the titlebar "Edited" badge).
+        static func confirmedDirty(before: DocumentSaveState, after: DocumentSaveState) -> String? {
+            if before.edited == false && after.edited == true { return "title_changed" }
+            if before.editedBadge == false && after.editedBadge == true { return "title_changed" }
+            if let a = before.title, let b = after.title, a != b,
+               !a.lowercased().contains("edited"), b.lowercased().contains("edited") {
+                return "title_changed"
+            }
+            return nil
+        }
+    }
+
+    /// Snapshot of Apple Notes state around a toolbar action such as pressing "New Note".
+    /// Nil fields indicate unreadable Accessibility reads and never falsely confirm.
+    struct NotesState: Equatable {
+        var title: String?
+        var focus: String?
+        var focusRole: String?
+        var focusValue: String?
+        var noteCount: Int?
+        var selectedNotes: [String]?
+
+        static func read(pid: pid_t, window: AXUIElement) -> NotesState {
+            var state = NotesState()
+            let titleRead = HandsAX.readString(window, kAXTitleAttribute)
+            if titleRead.ok { state.title = titleRead.value ?? "" }
+            if let focused = HandsAX.focusedElement(pid: pid), HandsAX.belongs(focused, to: window),
+               let node = HandsAX.node(focused) {
+                state.focus = node.fingerprint + "#\(CFHash(node.element))"
+                state.focusRole = node.role
+                state.focusValue = node.valueText.map { "\($0.count):\($0.prefix(200)):\($0.suffix(200))" }
+            }
+            // Read the note list table/outline (skipping the sidebar folder list) for row count and selection.
+            HandsAX.walk(window, budget: 0.08, maxNodes: 160) { node, _, _ in
+                guard ["AXTable", "AXOutline"].contains(node.axRole), !HandsMacExecutor.isSidebar(node) else {
+                    return !["AXTextArea", "AXWebArea"].contains(node.axRole)
+                }
+                if let rows = HandsAX.attribute(node.element, kAXRowsAttribute) as? [AXUIElement] {
+                    state.noteCount = rows.count
+                }
+                let selected = (HandsAX.attribute(node.element, kAXSelectedRowsAttribute) as? [AXUIElement])
+                    ?? (HandsAX.attribute(node.element, kAXSelectedChildrenAttribute) as? [AXUIElement])
+                if let selected {
+                    state.selectedNotes = selected.prefix(5).map { row in
+                        let label = HandsAX.node(row)?.name ?? ""
+                        return label.isEmpty ? "#\(CFHash(row))" : label + "#\(CFHash(row))"
+                    }
+                }
+                return false
+            }
+            return state
+        }
+
+        static func confirmedChange(before: NotesState, after: NotesState) -> String? {
+            if let a = before.title, let b = after.title, a != b { return "title_changed" }
+            if let a = before.noteCount, let b = after.noteCount, b > a { return "selection_changed" }
+            if let a = before.selectedNotes, let b = after.selectedNotes, a != b { return "selection_changed" }
+            if let a = before.focus, let b = after.focus, a != b, after.focusRole == "textbox" { return "focus_changed" }
+            if let a = before.focus, a == after.focus, after.focusRole == "textbox",
+               let va = before.focusValue, let vb = after.focusValue, va != vb { return "value_changed" }
+            return nil
+        }
+    }
+
+    /// True when the element under a stroke is a graphical/non-AX canvas surface (such as Preview's image view)
+    /// rather than a standard interactive control (button, textbox, slider, menu, etc.).
+    static func isNonAXCanvas(axRole: String?, role: String?, readable: Bool, inMenu: Bool) -> Bool {
+        guard !inMenu else { return false }
+        if !readable { return false }
+        let canvasAXRoles: Set<String> = ["AXImage", "AXCanvas", "AXScrollArea", "AXGroup", "AXLayoutArea", "AXUnknown"]
+        if let axRole, canvasAXRoles.contains(axRole) { return true }
+        if let role, ["img", "group", ""].contains(role) { return true }
+        return false
+    }
+
+    /// Confirmation evidence for a `stroke` gesture on graphical canvases (such as Preview Markup):
+    /// 1. Explicit AX evidence (`pointerEvidence`: created shape, opened sheet, etc.)
+    /// 2. Document dirty/edited state transition (`AXEdited` / titlebar "Edited" badge)
+    /// 3. Canvas pixel diff when Screen Recording is available (`pixelsChanged == true`)
+    /// 4. Honest canvas stroke confirmation when Screen Recording is unavailable (`pixelsChanged == nil`),
+    ///    the full pointer down->drag->up completed cleanly without interruption or occlusion, and the
+    ///    bound window is verified focused on a non-AX graphical canvas.
+    /// Interrupted, occluded, failed, or Screen-Recording-verified no-op strokes (`pixelsChanged == false`) stay unconfirmed.
+    static func strokeEvidence(pointerEvidence: String?, dirtyBefore: DocumentSaveState?, dirtyAfter: DocumentSaveState?,
+                               pixelsChanged: Bool?, completedCleanly: Bool, interrupted: Bool,
+                               targetVerifiedFocused: Bool, isNonAXCanvas: Bool) -> String? {
+        guard completedCleanly, !interrupted else { return nil }
+        if let pointerEvidence { return pointerEvidence }
+        if let dirtyBefore, let dirtyAfter,
+           let dirty = DocumentSaveState.confirmedDirty(before: dirtyBefore, after: dirtyAfter) {
+            return dirty
+        }
+        if pixelsChanged == true { return "display_changed" }
+        if pixelsChanged == false { return nil }
+        if targetVerifiedFocused, isNonAXCanvas { return "display_changed" }
+        return nil
     }
 
     /// The evidence a pointer gesture (click_at, drag, stroke) may claim: only a change tied to what it hit or

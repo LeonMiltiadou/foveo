@@ -25,8 +25,84 @@ extension HandsMacExecutor {
         return false
     }
 
+    /// Pure classifier for standalone AppKit `NSOpenPanel` / `NSSavePanel` windows (such as TextEdit's
+    /// `window "Open"` or standalone Export dialogs) that are not attached as a sheet to a document window.
+    /// Ordinary document windows always return `false`.
+    static func isStandaloneFilePanelWindow(
+        bundle: String,
+        windowIdentifier: String,
+        windowTitle: String,
+        windowSubrole: String,
+        hasCancelButton: Bool,
+        hasConfirmButton: Bool,
+        hasFilePanelControl: Bool
+    ) -> Bool {
+        if HandsWindows.isPanelService(bundle: bundle) { return true }
+        let idLower = windowIdentifier.lowercased()
+        if idLower.contains("open-panel") || idLower.contains("save-panel")
+            || idLower.contains("nsopenpanel") || idLower.contains("nssavepanel") {
+            return true
+        }
+        guard hasCancelButton && hasConfirmButton && hasFilePanelControl else { return false }
+        return windowSubrole == "AXDialog" || windowSubrole == "AXSystemDialog"
+            || windowSubrole == "AXStandardWindow" || windowSubrole.isEmpty
+            || ["open", "save", "save as", "export", "choose", "import"].contains(
+                windowTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            )
+    }
+
+    /// True when `bound.window` is a standalone `NSOpenPanel` / `NSSavePanel` (even when `CGWindowList`
+    /// does not list a separate `openAndSavePanelService` companion window).
+    func isStandaloneFilePanel(_ bound: Bound) -> Bool {
+        guard bound.panel == nil, bound.attachedSheet == nil else { return false }
+        if HandsWindows.isPanelService(bundle: bound.bundle) { return true }
+        let windowID = HandsAX.string(bound.window, kAXIdentifierAttribute) ?? ""
+        let windowTitle = HandsAX.string(bound.window, kAXTitleAttribute) ?? bound.title
+        let windowSubrole = HandsAX.string(bound.window, kAXSubroleAttribute) ?? ""
+        if Self.isStandaloneFilePanelWindow(
+            bundle: bound.bundle, windowIdentifier: windowID, windowTitle: windowTitle,
+            windowSubrole: windowSubrole, hasCancelButton: false, hasConfirmButton: false, hasFilePanelControl: false
+        ) {
+            return true
+        }
+        let confirmTitles: Set<String> = ["open", "save", "export", "choose", "import", "select"]
+        var hasCancel = HandsAX.related(bound.window, kAXCancelButtonAttribute).flatMap { HandsAX.node($0)?.name.lowercased() } == "cancel"
+        var hasConfirm = HandsAX.related(bound.window, kAXDefaultButtonAttribute).flatMap { HandsAX.node($0)?.name.lowercased() }.map { confirmTitles.contains($0) } == true
+        var hasPanelControl = false
+        HandsAX.walk(bound.window, budget: 0.06, maxNodes: 80) { node, depth, _ in
+            if depth == 0 { return true }
+            let idLower = node.identifier.lowercased()
+            if idLower.contains("nssavepanel") || idLower.contains("nsopenpanel")
+                || idLower.contains("open-panel") || idLower.contains("save-panel")
+                || idLower.contains("nsnav") {
+                hasPanelControl = true
+            }
+            if node.axRole == "AXBrowser" || node.subrole == "AXSourceList" {
+                hasPanelControl = true
+            }
+            if SavePanel.isWherePopUp(axRole: node.axRole, name: node.name, identifier: node.identifier,
+                                      said: node.said, titleLabel: nil) {
+                hasPanelControl = true
+            }
+            if node.axRole == "AXButton" {
+                let lower = node.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if lower == "cancel" { hasCancel = true }
+                if confirmTitles.contains(lower) { hasConfirm = true }
+                if ["new folder", "new document", "show options", "options"].contains(lower) { hasPanelControl = true }
+            }
+            if hasCancel && hasConfirm && hasPanelControl { return false }
+            return !["AXRow", "AXCell", "AXMenu", "AXWebArea", "AXTextArea"].contains(node.axRole)
+        }
+        return Self.isStandaloneFilePanelWindow(
+            bundle: bound.bundle, windowIdentifier: windowID, windowTitle: windowTitle,
+            windowSubrole: windowSubrole, hasCancelButton: hasCancel, hasConfirmButton: hasConfirm,
+            hasFilePanelControl: hasPanelControl
+        )
+    }
+
     /// Pure routing decision for `key` steps: returns `nil` (post via HID tap / front responder)
-    /// when targeting an XPC-backed Open/Save panel or Go to Folder sheet/popover; otherwise returns `pid`.
+    /// when targeting an XPC-backed Open/Save panel, standalone NSOpenPanel/NSSavePanel, or Go to Folder
+    /// sheet/popover; otherwise returns `pid`.
     static func keyEventRecipient(
         key: String,
         pid: pid_t,
@@ -34,7 +110,8 @@ extension HandsMacExecutor {
         hasSavePanel: Bool,
         savePanelInFolderPicker: Bool,
         isGoToFolder: Bool,
-        hasPanelServiceCompanion: Bool
+        hasPanelServiceCompanion: Bool,
+        isStandaloneFilePanel: Bool = false
     ) -> pid_t? {
         let chord = HandsRules.chord(key)
         let isNavKey = panelNavigationKeys.contains(key) || panelNavigationKeys.contains(chord)
@@ -45,7 +122,7 @@ extension HandsMacExecutor {
             }
             return isGoToShortcut ? nil : pid
         }
-        if isGoToFolder || HandsWindows.isPanelService(bundle: bundle) || hasPanelServiceCompanion {
+        if isGoToFolder || HandsWindows.isPanelService(bundle: bundle) || hasPanelServiceCompanion || isStandaloneFilePanel {
             return (isNavKey || isGoToShortcut) ? nil : pid
         }
         return pid
@@ -109,7 +186,8 @@ extension HandsMacExecutor {
     }
 
     func shouldRouteKeyViaHID(_ key: String, bound: Bound, field: HandsNode?,
-                              isGoToFolder: Bool? = nil, hasPanelCompanion: Bool? = nil) -> Bool {
+                              isGoToFolder: Bool? = nil, hasPanelCompanion: Bool? = nil,
+                              standaloneFilePanel: Bool? = nil) -> Bool {
         if let panel = bound.panel {
             return panel.routesFolderKey(key)
         }
@@ -119,6 +197,7 @@ extension HandsMacExecutor {
         }
         let goTo = isGoToFolder ?? isGoToFolderTarget(bound, focused: field)
         let companion = goTo ? false : (hasPanelCompanion ?? hasPanelServiceCompanion(bound))
+        let standalone = (goTo || companion) ? false : (standaloneFilePanel ?? isStandaloneFilePanel(bound))
         return Self.keyEventRecipient(
             key: key,
             pid: bound.pid,
@@ -126,7 +205,8 @@ extension HandsMacExecutor {
             hasSavePanel: false,
             savePanelInFolderPicker: false,
             isGoToFolder: goTo,
-            hasPanelServiceCompanion: companion
+            hasPanelServiceCompanion: companion,
+            isStandaloneFilePanel: standalone
         ) == nil
     }
 
@@ -181,9 +261,127 @@ extension HandsMacExecutor {
             return allowed.contains(key) || allowed.contains(chord)
         }
 
+        /// True when an `AXPopUpButton` is an `NSSavePanel` / `NSOpenPanel` "Where:" destination popup
+        /// rather than a format, encoding, sort, or view option popup.
+        static func isWherePopUp(axRole: String, name: String, identifier: String, said: String, titleLabel: String?) -> Bool {
+            guard axRole == "AXPopUpButton" else { return false }
+            let combined = ([name, identifier, said, titleLabel ?? ""]).joined(separator: " ").lowercased()
+            if ["format", "encoding", "sort", "group", "view", "resolution", "quality", "color", "quartz", "depth"].contains(where: {
+                HandsRules.words(combined).contains($0)
+            }) {
+                return false
+            }
+            let idLower = identifier.lowercased()
+            if idLower.contains("directory") || idLower.contains("where") || idLower.contains("location")
+                || idLower.contains("folderpopup") || idLower.contains("pathpopup") {
+                return true
+            }
+            let words = HandsRules.words(([name, said, titleLabel ?? ""]).joined(separator: " "))
+            return words.contains("where") || words.contains("location") || words.contains("directory")
+        }
+
+        /// Formats the concise destination header line placed near the top of `NSSavePanel` / `NSOpenPanel`
+        /// outlines so agents always see the active folder even when the file browser is truncated (`partial: true`).
+        static func formatDestinationSummary(folder: String?, path: String?) -> String? {
+            let cleanFolder = folder.map { HandsAX.clean($0, 80) }.flatMap { $0.isEmpty ? nil : $0 }
+            let cleanPath: String? = path.flatMap { raw in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return nil }
+                if trimmed.hasPrefix("file://"), let url = URL(string: trimmed), url.isFileURL {
+                    return HandsAX.clean(url.path, 200)
+                }
+                return HandsAX.clean(trimmed, 200)
+            }
+            if let cleanFolder, let cleanPath, cleanPath != cleanFolder {
+                return "Where: \(cleanFolder) (path: \(cleanPath))"
+            }
+            if let cleanFolder { return "Where: \(cleanFolder)" }
+            if let cleanPath { return "Where: \(cleanPath)" }
+            return nil
+        }
+
+        /// Inspects a panel or sheet container (without traversing file browser rows) for its `Where:` popup
+        /// and current destination folder / path summary.
+        /// When `requireWhereSignal` is true (arbitrary non-SavePanel sheets), only emits a summary if an
+        /// explicit `Where:` label/popup or file-panel structure is present.
+        static func destinationInfo(in container: AXUIElement, requireWhereSignal: Bool = false) -> (popup: AXUIElement?, summary: String?) {
+            func readPath(_ element: AXUIElement) -> String? {
+                if let doc = HandsAX.string(element, "AXDocument"), !doc.isEmpty { return doc }
+                if let url = HandsAX.attribute(element, "AXURL") as? URL, url.isFileURL { return url.path }
+                if let raw = HandsAX.string(element, "AXURL"), !raw.isEmpty { return raw }
+                return nil
+            }
+            var explicitPopUp: HandsNode?
+            var fallbackPopUp: HandsNode?
+            var sawWhereLabel = false
+            var sawPanelSignal = false
+            var exposedPath = readPath(container)
+            HandsAX.walk(container, budget: 0.1, maxNodes: 96) { node, depth, _ in
+                if depth == 0 { return true }
+                let idLower = node.identifier.lowercased()
+                if idLower.contains("nssavepanel") || idLower.contains("nsopenpanel") || idLower.contains("nsnav")
+                    || node.axRole == "AXBrowser" || node.subrole == "AXSourceList" {
+                    sawPanelSignal = true
+                }
+                if node.axRole == "AXStaticText" {
+                    let words = HandsRules.words(node.valueText ?? node.name)
+                    if words == ["where"] { sawWhereLabel = true }
+                }
+                if node.axRole == "AXPopUpButton", node.frame?.isEmpty != true {
+                    let titleLabel = node.titleElement.flatMap {
+                        HandsAX.string($0, kAXValueAttribute) ?? HandsAX.string($0, kAXTitleAttribute)
+                    }
+                    if isWherePopUp(axRole: node.axRole, name: node.name, identifier: node.identifier,
+                                    said: node.said, titleLabel: titleLabel) {
+                        if explicitPopUp == nil { explicitPopUp = node }
+                    } else if fallbackPopUp == nil {
+                        let nonWhere = ["format", "encoding", "sort", "group", "view", "resolution", "quality", "color", "quartz", "depth"]
+                        let words = HandsRules.words(node.name + " " + node.said + " " + (titleLabel ?? ""))
+                        if sawWhereLabel || !words.contains(where: nonWhere.contains) {
+                            fallbackPopUp = node
+                        }
+                    }
+                    if exposedPath == nil {
+                        exposedPath = readPath(node.element)
+                    }
+                }
+                return !["AXBrowser", "AXOutline", "AXTable", "AXList", "AXRow", "AXSheet", "AXMenu"].contains(node.axRole)
+                    && !HandsMacExecutor.isSidebar(node)
+            }
+            let chosen: HandsNode?
+            if requireWhereSignal {
+                chosen = explicitPopUp ?? ((sawWhereLabel || sawPanelSignal) ? fallbackPopUp : nil)
+            } else {
+                chosen = explicitPopUp ?? (sawWhereLabel ? fallbackPopUp : nil) ?? fallbackPopUp
+            }
+            let folder: String? = chosen.flatMap { popup in
+                let val = popup.valueText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !val.isEmpty, val.lowercased() != "where", val.lowercased() != "where:" { return val }
+                let nm = popup.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !nm.isEmpty, nm.lowercased() != "where", nm.lowercased() != "where:" { return nm }
+                return nil
+            }
+            let summary = formatDestinationSummary(folder: folder, path: exposedPath)
+            return (chosen?.element, summary)
+        }
+
+        /// True when a nested sheet (such as a Save "already exists. Do you want to replace it?" alert)
+        /// contains action buttons and no text/combo input field, distinguishing it from a Go to Folder picker.
+        static func isAlertSheet(_ candidate: AXUIElement) -> Bool {
+            var buttons = 0
+            var fields = 0
+            HandsAX.walk(candidate, budget: 0.08, maxNodes: 48, includeOffscreen: true) { item, _, _ in
+                if ["AXTextField", "AXComboBox"].contains(item.axRole) { fields += 1; return false }
+                if item.axRole == "AXButton" { buttons += 1 }
+                return !["AXTable", "AXOutline", "AXBrowser"].contains(item.axRole)
+            }
+            return fields == 0 && buttons >= 1
+        }
+
         /// AppKit puts the file browser before the collapse button in an
         /// expanded sheet. Find the panel controls without traversing any
         /// rows, leaving the ordinary outline budget for the file list.
+        /// Keeps `[field, save, cancel, disclosure...]` first, followed by the `Where:` popup.
         func leadingControls() -> [AXUIElement] {
             guard location == nil else { return [field] }
             var controls = [field, save, cancel]
@@ -194,6 +392,10 @@ extension HandsMacExecutor {
                 }
                 return !["AXBrowser", "AXOutline", "AXTable", "AXList", "AXRow", "AXSheet", "AXMenu"].contains(node.axRole)
                     && !HandsMacExecutor.isSidebar(node)
+            }
+            if let wherePopup = Self.destinationInfo(in: sheet).popup,
+               !controls.contains(where: { CFEqual($0, wherePopup) }) {
+                controls.append(wherePopup)
             }
             return controls
         }
@@ -383,13 +585,30 @@ extension HandsMacExecutor {
         let sheet: AXUIElement
         let windowID: CGWindowID?
         let isChildWindow: Bool
+        let parentSheet: AXUIElement?
+
+        init(sheet: AXUIElement, windowID: CGWindowID?, isChildWindow: Bool, parentSheet: AXUIElement? = nil) {
+            self.sheet = sheet
+            self.windowID = windowID
+            self.isChildWindow = isChildWindow
+            self.parentSheet = parentSheet
+        }
 
         static func read(_ bound: Bound) -> AttachedSheet? {
             let sheets = HandsWindows.sheetElements(of: bound.window)
             if sheets.count == 1, let sheet = sheets.first,
-               HandsAX.pid(sheet) == bound.pid,
-               HandsWindows.sheetElements(of: sheet).isEmpty {
-                return AttachedSheet(sheet: sheet, windowID: HandsAX.windowID(sheet), isChildWindow: false)
+               HandsAX.pid(sheet) == bound.pid {
+                let nested = HandsWindows.sheetElements(of: sheet)
+                if nested.isEmpty {
+                    return AttachedSheet(sheet: sheet, windowID: HandsAX.windowID(sheet), isChildWindow: false)
+                }
+                if nested.count == 1, let alert = nested.first,
+                   HandsAX.pid(alert) == bound.pid,
+                   HandsWindows.sheetElements(of: alert).isEmpty,
+                   SavePanel.isAlertSheet(alert) {
+                    return AttachedSheet(sheet: alert, windowID: HandsAX.windowID(alert), isChildWindow: false, parentSheet: sheet)
+                }
+                return nil
             }
             guard sheets.isEmpty,
                   let active = HandsAX.focusedWindow(pid: bound.pid),
@@ -419,10 +638,16 @@ extension HandsMacExecutor {
                   HandsWindows.sheetElements(of: sheet).isEmpty else { return false }
             if !isChildWindow {
                 let sheets = HandsWindows.sheetElements(of: bound.window)
-                guard sheets.count == 1, CFEqual(sheets[0], sheet) else { return false }
+                if let parentSheet {
+                    guard sheets.count == 1, CFEqual(sheets[0], parentSheet) else { return false }
+                    let nested = HandsWindows.sheetElements(of: parentSheet)
+                    guard nested.count == 1, CFEqual(nested[0], sheet) else { return false }
+                } else {
+                    guard sheets.count == 1, CFEqual(sheets[0], sheet) else { return false }
+                }
             }
             guard let active = HandsAX.focusedWindow(pid: bound.pid) else { return false }
-            if CFEqual(active, sheet) || CFEqual(active, bound.window) { return true }
+            if CFEqual(active, sheet) || CFEqual(active, bound.window) || parentSheet.map({ CFEqual(active, $0) }) == true { return true }
             if let activeID = HandsAX.windowID(active) {
                 if let windowID, windowID != bound.id, activeID == windowID { return true }
                 if !isChildWindow, HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(activeID) { return true }
@@ -438,6 +663,10 @@ extension HandsMacExecutor {
                     return true
                 }
                 return false
+            }
+            if let parentSheet {
+                if HandsAX.isGone(sheet) { return true }
+                return !HandsWindows.sheetElements(of: parentSheet).contains(where: { CFEqual($0, sheet) })
             }
             guard HandsAX.windowID(bound.window) == bound.id,
                   let children = HandsAX.attribute(bound.window, kAXChildrenAttribute) as? [AXUIElement],
