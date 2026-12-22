@@ -47,7 +47,7 @@ struct HandsDesktopSettings: Equatable {
     var maxVisible = 2
     /// "auto": hide a single-window app or minimize one window. "minimize": always minimize.
     var park = "auto"
-    /// "leave" or "hide": what a session's end does with its windows.
+    /// "leave", "hide", or "close_opened": what a session's end does with its windows.
     var onEnd = "leave"
 
     init(tidy: Bool = true, maxVisible: Int = 2, park: String = "auto", onEnd: String = "leave") {
@@ -64,6 +64,53 @@ struct HandsDesktopSettings: Equatable {
     }
 }
 
+enum HandsCloseSkipReason: String, Equatable {
+    case unsavedChanges = "unsaved_changes"
+    case sheetOpen = "sheet_open"
+    case closeUnavailable = "close_unavailable"
+}
+
+enum HandsCloseAttempt: Equatable {
+    case closed
+    case skipped(HandsCloseSkipReason)
+}
+
+struct HandsClosedWindowRecord: Equatable {
+    let id: CGWindowID
+    let pid: pid_t
+    let app: String
+    let title: String
+    let origin: HandsAgentWindow.Origin
+    var terminatedApp: Bool = false
+
+    var json: JSONObject {
+        var out: JSONObject = ["id": "window:\(id)", "origin": origin.rawValue]
+        if !app.isEmpty { out["app"] = String(app.prefix(200)) }
+        if !title.isEmpty { out["title"] = String(title.prefix(300)) }
+        if terminatedApp { out["terminated_app"] = true }
+        return out
+    }
+}
+
+struct HandsSkippedWindowRecord: Equatable {
+    let id: CGWindowID
+    let app: String
+    let title: String
+    let reason: HandsCloseSkipReason
+
+    var json: JSONObject {
+        var out: JSONObject = ["id": "window:\(id)", "reason": reason.rawValue]
+        if !app.isEmpty { out["app"] = String(app.prefix(200)) }
+        if !title.isEmpty { out["title"] = String(title.prefix(300)) }
+        return out
+    }
+}
+
+struct HandsCloseOpenedResult: Equatable {
+    var closed: [HandsClosedWindowRecord] = []
+    var skippedUnsaved: [HandsSkippedWindowRecord] = []
+}
+
 /// What tidying needs from macOS. The real one below; a fake in tests, so nothing on screen moves.
 protocol HandsDesktopSystem: AnyObject {
     func windows() -> [HandsDesktopWindow]
@@ -74,6 +121,18 @@ protocol HandsDesktopSystem: AnyObject {
     func unhide(pid: pid_t) -> Bool
     func minimize(_ window: inout HandsAgentWindow) -> Bool
     func restore(_ window: HandsAgentWindow) -> Bool
+    /// Safely closes a clean opened/launched window via `AXCloseButton` `AXPress`; skips unsaved/sheet-open windows.
+    func closeIfClean(_ window: HandsAgentWindow) -> HandsCloseAttempt
+    /// Gracefully terminates a `.launched` app (`NSRunningApplication.terminate()`, never `forceTerminate`) when 0 windows remain.
+    func terminateIfNoWindows(pid: pid_t) -> Bool
+    /// Optional dirty-state probe for `opened_windows` inventory (`true` = unsaved, `false` = clean, `nil` = unreadable).
+    func isDirty(_ window: HandsAgentWindow) -> Bool?
+}
+
+extension HandsDesktopSystem {
+    func closeIfClean(_ window: HandsAgentWindow) -> HandsCloseAttempt { .skipped(.closeUnavailable) }
+    func terminateIfNoWindows(pid: pid_t) -> Bool { false }
+    func isDirty(_ window: HandsAgentWindow) -> Bool? { nil }
 }
 
 /// Tidy desktop: the windows this session opened, so at most N of them show on each display at once. The
@@ -376,24 +435,90 @@ final class HandsDesktop: @unchecked Sendable {
         return tucked.filter { unpark($0.id) }.count
     }
 
-    /// The session ended: "hide" tucks away every window it opened (overriding the setting when the agent
-    /// asked), "leave" leaves them as they are. The registry ends with the session. Returns how many it hid.
-    @discardableResult
-    func end(tidy: String?) -> Int {
+    /// Hard safety gate for `tidy: "close_opened"`: refuses to close any window with open sheets,
+    /// unsaved edits (`AXEdited` or `"Edited"` badge), or an unreadable/missing close button.
+    static func closeSafetyDecision(
+        edited: Bool?,
+        editedBadge: Bool?,
+        sheetCount: Int,
+        hasCloseButton: Bool
+    ) -> HandsCloseSkipReason? {
+        if sheetCount > 0 { return .sheetOpen }
+        if edited == true || editedBadge == true { return .unsavedChanges }
+        if !hasCloseButton { return .closeUnavailable }
+        return nil
+    }
+
+    /// Safely closes ONLY `.opened` and `.launched` windows (never `.borrowed`).
+    /// Unsaved documents, windows with sheets, and windows without a readable close button are
+    /// preserved and reported in `skippedUnsaved`. For `.launched` apps where ALL opened windows
+    /// closed cleanly and 0 windows remain, calls graceful `terminate()` (never `forceTerminate`).
+    func closeOpened() -> HandsCloseOpenedResult {
+        reconcile(system.windows())
+        let candidates = openedWindows
+        var report = HandsCloseOpenedResult()
+        var launchedPIDs = Set<pid_t>()
+        var skippedPIDs = Set<pid_t>()
+        var closedLaunchedPIDs = Set<pid_t>()
+
+        for window in candidates where window.origin == .opened || window.origin == .launched {
+            if window.origin == .launched { launchedPIDs.insert(window.pid) }
+            switch system.closeIfClean(window) {
+            case .closed:
+                tombstone(window.id)
+                if window.origin == .launched { closedLaunchedPIDs.insert(window.pid) }
+                report.closed.append(HandsClosedWindowRecord(
+                    id: window.id, pid: window.pid, app: window.app, title: window.title, origin: window.origin
+                ))
+            case .skipped(let reason):
+                skippedPIDs.insert(window.pid)
+                report.skippedUnsaved.append(HandsSkippedWindowRecord(
+                    id: window.id, app: window.app, title: window.title, reason: reason
+                ))
+            }
+        }
+
+        for pid in launchedPIDs where closedLaunchedPIDs.contains(pid) && !skippedPIDs.contains(pid) {
+            let remaining = system.windows().filter { $0.pid == pid }
+            guard remaining.isEmpty else { continue }
+            if system.terminateIfNoWindows(pid: pid) {
+                for index in report.closed.indices where report.closed[index].pid == pid {
+                    report.closed[index].terminatedApp = true
+                }
+            }
+        }
+        return report
+    }
+
+    /// The session ended: "hide" tucks away opened windows, "close_opened" safely closes clean
+    /// opened/launched windows (never touching borrowed or unsaved windows), and "leave" leaves them.
+    /// Returns both hidden count and optional `closeOpened` report.
+    func endWithReport(tidy: String?) -> (hidden: Int, closeReport: HandsCloseOpenedResult?) {
         let settings = settings()
+        let mode = tidy ?? settings.onEnd
         var hidden = 0
-        if (tidy ?? settings.onEnd) == "hide" {
+        var closeReport: HandsCloseOpenedResult?
+        if mode == "hide" {
             let live = system.windows()
             let showing = Set(live.filter(\.onScreen).map(\.id))
             for window in all where window.tidy && window.parked == nil && showing.contains(window.id) {
                 if park(window, mode: settings.park, allowed: { true }) != nil { hidden += 1 }
             }
+        } else if mode == "close_opened" {
+            closeReport = closeOpened()
         }
         updateRegistry {
             registry.removeAll()
             tombstones.removeAll()
         }
-        return hidden
+        return (hidden, closeReport)
+    }
+
+    /// The session ended: "hide" tucks away every window it opened (overriding the setting when the agent
+    /// asked), "leave" leaves them as they are. The registry ends with the session. Returns how many it hid.
+    @discardableResult
+    func end(tidy: String?) -> Int {
+        endWithReport(tidy: tidy).hidden
     }
 }
 
@@ -448,13 +573,84 @@ final class HandsDesktopMac: HandsDesktopSystem {
         return !app.isHidden || (app.unhide() && waitForChange { !app.isHidden })
     }
 
-    private func waitForChange(_ check: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(1.5)
+    private func waitForChange(_ check: () -> Bool, timeout: TimeInterval = 1.5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
         repeat {
             if check() { return true }
             Thread.sleep(forTimeInterval: 0.025)
         } while Date() < deadline
         return false
+    }
+
+    func isDirty(_ window: HandsAgentWindow) -> Bool? {
+        guard window.pid != getpid() else { return nil }
+        return HandsMacExecutor.onOwner(window.pid) {
+            guard let element = HandsWindows.element(for: window.id, pid: window.pid) ?? window.minimizedElement,
+                  HandsAX.windowID(element) == window.id else { return nil }
+            let state = HandsObserved.DocumentSaveState.read(window: element)
+            if state.edited == true || state.editedBadge == true { return true }
+            if state.edited == false && state.editedBadge == false { return false }
+            return nil
+        }
+    }
+
+    func closeIfClean(_ window: HandsAgentWindow) -> HandsCloseAttempt {
+        guard window.pid != getpid(), window.tidy else { return .skipped(.closeUnavailable) }
+        enum ClosePrep {
+            case press(AXUIElement, window: AXUIElement)
+            case skip(HandsCloseSkipReason)
+        }
+        let prep: ClosePrep = HandsMacExecutor.onOwner(window.pid) {
+            let candidate = HandsWindows.element(for: window.id, pid: window.pid) ?? window.minimizedElement
+            guard let element = candidate, HandsAX.windowID(element) == window.id else {
+                return .skip(.closeUnavailable)
+            }
+            let sheets = HandsWindows.sheetElements(of: element)
+            let saveState = HandsObserved.DocumentSaveState.read(window: element)
+            let closeButton = HandsAX.related(element, kAXCloseButtonAttribute)
+            let canPressClose: Bool = {
+                guard let closeButton else { return false }
+                var names: CFArray?
+                guard AXUIElementCopyActionNames(closeButton, &names) == .success,
+                      let list = names as? [String], list.contains(kAXPressAction as String) else { return false }
+                return HandsAX.attribute(closeButton, kAXEnabledAttribute) as? Bool != false
+            }()
+            if let skip = HandsDesktop.closeSafetyDecision(
+                edited: saveState.edited,
+                editedBadge: saveState.editedBadge,
+                sheetCount: sheets.count,
+                hasCloseButton: canPressClose
+            ) {
+                return .skip(skip)
+            }
+            return .press(closeButton!, window: element)
+        }
+        guard case .press(let closeButton, let element) = prep else {
+            if case .skip(let reason) = prep { return .skipped(reason) }
+            return .skipped(.closeUnavailable)
+        }
+        let pressed = HandsMacExecutor.onOwner(window.pid) {
+            let err = AXUIElementPerformAction(closeButton, kAXPressAction as CFString)
+            return err == .success || err == .cannotComplete
+        }
+        guard pressed else { return .skipped(.closeUnavailable) }
+        let closed = waitForChange({
+            !self.windows().contains { $0.id == window.id && $0.pid == window.pid }
+                || HandsMacExecutor.onOwner(window.pid, { HandsAX.isGone(element) })
+        }, timeout: 0.5)
+        if closed { return .closed }
+        let sheetPopped = HandsMacExecutor.onOwner(window.pid) {
+            !HandsWindows.sheetElements(of: element).isEmpty
+        }
+        return .skipped(sheetPopped ? .sheetOpen : .closeUnavailable)
+    }
+
+    func terminateIfNoWindows(pid: pid_t) -> Bool {
+        guard pid != getpid(),
+              let app = NSRunningApplication(processIdentifier: pid),
+              !app.isTerminated else { return false }
+        guard windows().filter({ $0.pid == pid }).isEmpty else { return false }
+        return app.terminate()
     }
 
     func minimize(_ window: inout HandsAgentWindow) -> Bool {

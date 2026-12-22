@@ -532,6 +532,14 @@ extension HandsMacExecutor {
                 let calcDisplayBefore = !web && bound.bundle == "com.apple.calculator" ? HandsCalculator.displaySnapshot(in: bound.window) : nil
                 let notesBefore = !web && !menuItem && bound.bundle == "com.apple.Notes"
                     ? HandsObserved.NotesState.read(pid: bound.pid, window: bound.window) : nil
+                let titleBeforePress = HandsAX.string(bound.window, kAXTitleAttribute) ?? ""
+                let addressBeforePress = Self.documentAddress(of: bound)
+                let webURLBeforePress = web ? (webAreaBefore.flatMap { HandsAX.string($0, "AXURL") } ?? "") : ""
+                let webTitleBeforePress = web ? (webAreaBefore.flatMap { HandsAX.string($0, kAXTitleAttribute) } ?? "") : ""
+                let saveStateBeforePress: HandsObserved.DocumentSaveState? = (bound.panel != nil || bound.attachedSheet != nil)
+                    ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil
+                let docPathBeforePress = (bound.panel != nil || bound.attachedSheet != nil)
+                    ? (HandsAX.string(bound.window, "AXDocument") ?? "") : ""
                 let sheets = HandsWindows.sheetElements(of: bound.window)
                 let nestedSheetsBefore: [AXUIElement] = {
                     var list = [AXUIElement]()
@@ -692,6 +700,23 @@ extension HandsMacExecutor {
                     ) != nil {
                         return "sheet_opened"
                     }
+                    let titleAfterPress = HandsAX.string(bound.window, kAXTitleAttribute) ?? ""
+                    let addressAfterPress = Self.documentAddress(of: bound)
+                    let webAreaNow = web ? (webAreaBefore.flatMap { !HandsAX.isGone($0) ? $0 : nil } ?? Self.webArea(bound.window)) : nil
+                    let webURLAfterPress = web ? (webAreaNow.flatMap { HandsAX.string($0, "AXURL") } ?? "") : ""
+                    let webTitleAfterPress = web ? (webAreaNow.flatMap { HandsAX.string($0, kAXTitleAttribute) } ?? "") : ""
+                    if let navEvidence = HandsObserved.navigationOrTitleEvidence(
+                        titleBefore: titleBeforePress,
+                        titleAfter: titleAfterPress,
+                        addressBefore: addressBeforePress,
+                        addressAfter: addressAfterPress,
+                        webURLBefore: webURLBeforePress,
+                        webURLAfter: webURLAfterPress,
+                        webTitleBefore: webTitleBeforePress,
+                        webTitleAfter: webTitleAfterPress
+                    ) {
+                        return navEvidence
+                    }
                     return nil
                 }
                 // An explicit check has its own receiver, pinned by run before dispatch.
@@ -702,7 +727,7 @@ extension HandsMacExecutor {
                     var openedAlert = isSave && evidence == "sheet_opened"
                     var dismissed = panel.dismissed(bound)
                     if !openedAlert && !dismissed {
-                        _ = awaitDismissal(deadline: isSave ? 0.75 : 0.45, settle: settle) {
+                        _ = awaitDismissal(deadline: isSave ? 0.80 : 0.45, settle: settle) {
                             if isSave, readReceiver() == "sheet_opened" {
                                 openedAlert = true
                                 return true
@@ -714,10 +739,18 @@ extension HandsMacExecutor {
                             return false
                         }
                     }
-                    if let confirmed = HandsObserved.saveButtonEvidence(
-                        isSaveButton: isSave, openedNestedAlert: openedAlert, sheetDismissed: dismissed
+                    let saveAfter = dismissed && isSave ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil
+                    let docAfter = dismissed && isSave ? (HandsAX.string(bound.window, "AXDocument") ?? "") : ""
+                    if let confirmed = HandsObserved.saveSheetPressOutcome(
+                        isSaveButton: isSave,
+                        openedNestedAlert: openedAlert,
+                        sheetDismissed: dismissed,
+                        saveBefore: saveStateBeforePress,
+                        saveAfter: saveAfter,
+                        docBefore: docPathBeforePress,
+                        docAfter: docAfter
                     ) {
-                        return Outcome(effect: "confirmed", evidence: confirmed)
+                        return Outcome(effect: "confirmed", evidence: confirmed.evidence, verification: confirmed.verification)
                     }
                     return Outcome(effect: "sent", verification: "dispatch_only")
                 }
@@ -726,7 +759,7 @@ extension HandsMacExecutor {
                         var openedAlert = false
                         var dismissed = attached.dismissed(bound)
                         if !dismissed {
-                            _ = awaitDismissal(deadline: 0.65, settle: settle) {
+                            _ = awaitDismissal(deadline: 0.80, settle: settle) {
                                 if readReceiver() == "sheet_opened" {
                                     openedAlert = true
                                     return true
@@ -738,10 +771,18 @@ extension HandsMacExecutor {
                                 return false
                             }
                         }
-                        if let confirmed = HandsObserved.saveButtonEvidence(
-                            isSaveButton: true, openedNestedAlert: openedAlert, sheetDismissed: dismissed
+                        let saveAfter = dismissed ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil
+                        let docAfter = dismissed ? (HandsAX.string(bound.window, "AXDocument") ?? "") : ""
+                        if let confirmed = HandsObserved.saveSheetPressOutcome(
+                            isSaveButton: true,
+                            openedNestedAlert: openedAlert,
+                            sheetDismissed: dismissed,
+                            saveBefore: saveStateBeforePress,
+                            saveAfter: saveAfter,
+                            docBefore: docPathBeforePress,
+                            docAfter: docAfter
                         ) {
-                            return Outcome(effect: "confirmed", evidence: confirmed)
+                            return Outcome(effect: "confirmed", evidence: confirmed.evidence, verification: confirmed.verification)
                         }
                     } else if allowStandaloneDismissal {
                         var openedAlert = false
@@ -940,6 +981,15 @@ extension HandsMacExecutor {
                       gate.isRunning, !gate.recentInput else { return focusFailure(bound) }
                 recipient = nil
             }
+            let finderRenameSnapshot: (beforeName: String, editedText: String, list: AXUIElement?, row: AXUIElement?)? = {
+                guard bound.bundle == "com.apple.finder", bound.attachedSheet == nil, bound.panel == nil,
+                      key == "Enter", field.role == "textbox",
+                      HandsAX.string(bound.window, kAXRoleAttribute) == "AXWindow",
+                      HandsAX.string(bound.window, kAXSubroleAttribute) == "AXStandardWindow" else { return nil }
+                let editor = stateLock.withLock { finderEditor }
+                let edited = Self.readBack(focusedBefore)?.trimmingCharacters(in: .newlines) ?? ""
+                return (editor?.item.name ?? "", edited, editor?.item.list, editor?.item.row)
+            }()
             if let failure = checkApproval() { return failure }
             if let blocked = inputBlocker(focusedBefore, bound, escape: key == "Escape") { return blocked }
             post(down, pid: recipient)
@@ -1058,6 +1108,41 @@ extension HandsMacExecutor {
                HandsAX.string(bound.window, kAXSubroleAttribute) == "AXStandardWindow",
                ["Enter", "Escape"].contains(key), field.role == "textbox" {
                 stateLock.withLock { finderEditor = nil }
+                if key == "Enter", let snap = finderRenameSnapshot, !snap.editedText.isEmpty {
+                    let deadline = ProcessInfo.processInfo.systemUptime + 0.45
+                    while gate.isRunning, !gate.recentInput {
+                        let editorGone = HandsAX.isGone(focusedBefore)
+                            || HandsAX.focusedElement(pid: bound.pid).map { !CFEqual($0, focusedBefore) } == true
+                        if editorGone {
+                            let observedName: String? = {
+                                if let row = snap.row, let found = Self.finderItemLabel(row)?.name,
+                                   Self.finderRenameValueMatches(editorValue: snap.editedText, itemName: found) {
+                                    return found
+                                }
+                                if let list = snap.list,
+                                   let selected = Self.finderSingleSelected(in: list),
+                                   let found = Self.finderItemLabel(selected)?.name {
+                                    return found
+                                }
+                                if let sel = Self.finderSelectedItem(from: bound.window, in: bound),
+                                   let found = Self.finderItemLabel(sel.item)?.name {
+                                    return found
+                                }
+                                return nil
+                            }()
+                            if Self.finderRenameCommitConfirmed(
+                                beforeName: snap.beforeName,
+                                editedText: snap.editedText,
+                                editorClosed: true,
+                                observedItemName: observedName
+                            ) {
+                                return Outcome(effect: "confirmed", evidence: "value_changed", focus: keyboardFocus(bound) ?? focusedBefore)
+                            }
+                        }
+                        guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+                        settle.wait(quiet: 0.02, cap: 0.04)
+                    }
+                }
                 return Outcome(effect: "sent", verification: "dispatch_only")
             }
             if Self.webBrowsers.contains(bound.bundle), chord == HandsRules.chord("Meta+l") {

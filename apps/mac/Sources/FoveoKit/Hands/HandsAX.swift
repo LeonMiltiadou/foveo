@@ -1512,28 +1512,28 @@ enum HandsWindows {
         return out
     }
 
-    /// The app's other on-screen windows that belong with this one rather than cover it, each identified
-    /// positively: a window Accessibility names as a palette or other non-document window, or a window
-    /// Accessibility does not list (a sheet, popover or tooltip) lying within this one. A window whose
-    /// subrole could not be read, or any window when the app's windows could not be read at all, is not one:
-    /// it may be another document, so it still counts as covering.
-    static func companions(of window: CGWindowID, pid: pid_t, rows: [[String: Any]], subroles: [CGWindowID: String]) -> Set<CGWindowID> {
-        guard !subroles.isEmpty else { return [] }
-        func bounds(_ entry: [String: Any]) -> CGRect? {
-            (entry[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
-        }
-        let frame = rows.first { (($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init)) == window }.flatMap(bounds)
-        var out = Set<CGWindowID>()
-        for entry in rows {
-            guard let id = (entry[kCGWindowNumber as String] as? Int).map(CGWindowID.init), id != window,
-                  (entry[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid else { continue }
-            if let subrole = subroles[id] {
-                if !subrole.isEmpty, !documentSubroles.contains(subrole) { out.insert(id) }
-            } else if let frame, let own = bounds(entry), frame.insetBy(dx: -8, dy: -8).contains(own) {
-                out.insert(id)
-            }
-        }
-        return out
+    /// The app's other on-screen windows that belong with this one rather than cover it.
+    /// Delegates to `ownedCompanions(of:pid:rows:subroles:boundIsMain:sheetIDs:allowOwn:)`:
+    /// sibling `AXStandardWindow`s are never included, while same-PID palettes, sheets, and
+    /// (when `boundIsMain` is true) intersecting popovers/inline panels are included.
+    static func companions(
+        of window: CGWindowID,
+        pid: pid_t,
+        rows: [[String: Any]],
+        subroles: [CGWindowID: String],
+        boundIsMain: Bool = false,
+        sheetIDs: Set<CGWindowID> = [],
+        allowOwn: (CGWindowID) -> Bool = { _ in true }
+    ) -> Set<CGWindowID> {
+        ownedCompanions(
+            of: window,
+            pid: pid,
+            rows: rows,
+            subroles: subroles,
+            boundIsMain: boundIsMain,
+            sheetIDs: sheetIDs,
+            allowOwn: allowOwn
+        )
     }
 
     /// What is in front of a point Foveo is about to press.
@@ -1567,7 +1567,16 @@ enum HandsWindows {
         }
 
         /// Which window, and where, so the agent can tell the person what to move.
-        func describe(over frame: CGRect) -> String {
+        /// When the blocker belongs to the same process as the bound window (`boundPID == pid`),
+        /// reports it explicitly instead of a generic occlusion message.
+        func describe(over frame: CGRect, boundPID: pid_t? = nil) -> String {
+            if let boundPID, pid == boundPID {
+                let cleanApp = app.isEmpty ? "this app" : app
+                if title.isEmpty {
+                    return "Own popover of \(cleanApp) covers that point (\(describeLocation(over: frame)))."
+                }
+                return "Another window of \(cleanApp) \"\(HandsAX.clean(title, 60))\" covers that point (\(describeLocation(over: frame)))."
+            }
             let name = title.isEmpty ? app : "\(app) \"\(HandsAX.clean(title, 60))\""
             return "\(name) covers that point (\(describeLocation(over: frame)))."
         }

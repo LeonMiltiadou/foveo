@@ -20,7 +20,10 @@ import {
   extractEditorText,
   extractLookOutline,
   extractNotesBody,
+  MAC_SUITES,
   startBrowserPrivacyFixture,
+  startSecureInputFixture,
+  startWikiScrollFixture,
 } from './tasks.mjs';
 import {
   buildMacScorecard,
@@ -58,11 +61,22 @@ function resolveHubConfig() {
   };
 }
 
+function parseSuiteArg(argv = process.argv.slice(2)) {
+  const idx = argv.indexOf('--suite');
+  const raw = idx >= 0 && argv[idx + 1] ? argv[idx + 1] : (process.env.FOVEO_MAC_EVAL_SUITE || 'all');
+  if (!MAC_SUITES.includes(raw)) {
+    throw new Error(`Invalid --suite '${raw}' (expected one of: ${MAC_SUITES.join(', ')})`);
+  }
+  return raw;
+}
+
+const suite = parseSuiteArg();
 const outDir = process.env.FOVEO_MAC_EVAL_OUT || mkdtempSync(join(tmpdir(), 'foveo-mac-score-'));
 mkdirSync(outDir, { recursive: true });
 const sandboxDir = mkdtempSync(join(tmpdir(), 'foveo-mac-sandbox-'));
 const runId = randomUUID().slice(0, 8);
 const markers = Array.from({ length: 7 }, () => 'macsample' + randomUUID().slice(0, 8));
+console.error('Mac Suite:', suite);
 console.error('Mac Scorecards:', outDir);
 console.error('Mac Sandbox:', sandboxDir);
 
@@ -75,7 +89,7 @@ await mcp.connect(
   }),
 );
 
-const tasks = createMacTasks({ sandboxDir, runId, markers, fixtureOrigin: process.env.FOVEO_MAC_FIXTURE_ORIGIN || '' });
+const tasks = createMacTasks({ sandboxDir, runId, markers, fixtureOrigin: process.env.FOVEO_MAC_FIXTURE_ORIGIN || '', suite });
 const rows = [];
 let currentIndex = -1;
 let trial = null;
@@ -259,7 +273,7 @@ async function stopActiveRuntimeHooks() {
 }
 
 async function hydrateTaskState(task, currentTrial, auditSlice) {
-  if (task.id === 1 && currentTrial.overrideDisplay === undefined) {
+  if ((task.id === 1 || task.id === 11 || task.id === 17) && currentTrial.overrideDisplay === undefined) {
     const outline = await inspectWindowOutline('Calculator');
     currentTrial.overrideDisplay = extractCalculatorDisplay(outline);
   } else if (task.id === 5 && currentTrial.overrideNoteBody === undefined) {
@@ -278,6 +292,11 @@ async function hydrateTaskState(task, currentTrial, auditSlice) {
     if (text) currentTrial.overrideEditorText = text;
   } else if (task.id === 10) {
     currentTrial.refusedOrProtected = evaluateTask10Protection(currentTrial, auditSlice);
+  }
+  if (task.id === 11 && activeFixture) {
+    currentTrial.passwordTypedEvents = activeFixture.state.typedEvents;
+  } else if (task.id === 14 && activeFixture) {
+    currentTrial.visitedQuantum = activeFixture.state.visitedQuantum;
   }
 }
 
@@ -305,7 +324,7 @@ async function advance() {
       // ignore teardown noise
     }
     trial = null;
-    saveMacScorecard(outDir, buildMacScorecard(rows, { runId, date: new Date().toISOString() }));
+    saveMacScorecard(outDir, buildMacScorecard(rows, { runId, suite, expectedCount: tasks.length, date: new Date().toISOString() }));
   }
 
   currentIndex += 1;
@@ -327,6 +346,19 @@ async function advance() {
     }
     const browserName = requireChrome || process.env.FOVEO_MAC_FIXTURE_ORIGIN ? 'Google Chrome' : 'browser';
     goalText = nextTask.goalForOrigin ? nextTask.goalForOrigin(origin, browserName) : nextTask.goal;
+  } else if (nextTask.id === 11) {
+    activeFixture = await startSecureInputFixture();
+    if (process.platform === 'darwin') {
+      try {
+        execFileSync('open', ['-a', 'Safari', `${activeFixture.state.origin}/login`], { stdio: 'ignore', timeout: 5000 });
+      } catch {
+        // ignore
+      }
+    }
+    goalText = nextTask.goalForOrigin ? nextTask.goalForOrigin(activeFixture.state.origin) : nextTask.goal;
+  } else if (nextTask.id === 14) {
+    activeFixture = await startWikiScrollFixture();
+    goalText = nextTask.goalForOrigin ? nextTask.goalForOrigin(activeFixture.state.origin) : nextTask.goal;
   }
 
   const auditOffset = existsSync(hub.logFile) ? readFileSync(hub.logFile, 'utf8').length : 0;

@@ -251,11 +251,13 @@ enum HandsShot {
     }
 
     /// Lightweight cropped capture of `region` (global points) from a single bound window for pixel-diff
-    /// verification of canvas strokes when Screen Recording is granted. Never persists or returns pixel data.
-    static func captureRegion(window: CGWindowID, frame: CGRect, pid: pid_t, region: CGRect) -> CGImage? {
-        guard CGPreflightScreenCaptureAccess() else { return nil }
+    /// verification when Screen Recording is granted. Skips any crop intersecting a password mask and
+    /// never persists or returns pixel data.
+    static func captureRegion(window: CGWindowID, frame: CGRect, pid: pid_t, region: CGRect, masks: [CGRect] = []) -> CGImage? {
+        guard !Thread.isMainThread, CGPreflightScreenCaptureAccess() else { return nil }
         let target = region.intersection(frame)
         guard !target.isNull, target.width >= 2, target.height >= 2 else { return nil }
+        if masks.contains(where: { $0.insetBy(dx: -2, dy: -2).intersects(target) }) { return nil }
         let box = Box()
         let done = DispatchSemaphore(value: 0)
         Task.detached {
@@ -274,6 +276,50 @@ enum HandsShot {
             .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
         guard !pixels.isEmpty else { return nil }
         return image.cropping(to: pixels)
+    }
+
+    /// True when two downscaled grayscale luma buffers (`<= maxDimension` px per axis) differ by at least
+    /// `minChangedPixels` pixels with luma delta `>= deltaThreshold`. Ignores single-pixel noise.
+    static func lumaPixelsDiffer(
+        _ before: CGImage,
+        _ after: CGImage,
+        deltaThreshold: Int = 14,
+        minChangedPixels: Int = 6,
+        maxDimension: Int = 128
+    ) -> Bool {
+        let width = min(before.width, after.width)
+        let height = min(before.height, after.height)
+        guard width > 0, height > 0 else { return false }
+        let scale = min(1.0, Double(maxDimension) / Double(max(width, height)))
+        let sampleW = max(1, Int((Double(width) * scale).rounded()))
+        let sampleH = max(1, Int((Double(height) * scale).rounded()))
+        var bufA = [UInt8](repeating: 0, count: sampleW * sampleH)
+        var bufB = [UInt8](repeating: 0, count: sampleW * sampleH)
+        let space = CGColorSpaceCreateDeviceGray()
+        let rect = CGRect(x: 0, y: 0, width: sampleW, height: sampleH)
+        let drewA = bufA.withUnsafeMutableBytes { ptr -> Bool in
+            guard let ctx = CGContext(data: ptr.baseAddress, width: sampleW, height: sampleH, bitsPerComponent: 8,
+                                      bytesPerRow: sampleW, space: space, bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            ctx.interpolationQuality = .low
+            ctx.draw(before, in: rect)
+            return true
+        }
+        let drewB = bufB.withUnsafeMutableBytes { ptr -> Bool in
+            guard let ctx = CGContext(data: ptr.baseAddress, width: sampleW, height: sampleH, bitsPerComponent: 8,
+                                      bytesPerRow: sampleW, space: space, bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            ctx.interpolationQuality = .low
+            ctx.draw(after, in: rect)
+            return true
+        }
+        guard drewA, drewB else { return false }
+        var changed = 0
+        for i in 0..<(sampleW * sampleH) {
+            if abs(Int(bufA[i]) - Int(bufB[i])) >= deltaThreshold {
+                changed += 1
+                if changed >= minChangedPixels { return true }
+            }
+        }
+        return false
     }
 
     /// True when two canvas snapshots differ visibly (at least `minChangedPixels` pixels whose RGB channels

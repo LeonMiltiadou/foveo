@@ -303,6 +303,25 @@ export const SESSION_COOLDOWN_MS = 2 * 60_000;
 const SESSION_TOUCH_MS = 5_000;
 const SESSION_ENDED_CONTEXT = 'The person ended the Hands session. Ask them before starting again.';
 
+export function planOutcomeFlags(status: PlanStatus, steps: readonly StepResult[]): {
+  ok: boolean;
+  verified: boolean;
+  dispatched: boolean;
+  needs_check: boolean;
+} {
+  const ok = !TERMINAL.has(status) || status === 'done' || status === 'previewed' || status === 'unconfirmed';
+  const verified = status === 'done';
+  const dispatched = status === 'done' || status === 'unconfirmed'
+    ? true
+    : status === 'previewed'
+      ? false
+      : steps.some((s) => s.status !== 'not_run');
+  const needs_check = status === 'unconfirmed'
+    || (['stopped', 'stopped_by_user', 'error'].includes(status)
+      && steps.some((s) => s.status === 'unknown' || s.effect === 'sent' || s.effect === 'unverified'));
+  return { ok, verified, dispatched, needs_check };
+}
+
 /** What hands_run and hands_look answer while the person's End holds: the same on both hubs. */
 export function sessionEndedBody(remainingMs: number): Record<string, unknown> {
   return {
@@ -425,7 +444,13 @@ export class HandsHub {
   private lastProof?: { id: string; fields: Record<string, unknown> };
   private endingSession = false;
   private personBusyUntil = 0;
-  private session?: { state: string; started_at?: string; agent_windows?: number };
+  private session?: {
+    state: string;
+    started_at?: string;
+    agent_windows?: number;
+    opened_windows?: unknown[];
+    secure_input?: Record<string, unknown>;
+  };
   /** Until when the person's End holds new work back (epoch ms). */
   private cooldownUntil = 0;
   private lastEnabled?: boolean;
@@ -756,6 +781,8 @@ export class HandsHub {
           state: input.state,
           ...(input.started_at ? { started_at: input.started_at } : {}),
           ...(input.agent_windows !== undefined ? { agent_windows: input.agent_windows } : {}),
+          ...(input.opened_windows?.length ? { opened_windows: input.opened_windows } : {}),
+          ...(input.secure_input ? { secure_input: input.secure_input } : {}),
         };
       }
       // The person's End in the bar: whatever runs stops there, and new work waits for them.
@@ -867,7 +894,26 @@ export class HandsHub {
     if (this.endingSession || !this.policy().enabled || this.cooldownLeft() > 0) return;
     for (const ex of this.macExecutors()) {
       void this.send(ex, { id: newId('c'), kind: 'session', op: 'touch', ...(this.agent ? { agent: this.agent } : {}) }, SESSION_TOUCH_MS)
-        .then(result => { if ((result as { person_busy?: boolean }).person_busy) this.personBusyUntil = Date.now() + 2000; })
+        .then(result => {
+          const now = result as {
+            person_busy?: boolean;
+            state?: string;
+            started_at?: string;
+            agent_windows?: number;
+            opened_windows?: unknown[];
+            secure_input?: Record<string, unknown>;
+          };
+          if (now.person_busy) this.personBusyUntil = Date.now() + 2000;
+          if (now.state) {
+            this.session = {
+              state: now.state,
+              ...(now.started_at ? { started_at: now.started_at } : {}),
+              ...(now.agent_windows !== undefined ? { agent_windows: now.agent_windows } : {}),
+              ...(now.opened_windows?.length ? { opened_windows: now.opened_windows } : {}),
+              ...(now.secure_input ? { secure_input: now.secure_input } : {}),
+            };
+          }
+        })
         .catch(() => {});
     }
   }
@@ -1047,8 +1093,8 @@ export class HandsHub {
   }
 
   private responseView(plan: Plan): Record<string, unknown> & { ok: boolean } {
-    const ok = !TERMINAL.has(plan.status) || plan.status === 'done' || plan.status === 'previewed';
-    return { ok, ...this.view(plan), ...(this.lastProof?.id === plan.plan_id ? this.lastProof.fields : {}) };
+    const flags = planOutcomeFlags(plan.status, plan.steps);
+    return { ...flags, ...this.view(plan), ...(this.lastProof?.id === plan.plan_id ? this.lastProof.fields : {}) };
   }
 
   /** Ask the executor to resolve and classify without side effects, then hash the result. */
@@ -1067,7 +1113,7 @@ export class HandsHub {
       const resolved = byIndex.get(index + 1);
       const permitted = ['wait', 'assert'].includes(step.do) ? 'read'
         : result.binding.surface === 'browser' ? (['fill', 'type', 'select', 'press', 'toggle'].includes(step.do) ? 'dom' : null)
-        : step.do === 'fill' ? 'ax_value' : ['press', 'toggle'].includes(step.do) ? 'ax_action' : null;
+        : step.do === 'fill' ? 'ax_value' : ['press', 'toggle', 'menu'].includes(step.do) ? 'ax_action' : null;
       return {
         i: index + 1,
         do: step.do,
@@ -1139,9 +1185,15 @@ export class HandsHub {
 
   private respond(plan: Plan): PlanResponse {
     if (plan.status === 'error' && plan.reason === 'plan_hash_mismatch') {
-      return { status: 409, body: { ok: false, error: 'plan_hash_mismatch', expected_plan_hash: plan.expected_plan_hash, ...this.view(plan) } };
+      return {
+        status: 409,
+        body: {
+          ok: false, verified: false, dispatched: false, needs_check: false,
+          error: 'plan_hash_mismatch', expected_plan_hash: plan.expected_plan_hash, ...this.view(plan),
+        },
+      };
     }
-    if (plan.status === 'running' || plan.status === 'paused' || plan.status === 'stopping') return { status: 202, body: { ok: true, ...this.view(plan) } };
+    if (plan.status === 'running' || plan.status === 'paused' || plan.status === 'stopping') return { status: 202, body: this.responseView(plan) };
     return { status: 200, body: this.responseView(plan) };
   }
 

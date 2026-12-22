@@ -303,6 +303,80 @@ struct HandsObserved: Equatable {
         return nil
     }
 
+    /// Rich confirmation outcome for pressing Save or Cancel on a Save sheet:
+    /// - Nested alert -> `("sheet_opened", nil)`
+    /// - Save + sheet dismissed + dirty cleared / mtime advanced / `AXDocument` changed -> `("document_saved", nil)`
+    /// - Save + sheet dismissed + window title changed -> `("title_changed", nil)`
+    /// - Save + sheet dismissed cleanly without error alert -> `("sheet_closed", "sheet_dismissed")`
+    /// - Cancel + sheet dismissed -> `("window_closed", nil)`
+    static func saveSheetPressOutcome(
+        isSaveButton: Bool,
+        openedNestedAlert: Bool,
+        sheetDismissed: Bool,
+        saveBefore: DocumentSaveState?,
+        saveAfter: DocumentSaveState?,
+        docBefore: String,
+        docAfter: String
+    ) -> (evidence: String, verification: String?)? {
+        if isSaveButton && openedNestedAlert { return ("sheet_opened", nil) }
+        guard sheetDismissed else { return nil }
+        if !isSaveButton { return ("window_closed", nil) }
+        if let saveBefore, let saveAfter, DocumentSaveState.confirmedSave(before: saveBefore, after: saveAfter) != nil {
+            return ("document_saved", nil)
+        }
+        if !docAfter.isEmpty && docAfter != docBefore {
+            return ("document_saved", nil)
+        }
+        if let beforeTitle = saveBefore?.title, let afterTitle = saveAfter?.title,
+           !afterTitle.isEmpty, beforeTitle != afterTitle {
+            return ("title_changed", nil)
+        }
+        return ("sheet_closed", "sheet_dismissed")
+    }
+
+    /// Confirms browser or document `press` when the document address (`AXURL`) or window/page
+    /// title changed after dispatch. Unreadable/empty targets never confirm.
+    static func navigationOrTitleEvidence(
+        titleBefore: String,
+        titleAfter: String,
+        addressBefore: String,
+        addressAfter: String,
+        webURLBefore: String = "",
+        webURLAfter: String = "",
+        webTitleBefore: String = "",
+        webTitleAfter: String = ""
+    ) -> String? {
+        if !addressAfter.isEmpty && addressAfter != addressBefore { return "navigation_changed" }
+        if !webURLAfter.isEmpty && webURLAfter != webURLBefore { return "navigation_changed" }
+        if !titleAfter.isEmpty && titleAfter != titleBefore { return "title_changed" }
+        if !webTitleAfter.isEmpty && webTitleAfter != webTitleBefore { return "title_changed" }
+        return nil
+    }
+
+    /// True when a pointer step targets a graphical/canvas/3D surface that qualifies for
+    /// targeted masked luma pixel-diff confirmation when AX attributes do not change.
+    static func usesTargetedPixelDiff(
+        verb: String,
+        axRole: String?,
+        role: String?,
+        readable: Bool,
+        inMenu: Bool,
+        bundle: String
+    ) -> Bool {
+        if verb == "stroke" { return true }
+        if inMenu { return false }
+        if verb == "click_at" {
+            return isNonAXCanvas(axRole: axRole, role: role, readable: readable, inMenu: inMenu)
+        }
+        if verb == "drag" {
+            if axRole == "AXSlider" || role == "slider" { return false }
+            if bundle == "com.apple.Chess" { return true }
+            if isNonAXCanvas(axRole: axRole, role: role, readable: readable, inMenu: inMenu) { return true }
+            return ["AXGroup", "AXImage", "AXUnknown", "AXLayoutArea"].contains(axRole ?? "")
+        }
+        return false
+    }
+
     /// Snapshot of interactive controls and toolbars in a window, used to confirm menu commands
     /// that reveal in-window UI (such as Edit > Find > Find and Replace… or View > Show Markup Toolbar).
     /// Returns `nil` when the walk is capped or unreadable so partial reads never falsely confirm.

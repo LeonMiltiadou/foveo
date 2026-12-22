@@ -83,7 +83,7 @@ extension HandsMacExecutor {
         let approvedReceivers = command["receivers"] as? [String]
         if strict {
             guard let approvedReceivers, approvedReceivers.count == steps.count, !approvedReceivers.contains(""),
-                  steps.allSatisfy({ ["wait", "assert", "fill", "press", "toggle"].contains($0.string("do")) }),
+                  steps.allSatisfy({ ["wait", "assert", "fill", "press", "toggle", "menu"].contains($0.string("do")) }),
                   command["binding"] != nil, !Self.startsUnbound(plan) else {
                 return finish("denied", "background_unavailable")
             }
@@ -201,6 +201,10 @@ extension HandsMacExecutor {
         if liveInput, !tapOn { Log.app.notice("hands.tap.unavailable") }
         let initialInput = gate.inputStamp
         let initialWindow = captureOrigin()
+        let planOrigin = strict ? nil : capturePlanOrigin()
+        let foregroundWitness = strict ? captureForegroundWitness() : nil
+        let strictReadOnly = steps.allSatisfy { ["wait", "assert"].contains($0.string("do")) }
+        var planStoleFocus = false
         var attemptedSwitch = false
         let firstAction = steps.firstIndex { !["wait", "assert"].contains($0.string("do")) }
         var handback = false
@@ -213,19 +217,48 @@ extension HandsMacExecutor {
         }
         defer { takeover.stop() }
 
+        func strictForegroundOK(for boundWindow: Bound?) -> Bool {
+            guard let witness = foregroundWitness else { return false }
+            let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            guard let boundWindow else { return frontPID == witness.pid }
+            // In-process lab harness shares `getpid()` across test windows: verify exact ReturnWindow there.
+            if witness.pid == boundWindow.pid {
+                guard let initialWindow else { return false }
+                return (!initialWindow.same(as: ReturnWindow(boundWindow)) || strictReadOnly) && isFront(initialWindow)
+            }
+            return Self.witnessIntact(
+                witness: witness,
+                frontmostPID: frontPID,
+                boundPID: boundWindow.pid,
+                allowSamePID: strictReadOnly
+            )
+        }
+
+        var bound: Bound?
+
         func complete(_ reply: JSONObject) -> JSONObject {
             if strict {
                 var out = reply
-                let unchanged = initialWindow.map(isFront) == true
+                let unchanged = strictForegroundOK(for: bound)
                 out["returned"] = unchanged
                 if unchanged { out["return_reason"] = nil }
                 else { out["return_reason"] = "The foreground changed. Foveo left it alone." }
                 return out
             }
-            return finishFocus(reply, handback: handback, initialPauses: initialPauses, initialInput: initialInput)
+            let effectiveOrigin = planOrigin.flatMap { origin in
+                (bound != nil && origin.pid == bound?.pid && !planStoleFocus) ? nil : origin
+            }
+            let actuallyStole = planStoleFocus || (effectiveOrigin.map { !planOriginIsFront($0) } == true)
+            return finishFocus(
+                reply,
+                handback: handback,
+                initialPauses: initialPauses,
+                initialInput: initialInput,
+                planOrigin: effectiveOrigin,
+                stoleFocus: actuallyStole
+            )
         }
 
-        var bound: Bound?
         /// Frontmost regular app with 0 open windows (e.g. after `open Chrome` with no windows):
         /// permits app-bound `menu` and window-creation chords (`Meta+n`/`Meta+t`/`Meta+o`).
         var boundApp: (pid: pid_t, app: String, bundle: String)?
@@ -237,6 +270,9 @@ extension HandsMacExecutor {
                 let keyboardOnly = steps.allSatisfy { ["type", "key"].contains($0.string("do")) && $0["target"] == nil }
                 bound = try bind(plan["target"] as? String, bringForward: !strict && !usesPicture, keyboardOnly: keyboardOnly,
                                  allowed: { [gate] in gate.isRunning })
+                if !strict, let b = bound, let origin = planOrigin, origin.pid != b.pid {
+                    planStoleFocus = true
+                }
             }
             catch let failure as Failure {
                 let status = ["foveo_ui", "system_security", "browser_window", "password_manager"].contains(failure.code) ? "denied" : "error"
@@ -257,9 +293,8 @@ extension HandsMacExecutor {
             if window != bound.map({ Int($0.id) }) { return complete(finish("error", "window_changed")) }
         }
         if strict {
-            guard (tapOn || labWindowFocus), let initialWindow, let bound,
-                  (!initialWindow.same(as: ReturnWindow(bound)) || steps.allSatisfy({ ["wait", "assert"].contains($0.string("do")) })),
-                  isFront(initialWindow),
+            guard (tapOn || labWindowFocus), let bound,
+                  strictForegroundOK(for: bound),
                   let previewSteps = try preview(plan, routes: true)["steps"] as? [JSONObject],
                   previewSteps.map({ $0.string("receiver_id") }) == approvedReceivers else {
                 return complete(finish("denied", "background_unavailable"))
@@ -558,7 +593,7 @@ extension HandsMacExecutor {
             var name: String?
             var refNow: String?
             if verb == "menu", let bound {
-                if liveInput, NSWorkspace.shared.frontmostApplication?.processIdentifier != bound.pid {
+                if !strict, liveInput, NSWorkspace.shared.frontmostApplication?.processIdentifier != bound.pid {
                     let failure = focusFailure(bound, "app_not_frontmost: \(bound.app) must be frontmost before running a menu command.")
                     results[index] = ["i": n, "status": "failed", "reason": "focus_elsewhere"]
                     stop = ("stopped", "focus_elsewhere", failure.detail, [])
@@ -648,7 +683,7 @@ extension HandsMacExecutor {
                     name = control
                 }
             }
-            if let bound, verb == "key" || verb == "type" || verb == "menu" {
+            if !strict, let bound, verb == "key" || verb == "type" || verb == "menu" {
                 gate.backgroundWork(in: nil)
                 if gate.recentInput, gate.pauseByYou(.key) { continue }
                 guard gate.isRunning else { continue }
@@ -827,7 +862,7 @@ extension HandsMacExecutor {
 
             // A scroll over what this step acts in is the person taking over; one in another app is not.
             let method = bound.map { delivery(step, node: node, in: $0) } ?? .foreground
-            if strict, method.receiver.isEmpty || approvedReceivers?[index] != method.receiver || initialWindow.map(isFront) != true {
+            if strict, method.receiver.isEmpty || approvedReceivers?[index] != method.receiver || !strictForegroundOK(for: bound) {
                 stop = ("stopped", "background_unavailable", nil, [])
                 break
             }
@@ -905,7 +940,7 @@ extension HandsMacExecutor {
             let checkApproval: () -> Outcome? = { [gate, bound] in
                 guard ProcessInfo.processInfo.systemUptime < expires else { return Outcome(status: "not_run", stop: "timeout") }
                 if strict {
-                    guard let bound, initialWindow.map(self.isFront) == true, gate.isRunning,
+                    guard let bound, strictForegroundOK(for: bound), gate.isRunning,
                           self.delivery(step, node: node, in: bound).receiver == method.receiver else {
                         return Outcome(status: "not_run", stop: "background_unavailable")
                     }
@@ -1022,6 +1057,7 @@ extension HandsMacExecutor {
                     outcome = Outcome(status: "not_run", stop: "background_unavailable")
                 }
             } else if verb == "open" {
+                planStoleFocus = true
                 let opened = open(step, app: step["app"] != nil ? opening : nil, checkApproval: checkApproval)
                 outcome = opened.outcome
                 rebound = opened.window
@@ -1144,7 +1180,11 @@ extension HandsMacExecutor {
             }
             gate.acting.value = 0
             gate.pointerInFlight.value = 0
-            if strict, initialWindow.map(isFront) != true {
+            if strict, !strictForegroundOK(for: bound) {
+                if let witness = foregroundWitness, let current = bound,
+                   witness.pid != current.pid, gate.isRunning, !gate.recentInput {
+                    restoreForegroundWitness(witness)
+                }
                 outcome = Outcome(status: "failed", effect: "unverified", stop: "foreground_changed")
             }
             // A check or a wait acts on nothing: one a Pause cut short runs again from the start once the plan
@@ -1499,15 +1539,66 @@ extension HandsMacExecutor {
                     emitStepFinished(planId: planId, step: k, verb: steps[k - 1].string("do"), entry: results[k - 1])
                 }
             }
+            // Mid-plan sheet/panel unwind: when a step dismisses Go to Folder (`panel.location`)
+            // or an attached sheet, unwind immediately so the next step targets the parent cleanly.
+            if var current = bound {
+                var updated = false
+                if let panel = current.panel {
+                    let unwound = Self.onOwner(current.pid) { panel.unwound(in: current) }
+                    if unwound.location == nil, panel.location != nil {
+                        current.panel = unwound
+                        updated = true
+                    } else if Self.onOwner(current.pid, { unwound.dismissed(current) }) {
+                        current.panel = nil
+                        updated = true
+                    }
+                }
+                if let attached = current.attachedSheet {
+                    let unwound = Self.onOwner(current.pid) { attached.unwound(in: current) }
+                    let changed: Bool = {
+                        guard let unwound else { return true }
+                        return unwound.windowID != attached.windowID || !CFEqual(unwound.sheet, attached.sheet)
+                    }()
+                    if changed {
+                        current.attachedSheet = unwound
+                        updated = true
+                    }
+                }
+                if updated { bound = current }
+            }
             if strict && unverified.contains(n) {
                 stop = ("unconfirmed", "effect_unconfirmed", nil, [])
                 break
             }
             let openedSheetOnPurpose = outcome.evidence == "sheet_opened" && n == steps.count
             if step["expect"] == nil, rebound == nil, !openedSheetOnPurpose, let bound, modalCount(bound) > sheetsBefore {
-                stop = ("stopped", "dialog", nil, [])
-                cursor += 1
-                break
+                let unexpectedModal: Bool = Self.onOwner(bound.pid) {
+                    // Genuine attached sheets or modal/system dialogs always trigger `dialog`;
+                    // inline non-modal popovers or owned formula editors (e.g. Numbers `=`) do not.
+                    if !HandsWindows.sheetElements(of: bound.window).isEmpty { return true }
+                    let app = AXUIElementCreateApplication(bound.pid)
+                    HandsAX.setTimeout(app)
+                    let windows = HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+                    let hasTrueModal = windows.contains { win in
+                        guard !CFEqual(win, bound.window) else { return false }
+                        let subrole = HandsAX.string(win, kAXSubroleAttribute) ?? ""
+                        let isModal = HandsAX.attribute(win, kAXModalAttribute) as? Bool == true
+                        return isModal || subrole == "AXSystemDialog"
+                    }
+                    if hasTrueModal { return true }
+                    if let childFocus = outcome.focus,
+                       HandsWindows.isInsideOwnedChild(childFocus, of: bound, allowUnobservedSheets: false) {
+                        return false
+                    }
+                    return !HandsWindows.ownedChildren(of: bound).contains {
+                        $0.kind == .popover || $0.kind == .floatingPanel
+                    }
+                }
+                if unexpectedModal {
+                    stop = ("stopped", "dialog", nil, [])
+                    cursor += 1
+                    break
+                }
             }
             cursor += 1
         }

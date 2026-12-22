@@ -2,20 +2,46 @@ import AppKit
 import ApplicationServices
 
 extension HandsMacExecutor {
-    /// The app's floating palettes on this Space, by Accessibility. Never Foveo's own pill: in Foveo's own
-    /// sample window only the windows Hands may drive count.
+    /// The app's floating palettes and owned non-standard child panels/popovers on this Space,
+    /// by Accessibility (e.g. Numbers' formula box & Chart picker). Never sibling standard windows
+    /// and never Foveo's own pill.
     func palettesNow(_ bound: Bound) -> [(id: CGWindowID, element: AXUIElement, title: String)] {
         let app = AXUIElementCreateApplication(bound.pid)
         HandsAX.setTimeout(app)
-        // Only palettes on screen now: a board's tools the app keeps after going back to its gallery are
-        // not there to use.
-        let shown = Set(HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
-            .compactMap { ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) })
-        return (HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).compactMap { window in
-            guard let id = HandsAX.windowID(window), id != bound.id, shown.contains(id), bound.pid != getpid() || HandsGuard.isOwnAllowed(id),
-                  HandsWindows.paletteSubroles.contains(HandsAX.string(window, kAXSubroleAttribute) ?? "") else { return nil }
-            return (id, window, HandsAX.string(window, kAXTitleAttribute) ?? "")
+        let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        let shown = Set(rows.compactMap { ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) })
+        var out = [(id: CGWindowID, element: AXUIElement, title: String)]()
+        var seenElements = [AXUIElement]()
+        var seenIDs = Set<CGWindowID>([bound.id])
+
+        func appendIfNew(id: CGWindowID, element: AXUIElement, title: String) {
+            if id != 0, seenIDs.contains(id) { return }
+            if seenElements.contains(where: { CFEqual($0, element) }) { return }
+            if id != 0 { seenIDs.insert(id) }
+            seenElements.append(element)
+            out.append((id, element, title))
         }
+
+        for window in HandsAX.attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
+            guard let id = HandsAX.windowID(window), id != bound.id, shown.contains(id),
+                  bound.pid != getpid() || HandsGuard.isOwnAllowed(id),
+                  HandsWindows.paletteSubroles.contains(HandsAX.string(window, kAXSubroleAttribute) ?? "") else { continue }
+            appendIfNew(id: id, element: window, title: HandsAX.string(window, kAXTitleAttribute) ?? "")
+        }
+
+        for child in HandsWindows.ownedChildren(of: bound, rows: rows) {
+            guard child.kind == .popover || child.kind == .floatingPanel,
+                  child.pid == bound.pid,
+                  let element = child.element,
+                  child.subrole != "AXStandardWindow" else { continue }
+            if let id = child.id {
+                guard id != bound.id, bound.pid != getpid() || HandsGuard.isOwnAllowed(id) else { continue }
+                if child.kind == .floatingPanel, !shown.contains(id) { continue }
+            }
+            let title = HandsAX.string(element, kAXTitleAttribute) ?? ""
+            appendIfNew(id: child.id ?? 0, element: element, title: title)
+        }
+        return out
     }
 
     /// Record every visible candidate before dispatch, including ones whose

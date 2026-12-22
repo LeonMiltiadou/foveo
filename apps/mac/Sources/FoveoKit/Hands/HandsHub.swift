@@ -595,6 +595,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 var now: JSONObject = ["state": state]
                 if let started = input["started_at"] { now["started_at"] = started }
                 if let windows = input["agent_windows"] { now["agent_windows"] = windows }
+                if let opened = input["opened_windows"] as? [JSONObject], !opened.isEmpty { now["opened_windows"] = opened }
+                if let secure = input["secure_input"] as? JSONObject { now["secure_input"] = secure }
                 session = now
             }
             // The person's End in the bar: whatever runs stops there, and new work waits for them.
@@ -731,8 +733,18 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         // The person's End holds: nothing wakes the bar until it lifts.
         guard policy.enabled, !endingSession, cooldownLeftMs() == 0 else { return }
         for ex in macExecutors {
-            send(ex, withAgent(["id": Self.newId("c"), "kind": "session", "op": "touch"], ex), timeoutMs: sessionTouchMs) { result in
-                if case .success(let now) = result, now["person_busy"] as? Bool == true { ex.busyUntil = Date().addingTimeInterval(2) }
+            send(ex, withAgent(["id": Self.newId("c"), "kind": "session", "op": "touch"], ex), timeoutMs: sessionTouchMs) { [weak self] result in
+                if case .success(let now) = result {
+                    if now["person_busy"] as? Bool == true { ex.busyUntil = Date().addingTimeInterval(2) }
+                    if let state = now["state"] as? String {
+                        var updated: JSONObject = ["state": state]
+                        if let started = now["started_at"] { updated["started_at"] = started }
+                        if let windows = now["agent_windows"] { updated["agent_windows"] = windows }
+                        if let opened = now["opened_windows"] as? [JSONObject], !opened.isEmpty { updated["opened_windows"] = opened }
+                        if let secure = now["secure_input"] as? JSONObject { updated["secure_input"] = secure }
+                        self?.session = updated
+                    }
+                }
             }
         }
     }
@@ -890,6 +902,13 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     /// The session bar as hands_status reports it: off while no Mac executor is there.
     private func sessionView() -> JSONObject {
         var out = macExecutors.isEmpty ? ["state": "off"] : (session ?? ["state": "off"])
+        if let mac = macExecutors.compactMap({ $0.local as? HandsMacExecutor }).first {
+            let opened = mac.openedWindowsSummary()
+            if !opened.isEmpty { out["opened_windows"] = opened }
+            else { out.removeValue(forKey: "opened_windows") }
+            if let secure = mac.secureInputStatusSummary() { out["secure_input"] = secure }
+            else { out.removeValue(forKey: "secure_input") }
+        }
         let left = cooldownLeftMs()
         if left > 0 {
             out["ended_by_person"] = true
@@ -959,9 +978,36 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         return responseView(plan)
     }
 
+    /// 3-tier outcome flags matching Node `planOutcomeFlags` byte-for-byte:
+    /// - `done`: `ok: true, verified: true, dispatched: true, needs_check: false`
+    /// - `unconfirmed`: `ok: true, verified: false, dispatched: true, needs_check: true`
+    /// - `stopped`/`stopped_by_user`/`denied`/`error`: `ok: false, verified: false`
+    static func outcomeFlags(status: String, steps: [JSONObject]) -> (ok: Bool, verified: Bool, dispatched: Bool, needsCheck: Bool) {
+        let ok = !Self.terminal.contains(status) || ["done", "previewed", "unconfirmed"].contains(status)
+        let verified = status == "done"
+        let dispatched: Bool
+        if status == "done" || status == "unconfirmed" {
+            dispatched = true
+        } else if status == "previewed" {
+            dispatched = false
+        } else {
+            dispatched = steps.contains { $0.string("status") != "not_run" }
+        }
+        let needsCheck = status == "unconfirmed"
+            || (["stopped", "stopped_by_user", "error"].contains(status)
+                && steps.contains {
+                    $0.string("status") == "unknown" || ["sent", "unverified"].contains($0.string("effect"))
+                })
+        return (ok, verified, dispatched, needsCheck)
+    }
+
     private func responseView(_ plan: Plan) -> JSONObject {
         var body = view(plan)
-        body["ok"] = !Self.terminal.contains(plan.status) || ["done", "previewed"].contains(plan.status)
+        let flags = Self.outcomeFlags(status: plan.status, steps: plan.steps)
+        body["ok"] = flags.ok
+        body["verified"] = flags.verified
+        body["dispatched"] = flags.dispatched
+        body["needs_check"] = flags.needsCheck
         if let proof = lastProof, proof.id == plan.planId {
             body.merge(proof.fields) { value, _ in value }
         }
@@ -1003,7 +1049,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     else if plan.binding?.string("surface") == "browser" {
                         permitted = ["fill", "type", "select", "press", "toggle"].contains(verb) ? "dom" : nil
                     } else if verb == "fill" { permitted = "ax_value" }
-                    else { permitted = ["press", "toggle"].contains(verb) ? "ax_action" : nil }
+                    else { permitted = ["press", "toggle", "menu"].contains(verb) ? "ax_action" : nil }
                     if strict, plan.receivers == nil || permitted == nil || resolved?.string("route") != permitted || receivers[index].isEmpty {
                         entry["tier"] = "blocked"
                         entry["reason"] = "background_unavailable"
@@ -1079,6 +1125,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if plan.status == "error", plan.reason == "plan_hash_mismatch" {
             var body = view(plan)
             body["ok"] = false
+            body["verified"] = false
+            body["dispatched"] = false
+            body["needs_check"] = false
             body["error"] = "plan_hash_mismatch"
             body["expected_plan_hash"] = plan.expectedPlanHash ?? NSNull()
             return (409, body)

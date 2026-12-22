@@ -12,6 +12,7 @@
 #   FOVEO_TART_SSH_KEY    Path to SSH private key for VM access (optional)
 #   FOVEO_TART_CLONE      Disposable clone name (default: foveo-eval-<timestamp>-<pid>)
 #   FOVEO_TART_MODE       gauntlet | clips | both (default: both)
+#   FOVEO_TART_SUITE      core | dec22 | all (default: all)
 #   FOVEO_TART_OUT        Local output directory for scorecards & clips (default: ./test-results/mac-eval-<ts>)
 #   FOVEO_TART_HEADLESS   1 to pass --no-graphics to tart run (default: 0 for HUD screen recordings)
 #   FOVEO_TART_VNC_CLIPS  auto | 1 | 0 host-side Tart --vnc-experimental clip recording (default: auto)
@@ -31,6 +32,7 @@ SSH_KEY="${FOVEO_TART_SSH_KEY:-}"
 STAMP="$(date -u +%Y%m%d-%H%M%S)"
 CLONE_VM="${FOVEO_TART_CLONE:-foveo-eval-${STAMP}-$$}"
 MODE="${FOVEO_TART_MODE:-both}"
+SUITE="${FOVEO_TART_SUITE:-all}"
 OUT_DIR="${FOVEO_TART_OUT:-${REPO_ROOT}/test-results/mac-eval-${STAMP}}"
 HEADLESS="${FOVEO_TART_HEADLESS:-0}"
 VNC_CLIPS="${FOVEO_TART_VNC_CLIPS:-auto}"
@@ -49,6 +51,7 @@ Options:
   --base <name>         Tart base VM image (default: $FOVEO_TART_BASE or foveo-test-base)
   --user <name>         VM SSH user (default: $FOVEO_TART_USER or admin)
   --mode <mode>         gauntlet | clips | both (default: both)
+  --suite <suite>       core (10) | dec22 (7) | all (17) Mac gauntlet tasks (default: all)
   --out <dir>           Output directory for scorecards and clips
   --headless            Boot VM with --no-graphics (no video display; disables VNC clips)
   --vnc-clips           Record 5s clips host-side via Tart --vnc-experimental (bypasses guest SSH TCC)
@@ -68,6 +71,7 @@ while [[ $# -gt 0 ]]; do
     --base) BASE_VM="$2"; shift 2 ;;
     --user) VM_USER="$2"; shift 2 ;;
     --mode) MODE="$2"; shift 2 ;;
+    --suite) SUITE="$2"; shift 2 ;;
     --out) OUT_DIR="$2"; shift 2 ;;
     --headless) HEADLESS=1; shift ;;
     --vnc-clips) VNC_CLIPS=1; shift ;;
@@ -86,6 +90,11 @@ done
 case "$MODE" in
   gauntlet|clips|both) ;;
   *) echo "Invalid --mode '$MODE' (expected gauntlet, clips, or both)" >&2; exit 2 ;;
+esac
+
+case "$SUITE" in
+  core|dec22|all) ;;
+  *) echo "Invalid --suite '$SUITE' (expected core, dec22, or all)" >&2; exit 2 ;;
 esac
 
 case "$VNC_CLIPS" in
@@ -134,6 +143,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
   vm_user:       $VM_USER
   ssh_auth:      $AUTH_MODE
   mode:          $MODE
+  suite:         $SUITE
   headless:      $HEADLESS
   vnc_clips:     $VNC_CLIPS (boot --vnc-experimental: $USE_VNC_BOOT)
   clip_seconds:  $CLIP_SECONDS
@@ -479,10 +489,10 @@ RUN_STATUS=0
 echo "==> Running Mac verification mode '$MODE' inside '$CLONE_VM' (app launched: $APP_LAUNCHED)..."
 if [[ "$MODE" == "gauntlet" || "$MODE" == "both" ]]; then
   if [[ -n "$AGENT_CMD" ]]; then
-    vm_ssh "export PATH='${VM_NODE_DIR}':\"\$PATH\"; cd '$REMOTE_DIR' && FOVEO_MAC_EVAL_OUT='$REMOTE_DIR/out' FOVEO_EVAL_HELPER_BIN='$REMOTE_DIR/apps/mac/.build/release/foveo-eval-helper' $AGENT_CMD" || RUN_STATUS=$?
+    vm_ssh "export PATH='${VM_NODE_DIR}':\"\$PATH\"; cd '$REMOTE_DIR' && FOVEO_MAC_EVAL_SUITE='$SUITE' FOVEO_MAC_EVAL_OUT='$REMOTE_DIR/out' FOVEO_EVAL_HELPER_BIN='$REMOTE_DIR/apps/mac/.build/release/foveo-eval-helper' $AGENT_CMD" || RUN_STATUS=$?
   else
-    echo "    No --agent-cmd supplied; running Mac gauntlet schema & environment preflight inside VM..."
-    vm_ssh "export PATH='${VM_NODE_DIR}':\"\$PATH\"; cd '$REMOTE_DIR' && node tests/eval/mac/verify-schema.mjs" || RUN_STATUS=$?
+    echo "    No --agent-cmd supplied; running Mac gauntlet schema & environment preflight inside VM (suite: $SUITE)..."
+    vm_ssh "export PATH='${VM_NODE_DIR}':\"\$PATH\"; cd '$REMOTE_DIR' && node tests/eval/mac/verify-schema.mjs --suite '$SUITE'" || RUN_STATUS=$?
   fi
 fi
 

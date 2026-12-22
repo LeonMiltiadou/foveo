@@ -365,11 +365,11 @@ export type StepStatus = "ok" | "failed" | "unknown" | "not_run";
 /** confirmed means Foveo read the requested state or observed a change. A checkbox or dropdown may already match. A browser press can also coincide with an unrelated page change. Check evidence or verify the outcome directly before claiming a specific change. unverified: an action was attempted but its intended effect is unproven. sent: real pointer or key input was posted without proof of the requested outcome, so check it with a look (an image for canvases). noop: nothing changed and the step needed a change. removed_text: the step shrank text or removed an element it did not target, so the plan stopped. */
 export type Effect = "confirmed" | "unverified" | "sent" | "noop" | "removed_text";
 
-/** Limit of a step's evidence. editor_only verifies only the value in an editor, never a committed rename or submission. component_only means a part of a composite field cannot verify the whole value. dispatch_only means a shortcut was sent without checking persistence. focus_moved means input was sent and then focus moved. Inspect the result before continuing. Never replay an uncertain edit. */
-export type Verification = "editor_only" | "component_only" | "dispatch_only" | "focus_moved";
+/** Limit of a step's evidence. editor_only verifies only the value in an editor, never a committed rename or submission. component_only means a part of a composite field cannot verify the whole value. dispatch_only means a shortcut was sent without checking persistence. focus_moved means input was sent and then focus moved. sheet_dismissed means a Save or dialog sheet dismissed cleanly without error alerts. Inspect the result before continuing. Never replay an uncertain edit. */
+export type Verification = "editor_only" | "component_only" | "dispatch_only" | "focus_moved" | "sheet_dismissed";
 
-/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. tab_opened and tab_closed confirm a selected tab was added or removed in the same browser window. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text changed, without proof of an edit. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction. receiver_changed: the bound control or its linked output changed. expect_matched: the requested check became true after dispatch. clipboard_changed: the pasteboard change counter incremented after a copy or cut shortcut (clipboard contents are never read). */
-export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "tab_opened" | "tab_closed" | "sheet_opened" | "menu_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "display_changed" | "target_visible" | "scroll_changed" | "receiver_changed" | "expect_matched" | "clipboard_changed";
+/** What Foveo read that confirms a step. A pointer step is confirmed only by a change tied to the element it hit or the path it drew: a menu closing, or focus moving because Foveo brought the app forward, never counts. tab_opened and tab_closed confirm a selected tab was added or removed in the same browser window. window_closed: the step closed its own window (a close shortcut or the Close button) and it went away cleanly. sheet_closed: an attached sheet dismissed cleanly without error alerts. document_saved: a document save sheet or command cleared dirty state or updated the saved document reference. navigation_changed: a browser or document URL changed after a press or submit. selection_changed: the selection or insertion point changed, or select_text read back the selected range. display_changed: static text or targeted canvas pixels changed. target_visible: a named scroll verified the item inside its viewport. scroll_changed: the requested viewport moved in the requested direction. receiver_changed: the bound control or its linked output changed. expect_matched: the requested check became true after dispatch. clipboard_changed: the pasteboard change counter incremented after a copy or cut shortcut (clipboard contents are never read). */
+export type Evidence = "value_changed" | "focus_changed" | "title_changed" | "window_opened" | "tab_opened" | "tab_closed" | "sheet_opened" | "sheet_closed" | "document_saved" | "navigation_changed" | "menu_opened" | "element_created_in_path" | "element_gone" | "checked_changed" | "window_closed" | "selection_changed" | "display_changed" | "target_visible" | "scroll_changed" | "receiver_changed" | "expect_matched" | "clipboard_changed";
 
 /** What a pointer step landed on, read just before it pressed. */
 export type Hit = {
@@ -390,8 +390,8 @@ export type EventKind = "plan.received" | "plan.previewed" | "decision.needed" |
 /** What the session bar shows. off: no session. looking: a look or preview. thinking: between commands. idle: quiet for 90 seconds (a dot). acting: a step runs. asking: the bar asks the person. paused: the person or the agent paused. ended: the session just ended. */
 export type SessionState = "off" | "looking" | "thinking" | "idle" | "acting" | "asking" | "paused" | "ended";
 
-/** What happens to the windows a session opened when it ends: leave them, or hide them. */
-export type Tidy = "leave" | "hide";
+/** What happens to the windows a session opened when it ends: leave them, hide them, or close clean ones (unsaved documents, windows with sheets, and borrowed windows are never closed). */
+export type Tidy = "leave" | "hide" | "close_opened";
 
 /** Who a Mac window belongs to in this session. launched: its app was not running before the session opened it. opened: the session opened it in an app already running. borrowed: it was there before (the person's own), so Foveo never tucks it away or closes it. */
 export type AgentOrigin = "opened" | "launched" | "borrowed" | null;
@@ -555,6 +555,8 @@ export type OpenStep = {
   do: "open";
   url?: string;
   app?: string;
+  /** Mac only. When an app only has windows on another desktop and macOS did not switch Spaces, open a fresh window on the current desktop. */
+  new_window?: boolean;
   expect?: Expect;
 };
 
@@ -756,6 +758,8 @@ export type ControlTarget = {
   active?: boolean;
   /** false: on another Space, minimized or hidden. macOS lets Accessibility reach only the active Space, so Foveo activates the app to switch there before acting, or stops if macOS keeps it there. A window Foveo tucked away (parked) comes back when a plan names it */
   on_screen?: boolean;
+  /** When on_screen is false, whether the window is minimized or on another macOS Space. */
+  off_screen_reason?: "minimized" | "other_space";
   agent?: AgentOrigin;
   parked?: Parked;
   /** Mac window width in points. Scale normalized points by it so circles stay round */
@@ -953,6 +957,43 @@ export type SessionCommand = {
 
 export type ExecutorCommand = LookCommand | PreviewCommand | RunCommand | StopCommand | DecideCommand | SessionCommand;
 
+/** Active macOS Secure Event Input owner when a password field is focused. */
+export type SecureInputInfo = {
+  active: boolean;
+  app?: string;
+  pid?: number;
+  bundle?: string;
+  inferred?: boolean;
+};
+
+/** A Mac window opened or launched by this Hands session. */
+export type OpenedWindow = {
+  id: TargetId;
+  pid?: number;
+  bundle?: string;
+  app?: string;
+  title?: string;
+  origin: "opened" | "launched";
+  dirty?: boolean;
+};
+
+/** A clean session-opened window closed by tidy: close_opened. */
+export type ClosedWindow = {
+  id: TargetId;
+  app?: string;
+  title?: string;
+  origin: "opened" | "launched";
+  terminated_app?: boolean;
+};
+
+/** A session-opened window preserved by tidy: close_opened because closing it could lose work. */
+export type SkippedUnsavedWindow = {
+  id: TargetId;
+  app?: string;
+  title?: string;
+  reason: "unsaved_changes" | "sheet_open" | "close_unavailable";
+};
+
 export type SessionResult = {
   person_busy?: boolean;
   state: SessionState;
@@ -960,6 +1001,13 @@ export type SessionResult = {
   agent_windows?: number;
   /** Windows of the session the end tucked away */
   hidden?: number;
+  /** Clean session-opened windows closed by tidy: close_opened */
+  closed?: ClosedWindow[];
+  /** Session-opened windows skipped by tidy: close_opened due to unsaved changes, open sheets, or unavailable close controls */
+  skipped_unsaved?: SkippedUnsavedWindow[];
+  /** Windows currently opened or launched by this session */
+  opened_windows?: OpenedWindow[];
+  secure_input?: SecureInputInfo;
   /** Why the original Mac window could not be confirmed at session end */
   return_reason?: string;
   /** True only if the exact window active before Mac work is frontmost at session end */
@@ -1009,6 +1057,8 @@ export type ExecutorEvent = {
   state?: SessionState;
   started_at?: string;
   agent_windows?: number;
+  opened_windows?: OpenedWindow[];
+  secure_input?: SecureInputInfo;
   by?: "person" | "agent" | "idle" | "hands_off";
   window?: number;
   how?: "hidden" | "minimized" | "space" | "shown";
