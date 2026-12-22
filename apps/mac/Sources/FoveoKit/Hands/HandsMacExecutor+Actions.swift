@@ -37,9 +37,15 @@ extension HandsMacExecutor {
                 return Outcome(status: "failed", stop: "dialog")
             }
         }
+        if let attached = bound.attachedSheet, verb != "wait", verb != "assert" {
+            guard keyboardWindow(bound), !gate.recentInput, gate.isRunning else { return focusFailure(bound) }
+            if let node, !attached.owns(node.element, in: bound) {
+                return Outcome(status: "failed", stop: "dialog")
+            }
+        }
         if let node, ["fill", "focus", "select_text"].contains(verb) {
             guard owns(node.element, in: bound) else { return focusFailure(bound) }
-            if bound.panel == nil, !HandsWindows.sheetElements(of: bound.window).isEmpty { return Outcome(status: "failed", stop: "dialog") }
+            if bound.panel == nil, bound.attachedSheet == nil, !HandsWindows.sheetElements(of: bound.window).isEmpty { return Outcome(status: "failed", stop: "dialog") }
         }
         func revealForAction(_ node: HandsNode) -> Outcome? {
             let shown = reveal(node, in: bound, settle: settle, quiet: settleTime)
@@ -70,6 +76,7 @@ extension HandsMacExecutor {
             // Read-only counter check (never reads or writes pasteboard contents).
             let pasteboardBefore = isCopyMenu ? NSPasteboard.general.changeCount : nil
             let menuBefore = HandsObserved.read(pid: bound.pid, window: bound.window)
+            let markBefore = HandsAX.string(current.element, "AXMenuItemMarkChar") ?? ""
             let result = AXUIElementPerformAction(current.element, kAXPressAction as CFString)
             settle.wait(quiet: settleTime)
             guard result == .success else {
@@ -85,7 +92,33 @@ extension HandsMacExecutor {
                 return Outcome(effect: "confirmed", evidence: "clipboard_changed")
             }
             let menuAfter = HandsObserved.read(pid: bound.pid, window: bound.window)
-            return Outcome.read(HandsObserved.menuEvidence(before: menuBefore, after: menuAfter), otherwise: "sent")
+            if let evidence = HandsObserved.menuEvidence(before: menuBefore, after: menuAfter) {
+                return Outcome(effect: "confirmed", evidence: evidence)
+            }
+            if let path = step["path"] as? [String], path.count >= 2 {
+                let parentPath = Array(path.dropLast())
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.45
+                while gate.isRunning && keyboardWindow(bound) {
+                    if case .success = HandsApplicationMenu.choices(pid: bound.pid, path: parentPath) {
+                        let status: String
+                        let markAfter: String?
+                        switch HandsApplicationMenu.item(pid: bound.pid, step: step) {
+                        case .success(let item):
+                            status = "ok"
+                            markAfter = HandsAX.string(item.element, "AXMenuItemMarkChar") ?? ""
+                        case .failure(let failure):
+                            status = failure.code
+                            markAfter = nil
+                        }
+                        if let evidence = HandsObserved.menuItemEvidence(markBefore: markBefore, markAfter: markAfter, itemStatus: status, parentValid: true) {
+                            return Outcome(effect: "confirmed", evidence: evidence)
+                        }
+                    }
+                    guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+                    settle.wait(quiet: 0.03, cap: 0.05)
+                }
+            }
+            return Outcome(effect: "sent")
         case "press":
             guard var node else { return Outcome(status: "failed", stop: "not_found") }
             if node.role == "radio" {
@@ -177,6 +210,7 @@ extension HandsMacExecutor {
                 }
                 let status = linkedStatus()
                 let prior = status.flatMap { HandsAX.node($0)?.valueText }
+                let calcDisplayBefore = !web && bound.bundle == "com.apple.calculator" ? HandsCalculator.displaySnapshot(in: bound.window) : nil
                 let sheets = HandsWindows.sheetElements(of: bound.window)
                 let hit = !web || pageHit(node, bound: bound, system: false)
                 let input = gate.inputStamp
@@ -221,6 +255,10 @@ extension HandsMacExecutor {
                 func readReceiver() -> String? {
                     if HandsAX.isGone(bound.window) || (!web && HandsAX.isGone(node.element)) { return "element_gone" }
                     if let direct = control?.change(on: node.element) { return direct }
+                    if let calcDisplayBefore, let calcDisplayAfter = HandsCalculator.displaySnapshot(in: bound.window),
+                       calcDisplayAfter != calcDisplayBefore {
+                        return "display_changed"
+                    }
                     if let status, let prior, let current = linkedStatus(), CFEqual(status, current),
                        let next = HandsAX.node(current)?.valueText, !next.isEmpty {
                         let busy = next.range(of: busyPattern, options: [.regularExpression, .caseInsensitive]) != nil
@@ -326,6 +364,8 @@ extension HandsMacExecutor {
             let modalsBeforeKey = modalCount(bound)
             let isFinderOpen = bound.bundle == "com.apple.finder" && chord == HandsRules.chord("Meta+ArrowDown")
             let isFinderGoTo = bound.bundle == "com.apple.finder" && bound.panel == nil && chord == SavePanel.goToFolder
+            let isSaveKey = chord == HandsRules.chord("Meta+s")
+            let saveBefore = isSaveKey ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil
             let addressBefore = (toolbarReturn || isFinderOpen) ? Self.documentAddress(of: bound) : ""
             if HandsKeys.split(key).base == "Enter", destination.row != Self.selectedRow(focusedBefore) {
                 return focusFailure(bound, "The selected item changed before Return.")
@@ -479,6 +519,10 @@ extension HandsMacExecutor {
                 moved.verification = "focus_moved"
                 return moved
             }
+            if let attached = bound.attachedSheet, ["Enter", "Escape"].contains(HandsKeys.split(key).base),
+               attached.dismissed(bound) {
+                return Outcome(effect: "confirmed", evidence: "window_closed")
+            }
             let nextFocus = keyboardFocus(bound)
             if bound.bundle == "com.apple.finder", chord == HandsRules.chord("Meta+2"),
                let nextFocus, let role = HandsAX.string(nextFocus, kAXRoleAttribute),
@@ -490,9 +534,24 @@ extension HandsMacExecutor {
             // A Save can replace the editor or move focus. The key has already gone out.
             // Neither a changed title nor a new responder proves persistence on disk,
             // though opening a Save sheet/dialog is direct observable evidence.
-            let save = HandsRules.chord(key) == HandsRules.chord("Meta+s")
+            let save = isSaveKey
             if save, HandsWindows.sheetElements(of: bound.window).count > sheetsBeforeKey || modalCount(bound) > modalsBeforeKey {
                 return Outcome(effect: "confirmed", evidence: "sheet_opened", focus: focusedBefore)
+            }
+            if save, let saveBefore, !HandsAX.isGone(bound.window),
+               saveBefore.edited == true || saveBefore.editedBadge || saveBefore.documentMtime != nil {
+                let deadline = ProcessInfo.processInfo.systemUptime + 0.45
+                while gate.isRunning, !gate.recentInput {
+                    let saveAfter = HandsObserved.DocumentSaveState.read(window: bound.window)
+                    if let evidence = HandsObserved.DocumentSaveState.confirmedSave(before: saveBefore, after: saveAfter) {
+                        return Outcome(effect: "confirmed", evidence: evidence, focus: nextFocus ?? focusedBefore)
+                    }
+                    if HandsWindows.sheetElements(of: bound.window).count > sheetsBeforeKey || modalCount(bound) > modalsBeforeKey {
+                        return Outcome(effect: "confirmed", evidence: "sheet_opened", focus: focusedBefore)
+                    }
+                    guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+                    settle.wait(quiet: 0.03, cap: 0.05)
+                }
             }
             func movedAfterDispatch() -> Outcome {
                 var moved = focusFailure(bound, "The key was sent before focus moved. Inspect its effect before continuing.")
@@ -520,7 +579,7 @@ extension HandsMacExecutor {
             let fieldGone = HandsKeys.types(key) && before.focusRole == "textbox" && HandsAX.isGone(focusedBefore)
             // The plan's own selection, typed over: the text may shrink by what was selected, less what went in.
             let replaced = mine.flatMap { CFEqual(focusedBefore, $0.element) ? $0.length : nil } ?? 0
-            if HandsObserved.removedText(before: before, after: after, key: key, replacing: replaced) || fieldGone {
+            if HandsObserved.removedText(before: before, after: after, key: key, replacing: replaced, bundle: bound.bundle) || fieldGone {
                 let lost = fieldGone ? "removed the text field it typed in" : "took \((before.valueCount ?? 0) - (after.valueCount ?? 0)) characters out of the text"
                 return Outcome(status: "failed", effect: "removed_text", stop: "removed_text",
                                detail: "\(key) \(lost). Undo may bring it back.", interrupted: !gate.isRunning)
@@ -566,7 +625,7 @@ extension HandsMacExecutor {
             if Self.pagesDocument(step), Self.webBrowsers.contains(bound.bundle) {
                 return scrollPage(down: by != "page_up", bound: bound, settle: settle, quiet: settleTime)
             }
-            return scroll(by, in: node?.element ?? bound.window, settle: settle, quiet: settleTime)
+            return scroll(by, in: node?.element ?? bound.window, bound: bound, settle: settle, quiet: settleTime)
         case "hover":
             guard let node, let frame = node.frame else { return Outcome(status: "failed", stop: "not_found") }
             guard canPost, let move = synthetic.move(to: CGPoint(x: frame.midX, y: frame.midY)) else {

@@ -363,6 +363,9 @@ extension HandsMacExecutor {
             for sheet in HandsAX.attribute(bound.window, "AXSheets") as? [AXUIElement] ?? [] where !overlays.contains(where: { CFEqual($0, sheet) }) {
                 overlays.append(sheet)
             }
+            if let attached = bound.attachedSheet, !overlays.contains(where: { CFEqual($0, attached.sheet) }) {
+                overlays.insert(attached.sheet, at: 0)
+            }
             for overlay in overlays.prefix(4) {
                 guard let node = HandsAX.node(overlay) else { continue }
                 let kind = node.axRole == "AXPopover" ? "popover" : "sheet"

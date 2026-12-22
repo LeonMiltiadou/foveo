@@ -20,6 +20,9 @@ extension HandsMacExecutor {
                Self.onOwner(bound.pid, { previous.attached(bound) && !HandsWindows.sheetElements(of: previous.sheet).isEmpty }) {
                 pendingSheet = previous.sheet
             }
+            if bound.panel == nil && pendingSheet == nil {
+                bound.attachedSheet = Self.onOwner(bound.pid) { AttachedSheet.read(bound) }
+            }
         }
         noteUse(bound, acting: false)
         if previous == nil { report(.looking(app: bound.app, planning: false, agent: agent), during: session) }
@@ -38,13 +41,18 @@ extension HandsMacExecutor {
         let result: Outline
         if let path = input["menu_path"] as? [String] {
             guard scope == nil, input["find"] == nil, !pictureOnly else { throw Failure(code: "invalid_input") }
+            let frontApp = NSWorkspace.shared.frontmostApplication
             let items = try Self.onOwner(bound.pid) { () -> HandsApplicationMenu.Items in
                 guard menuWindow(bound) else { return .failure(Failure(code: "focus_elsewhere")) }
                 let choices = HandsApplicationMenu.choices(pid: bound.pid, path: path)
                 guard menuWindow(bound) else { return .failure(Failure(code: "focus_elsewhere")) }
                 return choices
             }.get()
-            let lines = items.map { $0.name + ($0.children.isEmpty ? "" : " ›") + ($0.enabled ? "" : " (disabled)") }
+            var lines = items.map { $0.name + ($0.children.isEmpty ? "" : " ›") + ($0.enabled ? "" : " (disabled)") }
+            if let frontApp, frontApp.processIdentifier != bound.pid {
+                let frontName = HandsAX.clean(frontApp.localizedName ?? "another app", 60)
+                lines.insert("(Notice: app_not_frontmost - \(bound.app) is not frontmost; in front: \(frontName). Menu items may be stale or disabled until \(bound.app) is active.)", at: 0)
+            }
             let text = lines.joined(separator: "\n")
             result = Outline(text: HandsAX.cap(text, maxChars), partial: text.utf16.count > maxChars, size: beforeSize)
         } else {
@@ -97,6 +105,7 @@ extension HandsMacExecutor {
                 parent.needsLook = true
                 panel = parent
             }
+            let attachedSheet = inspectPanel ? bound.attachedSheet : old?.attachedSheet
             var history = old?.history ?? []
             if let revisionScope {
                 var query = input
@@ -122,7 +131,7 @@ extension HandsMacExecutor {
                 out["omissions"] = omissions
             }
             observations[bound.id] = Observation(pid: bound.pid, window: bound.window, size: stable ? afterSize : .zero,
-                generation: generation, picture: stable ? captured.map { Picture(map: $0.map) } ?? kept : nil, panel: panel, history: history)
+                generation: generation, picture: stable ? captured.map { Picture(map: $0.map) } ?? kept : nil, panel: panel, attachedSheet: attachedSheet, history: history)
         }
         if !stable {
             // A passive semantic read can straddle the handback animation.
@@ -279,7 +288,7 @@ extension HandsMacExecutor {
                     }
                     let old = observations[live.id]?.matching(live)
                     observations[live.id] = Observation(pid: live.pid, window: live.window, size: shot.window,
-                        generation: shot.map.generation, picture: Picture(map: shot.map), panel: old?.panel, history: old?.history ?? [])
+                        generation: shot.map.generation, picture: Picture(map: shot.map), panel: old?.panel, attachedSheet: old?.attachedSheet, history: old?.history ?? [])
                     return true
                 }
                 guard accepted else {
@@ -317,6 +326,9 @@ extension HandsMacExecutor {
                Self.onOwner(live.pid, { previousPanel.attached(live) && !HandsWindows.sheetElements(of: previousPanel.sheet).isEmpty }) {
                 pendingSheet = previousPanel.sheet
             }
+            if inspected.panel == nil && pendingSheet == nil {
+                inspected.attachedSheet = Self.onOwner(live.pid) { AttachedSheet.read(live) }
+            }
             let fresh = outline(inspected, find: find, match: match, maxChars: 4800)
             let generation = refsLock.withLock { refs.generation }
             if let size, size == windowFrame(live)?.size, !gone(live),
@@ -332,6 +344,7 @@ extension HandsMacExecutor {
                     }
                     observations[live.id] = Observation(pid: live.pid, window: live.window, size: size,
                                                         generation: generation, picture: keptPicture, panel: panel,
+                                                        attachedSheet: inspected.attachedSheet,
                                                         history: old?.history ?? [])
                 }
                 context = (moved ? "Now in \(live.app) [window:\(live.id)].\n" : "") + fresh.text
@@ -348,6 +361,9 @@ extension HandsMacExecutor {
                Self.onOwner(live.pid, { previousPanel.attached(live) && !HandsWindows.sheetElements(of: previousPanel.sheet).isEmpty }) {
                 pendingSheet = previousPanel.sheet
             }
+            if inspected.panel == nil && pendingSheet == nil {
+                inspected.attachedSheet = Self.onOwner(live.pid) { AttachedSheet.read(live) }
+            }
             let now = outline(inspected)
             let generation = refsLock.withLock { refs.generation }
             if let size = windowFrame(live)?.size, !gone(live) {
@@ -361,6 +377,7 @@ extension HandsMacExecutor {
                     }
                     observations[live.id] = Observation(pid: live.pid, window: live.window, size: size,
                                                         generation: generation, picture: keptPicture, panel: panel,
+                                                        attachedSheet: inspected.attachedSheet,
                                                         history: old?.history ?? [])
                 }
             }

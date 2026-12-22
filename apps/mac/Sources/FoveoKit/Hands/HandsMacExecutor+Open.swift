@@ -58,19 +58,19 @@ extension HandsMacExecutor {
         }
         var found: (bound: Bound, confirmed: Bool)?
         do {
-            found = try frontWindow(of: pids, before: before, timeout: wasRunning ? 1.5 : 6)
+            found = try frontWindow(of: pids, before: before, existing: app != nil ? existing : nil, activateIfNeeded: app != nil, timeout: wasRunning ? 1.5 : 6)
             if found == nil, wasRunning, let app, gate.isRunning, !gate.recentInput {
                 // Prefer an existing document on a different desktop to creating
                 // another one. Do not guess between multiple hidden documents.
-                let existing = allWindows().filter { pids.contains($0.pid) }
-                if existing.count == 1, let only = existing.first, !only.onScreen {
+                let existingWindows = allWindows().filter { pids.contains($0.pid) }
+                if existingWindows.count == 1, let only = existingWindows.first, !only.onScreen {
                     let target = try bind("window:\(only.id)", bringForward: true, allowed: { [gate] in gate.isRunning && !gate.recentInput })
                     guard isFront(ReturnWindow(target)) else { throw Failure(code: "focus_elsewhere") }
                     found = (target, true)
-                } else if existing.isEmpty, case .success(let more) = opener.reopen(app) {
-                    found = try frontWindow(of: pids.union(more), before: before, timeout: 4.5)
-                } else if !existing.isEmpty {
-                    throw Failure(code: existing.contains(where: \.onScreen) ? "no_window" : "window_not_visible")
+                } else if existingWindows.isEmpty, case .success(let more) = opener.reopen(app) {
+                    found = try frontWindow(of: pids.union(more), before: before, existing: existing, activateIfNeeded: true, timeout: 4.5)
+                } else if !existingWindows.isEmpty {
+                    throw Failure(code: existingWindows.contains(where: \.onScreen) ? "no_window" : "window_not_visible")
                 }
             }
         } catch {
@@ -82,7 +82,8 @@ extension HandsMacExecutor {
                 openedBefore = existing
             }
         }
-        return (Outcome(effect: found?.confirmed == true ? "confirmed" : "unverified"), .some(found?.bound))
+        return (Outcome(effect: found?.confirmed == true ? "confirmed" : "unverified",
+                        evidence: found?.confirmed == true ? "window_opened" : nil), .some(found?.bound))
     }
 
     /// Every window those processes have, wherever it is (another Space, minimized, hidden), so one that merely

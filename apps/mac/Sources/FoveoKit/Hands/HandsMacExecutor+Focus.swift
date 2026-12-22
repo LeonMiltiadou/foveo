@@ -158,6 +158,9 @@ extension HandsMacExecutor {
         if let panel = bound.panel {
             return (!liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid) && panel.current(bound)
         }
+        if let attached = bound.attachedSheet {
+            return (!liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid) && attached.current(bound)
+        }
         guard !liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid,
               HandsWindows.sheetElements(of: bound.window).isEmpty else { return false }
         if hasFinderEditor(bound) { return true }

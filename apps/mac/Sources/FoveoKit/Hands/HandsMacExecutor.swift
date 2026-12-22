@@ -115,6 +115,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let generation: Int
         var picture: Picture?
         var panel: SavePanel?
+        var attachedSheet: AttachedSheet?
         var history = [HandsRevision]()
 
         func matching(_ bound: Bound) -> Observation? {

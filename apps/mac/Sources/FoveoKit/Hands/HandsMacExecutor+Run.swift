@@ -174,6 +174,7 @@ extension HandsMacExecutor {
         // If that sheet disappeared or stopped responding, do not redirect
         // untargeted input into the document. A fresh semantic look can rebind.
         bound?.panel = initial?.panel
+        bound?.attachedSheet = initial?.attachedSheet
         var layout = bound.flatMap { initial?.size ?? approvedSize ?? windowFrame($0)?.size }
         var planImage = initial?.picture?.map
         func resized(_ window: Bound) -> Bool {
@@ -311,7 +312,7 @@ extension HandsMacExecutor {
             // A new plan may deliberately switch away from a different app.
             // Never chase focus after a pause, approval or human switch.
             if !strict, index == firstAction, !attemptedSwitch, let bound,
-               bound.panel == nil, !hasFinderEditor(bound),
+               bound.panel == nil, bound.attachedSheet == nil, !hasFinderEditor(bound),
                !isFront(ReturnWindow(bound)), needsForeground(steps, in: bound) {
                 if let source = initialWindow {
                     if !source.same(as: ReturnWindow(bound)),
@@ -430,11 +431,29 @@ extension HandsMacExecutor {
             var name: String?
             var refNow: String?
             if verb == "menu", let bound {
-                switch Self.onOwner(bound.pid, { HandsApplicationMenu.item(pid: bound.pid, step: step) }) {
-                case .success(let item): node = item; name = item.name
-                case .failure(let failure):
-                    results[index] = ["i": n, "status": "failed", "reason": failure.code]
-                    stop = ("stopped", failure.code, "Check the exact, enabled menu path with hands_look and menu_path.", [])
+                if liveInput, NSWorkspace.shared.frontmostApplication?.processIdentifier != bound.pid {
+                    let failure = focusFailure(bound, "app_not_frontmost: \(bound.app) must be frontmost before running a menu command.")
+                    results[index] = ["i": n, "status": "failed", "reason": "focus_elsewhere"]
+                    stop = ("stopped", "focus_elsewhere", failure.detail, [])
+                    break
+                }
+                let lookupDeadline = attemptedSwitch ? ProcessInfo.processInfo.systemUptime + 0.25 : 0
+                while true {
+                    switch Self.onOwner(bound.pid, { HandsApplicationMenu.item(pid: bound.pid, step: step) }) {
+                    case .success(let item):
+                        node = item
+                        name = item.name
+                    case .failure(let failure):
+                        if ["not_found", "disabled"].contains(failure.code),
+                           ProcessInfo.processInfo.systemUptime < lookupDeadline,
+                           gate.isRunning, !gate.recentInput {
+                            Thread.sleep(forTimeInterval: 0.03)
+                            continue
+                        }
+                        results[index] = ["i": n, "status": "failed", "reason": failure.code]
+                        stop = ("stopped", failure.code, "Check the exact, enabled menu path with hands_look and menu_path.", [])
+                    }
+                    break
                 }
                 if stop != nil { break }
             }
@@ -914,12 +933,18 @@ extension HandsMacExecutor {
             let finderGoTo = verb == "key" && HandsRules.chord(step.string("key")) == SavePanel.goToFolder
             if finderGoTo, rebound == nil, let current = bound, current.bundle == "com.apple.finder", current.panel == nil,
                outcome.status == "ok" || outcome.verification == "focus_moved",
-               gate.isRunning, !gate.recentInput,
-               let activeID = Self.onOwner(current.pid, { HandsAX.focusedWindow(pid: current.pid).flatMap(HandsAX.windowID) }),
-               activeID != current.id,
-               let next = try? bind("window:\(activeID)", bringForward: false) {
-                rebound = .some(next)
-                outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
+               gate.isRunning, !gate.recentInput {
+                if let activeID = Self.onOwner(current.pid, { HandsAX.focusedWindow(pid: current.pid).flatMap(HandsAX.windowID) }),
+                   activeID != current.id,
+                   let next = try? bind("window:\(activeID)", bringForward: false) {
+                    rebound = .some(next)
+                    outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
+                } else if let attached = Self.onOwner(current.pid, { AttachedSheet.read(current) }) {
+                    var updated = current
+                    updated.attachedSheet = attached
+                    bound = updated
+                    outcome = Outcome(effect: "confirmed", evidence: "sheet_opened")
+                }
             }
             if verb != "open", rebound == nil, outcome.stop == nil, gate.isRunning, let current = bound,
                closed(current) || (!isEscapeClose && closing && outcome.evidence != "tab_closed" && closes(current, within: 0.6))

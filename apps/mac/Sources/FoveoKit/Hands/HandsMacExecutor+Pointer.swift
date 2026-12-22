@@ -64,12 +64,39 @@ extension HandsMacExecutor {
         return false
     }
 
+    /// Strict frame match for buttons and web controls; tolerates minor hover/padding jitter on
+    /// native NSBrowser/NSOutlineView rows and cells as long as the click point stays inside the row.
+    static func clickFrameMatches(original: CGRect, current: CGRect, point: CGPoint, flexibleRow: Bool) -> Bool {
+        if !flexibleRow { return current == original }
+        return current.contains(point) && abs(current.midY - original.midY) <= 4 && abs(current.height - original.height) <= 6
+    }
+
+    /// Re-verify a recycled native list/browser row right under `point` with the exact same identity.
+    private func reboundRow(at point: CGPoint, matching node: HandsNode, in bound: Bound, originalFrame: CGRect) -> HandsNode? {
+        guard !node.name.isEmpty, let hit = HandsAX.hit(at: point, in: bound.pid) else { return nil }
+        var current: AXUIElement? = hit
+        for _ in 0..<8 {
+            guard let here = current else { return nil }
+            if let candidate = HandsAX.node(here),
+               candidate.fingerprint == node.fingerprint,
+               !candidate.secure, !candidate.refuses,
+               let rect = candidate.frame,
+               Self.clickFrameMatches(original: originalFrame, current: rect, point: point, flexibleRow: true) {
+                return candidate
+            }
+            current = HandsAX.parent(here)
+        }
+        return nil
+    }
+
     /// A control that ignores AXPress: a real click, announced, from the pointer the person can see.
     /// Move, check the gate, down, up (the release always follows a press already sent).
     func click(_ node: HandsNode, bound: Bound, settle: HandsSettle, quiet: TimeInterval, webPauses: Int64?,
                        checkApproval: () -> Outcome? = { nil }, approvedButton: ApprovedButton? = nil) -> Outcome {
         guard let frame = node.frame, canPost else { return Outcome(status: "failed", stop: "needs_accessibility") }
         let point = CGPoint(x: frame.midX, y: frame.midY)
+        let flexibleRow = webPauses == nil && approvedButton == nil && ["row", "cell"].contains(node.role)
+        var liveNode = node
         func stillThere(_ node: HandsNode) -> Bool {
             if let webPauses {
                 guard keyboardWindow(bound), pageHit(node, bound: bound, system: true),
@@ -78,10 +105,22 @@ extension HandsMacExecutor {
                     guard let current = currentChoice(node, in: bound), current.checked == node.checked else { return false }
                 }
             }
-            guard HandsAX.node(node.element)?.frame == frame, !gate.pillContains(point) else { return false }
+            guard !gate.pillContains(point) else { return false }
+            if let fresh = HandsAX.node(node.element),
+               !fresh.secure, !fresh.refuses,
+               (!flexibleRow || fresh.fingerprint == node.fingerprint),
+               let currentFrame = fresh.frame,
+               Self.clickFrameMatches(original: frame, current: currentFrame, point: point, flexibleRow: flexibleRow) {
+                liveNode = fresh
+            } else if flexibleRow, let rebuilt = reboundRow(at: point, matching: node, in: bound, originalFrame: frame) {
+                liveNode = rebuilt
+            } else {
+                return false
+            }
             let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+            let panelHelpers = HandsWindows.panelServiceCompanions(of: windowFrame(bound), rows: rows)
             return HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
-                                      companions: companions(bound), security: Self.protectedWindow) == .clear
+                                      companions: companions(bound), panelHelpers: panelHelpers, security: Self.protectedWindow) == .clear
         }
         let front = NSWorkspace.shared.frontmostApplication
         if front?.processIdentifier != bound.pid {
@@ -95,6 +134,7 @@ extension HandsMacExecutor {
         if gate.pillContains(point) { return Outcome(status: "failed", stop: "occluded", detail: "Foveo's pill covers that control.") }
         guard gate.isRunning, let move = synthetic.move(to: point) else { return Outcome(status: "not_run", interrupted: true) }
         let before = HandsObserved.read(pid: bound.pid, window: bound.window)
+        let controlBefore = webPauses == nil ? HandsObserved.ControlState.read(node.element) : nil
         func verifyPosition() -> Outcome? {
             let candidate = approvedButton?.current ?? node
             if stillThere(candidate) { return nil }
@@ -130,10 +170,11 @@ extension HandsMacExecutor {
         if webPauses != nil, ["checkbox", "switch"].contains(node.role) {
             return Outcome(effect: "sent", interrupted: !gate.isRunning, verification: "dispatch_only")
         }
-        let gone = webPauses == nil && HandsAX.isGone(node.element)
+        let gone = webPauses == nil && HandsAX.isGone(liveNode.element)
         let after = HandsObserved.read(pid: bound.pid, window: bound.window)
-        let evidence = gone ? "element_gone" : HandsObserved.evidence(
-            before: before, after: after, includeFocus: webPauses == nil || node.role != "button")
+        let evidence = gone ? "element_gone"
+            : (controlBefore?.change(on: liveNode.element)
+               ?? HandsObserved.evidence(before: before, after: after, includeFocus: webPauses == nil || node.role != "button"))
         return Outcome.read(evidence, interrupted: !gate.isRunning)
     }
 
@@ -398,7 +439,9 @@ extension HandsMacExecutor {
         // app, covers it: say which, and where.
         let own = self.companions(bound)
         let cover: (CGPoint, [[String: Any]]) -> HandsWindows.Cover = { point, rows in
-            HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid, companions: own, security: Self.protectedWindow)
+            let helpers = HandsWindows.panelServiceCompanions(of: frame, rows: rows)
+            return HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
+                                      companions: own, panelHelpers: helpers, security: Self.protectedWindow)
         }
         let onScreen = { HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)) }
         // The bar moves out of the pointer's way, and the gate knows where it went, before anything is checked.

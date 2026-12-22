@@ -48,6 +48,24 @@ extension HandsMacExecutor {
         }.prefix(200).map { $0 }
     }
 
+    func ownsTarget(_ target: String) -> Bool {
+        if targets().contains(where: { $0.string("id") == target }) { return true }
+        guard target.hasPrefix("window:"), let number = UInt32(target.dropFirst(7)) else { return false }
+        let all = allWindows()
+        guard let info = all.first(where: { $0.id == number }),
+              HandsGuard.stop(pid: info.pid, window: info.id, title: info.title, chromeHands: chromeHands) == nil else {
+            return false
+        }
+        return Self.onOwner(info.pid) {
+            if HandsWindows.sheets(info.pid)[info.id] != nil { return true }
+            if let focused = HandsAX.focusedWindow(pid: info.pid),
+               HandsAX.windowID(focused) == info.id, HandsAX.pid(focused) == info.pid {
+                return true
+            }
+            return false
+        }
+    }
+
     struct Bound {
         let id: CGWindowID
         let pid: pid_t
@@ -56,6 +74,7 @@ extension HandsMacExecutor {
         let bundle: String
         var title: String
         var panel: SavePanel?
+        var attachedSheet: AttachedSheet?
         var binding: JSONObject { ["surface": "mac", "app": String(app.prefix(200)), "bundle": bundle, "window": Int(id)] }
     }
 
@@ -285,11 +304,14 @@ extension HandsMacExecutor {
     /// For an app open, prefer the focused document. A floating panel or the
     /// previous key window can still lead the window server's stacking order.
     /// URL opens instead need evidence of a new window or changed title.
-    func frontWindow(of pids: Set<pid_t>, before: [CGWindowID: String?]?, timeout: TimeInterval) throws -> (bound: Bound, confirmed: Bool)? {
+    func frontWindow(of pids: Set<pid_t>, before: [CGWindowID: String?]?, existing: Set<CGWindowID>? = nil,
+                     activateIfNeeded: Bool = false, timeout: TimeInterval) throws -> (bound: Bound, confirmed: Bool)? {
         let end = Date().addingTimeInterval(timeout)
         var fallback: Bound?
+        var nudgedActivation = false
         while gate.isRunning && !gate.recentInput {
-            let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let frontApp = NSWorkspace.shared.frontmostApplication
+            let frontmost = frontApp?.processIdentifier
             var candidates = try openCandidates(pids)
             var focused: AXUIElement?
             let openedPID = frontmost.flatMap { pids.contains($0) ? $0 : nil } ?? (pids.count == 1 ? pids.first : nil)
@@ -325,7 +347,20 @@ extension HandsMacExecutor {
                     case .some(.some(let title)): confirmed = front && now != nil && now != title
                     }
                 } else {
-                    confirmed = frontmost == bound.pid && (focused != nil || candidates.count == 1)
+                    if activateIfNeeded, !nudgedActivation, liveInput, frontmost != bound.pid,
+                       HandsGuard.stop(app: frontApp?.bundleIdentifier ?? "") == nil {
+                        nudgedActivation = true
+                        _ = bringForward(pid: bound.pid, window: bound.id, element: bound.window, restoreMinimized: false,
+                                         allowed: { [gate] in gate.isRunning && !gate.recentInput })
+                    }
+                    let frontNow = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                    let isMain: Bool = Self.onOwner(bound.pid) {
+                        let app = AXUIElementCreateApplication(bound.pid)
+                        HandsAX.setTimeout(app)
+                        return HandsAX.related(app, kAXMainWindowAttribute).map { CFEqual($0, bound.window) } == true
+                    }
+                    let isFreshVisible = existing.map { !$0.contains(bound.id) } == true && windowIsVisible(bound.id, pid: bound.pid)
+                    confirmed = (frontNow == bound.pid && (focused != nil || candidates.count == 1 || isMain)) || isFreshVisible
                 }
                 if confirmed { return (bound, true) }
             }

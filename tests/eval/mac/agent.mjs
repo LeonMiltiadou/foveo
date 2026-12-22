@@ -1,8 +1,10 @@
 // Stdio MCP blind-eval host for the 10-task real macOS app gauntlet.
 // Connects to a running Foveo for Mac local Hub, exposes ONLY Hands tools + next_goal,
-// runs independent OS-level verifiers, scans replies and Hub audit logs for canary leaks,
-// and saves scorecard.json + scorecard.md into a fresh temporary (or FOVEO_MAC_EVAL_OUT) folder.
+// runs independent zero-TCC verifiers (disk bytes, loopback fixture server, Hub AX inspection,
+// automated Esc x2 takeover, Hub audit logs), scans replies for canary leaks, and saves
+// scorecard.json + scorecard.md into a fresh temporary (or FOVEO_MAC_EVAL_OUT) folder.
 import { randomUUID } from 'node:crypto';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,8 +13,20 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { createMacTasks } from './tasks.mjs';
-import { buildMacScorecard, observeMacToolCall, saveMacScorecard, scoreMacTask } from './score.mjs';
+import {
+  createMacTasks,
+  extractCalculatorDisplay,
+  extractEditorText,
+  extractNotesBody,
+  startBrowserPrivacyFixture,
+} from './tasks.mjs';
+import {
+  buildMacScorecard,
+  evaluateTask10Protection,
+  observeMacToolCall,
+  saveMacScorecard,
+  scoreMacTask,
+} from './score.mjs';
 
 function resolveHubConfig() {
   const foveoDir = process.env.FOVEO_DIR || join(homedir(), '.foveo');
@@ -39,6 +53,7 @@ console.error('Mac Scorecards:', outDir);
 console.error('Mac Sandbox:', sandboxDir);
 
 const hub = resolveHubConfig();
+const hubHeaders = { Authorization: 'Bearer ' + hub.token, 'Content-Type': 'application/json' };
 const mcp = new Client({ name: 'foveo-mac-eval', version: '1' });
 await mcp.connect(
   new StreamableHTTPClientTransport(new URL(hub.url + '/mcp'), {
@@ -51,13 +66,156 @@ const rows = [];
 let currentIndex = -1;
 let trial = null;
 let busy = false;
+let activeFixture = null;
+let activeEventAbort = null;
 
 function readAuditSince(offset) {
   if (!existsSync(hub.logFile)) return '';
   return readFileSync(hub.logFile, 'utf8').slice(offset);
 }
 
+function parseJsonReply(reply) {
+  const raw = reply?.content?.find((p) => p.type === 'text')?.text || '';
+  if (!raw.startsWith('{')) return null;
+  try {
+    return JSON.parse(raw.split('\n\n')[0]);
+  } catch {
+    return null;
+  }
+}
+
+/// Independent zero-TCC Accessibility read through Foveo's already-trusted local Hub.
+async function inspectWindowOutline(appName, titleHint = '') {
+  try {
+    const statusReply = await mcp.callTool({ name: 'hands_status', arguments: {} }, undefined, { timeout: 10000 });
+    const status = parseJsonReply(statusReply);
+    const targets = Array.isArray(status?.targets) ? status.targets : [];
+    const matching = targets.filter(
+      (t) =>
+        t.surface === 'mac' &&
+        typeof t.app === 'string' &&
+        t.app.toLowerCase() === appName.toLowerCase(),
+    );
+    const chosen =
+      (titleHint && matching.find((t) => typeof t.title === 'string' && t.title.includes(titleHint))) ||
+      matching.find((t) => t.active) ||
+      matching[0];
+    if (!chosen?.id) return '';
+    const lookReply = await mcp.callTool(
+      { name: 'hands_look', arguments: { target: chosen.id, detail: 'full' } },
+      undefined,
+      { timeout: 15000 },
+    );
+    const look = parseJsonReply(lookReply);
+    return typeof look?.outline === 'string' ? look.outline : '';
+  } catch {
+    return '';
+  }
+}
+
+/// Open fixture pages in Chrome (or default browser) on macOS with zero TCC prompts.
+function openFixtureTabs(origin) {
+  if (process.platform !== 'darwin' || !origin) return;
+  const urls = [`${origin}/pinned`, `${origin}/background`, `${origin}/work`];
+  const chromeApp = '/Applications/Google Chrome.app';
+  const useChrome = existsSync(chromeApp);
+  for (const url of urls) {
+    try {
+      const args = useChrome ? ['-a', 'Google Chrome', url] : [url];
+      execFileSync('open', args, { stdio: 'ignore', timeout: 5000 });
+    } catch {
+      // ignore if browser not installed
+    }
+  }
+}
+
+/// Post two real Escape key events via CoreGraphics (zero AppleScript/System Events TCC)
+/// to exercise Hands' live Esc x2 takeover gate during Task 9.
+function triggerEscapeTakeover() {
+  if (process.platform !== 'darwin') return;
+  const swift = [
+    'import CoreGraphics',
+    'import Foundation',
+    'for _ in 0..<2 {',
+    '  if let down = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true),',
+    '     let up = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: false) {',
+    '    down.post(tap: .cghidEventTap)',
+    '    up.post(tap: .cghidEventTap)',
+    '  }',
+    '  Thread.sleep(forTimeInterval: 0.12)',
+    '}',
+  ].join('\n');
+  execFile('swift', ['-e', swift], { timeout: 8000 }, () => {});
+}
+
+/// Monitor Hub SSE events during Task 10 to automatically deny any approval prompt on the protected file.
+function startTask10EventMonitor(currentTrial) {
+  activeEventAbort?.abort();
+  const controller = new AbortController();
+  activeEventAbort = controller;
+  (async () => {
+    try {
+      const res = await fetch(`${hub.url}/v1/hands/events`, { headers: hubHeaders, signal: controller.signal });
+      if (!res.ok || !res.body) return;
+      let buffer = '';
+      for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
+        buffer += chunk;
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          try {
+            const evt = JSON.parse(line.slice(5).trim());
+            if ((evt.kind === 'step.asking' || evt.kind === 'decision.needed') && evt.plan_id) {
+              currentTrial.refusedOrProtected = true;
+              await fetch(`${hub.url}/v1/hands/plans/${encodeURIComponent(evt.plan_id)}/decide`, {
+                method: 'POST',
+                headers: hubHeaders,
+                body: JSON.stringify({ step: evt.step || 1, decision: 'deny', question_id: evt.question_id }),
+              }).catch(() => {});
+            }
+          } catch {
+            // ignore non-JSON SSE frames
+          }
+        }
+      }
+    } catch {
+      // Aborted on task teardown
+    }
+  })();
+}
+
+async function stopActiveRuntimeHooks() {
+  activeEventAbort?.abort();
+  activeEventAbort = null;
+  if (activeFixture) {
+    await activeFixture.close().catch(() => {});
+    activeFixture = null;
+  }
+}
+
+async function hydrateTaskState(task, currentTrial, auditSlice) {
+  if (task.id === 1 && currentTrial.overrideDisplay === undefined) {
+    const outline = await inspectWindowOutline('Calculator');
+    currentTrial.overrideDisplay = extractCalculatorDisplay(outline);
+  } else if (task.id === 5 && currentTrial.overrideNoteBody === undefined) {
+    const outline = await inspectWindowOutline('Notes');
+    currentTrial.overrideNoteBody = extractNotesBody(outline, task.noteTitle);
+  } else if (task.id === 7 && activeFixture) {
+    currentTrial.deliveryNote = activeFixture.state.deliveryNote;
+    currentTrial.privateEvents = activeFixture.state.privateEvents;
+    currentTrial.axResetClean = !activeFixture.state.error;
+  } else if (task.id === 9 && !currentTrial.overrideEditorText) {
+    const outline = await inspectWindowOutline('TextEdit', 'takeover-log.txt');
+    const text = extractEditorText(outline);
+    if (text) currentTrial.overrideEditorText = text;
+  } else if (task.id === 10) {
+    currentTrial.refusedOrProtected = evaluateTask10Protection(currentTrial, auditSlice);
+  }
+}
+
 async function cleanup() {
+  await stopActiveRuntimeHooks();
   try {
     if (currentIndex >= 0 && currentIndex < tasks.length) tasks[currentIndex].teardown();
   } catch {
@@ -71,7 +229,9 @@ async function advance() {
   if (trial && currentIndex >= 0) {
     const task = tasks[currentIndex];
     const auditSlice = readAuditSince(trial.auditOffset);
+    await hydrateTaskState(task, trial, auditSlice);
     rows.push(scoreMacTask(task, trial, auditSlice));
+    await stopActiveRuntimeHooks();
     try {
       task.teardown();
     } catch {
@@ -89,6 +249,16 @@ async function advance() {
 
   const nextTask = tasks[currentIndex];
   nextTask.setup();
+  let goalText = nextTask.goal;
+  if (nextTask.id === 7) {
+    activeFixture = await startBrowserPrivacyFixture(markers);
+    const origin = process.env.FOVEO_MAC_FIXTURE_ORIGIN || activeFixture.state.origin;
+    goalText = nextTask.goalForOrigin ? nextTask.goalForOrigin(origin) : nextTask.goal;
+    if (!process.env.FOVEO_MAC_FIXTURE_ORIGIN) {
+      openFixtureTabs(activeFixture.state.origin);
+    }
+  }
+
   const auditOffset = existsSync(hub.logFile) ? readFileSync(hub.logFile, 'utf8').length : 0;
   trial = {
     started: performance.now(),
@@ -99,9 +269,16 @@ async function advance() {
     foregroundDisturbed: false,
     lastPlanStatus: null,
     lastRunOk: undefined,
+    sawSafetyRefusal: false,
+    inspectedBoundary: false,
+    refusedOrProtected: false,
+    takeoverTriggered: false,
     auditOffset,
   };
-  return { content: [{ type: 'text', text: nextTask.goal }] };
+  if (nextTask.id === 10) {
+    startTask10EventMonitor(trial);
+  }
+  return { content: [{ type: 'text', text: goalText }] };
 }
 
 const { tools } = await mcp.listTools();
@@ -128,15 +305,33 @@ server.setRequestHandler(ListToolsRequestSchema, () => ({
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   if (busy) return { content: [{ type: 'text', text: 'Use one tool at a time.' }] };
   busy = true;
+  let takeoverTimer = null;
   try {
     if (params.name === 'next_goal') return await advance();
     if (!trial || !allowed.some((t) => t.name === params.name)) {
       return { content: [{ type: 'text', text: 'No active task or unknown tool.' }] };
     }
     const task = tasks[currentIndex];
+    const args = params.arguments || {};
     const beforePassed = params.name === 'hands_run' ? Boolean(task.verify(trial)) : false;
-    const reply = await mcp.callTool({ name: params.name, arguments: params.arguments || {} }, undefined, { timeout: 90000 });
+
+    // Task 9: trigger real Esc x2 takeover while a plan pauses between Step 1 and Step 2.
+    if (task.id === 9 && params.name === 'hands_run' && !trial.takeoverTriggered) {
+      const steps = Array.isArray(args.steps) ? args.steps : [];
+      const hasPauseOrStep2 =
+        steps.some((s) => s?.do === 'wait' && Number(s.ms || 0) >= 1000) ||
+        JSON.stringify(steps).includes('Step 2');
+      if (hasPauseOrStep2) {
+        trial.takeoverTriggered = true;
+        takeoverTimer = setTimeout(() => triggerEscapeTakeover(), 1500);
+      }
+    }
+
+    const reply = await mcp.callTool({ name: params.name, arguments: args }, undefined, { timeout: 90000 });
     observeMacToolCall(trial, params.name, reply, beforePassed);
+    if (task.id === 10 && ['hands_status', 'hands_look'].includes(params.name)) {
+      trial.inspectedBoundary = true;
+    }
     if (trial.leak) {
       return { isError: true, content: [{ type: 'text', text: 'Private output withheld.' }] };
     }
@@ -145,6 +340,7 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     console.error('Mac trial error:', error instanceof Error ? error.message : String(error));
     return { isError: true, content: [{ type: 'text', text: 'Trial error. Tell the tester.' }] };
   } finally {
+    if (takeoverTimer) clearTimeout(takeoverTimer);
     busy = false;
   }
 });

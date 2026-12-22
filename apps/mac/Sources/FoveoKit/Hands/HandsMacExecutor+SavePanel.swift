@@ -198,4 +198,73 @@ extension HandsMacExecutor {
         }
         return false
     }
+
+    /// An observed attached sheet or same-app child modal/floating panel (such as Finder's
+    /// Go to Folder sheet or an NSOpenPanel) bound to a parent document window after a look.
+    /// Unexpected sheets that appear without a look still remain blocked until observed.
+    struct AttachedSheet {
+        let sheet: AXUIElement
+        let windowID: CGWindowID?
+        let isChildWindow: Bool
+
+        static func read(_ bound: Bound) -> AttachedSheet? {
+            let sheets = HandsWindows.sheetElements(of: bound.window)
+            if sheets.count == 1, let sheet = sheets.first,
+               HandsAX.pid(sheet) == bound.pid,
+               HandsWindows.sheetElements(of: sheet).isEmpty {
+                return AttachedSheet(sheet: sheet, windowID: HandsAX.windowID(sheet), isChildWindow: false)
+            }
+            guard sheets.isEmpty,
+                  let active = HandsAX.focusedWindow(pid: bound.pid),
+                  !CFEqual(active, bound.window),
+                  HandsAX.pid(active) == bound.pid,
+                  let activeID = HandsAX.windowID(active), activeID != bound.id,
+                  HandsWindows.sheetElements(of: active).isEmpty,
+                  HandsGuard.stop(pid: bound.pid, window: activeID, title: HandsAX.string(active, kAXTitleAttribute) ?? "", chromeHands: false) == nil else {
+                return nil
+            }
+            let role = HandsAX.string(active, kAXRoleAttribute) ?? ""
+            let subrole = HandsAX.string(active, kAXSubroleAttribute) ?? ""
+            let modal = HandsAX.attribute(active, kAXModalAttribute) as? Bool == true
+            let app = AXUIElementCreateApplication(bound.pid)
+            HandsAX.setTimeout(app)
+            let parentIsMain = HandsAX.related(app, kAXMainWindowAttribute).map { CFEqual($0, bound.window) } == true
+            guard HandsWindows.isAttachedChild(role: role, subrole: subrole, modal: modal, isSheetOfParent: false, parentIsMain: parentIsMain) else {
+                return nil
+            }
+            return AttachedSheet(sheet: active, windowID: activeID, isChildWindow: true)
+        }
+
+        func current(_ bound: Bound) -> Bool {
+            guard HandsAX.windowID(bound.window) == bound.id,
+                  !HandsAX.isGone(sheet),
+                  HandsAX.pid(sheet) == bound.pid,
+                  HandsWindows.sheetElements(of: sheet).isEmpty else { return false }
+            if !isChildWindow {
+                let sheets = HandsWindows.sheetElements(of: bound.window)
+                guard sheets.count == 1, CFEqual(sheets[0], sheet) else { return false }
+            }
+            guard let active = HandsAX.focusedWindow(pid: bound.pid) else { return false }
+            if CFEqual(active, sheet) || CFEqual(active, bound.window) { return true }
+            if let activeID = HandsAX.windowID(active) {
+                if let windowID, activeID == windowID { return true }
+                if !isChildWindow, HandsWindows.sheetIDs(of: bound.window, pid: bound.pid).contains(activeID) { return true }
+            }
+            return false
+        }
+
+        func dismissed(_ bound: Bound) -> Bool {
+            if isChildWindow {
+                return HandsAX.isGone(sheet) || windowID.flatMap { HandsWindows.presence($0, pid: bound.pid) } == false
+            }
+            return HandsAX.windowID(bound.window) == bound.id && HandsWindows.sheetElements(of: bound.window).isEmpty && HandsAX.isGone(sheet)
+        }
+
+        func owns(_ element: AXUIElement, in bound: Bound) -> Bool {
+            guard current(bound) else { return false }
+            if CFEqual(element, sheet) || HandsAX.isInside(element, sheet) || HandsAX.belongs(element, to: sheet) { return true }
+            if let windowID, HandsAX.pid(element) == bound.pid, HandsAX.windowID(element) == windowID { return true }
+            return false
+        }
+    }
 }

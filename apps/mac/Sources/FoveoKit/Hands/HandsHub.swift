@@ -395,7 +395,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let surface = surface(for: target, wanted: wanted)
         var best: Executor?
         for ex in executors.values where ex.connected && ex.surface == surface {
-            if let target, target != "mac", !ex.liveTargets.contains(where: { $0.string("id") == target }) { continue }
+            if let target, target != "mac" {
+                let hasTarget = ex.local?.ownsTarget(target) ?? ex.liveTargets.contains(where: { $0.string("id") == target })
+                if !hasTarget { continue }
+            }
             if best == nil || ex.lastSeen > best!.lastSeen { best = ex }
         }
         if best == nil, let target, executors.values.contains(where: { $0.connected && $0.surface == surface }) {
@@ -1818,6 +1821,14 @@ protocol HandsLocalExecutor: AnyObject {
     var label: String { get }
     /// Controllable Mac windows, as ControlTarget objects.
     func targets() -> [JSONObject]
+    /// Whether this executor can address `target` (including attached sheets or child panels of its windows).
+    func ownsTarget(_ target: String) -> Bool
     /// One executor command. Answers go back through `HandsHub.localResult` and `localEvent`.
     func receive(_ command: JSONObject)
+}
+
+extension HandsLocalExecutor {
+    func ownsTarget(_ target: String) -> Bool {
+        targets().contains(where: { $0.string("id") == target })
+    }
 }

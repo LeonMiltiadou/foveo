@@ -27,6 +27,23 @@ extension HandsMacExecutor {
         return value
     }
 
+    /// Tail/append verification for terminal scrollback buffers (and very large truncated AX values),
+    /// where macOS pads grid lines or drops older scrollback lines as characters are appended.
+    static func verifiedTerminalInsert(before: String?, after: String?, text: String) -> Bool {
+        guard let after, !after.isEmpty, after != before else { return false }
+        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedText.isEmpty {
+            return after.hasSuffix(text) || after.utf16.count >= (before?.utf16.count ?? 0)
+        }
+        let trimmedAfter = after.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.contains("\n") || text.contains("\r") {
+            let firstLine = text.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) }
+                .first(where: { !$0.isEmpty }) ?? trimmedText
+            return trimmedAfter.contains(firstLine)
+        }
+        return trimmedAfter.hasSuffix(trimmedText)
+    }
+
     func verifiedEdit(_ after: String?, expected: String, before: String?, formatted: String?) -> Bool {
         if HandsText.exact(after, expected) { return true }
         guard let before, let after, let formatted else { return false }
@@ -227,17 +244,22 @@ extension HandsMacExecutor {
         settle.wait(quiet: toolbar ? max(quiet, 0.15) : quiet)
         progress?.written = text.utf16.count
         if let failure = inputBlocker(element, bound, partial: true, toolbar: progress) { return failure }
+        let isTerminal = HandsGuard.terminals.contains(bound.bundle)
+        let truncatedScrollback = isTerminal || (before?.utf16.count ?? 0) >= 4096
         if let expected {
             let after = keyboardEdit ? settledEdit(element, editor: element, bound: bound, settle: settle,
                                             expected: expected, before: before, formatted: formatted, toolbar: progress) : Self.readBack(element)
-            guard verifiedEdit(after, expected: expected, before: before, formatted: formatted) else {
-                return Outcome(status: "failed", stop: "fill_unverified")
+            if verifiedEdit(after, expected: expected, before: before, formatted: formatted)
+                || (truncatedScrollback && !keyboardEdit && Self.verifiedTerminalInsert(before: before, after: after, text: text)) {
+                return Outcome.read(after != before ? "value_changed" : nil)
             }
-            return Outcome.read(after != before ? "value_changed" : nil)
+            return Outcome(status: "failed", stop: "fill_unverified")
         }
         // No selection range on a display. An unreadable receiver proves only dispatch.
         guard let after = Self.readBack(element) else { return before == nil ? Outcome(effect: "sent") : Outcome(status: "failed", stop: "fill_unverified") }
-        guard after == text || after == (before ?? "") + text, after != before else {
+        let matched = after == text || after == (before ?? "") + text
+            || (truncatedScrollback && Self.verifiedTerminalInsert(before: before, after: after, text: text))
+        guard matched, after != before else {
             return Outcome(status: "failed", stop: "fill_unverified", detail: "The field did not confirm the complete text. Check for a partial edit before continuing.")
         }
         return Outcome.read("value_changed")
