@@ -95,7 +95,7 @@
     {
       "name": "hands_status",
       "title": "Foveo Hands status",
-      "description": "Check targets, session and the current or last plan. Pending questions and pauses stay visible. Use detail full for steps, context and policy.builtin_guards. Active browser tabs and on-screen Mac windows are listed by default. See surfaces.browser.hidden_tabs and surfaces.mac.desktop for counts, including borrowed windows Hands cannot tidy. Set include_hidden to list inactive browser tabs, other Spaces, and tucked windows. Back off while person_busy is true or status is paused_by_user.",
+      "description": "Check targets, session and the current or last plan. Pending questions and pauses stay visible. Use detail full for steps, context and policy.builtin_guards. Accessibility may reach only the Space you are on. Active browser tabs and on-screen Mac windows are listed by default. See surfaces.browser.hidden_tabs and surfaces.mac.desktop for counts, including borrowed windows Hands cannot tidy. Set include_hidden to list inactive browser tabs, other Spaces, and tucked windows. Back off while person_busy is true or status is paused_by_user.",
       "input": "StatusInput",
       "scope": "hands:read"
     },
