@@ -126,6 +126,11 @@ extension HandsMacExecutor {
     /// A named scroll promises a usable row. Scroll only the target or its
     /// enclosing row, and check the same element inside every clipping viewport.
     func reveal(_ target: HandsNode, in bound: Bound, settle: HandsSettle, quiet: TimeInterval) -> Outcome {
+        var didScroll = false
+        return reveal(target, in: bound, settle: settle, quiet: quiet, scrolled: &didScroll)
+    }
+
+    func reveal(_ target: HandsNode, in bound: Bound, settle: HandsSettle, quiet: TimeInterval, scrolled: inout Bool) -> Outcome {
         struct Position {
             var visible = false
             var web = false
@@ -181,6 +186,7 @@ extension HandsMacExecutor {
         let deadline = Date().addingTimeInterval(1.2)
         if let action = position.action, owns(action, in: bound), gate.isRunning {
             let sent = axDone(AXUIElementPerformAction(action, "AXScrollToVisible" as CFString))
+            if sent { scrolled = true }
             // A smooth reveal can continue after the first quiet interval.
             let until = Date().addingTimeInterval(0.75)
             repeat {
@@ -207,6 +213,7 @@ extension HandsMacExecutor {
             let next = (low + high) / 2
             guard next.isFinite, next != current, gate.isRunning,
                   AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: next)) == .success else { return failure }
+            scrolled = true
             settle.wait(quiet: max(quiet, 0.04))
             guard gate.isRunning else { return Outcome(status: "unknown", interrupted: true) }
             guard let updated = inspect() else { return failure }
@@ -347,5 +354,177 @@ extension HandsMacExecutor {
             return scrollingDown ? rect.midY < anchor.midY - 1 : rect.midY > anchor.midY + 1
         }
         return Outcome.read(moved ? "scroll_changed" : nil)
+    }
+
+    /// Pure predicate for sticky-header occlusion after a web reveal: returns true when the target's
+    /// vertical center sits in the top 15% of the viewport and the hit-test element at that point
+    /// lies inside a `<header>` / `AXBanner` / `AXNavigation` landmark.
+    static func isStickyHeaderOccluded(
+        targetFrame: CGRect,
+        viewport: CGRect,
+        hitAncestors: [(axRole: String, subrole: String, ariaRole: String)]
+    ) -> Bool {
+        guard viewport.height > 20, !targetFrame.isEmpty else { return false }
+        guard targetFrame.midY <= viewport.minY + viewport.height * 0.15 else { return false }
+        let headerSubroles: Set<String> = ["AXLandmarkBanner", "AXLandmarkNavigation", "AXApplicationNavigation"]
+        let headerAriaRoles: Set<String> = ["banner", "navigation", "header"]
+        return hitAncestors.contains { ancestor in
+            ancestor.axRole == "AXHeader"
+                || ancestor.axRole == "AXBanner"
+                || ancestor.axRole == "AXNavigation"
+                || headerSubroles.contains(ancestor.subrole)
+                || headerAriaRoles.contains(ancestor.ariaRole.lowercased())
+        }
+    }
+
+    /// Pure state machine for post-scroll web hit-test settling and optional single sticky-header nudge.
+    /// Polls until `hitOK()` succeeds, aborting immediately when `allowed()` becomes false. If the
+    /// initial settle window ends while `stickyOccluded()` holds (and `allowStickyNudge` is true),
+    /// runs `emitUpwardNudge()` once and re-verifies `hitOK()`.
+    static func runSettlePageHit(
+        maxPolls: Int,
+        allowStickyNudge: Bool,
+        allowed: () -> Bool,
+        hitOK: () -> Bool,
+        stickyOccluded: () -> Bool,
+        emitUpwardNudge: () -> Bool,
+        sleepPoll: () -> Void,
+        sleepAfterNudge: () -> Void
+    ) -> (matched: Bool, polls: Int, nudged: Bool) {
+        var polls = 0
+        for attempt in 0..<max(1, maxPolls) {
+            guard allowed() else { return (false, polls, false) }
+            polls += 1
+            if hitOK() { return (true, polls, false) }
+            if attempt + 1 < maxPolls {
+                sleepPoll()
+            }
+        }
+        guard allowed(), allowStickyNudge, stickyOccluded() else {
+            return (false, polls, false)
+        }
+        guard emitUpwardNudge() else { return (false, polls, false) }
+        sleepAfterNudge()
+        guard allowed() else { return (false, polls, true) }
+        // Allow Chromium's hit-test cache to refresh after the single upward nudge.
+        for attempt in 0..<4 {
+            guard allowed() else { return (false, polls, true) }
+            polls += 1
+            if hitOK() { return (true, polls, true) }
+            if attempt < 3 { sleepPoll() }
+        }
+        return (false, polls, true)
+    }
+
+    /// Waits for Chromium/WebKit's hit-test cache to settle after a web reveal (polling every 30ms
+    /// up to `timeout`, default 300ms, aborting immediately on takeover/pause). If the target is
+    /// tucked under a sticky header in the top 15% of the viewport, emits one small upward wheel
+    /// nudge (`+120px`), settles 120ms, re-reads `fresh.frame`, and re-verifies `pageHit` once.
+    func settlePageHit(
+        _ node: HandsNode,
+        bound: Bound,
+        settle: HandsSettle,
+        pauses: Int64,
+        timeout: TimeInterval = 0.30,
+        allowStickyNudge: Bool = true
+    ) -> HandsNode? {
+        func stillAllowed() -> Bool {
+            gate.isRunning && !gate.recentInput && gate.observe().pauses == pauses
+        }
+        var settledNode: HandsNode?
+        var latestFresh: HandsNode?
+
+        func checkHit() -> Bool {
+            guard stillAllowed(),
+                  let fresh = HandsAX.node(node.element),
+                  fresh.fingerprint == node.fingerprint,
+                  !fresh.secure, !fresh.refuses else { return false }
+            latestFresh = fresh
+            if pageHit(fresh, bound: bound, system: false) {
+                settledNode = fresh
+                return true
+            }
+            return false
+        }
+
+        func stillAliveAndAllowed() -> Bool {
+            stillAllowed() && !HandsAX.isGone(node.element)
+        }
+
+        func webViewport(for element: AXUIElement) -> CGRect? {
+            guard let window = windowFrame(bound) else { return nil }
+            if let page = Self.webArea(of: element) ?? Self.webArea(bound.window),
+               let pageFrame = HandsAX.node(page)?.frame, !pageFrame.isEmpty {
+                let intersected = window.intersection(pageFrame)
+                if !intersected.isNull, intersected.width > 8, intersected.height > 8 {
+                    return intersected
+                }
+            }
+            return window
+        }
+
+        func stickyHeaderDetected() -> Bool {
+            guard let fresh = latestFresh ?? HandsAX.node(node.element),
+                  let rect = fresh.frame, !rect.isEmpty,
+                  let viewport = webViewport(for: fresh.element),
+                  let hit = HandsAX.hit(at: CGPoint(x: rect.midX, y: rect.midY), in: bound.pid) else {
+                return false
+            }
+            var ancestors = [(axRole: String, subrole: String, ariaRole: String)]()
+            var cursor: AXUIElement? = hit
+            for _ in 0..<24 {
+                guard let current = cursor else { break }
+                if CFEqual(current, bound.window) { break }
+                let axRole = HandsAX.string(current, kAXRoleAttribute) ?? ""
+                let subrole = HandsAX.string(current, kAXSubroleAttribute) ?? ""
+                let ariaRole = HandsAX.string(current, "AXARIARole") ?? ""
+                ancestors.append((axRole, subrole, ariaRole))
+                if axRole == "AXWebArea" { break }
+                cursor = HandsAX.parent(current)
+            }
+            return Self.isStickyHeaderOccluded(targetFrame: rect, viewport: viewport, hitAncestors: ancestors)
+        }
+
+        func sendUpwardNudge() -> Bool {
+            guard canPost, stillAllowed(), keyboardWindow(bound),
+                  let fresh = latestFresh ?? HandsAX.node(node.element),
+                  let viewport = webViewport(for: fresh.element) else { return false }
+            let point = CGPoint(x: viewport.midX, y: viewport.minY + viewport.height * 0.65)
+            guard Self.onDisplay(point), !gate.pillContains(point),
+                  let window = windowFrame(bound) else { return false }
+            let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+            let panelHelpers = HandsWindows.panelServiceCompanions(of: window, rows: rows)
+            let owned = companions(bound).union(HandsWindows.ownedCompanions(of: bound, rows: rows))
+            guard HandsWindows.cover(at: point, in: rows, me: getpid(), window: bound.id, pid: bound.pid,
+                                     companions: owned, panelHelpers: panelHelpers, security: Self.protectedWindow) == .clear else {
+                return false
+            }
+            guard let event = synthetic.scroll(at: point, pixels: 120) else { return false }
+            post(event)
+            return true
+        }
+
+        let interval: TimeInterval = 0.03
+        let maxPolls = max(1, Int((timeout / interval).rounded(.up)) + 1)
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        let result = Self.runSettlePageHit(
+            maxPolls: maxPolls,
+            allowStickyNudge: allowStickyNudge,
+            allowed: stillAliveAndAllowed,
+            hitOK: checkHit,
+            stickyOccluded: stickyHeaderDetected,
+            emitUpwardNudge: sendUpwardNudge,
+            sleepPoll: {
+                guard ProcessInfo.processInfo.systemUptime < deadline, stillAllowed() else { return }
+                settle.wait(quiet: interval, cap: interval)
+            },
+            sleepAfterNudge: {
+                let nudgeEnd = ProcessInfo.processInfo.systemUptime + 0.12
+                while ProcessInfo.processInfo.systemUptime < nudgeEnd, stillAllowed() {
+                    settle.wait(quiet: 0.03, cap: 0.04)
+                }
+            }
+        )
+        return result.matched ? settledNode : nil
     }
 }

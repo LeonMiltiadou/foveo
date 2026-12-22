@@ -262,6 +262,9 @@ extension HandsMacExecutor {
         ) {
             return true
         }
+        if HandsWindows.matchesOwnedWindow(focused, in: bound, allowUnobservedSheets: false) {
+            return true
+        }
         let panelContext = boundIsSheet || hasPanelServiceCompanion(bound) || isStandaloneFilePanel(bound)
         return panelContext && panelFocusMatches(bound, active: focused, hasPanelContext: true)
     }
