@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 
 /// Pointer gestures for canvases, sliders and drawing (click_at, drag, stroke). Points arrive in the step's
 /// space and are mapped into the bound window; a point outside it is refused, never clamped onto something
@@ -199,6 +200,23 @@ struct HandsOpener: Sendable {
     /// Whether the app is already running before it is opened (then a missing window is asked for by reopen).
     var running: @Sendable (HandsApps.Found) -> Bool = { !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundle).isEmpty }
 
+    /// Sends a public Dock-equivalent `kAEReopenApplication` (`rapp`) Apple Event to a running process
+    /// so windowless apps (e.g. Chrome or Preview with 0 windows) open a fresh document window.
+    @discardableResult
+    static func sendReopenEvent(pid: pid_t) -> Bool {
+        var targetPID = pid
+        let target = NSAppleEventDescriptor(descriptorType: DescType(typeKernelProcessID),
+                                            bytes: &targetPID,
+                                            length: MemoryLayout<pid_t>.size)
+        let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass),
+                                           eventID: AEEventID(kAEReopenApplication),
+                                           targetDescriptor: target,
+                                           returnID: AEReturnID(kAutoGenerateReturnID),
+                                           transactionID: AETransactionID(kAnyTransactionID))
+        guard let desc = event.aeDesc else { return false }
+        return AESendMessage(desc, nil, AESendMode(kAENoReply), Int(kAEDefaultTimeout)) == noErr
+    }
+
     /// NSWorkspace. Without live input (tests, Foveo Dev) it opens nothing at all.
     static func workspace(live: Bool) -> HandsOpener {
         HandsOpener(
@@ -238,10 +256,15 @@ struct HandsOpener: Sendable {
                     // Finder opens a folder in a new window: the home folder, as a new Finder window does.
                     guard NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser) else { return .failure(.init(code: "step_failed")) }
                 } else {
-                    // A second open of a running app is a reopen: it brings up a window if it has none.
+                    // Send a Dock-equivalent reopen (`rapp`) Apple Event after activating so windowless apps
+                    // (like Chrome or Preview with 0 open windows) create a new window instead of staying bare.
                     let configuration = NSWorkspace.OpenConfiguration()
                     configuration.activates = true
                     NSWorkspace.shared.openApplication(at: app.url, configuration: configuration, completionHandler: nil)
+                    let running = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundle)
+                    for instance in running {
+                        _ = HandsOpener.sendReopenEvent(pid: instance.processIdentifier)
+                    }
                 }
                 return .success(Set(NSRunningApplication.runningApplications(withBundleIdentifier: app.bundle).map(\.processIdentifier)))
             })

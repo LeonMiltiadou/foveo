@@ -1929,7 +1929,10 @@ package enum HandsLabHarness {
         defer { work.endSheet(sheet); sheet.orderOut(nil) }
         try await waitFor { work.attachedSheet === sheet && sheet.isVisible }
         run("modal", ask: false)
-        out["modal"] = try await sink.next().string("reason")
+        let modalReply = try await sink.next()
+        out["modal"] = modalReply.string("reason")
+        out["modal_status"] = modalReply.string("status")
+        out["modal_target"] = firstStep(modalReply).string("target")
         return out
     }
 
@@ -2241,14 +2244,13 @@ package enum HandsLabHarness {
         tile.removeFromSuperview()
         out["interrupted_read"] = armed.value == 2 && !interrupted.contains("Far right") && interrupted.contains("final look")
 
-        // 30% of the window off the right edge of its display: the picture is of the part that shows.
+        // 30% of the window off the right edge of its display: single-window capture renders the full uncropped window.
         if let screen = window.screen ?? NSScreen.main {
             var frame = window.frame
             frame.origin.x = screen.frame.maxX - frame.width * 0.7
             window.setFrame(frame, display: true)
             try await Task.sleep(nanoseconds: 300_000_000)
-            let shown = window.frame.intersection(screen.frame)
-            out["clipped_expected_width"] = Double(shown.isNull ? 0 : shown.width)
+            out["clipped_expected_width"] = Double(window.frame.width)
             executor.receive(["id": "l3", "kind": "look", "input": ["target": "window:\(id)", "image": true] as JSONObject])
             let clipped = try await sink.next()
             out["clipped_meta"] = clipped["image_meta"] ?? NSNull()

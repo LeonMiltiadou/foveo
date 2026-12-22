@@ -76,7 +76,7 @@ extension HandsMacExecutor {
         "fill_unverified": "Foveo could not verify the complete value. Check it before continuing. Fresh refs:",
         "target_changed": "The target moved, changed or disappeared before the action. Look again and check its current position. Fresh refs:",
         "focus_elsewhere": "Check the intended window and field before continuing. Do not retry an edit until you have checked its result. Fresh refs:",
-        "would_replace_selection": "Text the plan did not select is selected there, and that key would replace it, so Foveo did not press it. Fresh refs:",
+        "would_replace_selection": "Text the plan did not select is selected there, and that key would replace it, so Foveo did not press it.",
         "removed_text": "That key took text away it was not meant to, so Foveo stopped. Undo may bring it back. Fresh refs:",
     ]
 
