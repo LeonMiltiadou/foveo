@@ -9,8 +9,8 @@ Use **Copy** for a chat or document. With **Send to agent**, Foveo saves your sc
 
 - **[Foveo for Mac](apps/mac)** freezes the screen, stacks screenshots, and picks up macOS screen recordings. Mark up a shot, cover sensitive pixels, add numbered notes, and send one image or a whole stack to your agent.
 - **[Foveo for Chrome](packages/extension)** captures elements and regions across scrolls with CSS selectors, framework component hints, computed styles, console errors, and failed requests. Copy a prompt without pairing, or send annotated PNGs over MCP.
-- **[Local MCP bridge & CLI](packages/mcp)** accepts both desktop shots/stacks and Chrome batches in one local `~/.foveo` inbox, and configures detected AI agents in one command.
-- **Foveo Hands** is an [opt-in source preview](#compatibility). The 0.1.2 downloads predate Hands.
+- **[Local MCP bridge & CLI](packages/mcp)** accepts both desktop shots/stacks and Chrome batches in one local `~/.foveo` inbox, and sets up detected AI agents in one command (`npx foveo init`).
+- **[Foveo Hands (`v0.2.0`)](#foveo-hands)** lets your connected agent drive Chrome tabs and native Mac apps directly — **Promptless** by default, quietly in background tabs and native AX controls, with a frosted coral Live HUD (expandable 6-step drawer + inline Pause/Skip steering), Apple Vision OCR label hints for unnamed Mac controls, and **Unified Connect** with one-click `/sample` verification. Silent secret redaction and **Esc ×2** takeover are built in with zero friction.
 
 ## Install
 
@@ -36,13 +36,23 @@ npx foveo init
 2. Open or reload your agent. If setup found no agents, add the printed server entry in your client’s MCP settings first. The temporary pairing server closes after setup. Run your configured agent to start the hub and check it with `npx foveo status`.
 3. Save a pin, choose **Send to agent**, and paste the copied batch prompt into chat. A small receipt follows the batch, and the pins turn green when your agent calls `resolve_pins`. If the hub is offline, **Copy** still works.
 
+### Foveo Hands
+
+Turn on **Hands** in Foveo Studio on Mac or in the Chrome popup once you want your agent to click, fill, scroll, and draw directly alongside your visual pins.
+
+- **Fast, effortless driving by default:** Hands runs **Promptless** out of the box (with opt-in **Confirm risky** and **Strict** modes in Studio > Hands whenever you want per-step approval prompts).
+- **Quiet background tabs & native AX:** standard text inputs, checkboxes, radios, native selects, and verified AX controls update quietly without stealing your active tab or window. Controls that still need foreground access include keystroke-sensitive or rich-text editors, keyboard shortcuts, canvas/drag/pixel gestures, browser controls that require trusted user activation, and native controls without writable AX actions.
+- **Unified Connect:** `foveo pair --connect` (or **Connect** in Mac Studio) pairs Eyes (captures) and Hands (control) with independent grants and verifies readiness on a harmless local `/sample` page. Revoking one grant keeps the other working.
+- **Frosted coral Live HUD & Vision hints:** a click-through active-window halo and compact frosted coral pill show live progress, expand to a 6-step drawer, and let you send an inline steer note on Pause or Skip. On Mac, local Apple Vision OCR supplies candidate hints for unnamed buttons.
+- **Built-in bonuses, zero friction:** password, one-time code, and payment card fields are silently masked and left to you, and pressing **Esc twice** (or moving/clicking into the target) hands control straight back.
+
 ### Compatibility
 
-The released 0.1.2 [Mac app](#mac), Chrome ZIP and [npm package](https://www.npmjs.com/package/foveo) work together for pins. **Hands**, which lets an agent interact with a browser or Mac app, is off by default and needs compatible builds. See [the safeguards](SECURITY.md).
+`v0.2.0` aligns the [Mac app](#mac), Chrome extension, and [npm package](https://www.npmjs.com/package/foveo) across Eyes pins, Unified Connect, and Hands. Existing `0.1.2` pairings stay intact on upgrade. See [SECURITY.md](SECURITY.md) for the full local-first architecture.
 
-- Check **About Foveo** on Mac, `chrome://extensions` in the profile you use and `npx foveo init --dry-run` for the CLI. A development build can still show the last release number.
-- For Hands, look for **Hands** in Chrome’s Foveo settings or in Foveo Studio on Mac. For a Node hub, check that the CLI your agent actually starts lists `foveo hands` in `--help`. A successful pin or a newer CLI elsewhere on your computer doesn’t prove the running hub supports Hands.
-- To update an unpacked extension, replace the files **in the same folder**, click **Reload** in `chrome://extensions`, then refresh your page. Keep the same Chrome profile and hub data. Restart your agent and send a test pin before pairing again.
+- Check **About Foveo** on Mac, `chrome://extensions` in the profile you use, and `npx foveo --version` (or `foveo status --json`) for the CLI.
+- For Hands, turn on **Hands** in Chrome’s Foveo settings or in Foveo Studio on Mac, or connect both grants together with `foveo pair --connect`.
+- To update an unpacked extension, replace the files **in the same folder**, click **Reload** in `chrome://extensions`, then refresh your page. Keep the same Chrome profile and hub data — existing Eyes pairing and Hands opt-in stay intact.
 
 <details>
 <summary>From source (contributors)</summary>

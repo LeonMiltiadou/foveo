@@ -191,7 +191,7 @@ struct MacDesignProofTests {
         let state = StudioState(defaults: preferences.defaults)
         try await render(MenuBarProof(index: index, activity: activity), "menubar", CGSize(width: 380, height: 470), output)
         func studio(_ name: String, _ size: CGSize = CGSize(width: 1220, height: 760)) async throws {
-            try await render(StudioView(index: index, state: state, activity: activity, setup: setup, version: "0.1.2"),
+            try await render(StudioView(index: index, state: state, activity: activity, setup: setup, version: "0.2.0"),
                              name, size, output)
         }
         try await studio("studio")

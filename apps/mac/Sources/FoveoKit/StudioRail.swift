@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The version this copy of Foveo is, as its bundle says ("0.1.2"). Nil when running outside the app.
+/// The version this copy of Foveo is, as its bundle says ("0.2.0"). Nil when running outside the app.
 enum AppVersion {
     static func current(_ bundle: Bundle = .main) -> String? {
         (bundle.infoDictionary?["CFBundleShortVersionString"] as? String)?.nilIfBlank

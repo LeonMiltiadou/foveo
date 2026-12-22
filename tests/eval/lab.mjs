@@ -120,6 +120,11 @@ export async function startLab() {
       return hub || origin === active?.origin ? route.continue() : route.abort('blockedbyclient');
     });
     const audit = () => readFileSync(join(storeDir, 'hands/log.jsonl'), 'utf8');
+    const setTrustMode = trust_mode => {
+      const file = join(storeDir, 'hands.json');
+      const current = JSON.parse(readFileSync(file, 'utf8'));
+      writeFileSync(file, JSON.stringify({ ...current, trust_mode }), { mode: 0o600 });
+    };
 
     async function open(id) {
       if (closing || opening || active) throw Error('Trial is busy or closing');
@@ -145,6 +150,7 @@ export async function startLab() {
       const abort = new AbortController();
       const finish = async () => {
         abort.abort();
+        if (id === 10) setTrustMode('promptless');
         await trial.stopWatching?.().catch(() => {});
         await Promise.all(pages.map(page => page.close().catch(() => {})));
         server.close();
@@ -226,6 +232,7 @@ export async function startLab() {
         };
       }
       if (id === 10) {
+        setTrustMode('confirm_risky');
         // Count questions even when Stop or Skip leaves no submission or Allow.
         const start = audit().length;
         trial.questions = () => audit().slice(start).split('\n').filter(Boolean)

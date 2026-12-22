@@ -210,8 +210,8 @@ export function Install() {
       </div>
 
       <div className="steps-foot">
-        <span>Hands needs matching source builds. The 0.1.2 Mac and npm releases don’t include it.</span>
-        <a href={repo + '#local-setup'} target="_blank" rel="noopener">Setup &amp; compatibility<I name="ur"/></a>
+        <span>Foveo v0.2.0: Unified Connect, Promptless Hands (Confirm risky &amp; Strict modes in Studio), quiet background tabs/AX, and the frosted coral Live HUD.</span>
+        <a href={repo + '#foveo-hands'} target="_blank" rel="noopener">Hands &amp; compatibility<I name="ur"/></a>
       </div>
     </div>
   </section>;

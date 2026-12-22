@@ -1,4 +1,4 @@
-# Chrome Web Store Listing Kit - Foveo (`v0.1.0`)
+# Chrome Web Store Listing Kit - Foveo (`v0.2.0`)
 
 Copy and paste the fields below directly into the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole).
 
@@ -41,7 +41,7 @@ Key capabilities:
 - Automatic DOM context: CSS selectors, bounding boxes, key computed styles, React/Vue/Svelte component names, console errors, and sanitized failed request statuses.
 - Irreversible pixel redaction: solid redaction blocks paint permanently over sensitive pixels on an offscreen bitmap before any screenshot is exported or posted.
 - Recent AI Inbox in the toolbar popup: see whether your latest batches are Queued, being read by your agent, or Resolved, and re-copy any batch prompt in one click.
-- Foveo Hands (opt-in preview, off by default): let your paired AI agent click and type in a tab while you watch. A coral frame shows what it is about to touch, any mouse move or key press pauses it, sending, paying or deleting asks you first, and password, one-time code and card fields are always left to you.
+- Foveo Hands (opt-in, off by default): let your paired AI agent click, fill, scroll, and draw directly in Chrome tabs — Promptless by default for smooth driving (with opt-in Confirm risky and Strict modes in Studio), quiet background-tab edits that leave your active tab undisturbed, Unified Connect with independent Eyes & Hands grants and instant sample verification, and a frosted coral Live HUD with an expandable 6-step drawer and inline Pause/Skip steering. Silent secret redaction for password/card/OTP fields and instant Esc ×2 takeover are built in.
 - Remote & Tailscale Serve support: pair securely with a development machine on `127.0.0.1` or over your private HTTPS Tailscale Serve listener using single-use pairing codes.
 
 100% local-first & open source (MIT):
@@ -72,7 +72,7 @@ Upload these exact-dimension 24-bit RGB PNGs from `release/chrome-web-store/`:
 
 ## 2. Privacy Practices Tab
 
-> **Draft for the Hands preview, not submitted.** The permission list is unchanged. Review the Hands wording below before the next store submission.
+> **Prepared for `v0.2.0`.** The permission list is unchanged from `v0.1.x`. Review the Hands wording below before submitting.
 
 ### Single Purpose Description
 
