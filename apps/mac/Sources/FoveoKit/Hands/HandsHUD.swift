@@ -92,7 +92,10 @@ struct HandsBarView: View {
 
     static let spring = Animation.spring(response: 0.3, dampingFraction: 0.85)
 
-    private var collapsed: Bool { dot || (snapshot.state == .idle && !snapshot.expanded) }
+    private var collapsed: Bool {
+        if snapshot.state == .paused || snapshot.state == .asking { return false }
+        return dot || (snapshot.state == .idle && !snapshot.expanded)
+    }
     private var canExpandDrawer: Bool {
         ![.off, .ended, .asking].contains(snapshot.state)
             && (!snapshot.recentSteps.isEmpty || snapshot.activeWindow != nil || snapshot.tucked > 0)
@@ -780,6 +783,9 @@ private final class HandsOverlayRegistry: @unchecked Sendable {
 final class HandsHUD: HandsSessionPresenting {
     static let fade: TimeInterval = 0.35
     static let glide: TimeInterval = 0.22
+    /// Just above the menu bar / status window level so the pill stays visible above
+    /// full-screen apps and menu bars without colliding with pop-up menu window layers.
+    static let pillLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
 
     nonisolated static func activeOverlayWindowIDs() -> Set<CGWindowID> {
         HandsOverlayRegistry.shared.current()
@@ -808,6 +814,8 @@ final class HandsHUD: HandsSessionPresenting {
     private(set) var snapshot = HandsSessionSnapshot()
     private(set) var anchor: HandsPillPlacement.Anchor
     private(set) var preferredAnchor: HandsPillPlacement.Anchor
+    /// Count of explicit re-front calls on the pill panel (for visibility regression tests).
+    private(set) var orderFrontCount = 0
     private var keepOut = [CGRect]()
     private var keepOutStep: String?
     /// Where the bar is going (Cocoa points): the gate uses it at once, not halfway through the glide.
@@ -831,12 +839,23 @@ final class HandsHUD: HandsSessionPresenting {
         return HandsHUD.topLeft(placed)
     }
 
-    static func topLeft(_ frame: CGRect) -> CGRect {
-        let height = NSScreen.screens.first?.frame.height ?? 0
-        return CGRect(x: frame.minX, y: height - frame.maxY, width: frame.width, height: frame.height)
+    static func primaryScreenHeight(in frames: [CGRect]) -> CGFloat {
+        frames.first(where: { $0.origin == .zero })?.height ?? frames.first?.height ?? 0
     }
 
-    private static func panel(clickThrough: Bool, level: NSWindow.Level = .statusBar) -> HandsPanel {
+    static func topLeft(_ frame: CGRect, primaryHeight: CGFloat) -> CGRect {
+        CGRect(x: frame.minX, y: primaryHeight - frame.maxY, width: frame.width, height: frame.height)
+    }
+
+    static func topLeft(_ frame: CGRect) -> CGRect {
+        topLeft(frame, primaryHeight: primaryScreenHeight(in: NSScreen.screens.map(\.frame)))
+    }
+
+    static func cocoa(_ frame: CGRect, primaryHeight: CGFloat) -> CGRect {
+        topLeft(frame, primaryHeight: primaryHeight)
+    }
+
+    private static func panel(clickThrough: Bool, level: NSWindow.Level = HandsHUD.pillLevel) -> HandsPanel {
         let panel = HandsPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.configureAsOverlay(level: level, sharing: .none, ignoresMouse: clickThrough)
         // On every Space and over full-screen apps, never in Mission Control's window cycle, never moved by it.
@@ -1022,9 +1041,18 @@ final class HandsHUD: HandsSessionPresenting {
         view.rootView = HandsBarView(snapshot: snapshot, actions: wired, availableWidth: available)
         let full = view.fittingSize
         let visible = Self.topLeft(screen.visibleFrame)
-        anchor = HandsPillPlacement.choose(screen: visible, size: full, keepOut: keepOut, current: anchor, preferred: preferredAnchor)
+        let mustShowFull = snapshot.state == .paused || snapshot.state == .asking
+        let startingAnchor = mustShowFull && anchor.isDot ? preferredAnchor : anchor
+        let chosen = HandsPillPlacement.choose(
+            screen: visible,
+            size: full,
+            keepOut: keepOut,
+            current: startingAnchor,
+            preferred: preferredAnchor
+        )
+        anchor = mustShowFull && chosen.isDot ? (preferredAnchor.isDot ? .topCenter : preferredAnchor) : chosen
         var size = full
-        if anchor.isDot {
+        if anchor.isDot && !mustShowFull {
             view.rootView = HandsBarView(snapshot: snapshot, actions: wired, dot: true)
             size = view.fittingSize
         }
@@ -1032,8 +1060,10 @@ final class HandsHUD: HandsSessionPresenting {
         let moving = pill.isVisible && !fading && placed != nil && placed != frame
         placed = frame
         fading = false
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let crossFading = moving && reduceMotion && !mustShowFull
         if moving {
-            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if crossFading {
                 // A cross-fade instead of a glide.
                 pill.alphaValue = 0
                 pill.setFrame(frame, display: true)
@@ -1041,6 +1071,8 @@ final class HandsHUD: HandsSessionPresenting {
                     context.duration = Self.glide
                     pill.animator().alphaValue = 1
                 }
+            } else if reduceMotion {
+                pill.setFrame(frame, display: true)
             } else {
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = Self.glide
@@ -1051,21 +1083,83 @@ final class HandsHUD: HandsSessionPresenting {
         } else if pill.frame != frame {
             pill.setFrame(frame, display: true)
         }
-        // A fade that had begun stops where it is and comes back.
-        pill.animator().alphaValue = 1
-        if !pill.isVisible { pill.alphaValue = 1; pill.orderFrontRegardless() }
+        // Always cancel any pending fade and re-front so paused, asking, and acting states
+        // reliably return onto the active Space and above full-screen windows.
+        if !crossFading {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                pill.animator().alphaValue = 1
+            }
+            pill.alphaValue = 1
+        }
+        pill.orderFrontRegardless()
+        orderFrontCount += 1
         onFrame(pillFrame)
     }
 
     private static func cocoa(_ frame: CGRect) -> CGRect { topLeft(frame) }
 
-    private func screen() -> NSScreen? {
+    /// Pure display selector used by `screen()` and multi-monitor regression tests.
+    /// While paused or asking (with no active keep-out), prefers the display under the pointer
+    /// (or the main screen) rather than sticking to a previous window or placement on another monitor.
+    static func selectScreenIndex(
+        state: HandsSessionState,
+        keepOut: [CGRect],
+        cocoaTargets: [CGRect],
+        placed: CGRect?,
+        mouseLocation: CGPoint,
+        screenFrames: [CGRect],
+        mainScreenIndex: Int?
+    ) -> Int? {
+        guard !screenFrames.isEmpty else { return nil }
+        let primaryHeight = primaryScreenHeight(in: screenFrames)
         let points = keepOut.map { CGPoint(x: $0.midX, y: $0.midY) }
+        if let first = points.first,
+           let index = screenFrames.firstIndex(where: { topLeft($0, primaryHeight: primaryHeight).contains(first) }) {
+            return index
+        }
+        if (state == .paused || state == .asking) && keepOut.isEmpty {
+            if let index = screenFrames.firstIndex(where: { $0.contains(mouseLocation) }) {
+                return index
+            }
+            if let index = screenFrames.firstIndex(where: { $0.insetBy(dx: -1, dy: -1).contains(mouseLocation) }) {
+                return index
+            }
+            if let mainScreenIndex, screenFrames.indices.contains(mainScreenIndex) {
+                return mainScreenIndex
+            }
+        }
+        if let target = cocoaTargets.first,
+           let index = screenFrames.firstIndex(where: { $0.intersects(target) }) {
+            return index
+        }
+        if let placed,
+           let index = screenFrames.firstIndex(where: { $0.intersects(placed) }) {
+            return index
+        }
+        if let mainScreenIndex, screenFrames.indices.contains(mainScreenIndex) {
+            return mainScreenIndex
+        }
+        return 0
+    }
+
+    private func screen() -> NSScreen? {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return nil }
         let cocoaTargets = [snapshot.acting?.target, snapshot.asking?.target, snapshot.activeWindow?.frame].compactMap { $0 }
-        if let first = points.first, let found = NSScreen.screens.first(where: { Self.topLeft($0.frame).contains(first) }) { return found }
-        if let target = cocoaTargets.first, let found = NSScreen.screens.first(where: { $0.frame.intersects(target) }) { return found }
-        if let placed, let found = NSScreen.screens.first(where: { $0.frame.intersects(placed) }) { return found }
-        return NSScreen.main ?? NSScreen.screens.first
+        let mainIndex = NSScreen.main.flatMap { main in screens.firstIndex(where: { $0 === main }) }
+        guard let index = Self.selectScreenIndex(
+            state: snapshot.state,
+            keepOut: keepOut,
+            cocoaTargets: cocoaTargets,
+            placed: placed,
+            mouseLocation: NSEvent.mouseLocation,
+            screenFrames: screens.map(\.frame),
+            mainScreenIndex: mainIndex
+        ) else {
+            return nil
+        }
+        return screens[index]
     }
 
     private func fadeOut() {

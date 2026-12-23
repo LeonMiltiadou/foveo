@@ -78,15 +78,24 @@ final class HandsSettingsModel: ObservableObject {
     /// A Connect link for Foveo for Chrome is being made.
     @Published private(set) var chromeConnecting = false
     @Published var chromeNote: String?
+    /// Live reactive Hands session shown at the top of Studio -> Hands while active or paused.
+    let handsSession: HandsSession
+    let handsActions: HandsSessionControlActions
 
     static let testPrompt = AgentTestPrompt.text
 
     /// The tab's model. Replaced in the design proofs with a fixed snapshot.
     static var make: @MainActor () -> HandsSettingsModel = { HandsSettingsModel() }
 
-    init(snapshot: HandsSettingsSnapshot? = nil) {
+    init(
+        snapshot: HandsSettingsSnapshot? = nil,
+        session: HandsSession? = nil,
+        actions: HandsSessionControlActions? = nil
+    ) {
         live = snapshot == nil
         self.snapshot = snapshot ?? HandsSettingsSnapshot()
+        self.handsSession = session ?? (snapshot == nil ? HandsService.shared.session : HandsSession())
+        self.handsActions = actions ?? .live
     }
 
     func appear() {
@@ -303,6 +312,11 @@ struct HandsSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                HandsSessionBanner(
+                    snapshot: model.handsSession.snapshot,
+                    compact: false,
+                    actions: model.handsActions
+                )
                 if model.snapshot.managed || model.snapshot.policyError != nil { banner }
                 SettingsGroup {
                     SettingsToggle("Let agents use this Mac",

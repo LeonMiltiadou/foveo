@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 
 // MARK: Attention preferences & notifications
 
@@ -574,20 +575,21 @@ extension HandsSessionPresenting {
 /// The one source of truth for the session bar. The executor reports facts; the machine decides; the presenter
 /// draws `snapshot`. Main thread only.
 @MainActor
+@Observable
 final class HandsSession {
-    private(set) var machine = HandsSessionMachine()
-    var snapshot: HandsSessionSnapshot { machine.snapshot }
-    weak var presenter: HandsSessionPresenting?
+    @ObservationIgnored private(set) var machine = HandsSessionMachine()
+    private(set) var snapshot = HandsSessionSnapshot()
+    @ObservationIgnored weak var presenter: HandsSessionPresenting?
     /// `session.state` events for the hub, on each change of state.
-    var emit: (JSONObject) -> Void = { _ in }
+    @ObservationIgnored var emit: (JSONObject) -> Void = { _ in }
     /// The session ended itself (idle): the executor tidies up.
-    var onIdleEnd: () -> Void = {}
+    @ObservationIgnored var onIdleEnd: () -> Void = {}
     /// Minutes of quiet before a session ends on its own (0: never), from Settings.
-    var idleEndMinutes: () -> Int = { 10 }
-    var clock: () -> TimeInterval = { HandsSessionMachine.uptime }
+    @ObservationIgnored var idleEndMinutes: () -> Int = { 10 }
+    @ObservationIgnored var clock: () -> TimeInterval = { HandsSessionMachine.uptime }
     /// Fires when entering Asking or Your Turn while the user is in another app.
-    var onAttention: (HandsSessionSnapshot) -> Void = { HandsAttentionNotifier.notify(for: $0) }
-    private var timer: DispatchWorkItem?
+    @ObservationIgnored var onAttention: (HandsSessionSnapshot) -> Void = { HandsAttentionNotifier.notify(for: $0) }
+    @ObservationIgnored private var timer: DispatchWorkItem?
 
     func report(_ fact: HandsSessionFact) {
         let before = machine
@@ -619,7 +621,10 @@ final class HandsSession {
     }
 
     private func changed(from before: HandsSessionMachine) {
-        if before.snapshot != machine.snapshot { presenter?.render(machine.snapshot) }
+        if before.snapshot != machine.snapshot {
+            snapshot = machine.snapshot
+            presenter?.render(machine.snapshot)
+        }
         let now = machine.snapshot
         let wasAttention = Self.attentionKind(before.snapshot)
         let isAttention = Self.attentionKind(now)

@@ -1080,7 +1080,7 @@ struct HandsTests {
         defer { hud.hideNow() }
         let panel = NSApplication.shared.windows.first { $0.windowNumber == hud.windowNumbers.first }
         #expect(panel?.collectionBehavior == [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle])
-        #expect(panel?.level == .statusBar)
+        #expect(panel?.level == HandsHUD.pillLevel)
         #expect(hud.windowNumbers.count == 2)
         #expect(hud.pillFrame != nil)
         let windows = NSApplication.shared.windows.filter { hud.windowNumbers.contains($0.windowNumber) }

@@ -983,9 +983,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     /// 3-tier outcome flags matching Node `planOutcomeFlags` byte-for-byte:
     /// - `done`: `ok: true, verified: true, dispatched: true, needs_check: false`
     /// - `unconfirmed`: `ok: true, verified: false, dispatched: true, needs_check: true`
-    /// - `stopped`/`stopped_by_user`/`denied`/`error`: `ok: false, verified: false`
+    /// - `paused_by_user`/`paused`/`stopped`/`stopped_by_user`/`denied`/`error`: `ok: false, verified: false`
     static func outcomeFlags(status: String, steps: [JSONObject]) -> (ok: Bool, verified: Bool, dispatched: Bool, needsCheck: Bool) {
-        let ok = !Self.terminal.contains(status) || ["done", "previewed", "unconfirmed"].contains(status)
+        let paused = status == "paused_by_user" || status == "paused"
+        let ok = !paused && (!Self.terminal.contains(status) || ["done", "previewed", "unconfirmed"].contains(status))
         let verified = status == "done"
         let dispatched: Bool
         if status == "done" || status == "unconfirmed" {
@@ -996,7 +997,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             dispatched = steps.contains { $0.string("status") != "not_run" }
         }
         let needsCheck = status == "unconfirmed"
-            || (["stopped", "stopped_by_user", "denied", "error"].contains(status)
+            || (["stopped", "stopped_by_user", "denied", "error", "paused", "paused_by_user"].contains(status)
                 && steps.contains {
                     $0.string("status") == "unknown" || ["sent", "unverified"].contains($0.string("effect"))
                 })

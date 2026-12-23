@@ -512,6 +512,10 @@ try {
   const takeover = await toolStatus({ detail: 'compact' });
   assert.equal(takeover.person_busy, true);
   assert.equal(takeover.plan.status, 'paused_by_user');
+  const pausedPlan = (await api('GET', `/v1/hands/plans/${busyRun.body.plan_id}`, tokens.read)).body;
+  assert.equal(pausedPlan.status, 'paused_by_user');
+  assert.equal(pausedPlan.ok, false, 'a paused_by_user plan must return ok: false');
+  assert.equal(pausedPlan.verified, false);
   assert.ok(!loopback.stops.includes(busyRun.body.plan_id));
   await loopback.post('event', { kind: 'plan.resumed', plan_id: busyRun.body.plan_id });
   // Stop never waits behind the running plan: it answers, and the plan ends, within half a second.

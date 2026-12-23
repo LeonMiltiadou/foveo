@@ -190,6 +190,11 @@ struct MacDesignProofTests {
         defer { HandsSettingsModel.make = { HandsSettingsModel() } }
         let state = StudioState(defaults: preferences.defaults)
         try await render(MenuBarProof(index: index, activity: activity), "menubar", CGSize(width: 380, height: 470), output)
+        let pausedSession = HandsSession()
+        pausedSession.report(.touch(agent: "claude-code"))
+        pausedSession.report(.paused(byYou: true))
+        try await render(MenuBarProof(index: index, activity: activity, handsSession: pausedSession),
+                         "menubar-hands-paused", CGSize(width: 380, height: 560), output)
         func studio(_ name: String, _ size: CGSize = CGSize(width: 1220, height: 760)) async throws {
             try await render(StudioView(index: index, state: state, activity: activity, setup: setup, version: "0.2.0"),
                              name, size, output)
@@ -235,6 +240,9 @@ struct MacDesignProofTests {
         HandsSettingsModel.make = proofHands
         try await render(HandsSettingsView(model: HandsSettingsModel.make()).background(FoveoTheme.canvas), "hands-settings-full",
                          CGSize(width: StudioPaneLayout.paneSize.width, height: 1800), output)
+        let pausedSettings = HandsSettingsModel(snapshot: HandsSettingsModel.make().snapshot, session: pausedSession, actions: HandsSessionControlActions())
+        try await render(HandsSettingsView(model: pausedSettings).background(FoveoTheme.canvas), "hands-settings-paused",
+                         CGSize(width: StudioPaneLayout.paneSize.width, height: 640), output)
         // Foveo for Chrome connected (the proof above shows its Connect button).
         let chromeConnected = HandsSettingsModel.make()
         chromeConnected.snapshot.chrome = true
@@ -434,12 +442,13 @@ private struct HandsProof<Content: View>: View {
 private struct MenuBarProof: View {
     let index: LibraryIndex
     let activity: InboxActivity
+    var handsSession: HandsSession? = nil
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ZStack {
             (scheme == .dark ? Color(white: 0.1) : Color(white: 0.86))
-            MenuBarPanel(index: index, store: ShotStore(), activity: activity, close: {}, send: { _ in })
+            MenuBarPanel(index: index, store: ShotStore(), activity: activity, handsSession: handsSession, close: {}, send: { _ in })
                 .background(scheme == .dark ? Color(white: 0.13) : Color(white: 0.96))
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(scheme == .dark ? 0.11 : 0.5), lineWidth: 1))
