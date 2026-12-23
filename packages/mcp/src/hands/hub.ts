@@ -447,6 +447,7 @@ export class HandsHub {
   private personBusyUntil = 0;
   private session?: {
     state: string;
+    handback?: 'secure_input' | 'secure_field';
     started_at?: string;
     agent_windows?: number;
     opened_windows?: unknown[];
@@ -780,6 +781,7 @@ export class HandsHub {
         }
         this.session = {
           state: input.state,
+          ...(input.handback ? { handback: input.handback } : {}),
           ...(input.started_at ? { started_at: input.started_at } : {}),
           ...(input.agent_windows !== undefined ? { agent_windows: input.agent_windows } : {}),
           ...(input.opened_windows?.length ? { opened_windows: input.opened_windows } : {}),
@@ -791,6 +793,7 @@ export class HandsHub {
       this.emit('session.state', {
         state: input.state,
         by: input.by,
+        ...(input.handback ? { handback: input.handback } : {}),
         agent_windows: input.agent_windows,
         ...(input.opened_windows?.length ? { opened_windows: input.opened_windows } : {}),
         ...(input.secure_input ? { secure_input: input.secure_input } : {}),
@@ -896,16 +899,26 @@ export class HandsHub {
     return [...this.executors.values()].filter((ex) => ex.connected && ex.surface === 'mac');
   }
 
-  /** Wakes the session bar (hands_status). Fire and forget: nobody waits on the bar. */
-  private touchSession(): void {
+  /**
+   * True when the Mac session bar is paused for a genuine human pause or secure-field handback
+   * (NOT merely a `secure_input` handback, which lets the Mac executor adjudicate escape via
+   * `open <otherApp>` and never blocks `hands_end_session`).
+   */
+  private isSessionPausedByUser(): boolean {
+    return this.session?.state === 'paused' && this.session?.handback !== 'secure_input';
+  }
+
+  /** Wakes the session bar (hands_status). Fire and forget normally; awaited when reconciling a cached secure_input handback. */
+  private touchSession(): Promise<void> {
     // The person's End holds: nothing wakes the bar until it lifts.
-    if (this.endingSession || !this.policy().enabled || this.cooldownLeft() > 0) return;
-    for (const ex of this.macExecutors()) {
-      void this.send(ex, { id: newId('c'), kind: 'session', op: 'touch', ...(this.agent ? { agent: this.agent } : {}) }, SESSION_TOUCH_MS)
+    if (this.endingSession || !this.policy().enabled || this.cooldownLeft() > 0) return Promise.resolve();
+    const tasks = this.macExecutors().map((ex) =>
+      this.send(ex, { id: newId('c'), kind: 'session', op: 'touch', ...(this.agent ? { agent: this.agent } : {}) }, SESSION_TOUCH_MS)
         .then(result => {
           const now = result as {
             person_busy?: boolean;
             state?: string;
+            handback?: 'secure_input' | 'secure_field';
             started_at?: string;
             agent_windows?: number;
             opened_windows?: unknown[];
@@ -913,17 +926,24 @@ export class HandsHub {
           };
           if (now.person_busy) this.personBusyUntil = Date.now() + 2000;
           if (now.state) {
+            const startedAt = now.started_at ?? (
+              now.state !== 'off' && now.state !== 'ended' && this.session?.state === now.state
+                ? this.session.started_at
+                : undefined
+            );
             this.session = {
               state: now.state,
-              ...(now.started_at ? { started_at: now.started_at } : {}),
+              ...(now.handback ? { handback: now.handback } : {}),
+              ...(startedAt ? { started_at: startedAt } : {}),
               ...(now.agent_windows !== undefined ? { agent_windows: now.agent_windows } : {}),
               ...(now.opened_windows?.length ? { opened_windows: now.opened_windows } : {}),
               ...(now.secure_input ? { secure_input: now.secure_input } : {}),
             };
           }
         })
-        .catch(() => {});
-    }
+        .catch(() => {}),
+    );
+    return Promise.all(tasks).then(() => undefined);
   }
 
   /** Cleanup is not Stop. A human takeover can still be on its way from the executor. */
@@ -931,7 +951,7 @@ export class HandsHub {
     const input = parseOrThrow(EndSessionInputSchema, body ?? {});
     if (agent) this.agent = agent;
     const paused = new HandsError(409, 'paused_by_user', 'Wait for the person to Resume or End. Do not stop or restart their work.');
-    if (this.active?.status === 'paused_by_user' || this.session?.state === 'paused') throw paused;
+    if (this.active?.status === 'paused_by_user' || this.isSessionPausedByUser()) throw paused;
     if (this.active || this.endingSession) throw new HandsError(409, 'busy', 'A plan is still active. Wait for it to finish.');
     this.revisionScope = newId('scope');
     this.endingSession = true;
@@ -1018,7 +1038,7 @@ export class HandsHub {
       },
       executors,
       targets: inventory.filter((t) => includeHidden || (t.surface === 'mac' ? t.on_screen !== false : t.active === true)),
-      person_busy: this.active?.status === 'paused_by_user' || this.session?.state === 'paused' || this.personBusyUntil > Date.now(),
+      person_busy: this.active?.status === 'paused_by_user' || this.isSessionPausedByUser() || this.personBusyUntil > Date.now(),
       plan: plan ? (compact ? this.summary(plan) : this.view(plan)) : null,
       session: {
         ...(this.macExecutors().length ? this.session ?? { state: 'off' } : { state: 'off' }),
@@ -1283,7 +1303,7 @@ export class HandsHub {
       throw new HandsError(409, 'busy', message, { plan_id: this.active.plan_id, plan_status: this.active.status });
     }
 
-    if (this.session?.state === 'paused' && this.macExecutors().length) {
+    if (this.isSessionPausedByUser() && this.macExecutors().length) {
       throw new HandsError(409, 'paused_by_user', 'Wait for the person to Resume or End.');
     }
     const plan = make();
@@ -1529,7 +1549,10 @@ export class HandsHub {
       // Settings) never start, extend or restart a session.
       if (name === 'hands_status') {
         const input = parseOrThrow(StatusInputSchema, args);
-        this.touchSession();
+        const touch = this.touchSession();
+        if (this.session?.state === 'paused' && this.session?.handback === 'secure_input') {
+          await touch;
+        }
         return text(this.status(MCP_PRINCIPAL, input.include_hidden, input.detail !== 'full'));
       }
       if (name === 'hands_stop') return text(this.stop(undefined, args));

@@ -305,7 +305,7 @@ struct HandsObserved: Equatable {
 
     /// Rich confirmation outcome for pressing Save or Cancel on a Save sheet:
     /// - Nested alert -> `("sheet_opened", nil)`
-    /// - Save + sheet dismissed + dirty cleared / mtime advanced / `AXDocument` changed -> `("document_saved", nil)`
+    /// - Save + sheet dismissed + dirty cleared / `AXDocument` changed -> `("document_saved", nil)`
     /// - Save + sheet dismissed + window title changed -> `("title_changed", nil)`
     /// - Save + sheet dismissed cleanly without error alert -> `("sheet_closed", "sheet_dismissed")`
     /// - Cancel + sheet dismissed -> `("window_closed", nil)`
@@ -414,13 +414,15 @@ struct HandsObserved: Equatable {
     }
 
     /// Observable dirty/edited document state around a Save (`Meta+s`) command.
-    /// Reads only Accessibility metadata and read-only file modification timestamp (never file bytes).
+    /// Reads Accessibility metadata ONLY (never filesystem stat/xattr on user document paths, which
+    /// can block on macOS Folder TCC inside `~/Documents`, `~/Desktop`, or `~/Downloads`).
     /// Nil fields indicate an unreadable attribute and are never treated as a cleared dirty state.
     struct DocumentSaveState: Equatable {
         var edited: Bool?
         var title: String?
         var editedBadge: Bool?
-        var documentMtime: TimeInterval?
+        var document: String?
+        var documentReadOK: Bool = true
 
         static func read(window: AXUIElement) -> DocumentSaveState {
             var state = DocumentSaveState()
@@ -463,10 +465,10 @@ struct HandsObserved: Equatable {
                 badgeReadFailed = true
             }
             state.editedBadge = sawBadge ? true : (badgeReadFailed ? nil : false)
-            if let raw = HandsAX.string(window, "AXDocument"), !raw.isEmpty,
-               let url = URL(string: raw), url.isFileURL {
-                let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-                state.documentMtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970
+            let docRead = HandsAX.readString(window, "AXDocument")
+            state.documentReadOK = docRead.ok
+            if docRead.ok, let raw = docRead.value, !raw.isEmpty {
+                state.document = raw
             }
             return state
         }
@@ -478,7 +480,7 @@ struct HandsObserved: Equatable {
                a.lowercased().contains("edited"), !b.lowercased().contains("edited") {
                 return "title_changed"
             }
-            if let a = before.documentMtime, let b = after.documentMtime, b > a {
+            if before.documentReadOK, let b = after.document, !b.isEmpty, before.document != b {
                 return "title_changed"
             }
             return nil

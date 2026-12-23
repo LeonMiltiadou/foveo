@@ -997,6 +997,8 @@ export type SkippedUnsavedWindow = {
 export type SessionResult = {
   person_busy?: boolean;
   state: SessionState;
+  /** Why a paused session is handing control back to the person */
+  handback?: "secure_input" | "secure_field";
   started_at?: string;
   agent_windows?: number;
   /** Windows of the session the end tucked away */
@@ -1055,6 +1057,8 @@ export type ExecutorEvent = {
   closed?: boolean;
   person_busy?: boolean;
   state?: SessionState;
+  /** Why a paused session is handing control back to the person */
+  handback?: "secure_input" | "secure_field";
   started_at?: string;
   agent_windows?: number;
   opened_windows?: OpenedWindow[];

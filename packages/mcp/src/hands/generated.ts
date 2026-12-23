@@ -1063,6 +1063,7 @@ export type SkippedUnsavedWindow = z.output<typeof SkippedUnsavedWindowSchema>;
 export const SessionResultSchema = z.strictObject({
   person_busy: z.boolean().optional(),
   state: SessionStateSchema,
+  handback: z.enum(["secure_input","secure_field"]).optional().describe("Why a paused session is handing control back to the person"),
   started_at: z.string().max(40).optional(),
   agent_windows: z.number().int().min(0).optional(),
   hidden: z.number().int().min(0).optional().describe("Windows of the session the end tucked away"),
@@ -1112,6 +1113,7 @@ export const ExecutorEventSchema = z.strictObject({
   closed: z.boolean().optional(),
   person_busy: z.boolean().optional(),
   state: SessionStateSchema.optional(),
+  handback: z.enum(["secure_input","secure_field"]).optional().describe("Why a paused session is handing control back to the person"),
   started_at: z.string().max(40).optional(),
   agent_windows: z.number().int().min(0).optional(),
   opened_windows: z.array(OpenedWindowSchema).max(100).optional(),

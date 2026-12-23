@@ -593,6 +593,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     revisionScope = UUID().uuidString
                 }
                 var now: JSONObject = ["state": state]
+                if let handback = input["handback"] as? String { now["handback"] = handback }
                 if let started = input["started_at"] { now["started_at"] = started }
                 if let windows = input["agent_windows"] { now["agent_windows"] = windows }
                 if let opened = input["opened_windows"] as? [JSONObject], !opened.isEmpty { now["opened_windows"] = opened }
@@ -602,7 +603,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             // The person's End in the bar: whatever runs stops there, and new work waits for them.
             if input.string("state") == "ended", input.string("by") == "person" { humanEnded() }
             var fields: JSONObject = ["surface": ex.surface]
-            for key in ["state", "by", "agent_windows", "opened_windows", "secure_input"] where input[key] != nil {
+            for key in ["state", "by", "handback", "agent_windows", "opened_windows", "secure_input"] where input[key] != nil {
                 fields[key] = input[key]
             }
             emit(kind, fields)
@@ -730,6 +731,29 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         return out
     }
 
+    /// True when the Mac session bar is paused for a genuine human pause or secure-field handback
+    /// (NOT merely a `secure_input` handback, which lets `HandsMacExecutor` adjudicate escape via
+    /// `open <otherApp>` and never blocks `hands_end_session`).
+    private var isSessionPausedByUser: Bool {
+        session?.string("state") == "paused" && session?.string("handback") != "secure_input"
+    }
+
+    /// Reconciles local Mac executors when Secure Event Input has cleared (e.g. Safari closed or left)
+    /// so `hands_status` immediately clears the `.secureInput` handback banner and unblocks the session.
+    private func reconcileLocalSecureInputHandback() {
+        for ex in macExecutors {
+            guard let mac = ex.local as? HandsMacExecutor else { continue }
+            let cleared = mac.clearSecureInputHandbackIfInactive()
+            if (cleared || !mac.isSecureInputActive),
+               session?.string("state") == "paused",
+               session?.string("handback") == "secure_input" {
+                session?["state"] = "thinking"
+                session?.removeValue(forKey: "handback")
+                session?.removeValue(forKey: "secure_input")
+            }
+        }
+    }
+
     /// Wakes the session bar (hands_status). Fire and forget: nobody waits on the bar.
     private func touchSession() {
         // The person's End holds: nothing wakes the bar until it lifts.
@@ -740,7 +764,14 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     if now["person_busy"] as? Bool == true { ex.busyUntil = Date().addingTimeInterval(2) }
                     if let state = now["state"] as? String {
                         var updated: JSONObject = ["state": state]
-                        if let started = now["started_at"] { updated["started_at"] = started }
+                        if let handback = now["handback"] as? String { updated["handback"] = handback }
+                        if let started = now["started_at"] {
+                            updated["started_at"] = started
+                        } else if !["off", "ended"].contains(state),
+                                  self?.session?.string("state") == state,
+                                  let existingStarted = self?.session?["started_at"] {
+                            updated["started_at"] = existingStarted
+                        }
                         if let windows = now["agent_windows"] { updated["agent_windows"] = windows }
                         if let opened = now["opened_windows"] as? [JSONObject], !opened.isEmpty { updated["opened_windows"] = opened }
                         if let secure = now["secure_input"] as? JSONObject { updated["secure_input"] = secure }
@@ -756,8 +787,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let input: JSONObject
         do { input = try HandsValidator.object("EndSessionInput", body ?? JSONObject()) } catch { return done(.failure(HandsError.invalid(error))) }
         if let agent { self.agent = agent }
+        reconcileLocalSecureInputHandback()
         let paused = HandsError(409, "paused_by_user", "Wait for the person to Resume or End. Do not stop or restart their work.")
-        if active?.status == "paused_by_user" || session?.string("state") == "paused" { return done(.failure(paused)) }
+        if active?.status == "paused_by_user" || isSessionPausedByUser { return done(.failure(paused)) }
         guard active == nil, !endingSession else {
             return done(.failure(HandsError(409, "busy", "A plan is still active. Wait for it to finish.")))
         }
@@ -835,6 +867,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     // MARK: Status
 
     func status(_ principal: HubPrincipal, includeHidden: Bool = false, compact: Bool = false) -> JSONObject {
+        reconcileLocalSecureInputHandback()
         let read = policy.read()
         let current = read.policy
         let list: [JSONObject] = executorOrder.compactMap { executors[$0] }.map {
@@ -889,7 +922,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             "targets": inventory.filter {
                 includeHidden || ($0.string("surface") == "mac" ? $0["on_screen"] as? Bool != false : ($0["active"] as? Bool) == true)
             },
-            "person_busy": active?.status == "paused_by_user" || session?.string("state") == "paused" || macExecutors.contains { ($0.local as? HandsMacExecutor)?.personBusy ?? ($0.busyUntil > Date()) },
+            "person_busy": active?.status == "paused_by_user" || isSessionPausedByUser || macExecutors.contains { ($0.local as? HandsMacExecutor)?.personBusy ?? ($0.busyUntil > Date()) },
             "plan": plan.map { compact ? summary($0) : view($0) } ?? NSNull(),
             "session": sessionView(),
             "policy": policySummary,
@@ -1238,7 +1271,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                                             extra: ["plan_id": active.planId, "plan_status": active.status])))
         }
 
-        if session?.string("state") == "paused", !macExecutors.isEmpty {
+        reconcileLocalSecureInputHandback()
+        if isSessionPausedByUser, !macExecutors.isEmpty {
             return done(.failure(HandsError(409, "paused_by_user", "Wait for the person to Resume or End.")))
         }
         let plan = Plan(input: input)

@@ -339,8 +339,8 @@ struct HandsDec22Wave3Tests {
 
     @Test func testSaveAndFinderRenameAndPixelDiffConfirmation() {
         // Save sheet Save press confirmation.
-        let dirtyBefore = HandsObserved.DocumentSaveState(edited: true, title: "Untitled", editedBadge: true, documentMtime: nil)
-        let savedAfter = HandsObserved.DocumentSaveState(edited: false, title: "Budget.numbers", editedBadge: false, documentMtime: 1000)
+        let dirtyBefore = HandsObserved.DocumentSaveState(edited: true, title: "Untitled", editedBadge: true, document: nil)
+        let savedAfter = HandsObserved.DocumentSaveState(edited: false, title: "Budget.numbers", editedBadge: false, document: "file:///tmp/Budget.numbers")
         let saved = HandsObserved.saveSheetPressOutcome(
             isSaveButton: true, openedNestedAlert: false, sheetDismissed: true,
             saveBefore: dirtyBefore, saveAfter: savedAfter, docBefore: "", docAfter: "file:///tmp/Budget.numbers"
@@ -349,8 +349,8 @@ struct HandsDec22Wave3Tests {
 
         let titleOnly = HandsObserved.saveSheetPressOutcome(
             isSaveButton: true, openedNestedAlert: false, sheetDismissed: true,
-            saveBefore: HandsObserved.DocumentSaveState(edited: nil, title: "Untitled", editedBadge: nil, documentMtime: nil),
-            saveAfter: HandsObserved.DocumentSaveState(edited: nil, title: "Notes.txt", editedBadge: nil, documentMtime: nil),
+            saveBefore: HandsObserved.DocumentSaveState(edited: nil, title: "Untitled", editedBadge: nil, document: nil),
+            saveAfter: HandsObserved.DocumentSaveState(edited: nil, title: "Notes.txt", editedBadge: nil, document: nil),
             docBefore: "", docAfter: ""
         )
         #expect(titleOnly?.evidence == "title_changed" && titleOnly?.verification == nil)
