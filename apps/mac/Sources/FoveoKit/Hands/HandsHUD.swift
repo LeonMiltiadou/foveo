@@ -1042,12 +1042,11 @@ final class HandsHUD: HandsSessionPresenting {
         let full = view.fittingSize
         let visible = Self.topLeft(screen.visibleFrame)
         let mustShowFull = snapshot.state == .paused || snapshot.state == .asking
-        let activeKeepOut = mustShowFull ? [] : keepOut
         let startingAnchor = mustShowFull && anchor.isDot ? preferredAnchor : anchor
         let chosen = HandsPillPlacement.choose(
             screen: visible,
             size: full,
-            keepOut: activeKeepOut,
+            keepOut: keepOut,
             current: startingAnchor,
             preferred: preferredAnchor
         )

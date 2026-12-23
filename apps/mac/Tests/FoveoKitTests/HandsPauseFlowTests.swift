@@ -139,7 +139,7 @@ struct HandsPauseFlowTests {
     }
 
     @Test(.enabled(if: VisibleScreenTests.enabled, VisibleScreenTests.reason))
-    func hudReFrontsUnconditionallyOnPausedAskingAndActingTransitions() {
+    func hudReFrontsUnconditionallyOnPausedAskingAndActingTransitions() throws {
         let hud = HandsHUD()
         defer { hud.hideNow() }
 
@@ -168,7 +168,17 @@ struct HandsPauseFlowTests {
         hud.render(asking)
         #expect(hud.orderFrontCount == afterActing + 2)
         #expect(!hud.anchor.isDot)
-        #expect(hud.pillFrame != nil)
+        let askingFrame = try #require(hud.pillFrame)
+
+        // Dodging while asking still moves the full card to another clear anchor without collapsing to a dot.
+        let dodgedFrame = try #require(hud.dodge([askingFrame]))
+        #expect(dodgedFrame.origin != askingFrame.origin)
+        #expect(!hud.anchor.isDot)
+
+        // Even when keepOut covers the entire display, paused/asking never collapses to a 28px dot.
+        let hugeKeepOut = [CGRect(x: -5000, y: -5000, width: 15000, height: 15000)]
+        _ = hud.dodge(hugeKeepOut)
+        #expect(!hud.anchor.isDot)
     }
 
     // MARK: 2. Menu Bar & Studio -> Hands fallback controls + Dark & Light off-screen proofs
@@ -184,6 +194,14 @@ struct HandsPauseFlowTests {
         #expect(HandsSessionBanner.isVisible(for: .paused))
         #expect(HandsSessionBanner.headline(for: paused) == "Hands paused · You have control")
         #expect(HandsSessionBanner.buttonTitles(for: paused) == ["Resume", "End Session"])
+
+        // Studio banner reminds the user to bring the target app frontmost for foreground plans.
+        var pausedWithActive = paused
+        pausedWithActive.activeWindow = HandsActiveWindow(
+            windowID: 9, pid: 100, app: "Notes", title: "Draft", frame: CGRect(x: 0, y: 0, width: 600, height: 400)
+        )
+        #expect(HandsSessionBanner.detail(for: pausedWithActive, compact: false)?.contains("Bring Notes frontmost") == true)
+        #expect(HandsSessionBanner.detail(for: pausedWithActive, compact: true)?.contains("Bring Notes frontmost") == false)
 
         var securePaused = HandsSessionSnapshot()
         securePaused.state = .paused

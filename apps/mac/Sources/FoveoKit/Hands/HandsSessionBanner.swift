@@ -58,11 +58,19 @@ struct HandsSessionBanner: View {
         }
     }
 
-    static func detail(for snapshot: HandsSessionSnapshot) -> String? {
+    static func detail(for snapshot: HandsSessionSnapshot, compact: Bool = false) -> String? {
         switch snapshot.state {
         case .paused:
-            if let text = snapshot.detail, !text.isEmpty { return text }
-            return "Resume to let \(snapshot.agent) continue, or end the session."
+            let base: String
+            if let text = snapshot.detail, !text.isEmpty {
+                base = text
+            } else {
+                base = "Resume to let \(snapshot.agent) continue, or end the session."
+            }
+            if !compact, !snapshot.handback, let app = snapshot.activeWindow?.app, !app.isEmpty {
+                return "\(base) Bring \(app) frontmost before resuming foreground steps."
+            }
+            return base
         case .asking:
             if let why = snapshot.asking?.why, !why.isEmpty { return why }
             return "Review in the Hands bar, or stop below."
@@ -137,7 +145,7 @@ struct HandsSessionBanner: View {
                     .foregroundStyle(FoveoTheme.ink)
                     .lineLimit(compact ? 2 : 1)
                     .fixedSize(horizontal: false, vertical: true)
-                if let detail = Self.detail(for: snapshot), !detail.isEmpty {
+                if let detail = Self.detail(for: snapshot, compact: compact), !detail.isEmpty {
                     Text(detail)
                         .font(.system(size: compact ? 11 : 11.5))
                         .foregroundStyle(FoveoTheme.secondary)
@@ -175,8 +183,8 @@ struct HandsSessionBanner: View {
             switch snapshot.state {
             case .paused:
                 primaryButton("Resume") {
-                    controls.resume()
                     onResume?()
+                    controls.resume()
                 }
                 secondaryButton("End Session", action: controls.end)
             case .acting:
@@ -189,8 +197,8 @@ struct HandsSessionBanner: View {
             case .looking, .thinking, .idle:
                 if snapshot.holdNewPlans {
                     primaryButton("Resume") {
-                        controls.resume()
                         onResume?()
+                        controls.resume()
                     }
                 } else {
                     secondaryButton("Pause") {
