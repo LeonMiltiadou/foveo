@@ -10,6 +10,8 @@ struct MenuBarPanel: View {
     @ObservedObject var index: LibraryIndex
     @ObservedObject var store: ShotStore
     @State var activity = InboxActivity()
+    var handsSession: HandsSession? = nil
+    var handsActions: HandsSessionControlActions? = nil
     @State private var copied: String?
     @State private var copyTask: Task<Void, Never>?
     var close: () -> Void
@@ -251,6 +253,12 @@ struct MenuBarPanel: View {
         let items = Self.recent(index.items, stack: store.shots + store.recent)
         VStack(alignment: .leading, spacing: 8) {
             header
+            HandsSessionBanner(
+                snapshot: (handsSession ?? HandsService.shared.session).snapshot,
+                compact: true,
+                actions: handsActions ?? .live,
+                onResume: close
+            )
             hero
             trio
             HStack {

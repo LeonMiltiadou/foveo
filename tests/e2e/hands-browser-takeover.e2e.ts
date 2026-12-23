@@ -35,7 +35,7 @@ test('a real mouse move pauses at once; only Resume in the pill lets the plan go
   await page.mouse.move(640, 560, { steps: 6 });
 
   const run = await pending;
-  expect(run.json).toMatchObject({ status: 'paused_by_user' });
+  expect(run.json).toMatchObject({ status: 'paused_by_user', ok: false, verified: false });
   const planId = run.json.plan_id as string;
   expect(Date.now() - movedAt).toBeLessThan(2000);
   await expect(pill(page)).toHaveAttribute('data-mode', 'paused');
@@ -47,6 +47,8 @@ test('a real mouse move pauses at once; only Resume in the pill lets the plan go
   await expect(page.locator('[name=email]')).toHaveValue('');
   const held = await planState(rig, planId);
   expect(held.status).toBe('paused_by_user');
+  expect(held.ok).toBe(false);
+  expect(held.verified).toBe(false);
   expect(held.steps.slice(2).map((s: { status: string }) => s.status)).toEqual(['not_run', 'not_run']);
 
   // There is no resume tool; a second plan from the agent is refused while this one waits.
@@ -92,6 +94,8 @@ test('the agent can pause, but only the person resumes; the popup Stop ends a pl
   expect(paused.json).toMatchObject({ ok: true, status: 'paused' });
   const run = await pending;
   expect(run.json.status).toBe('paused');
+  expect(run.json.ok).toBe(false);
+  expect(run.json.verified).toBe(false);
   await expect(pill(page)).toContainText('Paused by your agent');
   await page.waitForTimeout(1500);
   await expect(page.locator('[name=email]')).toHaveValue('');

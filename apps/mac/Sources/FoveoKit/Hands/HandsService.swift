@@ -67,6 +67,8 @@ final class HandsService {
     }
 
     var enabled: Bool { policy.enabled }
+    /// Live reactive Hands session snapshot for SwiftUI surfaces (Menu Bar popover, Studio → Hands).
+    var sessionSnapshot: HandsSessionSnapshot { session.snapshot }
     /// Asks nothing: `AXIsProcessTrusted` never shows a prompt. Tests that only exercise the hub stub it.
     var accessibilityCheck: @MainActor () -> Bool = { AXIsProcessTrusted() }
     var accessibilityGranted: Bool { accessibilityCheck() }

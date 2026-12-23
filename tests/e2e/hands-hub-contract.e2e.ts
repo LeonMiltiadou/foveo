@@ -53,9 +53,18 @@ test('foveo hands CLI, stdio MCP forwarding, allowRemote gate, and schema genera
       env: Object.fromEntries(Object.entries({ ...process.env, ...env }).filter(([, v]) => v !== undefined)) as Record<string, string>,
     }));
     try {
-      const names = (await stdio.listTools()).tools.map((t) => t.name);
+      const listed = (await stdio.listTools()).tools;
+      const names = listed.map((t) => t.name);
       expect(names).toEqual(expect.arrayContaining(['get_pins', 'hands_status', 'hands_look', 'hands_run', 'hands_stop', 'hands_end_session']));
       expect(names.some((n) => /approve|decide|resume/.test(n))).toBe(false);
+      const runTool = listed.find((t) => t.name === 'hands_run');
+      const statusTool = listed.find((t) => t.name === 'hands_status');
+      expect(runTool?.description).toContain('paused_by_user');
+      expect(runTool?.description).toContain('ok false');
+      expect(runTool?.description).toContain('Foveo menu bar');
+      expect(statusTool?.description).toContain('paused_by_user');
+      expect(statusTool?.description).toContain('ok false');
+      expect(statusTool?.description).toContain('person_busy');
       const compact = JSON.parse(((await stdio.callTool({ name: 'hands_status', arguments: {} })) as { content: [{ text: string }] }).content[0].text);
       expect(compact.policy.builtin_guards).toBeUndefined();
       const full = JSON.parse(((await stdio.callTool({ name: 'hands_status', arguments: { detail: 'full' } })) as { content: [{ text: string }] }).content[0].text);
@@ -85,6 +94,107 @@ test('foveo hands CLI, stdio MCP forwarding, allowRemote gate, and schema genera
     expect(genCheck.status, genCheck.stderr).toBe(0);
     expect(genCheck.stdout).toContain('up to date');
   } finally {
+    await daemon.stop();
+    removeDirSafe(home);
+  }
+});
+
+test('Node hub returns ok: false for paused_by_user and paused plans with 0 steps run', async () => {
+  const home = makeTempDir('foveo-hands-paused-contract-');
+  const storeDir = path.join(home, 'store');
+  const daemon = await startBuiltDaemon({ homeDir: home, storeDir, port: await getFreePort() });
+  const api = async (method: string, route: string, token: string, body?: unknown) => {
+    const res = await fetch(`${daemon.baseUrl}${route}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: res.status, body: await res.json() as Record<string, unknown> };
+  };
+  let polling = true;
+  const abort = new AbortController();
+  try {
+    fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
+    const execTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:executor'], ttl_ms: 600_000, label: 'pause-test' })).body.token as string;
+    const runTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:read', 'hands:run'], ttl_ms: 600_000, label: 'pause-run' })).body.token as string;
+
+    let pauseMode: 'user' | 'agent' = 'user';
+    let releaseRun: (() => void) | undefined;
+    const loop = (async () => {
+      while (polling) {
+        try {
+          const res = await fetch(`${daemon.baseUrl}/v1/hands/executor/poll?surface=mac&label=PauseTest`, {
+            headers: { Authorization: `Bearer ${execTok}` },
+            signal: abort.signal,
+          });
+          if (res.status === 204 || !res.ok) continue;
+          const cmd = await res.json() as { id: string; kind: string; plan_id?: string; plan?: { steps: unknown[] } };
+          if (cmd.kind === 'preview') {
+            await api('POST', '/v1/hands/executor/result', execTok, {
+              command_id: cmd.id, ok: true,
+              result: { generation: 1, binding: { surface: 'mac' }, steps: [{ i: 1, resolved: 'late', tier: 'read' }] },
+            });
+          } else if (cmd.kind === 'run') {
+            void (async () => {
+              if (pauseMode === 'user') {
+                // Human moves pointer BEFORE step 1 runs (0 steps executed).
+                await api('POST', '/v1/hands/executor/event', execTok, { kind: 'human.took_over', plan_id: cmd.plan_id, reason: 'pointer' });
+              }
+              await new Promise<void>((resolve) => { releaseRun = resolve; });
+              await api('POST', '/v1/hands/executor/result', execTok, {
+                command_id: cmd.id, ok: true,
+                result: { status: 'stopped_by_user', reason: 'stopped_by_user', steps: [{ i: 1, status: 'not_run' }] },
+              });
+            })();
+          } else if (cmd.kind === 'stop' && (cmd as { action?: string }).action === 'stop') {
+            releaseRun?.();
+          }
+        } catch {
+          if (!polling) break;
+        }
+      }
+    })();
+
+    // Wait for executor registration.
+    await expect.poll(async () => ((await api('GET', '/v1/hands/status', runTok)).body.surfaces as { mac?: { executors?: number } })?.mac?.executors).toBe(1);
+
+    // 1. User takeover before step 1 -> paused_by_user with 0 steps run MUST return ok: false.
+    pauseMode = 'user';
+    const userPaused = await api('POST', '/v1/hands/plans?wait=1', runTok, {
+      intent: 'Wait briefly', target: 'mac', request_id: 'pause-zero-user', steps: [{ do: 'wait', ms: 100 }],
+    });
+    expect(userPaused.body).toMatchObject({
+      status: 'paused_by_user', ok: false, verified: false, dispatched: false, needs_check: false,
+    });
+    expect((await api('GET', '/v1/hands/status', runTok)).body.person_busy).toBe(true);
+    expect((await api('GET', `/v1/hands/plans/${userPaused.body.plan_id}`, runTok)).body).toMatchObject({
+      status: 'paused_by_user', ok: false, verified: false, dispatched: false, needs_check: false,
+    });
+    await api('POST', `/v1/hands/plans/${userPaused.body.plan_id}/stop`, runTok, { action: 'stop' });
+    await expect.poll(async () => (await api('GET', `/v1/hands/plans/${userPaused.body.plan_id}`, runTok)).body.status).toBe('stopped_by_user');
+
+    // 2. Agent-initiated pause with 0 steps run -> paused MUST also return ok: false on GET /v1/hands/plans/:id.
+    pauseMode = 'agent';
+    const running = await api('POST', '/v1/hands/plans', runTok, {
+      intent: 'Wait briefly', target: 'mac', request_id: 'pause-zero-agent', steps: [{ do: 'wait', ms: 100 }],
+    });
+    expect(running.status).toBe(202);
+    expect(running.body.ok).toBe(true);
+    const pauseCall = await api('POST', `/v1/hands/plans/${running.body.plan_id}/stop`, runTok, { action: 'pause' });
+    expect(pauseCall.body).toMatchObject({ ok: true, status: 'paused' });
+    const agentPaused = await api('GET', `/v1/hands/plans/${running.body.plan_id}`, runTok);
+    expect(agentPaused.body).toMatchObject({
+      status: 'paused', ok: false, verified: false, dispatched: false, needs_check: false,
+    });
+    await api('POST', `/v1/hands/plans/${running.body.plan_id}/stop`, runTok, { action: 'stop' });
+    await expect.poll(async () => (await api('GET', `/v1/hands/plans/${running.body.plan_id}`, runTok)).body.status).toBe('stopped_by_user');
+
+    polling = false;
+    abort.abort();
+    await loop;
+  } finally {
+    polling = false;
+    abort.abort();
     await daemon.stop();
     removeDirSafe(home);
   }

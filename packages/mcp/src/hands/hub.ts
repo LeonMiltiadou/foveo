@@ -309,7 +309,8 @@ export function planOutcomeFlags(status: PlanStatus, steps: readonly StepResult[
   dispatched: boolean;
   needs_check: boolean;
 } {
-  const ok = !TERMINAL.has(status) || status === 'done' || status === 'previewed' || status === 'unconfirmed';
+  const paused = status === 'paused_by_user' || status === 'paused';
+  const ok = !paused && (!TERMINAL.has(status) || status === 'done' || status === 'previewed' || status === 'unconfirmed');
   const verified = status === 'done';
   const dispatched = status === 'done' || status === 'unconfirmed'
     ? true
@@ -317,7 +318,7 @@ export function planOutcomeFlags(status: PlanStatus, steps: readonly StepResult[
       ? false
       : steps.some((s) => s.status !== 'not_run');
   const needs_check = status === 'unconfirmed'
-    || (['stopped', 'stopped_by_user', 'denied', 'error'].includes(status)
+    || (['stopped', 'stopped_by_user', 'denied', 'error', 'paused', 'paused_by_user'].includes(status)
       && steps.some((s) => s.status === 'unknown' || s.effect === 'sent' || s.effect === 'unverified'));
   return { ok, verified, dispatched, needs_check };
 }
