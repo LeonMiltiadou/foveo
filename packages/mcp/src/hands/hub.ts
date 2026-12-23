@@ -926,10 +926,15 @@ export class HandsHub {
           };
           if (now.person_busy) this.personBusyUntil = Date.now() + 2000;
           if (now.state) {
+            const startedAt = now.started_at ?? (
+              now.state !== 'off' && now.state !== 'ended' && this.session?.state === now.state
+                ? this.session.started_at
+                : undefined
+            );
             this.session = {
               state: now.state,
               ...(now.handback ? { handback: now.handback } : {}),
-              ...(now.started_at ? { started_at: now.started_at } : {}),
+              ...(startedAt ? { started_at: startedAt } : {}),
               ...(now.agent_windows !== undefined ? { agent_windows: now.agent_windows } : {}),
               ...(now.opened_windows?.length ? { opened_windows: now.opened_windows } : {}),
               ...(now.secure_input ? { secure_input: now.secure_input } : {}),

@@ -765,7 +765,13 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     if let state = now["state"] as? String {
                         var updated: JSONObject = ["state": state]
                         if let handback = now["handback"] as? String { updated["handback"] = handback }
-                        if let started = now["started_at"] { updated["started_at"] = started }
+                        if let started = now["started_at"] {
+                            updated["started_at"] = started
+                        } else if !["off", "ended"].contains(state),
+                                  self?.session?.string("state") == state,
+                                  let existingStarted = self?.session?["started_at"] {
+                            updated["started_at"] = existingStarted
+                        }
                         if let windows = now["agent_windows"] { updated["agent_windows"] = windows }
                         if let opened = now["opened_windows"] as? [JSONObject], !opened.isEmpty { updated["opened_windows"] = opened }
                         if let secure = now["secure_input"] as? JSONObject { updated["secure_input"] = secure }

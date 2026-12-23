@@ -1517,9 +1517,11 @@ extension HandsMacExecutor {
             }
             // Track agent-mutated managed windows as dirty until a save is confirmed so `close_opened`
             // never closes an edited untitled document even if the app lags in updating `AXEdited`.
+            // Pre-check step verb/key first so non-mutating steps (e.g. Meta+l, ArrowRight, press) make zero AX calls.
             if outcome.status == "ok", let current = bound,
-               !HandsDesktop.nonDocumentBundles.contains(current.bundle) {
-                let inPanelOrSheet = current.panel != nil || current.attachedSheet != nil
+               !HandsDesktop.nonDocumentBundles.contains(current.bundle),
+               current.panel == nil, current.attachedSheet == nil,
+               Self.isContentMutatingStep(step, inEditableText: true, inPanelOrSheet: false) {
                 let focusNode: HandsNode? = {
                     guard let focus = outcome.focus ?? keyboard.destinations[n]?.target else { return nil }
                     return Self.onOwner(current.pid) { HandsAX.node(focus) }
@@ -1551,7 +1553,7 @@ extension HandsMacExecutor {
                 if Self.isContentMutatingStep(
                     step,
                     inEditableText: inEditableText,
-                    inPanelOrSheet: inPanelOrSheet,
+                    inPanelOrSheet: false,
                     isNonDocumentField: isBrowserToolbar || isSearchField
                 ) {
                     desktop.markDirtyByAgent(current.id)
