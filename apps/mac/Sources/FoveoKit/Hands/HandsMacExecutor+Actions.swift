@@ -770,14 +770,11 @@ extension HandsMacExecutor {
                             return false
                         }
                     }
-                    // When AXPress timed out or returned cannotComplete on a Save panel button
-                    // (e.g. synchronous NSSavePanel invalid-filename or Replace modal alert) and
-                    // the panel is still open but no longer current while the app remains frontmost,
-                    // surface the modal alert cleanly instead of stalling or reporting a no-op.
+                    // On timeout or cannotComplete, re-check positive modal evidence one final time;
+                    // never fabricate `sheet_opened` from unreadable panel state alone.
                     if isSave, !openedAlert, !dismissed,
                        pressAction.timedOut || pressAction.error == .cannotComplete,
-                       gate.isRunning, !gate.recentInput, frontmostMatches(bound),
-                       !panel.current(bound, requireFieldFocus: false, executor: self) {
+                       readReceiver() == "sheet_opened" {
                         openedAlert = true
                     }
                     let saveAfter = dismissed && isSave ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil

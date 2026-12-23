@@ -120,10 +120,13 @@ struct HandsRun7RegressionTests {
             isRunning: true, pausesUnchanged: true, inputUnchanged: false
         ))
 
-        // Follow-up wait/assert confirmation covers pointer mutations including `drag`.
-        #expect(HandsMacExecutor.followUpConfirmableVerbs.contains("drag"))
-        #expect(HandsMacExecutor.followUpConfirmableVerbs.contains("click_at"))
-        #expect(HandsMacExecutor.followUpConfirmableVerbs.contains("stroke"))
+        // Follow-up wait/assert check confirmation covers pointer mutations including `drag`,
+        // while unrelated window-rebind actions stay limited to key/menu/press.
+        #expect(HandsMacExecutor.followUpCheckConfirmableVerbs.contains("drag"))
+        #expect(HandsMacExecutor.followUpCheckConfirmableVerbs.contains("click_at"))
+        #expect(HandsMacExecutor.followUpCheckConfirmableVerbs.contains("stroke"))
+        #expect(!HandsMacExecutor.followUpActionConfirmableVerbs.contains("drag"))
+        #expect(HandsMacExecutor.followUpActionConfirmableVerbs.contains("key"))
 
         // DragControlState detects renamed piece (`white pawn, e2` -> `white pawn, e4`), movement, and disappearance.
         let beforePawn = HandsObserved.DragControlState(
@@ -205,12 +208,18 @@ struct HandsRun7RegressionTests {
         #expect(!HandsMacExecutor.nextStepCreatesWindow(steps: [steps[0]], after: 0))
         #expect(!HandsMacExecutor.nextStepCreatesWindow(steps: [steps[0], steps[2]], after: 0))
 
-        // `open` followed by `menu File > New Window` also hands off cleanly.
+        // `open` followed by `menu File > New Window` hands off cleanly, while non-creating menus
+        // such as `Format > Make Plain Text` do NOT defer window creation.
         let openPlusMenu: [JSONObject] = [
             ["do": "open", "app": "Google Chrome"],
             ["do": "menu", "path": ["File", "New Window"]],
         ]
         #expect(HandsMacExecutor.nextStepCreatesWindow(steps: openPlusMenu, after: 0))
+        let openPlusNonCreatingMenu: [JSONObject] = [
+            ["do": "open", "app": "TextEdit"],
+            ["do": "menu", "path": ["Format", "Make Plain Text"]],
+        ]
+        #expect(!HandsMacExecutor.nextStepCreatesWindow(steps: openPlusNonCreatingMenu, after: 0))
 
         // When Chrome is running with 0 on-screen document windows, `open` binds `boundApp` cleanly.
         #expect(HandsMacExecutor.shouldBindWindowlessApp(

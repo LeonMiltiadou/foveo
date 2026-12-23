@@ -17,12 +17,37 @@ extension HandsMacExecutor {
         }
     }
 
-    /// True when the immediately following step in the plan is a windowless app-level command
-    /// (such as `key Meta+n`, `Meta+t`, `Meta+o`, or `menu File > New Window`) that creates a window.
+    /// Normalized lowercase menu paths known to create or open a window/document.
+    private static let windowCreatingMenuPaths: Set<[String]> = [
+        ["file", "new window"],
+        ["file", "new"],
+        ["file", "new document"],
+        ["file", "new tab"],
+        ["file", "new finder window"],
+        ["file", "new browser window"],
+        ["file", "new private window"],
+        ["file", "new incognito window"],
+        ["file", "open…"],
+        ["file", "open..."],
+        ["file", "open"],
+    ]
+
+    /// True when the immediately following step in the plan explicitly creates or opens a window
+    /// (e.g. `key Meta+n`/`Meta+t`/`Meta+o` or `menu File > New Window`), so a windowless `open`
+    /// can hand `boundApp` directly to it without racing to create a duplicate window.
     static func nextStepCreatesWindow(steps: [JSONObject], after index: Int) -> Bool {
         guard index + 1 < steps.count else { return false }
         let next = steps[index + 1]
-        return needsWindow(next) && allowsWindowlessStep(next, hasBoundApp: true)
+        switch next.string("do") {
+        case "key":
+            return windowlessKeyChords.contains(HandsRules.chord(next.string("key")))
+        case "menu":
+            guard let path = next["path"] as? [String] else { return false }
+            let normalized = path.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            return windowCreatingMenuPaths.contains(normalized)
+        default:
+            return false
+        }
     }
 
     /// True when a windowless `open` should bind `boundApp` so a following window-creation step
@@ -58,8 +83,13 @@ extension HandsMacExecutor {
     }
 
     /// Mutating verbs whose earlier `sent`/`unverified` step may be confirmed by a subsequent
-    /// transitioning `wait` or `assert` step in the same plan.
-    static let followUpConfirmableVerbs: Set<String> = ["key", "menu", "press", "drag", "click_at", "stroke"]
+    /// transitioning `wait` or `assert` check in the same plan.
+    static let followUpCheckConfirmableVerbs: Set<String> = ["key", "menu", "press", "drag", "click_at", "stroke"]
+
+    /// Mutating verbs whose earlier `sent`/`unverified` step may be confirmed by a subsequent
+    /// verified action that opened/rebound a window or Save panel (excludes pointer gestures so
+    /// an unrelated later window switch never falsely confirms a no-op drag).
+    static let followUpActionConfirmableVerbs: Set<String> = ["key", "menu", "press"]
 
     /// Chooser / dialog confirmation button labels (e.g. Numbers Template Chooser "Create")
     /// that intentionally close the chooser window and open a replacement document window.
@@ -1612,14 +1642,17 @@ extension HandsMacExecutor {
                 }()
                 let confirmedEarlier = unverified.filter { k in
                     guard k < n, let meta = unverifiedMeta[k],
-                          meta.pauses == currentPauses, meta.input == currentInput,
-                          Self.followUpConfirmableVerbs.contains(steps[k - 1].string("do")) else { return false }
+                          meta.pauses == currentPauses, meta.input == currentInput else { return false }
+                    let prevVerb = steps[k - 1].string("do")
                     let prev = results[k - 1]
                     let prevVerification = prev["verification"] as? String
                     guard ["sent", "unverified"].contains(prev.string("effect")),
                           prevVerification == nil || prevVerification == "dispatch_only" else { return false }
-                    if isVerifiedCheck { return meta.unsatisfiedChecks.contains(n) }
+                    if isVerifiedCheck {
+                        return Self.followUpCheckConfirmableVerbs.contains(prevVerb) && meta.unsatisfiedChecks.contains(n)
+                    }
                     if isVerifiedAction {
+                        guard Self.followUpActionConfirmableVerbs.contains(prevVerb) else { return false }
                         return rebound != nil || bound?.id != meta.windowID || (bound?.panel != nil && !meta.hadPanel)
                     }
                     return false

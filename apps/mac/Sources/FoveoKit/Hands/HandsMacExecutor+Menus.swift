@@ -449,15 +449,17 @@ extension HandsMacExecutor {
         }
         let before = Self.onOwner(bound.pid) { HandsObserved.read(pid: bound.pid, window: bound.window) }
         // A Stop that came while the menu was searched: nothing is pressed.
-        guard let pressed = Self.onOwner(bound.pid, { () -> Bool? in
+        guard let pressAction = Self.onOwner(bound.pid, { () -> HandsAX.ActionResult? in
             guard gate.isRunning else { return nil }
             return HandsAX.performActionResult(
                 chosen.element,
                 kAXPressAction as CFString,
                 timeout: 1.5,
                 abort: { [gate] in gate.isStopped }
-            ).mayHaveActed
+            )
         }) else { return Outcome(status: "not_run", interrupted: true) }
+        if pressAction.aborted { return Outcome(status: "unknown", interrupted: true) }
+        let pressed = pressAction.mayHaveActed
         Self.onOwner(bound.pid) { settle.wait(quiet: quiet) }
         let after = Self.onOwner(bound.pid) { HandsObserved.read(pid: bound.pid, window: bound.window) }
         guard pressed || Self.onOwner(bound.pid, { HandsAX.isGone(chosen.element) }) else { return Outcome(status: "failed", stop: "step_failed") }

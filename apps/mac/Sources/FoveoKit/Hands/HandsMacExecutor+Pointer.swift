@@ -953,6 +953,7 @@ extension HandsMacExecutor {
                         running: { [gate] in gate.isRunning && !gate.recentInput }
                     ) {
                         Self.onOwner(bound.pid) {
+                            guard gate.isRunning, !gate.recentInput else { return nil }
                             let nowDrag = HandsObserved.DragControlState.read(sourceNode.element)
                             if let ev = HandsObserved.dragControlEvidence(
                                 before: dragFromBefore,
@@ -961,8 +962,10 @@ extension HandsMacExecutor {
                             ) {
                                 return ev
                             }
+                            guard gate.isRunning, !gate.recentInput else { return nil }
                             let nowHit = HandsObserved.HitState.read(hit.node?.element)
                             let nowObserved = HandsObserved.read(pid: bound.pid, window: bound.window)
+                            guard gate.isRunning, !gate.recentInput else { return nil }
                             return HandsObserved.pointerEvidence(
                                 before: before,
                                 after: nowObserved,

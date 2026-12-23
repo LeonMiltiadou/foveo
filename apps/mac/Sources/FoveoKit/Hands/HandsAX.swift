@@ -315,11 +315,55 @@ enum HandsAX {
         let action: CFString
     }
 
-    private final class ActionErrorBox: @unchecked Sendable {
+    private final class ActionStateBox: @unchecked Sendable {
+        enum State {
+            case pending
+            case started
+            case cancelled
+            case finished(AXError)
+        }
         private let lock = NSLock()
-        private var value: AXError?
-        func set(_ error: AXError) { lock.withLock { value = error } }
-        func get() -> AXError? { lock.withLock { value } }
+        private var state: State = .pending
+
+        /// Transitions `.pending -> .started`. Returns `false` if already cancelled before start.
+        func markStartedIfPending() -> Bool {
+            lock.withLock {
+                guard case .pending = state else { return false }
+                state = .started
+                return true
+            }
+        }
+
+        func finish(_ error: AXError) {
+            lock.withLock {
+                state = .finished(error)
+            }
+        }
+
+        /// Attempts to cancel an unstarted worker. Returns finished error if already done,
+        /// `cancelledBeforeStart: true` if prevented from running, or `false` if already in-flight.
+        func cancelOrRead() -> (finished: AXError?, cancelledBeforeStart: Bool) {
+            lock.withLock {
+                switch state {
+                case .finished(let err):
+                    return (err, false)
+                case .pending:
+                    state = .cancelled
+                    return (nil, true)
+                case .cancelled:
+                    return (nil, true)
+                case .started:
+                    return (nil, false)
+                }
+            }
+        }
+
+        func readFinished() -> AXError? {
+            lock.withLock {
+                if case .finished(let err) = state { return err }
+                return nil
+            }
+        }
     }
 
     /// Dedicated concurrent queue so a hung synchronous modal `AXPress` (such as `NSSavePanel` Save)
@@ -332,20 +376,25 @@ enum HandsAX {
 
     /// Executes `execute` on a dedicated non-blocking background queue and waits at most `timeout + grace`,
     /// polling `abort` so a Stop/takeover unwinds immediately without waiting out a hung modal action.
+    /// Synchronized start/cancel state ensures an unstarted queued action never fires after abort or timeout.
     static func performActionBounded(
         timeout: TimeInterval = 1.5,
         grace: TimeInterval = 0.25,
         pollInterval: TimeInterval = 0.025,
-        abort: (() -> Bool)? = nil,
+        abort: () -> Bool = { false },
         execute: @escaping @Sendable () -> AXError
     ) -> ActionResult {
-        if abort?() == true {
+        if abort() {
             return ActionResult(error: .cannotComplete, timedOut: false, aborted: true)
         }
-        let box = ActionErrorBox()
+        let state = ActionStateBox()
         let done = DispatchSemaphore(value: 0)
         actionQueue.async {
-            box.set(execute())
+            guard state.markStartedIfPending() else {
+                done.signal()
+                return
+            }
+            state.finish(execute())
             done.signal()
         }
         let totalWait = max(0.05, timeout) + max(0, grace)
@@ -354,20 +403,25 @@ enum HandsAX {
         while true {
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
             if remaining <= 0 {
-                if let err = box.get() {
+                let outcome = state.cancelOrRead()
+                if let err = outcome.finished {
                     return ActionResult(error: err, timedOut: false, aborted: false)
                 }
-                return ActionResult(error: .cannotComplete, timedOut: true, aborted: false)
+                return ActionResult(error: .cannotComplete, timedOut: true, aborted: outcome.cancelledBeforeStart)
             }
-            if abort?() == true {
-                if let err = box.get() {
+            if abort() {
+                let outcome = state.cancelOrRead()
+                if let err = outcome.finished {
                     return ActionResult(error: err, timedOut: false, aborted: false)
                 }
                 return ActionResult(error: .cannotComplete, timedOut: false, aborted: true)
             }
             let slice = min(sliceLimit, remaining)
             if done.wait(timeout: .now() + slice) == .success {
-                return ActionResult(error: box.get() ?? .cannotComplete, timedOut: false, aborted: false)
+                if let err = state.readFinished() {
+                    return ActionResult(error: err, timedOut: false, aborted: false)
+                }
+                return ActionResult(error: .cannotComplete, timedOut: false, aborted: true)
             }
         }
     }
@@ -379,9 +433,9 @@ enum HandsAX {
         _ element: AXUIElement,
         _ action: CFString,
         timeout: TimeInterval = 1.5,
-        abort: (() -> Bool)? = nil
+        abort: () -> Bool = { false }
     ) -> ActionResult {
-        if abort?() == true {
+        if abort() {
             return ActionResult(error: .cannotComplete, timedOut: false, aborted: true)
         }
         let boundedTimeout = Float(max(0.1, timeout))
@@ -406,7 +460,7 @@ enum HandsAX {
         _ element: AXUIElement,
         _ action: CFString,
         timeout: TimeInterval = 1.5,
-        abort: (() -> Bool)? = nil
+        abort: () -> Bool = { false }
     ) -> AXError {
         performActionResult(element, action, timeout: timeout, abort: abort).error
     }

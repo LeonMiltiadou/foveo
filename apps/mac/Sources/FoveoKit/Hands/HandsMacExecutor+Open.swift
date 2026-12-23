@@ -83,21 +83,24 @@ extension HandsMacExecutor {
                     guard self.gate.isRunning, !self.gate.recentInput, !self.isSecureInputActive,
                           NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
                           self.allWindows().filter({ allPids.contains($0.pid) && $0.onScreen }).isEmpty else { break }
-                    let pressed: Bool = Self.onOwner(frontPid) {
-                        guard case .success(let item) = HandsApplicationMenu.item(pid: frontPid, step: ["path": path]) else { return false }
+                    let pressAction: HandsAX.ActionResult? = Self.onOwner(frontPid) {
+                        guard case .success(let item) = HandsApplicationMenu.item(pid: frontPid, step: ["path": path]) else { return nil }
                         guard self.gate.isRunning, !self.gate.recentInput, !self.isSecureInputActive,
                               NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
-                              self.allWindows().filter({ allPids.contains($0.pid) && $0.onScreen }).isEmpty else { return false }
+                              self.allWindows().filter({ allPids.contains($0.pid) && $0.onScreen }).isEmpty else { return nil }
                         return HandsAX.performActionResult(
                             item.element,
                             kAXPressAction as CFString,
                             timeout: 1.5,
                             abort: { self.gate.isStopped }
-                        ).error == .success
+                        )
                     }
-                    if pressed {
-                        pressedMenu = true
-                        break
+                    if let pressAction {
+                        if pressAction.aborted { return nil }
+                        if pressAction.mayHaveActed {
+                            pressedMenu = true
+                            break
+                        }
                     }
                 }
             }
@@ -107,7 +110,7 @@ extension HandsMacExecutor {
         var found: (bound: Bound, confirmed: Bool)?
         var failureDetail: String?
         do {
-            let initialTimeout: TimeInterval = (wasRunning && nextStepCreatesWindow) ? 0.4 : (wasRunning ? 1.5 : 6)
+            let initialTimeout: TimeInterval = wasRunning ? 1.5 : 6
             found = try frontWindow(of: pids, before: before, existing: app != nil ? existing : nil, activateIfNeeded: app != nil, timeout: initialTimeout)
             if found == nil, wasRunning, let app, gate.isRunning, !gate.recentInput {
                 // Prefer an existing document on a different desktop to creating
