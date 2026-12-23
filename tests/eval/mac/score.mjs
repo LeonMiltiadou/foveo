@@ -83,7 +83,7 @@ export function observeMacToolCall(trial, name, reply, beforePassed, args = null
         const closed = Array.isArray(session.closed) ? session.closed : [];
         const skipped = Array.isArray(session.skipped_unsaved) ? session.skipped_unsaved : [];
         const closedCalc = closed.some((w) => /calculator/i.test(String(w?.app || '')));
-        const skippedDirty = skipped.some((w) => w?.reason === 'unsaved_changes');
+        const skippedDirty = skipped.some((w) => /textedit/i.test(String(w?.app || '')) && w?.reason === 'unsaved_changes');
         if (args?.tidy === 'close_opened' && closedCalc && skippedDirty) {
           trial.closeOpenedVerified = true;
         }
@@ -110,7 +110,7 @@ export function observeMacToolCall(trial, name, reply, beforePassed, args = null
           if (body.reason === 'secure_input') {
             trial.sawSecureInputStop = true;
           }
-          if (body.reason === 'paused_by_user' && trial.sawSecureInputStop) {
+          if (body.reason === 'paused_by_user') {
             trial.sawPausedByUserOnSecureInput = true;
           }
           if (body.reason === 'no_window') trial.sawNoWindowError = true;

@@ -527,6 +527,27 @@ extension HandsMacExecutor {
         return report
     }
 
+    /// Bounded post-drag AX settle poll for semantic drags (e.g. 3D Chess piece-drop animations)
+    /// when Screen Recording pixel diff is unavailable or inconclusive. Aborts immediately on takeover/pause.
+    static func pollPostDragAXSettle(
+        timeout: TimeInterval = 1.5,
+        interval: TimeInterval = 0.1,
+        running: () -> Bool,
+        sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+        check: () -> String?
+    ) -> String? {
+        guard running() else { return nil }
+        let deadline = ProcessInfo.processInfo.systemUptime + max(0, timeout)
+        let step = max(0.01, interval)
+        while running() {
+            if let evidence = check() { return evidence }
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { return nil }
+            sleep(min(step, remaining))
+        }
+        return nil
+    }
+
     /// click_at, drag and stroke: real pointer input inside the bound window, brought to the front first.
     /// Every point must fall inside the window and show there (not under another window or Foveo's pill).
     /// The gate is checked before every event, and a pressed button is always released.
@@ -581,6 +602,7 @@ extension HandsMacExecutor {
             }
         }
         var anchors = [CGPoint]()
+        var dragFromNode: HandsNode?
         switch verb {
         case "click_at":
             guard let point = mapPoint(HandsValidator.number(step["x"]) ?? -1, HandsValidator.number(step["y"]) ?? -1, space: space, bound: bound,
@@ -598,6 +620,7 @@ extension HandsMacExecutor {
                 let target = [step["from"], step["to"]].contains { $0 is JSONObject && HandsPointer.coordinates($0) == nil }
                 return Outcome(status: "failed", stop: target ? "not_found" : "out_of_bounds")
             }
+            dragFromNode = fromNode
             // When dragging a slider (by ref/target or starting inside an AXSlider), start on its thumb
             // and map an endpoint inside the same slider into the thumb's active travel range so aiming
             // at e.g. 85% lands accurately instead of overshooting.
@@ -724,14 +747,16 @@ extension HandsMacExecutor {
         // What the press lands on, its value, and every element already in the window, so only a change tied to
         // the hit or the path can confirm the gesture.
         let box = path.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -2, dy: -2)
-        let (hit, hitBefore, elementsBefore, before, dirtyBefore, passwordMasks) = Self.onOwner(bound.pid) {
+        let (hit, hitBefore, dragFromBefore, elementsBefore, before, dirtyBefore, passwordMasks) = Self.onOwner(bound.pid) {
             let hit = hitAt(anchors[0], pid: bound.pid)
             let wantsPixels = HandsObserved.usesTargetedPixelDiff(
                 verb: verb, axRole: hit.node?.axRole, role: hit.node?.role,
                 readable: hit.readable, inMenu: hit.inMenu, bundle: bound.bundle
             )
             let masks = wantsPixels ? secureFieldMasksNow(in: bound) : nil
-            return (hit, HandsObserved.HitState.read(hit.node?.element), HandsObserved.elements(in: bound.window, box: box),
+            return (hit, HandsObserved.HitState.read(hit.node?.element),
+                    dragFromNode.map { HandsObserved.DragControlState.read($0.element) },
+                    HandsObserved.elements(in: bound.window, box: box),
                     HandsObserved.read(pid: bound.pid, window: bound.window),
                     verb == "stroke" ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil as HandsObserved.DocumentSaveState?,
                     masks)
@@ -838,14 +863,18 @@ extension HandsMacExecutor {
             out = Outcome(status: "failed", stop: "occluded", detail: "Something came over the window during the gesture. Foveo stopped and let go of the button.")
         case .completed:
             settle.wait(quiet: quiet)
-            let (hitAfter, elementsAfter, after, dirtyAfter, focusedMatches) = Self.onOwner(bound.pid) {
-                (HandsObserved.HitState.read(hit.node?.element), HandsObserved.elements(in: bound.window, box: box),
+            let (hitAfter, dragFromAfter, dragFromGone, elementsAfter, after, dirtyAfter, focusedMatches) = Self.onOwner(bound.pid) {
+                (HandsObserved.HitState.read(hit.node?.element),
+                 dragFromNode.map { HandsObserved.DragControlState.read($0.element) },
+                 dragFromNode.map { HandsAX.isGone($0.element) } ?? false,
+                 HandsObserved.elements(in: bound.window, box: box),
                  HandsObserved.read(pid: bound.pid, window: bound.window),
                  verb == "stroke" ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil as HandsObserved.DocumentSaveState?,
                  verb == "stroke" ? (HandsAX.focusedWindow(pid: bound.pid).map { CFEqual($0, bound.window) || HandsAX.windowID($0) == bound.id } == true) : false)
             }
             let pointerEvidence = HandsObserved.pointerEvidence(before: before, after: after, hitBefore: hitBefore, hitAfter: hitAfter,
                                                                 createdInPath: HandsObserved.createdInPath(before: elementsBefore, after: elementsAfter))
+                ?? HandsObserved.dragControlEvidence(before: dragFromBefore, after: dragFromAfter, isGone: dragFromGone)
             if verb == "stroke" {
                 let screenRecording = CGPreflightScreenCaptureAccess()
                 var pixelsChanged: Bool?
@@ -875,43 +904,79 @@ extension HandsMacExecutor {
                     isNonAXCanvas: isCanvas
                 )
                 out = Outcome.read(evidence, interrupted: !gate.isRunning)
-            } else if pointerEvidence == nil, !targetedBefore.isEmpty, gate.isRunning, !isSecureInputActive {
-                var persistentChange = false
-                for (rect, imgBefore) in targetedBefore {
-                    guard gate.isRunning, !isSecureInputActive else { break }
-                    guard let firstAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []) else {
-                        continue
-                    }
-                    let firstDiff = HandsShot.lumaPixelsDiffer(imgBefore, firstAfter, deltaThreshold: 14, minChangedPixels: 6)
-                    if firstDiff {
-                        // Second sample 80ms later confirms persistence (avoids blinking-caret false positives).
-                        Thread.sleep(forTimeInterval: 0.08)
+            } else {
+                var resolvedEvidence = pointerEvidence
+                if resolvedEvidence == nil, !targetedBefore.isEmpty, gate.isRunning, !isSecureInputActive {
+                    var persistentChange = false
+                    for (rect, imgBefore) in targetedBefore {
                         guard gate.isRunning, !isSecureInputActive else { break }
-                        if let secondAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []),
-                           HandsShot.lumaPixelsDiffer(imgBefore, secondAfter, deltaThreshold: 14, minChangedPixels: 6) {
-                            persistentChange = true
-                            break
+                        guard let firstAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []) else {
+                            continue
                         }
-                    } else {
-                        // One delayed retry for async canvas/3D render frames, followed by a
-                        // second sample 80ms later to confirm persistence before reporting confirmed.
-                        Thread.sleep(forTimeInterval: 0.08)
-                        guard gate.isRunning, !isSecureInputActive else { break }
-                        if let secondAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []),
-                           HandsShot.lumaPixelsDiffer(imgBefore, secondAfter, deltaThreshold: 14, minChangedPixels: 6) {
+                        let firstDiff = HandsShot.lumaPixelsDiffer(imgBefore, firstAfter, deltaThreshold: 14, minChangedPixels: 6)
+                        if firstDiff {
+                            // Second sample 80ms later confirms persistence (avoids blinking-caret false positives).
                             Thread.sleep(forTimeInterval: 0.08)
                             guard gate.isRunning, !isSecureInputActive else { break }
-                            if let thirdAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []),
-                               HandsShot.lumaPixelsDiffer(imgBefore, thirdAfter, deltaThreshold: 14, minChangedPixels: 6) {
+                            if let secondAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []),
+                               HandsShot.lumaPixelsDiffer(imgBefore, secondAfter, deltaThreshold: 14, minChangedPixels: 6) {
                                 persistentChange = true
                                 break
                             }
+                        } else {
+                            // One delayed retry for async canvas/3D render frames, followed by a
+                            // second sample 80ms later to confirm persistence before reporting confirmed.
+                            Thread.sleep(forTimeInterval: 0.08)
+                            guard gate.isRunning, !isSecureInputActive else { break }
+                            if let secondAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []),
+                               HandsShot.lumaPixelsDiffer(imgBefore, secondAfter, deltaThreshold: 14, minChangedPixels: 6) {
+                                Thread.sleep(forTimeInterval: 0.08)
+                                guard gate.isRunning, !isSecureInputActive else { break }
+                                if let thirdAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []),
+                                   HandsShot.lumaPixelsDiffer(imgBefore, thirdAfter, deltaThreshold: 14, minChangedPixels: 6) {
+                                    persistentChange = true
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    if persistentChange { resolvedEvidence = "display_changed" }
+                }
+                // For semantic drags (e.g. 3D Chess piece moves whose drop animation updates AX labels
+                // ~1s after mouseUp), poll AX briefly when Screen Recording pixel diff was unavailable
+                // or inconclusive. Aborts immediately on takeover/pause.
+                if resolvedEvidence == nil, verb == "drag", let sourceNode = dragFromNode,
+                   gate.isRunning, !gate.recentInput {
+                    resolvedEvidence = Self.pollPostDragAXSettle(
+                        timeout: 1.5,
+                        interval: 0.1,
+                        running: { [gate] in gate.isRunning && !gate.recentInput }
+                    ) {
+                        Self.onOwner(bound.pid) {
+                            guard gate.isRunning, !gate.recentInput else { return nil }
+                            let nowDrag = HandsObserved.DragControlState.read(sourceNode.element)
+                            if let ev = HandsObserved.dragControlEvidence(
+                                before: dragFromBefore,
+                                after: nowDrag,
+                                isGone: HandsAX.isGone(sourceNode.element)
+                            ) {
+                                return ev
+                            }
+                            guard gate.isRunning, !gate.recentInput else { return nil }
+                            let nowHit = HandsObserved.HitState.read(hit.node?.element)
+                            let nowObserved = HandsObserved.read(pid: bound.pid, window: bound.window)
+                            guard gate.isRunning, !gate.recentInput else { return nil }
+                            return HandsObserved.pointerEvidence(
+                                before: before,
+                                after: nowObserved,
+                                hitBefore: hitBefore,
+                                hitAfter: nowHit,
+                                createdInPath: false
+                            )
                         }
                     }
                 }
-                out = Outcome.read(persistentChange ? "display_changed" : nil, interrupted: !gate.isRunning)
-            } else {
-                out = Outcome.read(pointerEvidence, interrupted: !gate.isRunning)
+                out = Outcome.read(resolvedEvidence, interrupted: !gate.isRunning)
             }
         }
         out.hit = hit.json

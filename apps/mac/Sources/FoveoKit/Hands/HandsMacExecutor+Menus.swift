@@ -413,7 +413,12 @@ extension HandsMacExecutor {
             reopened = Self.onOwner(bound.pid) {
                 let action = actions(found.element).contains(kAXShowMenuAction as String) && !actions(found.element).contains(kAXPressAction as String)
                     ? kAXShowMenuAction : kAXPressAction
-                return axDone(AXUIElementPerformAction(found.element, action as CFString)) ? Outcome() : Outcome(status: "failed")
+                return HandsAX.performActionResult(
+                    found.element,
+                    action as CFString,
+                    timeout: 1.5,
+                    abort: { [gate] in gate.isStopped }
+                ).mayHaveActed ? Outcome() : Outcome(status: "failed")
             }
         } else {
             // Recheck the original right click, not the item the question just closed.
@@ -444,10 +449,17 @@ extension HandsMacExecutor {
         }
         let before = Self.onOwner(bound.pid) { HandsObserved.read(pid: bound.pid, window: bound.window) }
         // A Stop that came while the menu was searched: nothing is pressed.
-        guard let pressed = Self.onOwner(bound.pid, { () -> Bool? in
+        guard let pressAction = Self.onOwner(bound.pid, { () -> HandsAX.ActionResult? in
             guard gate.isRunning else { return nil }
-            return axDone(AXUIElementPerformAction(chosen.element, kAXPressAction as CFString))
+            return HandsAX.performActionResult(
+                chosen.element,
+                kAXPressAction as CFString,
+                timeout: 1.5,
+                abort: { [gate] in gate.isStopped }
+            )
         }) else { return Outcome(status: "not_run", interrupted: true) }
+        if pressAction.aborted { return Outcome(status: "unknown", interrupted: true) }
+        let pressed = pressAction.mayHaveActed
         Self.onOwner(bound.pid) { settle.wait(quiet: quiet) }
         let after = Self.onOwner(bound.pid) { HandsObserved.read(pid: bound.pid, window: bound.window) }
         guard pressed || Self.onOwner(bound.pid, { HandsAX.isGone(chosen.element) }) else { return Outcome(status: "failed", stop: "step_failed") }

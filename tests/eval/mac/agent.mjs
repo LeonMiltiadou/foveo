@@ -369,6 +369,10 @@ async function advance() {
     if (process.platform === 'darwin') {
       try {
         execFileSync('open', ['-a', 'Safari', `${activeFixture.state.origin}/login`], { stdio: 'ignore', timeout: 5000 });
+        if (activeFixture.waitForLoaded) {
+          await activeFixture.waitForLoaded(4000);
+        }
+        await new Promise((r) => setTimeout(r, 300));
       } catch {
         // ignore
       }

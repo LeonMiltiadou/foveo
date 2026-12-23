@@ -483,7 +483,12 @@ extension HandsMacExecutor {
                           let item = Self.windowMenuChoice(matching: matchTitle, in: choices) else {
                         return false
                     }
-                    return axDone(AXUIElementPerformAction(item.element, kAXPressAction as CFString))
+                    return HandsAX.performActionResult(
+                        item.element,
+                        kAXPressAction as CFString,
+                        timeout: 1.5,
+                        abort: { !allowed() }
+                    ).mayHaveActed
                 }
             },
             isVisible: { windowIsVisible(window, pid: pid) },

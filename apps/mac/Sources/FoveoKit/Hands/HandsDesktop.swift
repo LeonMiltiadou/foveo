@@ -656,8 +656,7 @@ final class HandsDesktopMac: HandsDesktopSystem {
             return .skipped(.closeUnavailable)
         }
         let pressed = HandsMacExecutor.onOwner(window.pid) {
-            let err = AXUIElementPerformAction(closeButton, kAXPressAction as CFString)
-            return err == .success || err == .cannotComplete
+            HandsAX.performActionResult(closeButton, kAXPressAction as CFString, timeout: 1.5).mayHaveActed
         }
         guard pressed else { return .skipped(.closeUnavailable) }
         let closed = waitForChange({

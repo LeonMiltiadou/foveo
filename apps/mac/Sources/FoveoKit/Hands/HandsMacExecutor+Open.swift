@@ -31,7 +31,7 @@ extension HandsMacExecutor {
     /// forward for the rest of the plan (none, if no window Foveo may use came).
     /// `window`: nil when nothing was dispatched (the plan keeps its window), .some(nil) when the open went
     /// out but no window Foveo may use came forward.
-    func open(_ step: JSONObject, app: HandsApps.Found?, checkApproval: () -> Outcome?) -> (outcome: Outcome, window: Bound??) {
+    func open(_ step: JSONObject, app: HandsApps.Found?, nextStepCreatesWindow: Bool = false, checkApproval: () -> Outcome?) -> (outcome: Outcome, window: Bound??) {
         guard gate.isRunning else { return (Outcome(status: "not_run", interrupted: true), nil) }
         // Running already: a window that does not come is asked for (Finder with none open). Never during a
         // cold launch, where an app may still be putting up its first window.
@@ -83,16 +83,24 @@ extension HandsMacExecutor {
                     guard self.gate.isRunning, !self.gate.recentInput, !self.isSecureInputActive,
                           NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
                           self.allWindows().filter({ allPids.contains($0.pid) && $0.onScreen }).isEmpty else { break }
-                    let pressed: Bool = Self.onOwner(frontPid) {
-                        guard case .success(let item) = HandsApplicationMenu.item(pid: frontPid, step: ["path": path]) else { return false }
+                    let pressAction: HandsAX.ActionResult? = Self.onOwner(frontPid) {
+                        guard case .success(let item) = HandsApplicationMenu.item(pid: frontPid, step: ["path": path]) else { return nil }
                         guard self.gate.isRunning, !self.gate.recentInput, !self.isSecureInputActive,
                               NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
-                              self.allWindows().filter({ allPids.contains($0.pid) && $0.onScreen }).isEmpty else { return false }
-                        return AXUIElementPerformAction(item.element, kAXPressAction as CFString) == .success
+                              self.allWindows().filter({ allPids.contains($0.pid) && $0.onScreen }).isEmpty else { return nil }
+                        return HandsAX.performActionResult(
+                            item.element,
+                            kAXPressAction as CFString,
+                            timeout: 1.5,
+                            abort: { self.gate.isStopped }
+                        )
                     }
-                    if pressed {
-                        pressedMenu = true
-                        break
+                    if let pressAction {
+                        if pressAction.aborted { return nil }
+                        if pressAction.mayHaveActed {
+                            pressedMenu = true
+                            break
+                        }
                     }
                 }
             }
@@ -102,13 +110,16 @@ extension HandsMacExecutor {
         var found: (bound: Bound, confirmed: Bool)?
         var failureDetail: String?
         do {
-            found = try frontWindow(of: pids, before: before, existing: app != nil ? existing : nil, activateIfNeeded: app != nil, timeout: wasRunning ? 1.5 : 6)
+            let initialTimeout: TimeInterval = wasRunning ? 1.5 : 6
+            found = try frontWindow(of: pids, before: before, existing: app != nil ? existing : nil, activateIfNeeded: app != nil, timeout: initialTimeout)
             if found == nil, wasRunning, let app, gate.isRunning, !gate.recentInput {
                 // Prefer an existing document on a different desktop to creating
                 // another one. Do not guess between multiple hidden documents.
+                // Filter to real document windows so phantom/panel helpers never trip false `no_window`.
                 let existingWindows = allWindows().filter { pids.contains($0.pid) }
+                let existingDocs = HandsWindows.documents(existingWindows, kinds: HandsWindows.kinds(existingWindows))
                 let wantsNewWindow = step["new_window"] as? Bool == true
-                if existingWindows.count == 1, let only = existingWindows.first, !only.onScreen {
+                if existingDocs.count == 1, let only = existingDocs.first, !only.onScreen {
                     do {
                         let target = try bind("window:\(only.id)", bringForward: true, allowed: { [gate] in gate.isRunning && !gate.recentInput })
                         guard isFront(ReturnWindow(target)) else { throw Failure(code: "focus_elsewhere") }
@@ -117,20 +128,25 @@ extension HandsMacExecutor {
                         if wantsNewWindow {
                             found = try openFreshWindow(app, pids)
                         } else {
-                            failureDetail = Self.offSpaceWindowDetail(app: app.name, windows: existingWindows)
+                            failureDetail = Self.offSpaceWindowDetail(app: app.name, windows: existingDocs)
                             throw Failure(code: "window_not_visible")
                         }
                     }
-                } else if existingWindows.isEmpty {
-                    found = try openFreshWindow(app, pids)
-                } else if !existingWindows.isEmpty {
-                    let onlyOffSpace = !existingWindows.contains(where: \.onScreen)
+                } else if existingDocs.isEmpty {
+                    // When the next step in the same plan explicitly creates a window (e.g. `key Meta+n`
+                    // or `menu File > New Window`), let this `open` hand `boundApp` straight to that step
+                    // instead of racing to open a duplicate window or failing with `no_window`.
+                    if !nextStepCreatesWindow {
+                        found = try openFreshWindow(app, pids)
+                    }
+                } else if !existingDocs.isEmpty {
+                    let onlyOffSpace = !existingDocs.contains(where: \.onScreen)
                     if onlyOffSpace, wantsNewWindow {
                         found = try openFreshWindow(app, pids)
                     } else if onlyOffSpace {
-                        failureDetail = Self.offSpaceWindowDetail(app: app.name, windows: existingWindows)
+                        failureDetail = Self.offSpaceWindowDetail(app: app.name, windows: existingDocs)
                         throw Failure(code: "window_not_visible")
-                    } else {
+                    } else if !nextStepCreatesWindow {
                         throw Failure(code: "no_window")
                     }
                 }
@@ -145,6 +161,16 @@ extension HandsMacExecutor {
             }
         }
         if found == nil {
+            if app != nil, liveInput {
+                // Allow a brief activation settle for windowless apps (e.g. Chrome with 0 windows)
+                // so `isFrontmost` is accurate before handing `boundApp` to the next step.
+                let frontDeadline = Date().addingTimeInterval(0.5)
+                while gate.isRunning, !gate.recentInput,
+                      NSWorkspace.shared.frontmostApplication.map({ pids.contains($0.processIdentifier) }) != true,
+                      Date() < frontDeadline {
+                    Thread.sleep(forTimeInterval: 0.025)
+                }
+            }
             let appRunning = pids.contains { NSRunningApplication(processIdentifier: $0)?.isTerminated == false }
             let isFrontmost = NSWorkspace.shared.frontmostApplication.map { pids.contains($0.processIdentifier) } == true
             if let evidence = Self.openWithoutWindowEvidence(isAppOpen: app != nil, wasRunning: wasRunning,
@@ -190,24 +216,30 @@ extension HandsMacExecutor {
         if HandsWindows.paletteSubroles.contains(subrole) || (isBrowser && subrole == "AXDialog") { return .panel }
         if hasSheets { return .documentWithSheet }
         guard isBrowser else { return .document }
-        return hasTabs ? .tabs : hasPage ? .page : .panel
+        if hasTabs { return .tabs }
+        if hasPage { return .page }
+        // A brand-new browser standard window (e.g. Chrome after Meta+n while its renderer/AX tree
+        // is still mounting) is a valid fallback document candidate, never a dropped transient panel.
+        return subrole == "AXStandardWindow" ? .document : .panel
     }
 
-    /// Orders candidate windows for `open`: tabbed browser windows first, then plain documents/pages,
-    /// then documents with an attached sheet. Never throws `dialog` on `open`.
+    /// Orders candidate windows for `open`: tabbed browser windows first, then pages, then plain
+    /// documents, then documents with an attached sheet. Never throws `dialog` on `open`.
     static func rankOpenCandidates(_ candidates: [(info: HandsWindows.Info, kind: OpenCandidateKind)]) -> [HandsWindows.Info] {
+        var tabs = [HandsWindows.Info]()
         var pages = [HandsWindows.Info]()
         var plain = [HandsWindows.Info]()
         var withSheet = [HandsWindows.Info]()
         for entry in candidates {
             switch entry.kind {
-            case .tabs: pages.append(entry.info)
-            case .page, .document: plain.append(entry.info)
+            case .tabs: tabs.append(entry.info)
+            case .page: pages.append(entry.info)
+            case .document: plain.append(entry.info)
             case .documentWithSheet: withSheet.append(entry.info)
             case .modal, .panel, .unavailable: break
             }
         }
-        return pages + plain + withSheet
+        return tabs + pages + plain + withSheet
     }
 
     /// Prefer a browser window with a real tab strip or page to a transient panel.

@@ -641,6 +641,49 @@ struct HandsObserved: Equatable {
         }
     }
 
+    /// Snapshot of a semantic drag source control (e.g. a 3D Chess piece or draggable button)
+    /// so post-drag AX settle can confirm delayed renames, position moves, or removal cleanly.
+    struct DragControlState: Equatable {
+        var readable = false
+        var name = ""
+        var frame: CGRect?
+        var value: String?
+        var checked: Bool?
+
+        static func read(_ element: AXUIElement?) -> DragControlState {
+            guard let element, let node = HandsAX.node(element) else { return DragControlState() }
+            return DragControlState(
+                readable: true,
+                name: node.name,
+                frame: node.frame,
+                value: node.valueText,
+                checked: node.checked
+            )
+        }
+    }
+
+    /// Confirms a semantic drag when the dragged control disappeared, changed label (e.g.
+    /// `"white pawn, e2"` -> `"white pawn, e4"`), moved noticeably, or updated value/checked state.
+    static func dragControlEvidence(before: DragControlState?, after: DragControlState?, isGone: Bool) -> String? {
+        guard let before, before.readable else { return nil }
+        if isGone { return "element_gone" }
+        guard let after, after.readable else { return nil }
+        if !before.name.isEmpty, !after.name.isEmpty, before.name != after.name {
+            return "display_changed"
+        }
+        if let a = before.frame, let b = after.frame,
+           hypot(b.midX - a.midX, b.midY - a.midY) > 4 {
+            return "display_changed"
+        }
+        if let a = before.checked, let b = after.checked, a != b {
+            return "checked_changed"
+        }
+        if let a = before.value, let b = after.value, a != b {
+            return "value_changed"
+        }
+        return nil
+    }
+
     /// Every element of the window the walk could reach, and which of them lie in `box` (global points, top-left
     /// origin). nil when the walk was cut short: then nothing can be said to be new.
     static func elements(in window: AXUIElement, box: CGRect) -> (all: Set<HandsRefs.AXElementKey>, inBox: Set<HandsRefs.AXElementKey>)? {
