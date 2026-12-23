@@ -143,6 +143,9 @@ final class HandsDesktop: @unchecked Sendable {
     private var registry = [CGWindowID: HandsAgentWindow]()
     /// Windows confirmed closed during this session are no longer offered.
     private var tombstones = Set<CGWindowID>()
+    /// Managed (`.opened` / `.launched`) windows mutated by Hands text/content edits and not yet
+    /// confirmed saved, so `close_opened` never closes an edited untitled document if `AXEdited` lags.
+    private var dirtyByAgent = Set<CGWindowID>()
     let system: HandsDesktopSystem
     var allowed: () -> Bool = { true }
     var settings: () -> HandsDesktopSettings = { HandsDesktopSettings() }
@@ -179,6 +182,7 @@ final class HandsDesktop: @unchecked Sendable {
                 if !title.isEmpty { known.title = title }
                 registry[id] = known
             } else {
+                dirtyByAgent.remove(id)
                 registry[id] = HandsAgentWindow(id: id, pid: pid, bundle: bundle, app: app, title: title, origin: origin, lastUsed: now)
             }
         }
@@ -233,6 +237,7 @@ final class HandsDesktop: @unchecked Sendable {
         let owners = Dictionary(live.map { ($0.id, $0.pid) }, uniquingKeysWith: { a, _ in a })
         updateRegistry {
             registry = registry.filter { owners[$0.key] == $0.value.pid }
+            dirtyByAgent = dirtyByAgent.filter { registry[$0]?.tidy == true }
         }
     }
 
@@ -246,7 +251,28 @@ final class HandsDesktop: @unchecked Sendable {
         updateRegistry {
             tombstones.insert(id)
             registry.removeValue(forKey: id)
+            dirtyByAgent.remove(id)
         }
+    }
+
+    /// Marks a Hands-managed (`.opened` / `.launched`) window as holding unsaved agent edits.
+    func markDirtyByAgent(_ id: CGWindowID) {
+        lock.withLock {
+            if let window = registry[id], window.tidy {
+                dirtyByAgent.insert(id)
+            }
+        }
+    }
+
+    /// Clears agent-tracked dirty state ONLY when a save is confirmed or the window closes.
+    func clearDirtyByAgent(_ id: CGWindowID) {
+        lock.withLock {
+            dirtyByAgent.remove(id)
+        }
+    }
+
+    func isDirtyByAgent(_ id: CGWindowID) -> Bool {
+        lock.withLock { dirtyByAgent.contains(id) }
     }
 
     func isTombstone(_ id: CGWindowID) -> Bool { lock.withLock { tombstones.contains(id) } }
@@ -483,9 +509,19 @@ final class HandsDesktop: @unchecked Sendable {
         for candidate in candidates where candidate.origin == .opened || candidate.origin == .launched {
             // Recheck current registry ownership right before closing so a window adopted to
             // `.borrowed` by the user while an earlier close was waiting is never closed.
-            guard let window = lock.withLock({ registry[candidate.id] }),
+            let (currentWindow, agentDirty) = lock.withLock {
+                (registry[candidate.id], dirtyByAgent.contains(candidate.id))
+            }
+            guard let window = currentWindow,
                   window.origin == .opened || window.origin == .launched else { continue }
             if window.origin == .launched { launchedPIDs.insert(window.pid) }
+            if agentDirty {
+                skippedPIDs.insert(window.pid)
+                report.skippedUnsaved.append(HandsSkippedWindowRecord(
+                    id: window.id, app: window.app, title: window.title, reason: .unsavedChanges
+                ))
+                continue
+            }
             switch system.closeIfClean(window) {
             case .closed:
                 tombstone(window.id)
@@ -533,6 +569,7 @@ final class HandsDesktop: @unchecked Sendable {
         updateRegistry {
             registry.removeAll()
             tombstones.removeAll()
+            dirtyByAgent.removeAll()
         }
         return (hidden, closeReport)
     }

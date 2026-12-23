@@ -50,15 +50,49 @@ extension HandsMacExecutor {
         }
     }
 
-    /// True when a windowless `open` should bind `boundApp` so a following window-creation step
-    /// (`key Meta+n` or `menu`) runs cleanly without tripping `no_window`.
+    /// True when a successful `open` with no bound window should bind `boundApp` so a following
+    /// window-creation step (`key Meta+n` or `menu`) runs cleanly without tripping `no_window`.
+    /// When `open` returned `ok` with `hasBoundWindow == false`, any remaining on-screen windows
+    /// (such as a transient browser helper/toast window) were already rejected as non-bindable,
+    /// so `boundApp` is still populated rather than leaving both `bound` and `boundApp` nil.
     static func shouldBindWindowlessApp(
         openStatus: String,
         hasBoundWindow: Bool,
         hasRunningRegularApp: Bool,
-        onScreenDocumentCount: Int
+        onScreenDocumentCount: Int = 0
     ) -> Bool {
-        openStatus == "ok" && !hasBoundWindow && hasRunningRegularApp && onScreenDocumentCount == 0
+        _ = onScreenDocumentCount
+        return openStatus == "ok" && !hasBoundWindow && hasRunningRegularApp
+    }
+
+    /// True when a step mutates editable document content (so a Hands-managed window is marked
+    /// dirty until a save is confirmed). Steps inside a Save sheet / modal panel never count.
+    static func isContentMutatingStep(
+        _ step: JSONObject,
+        inEditableText: Bool,
+        inPanelOrSheet: Bool
+    ) -> Bool {
+        guard !inPanelOrSheet else { return false }
+        switch step.string("do") {
+        case "fill", "type":
+            return true
+        case "key":
+            guard inEditableText else { return false }
+            let raw = step.string("key")
+            let chord = HandsRules.chord(raw)
+            if chord == HandsRules.chord("Meta+v") || chord == HandsRules.chord("Meta+x") { return true }
+            let (mods, base) = HandsKeys.split(raw)
+            if mods.isEmpty {
+                if ["Enter", "Return", "Backspace", "Delete", "Tab", "Space"].contains(base) { return true }
+                return HandsKeys.types(raw)
+            }
+            if mods == ["Shift"] {
+                return HandsKeys.types(raw) || ["Enter", "Return", "Backspace", "Delete", "Space"].contains(base)
+            }
+            return false
+        default:
+            return false
+        }
     }
 
     /// True when a mutating step whose direct effect was `sent` / `unverified` should be upgraded to
@@ -168,13 +202,14 @@ extension HandsMacExecutor {
         decisionTimeout = Double(command["decision_timeout_ms"] as? Int ?? 120_000) / 1000
         handoffDeadline = (command["decision_deadline_ms"] as? Int).map { Date(timeIntervalSince1970: Double($0) / 1000) }
         enum PlanAdmission {
-            case admitted(observed: [CGWindowID: Observation], escapingSecureInput: (pid: pid_t?, app: String, bundle: String)?)
+            case admitted(observed: [CGWindowID: Observation], escapingSecureInput: (pid: pid_t?, app: String, bundle: String)?, clearedStaleSecureInput: Bool)
             case pausedForSecureField
             case blockedBySecureInput(owner: HandsGuard.SecureInputOwner?, fallbackApp: String)
         }
         let liveSecureStatus = secureInputProvider()
         let admission = stateLock.withLock { () -> PlanAdmission in
             var escaping: (pid: pid_t?, app: String, bundle: String)?
+            var clearedStaleSecureInput = false
             switch handbackState {
             case .none:
                 break
@@ -183,6 +218,7 @@ extension HandsMacExecutor {
             case .secureInput(let holderPid, let holderApp, let holderBundle):
                 if !liveSecureStatus.active {
                     handbackState = .none
+                    clearedStaleSecureInput = true
                 } else {
                     let effBundle = liveSecureStatus.owner?.bundle.isEmpty == false ? liveSecureStatus.owner!.bundle : holderBundle
                     let effApp = liveSecureStatus.owner?.app.isEmpty == false ? liveSecureStatus.owner!.app : holderApp
@@ -204,14 +240,15 @@ extension HandsMacExecutor {
             runTrustMode = trustMode
             pauseSentForPlan = nil
             pendingUserNote = nil
-            return .admitted(observed: observations, escapingSecureInput: escaping)
+            return .admitted(observed: observations, escapingSecureInput: escaping, clearedStaleSecureInput: clearedStaleSecureInput)
         }
         let observed: [CGWindowID: Observation]
         var escapingSecureInput: (pid: pid_t?, app: String, bundle: String)?
         switch admission {
-        case .admitted(let obs, let escaping):
+        case .admitted(let obs, let escaping, let clearedStaleSecureInput):
             observed = obs
             escapingSecureInput = escaping
+            if clearedStaleSecureInput { report(.resumed) }
         case .pausedForSecureField:
             return finish("stopped_by_user", "paused_by_user", context: "Wait for the person to Resume or End.")
         case .blockedBySecureInput(let owner, let fallbackApp):
@@ -359,9 +396,8 @@ extension HandsMacExecutor {
                   front.activationPolicy == .regular,
                   let bundle = front.bundleIdentifier,
                   HandsGuard.stop(app: bundle) == nil {
-            let frontOnScreen = allWindows().filter { $0.pid == front.processIdentifier && $0.onScreen }
-            let frontDocs = HandsWindows.documents(frontOnScreen, kinds: HandsWindows.kinds(frontOnScreen))
-            if frontDocs.isEmpty {
+            let frontBindable = (try? openCandidates([front.processIdentifier])) ?? []
+            if frontBindable.isEmpty {
                 boundApp = (front.processIdentifier, front.localizedName ?? bundle, bundle)
             }
         }
@@ -1175,21 +1211,25 @@ extension HandsMacExecutor {
                         secureInputHandbackInfo = (holderPid, holderApp, holderBundle, inferred)
                     }
                 }
-                if case .some(.none) = rebound, let opening {
+                if case .some(.none) = rebound, outcome.status == "ok", let opening {
                     let runningApp = NSRunningApplication.runningApplications(withBundleIdentifier: opening.bundle)
                         .first(where: { $0.activationPolicy == .regular && !$0.isTerminated })
-                    let onScreenDocCount: Int = {
-                        guard let runningApp else { return 0 }
-                        let appOnScreen = allWindows().filter { $0.pid == runningApp.processIdentifier && $0.onScreen }
-                        return HandsWindows.documents(appOnScreen, kinds: HandsWindows.kinds(appOnScreen)).count
-                    }()
-                    if let runningApp, Self.shouldBindWindowlessApp(
-                        openStatus: outcome.status,
-                        hasBoundWindow: false,
-                        hasRunningRegularApp: true,
-                        onScreenDocumentCount: onScreenDocCount
-                    ) {
-                        boundApp = (runningApp.processIdentifier, opening.name, opening.bundle)
+                    if let runningApp {
+                        if let candidate = (try? openCandidates([runningApp.processIdentifier]))?.first,
+                           let next = try? bind("window:\(candidate.id)", bringForward: false) {
+                            rebound = .some(next)
+                        } else {
+                            let appOnScreen = allWindows().filter { $0.pid == runningApp.processIdentifier && $0.onScreen }
+                            let onScreenDocCount = HandsWindows.documents(appOnScreen, kinds: HandsWindows.kinds(appOnScreen)).count
+                            if Self.shouldBindWindowlessApp(
+                                openStatus: outcome.status,
+                                hasBoundWindow: false,
+                                hasRunningRegularApp: true,
+                                onScreenDocumentCount: onScreenDocCount
+                            ) {
+                                boundApp = (runningApp.processIdentifier, opening.name, opening.bundle)
+                            }
+                        }
                     }
                 }
             } else if bound == nil, let app = boundApp, verb == "menu" || verb == "key" {
@@ -1201,8 +1241,16 @@ extension HandsMacExecutor {
                         Thread.sleep(forTimeInterval: 0.025)
                     }
                 }
-                let appOnScreen = allWindows().filter { $0.pid == app.pid && $0.onScreen }
-                let appOnScreenDocs = HandsWindows.documents(appOnScreen, kinds: HandsWindows.kinds(appOnScreen))
+                let windowlessWindowError: String? = {
+                    do {
+                        let candidates = try openCandidates([app.pid])
+                        return candidates.isEmpty ? nil : "window_changed"
+                    } catch let failure as Failure {
+                        return failure.code
+                    } catch {
+                        return nil
+                    }
+                }()
                 if let failure = checkApproval() {
                     outcome = failure
                 } else if liveInput, NSWorkspace.shared.frontmostApplication?.processIdentifier != app.pid {
@@ -1212,9 +1260,10 @@ extension HandsMacExecutor {
                     let owner = currentSecureInputOwner()
                     outcome = Outcome(status: "not_run", stop: "secure_input",
                                       detail: HandsGuard.secureInputDetail(owner: owner, fallbackApp: owner?.app ?? app.app))
-                } else if !appOnScreenDocs.isEmpty {
-                    outcome = Outcome(status: "failed", stop: "window_changed",
-                                      detail: "\(app.app) now has a window. Look at or target it before continuing.")
+                } else if let windowlessWindowError {
+                    let detail = windowlessWindowError == "window_changed"
+                        ? "\(app.app) now has a window. Look at or target it before continuing." : nil
+                    outcome = Outcome(status: "failed", stop: windowlessWindowError, detail: detail)
                 } else {
                     let existingNow = Set(desktop.system.windows().map(\.id))
                     windowlessBefore = existingNow
@@ -1462,6 +1511,35 @@ extension HandsMacExecutor {
                 } else {
                     outcome.effect = "unverified"
                     outcome.evidence = nil
+                }
+            }
+            // Track agent-mutated managed windows as dirty until a save is confirmed so `close_opened`
+            // never closes an edited untitled document even if the app lags in updating `AXEdited`.
+            if outcome.status == "ok", let current = bound,
+               !HandsDesktop.nonDocumentBundles.contains(current.bundle) {
+                let inPanelOrSheet = current.panel != nil || current.attachedSheet != nil
+                let focusNode: HandsNode? = {
+                    guard let focus = outcome.focus ?? keyboard.destinations[n]?.target else { return nil }
+                    return Self.onOwner(current.pid) { HandsAX.node(focus) }
+                }()
+                let isBrowserToolbar: Bool = {
+                    guard Self.webBrowsers.contains(current.bundle) else { return false }
+                    if let node, Self.browserToolbar(node, bundle: current.bundle) { return true }
+                    if let focusNode, Self.browserToolbar(focusNode, bundle: current.bundle) { return true }
+                    return false
+                }()
+                let inEditableText: Bool = {
+                    let editable: (HandsNode) -> Bool = { item in
+                        ["textbox", "searchbox", "combobox"].contains(item.role)
+                            || ["AXTextArea", "AXTextField"].contains(item.axRole)
+                    }
+                    if let node, editable(node) { return true }
+                    if let focusNode, editable(focusNode) { return true }
+                    return false
+                }()
+                if !isBrowserToolbar,
+                   Self.isContentMutatingStep(step, inEditableText: inEditableText, inPanelOrSheet: inPanelOrSheet) {
+                    desktop.markDirtyByAgent(current.id)
                 }
             }
             // Where the plan's keys go next, and whether a selection there is the plan's own.

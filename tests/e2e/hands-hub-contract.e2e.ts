@@ -199,3 +199,146 @@ test('Node hub returns ok: false for paused_by_user and paused plans with 0 step
     removeDirSafe(home);
   }
 });
+
+test('Node hub allows secure_input handback escape and end_session while keeping human pause blocked with 409', async () => {
+  const home = makeTempDir('foveo-hands-secure-input-');
+  const storeDir = path.join(home, 'store');
+  const daemon = await startBuiltDaemon({ homeDir: home, storeDir, port: await getFreePort() });
+  const api = async (method: string, route: string, token: string, body?: unknown) => {
+    const res = await fetch(`${daemon.baseUrl}${route}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: res.status, body: await res.json() as Record<string, unknown> };
+  };
+  let polling = true;
+  const abort = new AbortController();
+  const seenRuns: string[] = [];
+  try {
+    fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
+    const execTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:executor'], ttl_ms: 600_000, label: 'secure-test' })).body.token as string;
+    const runTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:read', 'hands:run'], ttl_ms: 600_000, label: 'secure-run' })).body.token as string;
+
+    const loop = (async () => {
+      while (polling) {
+        try {
+          const res = await fetch(`${daemon.baseUrl}/v1/hands/executor/poll?surface=mac&label=SecureTest`, {
+            headers: { Authorization: `Bearer ${execTok}` },
+            signal: abort.signal,
+          });
+          if (res.status === 204 || !res.ok) continue;
+          const cmd = await res.json() as { id: string; kind: string; op?: string; plan?: { intent: string; steps: Array<{ do: string; app?: string }> } };
+          if (cmd.kind === 'preview') {
+            await api('POST', '/v1/hands/executor/result', execTok, {
+              command_id: cmd.id, ok: true,
+              result: { generation: 1, binding: { surface: 'mac' }, steps: [{ i: 1, resolved: 'late', tier: 'navigate' }] },
+            });
+          } else if (cmd.kind === 'run') {
+            const targetApp = cmd.plan?.steps[0]?.app ?? '';
+            seenRuns.push(targetApp);
+            if (targetApp === 'Safari') {
+              await api('POST', '/v1/hands/executor/result', execTok, {
+                command_id: cmd.id, ok: true,
+                result: { status: 'stopped', reason: 'secure_input', steps: [{ i: 1, status: 'not_run' }] },
+              });
+            } else {
+              // Escape to Calculator clears secure_input handback and resumes session.
+              await api('POST', '/v1/hands/executor/event', execTok, { kind: 'session.state', state: 'thinking' });
+              await api('POST', '/v1/hands/executor/result', execTok, {
+                command_id: cmd.id, ok: true,
+                result: { status: 'done', steps: [{ i: 1, status: 'ok', effect: 'confirmed', evidence: 'focus_changed' }] },
+              });
+            }
+          } else if (cmd.kind === 'session' && cmd.op === 'end') {
+            await api('POST', '/v1/hands/executor/result', execTok, {
+              command_id: cmd.id, ok: true,
+              result: { state: 'ended', hidden: 0, returned: false },
+            });
+          } else if (cmd.kind === 'session' && cmd.op === 'touch') {
+            await api('POST', '/v1/hands/executor/result', execTok, {
+              command_id: cmd.id, ok: true,
+              result: { state: 'thinking', person_busy: false },
+            });
+          }
+        } catch {
+          if (!polling) break;
+        }
+      }
+    })();
+
+    await expect.poll(async () => ((await api('GET', '/v1/hands/status', runTok)).body.surfaces as { mac?: { executors?: number } })?.mac?.executors).toBe(1);
+
+    // 1. Executor reports session.state paused with handback: "secure_input".
+    const evt = await api('POST', '/v1/hands/executor/event', execTok, {
+      kind: 'session.state',
+      state: 'paused',
+      handback: 'secure_input',
+      secure_input: { active: true, app: 'Safari', pid: 501, bundle: 'com.apple.Safari' },
+    });
+    expect(evt.status).toBe(200);
+
+    const statusDuringSecure = await api('GET', '/v1/hands/status', runTok);
+    expect(statusDuringSecure.body.person_busy).toBe(false);
+    expect(statusDuringSecure.body.session).toMatchObject({
+      state: 'paused',
+      handback: 'secure_input',
+      secure_input: { active: true, app: 'Safari' },
+    });
+
+    // 2. Plan targeting Safari reaches executor (returns stopped/secure_input, NOT 409 paused_by_user).
+    const sameApp = await api('POST', '/v1/hands/plans?wait=1', runTok, {
+      intent: 'Stay in Safari', target: 'mac', request_id: 'secure-same-app',
+      steps: [{ do: 'open', app: 'Safari' }],
+    });
+    expect(sameApp.status).toBe(200);
+    expect(sameApp.body).toMatchObject({ status: 'stopped', reason: 'secure_input' });
+
+    // 3. Escape plan `open Calculator` reaches executor (NOT 409 paused_by_user) and succeeds.
+    const escape = await api('POST', '/v1/hands/plans?wait=1', runTok, {
+      intent: 'Escape to Calculator', target: 'mac', request_id: 'secure-escape-calc',
+      steps: [{ do: 'open', app: 'Calculator' }],
+    });
+    expect(escape.status).toBe(200);
+    expect(escape.body).toMatchObject({ ok: true, status: 'done' });
+    expect(seenRuns).toEqual(['Safari', 'Calculator']);
+
+    // 4. `hands_end_session` succeeds cleanly during `secure_input` handback (NOT 409 paused_by_user).
+    await api('POST', '/v1/hands/executor/event', execTok, {
+      kind: 'session.state',
+      state: 'paused',
+      handback: 'secure_input',
+      secure_input: { active: true, app: 'Safari', pid: 501, bundle: 'com.apple.Safari' },
+    });
+    const ended = await api('POST', '/v1/hands/session/end', runTok, {});
+    expect(ended.status).toBe(200);
+    expect(ended.body.ok).toBe(true);
+
+    // 5. Genuine human pause (no handback) and secure_field handback STILL block with 409 paused_by_user & person_busy: true.
+    for (const payload of [
+      { kind: 'session.state', state: 'paused' },
+      { kind: 'session.state', state: 'paused', handback: 'secure_field' },
+    ]) {
+      await api('POST', '/v1/hands/executor/event', execTok, payload);
+      expect((await api('GET', '/v1/hands/status', runTok)).body.person_busy).toBe(true);
+      const blockedRun = await api('POST', '/v1/hands/plans?wait=1', runTok, {
+        intent: 'Blocked', target: 'mac', request_id: `blocked-${payload.handback ?? 'human'}`,
+        steps: [{ do: 'open', app: 'Calculator' }],
+      });
+      expect(blockedRun.status).toBe(409);
+      expect(blockedRun.body.error).toBe('paused_by_user');
+      const blockedEnd = await api('POST', '/v1/hands/session/end', runTok, {});
+      expect(blockedEnd.status).toBe(409);
+      expect(blockedEnd.body.error).toBe('paused_by_user');
+    }
+
+    polling = false;
+    abort.abort();
+    await loop;
+  } finally {
+    polling = false;
+    abort.abort();
+    await daemon.stop();
+    removeDirSafe(home);
+  }
+});

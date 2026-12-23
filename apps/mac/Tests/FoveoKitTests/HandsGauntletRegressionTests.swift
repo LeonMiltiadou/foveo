@@ -183,26 +183,26 @@ struct HandsGauntletRegressionTests {
 
     @Test func documentSaveStateConfirmsRealDirtyClearsAndKeepsNoOpsUnconfirmed() {
         // AXEdited clearing from true to false confirms Save.
-        let dirty = HandsObserved.DocumentSaveState(edited: true, title: "order-draft.txt", editedBadge: false, documentMtime: 100)
-        let clean = HandsObserved.DocumentSaveState(edited: false, title: "order-draft.txt", editedBadge: false, documentMtime: 100)
+        let dirty = HandsObserved.DocumentSaveState(edited: true, title: "order-draft.txt", editedBadge: false, document: "file:///tmp/order-draft.txt")
+        let clean = HandsObserved.DocumentSaveState(edited: false, title: "order-draft.txt", editedBadge: false, document: "file:///tmp/order-draft.txt")
         #expect(HandsObserved.DocumentSaveState.confirmedSave(before: dirty, after: clean) == "title_changed")
 
         // Titlebar "Edited" badge clearing confirms Save.
-        let badgeBefore = HandsObserved.DocumentSaveState(edited: nil, title: "order-draft.txt — Edited", editedBadge: true, documentMtime: nil)
-        let badgeAfter = HandsObserved.DocumentSaveState(edited: nil, title: "order-draft.txt", editedBadge: false, documentMtime: nil)
+        let badgeBefore = HandsObserved.DocumentSaveState(edited: nil, title: "order-draft.txt — Edited", editedBadge: true, document: nil)
+        let badgeAfter = HandsObserved.DocumentSaveState(edited: nil, title: "order-draft.txt", editedBadge: false, document: nil)
         #expect(HandsObserved.DocumentSaveState.confirmedSave(before: badgeBefore, after: badgeAfter) == "title_changed")
 
-        // Advancing AXDocument mtime confirms Save.
-        let oldDisk = HandsObserved.DocumentSaveState(edited: false, title: "order-draft.txt", editedBadge: false, documentMtime: 1000)
-        let newDisk = HandsObserved.DocumentSaveState(edited: false, title: "order-draft.txt", editedBadge: false, documentMtime: 1001.5)
-        #expect(HandsObserved.DocumentSaveState.confirmedSave(before: oldDisk, after: newDisk) == "title_changed")
+        // AXDocument transitioning to a saved file URL confirms Save via AX alone (no filesystem stat/xattr).
+        let untitled = HandsObserved.DocumentSaveState(edited: false, title: "Untitled", editedBadge: false, document: nil)
+        let savedDoc = HandsObserved.DocumentSaveState(edited: false, title: "order-draft.txt", editedBadge: false, document: "file:///Users/test/Documents/order-draft.txt")
+        #expect(HandsObserved.DocumentSaveState.confirmedSave(before: untitled, after: savedDoc) == "title_changed")
 
         // Unreadable post-save badge state (nil) NEVER falsely confirms a cleared badge.
-        let unreadableAfter = HandsObserved.DocumentSaveState(edited: nil, title: nil, editedBadge: nil, documentMtime: nil)
+        let unreadableAfter = HandsObserved.DocumentSaveState(edited: nil, title: nil, editedBadge: nil, document: nil)
         #expect(HandsObserved.DocumentSaveState.confirmedSave(before: badgeBefore, after: unreadableAfter) == nil)
 
-        // Genuine no-op (already clean, no title change, no disk mtime change) stays nil (unconfirmed).
-        let synthetic = HandsObserved.DocumentSaveState(edited: false, title: "Document A", editedBadge: false, documentMtime: nil)
+        // Genuine no-op (already clean, no title change, no AXDocument change) stays nil (unconfirmed).
+        let synthetic = HandsObserved.DocumentSaveState(edited: false, title: "Document A", editedBadge: false, document: nil)
         #expect(HandsObserved.DocumentSaveState.confirmedSave(before: synthetic, after: synthetic) == nil)
     }
 
@@ -550,8 +550,8 @@ struct HandsGauntletRegressionTests {
 
     @Test func canvasStrokeVerificationAndNamedSystemAlertOcclusionMessage() throws {
         // 1. Document becoming dirty (AXEdited or Edited badge) confirms a stroke.
-        let clean = HandsObserved.DocumentSaveState(edited: false, title: "photo.png", editedBadge: false, documentMtime: 100)
-        let dirty = HandsObserved.DocumentSaveState(edited: true, title: "photo.png — Edited", editedBadge: true, documentMtime: 100)
+        let clean = HandsObserved.DocumentSaveState(edited: false, title: "photo.png", editedBadge: false, document: "file:///tmp/photo.png")
+        let dirty = HandsObserved.DocumentSaveState(edited: true, title: "photo.png — Edited", editedBadge: true, document: "file:///tmp/photo.png")
         #expect(HandsObserved.DocumentSaveState.confirmedDirty(before: clean, after: dirty) == "title_changed")
         #expect(HandsObserved.DocumentSaveState.confirmedDirty(before: clean, after: clean) == nil)
         #expect(HandsObserved.DocumentSaveState.confirmedDirty(before: dirty, after: dirty) == nil)

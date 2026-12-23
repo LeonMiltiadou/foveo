@@ -172,6 +172,11 @@ enum HandsSessionFact: Equatable {
 struct HandsSessionSnapshot: Equatable {
     static let maxDrawerSteps = 6
 
+    enum HandbackKind: String, Equatable {
+        case secureInput = "secure_input"
+        case secureField = "secure_field"
+    }
+
     var state: HandsSessionState = .off
     /// Who is working: the MCP client's name, "Your agent" when it gave none.
     var agent = HandsSessionMachine.defaultAgent
@@ -184,6 +189,8 @@ struct HandsSessionSnapshot: Equatable {
     var asking: HandsAsking?
     var pausedByYou = true
     var handback = false
+    /// Distinguishes a `secure_input` handback from a `secure_field` handback or human pause.
+    var handbackKind: HandbackKind?
     /// When `handback` is due to macOS Secure Event Input, names the holding app truthfully.
     var secureInputApp: String?
     /// A line under the title: how the last plan ended, or why the bar is paused.
@@ -281,7 +288,7 @@ struct HandsSessionMachine: Equatable {
         if state != .acting { snapshot.acting = nil }
         if state != .asking { snapshot.asking = nil }
         if state != .looking { lookingSince = nil; lookDone = false }
-        if state != .paused { snapshot.handback = false; snapshot.secureInputApp = nil }
+        if state != .paused { snapshot.handback = false; snapshot.handbackKind = nil; snapshot.secureInputApp = nil }
         if state == .off || state == .ended || state == .idle { snapshot.drawerOpen = false }
     }
 
@@ -330,6 +337,7 @@ struct HandsSessionMachine: Equatable {
             move(.paused, now: now, wall: wall)
             snapshot.pausedByYou = byYou
             snapshot.handback = false
+            snapshot.handbackKind = nil
             snapshot.secureInputApp = nil
             snapshot.detail = byYou ? "Resume when you are ready." : "Resume to let it carry on."
         case .resumed:
@@ -347,6 +355,7 @@ struct HandsSessionMachine: Equatable {
             if handback {
                 move(.paused, now: now, wall: wall)
                 snapshot.handback = true
+                snapshot.handbackKind = .secureField
                 snapshot.secureInputApp = nil
                 snapshot.pausedByYou = true
                 snapshot.detail = text.isEmpty ? "Foveo does not type passwords." : text
@@ -360,6 +369,7 @@ struct HandsSessionMachine: Equatable {
             lastActivity = now
             move(.paused, now: now, wall: wall)
             snapshot.handback = true
+            snapshot.handbackKind = .secureInput
             let cleanApp = HandsAX.clean(app, 60)
             snapshot.secureInputApp = cleanApp.isEmpty ? nil : cleanApp
             snapshot.pausedByYou = false
@@ -629,9 +639,10 @@ final class HandsSession {
         let wasAttention = Self.attentionKind(before.snapshot)
         let isAttention = Self.attentionKind(now)
         if isAttention != .none && isAttention != wasAttention { onAttention(now) }
-        if before.snapshot.state != now.state {
+        if before.snapshot.state != now.state || before.snapshot.handbackKind != now.handbackKind {
             var event: JSONObject = ["kind": "session.state", "state": now.state.rawValue]
             if let started = now.startedAt, now.state != .off { event["started_at"] = HandsClock.now(started) }
+            if now.state == .paused, let handback = now.handbackKind { event["handback"] = handback.rawValue }
             if now.state == .ended, let by = now.endedBy { event["by"] = by.rawValue }
             emit(event)
             if now.state == .ended, now.endedBy == .idle { onIdleEnd() }

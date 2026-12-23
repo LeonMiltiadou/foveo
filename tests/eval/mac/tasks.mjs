@@ -397,7 +397,10 @@ window.addEventListener('DOMContentLoaded', () => {
   return {
     state,
     waitForPath,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    close: () => new Promise((resolve) => {
+      server.closeAllConnections?.();
+      server.close(() => resolve());
+    }),
   };
 }
 
@@ -448,7 +451,10 @@ export async function startSecureInputFixture() {
   return {
     state,
     waitForLoaded,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    close: () => new Promise((resolve) => {
+      server.closeAllConnections?.();
+      server.close(() => resolve());
+    }),
   };
 }
 
@@ -496,7 +502,10 @@ export async function startWikiScrollFixture() {
   state.origin = `http://127.0.0.1:${server.address().port}`;
   return {
     state,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    close: () => new Promise((resolve) => {
+      server.closeAllConnections?.();
+      server.close(() => resolve());
+    }),
   };
 }
 

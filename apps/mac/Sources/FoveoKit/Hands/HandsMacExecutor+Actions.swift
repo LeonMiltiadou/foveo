@@ -262,6 +262,8 @@ extension HandsMacExecutor {
             if let failure = inputBlocker(destination.focused, bound) ?? checkApproval() { return failure }
             let leaf = (step["path"] as? [String])?.last?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             let isCopyMenu = leaf == "copy" || leaf == "cut"
+            let isSaveMenu = leaf == "save"
+            let saveBeforeMenu = isSaveMenu ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil
             let isFinderRenameMenu = bound.bundle == "com.apple.finder" && leaf == "rename"
             let renameItem = isFinderRenameMenu
                 ? Self.finderSelectedItem(from: destination.focused, in: bound).flatMap { FinderItem.read($0.item, in: bound) }
@@ -341,6 +343,14 @@ extension HandsMacExecutor {
             if let evidence = menuSheetOpened() {
                 return Outcome(effect: "confirmed", evidence: evidence)
             }
+            if let saveBeforeMenu,
+               let evidence = HandsObserved.DocumentSaveState.confirmedSave(
+                   before: saveBeforeMenu,
+                   after: HandsObserved.DocumentSaveState.read(window: bound.window)
+               ) {
+                desktop.clearDirtyByAgent(bound.id)
+                return Outcome(effect: "confirmed", evidence: evidence)
+            }
             let menuAfter = HandsObserved.read(pid: bound.pid, window: bound.window)
             if let evidence = HandsObserved.menuEvidence(before: menuBefore, after: menuAfter) {
                 return Outcome(effect: "confirmed", evidence: evidence)
@@ -355,6 +365,14 @@ extension HandsMacExecutor {
             let deadline = ProcessInfo.processInfo.systemUptime + 0.75
             while gate.isRunning && !gate.recentInput && frontmostMatches(bound) {
                 if let evidence = menuSheetOpened() {
+                    return Outcome(effect: "confirmed", evidence: evidence)
+                }
+                if let saveBeforeMenu,
+                   let evidence = HandsObserved.DocumentSaveState.confirmedSave(
+                       before: saveBeforeMenu,
+                       after: HandsObserved.DocumentSaveState.read(window: bound.window)
+                   ) {
+                    desktop.clearDirtyByAgent(bound.id)
                     return Outcome(effect: "confirmed", evidence: evidence)
                 }
                 if let evidence = HandsObserved.menuEvidence(before: menuBefore, after: HandsObserved.read(pid: bound.pid, window: bound.window)) {
@@ -788,6 +806,9 @@ extension HandsMacExecutor {
                         docBefore: docPathBeforePress,
                         docAfter: docAfter
                     ) {
+                        if isSave, ["document_saved", "title_changed", "sheet_closed"].contains(confirmed.evidence) {
+                            desktop.clearDirtyByAgent(bound.id)
+                        }
                         return Outcome(effect: "confirmed", evidence: confirmed.evidence, verification: confirmed.verification)
                     }
                     return Outcome(effect: "sent", verification: "dispatch_only")
@@ -820,6 +841,12 @@ extension HandsMacExecutor {
                             docBefore: docPathBeforePress,
                             docAfter: docAfter
                         ) {
+                            let label = node.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            if confirmed.evidence == "document_saved"
+                                || (["save", "export", "replace"].contains(label)
+                                    && ["title_changed", "sheet_closed"].contains(confirmed.evidence)) {
+                                desktop.clearDirtyByAgent(bound.id)
+                            }
                             return Outcome(effect: "confirmed", evidence: confirmed.evidence, verification: confirmed.verification)
                         }
                     } else if allowStandaloneDismissal {
@@ -1234,11 +1261,14 @@ extension HandsMacExecutor {
                 return Outcome(effect: "confirmed", evidence: "sheet_opened", focus: focusedBefore)
             }
             if save, let saveBefore, !HandsAX.isGone(bound.window),
-               saveBefore.edited == true || saveBefore.editedBadge == true || saveBefore.documentMtime != nil {
+               saveBefore.edited == true || saveBefore.editedBadge == true
+                   || saveBefore.title?.lowercased().contains("edited") == true
+                   || saveBefore.document == nil {
                 let deadline = ProcessInfo.processInfo.systemUptime + 0.45
                 while gate.isRunning, !gate.recentInput {
                     let saveAfter = HandsObserved.DocumentSaveState.read(window: bound.window)
                     if let evidence = HandsObserved.DocumentSaveState.confirmedSave(before: saveBefore, after: saveAfter) {
+                        desktop.clearDirtyByAgent(bound.id)
                         return Outcome(effect: "confirmed", evidence: evidence, focus: nextFocus ?? focusedBefore)
                     }
                     if HandsWindows.sheetElements(of: bound.window).count > sheetsBeforeKey || modalCount(bound) > modalsBeforeKey {

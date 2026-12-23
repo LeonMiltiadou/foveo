@@ -221,12 +221,19 @@ struct HandsRun7RegressionTests {
         ]
         #expect(!HandsMacExecutor.nextStepCreatesWindow(steps: openPlusNonCreatingMenu, after: 0))
 
-        // When Chrome is running with 0 on-screen document windows, `open` binds `boundApp` cleanly.
+        // When Chrome is running with no bound window (even if a tiny transient window was counted
+        // in onScreenDocumentCount), `open` still binds `boundApp` cleanly so `Meta+n` never hits `no_window`.
         #expect(HandsMacExecutor.shouldBindWindowlessApp(
             openStatus: "ok",
             hasBoundWindow: false,
             hasRunningRegularApp: true,
             onScreenDocumentCount: 0
+        ))
+        #expect(HandsMacExecutor.shouldBindWindowlessApp(
+            openStatus: "ok",
+            hasBoundWindow: false,
+            hasRunningRegularApp: true,
+            onScreenDocumentCount: 1
         ))
         #expect(!HandsMacExecutor.shouldBindWindowlessApp(
             openStatus: "ok",
@@ -235,10 +242,16 @@ struct HandsRun7RegressionTests {
             onScreenDocumentCount: 0
         ))
         #expect(!HandsMacExecutor.shouldBindWindowlessApp(
-            openStatus: "ok",
+            openStatus: "failed",
             hasBoundWindow: false,
             hasRunningRegularApp: true,
-            onScreenDocumentCount: 1
+            onScreenDocumentCount: 0
+        ))
+        #expect(!HandsMacExecutor.shouldBindWindowlessApp(
+            openStatus: "ok",
+            hasBoundWindow: false,
+            hasRunningRegularApp: false,
+            onScreenDocumentCount: 0
         ))
 
         // With `boundApp` set, `Meta+n` is permitted without `no_window`, while `Meta+l` requires the bound window created by `Meta+n`.

@@ -1401,6 +1401,7 @@ struct HandsSkippedUnsavedWindow: Codable, Equatable, Sendable {
 struct HandsSessionResult: Codable, Equatable, Sendable {
     var `personBusy`: Bool?
     var `state`: HandsSessionState
+    var `handback`: String?
     var `startedAt`: String?
     var `agentWindows`: Int?
     var `hidden`: Int?
@@ -1414,6 +1415,7 @@ struct HandsSessionResult: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case `personBusy` = "person_busy"
         case `state` = "state"
+        case `handback` = "handback"
         case `startedAt` = "started_at"
         case `agentWindows` = "agent_windows"
         case `hidden` = "hidden"
@@ -1469,6 +1471,7 @@ struct HandsExecutorEvent: Codable, Equatable, Sendable {
     var `closed`: Bool?
     var `personBusy`: Bool?
     var `state`: HandsSessionState?
+    var `handback`: String?
     var `startedAt`: String?
     var `agentWindows`: Int?
     var `openedWindows`: [HandsOpenedWindow]?
@@ -1504,6 +1507,7 @@ struct HandsExecutorEvent: Codable, Equatable, Sendable {
         case `closed` = "closed"
         case `personBusy` = "person_busy"
         case `state` = "state"
+        case `handback` = "handback"
         case `startedAt` = "started_at"
         case `agentWindows` = "agent_windows"
         case `openedWindows` = "opened_windows"

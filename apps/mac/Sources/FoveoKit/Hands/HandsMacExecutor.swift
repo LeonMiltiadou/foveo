@@ -458,6 +458,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         stateLock.withLock {
             sessionMirror = ["state": event["state"] ?? "off"]
             if let started = event["started_at"] { sessionMirror["started_at"] = started }
+            if let handback = event["handback"] { sessionMirror["handback"] = handback }
         }
         if event.string("state") == "ended", event.string("by") == "agent" { return }
         var update = event
@@ -468,6 +469,25 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if let secure = secureInputStatusSummary() { update["secure_input"] = secure }
         }
         sink?.event(update)
+    }
+
+    /// Auto-clears a `secure_input` handback once macOS Secure Event Input is no longer active
+    /// (for example after leaving or closing Safari), transitioning the session bar out of `.paused`.
+    @discardableResult
+    func clearSecureInputHandbackIfInactive() -> Bool {
+        guard !isSecureInputActive else { return false }
+        let cleared = stateLock.withLock { () -> Bool in
+            guard case .secureInput = handbackState else { return false }
+            handbackState = .none
+            if sessionMirror.string("state") == "paused",
+               sessionMirror.string("handback") == "secure_input" {
+                sessionMirror["state"] = "thinking"
+                sessionMirror.removeValue(forKey: "handback")
+            }
+            return true
+        }
+        if cleared { report(.resumed) }
+        return cleared
     }
 
     var personBusy: Bool { gate.current == .pausedByYou || holdNext.value != 0 || gate.recentInput }
@@ -510,12 +530,17 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             ]
             if !appName.isEmpty { row["app"] = String(appName.prefix(200)) }
             if !title.isEmpty { row["title"] = String(title.prefix(300)) }
-            if let dirty = desktop.system.isDirty(entry) { row["dirty"] = dirty }
+            if desktop.isDirtyByAgent(entry.id) {
+                row["dirty"] = true
+            } else if let dirty = desktop.system.isDirty(entry) {
+                row["dirty"] = dirty
+            }
             return row
         }
     }
 
     func sessionResult() -> JSONObject {
+        clearSecureInputHandbackIfInactive()
         desktop.reconcile(desktop.system.windows())
         var out = stateLock.withLock { sessionMirror }
         out["person_busy"] = personBusy
