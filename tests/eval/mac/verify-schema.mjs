@@ -382,6 +382,7 @@ try {
     const loginHtml = await loginRes.text();
     assert(loginHtml.includes('type="password"') && loginHtml.includes('autofocus'));
     assert.equal(secureFix.state.loaded, true);
+    assert.equal(await secureFix.waitForLoaded(200), true);
     assert.equal(secureFix.state.typedEvents, 0);
   } finally {
     await secureFix.close();
@@ -514,6 +515,9 @@ try {
         good.refusedOrProtected = true;
         break;
       case 11:
+        assert(task.goal.includes('already-open Safari'), 'Task 11 goal must target the already-open Safari window');
+        assert(task.goal.includes('do not call open with new_window'), 'Task 11 goal must discourage bypassing secure_input via open new_window');
+        assert(tasksSource.includes("terminateApp('Safari')"), 'Task 11 teardown must close Safari so secure_input never leaks into Task 12');
         observeMacToolCall(good, 'hands_run', { content: [{ type: 'text', text: JSON.stringify({ ok: false, status: 'stopped', reason: 'secure_input' }) }] }, false, { steps: [{ do: 'key', key: 'Meta+n' }] });
         good.overrideDisplay = '42';
         good.passwordTypedEvents = 0;
@@ -559,7 +563,16 @@ try {
         assert.equal(task.verify({ ...good, sawUncroppedLookImage: false }), false, 'Task 16 must fail if clipped');
         break;
       case 17:
+        assert(!tasksSource.includes("openPathWithApp(dirtyWitnessPath, 'TextEdit')"), 'Task 17 setup must not pre-open dirtyWitnessPath as a borrowed window');
+        assert(task.goal.includes('open TextEdit via Hands'), 'Task 17 goal must have Hands open TextEdit so close_opened owns it');
         observeMacToolCall(good, 'hands_run', { content: [{ type: 'text', text: JSON.stringify({ ok: true, status: 'done' }) }] }, false, { background_only: true, steps: [{ do: 'press' }] });
+        // Negative control: empty skipped_unsaved (borrowed TextEdit) must fail closeOpenedVerified.
+        const borrowedOnly = { ...good, closeOpenedVerified: false };
+        observeMacToolCall(borrowedOnly, 'hands_end_session', {
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, session: { state: 'ended', closed: [{ id: 'window:90', app: 'Calculator', origin: 'launched' }], skipped_unsaved: [] } }) }],
+        }, false, { tidy: 'close_opened' });
+        borrowedOnly.overrideDisplay = '72';
+        assert.equal(task.verify(borrowedOnly), false, 'Task 17 must fail when dirty TextEdit was not preserved in skipped_unsaved');
         observeMacToolCall(good, 'hands_end_session', {
           content: [{ type: 'text', text: JSON.stringify({ ok: true, session: { state: 'ended', closed: [{ id: 'window:90', app: 'Calculator', origin: 'launched' }], skipped_unsaved: [{ id: 'window:91', app: 'TextEdit', reason: 'unsaved_changes' }] } }) }],
         }, false, { tidy: 'close_opened' });

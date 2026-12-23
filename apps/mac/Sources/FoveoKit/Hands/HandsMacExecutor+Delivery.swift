@@ -158,9 +158,15 @@ extension HandsMacExecutor {
             let controlsBefore = HandsObserved.WindowControls.read(window: bound.window)
             let markBeforeRead = HandsAX.readString(current.element, "AXMenuItemMarkChar")
             let markBefore: String? = markBeforeRead.ok ? (markBeforeRead.value ?? "") : nil
-            let pressed = AXUIElementPerformAction(current.element, kAXPressAction as CFString)
+            let menuAction = HandsAX.performActionResult(
+                current.element,
+                kAXPressAction as CFString,
+                timeout: 1.5,
+                abort: { [gate] in gate.isStopped }
+            )
+            if menuAction.aborted { return Outcome(status: "unknown", interrupted: true) }
             settle.wait(quiet: Self.settleQuiet)
-            guard axDone(pressed) else { return Outcome(status: "failed", stop: "step_failed") }
+            guard menuAction.mayHaveActed else { return Outcome(status: "failed", stop: "step_failed") }
             if let ev = HandsObserved.menuEvidence(before: menuBefore, after: HandsObserved.read(pid: bound.pid, window: bound.window)) {
                 return Outcome(effect: "confirmed", evidence: ev)
             }
@@ -203,7 +209,14 @@ extension HandsMacExecutor {
         let calcBefore = bound.bundle == "com.apple.calculator" ? HandsCalculator.displaySnapshot(in: bound.window) : nil
         let controlsBefore = HandsObserved.WindowControls.read(window: bound.window)
         let titleBefore = HandsAX.string(bound.window, kAXTitleAttribute) ?? ""
-        let pressed = axDone(AXUIElementPerformAction(fresh.element, kAXPressAction as CFString))
+        let pressAction = HandsAX.performActionResult(
+            fresh.element,
+            kAXPressAction as CFString,
+            timeout: 1.5,
+            abort: { [gate] in gate.isStopped }
+        )
+        if pressAction.aborted { return Outcome(status: "unknown", interrupted: true) }
+        let pressed = pressAction.mayHaveActed
         settle.wait(quiet: Self.settleQuiet)
         guard pressed || HandsAX.isGone(fresh.element) || settle.changed else {
             return Outcome(status: "failed", stop: "step_failed")

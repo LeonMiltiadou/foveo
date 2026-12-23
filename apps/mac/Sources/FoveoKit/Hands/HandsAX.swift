@@ -295,6 +295,122 @@ enum HandsAX {
         AXUIElementSetMessagingTimeout(element, seconds)
     }
 
+    /// Result of a bounded Accessibility action dispatch.
+    /// Distinguishes clean completion from a local timeout (e.g. an AppKit modal alert or
+    /// `NSSavePanel` sheet blocking `AXPress` synchronously) and caller abort (`gate.isStopped`).
+    struct ActionResult: Equatable, Sendable {
+        let error: AXError
+        let timedOut: Bool
+        let aborted: Bool
+
+        /// True when the action succeeded, returned `cannotComplete` (control dismissed or opened a modal),
+        /// or timed out locally after dispatch while the target app entered a modal loop.
+        var mayHaveActed: Bool {
+            !aborted && (error == .success || error == .cannotComplete || timedOut)
+        }
+    }
+
+    private struct ActionElementBox: @unchecked Sendable {
+        let element: AXUIElement
+        let action: CFString
+    }
+
+    private final class ActionErrorBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: AXError?
+        func set(_ error: AXError) { lock.withLock { value = error } }
+        func get() -> AXError? { lock.withLock { value } }
+    }
+
+    /// Dedicated concurrent queue so a hung synchronous modal `AXPress` (such as `NSSavePanel` Save)
+    /// can never block `runQueue`, `sessionQueue`, `HandsHub`, or subsequent AX actions.
+    private static let actionQueue = DispatchQueue(
+        label: "foveo.hands.ax.action",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    /// Executes `execute` on a dedicated non-blocking background queue and waits at most `timeout + grace`,
+    /// polling `abort` so a Stop/takeover unwinds immediately without waiting out a hung modal action.
+    static func performActionBounded(
+        timeout: TimeInterval = 1.5,
+        grace: TimeInterval = 0.25,
+        pollInterval: TimeInterval = 0.025,
+        abort: (() -> Bool)? = nil,
+        execute: @escaping @Sendable () -> AXError
+    ) -> ActionResult {
+        if abort?() == true {
+            return ActionResult(error: .cannotComplete, timedOut: false, aborted: true)
+        }
+        let box = ActionErrorBox()
+        let done = DispatchSemaphore(value: 0)
+        actionQueue.async {
+            box.set(execute())
+            done.signal()
+        }
+        let totalWait = max(0.05, timeout) + max(0, grace)
+        let deadline = ProcessInfo.processInfo.systemUptime + totalWait
+        let sliceLimit = max(0.005, pollInterval)
+        while true {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            if remaining <= 0 {
+                if let err = box.get() {
+                    return ActionResult(error: err, timedOut: false, aborted: false)
+                }
+                return ActionResult(error: .cannotComplete, timedOut: true, aborted: false)
+            }
+            if abort?() == true {
+                if let err = box.get() {
+                    return ActionResult(error: err, timedOut: false, aborted: false)
+                }
+                return ActionResult(error: .cannotComplete, timedOut: false, aborted: true)
+            }
+            let slice = min(sliceLimit, remaining)
+            if done.wait(timeout: .now() + slice) == .success {
+                return ActionResult(error: box.get() ?? .cannotComplete, timedOut: false, aborted: false)
+            }
+        }
+    }
+
+    /// Deadlock-proof `AXUIElementPerformAction`: sets a bounded per-element messaging timeout and
+    /// dispatches external-app actions on a dedicated concurrent queue with a bounded wait so a
+    /// synchronous AppKit modal alert or `NSSavePanel` sheet can never stall the executor or Hub.
+    static func performActionResult(
+        _ element: AXUIElement,
+        _ action: CFString,
+        timeout: TimeInterval = 1.5,
+        abort: (() -> Bool)? = nil
+    ) -> ActionResult {
+        if abort?() == true {
+            return ActionResult(error: .cannotComplete, timedOut: false, aborted: true)
+        }
+        let boundedTimeout = Float(max(0.1, timeout))
+        // In-process Foveo windows (lab harness) run AX on the main thread; blocking the main thread
+        // on a background worker that re-enters AppKit would deadlock, so execute directly there.
+        if pid(element) == getpid(), Thread.isMainThread {
+            AXUIElementSetMessagingTimeout(element, boundedTimeout)
+            defer { AXUIElementSetMessagingTimeout(element, HandsAX.timeout) }
+            let err = AXUIElementPerformAction(element, action)
+            return ActionResult(error: err, timedOut: false, aborted: false)
+        }
+        let target = ActionElementBox(element: element, action: action)
+        return performActionBounded(timeout: timeout, grace: 0.25, abort: abort) {
+            AXUIElementSetMessagingTimeout(target.element, boundedTimeout)
+            defer { AXUIElementSetMessagingTimeout(target.element, HandsAX.timeout) }
+            return AXUIElementPerformAction(target.element, target.action)
+        }
+    }
+
+    @discardableResult
+    static func performAction(
+        _ element: AXUIElement,
+        _ action: CFString,
+        timeout: TimeInterval = 1.5,
+        abort: (() -> Bool)? = nil
+    ) -> AXError {
+        performActionResult(element, action, timeout: timeout, abort: abort).error
+    }
+
     static func attribute(_ element: AXUIElement, _ name: String) -> Any? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }

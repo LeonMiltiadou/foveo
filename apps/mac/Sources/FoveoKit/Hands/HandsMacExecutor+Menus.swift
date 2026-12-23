@@ -413,7 +413,12 @@ extension HandsMacExecutor {
             reopened = Self.onOwner(bound.pid) {
                 let action = actions(found.element).contains(kAXShowMenuAction as String) && !actions(found.element).contains(kAXPressAction as String)
                     ? kAXShowMenuAction : kAXPressAction
-                return axDone(AXUIElementPerformAction(found.element, action as CFString)) ? Outcome() : Outcome(status: "failed")
+                return HandsAX.performActionResult(
+                    found.element,
+                    action as CFString,
+                    timeout: 1.5,
+                    abort: { [gate] in gate.isStopped }
+                ).mayHaveActed ? Outcome() : Outcome(status: "failed")
             }
         } else {
             // Recheck the original right click, not the item the question just closed.
@@ -446,7 +451,12 @@ extension HandsMacExecutor {
         // A Stop that came while the menu was searched: nothing is pressed.
         guard let pressed = Self.onOwner(bound.pid, { () -> Bool? in
             guard gate.isRunning else { return nil }
-            return axDone(AXUIElementPerformAction(chosen.element, kAXPressAction as CFString))
+            return HandsAX.performActionResult(
+                chosen.element,
+                kAXPressAction as CFString,
+                timeout: 1.5,
+                abort: { [gate] in gate.isStopped }
+            ).mayHaveActed
         }) else { return Outcome(status: "not_run", interrupted: true) }
         Self.onOwner(bound.pid) { settle.wait(quiet: quiet) }
         let after = Self.onOwner(bound.pid) { HandsObserved.read(pid: bound.pid, window: bound.window) }

@@ -279,23 +279,6 @@ extension HandsMacExecutor {
             )
             let markBeforeRead = HandsAX.readString(current.element, "AXMenuItemMarkChar")
             let markBefore: String? = markBeforeRead.ok ? (markBeforeRead.value ?? "") : nil
-            let result = AXUIElementPerformAction(current.element, kAXPressAction as CFString)
-            settle.wait(quiet: settleTime)
-            guard result == .success else {
-                return Outcome(status: "failed", stop: result == .cannotComplete ? "app_not_responding" : "target_changed",
-                               detail: "Check the command's effect before trying it again.")
-            }
-            if let renameItem {
-                return beginRename(renameItem, in: bound)
-            }
-            if HandsRules.layoutMenu(step, in: bound.bundle),
-               let app = NSRunningApplication(processIdentifier: bound.pid),
-               app.bundleIdentifier == bound.bundle, app.bundleURL?.path == "/System/Applications/TextEdit.app" {
-                return layoutResult(step, in: bound)
-            }
-            if let pasteboardBefore, NSPasteboard.general.changeCount != pasteboardBefore {
-                return Outcome(effect: "confirmed", evidence: "clipboard_changed")
-            }
             func menuSheetOpened() -> String? {
                 let sheetsNow = HandsWindows.sheetElements(of: bound.window)
                 let hasNewSheet = sheetsNow.contains { candidate in !sheetsBeforeMenu.contains { CFEqual(candidate, $0) } }
@@ -324,6 +307,36 @@ extension HandsMacExecutor {
                     focusedChangedToDialogOrSheet: focusedChangedToModal,
                     newAlertWindowDetected: newAlert
                 )
+            }
+            let menuAction = HandsAX.performActionResult(
+                current.element,
+                kAXPressAction as CFString,
+                timeout: 1.5,
+                abort: { [gate] in gate.isStopped }
+            )
+            if menuAction.aborted {
+                return Outcome(status: "unknown", interrupted: true)
+            }
+            settle.wait(quiet: settleTime)
+            if menuAction.error != .success {
+                if menuAction.timedOut || menuAction.error == .cannotComplete,
+                   let evidence = menuSheetOpened() {
+                    return Outcome(effect: "confirmed", evidence: evidence)
+                }
+                return Outcome(status: "failed",
+                               stop: (menuAction.timedOut || menuAction.error == .cannotComplete) ? "app_not_responding" : "target_changed",
+                               detail: "Check the command's effect before trying it again.")
+            }
+            if let renameItem {
+                return beginRename(renameItem, in: bound)
+            }
+            if HandsRules.layoutMenu(step, in: bound.bundle),
+               let app = NSRunningApplication(processIdentifier: bound.pid),
+               app.bundleIdentifier == bound.bundle, app.bundleURL?.path == "/System/Applications/TextEdit.app" {
+                return layoutResult(step, in: bound)
+            }
+            if let pasteboardBefore, NSPasteboard.general.changeCount != pasteboardBefore {
+                return Outcome(effect: "confirmed", evidence: "clipboard_changed")
             }
             if let evidence = menuSheetOpened() {
                 return Outcome(effect: "confirmed", evidence: evidence)
@@ -399,8 +412,15 @@ extension HandsMacExecutor {
                         if let failure = keyboardMenu(bound) ?? inputBlocker(focused, bound) ?? checkApproval() { return failure }
                         post(down, pid: bound.pid)
                         post(up, pid: bound.pid)
-                    } else if !axDone(AXUIElementPerformAction(current.element, kAXPressAction as CFString)) {
-                        return Outcome(status: "failed", stop: "step_failed")
+                    } else {
+                        let radioAction = HandsAX.performActionResult(
+                            current.element,
+                            kAXPressAction as CFString,
+                            timeout: 1.5,
+                            abort: { [gate] in gate.isStopped }
+                        )
+                        if radioAction.aborted { return Outcome(status: "unknown", interrupted: true) }
+                        if !radioAction.mayHaveActed { return Outcome(status: "failed", stop: "step_failed") }
                     }
                     settle.wait(quiet: settleTime)
                     return currentChoice(node, in: bound)?.checked == true
@@ -608,7 +628,16 @@ extension HandsMacExecutor {
                       !current.secure, !current.refuses, gate.isRunning, gate.observe().pauses == pauses else {
                     return Outcome(status: "failed", stop: "target_changed")
                 }
-                let pressed = axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString))
+                let pressAction = HandsAX.performActionResult(
+                    node.element,
+                    kAXPressAction as CFString,
+                    timeout: 1.5,
+                    abort: { [gate] in gate.isStopped }
+                )
+                if pressAction.aborted {
+                    return Outcome(status: "unknown", interrupted: true)
+                }
+                let pressed = pressAction.mayHaveActed
                 settle.wait(quiet: settleTime)
                 // A button that takes itself away (New Board, a sheet's Done) can report the press as failed
                 // because it was gone before the answer came: the view moving on is the proof it worked.
@@ -740,6 +769,16 @@ extension HandsMacExecutor {
                             }
                             return false
                         }
+                    }
+                    // When AXPress timed out or returned cannotComplete on a Save panel button
+                    // (e.g. synchronous NSSavePanel invalid-filename or Replace modal alert) and
+                    // the panel is still open but no longer current while the app remains frontmost,
+                    // surface the modal alert cleanly instead of stalling or reporting a no-op.
+                    if isSave, !openedAlert, !dismissed,
+                       pressAction.timedOut || pressAction.error == .cannotComplete,
+                       gate.isRunning, !gate.recentInput, frontmostMatches(bound),
+                       !panel.current(bound, requireFieldFocus: false, executor: self) {
+                        openedAlert = true
                     }
                     let saveAfter = dismissed && isSave ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil
                     let docAfter = dismissed && isSave ? (HandsAX.string(bound.window, "AXDocument") ?? "") : ""
@@ -928,7 +967,13 @@ extension HandsMacExecutor {
                 // panel. Invoke exactly its Cancel button, once, and observe dismissal.
                 guard let cancel = HandsAX.node(panel.cancel), !cancel.refuses,
                       gate.isRunning, !gate.recentInput, keyboardWindow(bound) else { return focusFailure(bound) }
-                _ = AXUIElementPerformAction(panel.cancel, kAXPressAction as CFString)
+                let cancelAction = HandsAX.performActionResult(
+                    panel.cancel,
+                    kAXPressAction as CFString,
+                    timeout: 1.5,
+                    abort: { [gate] in gate.isStopped }
+                )
+                if cancelAction.aborted { return Outcome(status: "unknown", interrupted: true) }
                 settle.wait(quiet: settleTime)
                 return awaitDismissal(deadline: 0.45, settle: settle, check: { panel.dismissed(bound) })
                     ? Outcome(effect: "confirmed", evidence: "window_closed")

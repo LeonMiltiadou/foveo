@@ -56,7 +56,14 @@ extension HandsMacExecutor {
                 // Never resume in the middle of an expression or run its next step.
                 return index == 0 || gate.isStopped ? Outcome(status: "not_run", interrupted: true) : partial
             }
-            let sent = AXUIElementPerformAction(button.element, kAXPressAction as CFString)
+            let sentAction = HandsAX.performActionResult(
+                button.element,
+                kAXPressAction as CFString,
+                timeout: 1.5,
+                abort: { [gate] in gate.isStopped }
+            )
+            if sentAction.aborted { return Outcome(status: "unknown", interrupted: true) }
+            let sent = sentAction.error
             // Read only. A timeout or an unchanged display never earns a second press.
             let deadline = ContinuousClock.now + .milliseconds(600)
             var updated: [String]?

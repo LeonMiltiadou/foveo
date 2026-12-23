@@ -17,6 +17,50 @@ extension HandsMacExecutor {
         }
     }
 
+    /// True when the immediately following step in the plan is a windowless app-level command
+    /// (such as `key Meta+n`, `Meta+t`, `Meta+o`, or `menu File > New Window`) that creates a window.
+    static func nextStepCreatesWindow(steps: [JSONObject], after index: Int) -> Bool {
+        guard index + 1 < steps.count else { return false }
+        let next = steps[index + 1]
+        return needsWindow(next) && allowsWindowlessStep(next, hasBoundApp: true)
+    }
+
+    /// True when a windowless `open` should bind `boundApp` so a following window-creation step
+    /// (`key Meta+n` or `menu`) runs cleanly without tripping `no_window`.
+    static func shouldBindWindowlessApp(
+        openStatus: String,
+        hasBoundWindow: Bool,
+        hasRunningRegularApp: Bool,
+        onScreenDocumentCount: Int
+    ) -> Bool {
+        openStatus == "ok" && !hasBoundWindow && hasRunningRegularApp && onScreenDocumentCount == 0
+    }
+
+    /// True when a mutating step whose direct effect was `sent` / `unverified` should be upgraded to
+    /// `confirmed` (`evidence: "expect_matched"`) because its explicit `expect` clause transitioned
+    /// from unsatisfied to satisfied cleanly without takeover.
+    static func shouldUpgradeEffectFromExpect(
+        stepStatus: String,
+        effect: String,
+        verification: String?,
+        stillUnverified: Bool,
+        expectPreSatisfied: Bool,
+        isRunning: Bool,
+        pausesUnchanged: Bool,
+        inputUnchanged: Bool
+    ) -> Bool {
+        stillUnverified
+            && !expectPreSatisfied
+            && stepStatus == "ok"
+            && (verification == nil || verification == "dispatch_only")
+            && ["unverified", "sent"].contains(effect)
+            && isRunning && pausesUnchanged && inputUnchanged
+    }
+
+    /// Mutating verbs whose earlier `sent`/`unverified` step may be confirmed by a subsequent
+    /// transitioning `wait` or `assert` step in the same plan.
+    static let followUpConfirmableVerbs: Set<String> = ["key", "menu", "press", "drag", "click_at", "stroke"]
+
     /// Chooser / dialog confirmation button labels (e.g. Numbers Template Chooser "Create")
     /// that intentionally close the chooser window and open a replacement document window.
     static let chooserConfirmLabels: Set<String> = ["create", "choose", "open", "done", "ok"]
@@ -284,9 +328,12 @@ extension HandsMacExecutor {
                   let front = NSWorkspace.shared.frontmostApplication,
                   front.activationPolicy == .regular,
                   let bundle = front.bundleIdentifier,
-                  HandsGuard.stop(app: bundle) == nil,
-                  allWindows().filter({ $0.pid == front.processIdentifier && $0.onScreen }).isEmpty {
-            boundApp = (front.processIdentifier, front.localizedName ?? bundle, bundle)
+                  HandsGuard.stop(app: bundle) == nil {
+            let frontOnScreen = allWindows().filter { $0.pid == front.processIdentifier && $0.onScreen }
+            let frontDocs = HandsWindows.documents(frontOnScreen, kinds: HandsWindows.kinds(frontOnScreen))
+            if frontDocs.isEmpty {
+                boundApp = (front.processIdentifier, front.localizedName ?? bundle, bundle)
+            }
         }
         // The hub approved one window (or none). Never run anywhere else.
         if let approved = command["binding"] as? JSONObject {
@@ -1059,7 +1106,9 @@ extension HandsMacExecutor {
                 }
             } else if verb == "open" {
                 planStoleFocus = true
-                let opened = open(step, app: step["app"] != nil ? opening : nil, checkApproval: checkApproval)
+                let nextCreatesWindow = Self.nextStepCreatesWindow(steps: steps, after: index)
+                let opened = open(step, app: step["app"] != nil ? opening : nil,
+                                  nextStepCreatesWindow: nextCreatesWindow, checkApproval: checkApproval)
                 outcome = opened.outcome
                 rebound = opened.window
                 if rebound == nil, outcome.interrupted {
@@ -1096,14 +1145,34 @@ extension HandsMacExecutor {
                         secureInputHandbackInfo = (holderPid, holderApp, holderBundle, inferred)
                     }
                 }
-                if outcome.status == "ok", case .some(.none) = rebound, let opening {
+                if case .some(.none) = rebound, let opening {
                     let runningApp = NSRunningApplication.runningApplications(withBundleIdentifier: opening.bundle)
-                        .first(where: { $0.activationPolicy == .regular })
-                    if let runningApp, allWindows().filter({ $0.pid == runningApp.processIdentifier }).isEmpty {
+                        .first(where: { $0.activationPolicy == .regular && !$0.isTerminated })
+                    let onScreenDocCount: Int = {
+                        guard let runningApp else { return 0 }
+                        let appOnScreen = allWindows().filter { $0.pid == runningApp.processIdentifier && $0.onScreen }
+                        return HandsWindows.documents(appOnScreen, kinds: HandsWindows.kinds(appOnScreen)).count
+                    }()
+                    if let runningApp, Self.shouldBindWindowlessApp(
+                        openStatus: outcome.status,
+                        hasBoundWindow: false,
+                        hasRunningRegularApp: true,
+                        onScreenDocumentCount: onScreenDocCount
+                    ) {
                         boundApp = (runningApp.processIdentifier, opening.name, opening.bundle)
                     }
                 }
             } else if bound == nil, let app = boundApp, verb == "menu" || verb == "key" {
+                if liveInput, NSWorkspace.shared.frontmostApplication?.processIdentifier != app.pid {
+                    let frontDeadline = Date().addingTimeInterval(0.25)
+                    while gate.isRunning, !gate.recentInput,
+                          NSWorkspace.shared.frontmostApplication?.processIdentifier != app.pid,
+                          Date() < frontDeadline {
+                        Thread.sleep(forTimeInterval: 0.025)
+                    }
+                }
+                let appOnScreen = allWindows().filter { $0.pid == app.pid && $0.onScreen }
+                let appOnScreenDocs = HandsWindows.documents(appOnScreen, kinds: HandsWindows.kinds(appOnScreen))
                 if let failure = checkApproval() {
                     outcome = failure
                 } else if liveInput, NSWorkspace.shared.frontmostApplication?.processIdentifier != app.pid {
@@ -1113,7 +1182,7 @@ extension HandsMacExecutor {
                     let owner = currentSecureInputOwner()
                     outcome = Outcome(status: "not_run", stop: "secure_input",
                                       detail: HandsGuard.secureInputDetail(owner: owner, fallbackApp: owner?.app ?? app.app))
-                } else if !allWindows().filter({ $0.pid == app.pid }).isEmpty {
+                } else if !appOnScreenDocs.isEmpty {
                     outcome = Outcome(status: "failed", stop: "window_changed",
                                       detail: "\(app.app) now has a window. Look at or target it before continuing.")
                 } else {
@@ -1132,7 +1201,14 @@ extension HandsMacExecutor {
                                                detail: "The approved menu command changed or became unavailable before dispatch.")
                             }
                             if let approvalErr = checkApproval() { return approvalErr }
-                            dispatched = axDone(AXUIElementPerformAction(fresh.element, kAXPressAction as CFString))
+                            let menuAction = HandsAX.performActionResult(
+                                fresh.element,
+                                kAXPressAction as CFString,
+                                timeout: 1.5,
+                                abort: { [gate] in gate.isStopped }
+                            )
+                            if menuAction.aborted { return Outcome(status: "unknown", interrupted: true) }
+                            dispatched = menuAction.mayHaveActed
                             return dispatched ? nil : Outcome(status: "failed", stop: "step_failed")
                         }
                         failureOutcome = result
@@ -1152,7 +1228,7 @@ extension HandsMacExecutor {
                         }
                     }
                     if dispatched {
-                        if let opened = try? frontWindow(of: [app.pid], before: nil, existing: existingNow, activateIfNeeded: false, timeout: 1.5) {
+                        if let opened = try? frontWindow(of: [app.pid], before: nil, existing: existingNow, activateIfNeeded: false, timeout: 4.0) {
                             rebound = .some(opened.bound)
                             boundApp = nil
                             outcome = Outcome(effect: "confirmed", evidence: "window_opened")
@@ -1481,21 +1557,38 @@ extension HandsMacExecutor {
                     break
                 }
                 let stillUnverified = unverified.contains(n)
+                let pausesUnchanged = gate.observe().pauses == dispatchPauses
+                let inputUnchanged = gate.inputStamp == dispatchInput
                 let cleanDispatch = outcome.status == "ok"
                     && (outcome.verification == nil || outcome.verification == "dispatch_only")
                     && ["unverified", "sent"].contains(results[index].string("effect"))
-                    && gate.isRunning && gate.observe().pauses == dispatchPauses && gate.inputStamp == dispatchInput
+                    && gate.isRunning && pausesUnchanged && inputUnchanged
                 if let field = expectedChange, let bound, rebound == nil, cleanDispatch,
                    let target = expect["target"] as? JSONObject, let wanted = expect["value"] as? String,
                    case .node(let fresh, _) = resolve(target, in: bound),
                    CFEqual(field.element, fresh.element), field.fingerprint == fresh.fingerprint,
                    HandsText.exact(fresh.valueText, wanted) {
+                    outcome.effect = "confirmed"
+                    outcome.evidence = "value_changed"
+                    if outcome.verification == "dispatch_only" { outcome.verification = nil }
                     results[index]["effect"] = "confirmed"
                     results[index]["evidence"] = "value_changed"
                     if results[index].string("verification") == "dispatch_only" { results[index].removeValue(forKey: "verification") }
                     unverified.removeAll { $0 == n }
                     unverifiedMeta.removeValue(forKey: n)
-                } else if stillUnverified, !expectPreSatisfied, cleanDispatch {
+                } else if Self.shouldUpgradeEffectFromExpect(
+                    stepStatus: outcome.status,
+                    effect: results[index].string("effect"),
+                    verification: outcome.verification,
+                    stillUnverified: stillUnverified,
+                    expectPreSatisfied: expectPreSatisfied,
+                    isRunning: gate.isRunning,
+                    pausesUnchanged: pausesUnchanged,
+                    inputUnchanged: inputUnchanged
+                ) {
+                    outcome.effect = "confirmed"
+                    outcome.evidence = "expect_matched"
+                    if outcome.verification == "dispatch_only" { outcome.verification = nil }
                     results[index]["effect"] = "confirmed"
                     results[index]["evidence"] = "expect_matched"
                     if results[index].string("verification") == "dispatch_only" { results[index].removeValue(forKey: "verification") }
@@ -1520,7 +1613,7 @@ extension HandsMacExecutor {
                 let confirmedEarlier = unverified.filter { k in
                     guard k < n, let meta = unverifiedMeta[k],
                           meta.pauses == currentPauses, meta.input == currentInput,
-                          ["key", "menu", "press"].contains(steps[k - 1].string("do")) else { return false }
+                          Self.followUpConfirmableVerbs.contains(steps[k - 1].string("do")) else { return false }
                     let prev = results[k - 1]
                     let prevVerification = prev["verification"] as? String
                     guard ["sent", "unverified"].contains(prev.string("effect")),

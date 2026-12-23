@@ -70,8 +70,14 @@ extension HandsMacExecutor {
         } else {
             if let failure = checkApproval() { return failure }
             guard uninterrupted() else { return changed("Input changed before the press.", sent: false) }
-            let result = AXUIElementPerformAction(fresh.element, kAXPressAction as CFString)
-            guard axDone(result) else { return Outcome(status: "failed", stop: "step_failed") }
+            let actionResult = HandsAX.performActionResult(
+                fresh.element,
+                kAXPressAction as CFString,
+                timeout: 1.5,
+                abort: { [gate] in gate.isStopped }
+            )
+            if actionResult.aborted { return Outcome(status: "unknown", interrupted: true) }
+            guard actionResult.mayHaveActed else { return Outcome(status: "failed", stop: "step_failed") }
             settle.wait(quiet: quiet)
         }
         guard uninterrupted() else {
@@ -183,7 +189,12 @@ extension HandsMacExecutor {
         // advertising AXPress. Pick one route up front, never retry a press.
         if actions(node.element).contains(kAXPressAction as String) {
             if let blocked = beforeOpening() { return blocked }
-            guard active(), axDone(AXUIElementPerformAction(node.element, kAXPressAction as CFString)) else { return changed }
+            guard active(), HandsAX.performActionResult(
+                node.element,
+                kAXPressAction as CFString,
+                timeout: 1.5,
+                abort: { [gate] in gate.isStopped }
+            ).mayHaveActed else { return changed }
         } else {
             guard node.axRole == "AXPopUpButton", isChromium(bound.pid), canPost,
                   !HandsGuard.secureInputOn, let (code, flags) = HandsSynthetic.parse("Space"),
@@ -282,7 +293,13 @@ extension HandsMacExecutor {
               members.elementsEqual(children, by: { CFEqual($0, $1) }),
               HandsAX.attribute(item.element, kAXEnabledAttribute) as? Bool == true,
               active() else { return dismiss(changed) }
-        let pressed = AXUIElementPerformAction(item.element, action as CFString)
+        let pressedAction = HandsAX.performActionResult(
+            item.element,
+            action as CFString,
+            timeout: 1.5,
+            abort: { [gate] in gate.isStopped }
+        )
+        let pressed = pressedAction.error
         // A native popup can keep tracking through its dismissal animation.
         // Wait for both the menu to close and the page to publish the choice.
         let end = ProcessInfo.processInfo.systemUptime + 0.8
@@ -381,7 +398,12 @@ extension HandsMacExecutor {
         if target.role == "row" || target.role == "cell", settable(target.element, kAXSelectedAttribute) {
             AXUIElementSetAttributeValue(target.element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
         } else {
-            _ = AXUIElementPerformAction(target.element, kAXPressAction as CFString)
+            _ = HandsAX.performActionResult(
+                target.element,
+                kAXPressAction as CFString,
+                timeout: 1.5,
+                abort: { [gate] in gate.isStopped }
+            )
         }
         for _ in 0...3 {
             settle.wait(quiet: quiet, cap: 0.25)
