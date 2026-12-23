@@ -147,6 +147,9 @@ enum HandsSessionFact: Equatable {
     case asking(HandsAsking)
     case paused(byYou: Bool)
     case resumed
+    /// Secure Event Input turned off without a human Resume: leaves `.paused` only for a
+    /// `secure_input` handback and preserves any active `holdNewPlans` flag.
+    case secureInputCleared
     /// A plan finished. `handback`: the person has to do something (a password) before the agent carries on.
     case planEnded(status: String, text: String, handback: Bool)
     /// Secure Event Input is active in a specific app (e.g. a focused password box in Safari).
@@ -348,6 +351,11 @@ struct HandsSessionMachine: Equatable {
             move(.thinking, now: now, wall: wall)
             snapshot.detail = handback ? nil : "Carrying on…"
             snapshot.holdNewPlans = false
+        case .secureInputCleared:
+            guard snapshot.state == .paused, snapshot.handbackKind == .secureInput else { return }
+            lastActivity = now
+            move(.thinking, now: now, wall: wall)
+            snapshot.detail = nil
         case .planEnded(let status, let text, let handback):
             guard snapshot.state != .off, snapshot.state != .ended else { return }
             snapshot.unconfirmed = status == "unconfirmed"

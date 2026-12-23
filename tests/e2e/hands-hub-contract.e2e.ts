@@ -215,6 +215,7 @@ test('Node hub allows secure_input handback escape and end_session while keeping
   let polling = true;
   const abort = new AbortController();
   const seenRuns: string[] = [];
+  let escapeStateStatus = 0;
   try {
     fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
     const execTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:executor'], ttl_ms: 600_000, label: 'secure-test' })).body.token as string;
@@ -244,7 +245,8 @@ test('Node hub allows secure_input handback escape and end_session while keeping
               });
             } else {
               // Escape to Calculator clears secure_input handback and resumes session.
-              await api('POST', '/v1/hands/executor/event', execTok, { kind: 'session.state', state: 'thinking' });
+              const resumedEvt = await api('POST', '/v1/hands/executor/event', execTok, { kind: 'session.state', state: 'thinking' });
+              escapeStateStatus = resumedEvt.status;
               await api('POST', '/v1/hands/executor/result', execTok, {
                 command_id: cmd.id, ok: true,
                 result: { status: 'done', steps: [{ i: 1, status: 'ok', effect: 'confirmed', evidence: 'focus_changed' }] },
@@ -301,26 +303,56 @@ test('Node hub allows secure_input handback escape and end_session while keeping
     });
     expect(escape.status).toBe(200);
     expect(escape.body).toMatchObject({ ok: true, status: 'done' });
+    expect(escapeStateStatus).toBe(200);
     expect(seenRuns).toEqual(['Safari', 'Calculator']);
 
     // 4. `hands_end_session` succeeds cleanly during `secure_input` handback (NOT 409 paused_by_user).
-    await api('POST', '/v1/hands/executor/event', execTok, {
+    const secureEvtAgain = await api('POST', '/v1/hands/executor/event', execTok, {
       kind: 'session.state',
       state: 'paused',
       handback: 'secure_input',
       secure_input: { active: true, app: 'Safari', pid: 501, bundle: 'com.apple.Safari' },
     });
+    expect(secureEvtAgain.status).toBe(200);
     const ended = await api('POST', '/v1/hands/session/end', runTok, {});
     expect(ended.status).toBe(200);
     expect(ended.body.ok).toBe(true);
 
+    // 4b. MCP `hands_status` reconciles a cached `secure_input` handback via `session.touch` before returning.
+    const staleSecureEvt = await api('POST', '/v1/hands/executor/event', execTok, {
+      kind: 'session.state',
+      state: 'paused',
+      handback: 'secure_input',
+      secure_input: { active: true, app: 'Safari', pid: 501, bundle: 'com.apple.Safari' },
+    });
+    expect(staleSecureEvt.status).toBe(200);
+    const stdio = new Client({ name: 'secure-status-reconcile', version: '1' });
+    const mcpEnv = { HOME: home, USERPROFILE: home, FOVEO_DIR: storeDir, FOVEO_PORT: String(daemon.port) };
+    await stdio.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [MCP_CLI_PATH],
+      env: Object.fromEntries(Object.entries({ ...process.env, ...mcpEnv }).filter(([, v]) => v !== undefined)) as Record<string, string>,
+    }));
+    try {
+      const reconciled = JSON.parse(((await stdio.callTool({ name: 'hands_status', arguments: {} })) as { content: [{ text: string }] }).content[0].text);
+      expect(reconciled.person_busy).toBe(false);
+      expect(reconciled.session).toMatchObject({ state: 'thinking' });
+      expect(reconciled.session.handback).toBeUndefined();
+    } finally {
+      await stdio.close();
+    }
+
     // 5. Genuine human pause (no handback) and secure_field handback STILL block with 409 paused_by_user & person_busy: true.
     for (const payload of [
-      { kind: 'session.state', state: 'paused' },
-      { kind: 'session.state', state: 'paused', handback: 'secure_field' },
+      { kind: 'session.state', state: 'paused' as const },
+      { kind: 'session.state', state: 'paused' as const, handback: 'secure_field' as const },
     ]) {
-      await api('POST', '/v1/hands/executor/event', execTok, payload);
-      expect((await api('GET', '/v1/hands/status', runTok)).body.person_busy).toBe(true);
+      const posted = await api('POST', '/v1/hands/executor/event', execTok, payload);
+      expect(posted.status).toBe(200);
+      const status = await api('GET', '/v1/hands/status', runTok);
+      expect(status.body.person_busy).toBe(true);
+      expect((status.body.session as Record<string, unknown>).state).toBe('paused');
+      expect((status.body.session as Record<string, unknown>).handback).toBe(payload.handback);
       const blockedRun = await api('POST', '/v1/hands/plans?wait=1', runTok, {
         intent: 'Blocked', target: 'mac', request_id: `blocked-${payload.handback ?? 'human'}`,
         steps: [{ do: 'open', app: 'Calculator' }],

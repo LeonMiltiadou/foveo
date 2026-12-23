@@ -486,7 +486,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             return true
         }
-        if cleared { report(.resumed) }
+        if cleared { report(.secureInputCleared) }
         return cleared
     }
 

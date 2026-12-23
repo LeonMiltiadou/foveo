@@ -908,12 +908,12 @@ export class HandsHub {
     return this.session?.state === 'paused' && this.session?.handback !== 'secure_input';
   }
 
-  /** Wakes the session bar (hands_status). Fire and forget: nobody waits on the bar. */
-  private touchSession(): void {
+  /** Wakes the session bar (hands_status). Fire and forget normally; awaited when reconciling a cached secure_input handback. */
+  private touchSession(): Promise<void> {
     // The person's End holds: nothing wakes the bar until it lifts.
-    if (this.endingSession || !this.policy().enabled || this.cooldownLeft() > 0) return;
-    for (const ex of this.macExecutors()) {
-      void this.send(ex, { id: newId('c'), kind: 'session', op: 'touch', ...(this.agent ? { agent: this.agent } : {}) }, SESSION_TOUCH_MS)
+    if (this.endingSession || !this.policy().enabled || this.cooldownLeft() > 0) return Promise.resolve();
+    const tasks = this.macExecutors().map((ex) =>
+      this.send(ex, { id: newId('c'), kind: 'session', op: 'touch', ...(this.agent ? { agent: this.agent } : {}) }, SESSION_TOUCH_MS)
         .then(result => {
           const now = result as {
             person_busy?: boolean;
@@ -936,8 +936,9 @@ export class HandsHub {
             };
           }
         })
-        .catch(() => {});
-    }
+        .catch(() => {}),
+    );
+    return Promise.all(tasks).then(() => undefined);
   }
 
   /** Cleanup is not Stop. A human takeover can still be on its way from the executor. */
@@ -1543,7 +1544,10 @@ export class HandsHub {
       // Settings) never start, extend or restart a session.
       if (name === 'hands_status') {
         const input = parseOrThrow(StatusInputSchema, args);
-        this.touchSession();
+        const touch = this.touchSession();
+        if (this.session?.state === 'paused' && this.session?.handback === 'secure_input') {
+          await touch;
+        }
         return text(this.status(MCP_PRINCIPAL, input.include_hidden, input.detail !== 'full'));
       }
       if (name === 'hands_stop') return text(this.stop(undefined, args));

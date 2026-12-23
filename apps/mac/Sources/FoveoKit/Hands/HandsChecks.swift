@@ -422,6 +422,7 @@ struct HandsObserved: Equatable {
         var title: String?
         var editedBadge: Bool?
         var document: String?
+        var documentReadOK: Bool = true
 
         static func read(window: AXUIElement) -> DocumentSaveState {
             var state = DocumentSaveState()
@@ -464,7 +465,9 @@ struct HandsObserved: Equatable {
                 badgeReadFailed = true
             }
             state.editedBadge = sawBadge ? true : (badgeReadFailed ? nil : false)
-            if let raw = HandsAX.string(window, "AXDocument"), !raw.isEmpty {
+            let docRead = HandsAX.readString(window, "AXDocument")
+            state.documentReadOK = docRead.ok
+            if docRead.ok, let raw = docRead.value, !raw.isEmpty {
                 state.document = raw
             }
             return state
@@ -477,7 +480,7 @@ struct HandsObserved: Equatable {
                a.lowercased().contains("edited"), !b.lowercased().contains("edited") {
                 return "title_changed"
             }
-            if let b = after.document, !b.isEmpty, before.document != b {
+            if before.documentReadOK, let b = after.document, !b.isEmpty, before.document != b {
                 return "title_changed"
             }
             return nil

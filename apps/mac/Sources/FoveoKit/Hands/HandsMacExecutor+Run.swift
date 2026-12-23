@@ -66,13 +66,15 @@ extension HandsMacExecutor {
     }
 
     /// True when a step mutates editable document content (so a Hands-managed window is marked
-    /// dirty until a save is confirmed). Steps inside a Save sheet / modal panel never count.
+    /// dirty until a save is confirmed). Steps inside a Save sheet / modal panel or non-document
+    /// fields (such as a Find searchbox or browser toolbar) never count.
     static func isContentMutatingStep(
         _ step: JSONObject,
         inEditableText: Bool,
-        inPanelOrSheet: Bool
+        inPanelOrSheet: Bool,
+        isNonDocumentField: Bool = false
     ) -> Bool {
-        guard !inPanelOrSheet else { return false }
+        guard !inPanelOrSheet, !isNonDocumentField else { return false }
         switch step.string("do") {
         case "fill", "type":
             return true
@@ -248,7 +250,7 @@ extension HandsMacExecutor {
         case .admitted(let obs, let escaping, let clearedStaleSecureInput):
             observed = obs
             escapingSecureInput = escaping
-            if clearedStaleSecureInput { report(.resumed) }
+            if clearedStaleSecureInput { report(.secureInputCleared) }
         case .pausedForSecureField:
             return finish("stopped_by_user", "paused_by_user", context: "Wait for the person to Resume or End.")
         case .blockedBySecureInput(let owner, let fallbackApp):
@@ -1199,7 +1201,7 @@ extension HandsMacExecutor {
                             if ends == planEnds { handbackState = .none }
                         }
                         escapingSecureInput = nil
-                        report(.resumed)
+                        report(.secureInputCleared)
                     } else {
                         let owner = currentSecureInputOwner()
                         let inferred = owner?.inferredFromFrontmost ?? true
@@ -1528,17 +1530,30 @@ extension HandsMacExecutor {
                     if let focusNode, Self.browserToolbar(focusNode, bundle: current.bundle) { return true }
                     return false
                 }()
+                let isSearchField: Bool = {
+                    let search: (HandsNode) -> Bool = { item in
+                        item.role == "searchbox" || item.subrole == "AXSearchField"
+                    }
+                    if let node, search(node) { return true }
+                    if let focusNode, search(focusNode) { return true }
+                    return false
+                }()
                 let inEditableText: Bool = {
                     let editable: (HandsNode) -> Bool = { item in
-                        ["textbox", "searchbox", "combobox"].contains(item.role)
+                        guard item.role != "searchbox", item.subrole != "AXSearchField" else { return false }
+                        return ["textbox", "combobox"].contains(item.role)
                             || ["AXTextArea", "AXTextField"].contains(item.axRole)
                     }
                     if let node, editable(node) { return true }
                     if let focusNode, editable(focusNode) { return true }
                     return false
                 }()
-                if !isBrowserToolbar,
-                   Self.isContentMutatingStep(step, inEditableText: inEditableText, inPanelOrSheet: inPanelOrSheet) {
+                if Self.isContentMutatingStep(
+                    step,
+                    inEditableText: inEditableText,
+                    inPanelOrSheet: inPanelOrSheet,
+                    isNonDocumentField: isBrowserToolbar || isSearchField
+                ) {
                     desktop.markDirtyByAgent(current.id)
                 }
             }

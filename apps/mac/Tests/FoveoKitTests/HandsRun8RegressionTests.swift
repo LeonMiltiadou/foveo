@@ -126,9 +126,11 @@ struct HandsRun8RegressionTests {
         #expect(sheetResult?.evidence == "document_saved")
         #expect(sheetResult?.verification == nil)
 
-        // Unchanged or unreadable AX states never falsely confirm save.
+        // Unchanged or unreadable AX states (including a failed before-read of AXDocument) never falsely confirm save.
         #expect(HandsObserved.DocumentSaveState.confirmedSave(before: afterSavedInDocuments, after: afterSavedInDocuments) == nil)
-        let unreadable = HandsObserved.DocumentSaveState(edited: nil, title: nil, editedBadge: nil, document: nil)
+        let failedDocBefore = HandsObserved.DocumentSaveState(edited: false, title: "report.txt", editedBadge: false, document: nil, documentReadOK: false)
+        #expect(HandsObserved.DocumentSaveState.confirmedSave(before: failedDocBefore, after: afterSavedInDocuments) == nil)
+        let unreadable = HandsObserved.DocumentSaveState(edited: nil, title: nil, editedBadge: nil, document: nil, documentReadOK: false)
         #expect(HandsObserved.DocumentSaveState.confirmedSave(before: beforeUntitled, after: unreadable) == nil)
     }
 
@@ -265,6 +267,18 @@ struct HandsRun8RegressionTests {
         }
         #expect(session.snapshot.state == .thinking)
 
+        // (f) Clearing a stale secure_input handback preserves the person's `holdNewPlans` flag and never clears a human pause.
+        var holdMachine = HandsSessionMachine()
+        holdMachine.apply(.touch(agent: "claude-code"), now: 0)
+        holdMachine.apply(.secureInputHandback(app: "Safari", text: ""), now: 1)
+        holdMachine.apply(.holdNewPlans(true), now: 2)
+        #expect(holdMachine.snapshot.state == .paused && holdMachine.snapshot.holdNewPlans == true)
+        holdMachine.apply(.secureInputCleared, now: 3)
+        #expect(holdMachine.snapshot.state == .thinking && holdMachine.snapshot.holdNewPlans == true)
+        holdMachine.apply(.paused(byYou: true), now: 4)
+        holdMachine.apply(.secureInputCleared, now: 5)
+        #expect(holdMachine.snapshot.state == .paused)
+
         // (e) Genuine human pause STILL reports `person_busy: true` and rejects both `hands_run` and `hands_end_session` with 409 paused_by_user.
         session.report(.paused(byYou: true))
         var pausedStatus: JSONObject = [:]
@@ -364,6 +378,9 @@ struct HandsRun8RegressionTests {
         #expect(!HandsMacExecutor.isContentMutatingStep(["do": "key", "key": "Meta+l"], inEditableText: true, inPanelOrSheet: false))
         #expect(!HandsMacExecutor.isContentMutatingStep(["do": "key", "key": "Escape"], inEditableText: true, inPanelOrSheet: false))
         #expect(!HandsMacExecutor.isContentMutatingStep(["do": "key", "key": "Enter"], inEditableText: false, inPanelOrSheet: false))
+        // Non-document fields (such as a Find searchbox or browser toolbar) never mark the document dirty.
+        #expect(!HandsMacExecutor.isContentMutatingStep(["do": "fill", "text": "needle"], inEditableText: false, inPanelOrSheet: false, isNonDocumentField: true))
+        #expect(!HandsMacExecutor.isContentMutatingStep(["do": "type", "text": "needle"], inEditableText: false, inPanelOrSheet: false, isNonDocumentField: true))
 
         // Simulate Task 17: Calculator (clean, launched), TextEdit Untitled (AXEdited still false, mutated by agent),
         // and Safari (borrowed).
