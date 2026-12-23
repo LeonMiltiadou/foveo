@@ -15,16 +15,19 @@ extension HandsMacExecutor {
         }
     }
 
-    /// Same-app windows whose elements a plan bound to this window may use: palettes, sheets and popovers,
-    /// never another document or dialog window of the app.
+    /// Same-app windows whose elements a plan bound to this window may use: palettes, sheets and
+    /// owned popovers/inline panels, never another standard document window of the app.
     func companions(_ bound: Bound) -> Set<CGWindowID> {
         let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
-        let subroles = Self.onOwner(bound.pid) { HandsWindows.subroles(bound.pid) }
-        let sheets = Self.onOwner(bound.pid) { HandsWindows.sheetIDs(of: bound.window, pid: bound.pid, rows: rows) }
         let attachedID: Set<CGWindowID> = bound.attachedSheet?.windowID.map { $0 == bound.id ? [] : [$0] } ?? []
-        return HandsWindows.companions(of: bound.id, pid: bound.pid, rows: rows, subroles: subroles)
+        let hasOtherSamePID = rows.contains {
+            ($0[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == bound.pid
+                && ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) != bound.id
+        }
+        guard hasOtherSamePID else { return attachedID }
+        let owned = Self.onOwner(bound.pid) { HandsWindows.ownedCompanions(of: bound, rows: rows) }
+        return owned
             .filter { bound.pid != getpid() || HandsGuard.isOwnAllowed($0) }
-            .union(sheets)
             .union(attachedID)
     }
 

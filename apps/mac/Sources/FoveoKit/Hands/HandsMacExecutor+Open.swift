@@ -63,48 +63,80 @@ extension HandsMacExecutor {
             return (Outcome(status: "failed", stop: failure.code, detail: detail), nil)
         case .success(let found): pids = found
         }
+        let openFreshWindow: (HandsApps.Found, Set<pid_t>) throws -> (bound: Bound, confirmed: Bool)? = { app, basePids in
+            guard self.gate.isRunning, !self.gate.recentInput else { return nil }
+            var allPids = basePids
+            var reopened = false
+            if case .success(let more) = self.opener.reopen(app) {
+                allPids = basePids.union(more)
+                reopened = true
+            }
+            guard reopened || self.liveInput else { return nil }
+            let immediate = try self.frontWindow(of: allPids, before: before, existing: existing, activateIfNeeded: true, timeout: 0.6)
+            if let immediate { return immediate }
+            var pressedMenu = false
+            if self.liveInput, step["create_window"] as? Bool != false, self.gate.isRunning, !self.gate.recentInput,
+               let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier, allPids.contains(frontPid),
+               !self.isSecureInputActive {
+                let fallbacks: [[String]] = [["File", "New Window"], ["File", "New"], ["File", "New Document"]]
+                for path in fallbacks {
+                    guard self.gate.isRunning, !self.gate.recentInput, !self.isSecureInputActive,
+                          NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
+                          self.allWindows().filter({ allPids.contains($0.pid) && $0.onScreen }).isEmpty else { break }
+                    let pressed: Bool = Self.onOwner(frontPid) {
+                        guard case .success(let item) = HandsApplicationMenu.item(pid: frontPid, step: ["path": path]) else { return false }
+                        guard self.gate.isRunning, !self.gate.recentInput, !self.isSecureInputActive,
+                              NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
+                              self.allWindows().filter({ allPids.contains($0.pid) && $0.onScreen }).isEmpty else { return false }
+                        return AXUIElementPerformAction(item.element, kAXPressAction as CFString) == .success
+                    }
+                    if pressed {
+                        pressedMenu = true
+                        break
+                    }
+                }
+            }
+            guard reopened || pressedMenu else { return nil }
+            return try self.frontWindow(of: allPids, before: before, existing: existing, activateIfNeeded: true, timeout: 3.9)
+        }
         var found: (bound: Bound, confirmed: Bool)?
+        var failureDetail: String?
         do {
             found = try frontWindow(of: pids, before: before, existing: app != nil ? existing : nil, activateIfNeeded: app != nil, timeout: wasRunning ? 1.5 : 6)
             if found == nil, wasRunning, let app, gate.isRunning, !gate.recentInput {
                 // Prefer an existing document on a different desktop to creating
                 // another one. Do not guess between multiple hidden documents.
                 let existingWindows = allWindows().filter { pids.contains($0.pid) }
+                let wantsNewWindow = step["new_window"] as? Bool == true
                 if existingWindows.count == 1, let only = existingWindows.first, !only.onScreen {
-                    let target = try bind("window:\(only.id)", bringForward: true, allowed: { [gate] in gate.isRunning && !gate.recentInput })
-                    guard isFront(ReturnWindow(target)) else { throw Failure(code: "focus_elsewhere") }
-                    found = (target, true)
-                } else if existingWindows.isEmpty, case .success(let more) = opener.reopen(app) {
-                    let allPids = pids.union(more)
-                    found = try frontWindow(of: allPids, before: before, existing: existing, activateIfNeeded: true, timeout: 0.6)
-                    if found == nil, liveInput, step["create_window"] as? Bool != false, gate.isRunning, !gate.recentInput,
-                       let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier, allPids.contains(frontPid),
-                       !isSecureInputActive {
-                        let fallbacks: [[String]] = [["File", "New Window"], ["File", "New"], ["File", "New Document"]]
-                        for path in fallbacks {
-                            guard gate.isRunning, !gate.recentInput, !isSecureInputActive,
-                                  NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
-                                  allWindows().filter({ allPids.contains($0.pid) }).isEmpty else { break }
-                            let pressed: Bool = Self.onOwner(frontPid) {
-                                guard case .success(let item) = HandsApplicationMenu.item(pid: frontPid, step: ["path": path]) else { return false }
-                                // Recheck dispatch guards and late window arrival right after the AX menu traversal.
-                                guard gate.isRunning, !gate.recentInput, !isSecureInputActive,
-                                      NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPid,
-                                      allWindows().filter({ allPids.contains($0.pid) }).isEmpty else { return false }
-                                return AXUIElementPerformAction(item.element, kAXPressAction as CFString) == .success
-                            }
-                            if pressed { break }
+                    do {
+                        let target = try bind("window:\(only.id)", bringForward: true, allowed: { [gate] in gate.isRunning && !gate.recentInput })
+                        guard isFront(ReturnWindow(target)) else { throw Failure(code: "focus_elsewhere") }
+                        found = (target, true)
+                    } catch let err as Failure where err.code == "window_not_visible" || err.code == "focus_elsewhere" {
+                        if wantsNewWindow {
+                            found = try openFreshWindow(app, pids)
+                        } else {
+                            failureDetail = Self.offSpaceWindowDetail(app: app.name, windows: existingWindows)
+                            throw Failure(code: "window_not_visible")
                         }
                     }
-                    if found == nil {
-                        found = try frontWindow(of: allPids, before: before, existing: existing, activateIfNeeded: true, timeout: 3.9)
-                    }
+                } else if existingWindows.isEmpty {
+                    found = try openFreshWindow(app, pids)
                 } else if !existingWindows.isEmpty {
-                    throw Failure(code: existingWindows.contains(where: \.onScreen) ? "no_window" : "window_not_visible")
+                    let onlyOffSpace = !existingWindows.contains(where: \.onScreen)
+                    if onlyOffSpace, wantsNewWindow {
+                        found = try openFreshWindow(app, pids)
+                    } else if onlyOffSpace {
+                        failureDetail = Self.offSpaceWindowDetail(app: app.name, windows: existingWindows)
+                        throw Failure(code: "window_not_visible")
+                    } else {
+                        throw Failure(code: "no_window")
+                    }
                 }
             }
         } catch {
-            return (Outcome(status: "failed", stop: (error as? Failure)?.code ?? "step_failed"), .some(nil))
+            return (Outcome(status: "failed", stop: (error as? Failure)?.code ?? "step_failed", detail: failureDetail), .some(nil))
         }
         if let window = found?.bound {
             stateLock.withLock {

@@ -102,6 +102,26 @@ extension HandsMacExecutor {
             || (itemName as NSString).deletingPathExtension == normalized
     }
 
+    /// Pure confirmation check for a Finder inline rename commit (`Enter`): requires the inline editor
+    /// to have closed AND the visible Finder item to match the edited filename (differing from `beforeName`
+    /// whenever the name actually changed).
+    static func finderRenameCommitConfirmed(
+        beforeName: String,
+        editedText: String,
+        editorClosed: Bool,
+        observedItemName: String?
+    ) -> Bool {
+        let cleanEdited = editedText.trimmingCharacters(in: .newlines)
+        guard editorClosed, !cleanEdited.isEmpty, let observed = observedItemName, !observed.isEmpty else {
+            return false
+        }
+        guard finderRenameValueMatches(editorValue: cleanEdited, itemName: observed) else { return false }
+        if !beforeName.isEmpty, cleanEdited != beforeName {
+            return observed != beforeName
+        }
+        return true
+    }
+
     /// Resolves `(list, item)` for a Finder rename/duplicate keyboard step whether focus sits on the
     /// List/Outline/Browser/Icon-View container, an enclosing ScrollArea/Group, or the selected icon item itself.
     static func finderSelectedItem(from target: AXUIElement, in bound: Bound) -> (list: AXUIElement, item: AXUIElement)? {

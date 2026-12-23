@@ -191,7 +191,7 @@ extension HandsMacExecutor {
                 var found = Coverage(bestEffort: isBrowser)
                 let palettes = palettesNow(bound)
                 let menus = menusNow(bound)
-                found.windows = Set([bound.id] + palettes.map(\.id))
+                found.windows = Set([bound.id] + palettes.map(\.id).filter { $0 != 0 })
                 for menu in menus {
                     guard let origin = HandsAX.point(HandsAX.attribute(menu, kAXPositionAttribute)),
                           let size = HandsAX.size(HandsAX.attribute(menu, kAXSizeAttribute)) else { return .failure(.menuUnavailable) }
@@ -260,6 +260,23 @@ extension HandsMacExecutor {
             return after.windows == checked.windows && after.menuFrames == checked.menuFrames &&
                 after.masks.allSatisfy { box in checked.masks.contains { $0.insetBy(dx: -2, dy: -2).contains(box) } }
         }
+    }
+
+    /// Bounded read of visible secure field rects in `bound.window` (on owner thread) so targeted
+    /// pixel-diff crops skip any area overlapping a password field. Returns `nil` if an unreadable
+    /// secure field exists (fail-closed: caller skips pixel capture).
+    func secureFieldMasksNow(in bound: Bound) -> [CGRect]? {
+        var masks = [CGRect]()
+        var unreadableSecure = false
+        let walk = HandsAX.walkDetailed(bound.window, budget: 0.12, maxNodes: 2000, strict: true, includeOffscreen: false) { node, _, _ in
+            if node.secure {
+                if let box = node.frame, !box.isEmpty { masks.append(box) }
+                else { unreadableSecure = true }
+            }
+            return !unreadableSecure
+        }
+        if unreadableSecure || walk.unreadable || walk.capped { return nil }
+        return masks
     }
 
     func appendProof(to reply: inout JSONObject, plan: JSONObject, status: String, live: Bound?,

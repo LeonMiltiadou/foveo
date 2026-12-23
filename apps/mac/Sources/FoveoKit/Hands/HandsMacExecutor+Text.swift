@@ -352,6 +352,24 @@ extension HandsMacExecutor {
             progress = ToolbarEdit(before: before, range: selection, text: text,
                                    stamp: gate.inputStamp, pauses: gate.observe().pauses)
         }
+        let dirtyBefore: HandsObserved.DocumentSaveState? = before == nil
+            ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil
+        let canvasTypingSnapshot: (frame: CGRect, region: CGRect, masks: [CGRect], image: CGImage)? = {
+            guard before == nil, !keyboardEdit, !isSecureInputActive,
+                  HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, chromeHands: chromeHands) == nil,
+                  let winFrame = windowFrame(bound),
+                  let masks = secureFieldMasksNow(in: bound) else { return nil }
+            let targetRect: CGRect = {
+                if let f = field.frame, !f.isEmpty, f.width <= 400, f.height <= 200 {
+                    return f.insetBy(dx: -16, dy: -16).intersection(winFrame)
+                }
+                return CGRect(x: winFrame.midX - 160, y: winFrame.midY - 96, width: 320, height: 192).intersection(winFrame)
+            }()
+            guard let img = HandsShot.captureRegion(window: bound.id, frame: winFrame, pid: bound.pid, region: targetRect, masks: masks) else {
+                return nil
+            }
+            return (winFrame, targetRect, masks, img)
+        }()
         if let stopped = postText(text, editor: element, bound: bound, toolbar: progress) { return stopped }
         // Address suggestions can rebuild just after the final character.
         settle.wait(quiet: toolbar ? max(quiet, 0.15) : quiet)
@@ -375,8 +393,31 @@ extension HandsMacExecutor {
             }
             return Outcome(status: "failed", stop: "fill_unverified")
         }
-        // No selection range on a display. An unreadable receiver proves only dispatch.
-        guard let after = Self.readBack(element) else { return before == nil ? Outcome(effect: "sent") : Outcome(status: "failed", stop: "fill_unverified") }
+        // No selection range on a display (e.g. Numbers custom canvas table).
+        // Confirm via DocumentSaveState dirty transition OR bounded masked luma pixel diff before falling back to `sent`.
+        guard let after = Self.readBack(element) else {
+            guard before == nil else { return Outcome(status: "failed", stop: "fill_unverified") }
+            if let dirtyBefore,
+               HandsObserved.DocumentSaveState.confirmedDirty(
+                   before: dirtyBefore,
+                   after: HandsObserved.DocumentSaveState.read(window: bound.window)
+               ) != nil {
+                return Outcome.read("display_changed")
+            }
+            if let snap = canvasTypingSnapshot, gate.isRunning, !isSecureInputActive,
+               let firstAfter = HandsShot.captureRegion(window: bound.id, frame: snap.frame, pid: bound.pid, region: snap.region, masks: snap.masks) {
+                let firstDiff = HandsShot.lumaPixelsDiffer(snap.image, firstAfter, deltaThreshold: 14, minChangedPixels: 6)
+                if firstDiff {
+                    Thread.sleep(forTimeInterval: 0.08)
+                    if gate.isRunning, !isSecureInputActive,
+                       let secondAfter = HandsShot.captureRegion(window: bound.id, frame: snap.frame, pid: bound.pid, region: snap.region, masks: snap.masks),
+                       HandsShot.lumaPixelsDiffer(snap.image, secondAfter, deltaThreshold: 14, minChangedPixels: 6) {
+                        return Outcome.read("display_changed")
+                    }
+                }
+            }
+            return Outcome(effect: "sent")
+        }
         let matched = after == text || after == (before ?? "") + text
             || (richTextArea && Self.verifiedRichTextInsert(before: before, after: after, expected: (before ?? "") + text, text: text))
             || (truncatedScrollback && Self.verifiedTerminalInsert(before: before, after: after, text: text))

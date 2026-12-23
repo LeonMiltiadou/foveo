@@ -977,10 +977,11 @@ struct HandsFileTests {
             let response = try await run(document, [["do": "press", "target": try ref(button)]])
             if !cancel {
                 let dispatch = try #require((response["steps"] as? [JSONObject])?.first)
-                let confirmedClose = dispatch.string("effect") == "confirmed" && dispatch.string("evidence") == "window_closed"
+                let confirmedSave = dispatch.string("effect") == "confirmed"
+                    && ["document_saved", "title_changed", "sheet_closed", "window_closed"].contains(dispatch.string("evidence"))
                 let dispatchedOnly = dispatch.string("effect") == "sent" && dispatch.string("verification") == "dispatch_only"
-                #expect(confirmedClose || dispatchedOnly, "\(response)")
-                #expect(response.string("status") == (confirmedClose ? "done" : "unconfirmed"), "\(response)")
+                #expect(confirmedSave || dispatchedOnly, "\(response)")
+                #expect(response.string("status") == (confirmedSave ? "done" : "unconfirmed"), "\(response)")
             }
         }
         try await wait("Save panel dismissal") { HandsWindows.sheetElements(of: document).isEmpty }
@@ -1144,9 +1145,20 @@ struct HandsFileTests {
             let cancel = operation == "cancel"
             let finish = try await run(window, [key(cancel ? "Escape" : "Enter")])
             let dispatch = try #require((finish["steps"] as? [JSONObject])?.first)
-            try #require(dispatch.string("status") == "ok" && dispatch.string("effect") == "sent")
-            try #require(dispatch.string("verification") == "dispatch_only")
-            #expect(finish.string("status") == "unconfirmed")
+            if cancel {
+                try #require(dispatch.string("status") == "ok" && dispatch.string("effect") == "sent")
+                try #require(dispatch.string("verification") == "dispatch_only")
+                #expect(finish.string("status") == "unconfirmed")
+            } else {
+                let confirmedRename = dispatch.string("status") == "ok"
+                    && dispatch.string("effect") == "confirmed"
+                    && dispatch.string("evidence") == "value_changed"
+                let dispatchedOnly = dispatch.string("status") == "ok"
+                    && dispatch.string("effect") == "sent"
+                    && dispatch.string("verification") == "dispatch_only"
+                #expect(confirmedRename || dispatchedOnly, "\(finish)")
+                #expect(finish.string("status") == (confirmedRename ? "done" : "unconfirmed"), "\(finish)")
+            }
             // Prove the editor closed by observing focus back on this window's
             // list and its one selected item, even if the draft vanished from a look.
             let name = cancel ? "Original.txt" : "Renamed.txt"

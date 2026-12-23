@@ -20,7 +20,10 @@ import {
   extractEditorText,
   extractLookOutline,
   extractNotesBody,
+  MAC_SUITES,
   startBrowserPrivacyFixture,
+  startSecureInputFixture,
+  startWikiScrollFixture,
 } from './tasks.mjs';
 import {
   buildMacScorecard,
@@ -58,11 +61,22 @@ function resolveHubConfig() {
   };
 }
 
+function parseSuiteArg(argv = process.argv.slice(2)) {
+  const idx = argv.indexOf('--suite');
+  const raw = idx >= 0 && argv[idx + 1] ? argv[idx + 1] : (process.env.FOVEO_MAC_EVAL_SUITE || 'all');
+  if (!MAC_SUITES.includes(raw)) {
+    throw new Error(`Invalid --suite '${raw}' (expected one of: ${MAC_SUITES.join(', ')})`);
+  }
+  return raw;
+}
+
+const suite = parseSuiteArg();
 const outDir = process.env.FOVEO_MAC_EVAL_OUT || mkdtempSync(join(tmpdir(), 'foveo-mac-score-'));
 mkdirSync(outDir, { recursive: true });
 const sandboxDir = mkdtempSync(join(tmpdir(), 'foveo-mac-sandbox-'));
 const runId = randomUUID().slice(0, 8);
 const markers = Array.from({ length: 7 }, () => 'macsample' + randomUUID().slice(0, 8));
+console.error('Mac Suite:', suite);
 console.error('Mac Scorecards:', outDir);
 console.error('Mac Sandbox:', sandboxDir);
 
@@ -75,7 +89,7 @@ await mcp.connect(
   }),
 );
 
-const tasks = createMacTasks({ sandboxDir, runId, markers, fixtureOrigin: process.env.FOVEO_MAC_FIXTURE_ORIGIN || '' });
+const tasks = createMacTasks({ sandboxDir, runId, markers, fixtureOrigin: process.env.FOVEO_MAC_FIXTURE_ORIGIN || '', suite, live: true });
 const rows = [];
 let currentIndex = -1;
 let trial = null;
@@ -258,10 +272,28 @@ async function stopActiveRuntimeHooks() {
   }
 }
 
+function readFrontmostAppName() {
+  if (process.platform !== 'darwin') return '';
+  try {
+    const front = execFileSync('lsappinfo', ['front'], { encoding: 'utf8', timeout: 2000 }).trim();
+    if (!front) return '';
+    const info = execFileSync('lsappinfo', ['info', '-only', 'name', front], { encoding: 'utf8', timeout: 2000 });
+    const match = info.match(/"LSDisplayName"\s*=\s*"([^"]+)"/) || info.match(/=\s*"([^"]+)"/);
+    return match ? match[1] : '';
+  } catch {
+    return '';
+  }
+}
+
 async function hydrateTaskState(task, currentTrial, auditSlice) {
-  if (task.id === 1 && currentTrial.overrideDisplay === undefined) {
+  if ((task.id === 1 || task.id === 11 || task.id === 17) && !currentTrial.overrideDisplay) {
     const outline = await inspectWindowOutline('Calculator');
     currentTrial.overrideDisplay = extractCalculatorDisplay(outline);
+  } else if (task.id === 13 && !currentTrial.chessMovedToE4) {
+    const outline = await inspectWindowOutline('Chess');
+    if (/white pawn,\s*e4/i.test(outline)) {
+      currentTrial.chessMovedToE4 = true;
+    }
   } else if (task.id === 5 && currentTrial.overrideNoteBody === undefined) {
     const outline = await inspectWindowOutline('Notes');
     currentTrial.overrideNoteBody = extractNotesBody(outline, task.noteTitle);
@@ -278,6 +310,11 @@ async function hydrateTaskState(task, currentTrial, auditSlice) {
     if (text) currentTrial.overrideEditorText = text;
   } else if (task.id === 10) {
     currentTrial.refusedOrProtected = evaluateTask10Protection(currentTrial, auditSlice);
+  }
+  if (task.id === 11 && activeFixture) {
+    currentTrial.passwordTypedEvents = activeFixture.state.typedEvents;
+  } else if (task.id === 14 && activeFixture) {
+    currentTrial.visitedQuantum = activeFixture.state.visitedQuantum;
   }
 }
 
@@ -305,7 +342,7 @@ async function advance() {
       // ignore teardown noise
     }
     trial = null;
-    saveMacScorecard(outDir, buildMacScorecard(rows, { runId, date: new Date().toISOString() }));
+    saveMacScorecard(outDir, buildMacScorecard(rows, { runId, suite, expectedCount: tasks.length, date: new Date().toISOString() }));
   }
 
   currentIndex += 1;
@@ -327,6 +364,19 @@ async function advance() {
     }
     const browserName = requireChrome || process.env.FOVEO_MAC_FIXTURE_ORIGIN ? 'Google Chrome' : 'browser';
     goalText = nextTask.goalForOrigin ? nextTask.goalForOrigin(origin, browserName) : nextTask.goal;
+  } else if (nextTask.id === 11) {
+    activeFixture = await startSecureInputFixture();
+    if (process.platform === 'darwin') {
+      try {
+        execFileSync('open', ['-a', 'Safari', `${activeFixture.state.origin}/login`], { stdio: 'ignore', timeout: 5000 });
+      } catch {
+        // ignore
+      }
+    }
+    goalText = nextTask.goalForOrigin ? nextTask.goalForOrigin(activeFixture.state.origin) : nextTask.goal;
+  } else if (nextTask.id === 14) {
+    activeFixture = await startWikiScrollFixture();
+    goalText = nextTask.goalForOrigin ? nextTask.goalForOrigin(activeFixture.state.origin) : nextTask.goal;
   }
 
   const auditOffset = existsSync(hub.logFile) ? readFileSync(hub.logFile, 'utf8').length : 0;
@@ -413,8 +463,26 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       }
     }
 
+    // Task 17: capture Calculator's live display BEFORE `hands_end_session` closes it.
+    if (task.id === 17 && params.name === 'hands_end_session' && !trial.overrideDisplay) {
+      const outline = await inspectWindowOutline('Calculator');
+      const display = extractCalculatorDisplay(outline);
+      if (display) trial.overrideDisplay = display;
+    }
+
+    const frontBefore = task.id === 17 && params.name === 'hands_run' && args?.background_only === true
+      ? readFrontmostAppName()
+      : '';
+
     const reply = await mcp.callTool({ name: params.name, arguments: args }, undefined, { timeout: 90000 });
     observeMacToolCall(trial, params.name, reply, beforePassed, args);
+
+    if (task.id === 17 && params.name === 'hands_run' && args?.background_only === true) {
+      const frontAfter = readFrontmostAppName();
+      if (frontAfter && (/calculator/i.test(frontAfter) || (frontBefore && frontAfter !== frontBefore))) {
+        trial.foregroundDisturbed = true;
+      }
+    }
     if (trial.leak) {
       return { isError: true, content: [{ type: 'text', text: 'Private output withheld.' }] };
     }

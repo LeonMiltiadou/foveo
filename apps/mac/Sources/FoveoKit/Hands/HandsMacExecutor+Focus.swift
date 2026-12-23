@@ -4,6 +4,150 @@ import ApplicationServices
 extension HandsMacExecutor {
     // MARK: Returning focus
 
+    /// Lightweight foreground witness for `background_only` plans. Never filtered by `HandsGuard.stop`
+    /// because we only read its PID/windowID to verify background work did not disturb the person's
+    /// frontmost app (e.g. Terminal, T3, Electron, or Foveo).
+    struct ForegroundWitness: Equatable {
+        let pid: pid_t
+        let app: String
+        let windowID: CGWindowID?
+    }
+
+    /// Per-plan focus origin captured before every non-`background_only` plan so Hands deterministically
+    /// returns focus to whatever window the person was using (including Terminal, IDE, Electron, or Foveo).
+    struct PlanOrigin {
+        let pid: pid_t
+        let app: String
+        let bundle: String
+        let windowID: CGWindowID?
+        let element: AXUIElement?
+    }
+
+    /// Pure verification check for `ForegroundWitness` in `background_only` mode.
+    static func witnessIntact(
+        witness: ForegroundWitness,
+        frontmostPID: pid_t?,
+        boundPID: pid_t,
+        allowSamePID: Bool
+    ) -> Bool {
+        guard frontmostPID == witness.pid else { return false }
+        return allowSamePID || witness.pid != boundPID
+    }
+
+    /// Pure decision gate for per-plan focus restoration in `finishFocus`.
+    static func shouldRestorePlanOrigin(
+        stoleFocus: Bool,
+        handback: Bool,
+        isRunning: Bool,
+        pausesUnchanged: Bool,
+        inputUnchanged: Bool,
+        recentInput: Bool,
+        originPID: pid_t?,
+        originBundle: String,
+        boundPID: pid_t?,
+        permitted: Bool = true,
+        workStillFront: Bool = true,
+        focusChangedStop: Bool = false
+    ) -> Bool {
+        guard stoleFocus, !handback, isRunning, pausesUnchanged, inputUnchanged, !recentInput,
+              permitted, workStillFront, !focusChangedStop else {
+            return false
+        }
+        guard let originPID, !HandsGuard.systemSecurity.contains(originBundle) else { return false }
+        if let boundPID, originPID == boundPID { return false }
+        return true
+    }
+
+    func captureForegroundWitness() -> ForegroundWitness? {
+        guard liveInput || labWindowFocus, let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        let pid = app.processIdentifier
+        let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+        let topWindowID = rows.first {
+            ($0[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid
+                && ($0[kCGWindowLayer as String] as? Int ?? 0) == 0
+        }.flatMap { ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) }
+        return ForegroundWitness(pid: pid, app: app.localizedName ?? "previous window", windowID: topWindowID)
+    }
+
+    func restoreForegroundWitness(_ witness: ForegroundWitness) {
+        guard liveInput, !HandsGuard.secureInputOn,
+              let app = NSRunningApplication(processIdentifier: witness.pid),
+              !app.isTerminated, !app.isHidden,
+              !HandsGuard.systemSecurity.contains(app.bundleIdentifier ?? "") else { return }
+        app.activate(options: [])
+    }
+
+    /// Captures the currently frontmost app/window at the start of every non-`background_only` plan.
+    /// Does NOT filter out Foveo, Terminal, or Electron windows; skips only system security prompts.
+    func capturePlanOrigin(excluding boundPID: pid_t? = nil) -> PlanOrigin? {
+        guard liveInput || labWindowFocus, let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        let pid = app.processIdentifier
+        let bundle = app.bundleIdentifier ?? ""
+        guard !HandsGuard.systemSecurity.contains(bundle) else { return nil }
+        if let boundPID, pid == boundPID { return nil }
+        guard liveInput || pid == getpid() else { return nil }
+        let axWindow: (element: AXUIElement, id: CGWindowID)? = Self.onOwner(pid) {
+            guard let element = HandsAX.focusedWindow(pid: pid),
+                  let id = HandsAX.windowID(element) else { return nil }
+            return (element, id)
+        }
+        let fallbackID: CGWindowID? = axWindow?.id ?? {
+            let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+            return rows.first {
+                ($0[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == pid
+                    && ($0[kCGWindowLayer as String] as? Int ?? 0) == 0
+            }.flatMap { ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) }
+        }()
+        return PlanOrigin(
+            pid: pid,
+            app: app.localizedName ?? "previous window",
+            bundle: bundle,
+            windowID: fallbackID,
+            element: axWindow?.element
+        )
+    }
+
+    func planOriginIsFront(_ origin: PlanOrigin) -> Bool {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == origin.pid else { return false }
+        guard let id = origin.windowID else { return true }
+        return Self.onOwner(origin.pid) {
+            if let focused = HandsAX.focusedWindow(pid: origin.pid).flatMap(HandsAX.windowID) {
+                return focused == id
+            }
+            let rows = HandsWindows.rows(CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID))
+            let topID = rows.first {
+                ($0[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == origin.pid
+                    && ($0[kCGWindowLayer as String] as? Int ?? 0) == 0
+            }.flatMap { ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) }
+            return topID == id
+        }
+    }
+
+    /// Deterministically restores focus to `origin` after a plan stole focus, without rejecting
+    /// when the work window left an `AXSheet` open. Polls up to 400ms for frontmost confirmation.
+    func restorePlanOrigin(_ origin: PlanOrigin, allowed: () -> Bool) -> Bool {
+        guard allowed(), !isSecureInputActive, !HandsGuard.systemSecurity.contains(origin.bundle),
+              let app = NSRunningApplication(processIdentifier: origin.pid),
+              !app.isTerminated, !app.isHidden else { return false }
+        if planOriginIsFront(origin) { return allowed() }
+        app.activate(options: [])
+        if let element = origin.element, let windowID = origin.windowID {
+            Self.onOwner(origin.pid) {
+                guard HandsAX.windowID(element) == windowID,
+                      HandsAX.attribute(element, kAXMinimizedAttribute) as? Bool != true else { return }
+                _ = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+                AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+            }
+        }
+        let deadline = Date().addingTimeInterval(0.4)
+        while allowed() {
+            if planOriginIsFront(origin) { return allowed() }
+            if Date() >= deadline { break }
+            Thread.sleep(forTimeInterval: 0.025)
+        }
+        return planOriginIsFront(origin) && allowed()
+    }
+
     struct ReturnWindow {
         let id: CGWindowID
         let pid: pid_t
@@ -180,7 +324,6 @@ extension HandsMacExecutor {
               canFocus(target.pid, target.id),
               let app = NSRunningApplication(processIdentifier: target.pid), !app.isHidden,
               HandsWindows.presence(target.id, pid: target.pid) == true,
-              Self.onOwner(source.pid, { HandsWindows.sheetElements(of: source.element).isEmpty }),
               Self.onOwner(target.pid, {
                   guard HandsAX.windowID(target.element) == target.id,
                         HandsAX.attribute(target.element, kAXMinimizedAttribute) as? Bool != true,
@@ -301,7 +444,15 @@ extension HandsMacExecutor {
 
     // All reads (including proof) finish in the work window. Verify the
     // actual foreground window before sending the result to either hub.
-    func finishFocus(_ reply: JSONObject, handback: Bool, initialPauses: Int64, initialInput: Int64) -> JSONObject {
+    func finishFocus(
+        _ reply: JSONObject,
+        handback: Bool,
+        initialPauses: Int64,
+        initialInput: Int64,
+        planOrigin: PlanOrigin? = nil,
+        stoleFocus: Bool = false,
+        workAppPID: pid_t? = nil
+    ) -> JSONObject {
         var out = reply
         let safe = !handback && gate.isRunning && gate.observe().pauses == initialPauses &&
             gate.inputStamp == initialInput && !gate.recentInput
@@ -309,6 +460,75 @@ extension HandsMacExecutor {
             guard ends == planEnds else { return (nil, nil, false) }
             mayReturn = mayReturn && safe
             return (sessionBackTo, sessionWork, mayReturn)
+        }
+        let allowPlanRestore: () -> Bool = { [self] in
+            self.gate.isRunning && self.gate.observe().pauses == initialPauses &&
+                self.gate.inputStamp == initialInput && !self.gate.recentInput &&
+                self.stateLock.withLock { self.planEnds == self.ends && self.mayReturn }
+        }
+        // Prefer per-plan focus restoration whenever this plan captured a user window (including
+        // Terminal, IDE, Electron, or Foveo) and stole focus away from it, while never chasing
+        // a person who switched to another window during approval or execution.
+        if let planOrigin {
+            let focusChangedStop = [
+                "approval_focus_changed", "focus_elsewhere", "foreground_changed", "input_during_approval",
+            ].contains(out.string("reason"))
+            let workIsFront: Bool = {
+                if let work {
+                    if isFront(work) { return true }
+                    if work.pid != planOrigin.pid,
+                       NSWorkspace.shared.frontmostApplication?.processIdentifier == work.pid {
+                        // Allow restoration when the work window holds an attached sheet/popover or was
+                        // just closed, but never override if focus moved to a sibling AXStandardWindow.
+                        return Self.onOwner(work.pid) {
+                            guard let focused = HandsAX.focusedWindow(pid: work.pid) else { return true }
+                            if CFEqual(focused, work.element) || HandsAX.windowID(focused) == work.id { return true }
+                            let subrole = HandsAX.string(focused, kAXSubroleAttribute) ?? ""
+                            return subrole != "AXStandardWindow"
+                        }
+                    }
+                    return false
+                }
+                if let workAppPID, workAppPID != planOrigin.pid {
+                    return NSWorkspace.shared.frontmostApplication?.processIdentifier == workAppPID
+                }
+                return false
+            }()
+            let needsRestore = Self.shouldRestorePlanOrigin(
+                stoleFocus: stoleFocus,
+                handback: handback,
+                isRunning: gate.isRunning,
+                pausesUnchanged: gate.observe().pauses == initialPauses,
+                inputUnchanged: gate.inputStamp == initialInput,
+                recentInput: gate.recentInput,
+                originPID: planOrigin.pid,
+                originBundle: planOrigin.bundle,
+                boundPID: nil,
+                permitted: permitted,
+                workStillFront: workIsFront,
+                focusChangedStop: focusChangedStop
+            )
+            if needsRestore, !planOriginIsFront(planOrigin) {
+                _ = restorePlanOrigin(planOrigin, allowed: allowPlanRestore)
+            }
+            stateLock.withLock { if ends == planEnds { mayReturn = false } }
+            if planOriginIsFront(planOrigin) {
+                out["returned"] = true
+                out["return_reason"] = nil
+                return out
+            }
+            if handback {
+                out["return_reason"] = "The work window was left for the person to take over."
+            } else if !safe || gate.observe().pauses != initialPauses || gate.recentInput || gate.inputStamp != initialInput {
+                out["return_reason"] = "Focus was left alone after a pause, stop or change of activity."
+            } else if focusChangedStop || (work != nil && !workIsFront) {
+                out["return_reason"] = "The work window lost focus. Foveo left the new window alone."
+            } else if !permitted {
+                out["return_reason"] = "Foveo could not safely monitor changes of focus."
+            } else {
+                out["return_reason"] = "The starting window could not be restored safely."
+            }
+            return out
         }
         guard let origin else {
             out["return_reason"] = "No safe starting window was available for this session."

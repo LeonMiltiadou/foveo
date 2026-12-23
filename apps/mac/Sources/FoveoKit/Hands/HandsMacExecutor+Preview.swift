@@ -99,6 +99,11 @@ extension HandsMacExecutor {
                     case .success:
                         entry["resolved"] = "now"
                         entry["tier"] = menuTier(step, in: bound, trustMode: trustMode)
+                        if routes {
+                            let method = delivery(step, node: nil, in: bound)
+                            entry["route"] = method.route
+                            entry["receiver_id"] = method.receiver
+                        }
                     case .failure(let failure):
                         if failure.code == "not_found" { entry["missing"] = true }
                     }

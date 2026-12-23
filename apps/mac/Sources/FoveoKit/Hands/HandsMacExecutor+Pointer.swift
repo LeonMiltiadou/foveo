@@ -695,7 +695,7 @@ extension HandsMacExecutor {
                 let blocker = HandsWindows.securityBlocker(at: point, in: rows, me: getpid(), window: bound.id, security: Self.protectedWindow)
                 return Outcome(status: "not_run", stop: "system_security",
                                detail: HandsWindows.describeSecurityBlocker(blocker, over: frame))
-            case .covered(let blocker): return Outcome(status: "failed", stop: "occluded", detail: blocker.describe(over: frame))
+            case .covered(let blocker): return Outcome(status: "failed", stop: "occluded", detail: blocker.describe(over: frame, boundPID: bound.pid))
             case .missing: return Outcome(status: "failed", stop: "window_hidden")
             }
         }
@@ -724,17 +724,40 @@ extension HandsMacExecutor {
         // What the press lands on, its value, and every element already in the window, so only a change tied to
         // the hit or the path can confirm the gesture.
         let box = path.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -2, dy: -2)
-        let (hit, hitBefore, elementsBefore, before, dirtyBefore) = Self.onOwner(bound.pid) {
+        let (hit, hitBefore, elementsBefore, before, dirtyBefore, passwordMasks) = Self.onOwner(bound.pid) {
             let hit = hitAt(anchors[0], pid: bound.pid)
+            let wantsPixels = HandsObserved.usesTargetedPixelDiff(
+                verb: verb, axRole: hit.node?.axRole, role: hit.node?.role,
+                readable: hit.readable, inMenu: hit.inMenu, bundle: bound.bundle
+            )
+            let masks = wantsPixels ? secureFieldMasksNow(in: bound) : nil
             return (hit, HandsObserved.HitState.read(hit.node?.element), HandsObserved.elements(in: bound.window, box: box),
                     HandsObserved.read(pid: bound.pid, window: bound.window),
-                    verb == "stroke" ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil as HandsObserved.DocumentSaveState?)
+                    verb == "stroke" ? HandsObserved.DocumentSaveState.read(window: bound.window) : nil as HandsObserved.DocumentSaveState?,
+                    masks)
         }
+        let allowPixelDiff = !isSecureInputActive
+            && HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, chromeHands: chromeHands) == nil
+            && passwordMasks != nil
         let strokeRegion = box.insetBy(dx: -24, dy: -24).intersection(frame)
-        let regionBefore: CGImage? = (verb == "stroke" && !isSecureInputActive
-            && HandsGuard.stop(pid: bound.pid, window: bound.id, title: bound.title, chromeHands: chromeHands) == nil)
-            ? HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: strokeRegion)
+        let regionBefore: CGImage? = (verb == "stroke" && allowPixelDiff)
+            ? HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: strokeRegion, masks: passwordMasks ?? [])
             : nil
+        let cropRect: (CGPoint) -> CGRect = { pt in
+            CGRect(x: pt.x - 48, y: pt.y - 48, width: 96, height: 96).intersection(frame)
+        }
+        let pixelRegions: [CGRect] = {
+            guard verb != "stroke", allowPixelDiff else { return [] }
+            if verb == "click_at", let first = anchors.first { return [cropRect(first)] }
+            if verb == "drag", anchors.count >= 2 { return [cropRect(anchors[0]), cropRect(anchors[1])] }
+            return []
+        }()
+        let targetedBefore: [(rect: CGRect, image: CGImage)] = pixelRegions.compactMap { rect in
+            guard let img = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []) else {
+                return nil
+            }
+            return (rect, img)
+        }
 
         let post: (CGEvent) -> Void = { [weak self, gate] event in
             if [.leftMouseDown, .rightMouseDown].contains(event.type) {
@@ -827,11 +850,11 @@ extension HandsMacExecutor {
                 let screenRecording = CGPreflightScreenCaptureAccess()
                 var pixelsChanged: Bool?
                 if let regionBefore, gate.isRunning {
-                    if let regionAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: strokeRegion) {
+                    if let regionAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: strokeRegion, masks: passwordMasks ?? []) {
                         var differed = HandsShot.pixelsDiffer(regionBefore, regionAfter)
                         if !differed, gate.isRunning {
                             Thread.sleep(forTimeInterval: 0.08)
-                            if let retryAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: strokeRegion) {
+                            if let retryAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: strokeRegion, masks: passwordMasks ?? []) {
                                 differed = HandsShot.pixelsDiffer(regionBefore, retryAfter)
                             }
                         }
@@ -852,6 +875,41 @@ extension HandsMacExecutor {
                     isNonAXCanvas: isCanvas
                 )
                 out = Outcome.read(evidence, interrupted: !gate.isRunning)
+            } else if pointerEvidence == nil, !targetedBefore.isEmpty, gate.isRunning, !isSecureInputActive {
+                var persistentChange = false
+                for (rect, imgBefore) in targetedBefore {
+                    guard gate.isRunning, !isSecureInputActive else { break }
+                    guard let firstAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []) else {
+                        continue
+                    }
+                    let firstDiff = HandsShot.lumaPixelsDiffer(imgBefore, firstAfter, deltaThreshold: 14, minChangedPixels: 6)
+                    if firstDiff {
+                        // Second sample 80ms later confirms persistence (avoids blinking-caret false positives).
+                        Thread.sleep(forTimeInterval: 0.08)
+                        guard gate.isRunning, !isSecureInputActive else { break }
+                        if let secondAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []),
+                           HandsShot.lumaPixelsDiffer(imgBefore, secondAfter, deltaThreshold: 14, minChangedPixels: 6) {
+                            persistentChange = true
+                            break
+                        }
+                    } else {
+                        // One delayed retry for async canvas/3D render frames, followed by a
+                        // second sample 80ms later to confirm persistence before reporting confirmed.
+                        Thread.sleep(forTimeInterval: 0.08)
+                        guard gate.isRunning, !isSecureInputActive else { break }
+                        if let secondAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []),
+                           HandsShot.lumaPixelsDiffer(imgBefore, secondAfter, deltaThreshold: 14, minChangedPixels: 6) {
+                            Thread.sleep(forTimeInterval: 0.08)
+                            guard gate.isRunning, !isSecureInputActive else { break }
+                            if let thirdAfter = HandsShot.captureRegion(window: bound.id, frame: frame, pid: bound.pid, region: rect, masks: passwordMasks ?? []),
+                               HandsShot.lumaPixelsDiffer(imgBefore, thirdAfter, deltaThreshold: 14, minChangedPixels: 6) {
+                                persistentChange = true
+                                break
+                            }
+                        }
+                    }
+                }
+                out = Outcome.read(persistentChange ? "display_changed" : nil, interrupted: !gate.isRunning)
             } else {
                 out = Outcome.read(pointerEvidence, interrupted: !gate.isRunning)
             }

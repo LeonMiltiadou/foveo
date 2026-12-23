@@ -179,7 +179,17 @@ class Loopback {
       this.release?.();
     } else if (cmd.kind === 'session') {
       this.sessions.push(cmd);
-      const result = cmd.op === 'end' ? { state: 'ended', hidden: cmd.tidy === 'hide' ? 2 : 0, returned: cmd.tidy === 'hide' } : { state: 'thinking', agent_windows: 1 };
+      const result = cmd.op === 'end'
+        ? (cmd.tidy === 'close_opened'
+          ? {
+              state: 'ended',
+              hidden: 0,
+              returned: true,
+              closed: [{ id: 'window:77', app: 'Calculator', title: 'Calculator', origin: 'launched', terminated_app: true }],
+              skipped_unsaved: [{ id: 'window:78', app: 'TextEdit', title: 'Draft.txt', reason: 'unsaved_changes' }],
+            }
+          : { state: 'ended', hidden: cmd.tidy === 'hide' ? 2 : 0, returned: cmd.tidy === 'hide' })
+        : { state: 'thinking', agent_windows: 1 };
       await this.post('result', { command_id: cmd.id, ok: true, result });
     }
   }
@@ -417,6 +427,10 @@ try {
   assert.equal(await stream.ready, 200);
   const run = await api('POST', '/v1/hands/plans?wait=1', tokens.run, notePlan('r-run', { expected_plan_hash: expected }));
   assert.equal(run.status, 200, JSON.stringify(run.body));
+  assert.equal(run.body.ok, true);
+  assert.equal(run.body.verified, true);
+  assert.equal(run.body.dispatched, true);
+  assert.equal(run.body.needs_check, false);
   assert.equal(run.body.status, 'done');
   assert.equal(run.body.plan_hash, expected);
   assert.equal(run.body.steps[0].verification, 'editor_only');
@@ -514,6 +528,9 @@ try {
   const stopEnded = Date.now() - stopAt;
   assert.equal(settled.status, 'stopped');
   assert.equal(settled.ok, false, 'a stopped plan is not a successful run');
+  assert.equal(settled.verified, false);
+  assert.equal(settled.dispatched, true);
+  assert.equal(settled.needs_check, true);
   assert(stopEnded < 500, `the running plan took ${stopEnded}ms to end after stop`);
   const stoppedSummary = await toolStatus();
   assert.equal(stoppedSummary.plan.reason, 'stopped');
@@ -530,6 +547,9 @@ try {
   assert.equal(closed.body.status, 'denied', JSON.stringify(closed.body));
   assert.equal(closed.body.reason, 'no_decider');
   assert.equal(closed.body.ok, false);
+  assert.equal(closed.body.verified, false);
+  assert.equal(closed.body.dispatched, false);
+  assert.equal(closed.body.needs_check, false);
 
   const decide = await mint(['hands:decide']);
   const listener = events(decide);
@@ -619,21 +639,32 @@ try {
   assert.equal(runSchema.properties.steps.items.$ref, '#/$defs/Step');
   assert.ok(runSchema.$defs.Target && JSON.stringify(runSchema).length < 20000);
   // A Mac executor can be paired to either hub. A legacy completion must
-  // preserve the same uncertainty as an explicit terminal receipt.
+  // preserve the same 3-tier outcome semantics as an explicit terminal receipt:
+  // unconfirmed carries ok: true, dispatched: true, verified: false, needs_check: true.
   for (const [status, effect] of [['done', 'unverified'], ['done', 'sent'], ['unconfirmed', 'sent']]) {
     const count = mac.runs;
     mac.receipt = { status, effect };
     const plan = desktop([{ do: 'key', key: 'Meta+s' }], { mode: 'run', request_id: 'r-save-' + status + effect });
     const first = await api('POST', '/v1/hands/plans?wait=1', tokens.run, plan);
     assert.equal(first.body.status, 'unconfirmed', JSON.stringify(first.body));
-    assert.equal(first.body.ok, false);
+    assert.equal(first.body.ok, true);
+    assert.equal(first.body.dispatched, true);
+    assert.equal(first.body.verified, false);
+    assert.equal(first.body.needs_check, true);
     assert.equal(first.body.reason, 'effect_unconfirmed');
     assert.equal((await toolStatus({})).plan.status, 'unconfirmed');
     const again = await api('POST', '/v1/hands/plans?wait=1', tokens.run, plan);
     assert.equal(again.body.plan_id, first.body.plan_id);
     assert.equal(again.body.status, 'unconfirmed');
+    assert.equal(again.body.ok, true);
+    assert.equal(again.body.verified, false);
+    assert.equal(again.body.needs_check, true);
     assert.equal(mac.runs, count + 1);
   }
+  // Open step accepts additive new_window: true for off-Space fallback.
+  const openNewWin = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Finder', new_window: true }]));
+  assert.equal(openNewWin.status, 200, JSON.stringify(openNewWin.body));
+  assert.equal(openNewWin.body.verdict, 'runnable');
   for (const extra of [{ finish: 'none' }, { finish: 'look', finish_find: '   ' }, { finish: 'look', target: 'tab:1' }, { finish: 'look', finish_find: undefined, finish_match: 'word' }]) {
     const bad = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'wait', ms: 1 }], { finish_find: 'order', ...extra }));
     assert.equal(bad.status, 400);
@@ -928,6 +959,29 @@ try {
   assert.equal(mac.sessions.filter((c) => c.op === 'end').length, 2);
   assert.equal(endRoute.body.session.returned, false);
   assert.equal(lastEnd().tidy, undefined);
+  // tidy: "close_opened" round-trips closed + skipped_unsaved cleanly on both hubs.
+  const closeOpenedRoute = await api('POST', '/v1/hands/session/end', tokens.run, { tidy: 'close_opened' });
+  assert.equal(closeOpenedRoute.status, 200, JSON.stringify(closeOpenedRoute.body));
+  assert.equal(lastEnd().tidy, 'close_opened');
+  assert.equal(closeOpenedRoute.body.session.closed?.length, 1);
+  assert.equal(closeOpenedRoute.body.session.skipped_unsaved?.length, 1);
+  assert.equal(closeOpenedRoute.body.session.skipped_unsaved[0].reason, 'unsaved_changes');
+  // Session state events carry secure_input and opened_windows summaries into hands_status.
+  await mac.post('event', {
+    kind: 'session.state',
+    state: 'thinking',
+    started_at: started,
+    agent_windows: 1,
+    opened_windows: [{ id: 'window:77', app: 'Calculator', title: 'Calculator', origin: 'launched', dirty: false }],
+    secure_input: { active: true, app: 'Safari', pid: 412, bundle: 'com.apple.Safari' },
+  });
+  const withDiag = await until(async () => {
+    const b = (await api('GET', '/v1/hands/status', tokens.read)).body;
+    return b.session?.secure_input?.active ? b : null;
+  }, 'session secure_input and opened_windows');
+  assert.equal(withDiag.session.secure_input.app, 'Safari');
+  assert.equal(withDiag.session.opened_windows[0].id, 'window:77');
+  await api('POST', '/v1/hands/session/end', tokens.run, {});
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.state, 'off');
   // An agent's end holds nothing back.
   await mac.post('event', { kind: 'targets', targets: [{ id: 'window:77', surface: 'mac', app: 'Notes', title: 'Note', on_screen: true }] });

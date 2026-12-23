@@ -462,6 +462,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         if event.string("state") == "ended", event.string("by") == "agent" { return }
         var update = event
         if personBusy { update["person_busy"] = true }
+        if !["ended", "off"].contains(event.string("state")) {
+            let opened = openedWindowsSummary()
+            if !opened.isEmpty { update["opened_windows"] = opened }
+            if let secure = secureInputStatusSummary() { update["secure_input"] = secure }
+        }
         sink?.event(update)
     }
 
@@ -486,11 +491,13 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     /// Reconciles live windows and returns the session's tracked opened/launched windows inventory.
-    func openedWindowsSummary() -> [JSONObject] {
+    /// Pass `limit: nil` when internal callers need full counts/filtering before serializing at most 100 items.
+    func openedWindowsSummary(limit: Int? = 100) -> [JSONObject] {
         desktop.reconcile(desktop.system.windows())
         let listed = HandsWindows.list()
         let byID = Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        return desktop.openedWindows.map { entry in
+        let source = limit.map { Array(desktop.openedWindows.prefix($0)) } ?? desktop.openedWindows
+        return source.map { entry in
             let live = byID[entry.id]
             let appName = !entry.app.isEmpty ? entry.app
                 : (live?.app.isEmpty == false ? live!.app : (NSRunningApplication(processIdentifier: entry.pid)?.localizedName ?? ""))
@@ -503,6 +510,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             ]
             if !appName.isEmpty { row["app"] = String(appName.prefix(200)) }
             if !title.isEmpty { row["title"] = String(title.prefix(300)) }
+            if let dirty = desktop.system.isDirty(entry) { row["dirty"] = dirty }
             return row
         }
     }
@@ -511,8 +519,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         desktop.reconcile(desktop.system.windows())
         var out = stateLock.withLock { sessionMirror }
         out["person_busy"] = personBusy
-        let opened = desktop.openedWindows.count
-        if opened > 0 { out["agent_windows"] = opened }
+        let opened = openedWindowsSummary(limit: nil)
+        if !opened.isEmpty {
+            out["agent_windows"] = opened.count
+            out["opened_windows"] = Array(opened.prefix(100))
+        }
+        if let secure = secureInputStatusSummary() {
+            out["secure_input"] = secure
+        }
         return out
     }
 
@@ -557,12 +571,22 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 self.stateLock.withLock { self.ends == generation && self.current == nil } && !self.gate.recentInput
             }
         }
-        let hidden = desktop.end(tidy: tidy)
+        let openedBeforeEnd = openedWindowsSummary(limit: nil)
+        let (hidden, closeReport) = desktop.endWithReport(tidy: tidy)
         menuWatch.stop(forget: true)
         sleepChromium()
         stateLock.withLock { observations.removeAll() }
         let returned = origin.map(isFront) ?? false
         var result: JSONObject = ["state": "ended", "hidden": hidden, "returned": returned]
+        if let closeReport {
+            result["closed"] = closeReport.closed.prefix(100).map(\.json)
+            result["skipped_unsaved"] = closeReport.skippedUnsaved.prefix(100).map(\.json)
+            let closedIDs = Set(closeReport.closed.map { "window:\($0.id)" })
+            let remainingOpened = openedBeforeEnd.filter { !closedIDs.contains($0.string("id")) }
+            if !remainingOpened.isEmpty { result["opened_windows"] = Array(remainingOpened.prefix(100)) }
+        } else if !openedBeforeEnd.isEmpty {
+            result["opened_windows"] = Array(openedBeforeEnd.prefix(100))
+        }
         if !returned {
             if origin == nil { result["return_reason"] = "No safe starting window was available." }
             else if !permitted || gate.recentInput || by == .handsOff {

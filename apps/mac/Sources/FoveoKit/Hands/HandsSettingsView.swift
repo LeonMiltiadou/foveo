@@ -399,10 +399,15 @@ struct HandsSettingsView: View {
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
             }
             .disabled(!desktop.tidy)
-            SettingsRow("When a session ends", detail: desktop.onEnd == "hide" ? "Agent windows are tucked away" : "Agent windows stay where they are") {
+            SettingsRow("When a session ends", detail: desktop.onEnd == "hide"
+                        ? "Agent windows are tucked away"
+                        : desktop.onEnd == "close_opened"
+                        ? "Clean agent windows are closed (unsaved windows stay open)"
+                        : "Agent windows stay where they are") {
                 Picker("When a session ends", selection: Binding(get: { desktop.onEnd }, set: { value in model.setDesktop { $0.onEnd = value } })) {
                     Text("Leave").tag("leave")
                     Text("Hide").tag("hide")
+                    Text("Close opened").tag("close_opened")
                 }
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
             }
