@@ -162,7 +162,7 @@ Pass `--targets-url <base-url>` (or `FOVEO_TARGETS_URL`) and optional `--targets
 - `GET <targets-url>/targets` -> `{ "targets": [{ "id": "...", "name": "...", "subtitle": "...", "status": "active" }] }`
 - `POST <targets-url>/dispatch` -> receives `{ batchId, targetId, targetName, url, origin, title, createdAt, note, pinCount, pins }` after saving the batch to `PinStore`. Any 2xx counts as delivered. For anything else, `{ "error": "..." }` is shown to the person in place of "Target failed".
 
-To get the pictures too, add `"accepts": ["pictures"]` to the `GET /targets` response. The dispatch then has `pictures`, the annotated and redacted PNGs as data URLs, and each pin says which `picture` it is on (from 0) and its `place` there: `{ x, y, width, height }` as fractions of that picture. A batch can be up to 24 MiB.
+To get the pictures too, add `"accepts": ["pictures"]` to the `GET /targets` response. They are only sent over HTTPS or to a webhook on the same machine. The dispatch then has `pictures`, the annotated and redacted PNGs as data URLs, and each pin says which `picture` it is on (from 0) and its `place` there: `{ x, y, width, height }` as fractions of that picture. A batch can be up to 24 MiB.
 
 ## Hands (opt-in, off by default)
 

@@ -270,9 +270,7 @@ async function handleSendPins(payload: SendPinsPayload): Promise<SendPinsResult>
       viewport: payload.viewport,
       consoleErrors: payload.consoleErrors,
       networkErrors: payload.networkErrors,
-      ...(captures.length === 1 && captures[0].pinNumbers.length === payload.pins.length
-        ? { screenshotDataUrl: captures[0].screenshotDataUrl }
-        : { captures }),
+      captures,
       ...(payload.targetId ? { targetId: payload.targetId } : {}),
       ...(payload.targetName ? { targetName: payload.targetName } : {}),
       pins: payload.pins,

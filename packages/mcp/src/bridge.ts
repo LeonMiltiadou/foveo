@@ -114,7 +114,9 @@ async function fetchTargetsFromWebhook(
     }
 
     const accepts = (parsed as { accepts?: unknown }).accepts;
-    return { enabled: true, targets, wantsPictures: Array.isArray(accepts) && accepts.includes('pictures') };
+    // A picture never crosses a network in the clear.
+    const safe = targetsUrl.startsWith('https:') || isLocalhostOrigin(targetsUrl);
+    return { enabled: true, targets, wantsPictures: safe && Array.isArray(accepts) && accepts.includes('pictures') };
   } catch (err: unknown) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
     return {

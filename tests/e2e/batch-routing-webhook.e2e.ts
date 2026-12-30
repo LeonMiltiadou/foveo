@@ -427,6 +427,9 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await expect(noteInput).toBeVisible();
     await noteInput.fill('Align Upgrade button with card header baseline');
     await noteInput.press('Enter');
+    // The picture is taken as the pin is made, so the pin's place goes by the size of the page then.
+    await appPage.waitForTimeout(1000);
+    await appPage.setViewportSize({ width: 800, height: 640 });
 
     await appPage.locator('#foveo-root .fvo-send-btn').click();
     await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText('Sent #1 → Billing Frontend');
