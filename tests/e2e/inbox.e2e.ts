@@ -442,6 +442,10 @@ test('enriched GET /batches, authenticated thumbnails, and resolve / reopen / cl
 
     await appPage.locator('#foveo-root .fvo-send-btn').click();
     await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText('Sent #1 → Billing Frontend');
+    // This target never asked for pictures, so none leave the inbox.
+    expect(webhook.dispatches).toHaveLength(1);
+    expect(webhook.dispatches[0].body).not.toHaveProperty('pictures');
+    expect(webhook.dispatches[0].body.pins[0]).not.toHaveProperty('place');
 
     // 3. Submit Batch #2 (desktop with batchNote, targetName, and out-of-order pin numbers) and Batch #3 (pinless desktop shot) using paired device token
     const deviceClient = api(daemon, deviceToken);
