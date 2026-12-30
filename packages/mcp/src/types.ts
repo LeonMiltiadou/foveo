@@ -216,12 +216,22 @@ export interface DispatchWebhookPayload {
   url: string;
   origin: string;
   title: string;
+  /** With `batchId`, what tells one send from another. */
+  createdAt: string;
+  /** The note on the whole batch. */
+  note?: string;
   pinCount: number;
+  /** PNG data URLs, annotated and redacted. Only for a webhook whose `GET /targets` says it `accepts` "pictures". */
+  pictures?: string[];
   pins: Array<{
     number: number;
     note: string;
     selector?: string;
     componentName?: string;
+    /** Which of `pictures` it is on, from 0. */
+    picture?: number;
+    /** Where it sits, as fractions of that picture. A point has no size. */
+    place?: BoundingBox;
   }>;
 }
 

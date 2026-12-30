@@ -14,8 +14,11 @@ import { ALL_SCOPES, HandsHub } from './hands/hub.js';
 import { handleHandsRequest, isLocalRequest } from './hands/routes.js';
 import { handsToolsVisible, registerHandsTools } from './hands/tools.js';
 import type {
+  BoundingBox,
+  CaptureRecord,
   DispatchTarget,
   DispatchWebhookPayload,
+  PinRecord,
   PinStatus,
   PinSubmissionInput,
   TargetsResponse,
@@ -25,6 +28,8 @@ const MAX_BODY_BYTES = 24 * 1024 * 1024; // 24 MB ceiling for JSON + base64 PNG
 const IDENTIFY_CHALLENGE_RE = /^[a-f0-9]{16,128}$/i;
 const TARGETS_FETCH_TIMEOUT_MS = 2_000;
 const DISPATCH_POST_TIMEOUT_MS = 3_000;
+// Pictures take longer to send, and to keep.
+const DISPATCH_PICTURES_TIMEOUT_MS = 15_000;
 
 function sanitizeTargetList(raw: unknown): DispatchTarget[] | null {
   const list = Array.isArray(raw)
@@ -53,7 +58,25 @@ function sanitizeTargetList(raw: unknown): DispatchTarget[] | null {
   return targets;
 }
 
-async function fetchTargetsFromWebhook(targetsUrl: string, targetsToken?: string): Promise<TargetsResponse> {
+/** Where a pin sits, as fractions of its picture. */
+function placeOnPicture(pin: PinRecord, capture: CaptureRecord): BoundingBox | undefined {
+  if (pin.source === 'desktop') {
+    if (pin.bounds) return pin.bounds;
+    return pin.x === undefined || pin.y === undefined ? undefined : { x: pin.x, y: pin.y, width: 0, height: 0 };
+  }
+  const box = pin.element?.boundingBox;
+  const { width, height } = capture.viewport ?? pin.viewport;
+  if (!box || !width || !height) return undefined;
+  // The box was measured where the page was scrolled to for the pin, and the picture may be from further along.
+  const x = box.x + (pin.scrollX ?? 0) - (capture.scrollX ?? pin.scrollX ?? 0);
+  const y = box.y + (pin.scrollY ?? 0) - (capture.scrollY ?? pin.scrollY ?? 0);
+  return { x: x / width, y: y / height, width: box.width / width, height: box.height / height };
+}
+
+async function fetchTargetsFromWebhook(
+  targetsUrl: string,
+  targetsToken?: string,
+): Promise<TargetsResponse & { wantsPictures?: boolean }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TARGETS_FETCH_TIMEOUT_MS);
 
@@ -90,7 +113,8 @@ async function fetchTargetsFromWebhook(targetsUrl: string, targetsToken?: string
       };
     }
 
-    return { enabled: true, targets };
+    const accepts = (parsed as { accepts?: unknown }).accepts;
+    return { enabled: true, targets, wantsPictures: Array.isArray(accepts) && accepts.includes('pictures') };
   } catch (err: unknown) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
     return {
@@ -107,13 +131,33 @@ async function fetchTargetsFromWebhook(targetsUrl: string, targetsToken?: string
   }
 }
 
+interface DispatchResult {
+  dispatched: boolean;
+  targetName?: string;
+  dispatchError?: string;
+  dispatchReason?: string;
+}
+
+/** A webhook's own words for the person, from `{ "error": "..." }`. */
+function reasonIn(text: string): string | undefined {
+  try {
+    const { error } = JSON.parse(text) as { error?: unknown };
+    return typeof error === 'string' && error.trim() ? error.trim().slice(0, 120) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function dispatchBatchToWebhook(
   targetsUrl: string,
   targetsToken: string | undefined,
   payload: DispatchWebhookPayload,
-): Promise<{ dispatched: boolean; targetName?: string; dispatchError?: string }> {
+): Promise<DispatchResult> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DISPATCH_POST_TIMEOUT_MS);
+  const timer = setTimeout(
+    () => controller.abort(),
+    payload.pictures ? DISPATCH_PICTURES_TIMEOUT_MS : DISPATCH_POST_TIMEOUT_MS,
+  );
 
   try {
     const headers: Record<string, string> = {
@@ -133,6 +177,10 @@ async function dispatchBatchToWebhook(
 
     if (!res.ok) {
       const text = await res.text().catch(() => '');
+      const reason = reasonIn(text);
+      if (reason) {
+        return { dispatched: false, dispatchError: `Dispatch webhook returned HTTP ${res.status}`, dispatchReason: reason };
+      }
       const detail = text.trim().slice(0, 120);
       return {
         dispatched: false,
@@ -360,6 +408,8 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
   const pairing = options.pairing ?? new PairingManager();
   const targetsUrl = options.targetsUrl?.trim() ? options.targetsUrl.trim().replace(/\/+$/, '') : undefined;
   const targetsToken = options.targetsToken?.trim() || undefined;
+  // Unknown until the webhook has listed its targets.
+  let webhookWantsPictures: boolean | undefined;
   const activeTransports = new Set<StreamableHTTPServerTransport>();
   const hands = new HandsHub(store.paths.baseDir);
   // Hands answers only this machine unless the user allows paired devices.
@@ -811,7 +861,8 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
           sendJson(res, 200, { enabled: false, targets: [] } satisfies TargetsResponse, origin);
           return;
         }
-        const targetsResponse = await fetchTargetsFromWebhook(targetsUrl, targetsToken);
+        const { wantsPictures, ...targetsResponse } = await fetchTargetsFromWebhook(targetsUrl, targetsToken);
+        webhookWantsPictures = wantsPictures ?? webhookWantsPictures;
         sendJson(res, 200, targetsResponse, origin);
         return;
       }
@@ -924,8 +975,10 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
         const requestedTargetId =
           typeof body?.targetId === 'string' && body.targetId.trim() ? body.targetId.trim() : undefined;
 
-        let dispatchResult: { dispatched: boolean; targetName?: string; dispatchError?: string } | undefined;
+        let dispatchResult: DispatchResult | undefined;
         if (requestedTargetId && targetsUrl) {
+          webhookWantsPictures ??= (await fetchTargetsFromWebhook(targetsUrl, targetsToken)).wantsPictures;
+          const captures = webhookWantsPictures ? result.captures : undefined;
           const dispatchPayload: DispatchWebhookPayload = {
             batchId: result.batchId,
             targetId: requestedTargetId,
@@ -933,13 +986,24 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
             url: result.batch.url,
             origin: result.origin,
             title: result.batch.title,
+            createdAt: result.batch.createdAt,
+            ...(result.batch.batchNote ? { note: result.batch.batchNote } : {}),
             pinCount: result.pins.length,
-            pins: result.pins.map((p) => ({
-              number: p.number,
-              note: p.note,
-              selector: p.element?.selector,
-              ...(p.element?.componentName ? { componentName: p.element.componentName } : {}),
-            })),
+            ...(captures
+              ? { pictures: captures.map((c) => `data:${c.mimeType};base64,${store.readCaptureBase64(c) ?? ''}`) }
+              : {}),
+            pins: result.pins.map((p) => {
+              const picture = captures?.findIndex((c) => c.pinNumbers?.includes(p.number)) ?? -1;
+              const place = captures?.[picture] && placeOnPicture(p, captures[picture]);
+              return {
+                number: p.number,
+                note: p.note,
+                selector: p.element?.selector,
+                ...(p.element?.componentName ? { componentName: p.element.componentName } : {}),
+                ...(picture >= 0 ? { picture } : {}),
+                ...(place ? { place } : {}),
+              };
+            }),
           };
           dispatchResult = await dispatchBatchToWebhook(targetsUrl, targetsToken, dispatchPayload);
         }
@@ -967,6 +1031,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
                   dispatched: dispatchResult.dispatched,
                   ...(resolvedTargetName ? { targetName: resolvedTargetName } : {}),
                   ...(dispatchResult.dispatchError ? { dispatchError: dispatchResult.dispatchError } : {}),
+                  ...(dispatchResult.dispatchReason ? { dispatchReason: dispatchResult.dispatchReason } : {}),
                 }
               : {}),
           },

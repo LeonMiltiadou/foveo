@@ -1774,14 +1774,13 @@ class FoveoOverlay {
       this.targetMenuEl.appendChild(notice);
     }
 
-    this.targetMenuEl.appendChild(
-      createOption({
-        id: null,
-        title: 'Local inbox',
-        subtitle: 'Copies a short prompt for any agent',
-        selected: this.selectedTargetId === null,
-      }),
-    );
+    const local = createOption({
+      id: null,
+      title: 'Local inbox',
+      subtitle: 'Copies a short prompt for any agent',
+      selected: this.selectedTargetId === null,
+    });
+    this.targetMenuEl.appendChild(local);
 
     if (this.targets.length > 0) {
       const divider = document.createElement('div');
@@ -1799,6 +1798,8 @@ class FoveoOverlay {
           }),
         );
       }
+      // Whoever sends to a target finds the targets first.
+      if (activeTarget) this.targetMenuEl.append(divider, local);
     } else if (!missing) {
       const empty = document.createElement('div');
       empty.className = 'fvo-target-empty';
@@ -2043,7 +2044,9 @@ class FoveoOverlay {
           const targetLabel = response.targetName || selectedTarget?.name || 'target';
           this.showToast(`Sent ${batchId} → ${targetLabel}`);
         } else if (response.dispatched === false) {
-          this.showToast(copied ? `Saved ${batchId} · Target failed · Copied` : `Saved ${batchId} · Target failed`, 'warn');
+          // The target's own reason, when it gives one, says what to do next.
+          const why = response.dispatchReason ?? 'Target failed';
+          this.showToast(`Saved ${batchId} · ${why}${copied ? ' · Copied' : ''}`, 'warn');
         } else {
           this.showToast(copied ? `Sent ${batchId} · Prompt copied` : `Sent ${batchId} · Ask your agent`);
         }

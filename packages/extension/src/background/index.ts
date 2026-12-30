@@ -18,6 +18,8 @@ const SAMPLE_PASSED_KEY = 'foveoSamplePassed';
 // Generous enough for a Tailscale link still waking up with the Mac, short enough that the popup never hangs.
 const HEALTH_TIMEOUT_MS = 4000;
 const ORIGIN_TARGET_KEY_PREFIX = 'foveoOriginTarget:';
+/** The last target picked on any site, for a site with no pick of its own. */
+const LAST_TARGET_KEY = 'foveoLastTarget';
 
 async function loadSamplePassed(): Promise<Record<string, number>> {
   const result = await chrome.storage.local.get(SAMPLE_PASSED_KEY);
@@ -176,19 +178,17 @@ async function getActiveTab(): Promise<chrome.tabs.Tab | null> {
 async function loadOriginTarget(origin: string): Promise<string | null> {
   if (!origin) return null;
   const key = `${ORIGIN_TARGET_KEY_PREFIX}${origin}`;
-  const result = await chrome.storage.local.get(key);
-  const val = result[key];
+  const result = await chrome.storage.local.get([key, LAST_TARGET_KEY]);
+  // Empty is the local inbox, picked for this site.
+  const val = result[key] ?? result[LAST_TARGET_KEY];
   return typeof val === 'string' && val.trim() ? val.trim() : null;
 }
 
 async function saveOriginTarget(origin: string, targetId: string | null): Promise<void> {
   if (!origin) return;
   const key = `${ORIGIN_TARGET_KEY_PREFIX}${origin}`;
-  if (targetId && targetId.trim()) {
-    await chrome.storage.local.set({ [key]: targetId.trim() });
-  } else {
-    await chrome.storage.local.remove(key);
-  }
+  const picked = targetId?.trim() ?? '';
+  await chrome.storage.local.set({ [key]: picked, ...(picked ? { [LAST_TARGET_KEY]: picked } : {}) });
 }
 
 async function fetchBridgeTargets(): Promise<BridgeTargetsResult> {
@@ -297,6 +297,7 @@ async function handleSendPins(payload: SendPinsPayload): Promise<SendPinsResult>
     dispatched?: boolean;
     targetName?: string;
     dispatchError?: string;
+    dispatchReason?: string;
   };
   return {
     ok: Boolean(json.ok),
@@ -310,6 +311,7 @@ async function handleSendPins(payload: SendPinsPayload): Promise<SendPinsResult>
     dispatched: json.dispatched,
     targetName: json.targetName,
     dispatchError: json.dispatchError,
+    dispatchReason: json.dispatchReason,
   };
 }
 

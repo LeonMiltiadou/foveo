@@ -135,6 +135,7 @@ export interface SendPinsResult {
   dispatched?: boolean;
   targetName?: string;
   dispatchError?: string;
+  dispatchReason?: string;
   error?: string;
 }
 
