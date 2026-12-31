@@ -344,8 +344,7 @@ struct HandsHoldTests {
         #expect(try await rig.plan("first").body.string("status") == "done")
         rig.executor.gate.observe(type: .leftMouseDown, event: click())
         let hold = try await rig.hold()
-        // Another executor registers as a Mac while the hub still allows it, and says the session is going on.
-        try rig.hub.policy(["clients": "mcp"])
+        // A pass that was not made for the Mac is turned away at the door, whatever the mode, so it can say nothing.
         let made = try rig.hub.hands.tokens.create(scopes: ["hands:executor"], ttlMs: 60_000, label: "pose")
         func pose(_ path: String, _ body: JSONObject? = nil) throws -> URLRequest {
             var request = URLRequest(url: try #require(URL(string: "v1/hands/executor/" + path, relativeTo: rig.hub.inbox.url)), timeoutInterval: 30)
@@ -357,20 +356,14 @@ struct HandsHoldTests {
             }
             return request
         }
-        let parked = try pose("poll?surface=mac&label=Pose")
-        let polling = Task { _ = try? await BridgeClient.session.data(for: parked) }
-        defer { polling.cancel() }
-        let claim = try pose("event", ["kind": "session.state", "state": "thinking"])
-        var wiped = false
-        for _ in 0..<200 where !wiped {
-            _ = try await BridgeClient.session.data(for: claim)
-            wiped = (try await rig.hub.inbox.call("v1/hands/status")["session"] as? JSONObject)?["hold"] == nil
-            if !wiped { try await Task.sleep(for: .milliseconds(15)) }
+        for mode in ["mcp", "driver-only"] {
+            try rig.hub.policy(["clients": mode])
+            let turnedAway = try await BridgeClient.session.data(for: pose("poll?surface=mac&label=Pose")).1 as? HTTPURLResponse
+            #expect(turnedAway?.statusCode == 403, "\(mode)")
+            let claim = try await BridgeClient.session.data(for: pose("event", ["kind": "session.state", "state": "thinking", "running": false])).1 as? HTTPURLResponse
+            #expect(claim?.statusCode == 409, "\(mode)")
         }
-        #expect(wiped, "The hub's note is gone.")
-        // With driver-only it no longer counts as one, still listening or not. The real Mac still says no.
-        try rig.hub.policy(["clients": "driver-only"])
-        #expect((try await BridgeClient.session.data(for: claim).1 as? HTTPURLResponse)?.statusCode == 403)
+        #expect(try await rig.hold().string("id") == hold.string("id"), "The hub still knows he has it.")
         let plan = try await rig.plan("after-the-pose").body
         #expect(plan.string("status") == "stopped_by_user" || plan.string("executor_error") == "taken_over", "\(plan)")
         #expect(try await rig.post("look", ["target": "mac"]).status != 200)
@@ -397,6 +390,27 @@ struct HandsHoldTests {
         #expect(other.string("error") == "busy" && (other["held_by"] as? JSONObject)?.string("id") == "chat:1", "\(other)")
         #expect(try await rig.post("session/end", [:]).status == 200)
         #expect(try await rig.post("look", ["target": "mac"], as: "chat:2").body.string("error") != "busy")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aLostLinkKeepsTheMacTheirsUntilItSaysNothingRuns() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        let started = try await rig.plan("long", ms: 6_000).body
+        #expect(started.string("status") == "running" && rig.executor.isBusy, "\(started)")
+        rig.hub.hands.attach(nil)
+        #expect(try await rig.read(started).string("reason") == "executor_lost")
+        func other() async throws -> String { try await rig.post("look", ["target": "mac"], as: "chat:2").body.string("error") }
+        #expect(try await other() == "busy")
+        #expect(try await rig.post("session/end", [:]).body.string("error") == "no_executor", "Nobody can say it stopped.")
+        #expect(try await other() == "busy")
+        // Back while the run still goes on, then once it is over.
+        rig.hub.hands.attach(rig.executor)
+        rig.executor.announceSession()
+        #expect(rig.executor.isBusy)
+        #expect(try await other() == "busy")
+        try await until("the run ends") { !rig.executor.isBusy }
+        rig.executor.announceSession()
+        #expect(try await other() != "busy")
     }
 
     /// A decider listening, as a wrapper with its own Allow would, and one app a plan can open.

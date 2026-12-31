@@ -1174,6 +1174,7 @@
         "state": { "$ref": "#/$defs/SessionState" },
         "handback": { "type": "string", "enum": ["secure_input", "secure_field", "taken_over"], "description": "Why a paused session is handing control back to the person" },
         "hold": { "$ref": "#/$defs/Hold" },
+        "running": { "type": "boolean", "description": "session.state: whether a plan still runs on the Mac" },
         "started_at": { "type": "string", "maxLength": 40 },
         "agent_windows": { "type": "integer", "minimum": 0 },
         "opened_windows": { "type": "array", "items": { "$ref": "#/$defs/OpenedWindow" }, "maxItems": 100 },

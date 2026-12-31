@@ -364,8 +364,6 @@ interface Executor {
   id: string;
   label: string;
   surface: Surface;
-  /** Its token was made for this surface. */
-  bound: boolean;
   connected: boolean;
   lastSeen: number;
   queue: ExecutorCommand[];
@@ -495,6 +493,10 @@ export class HandsHub {
   private agent?: string;
   /** With driver-only: whose the Mac is, from its first move until the session ends. */
   private owner?: Caller;
+  /** The owner's last run ended without the Mac's word. It stays theirs until the Mac says nothing runs. */
+  private unsure = false;
+  /** When a Foveo for Mac from before tokens were made for one surface last tried to connect. */
+  private oldMacAt = 0;
 
   constructor(private readonly baseDir: string) {
     this.paths = handsPaths(baseDir);
@@ -625,8 +627,6 @@ export class HandsHub {
     if (this.active && !enabled) this.stop(this.active.plan_id, { action: 'stop' });
     const now = Date.now();
     for (const ex of this.executors.values()) {
-      // Connected as the Mac before driver-only was turned on.
-      if (!this.speaksFor(ex.surface, ex.bound)) this.forget([ex.key.split(':')[0]]);
       if (ex.parked || now - ex.lastSeen < EXECUTOR_STALE_MS) continue;
       if (ex.connected) this.disconnect(ex);
       // Gone for good: whatever it was doing ends as an error, never replayed.
@@ -690,7 +690,7 @@ export class HandsHub {
     if (surface === 'browser' && this.policy().clients === 'driver-only') throw new HandsError(403, 'browser_unavailable', 'Hands cannot use Chrome tabs in this setup yet. Do not try again: use another tool for web pages.');
     let best: Executor | undefined;
     for (const ex of this.executors.values()) {
-      if (!ex.connected || ex.surface !== surface || !this.speaksFor(surface, ex.bound)) continue;
+      if (!ex.connected || ex.surface !== surface) continue;
       if (target && target !== 'mac' && !ex.targets.some((t) => t.id === target)) continue;
       if (!best || ex.lastSeen > best.lastSeen) best = ex;
     }
@@ -699,15 +699,10 @@ export class HandsHub {
     }
     if (!best) {
       throw new HandsError(503, 'no_executor', surface === 'mac'
-        ? 'No mac executor is connected. Turn on Hands in Foveo for Mac (Hands in the sidebar) and grant Accessibility.'
+        ? `No mac executor is connected. ${this.macMissing()}`
         : 'No browser executor is connected. Turn Hands on in Foveo for Chrome.');
     }
     return best;
-  }
-
-  /** With driver-only the Mac is only ever Foveo for Mac, by a token made for it: nothing else can say the person gave it back. */
-  private speaksFor(surface: Surface, bound: boolean): boolean {
-    return bound || surface !== 'mac' || this.policy().clients !== 'driver-only';
   }
 
   /** While Hands is off an executor may only collect the stop or decision for the plan it is running. */
@@ -724,7 +719,6 @@ export class HandsHub {
   }
 
   private deliver(ex: Executor, command: ExecutorCommand, front = false): void {
-    if (command.kind !== 'stop' && !this.speaksFor(ex.surface, ex.bound)) return;
     if (ex.parked) {
       const parked = ex.parked;
       ex.parked = undefined;
@@ -749,9 +743,10 @@ export class HandsHub {
   }
 
   async poll(principal: Principal, surface: Surface, label: string, res: http.ServerResponse): Promise<ExecutorCommand | null> {
-    const bound = principal.surface === surface;
-    if ((principal.surface && !bound) || !this.speaksFor(surface, bound)) {
-      throw new HandsError(403, 'wrong_surface', `This token was not made for ${surface}. Create one with "surface": "${surface}".`);
+    // Only a token made for the Mac connects as the Mac: nothing else can say what it does, or that the person gave it back.
+    if (principal.surface ? principal.surface !== surface : surface === 'mac') {
+      if (!principal.surface) this.oldMacAt = Date.now();
+      throw new HandsError(403, 'wrong_surface', `This token was not made for ${surface}. ${surface === 'mac' ? 'Update Foveo on this Mac, or create' : 'Create'} one with "surface": "${surface}".`);
     }
     const key = `${principal.id}:${surface}`;
     let ex = this.executors.get(key);
@@ -760,7 +755,7 @@ export class HandsHub {
         for (const [k, e] of this.executors) if (!e.connected) this.executors.delete(k);
         if (this.executors.size >= MAX_EXECUTORS) throw new HandsError(503, 'too_many_executors');
       }
-      ex = { key, id: newId('x'), label, surface, bound, connected: false, lastSeen: Date.now(), queue: [], targets: [] };
+      ex = { key, id: newId('x'), label, surface, connected: false, lastSeen: Date.now(), queue: [], targets: [] };
       this.executors.set(key, ex);
     }
     ex.lastSeen = Date.now();
@@ -798,8 +793,7 @@ export class HandsHub {
   result(principal: Principal, body: unknown): void {
     const input = parseOrThrow(ExecutorResultSchema, body);
     const pending = this.pending.get(input.command_id);
-    const ex = this.executors.get(pending?.executor ?? '');
-    if (!pending || !pending.executor.startsWith(`${principal.id}:`) || (ex && !this.speaksFor(ex.surface, ex.bound))) throw new HandsError(404, 'unknown_command');
+    if (!pending || !pending.executor.startsWith(`${principal.id}:`)) throw new HandsError(404, 'unknown_command');
     clearTimeout(pending.timer);
     this.pending.delete(input.command_id);
     if (!input.ok) {
@@ -821,7 +815,6 @@ export class HandsHub {
     const input = parseOrThrow(ExecutorEventSchema, body);
     const ex = [...this.executors.values()].find((e) => e.key.startsWith(`${principal.id}:`) && e.connected);
     if (!ex) throw new HandsError(409, 'not_polling', 'Poll before posting events.');
-    if (!this.speaksFor(ex.surface, ex.bound)) throw new HandsError(403, 'not_the_mac', 'This token was not made for the Mac.');
     if (input.kind === 'targets') {
       ex.targets = input.targets ?? [];
       return;
@@ -835,6 +828,8 @@ export class HandsHub {
           this.lastProof = undefined;
           this.owner = undefined;
           this.revisionScope = newId('scope');
+        } else if (this.unsure && input.running === false && input.handback !== 'taken_over') {
+          this.owner = undefined;
         }
         this.session = {
           state: input.state,
@@ -999,8 +994,14 @@ export class HandsHub {
     plan.quiet.unref?.();
   }
 
+  private macMissing(): string {
+    return Date.now() - this.oldMacAt < 30_000
+      ? 'The Foveo on this Mac is too old for Hands here. Update Foveo on the Mac. Pins and screenshots still work.'
+      : 'Turn on Hands in Foveo for Mac (Hands in the sidebar) and grant Accessibility.';
+  }
+
   private macExecutors(): Executor[] {
-    return [...this.executors.values()].filter((ex) => ex.connected && ex.surface === 'mac' && this.speaksFor('mac', ex.bound));
+    return [...this.executors.values()].filter((ex) => ex.connected && ex.surface === 'mac');
   }
 
   /**
@@ -1059,6 +1060,7 @@ export class HandsHub {
     if (this.active?.status === 'paused_by_user' || this.isSessionPausedByUser()) throw paused;
     this.admitCaller(who);
     if (this.active || this.endingSession) throw new HandsError(409, 'busy', 'A plan is still active. Wait for it to finish.');
+    if (this.owner && this.unsure && !this.macExecutors().length) throw new HandsError(503, 'no_executor', 'The Mac has not said its last run stopped. Try again once it is connected.');
     this.revisionScope = newId('scope');
     this.endingSession = true;
     try {
@@ -1131,7 +1133,7 @@ export class HandsHub {
     }));
     const browser = executors.filter((e) => e.surface === 'browser' && e.connected).length;
     const mac = this.macExecutors().length;
-    const inventory = [...this.executors.values()].filter((e) => e.connected && this.speaksFor(e.surface, e.bound)).flatMap((e) => e.targets);
+    const inventory = [...this.executors.values()].filter((e) => e.connected).flatMap((e) => e.targets);
     const browserTabs = inventory.filter((t) => t.surface === 'browser');
     const hiddenBrowserTabs = browserTabs.filter((t) => t.active !== true).length;
     const windows = inventory.filter((t) => t.surface === 'mac');
@@ -1158,7 +1160,7 @@ export class HandsHub {
             tucked: managed.filter((t) => t.parked).length,
             other_space: managed.filter((t) => t.parked === 'space').length,
           } } : {}),
-          ...(mac === 0 ? { reason: 'Turn on Hands in Foveo for Mac (Hands in the sidebar) and grant Accessibility.' } : {}),
+          ...(mac === 0 ? { reason: this.macMissing() } : {}),
         },
       },
       executors,
@@ -1516,9 +1518,10 @@ export class HandsHub {
         else if (!ask.length) ask = everyStep;
       }
       const ex = this.executors.get(plan.executor ?? '');
-      if (!ex?.connected || !this.speaksFor(ex.surface, ex.bound)) return this.finish(plan, 'error', 'executor_lost');
+      if (!ex?.connected) return this.finish(plan, 'error', 'executor_lost');
       before = this.owner;
       this.owner = plan.caller;
+      this.unsure = false;
       this.setStatus(plan, 'running');
       this.emit('plan.started', { plan_id: plan.plan_id, plan_hash: plan.plan_hash, origin: plan.binding?.origin });
       const result = await this.send(ex, {
@@ -1559,9 +1562,9 @@ export class HandsHub {
     } catch (error) {
       // A restart or a lost executor kills the plan. A step already started stays unknown, never replayed.
       const code = error instanceof HandsError ? error.code : 'executor_error';
-      // The Mac never took it up, so it is whose it was. Without its word that it stopped, a first step may still come.
-      if (this.owner === plan.caller && plan.steps.every((step) => step.status === 'not_run') &&
-          !['stop_unconfirmed', 'executor_timeout'].includes(code)) this.owner = before;
+      // Refused by the Mac before any step, it is whose it was. Any other end leaves a doubt, which the Mac itself settles.
+      const refused = error instanceof HandsError && code === 'executor_error' && plan.steps.every((step) => step.status === 'not_run');
+      if (this.owner === plan.caller) [this.owner, this.unsure] = [refused ? before : this.owner, !refused];
       this.finish(plan, plan.stopping === 'stop' ? 'stopped' : 'error', code);
     }
   }

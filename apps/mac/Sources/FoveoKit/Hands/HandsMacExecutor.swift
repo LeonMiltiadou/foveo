@@ -485,6 +485,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         let hold = stateLock.withLock { self.hold?.saved.json }
         if event.string("state") == "ended", event.string("by") == "agent" { return }
         var update = event
+        update["running"] = isBusy
         if personBusy { update["person_busy"] = true }
         if let hold, event.string("state") == "paused" { update["hold"] = hold }
         if !["ended", "off"].contains(event.string("state")) {

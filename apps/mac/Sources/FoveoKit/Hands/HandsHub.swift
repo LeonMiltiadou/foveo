@@ -38,6 +38,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     private var agent: String?
     /// With driver-only: whose the Mac is, from its first move until the session ends.
     private var owner: Caller?
+    /// The owner's last run ended without the Mac's word. It stays theirs until the Mac says nothing runs.
+    private var unsure = false
 
     /// After the person ends a session in the bar (or turns Hands off), new work waits this long for them.
     static let sessionCooldown: TimeInterval = 120
@@ -197,8 +199,6 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let id: String
         var label: String
         let surface: String
-        /// Its token was made for this surface, or it is this app.
-        let bound: Bool
         var connected = false
         var lastSeen = Date()
         var queue = [JSONObject]()
@@ -210,12 +210,11 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         /// The in-process Mac executor: commands go straight to it, never over HTTP.
         var local: HandsLocalExecutor?
 
-        init(key: String, id: String, label: String, surface: String, bound: Bool) {
+        init(key: String, id: String, label: String, surface: String) {
             self.key = key
             self.id = id
             self.label = label
             self.surface = surface
-            self.bound = bound
         }
 
         var liveTargets: [JSONObject] { local?.targets() ?? targets }
@@ -388,8 +387,6 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if let active, !enabled { _ = try? stop(active.planId, ["action": "stop"]) }
         let now = Date()
         for ex in executors.values {
-            // Connected as the Mac before driver-only was turned on.
-            if !speaksFor(ex.surface, ex.bound) { forget(executorsOf: [String(ex.key.prefix { $0 != ":" })]) }
             if ex.local != nil || ex.parked != nil || now.timeIntervalSince(ex.lastSeen) * 1000 < Double(Self.executorStaleMs) { continue }
             if ex.connected { disconnect(ex) }
             for (id, item) in pending where item.executor == ex.key {
@@ -434,7 +431,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             throw HandsError(403, "browser_unavailable", "Hands cannot use Chrome tabs in this setup yet. Do not try again: use another tool for web pages.")
         }
         var best: Executor?
-        for ex in executors.values where ex.connected && ex.surface == surface && speaksFor(surface, ex.bound) {
+        for ex in executors.values where ex.connected && ex.surface == surface {
             if let target, target != "mac" {
                 let hasTarget = ex.local?.ownsTarget(target) ?? ex.liveTargets.contains(where: { $0.string("id") == target })
                 if !hasTarget { continue }
@@ -451,9 +448,6 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
         return best
     }
-
-    /// With driver-only the Mac is only ever Foveo for Mac, by a token made for it: nothing else can say the person gave it back.
-    private func speaksFor(_ surface: String, _ bound: Bool) -> Bool { bound || surface != "mac" || !driverOnly }
 
     /// Drops the executors of tokens just replaced: a parked poll ends now, and pending commands fail.
     func forget(executorsOf tokenIds: [String]) {
@@ -483,7 +477,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         sync {
             let key = "local:mac"
             if let local {
-                let ex = executors[key] ?? Executor(key: key, id: Self.newId("x"), label: local.label, surface: "mac", bound: true)
+                let ex = executors[key] ?? Executor(key: key, id: Self.newId("x"), label: local.label, surface: "mac")
                 ex.local = local
                 ex.lastSeen = Date()
                 if executors[key] == nil { executors[key] = ex; executorOrder.append(key) }
@@ -516,7 +510,6 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     }
 
     private func deliver(_ ex: Executor, _ command: JSONObject, front: Bool = false) {
-        guard command.string("kind") == "stop" || speaksFor(ex.surface, ex.bound) else { return }
         if let local = ex.local {
             local.receive(command)
             return
@@ -542,9 +535,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     /// One long poll. `answer` gets a command, or nil when the park ended with nothing to do.
     func poll(_ principal: HubPrincipal, surface: String, label: String, answer: @escaping (JSONObject?) -> Void) throws -> (Executor, UUID?) {
-        let bound = principal.surface == surface
-        guard bound || principal.surface == nil, speaksFor(surface, bound) else {
-            throw HandsError(403, "wrong_surface", "This token was not made for \(surface). Create one with \"surface\": \"\(surface)\".")
+        // Only a token made for the Mac connects as the Mac: nothing else can say what it does, or that the person gave it back.
+        guard principal.surface == surface || (principal.surface == nil && surface != "mac") else {
+            let fix = surface == "mac" ? "Update Foveo on this Mac, or create" : "Create"
+            throw HandsError(403, "wrong_surface", "This token was not made for \(surface). \(fix) one with \"surface\": \"\(surface)\".")
         }
         let key = "\(principal.id):\(surface)"
         var ex = executors[key]
@@ -553,7 +547,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 for (k, e) in executors where !e.connected && e.local == nil { executors[k] = nil; executorOrder.removeAll { $0 == k } }
                 if executors.count >= maxExecutors { throw HandsError(503, "too_many_executors") }
             }
-            let made = Executor(key: key, id: Self.newId("x"), label: label, surface: surface, bound: bound)
+            let made = Executor(key: key, id: Self.newId("x"), label: label, surface: surface)
             executors[key] = made
             executorOrder.append(key)
             ex = made
@@ -600,8 +594,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     private func result(executorPrefix: String, _ input: JSONObject) throws {
         let id = input.string("command_id")
-        guard let item = pending[id], item.executor.hasPrefix(executorPrefix),
-              executors[item.executor].map({ speaksFor($0.surface, $0.bound) }) ?? true else { throw HandsError(404, "unknown_command") }
+        guard let item = pending[id], item.executor.hasPrefix(executorPrefix) else { throw HandsError(404, "unknown_command") }
         item.timer?.cancel()
         pending[id] = nil
         guard input["ok"] as? Bool == true else {
@@ -629,7 +622,6 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     }
 
     private func event(from ex: Executor, _ input: JSONObject) throws {
-        guard speaksFor(ex.surface, ex.bound) else { throw HandsError(403, "not_the_mac", "This token was not made for the Mac.") }
         let kind = input.string("kind")
         if kind == "targets" {
             ex.targets = input["targets"] as? [JSONObject] ?? []
@@ -644,6 +636,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     lastProof = nil
                     owner = nil
                     revisionScope = UUID().uuidString
+                } else if unsure, input["running"] as? Bool == false, input.string("handback") != "taken_over" {
+                    owner = nil
                 }
                 var now: JSONObject = ["state": state]
                 if let handback = input["handback"] as? String { now["handback"] = handback }
@@ -819,7 +813,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     }
 
     private var macExecutors: [Executor] {
-        executorOrder.compactMap { executors[$0] }.filter { $0.connected && $0.surface == "mac" && speaksFor("mac", $0.bound) }
+        executorOrder.compactMap { executors[$0] }.filter { $0.connected && $0.surface == "mac" }
     }
 
     private func withAgent(_ command: JSONObject, _ ex: Executor) -> JSONObject {
@@ -891,6 +885,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         do { try admitCaller(caller, agent: agent) } catch { return done(.failure(error as! HandsError)) }
         guard active == nil, !endingSession else {
             return done(.failure(HandsError(409, "busy", "A plan is still active. Wait for it to finish.")))
+        }
+        guard owner == nil || !unsure || !macExecutors.isEmpty else {
+            return done(.failure(HandsError(503, "no_executor", "The Mac has not said its last run stopped. Try again once it is connected.")))
         }
         revisionScope = UUID().uuidString
         endingSession = true
@@ -1011,7 +1008,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let enabled = current["enabled"] as? Bool ?? false
         let browsers = list.filter { $0.string("surface") == "browser" && $0["connected"] as? Bool == true }.count
         let macs = macExecutors.count
-        let inventory = executorOrder.compactMap { executors[$0] }.filter { $0.connected && speaksFor($0.surface, $0.bound) }.flatMap(\.liveTargets)
+        let inventory = executorOrder.compactMap { executors[$0] }.filter(\.connected).flatMap(\.liveTargets)
         let browserTabs = inventory.filter { $0.string("surface") == "browser" }
         let hiddenBrowserTabs = browserTabs.filter { ($0["active"] as? Bool) != true }.count
         var browserSurface: JSONObject = ["available": enabled && browsers > 0 && !driverOnly, "executors": browsers]
@@ -1515,9 +1512,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if decided != "ask_human" { ask = [] }
             else if ask.isEmpty { ask = everyStep }
         }
-        guard let ex = executors[plan.executor ?? ""], ex.connected, speaksFor(ex.surface, ex.bound) else { return finish(plan, "error", "executor_lost") }
+        guard let ex = executors[plan.executor ?? ""], ex.connected else { return finish(plan, "error", "executor_lost") }
         let before = owner
         owner = plan.caller
+        unsure = false
         setStatus(plan, "running")
         var started: JSONObject = ["plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull()]
         if let origin = plan.binding?["origin"] { started["origin"] = origin }
@@ -1565,9 +1563,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 self.finish(plan, final, final == "unconfirmed" ? "effect_unconfirmed" : run["reason"] as? String)
             case .failure(let error):
                 // A restart or a lost executor kills the plan. A step already started stays unknown, never replayed.
-                // The Mac never took it up, so it is whose it was. Without its word that it stopped, a first step may still come.
-                if self.owner?.id == plan.caller?.id, plan.steps.allSatisfy({ $0.string("status") == "not_run" }),
-                   !["stop_unconfirmed", "executor_timeout"].contains(error.code) { self.owner = before }
+                // Refused by the Mac before any step, it is whose it was. Any other end leaves a doubt, which the Mac itself settles.
+                let refused = error.code == "executor_error" && plan.steps.allSatisfy { $0.string("status") == "not_run" }
+                if self.owner?.id == plan.caller?.id { (self.owner, self.unsure) = (refused ? before : self.owner, !refused) }
                 self.finish(plan, plan.stopping == "stop" ? "stopped" : "error", error.code)
             }
         }

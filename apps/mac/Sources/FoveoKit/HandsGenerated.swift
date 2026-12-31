@@ -1504,6 +1504,7 @@ struct HandsExecutorEvent: Codable, Equatable, Sendable {
     var `state`: HandsSessionState?
     var `handback`: String?
     var `hold`: HandsHold?
+    var `running`: Bool?
     var `startedAt`: String?
     var `agentWindows`: Int?
     var `openedWindows`: [HandsOpenedWindow]?
@@ -1541,6 +1542,7 @@ struct HandsExecutorEvent: Codable, Equatable, Sendable {
         case `state` = "state"
         case `handback` = "handback"
         case `hold` = "hold"
+        case `running` = "running"
         case `startedAt` = "started_at"
         case `agentWindows` = "agent_windows"
         case `openedWindows` = "opened_windows"

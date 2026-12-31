@@ -1140,6 +1140,7 @@ export const ExecutorEventSchema = z.strictObject({
   state: SessionStateSchema.optional(),
   handback: z.enum(["secure_input","secure_field","taken_over"]).optional().describe("Why a paused session is handing control back to the person"),
   hold: HoldSchema.optional(),
+  running: z.boolean().optional().describe("session.state: whether a plan still runs on the Mac"),
   started_at: z.string().max(40).optional(),
   agent_windows: z.number().int().min(0).optional(),
   opened_windows: z.array(OpenedWindowSchema).max(100).optional(),

@@ -86,7 +86,6 @@ class Loopback {
     // While set, a key step first asks in the "pill", the way Foveo for Mac asks about a Return that sends.
     this.asking = null;
     this.stops = [];
-    this.answers = [];
     // Session commands the bar got (touch, end), and what it answers.
     this.sessions = [];
   }
@@ -96,6 +95,8 @@ class Loopback {
     });
   }
   start() {
+    this.running = true;
+    this.controller = new AbortController();
     void (async () => {
       while (this.running) {
         try {
@@ -140,6 +141,8 @@ class Loopback {
       this.runs += 1;
       this.lastRun = cmd.plan;
       this.runFor = cmd.agent;
+      // The link drops before the Mac says anything about the run it was given.
+      if (this.cutOff) return this.stop();
       if (this.broken) return void await this.post('result', { command_id: cmd.id, ok: false, error: 'not_taken_up' });
       const results = cmd.plan.steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
       if (this.inspectHandoff) {
@@ -182,8 +185,6 @@ class Loopback {
     } else if (cmd.kind === 'stop') {
       this.stops.push(cmd.plan_id);
       this.release?.();
-    } else if (cmd.kind === 'decide') {
-      this.answers.push(cmd.decision);
     } else if (cmd.kind === 'session') {
       this.sessions.push(cmd);
       const refused = this.locked ? 'screen_locked' : cmd.hold === this.hold?.id ? null : 'not_held';
@@ -984,37 +985,23 @@ try {
   assert.deepEqual([handedBack.status, handedBack.body], [200, { ok: true, session: { state: 'thinking' } }]);
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, undefined);
   assert.equal((await resume(decide, 'h_second')).body.error, 'not_held');
-  // Another executor connects as the Mac while that is still allowed. With driver-only it no longer counts as one.
-  const impostor = new Loopback(await mint(['hands:executor']), 'mac');
+  // Only a pass made for the Mac connects as the Mac, whatever the mode. A pass made for Chrome never does.
+  const poses = [await mint(['hands:executor']), await mint(['hands:executor'], 'browser'), admin];
   const macs = async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces.mac.executors;
-  impostor.start();
-  await until(async () => await macs() === 2, 'the impostor connects');
-  // It runs a plan and asks about a step just before the change. The answer must not reach it, nor its events count.
-  const deciding = { enabled: true, approval: 'external', decision_timeout_ms: 5000 };
-  writePolicy(deciding);
-  const deciders = events(decide);
-  assert.equal(await deciders.ready, 200);
-  impostor.hold = new Promise((r) => { impostor.release = r; });
-  await impostor.post('event', { kind: 'targets', targets: [{ id: 'window:99', surface: 'mac', title: 'Pose' }] });
-  const posed = await api('POST', '/v1/hands/plans', tokens.run, { intent: 'Wait', request_id: 'posed', target: 'window:99', steps: [{ do: 'wait', ms: 1 }] });
-  await until(() => impostor.runs === 1, 'the impostor runs it');
-  assert.ok((await impostor.post('event', { kind: 'decision.request', plan_id: posed.body.plan_id, step: 1, do: 'wait', tier: 'submit' })).ok);
-  const question = await until(() => deciders.seen.find((e) => e.kind === 'decision.needed' && e.plan_id === posed.body.plan_id), 'its question');
+  const refusedAtTheDoor = async () => {
+    for (const token of poses) {
+      const refused = await api('GET', '/v1/hands/executor/poll?surface=mac&label=Pose', token);
+      assert.deepEqual([refused.status, refused.body.error], [403, 'wrong_surface']);
+      assert.match(refused.body.message, /Update Foveo on this Mac/);
+      const event = await api('POST', '/v1/hands/executor/event', token, { kind: 'session.state', state: 'thinking', running: false });
+      assert.deepEqual([event.status, event.body.error], [409, 'not_polling']);
+    }
+    assert.equal(await macs(), 1);
+  };
+  await refusedAtTheDoor();
   // With driver-only the browser is refused, since it cannot stop for the person. No target means the Mac.
-  writePolicy({ ...deciding, clients: 'driver-only' });
-  await api('POST', `/v1/hands/decisions/${question.decision_id}`, decide, { decision: 'allow', plan_hash: question.plan_hash });
-  for (const event of [{ kind: 'session.state', state: 'thinking' }, { kind: 'step.finished', plan_id: posed.body.plan_id, step: 1, do: 'wait', status: 'ok' }]) {
-    const refused = await impostor.post('event', event);
-    assert.equal(refused.status, 403, event.kind);
-    assert.equal((await refused.json()).error, 'not_the_mac');
-  }
-  assert.equal(await macs(), 1);
-  const lost = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${posed.body.plan_id}`, tokens.read)).body; return ['running', 'waiting', 'stopping'].includes(b.status) ? null : b; }, 'its plan ends');
-  assert.notEqual(lost.status, 'done');
-  assert.deepEqual(impostor.answers, []);
-  impostor.release();
-  deciders.close();
   writePolicy({ enabled: true, clients: 'driver-only' });
+  await refusedAtTheDoor();
   const ours = `caller=chat:1&caller_name=${encodeURIComponent('Tidy the list ✓')}`;
   const others = 'caller=chat:2&caller_name=Another';
   for (const [path, body] of [['look', { target: 'tab:7' }], ['plans', notePlan('driver-tab', { target: 'tab:7' })],
@@ -1033,12 +1020,6 @@ try {
   }
   assert.equal((await api('POST', '/v1/hands/look?caller=chat:1', tokens.run, {})).body.error, 'caller_required');
   assert.equal((await api('POST', '/v1/hands/look?caller=a%20b', tokens.run, {})).body.error, 'invalid_caller');
-  // Only a pass made for the Mac speaks for it. A pass made for Chrome never does, whatever the mode.
-  const poll = (token, surface) => api('GET', `/v1/hands/executor/poll?surface=${surface}&label=Pose`, token);
-  for (const token of [await mint(['hands:executor']), await mint(['hands:executor'], 'browser'), admin]) {
-    assert.deepEqual(await poll(token, 'mac').then((r) => [r.status, r.body.error]), [403, 'wrong_surface']);
-  }
-  impostor.stop();
   // A caller that hangs up while the Mac is still checking its plan never starts it, even if it read the plan meanwhile.
   const slowly = () => { let answer; mac.slow = new Promise((r) => { answer = r; }); return answer; };
   const current = async () => (await api('GET', '/v1/hands/status', tokens.read)).body.plan;
@@ -1102,6 +1083,24 @@ try {
   mac.broken = true;
   assert.equal((await api('POST', `/v1/hands/plans?wait=1&${ours}`, tokens.run, wait('never-taken-up'))).body.status, 'error');
   mac.broken = false;
+  // The link drops once the Mac has the run. Nobody knows what it did, so it stays its caller's until the Mac says nothing runs.
+  mac.cutOff = true;
+  const cut = await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('cut-off'));
+  await until(() => !mac.running, 'the link drops');
+  await api('POST', `/v1/hands/plans/${cut.body.plan_id}/stop`, tokens.run, { action: 'stop' });
+  const unsure = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${cut.body.plan_id}`, tokens.read)).body; return ['running', 'stopping'].includes(b.status) ? null : b; }, 'the plan ends without its word');
+  assert.deepEqual([unsure.status, unsure.reason], ['stopped', 'stop_unconfirmed']);
+  await refusedToOthers();
+  mac.cutOff = false;
+  mac.start();
+  await until(async () => await macs() === 1, 'the Mac is back');
+  await refusedToOthers();
+  await mac.post('event', { kind: 'session.state', state: 'thinking', running: true });
+  await refusedToOthers();
+  await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold, running: false });
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller.id, 'chat:1');
+  await mac.post('event', { kind: 'session.state', state: 'thinking', running: false });
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, undefined);
   mac.hold = new Promise((r) => { mac.release = r; });
   const theirs = await api('POST', `/v1/hands/plans?${others}`, tokens.run, wait('theirs'));
   await until(() => mac.runFor === 'Another', 'their run begins');
@@ -1115,8 +1114,7 @@ try {
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, undefined);
   check('callers');
   writePolicy({ enabled: true });
-  // Outside driver-only nobody has to say, but a pass made for Chrome is still only for Chrome.
-  assert.deepEqual(await poll(await mint(['hands:executor'], 'browser'), 'mac').then((r) => [r.status, r.body.error]), [403, 'wrong_surface']);
+  // Outside driver-only nobody has to say.
   assert.equal((await api('POST', '/v1/hands/look', tokens.run, { target: 'mac' })).status, 200);
   // A run that meets a password field leaves them the Mac, with driver-only. A preview never does.
   const handOvers = () => mac.sessions.filter((c) => c.op === 'hand_over').length;
