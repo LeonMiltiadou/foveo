@@ -650,10 +650,17 @@ async function main(): Promise<void> {
     if (!clientInfo) return;
     sharedFailed = false;
     const client = new Client(clientInfo);
+    const bridge = currentBridge.id;
+    // Every request carries the token, a dropped stream's own reconnect included, so each asks first whether that same bridge still has the port.
+    const toBridge = async (url: string | URL, init?: RequestInit) => {
+      if (!bridge || await probeExistingBridge(BRIDGE_HOST, port, config.token) !== bridge) throw new Error('The Foveo bridge has changed. Try again.');
+      return await fetch(url, init);
+    };
     shared = client
       .connect(
         new StreamableHTTPClientTransport(new URL(localUrl + '/mcp'), {
           requestInit: { headers: { 'X-Foveo-Token': config.token }, redirect: 'error' },
+          fetch: toBridge,
         }),
       )
       .then(() => client);
@@ -760,8 +767,8 @@ async function main(): Promise<void> {
   });
   const handsTools = registerHandsTools(mcpServer, async (name, handsArgs, agent) => {
     if (currentBridge.hands) return await currentBridge.hands.callTool(name, handsArgs, agent);
-    // Plans live in the process that owns the bridge, so a second window forwards to it.
-    if (sharedFailed || !shared) await tryPromoteToOwner();
+    // Plans live in the process that owns the bridge, so a second window forwards to it, by name to the one that has the port now.
+    await tryPromoteToOwner();
     const { hands } = currentBridge as BridgeHandle;
     if (hands) return await hands.callTool(name, handsArgs, agent);
     if (!shared) return { isError: true, content: [{ type: 'text', text: 'Start a Foveo bridge to use Hands.' }] };

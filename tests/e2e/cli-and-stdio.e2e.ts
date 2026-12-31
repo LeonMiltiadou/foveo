@@ -675,6 +675,8 @@ test('a daemon gets its port back from the agent sessions that took it, and they
   const clients: Client[] = [];
   let daemon: ChildProcess | undefined;
   try {
+    fs.mkdirSync(storeDir, { recursive: true });
+    fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
     let stderr = '';
     for (const name of ['first-window', 'second-window', 'third-window']) {
       const transport = new StdioClientTransport({ command: process.execPath, args: [MCP_CLI_PATH, '--port', String(port)], env, stderr: 'pipe' });
@@ -695,6 +697,15 @@ test('a daemon gets its port back from the agent sessions that took it, and they
     await expect.poll(() => said, { timeout: 12_000 }).toContain('Daemon listening');
     expect(stderr).toContain('to a Foveo daemon');
 
+    // The daemon knows a session by name from its first Hands call on, not only once it next looks at the port.
+    const { token } = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')) as { token: string };
+    const known = async () => {
+      const health = await (await fetch(`http://127.0.0.1:${port}/health`, { headers: { 'X-Foveo-Token': token } })).json() as { connectedClients: { name: string }[] };
+      return health.connectedClients.map(({ name }) => name).sort();
+    };
+    expect((await clients[2].callTool({ name: 'hands_status', arguments: {} })).isError).toBeFalsy();
+    expect(await known()).toContain('third-window');
+
     // The sessions keep their tools, those that go through the bridge included, and leave the daemon its port.
     for (const client of clients) {
       expect((await client.callTool({ name: 'get_pins', arguments: {} })).isError).toBeFalsy();
@@ -702,11 +713,7 @@ test('a daemon gets its port back from the agent sessions that took it, and they
     }
 
     // The daemon knows every one of them by name, not only the one that had the port.
-    const { token } = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')) as { token: string };
-    await expect.poll(async () => {
-      const health = await (await fetch(`http://127.0.0.1:${port}/health`, { headers: { 'X-Foveo-Token': token } })).json() as { connectedClients: { name: string }[] };
-      return health.connectedClients.map(({ name }) => name).sort();
-    }, { timeout: 8_000 }).toEqual(['first-window', 'second-window', 'third-window']);
+    await expect.poll(known, { timeout: 8_000 }).toEqual(['first-window', 'second-window', 'third-window']);
 
     // One daemon never takes the port from another.
     said = '';
@@ -826,6 +833,47 @@ test('a daemon takes a port whose holder closes before saying who it is', async 
     expect(said).toContain('Daemon listening');
   } finally {
     leaving.close();
+    daemon?.kill();
+    removeDirSafe(temp);
+  }
+});
+
+test('an agent session never shows its token to a stranger that takes the port from its daemon', async () => {
+  const temp = makeTempDir('fvo-replaced-');
+  const storeDir = path.join(temp, 'store');
+  const port = await getFreePort();
+  const env = { ...process.env, FOVEO_DIR: storeDir, FOVEO_PORT: String(port) };
+  const heard: string[] = [];
+  const stranger = http.createServer((req, res) => {
+    heard.push(JSON.stringify([req.url, req.headers]));
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ ok: true, service: 'foveo', proof: 'no' }));
+  });
+  const client = new Client({ name: 'left-window', version: '1.0.0' });
+  let daemon: ChildProcess | undefined;
+  try {
+    fs.mkdirSync(storeDir, { recursive: true });
+    fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
+    let said = '';
+    daemon = spawn(process.execPath, [MCP_CLI_PATH, '--daemon', '--port', String(port)], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    daemon.stderr!.on('data', (chunk: Buffer) => { said += chunk.toString(); });
+    await expect.poll(() => said, { timeout: 12_000 }).toContain('Daemon listening');
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_CLI_PATH, '--port', String(port)], env, stderr: 'ignore' }));
+    expect((await client.callTool({ name: 'hands_status', arguments: {} })).isError).toBeFalsy();
+
+    daemon.kill('SIGKILL');
+    await new Promise((resolve) => daemon!.once('exit', resolve));
+    await new Promise<void>((resolve, reject) => stranger.once('error', reject).listen(port, '127.0.0.1', resolve));
+    // Its open stream reconnects by itself, and both kinds of forwarded call come at once.
+    for (const name of ['hands_status', 'pair_device', 'hands_status']) await client.callTool({ name, arguments: {} }).catch(() => {});
+    await expect.poll(() => heard.length, { timeout: 8_000 }).toBeGreaterThan(3);
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+
+    const { token } = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')) as { token: string };
+    expect(heard.filter((line) => line.includes(token))).toEqual([]);
+  } finally {
+    await client.close().catch(() => {});
+    stranger.close();
     daemon?.kill();
     removeDirSafe(temp);
   }
