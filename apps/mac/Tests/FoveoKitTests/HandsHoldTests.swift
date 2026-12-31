@@ -515,6 +515,34 @@ struct HandsHoldTests {
         }
     }
 
+    /// The bar's own buttons, pressed in an app that may press Resume.
+    @Test(.timeLimit(.minutes(1))) func theBarsPauseAndEndCanBePressedFromAnAppOfTheirs() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        func press(_ button: String, _ scopes: [HubScope] = [.handsDecide]) async throws -> (status: Int, body: JSONObject) {
+            try await rig.post("session/press", ["button": button], scopes: scopes)
+        }
+        // Nothing moves the Mac yet, so there is nothing to pause. An agent's pass presses neither.
+        #expect(try await press("pause").body.string("error") == "not_pressed")
+        #expect(try await press("pause", [.handsRead, .handsRun]).status == 403)
+        #expect(try await press("end", [.handsRead, .handsRun]).status == 403)
+        #expect(try await rig.plan("first").status == 200)
+        let paused = try await press("pause")
+        #expect(paused.status == 200, "\(paused)")
+        let hold = try await rig.hold()
+        #expect(hold.string("reason") == "pill")
+        #expect(try await rig.plan("held").body.string("error") == "paused_by_user")
+        #expect(try await rig.resume(hold.string("id")).status == 200)
+        #expect(try await rig.plan("again").status == 200)
+        // End stops what runs, and nothing starts again by itself.
+        async let running = rig.plan("long", ms: 5_000)
+        try await until("running") { rig.executor.gate.isRunning }
+        #expect(try await press("end").status == 200)
+        #expect(try await running.body.string("status") == "stopped_by_user")
+        #expect(try await rig.plan("after").body.string("error") == "session_ended")
+        #expect(rig.executor.gate.current == .idle)
+    }
+
     @Test(.timeLimit(.minutes(1))) func aPasswordFieldFoundBeforeTheRunHandsTheMacOver() async throws {
         let rig = try await Rig()
         defer { rig.hub.stop() }
