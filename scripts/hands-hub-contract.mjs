@@ -142,7 +142,7 @@ class Loopback {
       this.lastRun = cmd.plan;
       this.runFor = cmd.agent;
       // The link drops before the Mac says anything about the run it was given.
-      if (this.cutOff) return this.stop();
+      if (this.cutOff === 'before') return this.stop();
       if (this.broken) return void await this.post('result', { command_id: cmd.id, ok: false, error: 'not_taken_up' });
       const results = cmd.plan.steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
       if (this.inspectHandoff) {
@@ -181,6 +181,8 @@ class Loopback {
         results[index] = { i: index + 1, status: 'ok', effect: 'confirmed', ms: 3, ...target, ...observed };
         await this.post('event', { kind: 'step.finished', plan_id: cmd.plan_id, step: index + 1, do: step.do, status: 'ok', effect: 'confirmed', ms: 3, ...target, ...observed });
       }
+      // Or after its last step, before its result.
+      if (this.cutOff === 'after') return this.stop();
       await this.post('result', { command_id: cmd.id, ok: true, result: { status: this.receipt?.status ?? 'done', steps: results, ...this.receipt?.report } });
     } else if (cmd.kind === 'stop') {
       this.stops.push(cmd.plan_id);
@@ -1087,7 +1089,7 @@ try {
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, undefined);
   assert.equal((await api('POST', `/v1/hands/look?${others}`, tokens.run, {})).status, 200);
   // The link drops once the Mac has the run. Nobody knows what it did, so it stays its caller's until the Mac says nothing runs.
-  mac.cutOff = true;
+  mac.cutOff = 'before';
   const cut = await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('cut-off'));
   await until(() => !mac.running, 'the link drops');
   // Late reports, from before the run, settle nothing: neither now nor while the run still goes on.
@@ -1108,7 +1110,7 @@ try {
   };
   await notSure();
   await refusedToOthers();
-  mac.cutOff = false;
+  mac.cutOff = undefined;
   let over;
   mac.stillRuns = new Promise((r) => { over = r; });
   mac.start();
@@ -1120,6 +1122,16 @@ try {
   assert.equal((await api('POST', `/v1/hands/look?${others}`, tokens.run, {})).body.error, 'paused_by_user', 'the person still has it');
   await mac.post('event', { kind: 'session.state', state: 'thinking' });
   await notSure();
+  // Every step was seen to work, but the result was lost with the link: that is not sure either.
+  mac.cutOff = 'after';
+  const lost = await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('result-lost'));
+  await until(() => !mac.running, 'the link drops again');
+  await api('POST', `/v1/hands/plans/${lost.body.plan_id}/stop`, tokens.run, { action: 'stop' });
+  const allSeen = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${lost.body.plan_id}`, tokens.read)).body; return ['running', 'stopping'].includes(b.status) ? null : b; }, 'that plan ends without its word');
+  assert.deepEqual([allSeen.status, allSeen.ok, allSeen.steps[0].status, allSeen.needs_check], ['stopped', false, 'ok', true]);
+  mac.cutOff = undefined;
+  mac.start();
+  await until(async () => !(await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, 'the Mac says that one is over too');
   mac.hold = new Promise((r) => { mac.release = r; });
   const theirs = await api('POST', `/v1/hands/plans?${others}`, tokens.run, wait('theirs'));
   await until(() => mac.runFor === 'Another', 'their run begins');

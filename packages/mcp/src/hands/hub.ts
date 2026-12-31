@@ -410,6 +410,8 @@ interface Plan {
   caller?: Caller;
   quiet?: ReturnType<typeof setTimeout>;
   callerGone?: boolean;
+  /** It ended without the Mac's word, so its caller must look, whatever its steps say. */
+  unsure?: boolean;
   waiters: Set<() => void>;
 }
 
@@ -1276,7 +1278,7 @@ export class HandsHub {
 
   private responseView(plan: Plan): Record<string, unknown> & { ok: boolean } {
     const flags = planOutcomeFlags(plan.status, plan.steps);
-    return { ...flags, ...this.view(plan), ...(this.lastProof?.id === plan.plan_id ? this.lastProof.fields : {}) };
+    return { ...flags, ...(plan.unsure ? { needs_check: true } : {}), ...this.view(plan), ...(this.lastProof?.id === plan.plan_id ? this.lastProof.fields : {}) };
   }
 
   /** Ask the executor to resolve and classify without side effects, then hash the result. */
@@ -1591,8 +1593,9 @@ export class HandsHub {
       // Refused by the Mac before any step, it is whose it was. Without the Mac's word the doubt stays, and its next step may have run.
       if (error instanceof HandsError && code === 'executor_error') {
         this.settled(plan, plan.steps.every((step) => step.status === 'not_run') ? before : plan.caller);
-      } else if (this.doubt?.plan === plan && !plan.steps.some((step) => step.status === 'unknown')) {
-        const next = plan.steps.find((step) => step.status === 'not_run');
+      } else if (this.doubt?.plan === plan) {
+        plan.unsure = true;
+        const next = plan.steps.some((step) => step.status === 'unknown') ? undefined : plan.steps.find((step) => step.status === 'not_run');
         if (next) plan.steps[next.i - 1] = { i: next.i, status: 'unknown' };
       }
       this.finish(plan, plan.stopping === 'stop' ? 'stopped' : 'error', code);

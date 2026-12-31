@@ -268,6 +268,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         var caller: Caller?
         var quiet: DispatchWorkItem?
         var callerGone = false
+        /// It ended without the Mac's word, so its caller must look, whatever its steps say.
+        var unsure = false
         var waiters = [UUID: () -> Void]()
 
         init(input: JSONObject) {
@@ -1201,7 +1203,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         body["ok"] = flags.ok
         body["verified"] = flags.verified
         body["dispatched"] = flags.dispatched
-        body["needs_check"] = flags.needsCheck
+        body["needs_check"] = flags.needsCheck || plan.unsure
         if let proof = lastProof, proof.id == plan.planId {
             body.merge(proof.fields) { value, _ in value }
         }
@@ -1591,9 +1593,12 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 // Refused by the Mac before any step, it is whose it was. Without the Mac's word the doubt stays, and its next step may have run.
                 if error.code == "executor_error" {
                     self.settled(plan, plan.steps.allSatisfy { $0.string("status") == "not_run" } ? before : plan.caller)
-                } else if self.doubt?.plan === plan, !plan.steps.contains(where: { $0.string("status") == "unknown" }),
-                          let next = plan.steps.firstIndex(where: { $0.string("status") == "not_run" }) {
-                    plan.steps[next] = ["i": next + 1, "status": "unknown"]
+                } else if self.doubt?.plan === plan {
+                    plan.unsure = true
+                    if !plan.steps.contains(where: { $0.string("status") == "unknown" }),
+                       let next = plan.steps.firstIndex(where: { $0.string("status") == "not_run" }) {
+                        plan.steps[next] = ["i": next + 1, "status": "unknown"]
+                    }
                 }
                 self.finish(plan, plan.stopping == "stop" ? "stopped" : "error", error.code)
             }

@@ -780,7 +780,7 @@ export const TokenCreateInputSchema = z.strictObject({
   scopes: z.array(ScopeSchema).min(1).max(4),
   ttl_ms: z.number().int().min(60000).max(31536000000).default(86400000),
   label: z.string().min(1).max(80).regex(new RegExp("^[A-Za-z0-9 _.:-]+$")).default("hands"),
-  surface: SurfaceSchema.optional().describe("The only surface an executor token may connect as. With clients: driver-only, the Mac needs a token made for it"),
+  surface: SurfaceSchema.optional().describe("The only surface an executor token may connect as. Only one made for the Mac may connect as the Mac"),
 });
 export type TokenCreateInput = z.output<typeof TokenCreateInputSchema>;
 
@@ -1021,15 +1021,15 @@ export const ResumeInputSchema = z.strictObject({
 });
 export type ResumeInput = z.output<typeof ResumeInputSchema>;
 
-/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent. Answered at once. */
+/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running. */
 export const SessionCommandSchema = z.strictObject({
   id: z.string(),
   kind: z.literal("session"),
-  op: z.enum(["touch","end","hand_over","resume","settle"]).describe("settle: answered once no plan it was given before is left running"),
+  op: z.enum(["touch","end","hand_over","resume","settle"]),
   hold: z.string().max(64).optional(),
   tidy: TidySchema.optional(),
   agent: z.string().max(100).optional(),
-}).describe("The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent. Answered at once.");
+}).describe("The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running.");
 export type SessionCommand = z.output<typeof SessionCommandSchema>;
 
 export const ExecutorCommandSchema = z.discriminatedUnion("kind", [
