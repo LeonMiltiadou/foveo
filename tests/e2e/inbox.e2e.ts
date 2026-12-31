@@ -367,6 +367,32 @@ test('Chrome asks once for HTTPS pairing, then keeps the device and URL prefix t
   }
 });
 
+test('pictures go to a webhook on this machine that asks, and never over plain HTTP to another', async () => {
+  const home = makeTempDir('foveo-webhook-pictures-');
+  const webhook = await startMockTargetsWebhookServer({ targets: [{ id: 'web', name: 'Web' }], accepts: ['pictures'] });
+  const batch = {
+    source: 'desktop', appName: 'Preview', windowTitle: 'Design Spec', targetId: 'web',
+    captures: [{ screenshotDataUrl: MINIMAL_PNG_DATA_URL }], pins: [{ number: 1, note: 'Too low', x: 0.5, y: 0.5 }],
+  };
+  try {
+    // 0.0.0.0 reaches the same webhook, but nothing in the address says it is this machine.
+    for (const url of [webhook.url, webhook.url.replace('127.0.0.1', '0.0.0.0')]) {
+      const daemon = await startBuiltDaemon({
+        homeDir: home, storeDir: join(home, String(webhook.dispatches.length)), port: await getFreePort(), targetsUrl: url,
+      });
+      try {
+        expect((await api(daemon, daemon.token).request('/captures', batch)).status).toBe(201);
+      } finally {
+        await daemon.stop();
+      }
+    }
+    expect(webhook.dispatches.map(({ body }) => body.pictures?.length)).toEqual([1, undefined]);
+  } finally {
+    await webhook.close();
+    removeDirSafe(home);
+  }
+});
+
 test('enriched GET /batches, authenticated thumbnails, and resolve / reopen / clear-resolved work end-to-end across real Chrome extension and paired device tokens', async () => {
   const home = makeTempDir('foveo-split-inbox-');
   const storeDir = join(home, 'store');
@@ -442,6 +468,10 @@ test('enriched GET /batches, authenticated thumbnails, and resolve / reopen / cl
 
     await appPage.locator('#foveo-root .fvo-send-btn').click();
     await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText('Sent #1 → Billing Frontend');
+    // This target never asked for pictures, so none leave the inbox.
+    expect(webhook.dispatches).toHaveLength(1);
+    expect(webhook.dispatches[0].body).not.toHaveProperty('pictures');
+    expect(webhook.dispatches[0].body.pins[0]).not.toHaveProperty('place');
 
     // 3. Submit Batch #2 (desktop with batchNote, targetName, and out-of-order pin numbers) and Batch #3 (pinless desktop shot) using paired device token
     const deviceClient = api(daemon, deviceToken);

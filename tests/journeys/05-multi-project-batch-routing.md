@@ -38,10 +38,10 @@ You work on two local web apps at once (for example, a billing dashboard and an 
     - Capture a screenshot of the open target picker dropdown over the live page.
 12. Pick a live target, drop a pin, click **Send**, and confirm:
     - The toast shows `Sent #<n> → <Target Name>`.
-    - The webhook received `POST /dispatch` with `{ batchId, targetId, targetName, url, origin, title, pinCount, pins }`.
+    - The webhook received `POST /dispatch` with `{ batchId, targetId, targetName, url, origin, title, createdAt, pinCount, pins }`, plus `pictures` when `GET /targets` says it accepts them.
     - The batch is also stored in `PinStore` and readable via `get_pins({ batchId })`.
-13. Reload Site A and reopen Pin Mode -> confirm Send reads **Send to <Target Name>**, remembering the last-selected target for that origin.
-14. Simulate a `/dispatch` HTTP 503 failure and click **Send** -> confirm the warning toast `Saved #<n> · Target failed · Copied`, the batch is still saved safely and the clipboard holds `Check Foveo batch #<n> (get_pins).`.
+13. Reload Site A and reopen Pin Mode -> confirm Send reads **Send to <Target Name>**, remembering the last-selected target for that origin. On a site with no pick of its own, it reads the same target.
+14. Simulate a `/dispatch` HTTP 503 failure and click **Send** -> confirm the warning toast says `Saved #<n>`, the webhook's own `error` (or `Target failed`) and `Copied`, the batch is still saved safely and the clipboard holds `Check Foveo batch #<n> (get_pins).`.
 
 15. Stop the isolated daemon, keep the page open and wait for Send to read **Connect agent**. Restart the daemon with the same store and port while the webhook returns HTTP 500 for `/targets`. Click Send. Confirm the saved target is unavailable, Send reads **Choose target** and `status` shows no new batch. Choose **Local inbox** and send again. Check the copied batch number and confirm there was no new dispatch.
 

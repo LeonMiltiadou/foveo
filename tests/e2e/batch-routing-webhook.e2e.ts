@@ -333,6 +333,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
 
     webhook = await startMockTargetsWebhookServer({
       expectedToken: webhookSecret,
+      accepts: ['pictures'],
       targets: [
         {
           id: 'target-billing-ui',
@@ -420,11 +421,15 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     await expect(menu).toBeHidden();
     await expect(sendButton).toHaveText('Send to Billing Frontend');
 
+    const upgrade = (await appPage.locator('#upgrade-btn').boundingBox())!;
     await appPage.locator('#upgrade-btn').click();
     const noteInput = appPage.locator('#foveo-root .fvo-note-input');
     await expect(noteInput).toBeVisible();
     await noteInput.fill('Align Upgrade button with card header baseline');
     await noteInput.press('Enter');
+    // The picture is taken as the pin is made, so the pin's place goes by the size of the page then.
+    await appPage.waitForTimeout(1000);
+    await appPage.setViewportSize({ width: 800, height: 640 });
 
     await appPage.locator('#foveo-root .fvo-send-btn').click();
     await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText('Sent #1 → Billing Frontend');
@@ -444,6 +449,16 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
     expect(dispatch.body.pins).toHaveLength(1);
     expect(dispatch.body.pins[0].note).toBe('Align Upgrade button with card header baseline');
     expect(dispatch.body.pins[0].selector).toContain('#upgrade-btn');
+    // It asked for pictures, so it gets the annotated one and where the pin sits on it.
+    expect(dispatch.body.pictures).toHaveLength(1);
+    const picture = parsePngDimensions(Buffer.from(dispatch.body.pictures![0].split(',')[1], 'base64'));
+    expect(picture.width / picture.height).toBeCloseTo(1100 / 640, 1);
+    expect(dispatch.body.pins[0].picture).toBe(0);
+    const { x, y, width, height } = dispatch.body.pins[0].place!;
+    expect(x * 1100).toBeCloseTo(upgrade.x, -1);
+    expect(y * 640).toBeCloseTo(upgrade.y, -1);
+    expect(width * 1100).toBeCloseTo(upgrade.width, -1);
+    expect(height * 640).toBeCloseTo(upgrade.height, -1);
 
     // 5. Verify Batch #1 is also stored in PinStore for the dispatched agent to read via MCP get_pins
     const client = new Client({ name: 'e2e-webhook-client', version: '1.0.0' });
@@ -471,6 +486,22 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
       await activatePinModeOnPage(popupPage, appPage);
       await expect(appPage.locator('#foveo-root .fvo-send-btn')).toHaveText('Send to Billing Frontend');
 
+      // A site never sent from starts with the same target, listed above the local inbox.
+      siteB = await startSampleAppServer({
+        title: 'Acme Analytics',
+        heading: 'Analytics',
+        buttonLabel: 'Export',
+        path: '/analytics',
+      });
+      const otherPage = await context.newPage();
+      await otherPage.goto(siteB.url, { waitUntil: 'load' });
+      await activatePinModeOnPage(popupPage, otherPage);
+      await expect(otherPage.locator('#foveo-root .fvo-send-btn')).toHaveText('Send to Billing Frontend');
+      await otherPage.locator('#foveo-root .fvo-target-trigger').click();
+      await expect(otherPage.locator('#foveo-root .fvo-target-menu.is-open').getByRole('option').last()).toContainText('Local inbox');
+      await otherPage.close();
+      await appPage.bringToFront();
+
       // 7. Simulate dispatch webhook outage -> batch #2 still saves safely & Chrome falls back to copying "Check Foveo batch #2 (get_pins)."
       webhook.setFailDispatch(true);
       await appPage.locator('#dark-webhook-btn').click();
@@ -480,7 +511,7 @@ test.describe('Multi-Project Batch Routing & Opt-In Targets Webhook E2E', () => 
 
       await appPage.locator('#foveo-root .fvo-send-btn').click();
       await expect(appPage.locator('#foveo-root .fvo-toast')).toContainText(
-        'Saved #2 · Target failed · Copied',
+        'Saved #2 · Simulated target adapter outage · Copied',
       );
       expect(await appPage.evaluate(() => navigator.clipboard.readText())).toBe('Check Foveo batch #2 (get_pins).');
       await expect(appPage.locator('#foveo-root .fvo-dock')).toBeHidden();

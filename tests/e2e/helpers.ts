@@ -477,12 +477,16 @@ export interface RecordedDispatchRequest {
     url: string;
     origin: string;
     title: string;
+    createdAt: string;
     pinCount: number;
+    pictures?: string[];
     pins: Array<{
       number: number;
       note: string;
       selector: string;
       componentName?: string;
+      picture?: number;
+      place?: { x: number; y: number; width: number; height: number };
     }>;
   };
 }
@@ -499,6 +503,7 @@ export interface MockTargetsWebhookHandle {
 
 export async function startMockTargetsWebhookServer(options: {
   targets: MockWebhookTarget[];
+  accepts?: string[];
   expectedToken?: string;
 }): Promise<MockTargetsWebhookHandle> {
   let currentTargets = [...options.targets];
@@ -518,7 +523,7 @@ export async function startMockTargetsWebhookServer(options: {
     if (req.method === 'GET' && req.url === '/targets') {
       res.statusCode = failTargets ? 500 : 200;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify(failTargets ? { error: 'Unavailable' } : { targets: currentTargets }));
+      res.end(JSON.stringify(failTargets ? { error: 'Unavailable' } : { targets: currentTargets, accepts: options.accepts }));
       return;
     }
 

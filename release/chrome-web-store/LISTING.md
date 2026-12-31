@@ -94,7 +94,7 @@ Used to inject Foveo's Pin Mode overlay (`content.js`) and framework component/c
 
 #### `storage`
 ```text
-Used (`chrome.storage.local`) solely to store the user's paired local or private MCP bridge URL, authentication token, and per-origin dispatch target preference on their own device, plus whether Foveo Hands is on and its local executor token.
+Used (`chrome.storage.local`) solely to store the user's paired local or private MCP bridge URL, authentication token, and dispatch target preferences on their own device, plus whether Foveo Hands is on and its local executor token.
 ```
 
 #### `tabs`
