@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import SwiftUI
 import Testing
 @testable import FoveoKit
@@ -27,6 +28,71 @@ private struct ConnectedTestHub {
         request.httpBody = try JSONSerialization.data(withJSONObject: handshake)
         let (_, response) = try await BridgeClient.session.data(for: request)
         try #require((response as? HTTPURLResponse)?.statusCode == 200)
+    }
+}
+
+/// A Hub whose list of places and answer to a send are fixed, for the answers LocalHub never gives.
+private final class AnsweringHub: @unchecked Sendable {
+    let listener: NWListener
+    private let queue = DispatchQueue(label: "answering-hub")
+    private var received = 0
+    var batches: Int { queue.sync { received } }
+
+    init(targets: String, receipt: String) throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { [weak self, queue] connection in
+            connection.start(queue: queue)
+            let request = HubRequest()
+            func answer() throws -> HubResponse {
+                func reply(_ text: String) throws -> HubResponse {
+                    try .json(try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? JSONObject))
+                }
+                switch (request.method, request.url.path) {
+                case ("GET", "/health"): return try .json(["ok": true, "service": "foveo"])
+                case ("GET", "/targets"): return try reply(targets)
+                case ("POST", "/captures"):
+                    self?.received += 1
+                    return try reply(receipt)
+                default: return .error(404)
+                }
+            }
+            func receive() {
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, done, error in
+                    guard let data, error == nil else { connection.cancel(); return }
+                    do {
+                        guard try request.append(data) else {
+                            if done { connection.cancel() } else { receive() }
+                            return
+                        }
+                        connection.send(content: try answer().bytes(origin: nil), completion: .contentProcessed { _ in
+                            connection.cancel()
+                        })
+                    } catch {
+                        Issue.record(error)
+                        connection.cancel()
+                    }
+                }
+            }
+            receive()
+        }
+    }
+
+    func start() async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            listener.stateUpdateHandler = { [listener] state in
+                switch state {
+                case .ready, .failed, .cancelled, .waiting:
+                    listener.stateUpdateHandler = nil
+                    if case .ready = state, let port = listener.port {
+                        continuation.resume(returning: URL(string: "http://127.0.0.1:\(port.rawValue)")!)
+                    } else { continuation.resume(throwing: BridgeError.unreachable) }
+                default: break
+                }
+            }
+            listener.start(queue: queue)
+        }
     }
 }
 
@@ -272,23 +338,110 @@ struct OneClickSendTests {
         #expect(SendToAI.oneClickTarget(for: .editor, hub: hub, defaults: preferences.defaults) == nil)
     }
 
-    @Test func aRememberedPlaceTheHubNoLongerListsIsNeverCalledSent() async throws {
-        let bridge = try await ConnectedTestHub()
-        let target = BridgeTarget(id: "thread-old", name: "Old project")
+    private let old = BridgeTarget(id: "thread-old", name: "Old project")
+    private static let listed = ##"{"enabled":true,"targets":[{"id":"thread-old","name":"Old project"}]}"##
+    private static let missing = ##"{"enabled":true,"targets":[{"id":"thread-new","name":"New project"}]}"##
+    private static let unknown = ##"{"enabled":true,"targets":[],"error":"Targets webhook timed out"}"##
+    private static let empty = ##"{"enabled":false,"targets":[]}"##
+    private static let went = ##"{"batchId":"#34","prompt":"p","dispatched":true,"targetName":"Old project"}"##
+    private static let refused = ##"{"batchId":"#34","prompt":"p","dispatched":false,"dispatchReason":"That project is gone."}"##
 
-        // The Hub answers without it, so 1-click asks for another place first.
-        #expect(await SendToAI.isGone(target, connect: { bridge.client }))
-        // A Hub that can't be asked isn't proof: the send itself says how it went.
-        #expect(await !SendToAI.isGone(target, connect: { throw BridgeError.unreachable }))
-        bridge.hub.stop()
-        #expect(await !SendToAI.isGone(target, connect: { bridge.client }))
+    /// One press of Send against a Hub with these answers. `called` is what makes a card or window say Sent.
+    private func pressSend(targets: String, receipt: String) async throws
+        -> (result: SendToAI.Direct, called: Int, posted: Int) {
+        Outside.makeInert()
+        let hub = try AnsweringHub(targets: targets, receipt: receipt)
+        defer { hub.listener.cancel() }
+        let client = try BridgeClient(url: try await hub.start(), manualToken: UUID().uuidString)
+        let folder = try TempFolder()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let shot = Shot(url: try makeCapture(folder, name: "Gone", pinNote: "Move this"))
+        var called = 0
+        let result = await SendToAI.sendDirect(
+            [shot], to: old, keep: false, connect: { client },
+            store: LocalInboxStore(directory: folder.url.appendingPathComponent(".foveo")), board: board
+        ) { _, _ in called += 1 }
+        return (result, called, hub.batches)
+    }
 
-        // It can still go between the look and the send. The batch is kept, and the message says so.
-        let answer = ##"{"batchId":"#34","prompt":"p","dispatched":false,"dispatchReason":"That project is gone."}"##
-        let receipt = try JSONDecoder().decode(BridgeReceipt.self, from: Data(answer.utf8))
-        #expect(receipt.dispatchReason == "That project is gone.")
-        #expect(SendHUD.message(for: receipt.batchId, target: target.name, arrived: false)
+    @Test func aPlaceTheHubNoLongerListsStopsTheSend() async throws {
+        let press = try await pressSend(targets: Self.missing, receipt: Self.went)
+        guard case .gone = press.result else { Issue.record("Expected gone, got \(press.result)"); return }
+        #expect(press.called == 0 && press.posted == 0)
+    }
+
+    @Test func aListedPlaceIsSent() async throws {
+        let press = try await pressSend(targets: Self.listed, receipt: Self.went)
+        guard case .saved(let receipt) = press.result else { Issue.record("Expected saved, got \(press.result)"); return }
+        #expect(receipt.arrived(at: old) && press.called == 1 && press.posted == 1)
+    }
+
+    /// The Hub answers a failed lookup with an empty list and an error. The place may well be there.
+    @Test func aListThatCouldNotBeReadLeavesItToTheSend() async throws {
+        let press = try await pressSend(targets: Self.unknown, receipt: Self.went)
+        guard case .saved(let receipt) = press.result else { Issue.record("Expected saved, got \(press.result)"); return }
+        #expect(receipt.arrived(at: old) && press.called == 1 && press.posted == 1)
+        // A Hub that can't be asked at all isn't proof either.
+        #expect(await !SendToAI.isGone(old, connect: { throw BridgeError.unreachable }))
+    }
+
+    /// It can go between the look and the send. The batch is kept, and nothing says it was sent.
+    @Test func aRefusedSendNeverSaysSent() async throws {
+        let press = try await pressSend(targets: Self.listed, receipt: Self.refused)
+        guard case .saved(let receipt) = press.result else { Issue.record("Expected saved, got \(press.result)"); return }
+        #expect(!receipt.arrived(at: old) && press.posted == 1)
+        #expect(press.called == 0)
+        #expect(SendHUD.message(for: receipt.batchId, target: old.name, arrived: false)
                 == "Saved #34, not sent to Old project · Prompt copied (⌘V)")
+    }
+
+    @Test(arguments: [true, false])
+    func thePopoverKeepsARefusalReadableAndNeverSaysSent(_ hasCallback: Bool) async throws {
+        Outside.makeInert()
+        let hub = try AnsweringHub(targets: Self.listed, receipt: Self.refused)
+        defer { hub.listener.cancel() }
+        let client = try BridgeClient(url: try await hub.start(), manualToken: UUID().uuidString)
+        let folder = try TempFolder()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let shot = Shot(url: try makeCapture(folder, name: "Refused", pinNote: "Move this"))
+        let session = SendPopover.Session(shots: [shot]) { client }
+        guard case .sent(let receipt) = await session.deliver(target: old, board: board) else {
+            Issue.record("Expected the Hub to take the batch")
+            return
+        }
+        guard case .refused(let message) = session.state else { Issue.record("Expected refused, got \(session.state)"); return }
+        #expect(message == "Saved to your Inbox, not sent. That project is gone. The prompt is copied.")
+        var called = 0, dismissed = 0, waits: [Double] = []
+        await session.close(after: receipt, target: old, keep: false, dismiss: { dismissed += 1 },
+                            onSent: hasCallback ? { _, _ in called += 1 } : nil, wait: { waits.append($0) })
+        #expect(waits == [5])
+        #expect(called == 0 && dismissed == 1)
+    }
+
+    /// With nobody connected here the popover copies and queues by itself, but not before it has said what's gone.
+    @Test func aGoneThreadIsNamedBeforeAnythingIsCopied() async throws {
+        Outside.makeInert()
+        let hub = try AnsweringHub(targets: Self.empty, receipt: Self.went)
+        defer { hub.listener.cancel() }
+        let client = try BridgeClient(url: try await hub.start(), manualToken: UUID().uuidString)
+        let session = SendPopover.Session(shots: []) { client }
+        #expect(try await session.look(remembered: old, hasConfiguredLocalAgent: { _ in false }))
+        #expect(session.goneTarget == "Old project" && session.canSend && hub.batches == 0)
+
+        let nothingPicked = SendPopover.Session(shots: []) { client }
+        #expect(try await !nothingPicked.look(remembered: nil, hasConfiguredLocalAgent: { _ in false }))
+    }
+
+    @Test func aListThatCouldNotBeReadNamesNothingAsGone() async throws {
+        Outside.makeInert()
+        let hub = try AnsweringHub(targets: Self.unknown, receipt: Self.went)
+        defer { hub.listener.cancel() }
+        let client = try BridgeClient(url: try await hub.start(), manualToken: UUID().uuidString)
+        let session = SendPopover.Session(shots: []) { client }
+        #expect(try await session.look(remembered: old, hasConfiguredLocalAgent: { _ in true }))
+        #expect(session.goneTarget == nil)
     }
 
     @Test func standaloneEditorSendSavesEditsDismissesShotFromStackAndClosesWindow() async throws {

@@ -73,6 +73,9 @@ struct BridgeReceipt: Decodable, Equatable {
     let targetName: String?
     /// The place's own words when it refused, such as a project that is gone.
     let dispatchReason: String?
+
+    /// Without a place to go, the Inbox is where it was meant to arrive.
+    func arrived(at target: BridgeTarget?) -> Bool { target == nil || dispatched == true }
 }
 
 struct HubHealth: Sendable, Equatable {
