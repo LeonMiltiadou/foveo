@@ -376,6 +376,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         emit("executor.disconnected", ["executor": ex.id, "surface": ex.surface, "label": ex.label])
     }
 
+    private var driverOnly: Bool { policy.policy.string("clients") == "driver-only" }
+
     /// Mac windows (and "mac", this Mac with no window yet) go to the Mac executor, tabs to the browser one.
     /// With no target, the surface asked for, else the browser executor if one is connected (as on the Node
     /// hub), else this Mac.
@@ -385,6 +387,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if target.hasPrefix("tab:") { return "browser" }
         }
         if let wanted { return wanted }
+        if driverOnly { return "mac" }
         let connected = executors.values.filter(\.connected)
         if connected.contains(where: { $0.surface == "browser" }) { return "browser" }
         if connected.contains(where: { $0.surface == "mac" }) { return "mac" }
@@ -393,6 +396,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     private func pickExecutor(_ target: String?, surface wanted: String? = nil) throws -> Executor {
         let surface = surface(for: target, wanted: wanted)
+        // Every surface must stop for the person, and Chrome cannot see them use the Mac.
+        if surface == "browser", driverOnly {
+            throw HandsError(403, "browser_unavailable", "Hands cannot use Chrome tabs in this setup yet. Do not try again: use another tool for web pages.")
+        }
         var best: Executor?
         for ex in executors.values where ex.connected && ex.surface == surface {
             if let target, target != "mac" {
@@ -587,6 +594,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
         if input["person_busy"] as? Bool == true { ex.busyUntil = Date().addingTimeInterval(2) }
         if kind == "session.state" {
+            // The session and its hold are the Mac's: another executor cannot give the Mac back.
+            guard ex.surface == "mac" else { throw HandsError(403, "not_the_mac", "Only the Mac reports its session.") }
             if let state = input["state"] as? String {
                 if state == "ended" || state == "off" {
                     lastProof = nil
@@ -594,6 +603,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 }
                 var now: JSONObject = ["state": state]
                 if let handback = input["handback"] as? String { now["handback"] = handback }
+                if let hold = input["hold"] as? JSONObject { now["hold"] = hold }
                 if let started = input["started_at"] { now["started_at"] = started }
                 if let windows = input["agent_windows"] { now["agent_windows"] = windows }
                 if let opened = input["opened_windows"] as? [JSONObject], !opened.isEmpty { now["opened_windows"] = opened }
@@ -602,8 +612,12 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             }
             // The person's End in the bar: whatever runs stops there, and new work waits for them.
             if input.string("state") == "ended", input.string("by") == "person" { humanEnded() }
+            // Their takeover ends the Mac's own running plan there. One waiting for a decision, or in the browser, stops here.
+            if input.string("handback") == "taken_over", let active, active.executor != ex.key || active.status == "waiting" {
+                _ = try? stop(active.planId, ["action": "stop"])
+            }
             var fields: JSONObject = ["surface": ex.surface]
-            for key in ["state", "by", "handback", "agent_windows", "opened_windows", "secure_input"] where input[key] != nil {
+            for key in ["state", "by", "handback", "hold", "agent_windows", "opened_windows", "secure_input"] where input[key] != nil {
                 fields[key] = input[key]
             }
             emit(kind, fields)
@@ -704,6 +718,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     /// Hands was turned off (here, or by Foveo for Chrome's leave): the person ended the session.
     func switchedOff() {
         lastEnabled = false
+        // The Mac may be gone before it can say its session ended.
+        session = nil
         humanEnded()
     }
 
@@ -713,10 +729,11 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         return max(0, Int((cooldownUntil.timeIntervalSince(now) * 1000).rounded(.up)))
     }
 
-    /// Refuses new work while the person's End holds.
+    /// Refuses new work while the person has the Mac, or their End holds.
     private func admitWork() throws {
         if endingSession { throw HandsError(409, "busy", "Wait for session cleanup to finish.") }
         let left = cooldownLeftMs()
+        if session?.string("handback") == "taken_over" { throw HandsError(409, "paused_by_user", "Wait for the person to Resume or End.") }
         guard left == 0 else {
             throw HandsError(409, "session_ended", Self.sessionEndedContext, extra: Self.sessionEndedBody(remainingMs: left))
         }
@@ -765,6 +782,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     if let state = now["state"] as? String {
                         var updated: JSONObject = ["state": state]
                         if let handback = now["handback"] as? String { updated["handback"] = handback }
+                        if let hold = now["hold"] as? JSONObject { updated["hold"] = hold }
                         if let started = now["started_at"] {
                             updated["started_at"] = started
                         } else if !["off", "ended"].contains(state),
@@ -826,6 +844,39 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         next()
     }
 
+    private static let resumeRefused = [
+        "not_held": "That hold is over, or a newer one replaced it. Read session.hold again.",
+        "screen_locked": "The Mac is locked. Unlock it first.",
+        "busy": "The last plan is still stopping. Try again in a moment.",
+        "takeover_unavailable": "Foveo cannot see the person use the Mac. Check its Accessibility permission.",
+    ]
+
+    /// A password is the person's to type, so a run that met one leaves them the Mac. A preview alone never does.
+    private func handOver(_ plan: Plan) {
+        guard let ex = plan.executor.flatMap({ executors[$0] }), ex.surface == "mac", driverOnly else { return }
+        send(ex, ["id": Self.newId("c"), "kind": "session", "op": "hand_over"], timeoutMs: sessionTouchMs) { _ in }
+    }
+
+    /// Gives the Mac back to the agent, for the hold the person saw. It says why when it cannot.
+    func resumeSession(_ body: Any, _ done: @escaping (Result<JSONObject, HandsError>) -> Void) {
+        let input: JSONObject
+        do { input = try HandsValidator.object("ResumeInput", body) } catch { return done(.failure(HandsError.invalid(error))) }
+        guard let ex = macExecutors.first else {
+            return done(.failure(HandsError(503, "no_executor", "Foveo for Mac is not connected.")))
+        }
+        send(ex, ["id": Self.newId("c"), "kind": "session", "op": "resume", "hold": input.string("hold")], timeoutMs: commandTimeoutMs) { [weak self] result in
+            switch result {
+            case .failure(let error): done(.failure(error))
+            case .success(let now):
+                if let refused = now["refused"] as? String {
+                    return done(.failure(HandsError(409, refused, Self.resumeRefused[refused])))
+                }
+                self?.session = ["state": now.string("state")]
+                done(.success(["ok": true, "session": now]))
+            }
+        }
+    }
+
     // MARK: Look
 
     func look(_ body: Any, agent: String? = nil, _ done: @escaping (Result<JSONObject, HandsError>) -> Void) {
@@ -879,7 +930,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let inventory = executorOrder.compactMap { executors[$0] }.filter(\.connected).flatMap(\.liveTargets)
         let browserTabs = inventory.filter { $0.string("surface") == "browser" }
         let hiddenBrowserTabs = browserTabs.filter { ($0["active"] as? Bool) != true }.count
-        var browserSurface: JSONObject = ["available": enabled && browsers > 0, "executors": browsers]
+        var browserSurface: JSONObject = ["available": enabled && browsers > 0 && !driverOnly, "executors": browsers]
         if hiddenBrowserTabs > 0 { browserSurface["hidden_tabs"] = hiddenBrowserTabs }
         let windows = inventory.filter { $0.string("surface") == "mac" }
         let managed = windows.filter { ["launched", "opened"].contains($0.string("agent")) }
@@ -1311,7 +1362,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
     }
 
-    private func finish(_ plan: Plan, _ status: String, _ reason: String? = nil) {
+    private func finish(_ plan: Plan, _ ended: String, _ why: String? = nil) {
+        // Their takeover stopped it, not the agent.
+        let theirs = ended == "stopped" && why == "stopped" && session?.string("handback") == "taken_over"
+        let (status, reason) = theirs ? ("stopped_by_user", "taken_over") : (ended, why)
         // A finished plan's open decisions can no longer be answered.
         for decision in decisions.values where decision.planId == plan.planId && !decision.done {
             decision.resolve?("deny", "plan_finished")
@@ -1338,6 +1392,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let policy = self.policy.policy
         guard policy["enabled"] as? Bool == true else { return finish(plan, "stopped", "hands_off") }
         classify(plan, policy)
+        if plan.verdict == "blocked", plan.reason == "secure_field" { handOver(plan) }
         if plan.verdict == "blocked" { return finish(plan, "denied", plan.reason ?? "blocked") }
         if round < 2, decided == nil, policy.string("approval") == "external", plan.verdict == "needs_decision" {
             let deadline = Self.wallMs + (policy["decision_timeout_ms"] as? Int ?? 120_000)
@@ -1743,6 +1798,19 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             let body = try request.json()
             return parked(Double(commandTimeoutMs) / 1000 + 5) { [weak self] reply in
                 self?.endSession(body) { result in
+                    switch result {
+                    case .success(let body): reply(Self.response(200, body))
+                    case .failure(let error): reply(Self.response(error))
+                    }
+                }
+            }
+        }
+        // Resume is the person's: an agent's token never takes the Mac back.
+        if method == "POST", path == "/v1/hands/session/resume" {
+            try need(principal, .handsDecide)
+            let body = try request.json()
+            return parked(Double(commandTimeoutMs) / 1000 + 5) { [weak self] reply in
+                self?.resumeSession(body) { result in
                     switch result {
                     case .success(let body): reply(Self.response(200, body))
                     case .failure(let error): reply(Self.response(error))

@@ -304,6 +304,14 @@ export const HANDS_ROUTES = [
     "body": "EndSessionInput"
   },
   {
+    "method": "POST",
+    "path": "/v1/hands/session/resume",
+    "scopes": [
+      "hands:decide"
+    ],
+    "body": "ResumeInput"
+  },
+  {
     "method": "GET",
     "path": "/v1/hands/events",
     "scopes": [
@@ -946,11 +954,24 @@ export type DecideCommand = {
   decision: Decision;
 };
 
-/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session). Answered at once. */
+/** With clients: driver-only, the person using the Mac during a session takes it over. The plan ends, and nothing runs until this hold is resumed. A lock or sleep during a hold gives it a new id, so an earlier Resume cannot lift it. */
+export type Hold = {
+  id: string;
+  reason: string;
+  at: string;
+};
+
+export type ResumeInput = {
+  /** The id of the hold the person saw, from session.hold */
+  hold: string;
+};
+
+/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent. Answered at once. */
 export type SessionCommand = {
   id: string;
   kind: "session";
-  op: "touch" | "end";
+  op: "touch" | "end" | "hand_over" | "resume";
+  hold?: string;
   tidy?: Tidy;
   agent?: string;
 };
@@ -995,10 +1016,13 @@ export type SkippedUnsavedWindow = {
 };
 
 export type SessionResult = {
+  /** Why a resume did nothing */
+  refused?: "not_held" | "screen_locked" | "busy" | "takeover_unavailable";
   person_busy?: boolean;
   state: SessionState;
   /** Why a paused session is handing control back to the person */
-  handback?: "secure_input" | "secure_field";
+  handback?: "secure_input" | "secure_field" | "taken_over";
+  hold?: Hold;
   started_at?: string;
   agent_windows?: number;
   /** Windows of the session the end tucked away */
@@ -1058,7 +1082,8 @@ export type ExecutorEvent = {
   person_busy?: boolean;
   state?: SessionState;
   /** Why a paused session is handing control back to the person */
-  handback?: "secure_input" | "secure_field";
+  handback?: "secure_input" | "secure_field" | "taken_over";
+  hold?: Hold;
   started_at?: string;
   agent_windows?: number;
   opened_windows?: OpenedWindow[];

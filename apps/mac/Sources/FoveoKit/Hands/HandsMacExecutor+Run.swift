@@ -206,6 +206,7 @@ extension HandsMacExecutor {
         enum PlanAdmission {
             case admitted(observed: [CGWindowID: Observation], escapingSecureInput: (pid: pid_t?, app: String, bundle: String)?, clearedStaleSecureInput: Bool)
             case pausedForSecureField
+            case takenOver
             case blockedBySecureInput(owner: HandsGuard.SecureInputOwner?, fallbackApp: String)
         }
         let liveSecureStatus = secureInputProvider()
@@ -233,7 +234,8 @@ extension HandsMacExecutor {
                     }
                 }
             }
-            gate.begin()
+            gate.handsOver = driverOnly
+            guard gate.begin() else { return .takenOver }
             if holdNext.value == 1 { gate.pauseByYou(.pill) }
             current = planId
             planEnds = ends
@@ -253,12 +255,17 @@ extension HandsMacExecutor {
             if clearedStaleSecureInput { report(.secureInputCleared) }
         case .pausedForSecureField:
             return finish("stopped_by_user", "paused_by_user", context: "Wait for the person to Resume or End.")
+        case .takenOver:
+            return finish("stopped_by_user", "taken_over", context: Self.reasonText["taken_over"])
         case .blockedBySecureInput(let owner, let fallbackApp):
             return finish("stopped", "secure_input", context: HandsGuard.secureInputDetail(owner: owner, fallbackApp: fallbackApp))
         }
         defer {
             stateLock.withLock {
-                gate.end()
+                // With one lock for the gate and the tap, a session is watched exactly as long as it lasts.
+                let watch = gate.handsOver && ends == planEnds
+                gate.end(watch: watch)
+                if !watch { takeover.stop() }
                 current = nil
                 pauseSentForPlan = nil
                 pendingUserNote = nil
@@ -303,15 +310,22 @@ extension HandsMacExecutor {
 
         // A held plan waits even before binding. Bringing forward a tucked app is itself a visible action.
         guard holdWhilePaused(), !gate.isStopped else {
-            let status = gate.current == .stoppedByYou ? "stopped_by_user" : "stopped"
+            let status = gate.stoppedByPerson ? "stopped_by_user" : "stopped"
             report(.planEnded(status: status, text: "Stopped", handback: false))
-            return finish(status, stop?.reason ?? status, context: "Stopped. Nothing ran.")
+            return finish(status, stop?.reason ?? (gate.current == .taken ? "taken_over" : status), context: "Stopped. Nothing ran.")
         }
 
         // A plan on "mac" starts with no window; its open binds one. Any other plan binds now, bringing a
         // window on another Space forward first (never once a Stop or Pause has landed).
         let tapOn = liveInput && takeover.start()
         if liveInput, !tapOn { Log.app.notice("hands.tap.unavailable") }
+        // Handing over depends on seeing the person's touch, and on a screen they can see.
+        if gate.handsOver, let (missing, why) = notNow() {
+            // What they do unseen could be anything, so the Mac is theirs until they resume, from the very first plan.
+            gate.take(why)
+            report(.planEnded(status: "denied", text: "", handback: false))
+            return finish("denied", missing, context: Self.reasonText[missing])
+        }
         let initialInput = gate.inputStamp
         let initialWindow = captureOrigin()
         let planOrigin = strict ? nil : capturePlanOrigin()
@@ -328,7 +342,6 @@ extension HandsMacExecutor {
                 mayReturn = !strict && (tapOn || labWindowFocus) && !gate.recentInput && gate.inputStamp == initialInput
             }
         }
-        defer { takeover.stop() }
 
         func strictForegroundOK(for boundWindow: Bound?) -> Bool {
             guard let witness = foregroundWitness else { return false }
@@ -1831,8 +1844,11 @@ extension HandsMacExecutor {
         if gate.isPaused { _ = holdWhilePaused() }
         // Finish: the honest result, with fresh refs where the agent needs them.
         let final: (status: String, reason: String)
-        if gate.isStopped, stop == nil || stop?.reason == "stopped_by_user" {
-            let byYou = gate.current == .stoppedByYou
+        if gate.current == .taken {
+            // Before any other reason: nothing is read back from a Mac that is theirs.
+            final = ("stopped_by_user", "taken_over")
+        } else if gate.isStopped, stop == nil || stop?.reason == "stopped_by_user" {
+            let byYou = gate.stoppedByPerson
             let why = gate.lastReason
             final = byYou ? ("stopped_by_user", why == .accessibilityRevoked ? "accessibility_revoked" : "stopped_by_user") : ("stopped", "stopped")
         } else if let stop {
@@ -1878,7 +1894,7 @@ extension HandsMacExecutor {
             }
             context = parts.filter { !$0.isEmpty }.joined(separator: "\n")
         } else if final.status == "stopped_by_user" {
-            context = final.reason == "accessibility_revoked" ? Self.reasonText["accessibility_revoked"]! : "The person stopped the plan. Nothing after that step ran."
+            context = ["accessibility_revoked", "taken_over"].contains(final.reason) ? Self.reasonText[final.reason]! : "The person stopped the plan. Nothing after that step ran."
         } else if final.status == "stopped" {
             context = "Stopped. Nothing after that step ran."
         } else {
@@ -1900,7 +1916,12 @@ extension HandsMacExecutor {
             let why = (Self.reasonText[final.reason] ?? "").replacingOccurrences(of: " Fresh refs:", with: "").replacingOccurrences(of: " Use one of these refs:", with: "")
             text = final.status == "stopped_by_user" ? "Stopped" : (why.isEmpty ? "Stopped" : "Stopped: \(HandsAX.clean(why, 120))")
         }
-        if let info = secureInputHandbackInfo {
+        if gate.handsOver {
+            // A password is theirs to type: the same takeover, with nothing that clears it but their Resume.
+            if handback || secureInputHandbackInfo != nil || (escapingSecureInput != nil && isSecureInputActive),
+               stateLock.withLock({ ends == planEnds }) { gate.take(.password) }
+            report(.planEnded(status: final.status, text: text, handback: false))
+        } else if let info = secureInputHandbackInfo {
             stateLock.withLock {
                 if ends == planEnds {
                     handbackState = .secureInput(pid: info.pid, app: info.app, bundle: info.bundle)
@@ -1932,6 +1953,6 @@ extension HandsMacExecutor {
         var reply = finish(final.status, final.reason, context: context)
         appendProof(to: &reply, plan: plan, status: final.status, live: live, bound: bound,
                     handback: handback, observed: observed)
-        return complete(reply)
+        return withoutTheirs(complete(reply))
     }
 }

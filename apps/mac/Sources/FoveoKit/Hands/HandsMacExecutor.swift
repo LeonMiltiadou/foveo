@@ -69,6 +69,19 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     }
 
     var handbackState: HandbackState = .none
+    /// Set while the person has the Mac, with the gate's count of that moment (see `HandsHold`).
+    var hold: (saved: HandsHold, pauses: Int64)?
+    var driverOnly: Bool { policyStore?.policy.string("clients") == "driver-only" }
+    /// Whether the person's touch can be seen. Overridable in tests, as is the screen.
+    func canWatch() -> Bool { watchOverride?() ?? (!liveInput || takeover.start()) }
+    var watchOverride: (() -> Bool)?
+    var screenLocked: () -> Bool = {
+        // Locked, or another person's turn at this Mac.
+        let session = CGSessionCopyCurrentDictionary() as? JSONObject
+        return session?["CGSSessionScreenIsLocked"] as? Bool == true || session?["kCGSSessionOnConsoleKey"] as? Bool == false
+    }
+    /// 1 from going to sleep until waking: a first plan in between would find nobody there.
+    let asleep = HandsAtomic(0)
     var handingBack: Bool {
         get { handbackState != .none }
         set {
@@ -91,7 +104,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// `current`, so an End and a plan starting are always one before the other): see `report`.
     var ends = 0
     var planEnds = 0
-    private let sessionQueue = DispatchQueue(label: "foveo.hands.mac.session", qos: .userInitiated)
+    let sessionQueue = DispatchQueue(label: "foveo.hands.mac.session", qos: .userInitiated)
     /// Taken before the first bind, even if that bind switches Spaces. Never
     /// substitute another window of the same app, or a matching title.
     var sessionBackTo: ReturnWindow?
@@ -100,7 +113,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// The lab can exercise focus between its own allowlisted windows only.
     var labWindowFocus = false
     /// What the bar last said, for the hub's session commands.
-    private var sessionMirror: JSONObject = ["state": "off"]
+    private(set) var sessionMirror: JSONObject = ["state": "off"]
     /// The last open: whether its app was launched by it, and the windows there before it.
     var openedFresh = [pid_t: Bool]()
     var openedBefore = Set<CGWindowID>()
@@ -175,17 +188,19 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     let stateLock = NSLock()
     var finderEditor: FinderEditor?
     private var chromeHandsCheck: (@Sendable () -> Bool)?
-    private var policyStore: HandsPolicyStore?
+    private(set) var policyStore: HandsPolicyStore?
 
     /// Whether Foveo for Chrome is connected as a browser executor: only then are Chromium windows its alone.
     func setChromeHands(_ check: (@Sendable () -> Bool)?) { stateLock.withLock { chromeHandsCheck = check } }
-    var chromeHands: Bool { (stateLock.withLock { chromeHandsCheck })?() ?? false }
+    /// Never with driver-only, where tabs are refused and Chrome's windows are ordinary Mac windows.
+    var chromeHands: Bool { (stateLock.withLock { chromeHandsCheck })?() == true && !driverOnly }
 
     /// The policy, for the deny and ask lists when a plan opens an app the hub never saw.
     func setPolicy(_ store: HandsPolicyStore?) {
         stateLock.withLock { policyStore = store }
         // What paused a plan goes to the same local audit log, so a pause nobody meant can be looked into.
         gate.setDebugLog(store.map { store in { @Sendable line in store.log(line) } })
+        if let store { restoreHold(from: store) }
     }
     var policy: JSONObject { stateLock.withLock { policyStore }?.policy ?? [:] }
 
@@ -228,6 +243,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         }
         // A click of the person's own in a window of the session's makes it theirs.
         gate.setHumanClick { [weak self] point in self?.desktop.adopt(at: point) }
+        gate.setOnTaken { [weak self] why in self?.sessionQueue.async { self?.takenOver(why) } }
     }
 
     // MARK: Mailbox: decisions from the hub and answers from the pill
@@ -321,7 +337,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     // MARK: Pill buttons (main thread)
 
     /// The run loop notices the pause and reports it, whoever caused it.
-    private func invalidateLooks() {
+    func invalidateLooks() {
         stateLock.withLock {
             visualEpoch += 1
             for key in Array(observations.keys) { observations[key]?.history.removeAll() }
@@ -331,6 +347,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     func pausePressed() { gate.pauseByYou(.pill) }
     func resumePressed(note: String? = nil) {
         let clean = HandsRules.sanitizeUserNote(note)
+        if gate.current == .taken {
+            return sessionQueue.async { [self] in
+                // Say why on the bar, since nothing else moves there.
+                if let why = resumeHold()["refused"] as? String, gate.current == .taken { report(.takenOver(Self.stillYours[why] ?? Self.yours, byYou: true)) }
+            }
+        }
         // Resume lets new plans run too, whether or not one is waiting here.
         stateLock.withLock {
             holdNext.value = 0
@@ -460,9 +482,11 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             if let started = event["started_at"] { sessionMirror["started_at"] = started }
             if let handback = event["handback"] { sessionMirror["handback"] = handback }
         }
+        let hold = stateLock.withLock { self.hold?.saved.json }
         if event.string("state") == "ended", event.string("by") == "agent" { return }
         var update = event
         if personBusy { update["person_busy"] = true }
+        if let hold, event.string("state") == "paused" { update["hold"] = hold }
         if !["ended", "off"].contains(event.string("state")) {
             let opened = openedWindowsSummary()
             if !opened.isEmpty { update["opened_windows"] = opened }
@@ -490,7 +514,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         return cleared
     }
 
-    var personBusy: Bool { gate.current == .pausedByYou || holdNext.value != 0 || gate.recentInput }
+    var personBusy: Bool { [.pausedByYou, .taken].contains(gate.current) || holdNext.value != 0 || gate.recentInput }
 
     /// Structured summary of active Secure Event Input for status/diagnostics (wired into schema in Wave 3).
     func secureInputStatusSummary() -> JSONObject? {
@@ -543,6 +567,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         clearSecureInputHandbackIfInactive()
         desktop.reconcile(desktop.system.windows())
         var out = stateLock.withLock { sessionMirror }
+        if let hold = stateLock.withLock({ self.hold?.saved.json }) { out.merge(["state": "paused", "handback": "taken_over", "hold": hold] as JSONObject) { $1 } }
         out["person_busy"] = personBusy
         let opened = openedWindowsSummary(limit: nil)
         if !opened.isEmpty {
@@ -568,7 +593,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                     if case .secureField = handbackState { return true }
                     return false
                 }()
-                guard current == nil, holdNext.value == 0, !blockedBySecureField else { return nil }
+                guard current == nil, holdNext.value == 0, !blockedBySecureField, gate.current != .taken else { return nil }
             }
             if current != nil {
                 gate.stop(byYou: true, .pill)
@@ -576,6 +601,14 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             }
             holdNext.value = 0
             handbackState = .none
+            // A running plan closes the gate itself as it ends; after this, no takeover outlives the session.
+            let taken = gate.current == .taken
+            if current == nil {
+                gate.end()
+                takeover.stop()
+            }
+            if hold != nil { HandsHold.save(nil, to: policyStore) }
+            hold = nil
             ends += 1
             receivers.removeAll()
             visualEpoch += 1
@@ -583,7 +616,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
             sessionMirror = ["state": "ended"]
             allowedApps.removeAll()
             DispatchQueue.main.async { [weak self] in self?.session?.report(.end(by: by)) }
-            let saved = (sessionBackTo, sessionWork, mayReturn && !gate.isPaused && !gate.isStopped, ends)
+            let saved = (sessionBackTo, sessionWork, mayReturn && !taken && !gate.isPaused && !gate.isStopped, ends)
             sessionBackTo = nil
             capturedOrigin = false
             sessionWork = nil
@@ -708,14 +741,20 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "look":
             let session = stateLock.withLock { ends }
             lookQueue.async { [self] in
-                reply(id) { try look(command["input"] as? JSONObject ?? [:], agent: command["agent"] as? String, session: session, revisionScope: command["revision_scope"] as? String) }
+                reply(id) { try whileFree { try look(command["input"] as? JSONObject ?? [:], agent: command["agent"] as? String, session: session, revisionScope: command["revision_scope"] as? String) } }
             }
         case "preview":
-            lookQueue.async { [self] in reply(id) { try preview(command["plan"] as? JSONObject ?? [:], agent: command["agent"] as? String, routes: command["routes"] as? Bool == true, trustMode: command["trust_mode"] as? String) } }
+            lookQueue.async { [self] in reply(id) { try whileFree { try preview(command["plan"] as? JSONObject ?? [:], agent: command["agent"] as? String, routes: command["routes"] as? Bool == true, trustMode: command["trust_mode"] as? String) } } }
         case "run":
             runQueue.async { [self] in reply(id) { try run(command) } }
         case "session":
-            if command.string("op") == "end" {
+            if command.string("op") == "resume" {
+                sessionQueue.async { [self] in reply(id) { resumeHold(command.string("hold")) } }
+            } else if command.string("op") == "hand_over" {
+                gate.handsOver = driverOnly
+                gate.take(.password)
+                reply(id) { sessionResult() }
+            } else if command.string("op") == "end" {
                 sessionQueue.async { [self] in
                     guard let result = endSession(by: .agent, tidy: command["tidy"] as? String) else {
                         sink?.result(["command_id": id, "ok": true, "result": ["state": "paused"]])

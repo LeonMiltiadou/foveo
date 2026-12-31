@@ -18,6 +18,7 @@ final class HandsService {
     /// The session bar's one source of truth: the executor reports to it, the HUD draws it.
     let session = HandsSession()
     private var activationObserver: NSObjectProtocol?
+    private var awayObservers = [NSObjectProtocol]()
     private(set) var hub: HandsHub?
     private var remote: HandsRemoteExecutor?
     private var localSink: HandsLocalSink?
@@ -89,6 +90,17 @@ final class HandsService {
             guard sinceFoveo > 500_000_000, !executor.isBusy || executor.gate.recentInput || !executor.gate.isRunning else { return }
             executor.desktop.adopt(pid: app.processIdentifier)
         }
+        // Asleep, locked or another person's turn at the Mac: nobody is watching the agent, so it stops until Resume.
+        let workspace = NSWorkspace.shared.notificationCenter
+        for (center, name, why) in [(workspace, NSWorkspace.willSleepNotification, HandsGate.Reason.sleep),
+                                    (workspace, NSWorkspace.sessionDidResignActiveNotification, .lock),
+                                    (DistributedNotificationCenter.default() as NotificationCenter, Notification.Name("com.apple.screenIsLocked"), .lock)] {
+            awayObservers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in
+                if why == .sleep { executor.asleep.value = 1 }
+                executor.gate.take(why)
+            })
+        }
+        awayObservers.append(workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { _ in executor.asleep.value = 0 })
         refresh()
         let timer = Timer(timeInterval: 2, repeats: true) { _ in MainActor.assumeIsolated { HandsService.shared.refresh() } }
         RunLoop.main.add(timer, forMode: .common)
@@ -153,9 +165,11 @@ final class HandsService {
         if let hub {
             executor.setChromeHands { [weak hub] in (hub?.connectedExecutors(surface: "browser") ?? 0) > 0 }
             if ready {
-                if localSink?.hub !== hub { localSink = HandsLocalSink(hub: hub) }
+                let joined = localSink?.hub !== hub
+                if joined { localSink = HandsLocalSink(hub: hub) }
                 if !rehearsal.isRunning { executor.sink = localSink }
                 hub.attach(executor)
+                if joined { executor.announceSession() }
             } else {
                 hub.attach(nil)
             }
@@ -295,15 +309,18 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
     }
 
     private func loop() async {
-        var failures = 0
+        var failures = 0, announced = false
         while isRunning, !Task.isCancelled {
             if let count = await browserExecutors() { lock.withLock { browsers = count } }
             await sendTargets()
+            if failures > 0 { announced = false }
             do {
                 let label = Self.label.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "Foveo"
                 let (data, response) = try await session.data(for: try request("/v1/hands/executor/poll?surface=mac&label=\(label)"))
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if status == 401 { lock.withLock { token = nil } }
+                // The hub takes events once this poll has introduced the Mac to it, a restarted hub included.
+                if [200, 204].contains(status), !announced { announced = true; executor.announceSession() }
                 if status == 204 { failures = 0; continue }
                 guard status == 200, let command = try JSONSerialization.jsonObject(with: data) as? JSONObject else {
                     failures += 1
