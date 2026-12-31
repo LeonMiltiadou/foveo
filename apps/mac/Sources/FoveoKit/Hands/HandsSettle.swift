@@ -57,12 +57,30 @@ final class HandsSettle {
                     }
                 }
                 if let page, target.map({ !CFEqual(page, $0) }) ?? true {
-                    for name in [kAXLayoutChangedNotification, kAXCreatedNotification, kAXUIElementDestroyedNotification] {
+                    for name in [kAXLayoutChangedNotification, kAXCreatedNotification, kAXUIElementDestroyedNotification,
+                                 kAXTitleChangedNotification, "AXChildrenChanged", "AXLoadComplete"] {
                         AXObserverAddNotification(made, page, name as CFString, me)
+                    }
+                }
+                if let page, let target, !CFEqual(page, target) {
+                    // Observe immediate web containers (such as a label and enclosing form/section
+                    // group) so DOM replacements inside this page wake settle without subscribing
+                    // app-wide to unrelated sibling windows.
+                    var container = HandsAX.parent(target)
+                    for _ in 0..<2 {
+                        guard let current = container, !CFEqual(current, page),
+                              window.map({ !CFEqual(current, $0) }) ?? true else { break }
+                        for name in [kAXLayoutChangedNotification, "AXChildrenChanged", kAXUIElementDestroyedNotification] {
+                            AXObserverAddNotification(made, current, name as CFString, me)
+                        }
+                        container = HandsAX.parent(current)
                     }
                 }
                 if let window {
                     AXObserverAddNotification(made, window, "AXSheetCreated" as CFString, me)
+                    if page != nil {
+                        AXObserverAddNotification(made, window, kAXTitleChangedNotification as CFString, me)
+                    }
                 }
                 CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(made), .defaultMode)
                 observer = made
@@ -73,20 +91,24 @@ final class HandsSettle {
     }
 
     var changed: Bool { count > mark }
+    var events: Int { count }
 
     private func pump(_ seconds: TimeInterval) {
         CFRunLoopRunInMode(.defaultMode, max(0, seconds), true)
     }
 
     /// Waits until the app has been quiet for `quiet` seconds, at most a short cap.
-    func wait(quiet: TimeInterval, cap: TimeInterval = 0.9) {
+    /// Returns `true` when the quiet interval elapsed before the cap or plan deadline.
+    @discardableResult
+    func wait(quiet: TimeInterval, cap: TimeInterval = 0.9) -> Bool {
         let start = ProcessInfo.processInfo.systemUptime
         let end = min(start + cap, planEnd)
         while active(), ProcessInfo.processInfo.systemUptime < end {
             pump(0.01)
             let since = ProcessInfo.processInfo.systemUptime - max(last, start)
-            if since >= quiet { break }
+            if since >= quiet { return true }
         }
+        return false
     }
 
     /// Read immediately, on wake, and once at the deadline in case AX

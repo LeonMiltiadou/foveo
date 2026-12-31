@@ -405,7 +405,9 @@ extension HandsMacExecutor {
         let state = OutlineState(focused: focus, browser: Self.webBrowsers.contains(bound.bundle) || isChromium(bound.pid), match: match)
         state.scoped = scope != nil
         state.visual = visual && !state.browser
-        if state.browser { state.windowOrigin = HandsAX.point(HandsAX.attribute(bound.window, kAXPositionAttribute)) }
+        if state.browser {
+            state.windowOrigin = HandsAX.point(HandsAX.attribute(bound.window, kAXPositionAttribute)) ?? windowFrame(bound)?.origin
+        }
         var overlays = [AXUIElement]()
         let menus = scope == nil ? Array(menusNow(bound).prefix(2)) : []
         // A long Finder sidebar can exhaust a compact look before the first file.
@@ -416,7 +418,8 @@ extension HandsMacExecutor {
            ["AXTable", "AXOutline", "AXList"].contains(list.axRole), !Self.isSidebar(list) {
             fileList = focus
         }
-        let main = lines(scope ?? bound.window, want: want, full: full, budget: 0.25, state: state,
+        let walkBudget: TimeInterval = state.browser ? (full || want != nil ? 0.6 : 0.35) : 0.25
+        let main = lines(scope ?? bound.window, want: want, full: full, budget: walkBudget, state: state,
                          prioritizing: fileList) { node, depth in
             // An open menu can also sit inside the window's own tree: it is shown once, in its own section.
             if depth > 0, menus.contains(where: { CFEqual($0, node.element) }) { return true }

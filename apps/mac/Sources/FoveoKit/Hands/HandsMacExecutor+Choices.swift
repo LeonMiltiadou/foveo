@@ -108,15 +108,22 @@ extension HandsMacExecutor {
         guard let page, pageChoice, !duplicateBefore, HandsAX.isInside(page, bound.window) else {
             return changed("The original control disappeared or no longer has a unique identity in this document.", sent: true)
         }
-        // The old checkbox can answer AX reads while Chrome publishes the
-        // new tree. Give a still-live original more time to be replaced.
-        // App-wide notifications can extend the wait up to the cap, but
-        // only observations of this page can confirm or refute the change.
+        // The old checkbox can answer AX reads while Chromium's deferred
+        // accessibility serialization flushes a replacement. Give a still-live
+        // original enough quiet time to outlast that throttle, and avoid
+        // confirming while the bound page or window is still posting updates.
+        let chromium = isChromium(bound.pid)
         var previous: HandsNode?
-        for attempt in 0..<5 {
+        var previousEvents = settle.events
+        var previousTitle = HandsAX.string(bound.window, kAXTitleAttribute)
+        var unsettledRetries = 0
+        for attempt in 0..<6 {
+            var settled = true
             if attempt > 0 {
                 let original = previous.map { CFEqual($0.element, node.element) } == true
-                settle.wait(quiet: original ? 0.25 : 0.08, cap: original ? 0.45 : 0.25)
+                let waitQuiet: TimeInterval = original ? (chromium ? 0.45 : 0.25) : 0.08
+                let waitCap: TimeInterval = original ? (chromium ? 0.85 : 0.45) : 0.25
+                settled = settle.wait(quiet: waitQuiet, cap: waitCap)
             }
             guard uninterrupted(), HandsAX.isInside(page, bound.window) else { break }
             let after = matching(page)
@@ -126,13 +133,28 @@ extension HandsMacExecutor {
                   let owner = Self.webArea(of: one.element), CFEqual(owner, page),
                   let verified = currentChoice(one, in: bound), uninterrupted() else {
                 previous = nil
+                previousEvents = settle.events
+                previousTitle = HandsAX.string(bound.window, kAXTitleAttribute)
                 continue
             }
+            let currentEvents = settle.events
+            let currentTitle = HandsAX.string(bound.window, kAXTitleAttribute)
+            let pageMoved = !settled || (chromium && CFEqual(verified.element, node.element) &&
+                                         (currentEvents != previousEvents || currentTitle != previousTitle))
             if let prior = previous, CFEqual(prior.element, verified.element), prior.checked == verified.checked {
+                if pageMoved, !settle.expired, unsettledRetries < 2 {
+                    unsettledRetries += 1
+                    previous = verified
+                    previousEvents = currentEvents
+                    previousTitle = currentTitle
+                    continue
+                }
                 guard let desired else { return sent }
                 if verified.checked == desired { return Outcome(effect: "confirmed", evidence: "checked_changed") }
             }
             previous = verified
+            previousEvents = currentEvents
+            previousTitle = currentTitle
         }
         return changed("The replacement did not confirm a unique identity and requested state.", sent: true)
     }
