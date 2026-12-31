@@ -312,6 +312,14 @@ export const HANDS_ROUTES = [
     "body": "ResumeInput"
   },
   {
+    "method": "POST",
+    "path": "/v1/hands/session/press",
+    "scopes": [
+      "hands:decide"
+    ],
+    "body": "PressInput"
+  },
+  {
     "method": "GET",
     "path": "/v1/hands/events",
     "scopes": [
@@ -968,11 +976,16 @@ export type ResumeInput = {
   hold: string;
 };
 
-/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running. */
+export type PressInput = {
+  /** The bar's Pause or End, pressed by the person in an app of their own */
+  button: "pause" | "end";
+};
+
+/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, press_pause and press_end are the bar's own buttons pressed by the person in another app, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running. */
 export type SessionCommand = {
   id: string;
   kind: "session";
-  op: "touch" | "end" | "hand_over" | "resume" | "settle";
+  op: "touch" | "end" | "hand_over" | "resume" | "press_pause" | "press_end" | "settle";
   hold?: string;
   tidy?: Tidy;
   agent?: string;

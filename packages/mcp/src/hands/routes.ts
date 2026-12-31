@@ -227,6 +227,11 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
       need(principal, 'hands:decide');
       return send(res, 200, await hub.resumeSession(await readBody(req)));
     }
+    // So are the bar's own buttons, for an app that may press Resume.
+    if (method === 'POST' && path === '/v1/hands/session/press') {
+      need(principal, 'hands:decide');
+      return send(res, 200, await hub.pressBar(await readBody(req)));
+    }
 
     // While Hands is off an executor may still finish tearing down the plan it was running.
     if (!policy.enabled && executorRoute) {

@@ -194,6 +194,7 @@ A wrapper can drive Hands itself over `http://127.0.0.1:47832/v1/hands/` with a 
 | `POST /v1/hands/plans/:id/stop` | `hands:run` | `{"action": "pause" \| "stop"}`, idempotent and never queued. A stop reads `stopping` until the executor confirms, and frees the slot after 5 seconds if it never does |
 | `POST /v1/hands/decisions/:id` | `hands:decide` | `{"decision": "allow" \| "deny" \| "ask_human", "plan_hash"}` |
 | `POST /v1/hands/session/resume` | `hands:decide` | `{"hold": "h_example"}`, with the value of `session.hold.id`: gives the Mac back to the agent after the person took over. `409` with `not_held`, `screen_locked`, `busy` (the last plan is still stopping) or `takeover_unavailable` (Foveo cannot see the person use the Mac) when it cannot |
+| `POST /v1/hands/session/press` | `hands:decide` | `{"button": "pause" \| "end"}`: the bar's own Pause or End, for an app where the person presses it. An End stops what runs, ends the session and holds new work for two minutes. `409 not_pressed` when nothing on the Mac took it |
 | `POST /v1/hands/session/end` | `hands:run` | Ends a finished session. `{"tidy": "hide" \| "close_opened"}` clears up its windows |
 | `GET /v1/hands/events` | `hands:read` | Server-sent events with a monotonic `seq`, resumable with `Last-Event-ID` |
 
@@ -201,6 +202,7 @@ With `clients: "driver-only"`, a wrapper says whose each call is by adding `?cal
 
 - Without an id and a name, `look`, `plans` and `session/end` answer `400 caller_required`. Reading a plan needs neither, and the id alone counts as its caller asking.
 - From a caller's first move until the session ends, the Mac is theirs. Anyone else gets `409 busy` with `held_by`, and `session.caller` in the status says who has it. If the link to the Mac drops during a run, it stays theirs until the Mac is back and that run is over. The run itself then reads `needs_check`: look again before you go on.
+- `session.last_takeover_at` in the status changes each time the person takes the Mac, and when the Mac comes back after being away. If it changed since your last look, look again before you act.
 - The hub asks a plan to stop 5 seconds after its caller last asked about it. Read `plans/:id` every second or so while it runs or waits. `?wait=1` answers within 3 seconds of the plan starting in this mode, so you can ask again in time. It ends with `reason: "caller_gone"` once the Mac confirms the stop, and may still be running until then. Without the Mac's word it ends as `stop_unconfirmed` or `executor_lost`. If you hang up while the Mac is still checking the plan, it never starts, also with `caller_gone`.
 
 Only a token made for the Mac can connect as the Mac: `foveo hands token create --scopes hands:executor --surface mac`. Foveo for Mac makes its own. One too old to do so cannot use Hands here until it is updated, and `surfaces.mac.reason` says so. Its screenshots and pins still work.

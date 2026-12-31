@@ -31,8 +31,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     /// What the Mac's session bar last said, from its session.state events.
     private var endingSession = false
     private var session: JSONObject?
-    /// When the person last took the Mac over. It outlives their Resume, so a caller can tell its last look is from before.
-    private var lastTakeoverAt: String?
+    /// When the person last took the Mac over, or since when a Mac has been here to say so. It outlives their Resume, so a caller can tell its last look is from before.
+    private var lastTakeoverAt = HandsClock.now()
     /// Until when the person's End holds new work back.
     private var cooldownUntil = Date.distantPast
     private var lastEnabled: Bool?
@@ -492,6 +492,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 if executors[key] == nil { executors[key] = ex; executorOrder.append(key) }
                 if !ex.connected {
                     ex.connected = true
+                    // Nobody can say what the person did while the Mac was away.
+                    lastTakeoverAt = HandsClock.now()
                     emit("executor.connected", ["executor": ex.id, "surface": "mac", "label": ex.label])
                 }
             } else if let ex = executors[key] {
@@ -566,6 +568,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         executor.label = label
         if !executor.connected {
             executor.connected = true
+            if surface == "mac" { lastTakeoverAt = HandsClock.now() }
             emit("executor.connected", ["executor": executor.id, "surface": surface, "label": label])
         }
         // A newer poll replaces an older parked one.
@@ -991,6 +994,22 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
     }
 
+    /// The bar's Pause or End, pressed by the person in an app of their own. What follows is the Mac's to report, as when they press it there.
+    func pressBar(_ body: Any, _ done: @escaping (Result<JSONObject, HandsError>) -> Void) {
+        let input: JSONObject
+        do { input = try HandsValidator.object("PressInput", body) } catch { return done(.failure(HandsError.invalid(error))) }
+        guard let ex = macExecutors.first else {
+            return done(.failure(HandsError(503, "no_executor", "Foveo for Mac is not connected.")))
+        }
+        let button = input.string("button")
+        send(ex, ["id": Self.newId("c"), "kind": "session", "op": "press_" + button], timeoutMs: commandTimeoutMs) { result in
+            done(result.flatMap { now -> Result<JSONObject, HandsError> in
+                now.string("state") == (button == "end" ? "ended" : "paused") ? .success(["ok": true, "session": now])
+                    : .failure(HandsError(409, "not_pressed", "Nothing on the Mac took that press. If a plan is running there, update Foveo on that Mac."))
+            })
+        }
+    }
+
     // MARK: Look
 
     func look(_ body: Any, agent: String? = nil, caller: Caller? = nil, _ done: @escaping (Result<JSONObject, HandsError>) -> Void) {
@@ -1112,7 +1131,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             else { out.removeValue(forKey: "secure_input") }
         }
         if let caller = callerNow { out["caller"] = caller.json }
-        if let lastTakeoverAt { out["last_takeover_at"] = lastTakeoverAt }
+        out["last_takeover_at"] = lastTakeoverAt
         let left = cooldownLeftMs()
         if left > 0 {
             out["ended_by_person"] = true
@@ -1965,6 +1984,19 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             let body = try request.json()
             return parked(Double(commandTimeoutMs) / 1000 + 5) { [weak self] reply in
                 self?.resumeSession(body) { result in
+                    switch result {
+                    case .success(let body): reply(Self.response(200, body))
+                    case .failure(let error): reply(Self.response(error))
+                    }
+                }
+            }
+        }
+        // So are the bar's own buttons, for an app that may press Resume.
+        if method == "POST", path == "/v1/hands/session/press" {
+            try need(principal, .handsDecide)
+            let body = try request.json()
+            return parked(Double(commandTimeoutMs) / 1000 + 5) { [weak self] reply in
+                self?.pressBar(body) { result in
                     switch result {
                     case .success(let body): reply(Self.response(200, body))
                     case .failure(let error): reply(Self.response(error))

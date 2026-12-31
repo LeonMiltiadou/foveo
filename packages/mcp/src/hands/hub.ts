@@ -14,6 +14,7 @@ import {
   LookInputSchema,
   LookResultSchema,
   PreviewResultSchema,
+  PressInputSchema,
   ResumeInputSchema,
   RunInputSchema,
   RunResultSchema,
@@ -490,8 +491,8 @@ export class HandsHub {
     opened_windows?: unknown[];
     secure_input?: Record<string, unknown>;
   };
-  /** When the person last took the Mac over. It outlives their Resume, so a caller can tell its last look is from before. */
-  private lastTakeoverAt?: string;
+  /** When the person last took the Mac over, or since when a Mac has been here to say so. It outlives their Resume, so a caller can tell its last look is from before. */
+  private lastTakeoverAt = new Date().toISOString();
   /** Until when the person's End holds new work back (epoch ms). */
   private cooldownUntil = 0;
   private lastEnabled?: boolean;
@@ -773,6 +774,8 @@ export class HandsHub {
     ex.label = label;
     if (!ex.connected) {
       ex.connected = true;
+      // Nobody can say what the person did while the Mac was away.
+      if (surface === 'mac') this.lastTakeoverAt = new Date().toISOString();
       this.emit('executor.connected', { executor: ex.id, surface, label });
     }
     // A newer poll replaces an older parked one.
@@ -1133,6 +1136,16 @@ export class HandsHub {
     return { ok: true, session };
   }
 
+  /** The bar's Pause or End, pressed by the person in an app of their own. What follows is the Mac's to report, as when they press it there. */
+  async pressBar(body: unknown): Promise<Record<string, unknown>> {
+    const { button } = parseOrThrow(PressInputSchema, body);
+    const ex = this.macExecutors()[0];
+    if (!ex) throw new HandsError(503, 'no_executor', 'Foveo for Mac is not connected.');
+    const session = await this.send(ex, { id: newId('c'), kind: 'session', op: `press_${button}` }, COMMAND_TIMEOUT_MS) as SessionResult;
+    if (session.state !== (button === 'end' ? 'ended' : 'paused')) throw new HandsError(409, 'not_pressed', 'Nothing on the Mac took that press. If a plan is running there, update Foveo on that Mac.');
+    return { ok: true, session };
+  }
+
   // ---------- look ----------
 
   async look(body: unknown, who: Who = {}): Promise<Record<string, unknown>> {
@@ -1205,7 +1218,7 @@ export class HandsHub {
       session: {
         ...(this.macExecutors().length ? this.session ?? { state: 'off' } : { state: 'off' }),
         ...(this.callerNow() ? { caller: this.callerNow() } : {}),
-        ...(this.lastTakeoverAt ? { last_takeover_at: this.lastTakeoverAt } : {}),
+        last_takeover_at: this.lastTakeoverAt,
         ...(this.cooldownLeft() > 0 ? { ended_by_person: true, retry_after_ms: this.cooldownLeft() } : {}),
       },
       policy: {
