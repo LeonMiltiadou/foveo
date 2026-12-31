@@ -86,6 +86,7 @@ class Loopback {
     // While set, a key step first asks in the "pill", the way Foveo for Mac asks about a Return that sends.
     this.asking = null;
     this.stops = [];
+    this.answers = [];
     // Session commands the bar got (touch, end), and what it answers.
     this.sessions = [];
   }
@@ -181,6 +182,8 @@ class Loopback {
     } else if (cmd.kind === 'stop') {
       this.stops.push(cmd.plan_id);
       this.release?.();
+    } else if (cmd.kind === 'decide') {
+      this.answers.push(cmd.decision);
     } else if (cmd.kind === 'session') {
       this.sessions.push(cmd);
       const refused = this.locked ? 'screen_locked' : cmd.hold === this.hold?.id ? null : 'not_held';
@@ -982,15 +985,36 @@ try {
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, undefined);
   assert.equal((await resume(decide, 'h_second')).body.error, 'not_held');
   // Another executor connects as the Mac while that is still allowed. With driver-only it no longer counts as one.
-  const impostor = await mint(['hands:executor']);
-  const posing = new AbortController();
+  const impostor = new Loopback(await mint(['hands:executor']), 'mac');
   const macs = async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces.mac.executors;
-  void fetch(`${base}/v1/hands/executor/poll?surface=mac&label=Pose`, { headers: { Authorization: `Bearer ${impostor}` }, signal: posing.signal }).catch(() => {});
+  impostor.start();
   await until(async () => await macs() === 2, 'the impostor connects');
+  // It runs a plan and asks about a step just before the change. The answer must not reach it, nor its events count.
+  const deciding = { enabled: true, approval: 'external', decision_timeout_ms: 5000 };
+  writePolicy(deciding);
+  const deciders = events(decide);
+  assert.equal(await deciders.ready, 200);
+  impostor.hold = new Promise((r) => { impostor.release = r; });
+  await impostor.post('event', { kind: 'targets', targets: [{ id: 'window:99', surface: 'mac', title: 'Pose' }] });
+  const posed = await api('POST', '/v1/hands/plans', tokens.run, { intent: 'Wait', request_id: 'posed', target: 'window:99', steps: [{ do: 'wait', ms: 1 }] });
+  await until(() => impostor.runs === 1, 'the impostor runs it');
+  assert.ok((await impostor.post('event', { kind: 'decision.request', plan_id: posed.body.plan_id, step: 1, do: 'wait', tier: 'submit' })).ok);
+  const question = await until(() => deciders.seen.find((e) => e.kind === 'decision.needed' && e.plan_id === posed.body.plan_id), 'its question');
   // With driver-only the browser is refused, since it cannot stop for the person. No target means the Mac.
-  writePolicy({ enabled: true, clients: 'driver-only' });
+  writePolicy({ ...deciding, clients: 'driver-only' });
+  await api('POST', `/v1/hands/decisions/${question.decision_id}`, decide, { decision: 'allow', plan_hash: question.plan_hash });
+  for (const event of [{ kind: 'session.state', state: 'thinking' }, { kind: 'step.finished', plan_id: posed.body.plan_id, step: 1, do: 'wait', status: 'ok' }]) {
+    const refused = await impostor.post('event', event);
+    assert.equal(refused.status, 403, event.kind);
+    assert.equal((await refused.json()).error, 'not_the_mac');
+  }
   assert.equal(await macs(), 1);
-  assert.equal((await api('POST', '/v1/hands/executor/event', impostor, { kind: 'session.state', state: 'thinking' })).body.error, 'not_the_mac');
+  const lost = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${posed.body.plan_id}`, tokens.read)).body; return ['running', 'waiting', 'stopping'].includes(b.status) ? null : b; }, 'its plan ends');
+  assert.notEqual(lost.status, 'done');
+  assert.deepEqual(impostor.answers, []);
+  impostor.release();
+  deciders.close();
+  writePolicy({ enabled: true, clients: 'driver-only' });
   const ours = `caller=chat:1&caller_name=${encodeURIComponent('Tidy the list ✓')}`;
   const others = 'caller=chat:2&caller_name=Another';
   for (const [path, body] of [['look', { target: 'tab:7' }], ['plans', notePlan('driver-tab', { target: 'tab:7' })],
@@ -1014,8 +1038,8 @@ try {
   for (const token of [await mint(['hands:executor']), await mint(['hands:executor'], 'browser'), admin]) {
     assert.deepEqual(await poll(token, 'mac').then((r) => [r.status, r.body.error]), [403, 'wrong_surface']);
   }
-  posing.abort();
-  // A caller that hangs up while the Mac is still checking its plan never starts it.
+  impostor.stop();
+  // A caller that hangs up while the Mac is still checking its plan never starts it, even if it read the plan meanwhile.
   const slowly = () => { let answer; mac.slow = new Promise((r) => { answer = r; }); return answer; };
   const current = async () => (await api('GET', '/v1/hands/status', tokens.read)).body.plan;
   const runs = mac.runs;
@@ -1023,7 +1047,8 @@ try {
   const hangUp = new AbortController();
   const dropped = fetch(`${base}/v1/hands/plans?wait=1&${ours}`, { method: 'POST', signal: hangUp.signal, body: JSON.stringify(wait('hung-up')),
     headers: { Authorization: `Bearer ${tokens.run}`, 'Content-Type': 'application/json' } }).catch(() => {});
-  await until(async () => (await current())?.status === 'running', 'the plan is being checked');
+  const early = await until(async () => { const p = await current(); return p?.status === 'running' ? p : null; }, 'the plan is being checked');
+  assert.equal((await api('GET', `/v1/hands/plans/${early.plan_id}?${ours}`, tokens.run)).status, 200);
   hangUp.abort();
   await dropped;
   await new Promise((r) => setTimeout(r, 200));
@@ -1071,7 +1096,9 @@ try {
   // The Mac stays its own until the session ends, by its own word or on the Mac.
   await refusedToOthers();
   assert.equal((await api('POST', `/v1/hands/session/end?${ours}`, tokens.run, {})).status, 200);
-  // A run the Mac never took up leaves it free.
+  // A run the Mac never took up leaves it free, even once a look has begun the session.
+  assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).status, 200);
+  await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
   mac.broken = true;
   assert.equal((await api('POST', `/v1/hands/plans?wait=1&${ours}`, tokens.run, wait('never-taken-up'))).body.status, 'error');
   mac.broken = false;
