@@ -874,7 +874,7 @@ export function createBridgeServerContext(options: StartBridgeOptions): BridgeSe
       if (req.method === 'POST' && pathname === '/bridge/step-aside') {
         const { stepAside } = options;
         if (!stepAside || hands.busy) {
-          sendJson(res, 409, { ok: false, error: stepAside ? 'A Hands plan is running here' : 'This bridge is a daemon' }, origin);
+          sendJson(res, 409, { ok: false, error: stepAside ? 'A Hands plan is running here, or ended in the last minute' : 'This bridge is a daemon' }, origin);
           return;
         }
         res.once('close', stepAside);
@@ -1154,7 +1154,7 @@ async function requestPairing(
   host: string,
   port: number,
   token: string,
-  path: '/pair/create' | '/pair/code' | '/bridge/step-aside',
+  path: '/pair/create' | '/pair/code',
   body?: Record<string, unknown>,
 ) {
   // Never send the token to an unverified listener or follow a redirect with it.
@@ -1217,9 +1217,21 @@ export async function requestPairCodeFromRunningBridge(host: string, port: numbe
   return data?.code && /^[A-HJ-NP-Z2-9]{3}-[A-HJ-NP-Z2-9]{3}$/.test(data.code) ? data.code : null;
 }
 
-/** Asks an agent's session that holds the port to give it up. False from a daemon, a running plan or an older Foveo. */
+/** Asks an agent's session that holds the port to give it up. False when it says no: a daemon, a session with Hands work, an older Foveo. */
 export async function askToStepAside(host: string, port: number, token: string): Promise<boolean> {
-  return (await requestPairing(host, port, token, '/bridge/step-aside')) !== null;
+  // Gone between two looks at the port is no refusal.
+  if (!await probeExistingBridge(host, port, token)) return true;
+  try {
+    const response = await fetch(`http://${host}:${port}/bridge/step-aside`, {
+      method: 'POST',
+      headers: { 'X-Foveo-Token': token },
+      redirect: 'error',
+      signal: AbortSignal.timeout(1500),
+    });
+    return response.ok;
+  } catch {
+    return true;
+  }
 }
 
 export async function startBridge(options: StartBridgeOptions): Promise<BridgeHandle> {

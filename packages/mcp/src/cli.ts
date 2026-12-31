@@ -284,9 +284,9 @@ async function runDaemon(options: {
   let bridge = await start();
   // An agent's session takes the port whenever no bridge answers, a daemon's restart included. It gives it back when asked,
   // though another session may take it first and is asked in turn.
-  for (let asked = false, until = Date.now() + 10_000; bridge.mode !== 'owner' && Date.now() < until; bridge = await start()) {
-    if (bridge.mode === 'shared') asked = await askToStepAside(bridge.host, bridge.port, options.token);
-    if (!asked) break;
+  for (let free = false, until = Date.now() + 10_000; bridge.mode !== 'owner' && Date.now() < until; bridge = await start()) {
+    if (bridge.mode === 'shared') free = await askToStepAside(bridge.host, bridge.port, options.token);
+    if (!free) break;
     await new Promise((r) => setTimeout(r, 20));
   }
 

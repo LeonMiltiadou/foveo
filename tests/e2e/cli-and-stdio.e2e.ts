@@ -712,3 +712,62 @@ test('a daemon gets its port back from the agent sessions that took it, and they
     removeDirSafe(temp);
   }
 });
+
+test('an agent session keeps the port while its Hands work could still be asked about', async () => {
+  const temp = makeTempDir('fvo-hands-keeps-');
+  const storeDir = path.join(temp, 'store');
+  const port = await getFreePort();
+  const env = { ...process.env, FOVEO_DIR: storeDir, FOVEO_PORT: String(port) };
+  const client = new Client({ name: 'hands-window', version: '1.0.0' });
+  let polling = true;
+  try {
+    fs.mkdirSync(storeDir, { recursive: true });
+    fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [MCP_CLI_PATH, '--port', String(port)], env, stderr: 'pipe' }));
+    const admin = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')).token as string;
+    const call = async (route: string, body?: unknown, token = admin) => {
+      const response = await fetch(`http://127.0.0.1:${port}/v1/hands/${route}`, {
+        method: body ? 'POST' : 'GET',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      return await response.json() as Record<string, any>;
+    };
+    const mac = (await call('tokens', { scopes: ['hands:executor'], surface: 'mac', label: 'loopback' })).token as string;
+    const binding = { surface: 'mac', window: 7, app: 'Notes', bundle: 'com.example.notes' };
+    let runs = 0;
+    let finish = () => {};
+    const finished = new Promise<void>((resolve) => { finish = resolve; });
+    void (async () => {
+      while (polling) {
+        const command = await call('executor/poll?surface=mac&label=Loopback', undefined, mac).catch(() => undefined);
+        if (!command) continue;
+        const done = (result: unknown) => call('executor/result', { command_id: command.id, ok: true, result }, mac);
+        if (command.kind === 'preview') await done({ generation: 1, binding, steps: [{ i: 1, resolved: 'now', tier: 'read' }] });
+        if (command.kind === 'run') {
+          runs++;
+          void finished.then(() => done({ status: 'done', steps: [{ i: 1, status: 'ok', ms: 1 }] }));
+        }
+      }
+    })();
+    const daemon = async () => {
+      const child = spawn(process.execPath, [MCP_CLI_PATH, '--daemon', '--port', String(port)], { env, stdio: 'ignore', timeout: 5_000 });
+      return await new Promise((resolve) => child.once('exit', resolve));
+    };
+    await call('executor/event', { kind: 'targets', targets: [{ id: 'window:7', surface: 'mac', app: 'Notes', on_screen: true }] }, mac);
+    const plan = { intent: 'Wait', target: 'window:7', request_id: 'once', finish: 'none', steps: [{ do: 'wait', ms: 10 }] };
+    const first = await call('plans', plan);
+    await expect.poll(() => runs, { message: JSON.stringify(first) }).toBe(1);
+    expect(await daemon()).toBe(1);
+    finish();
+    await expect.poll(async () => (await call(`plans/${first.plan_id}`)).status).toBe('done');
+    // Its caller may have missed the answer. Asked again, only this session knows it ran.
+    expect(await daemon()).toBe(1);
+    expect((await call('plans', plan)).plan_id).toBe(first.plan_id);
+    expect(runs).toBe(1);
+  } finally {
+    polling = false;
+    await client.close().catch(() => {});
+    removeDirSafe(temp);
+  }
+});
