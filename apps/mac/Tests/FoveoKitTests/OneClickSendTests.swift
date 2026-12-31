@@ -389,7 +389,8 @@ struct OneClickSendTests {
         guard case .saved(let receipt) = press.result else { Issue.record("Expected saved, got \(press.result)"); return }
         #expect(receipt.arrived(at: old) && press.called == 1 && press.posted == 1)
         // A Hub that can't be asked at all isn't proof either.
-        #expect(await !SendToAI.isGone(old, connect: { throw BridgeError.unreachable }))
+        let unpaired = SendPopover.Session(shots: []) { throw BridgeError.unreachable }
+        #expect(await !unpaired.isGone(old))
     }
 
     /// It can go between the look and the send. The batch is kept, and nothing says it was sent.

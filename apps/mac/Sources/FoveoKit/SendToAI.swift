@@ -96,13 +96,6 @@ struct SendToAI: View {
         return TargetMemory.remembered(for: hub, defaults: defaults)
     }
 
-    /// Whether the Hub answered and no longer lists this place. A Hub that can't say leaves it to the send.
-    @MainActor static func isGone(_ target: BridgeTarget,
-                                  connect: () throws -> BridgeClient = BridgeSettings.client) async -> Bool {
-        guard let listed = try? await connect().targetList(), listed.error == nil else { return false }
-        return !listed.targets.contains { $0.id == target.id }
-    }
-
     private var primaryHelp: String {
         let destination = rememberedTarget.map { " to \($0.name)" } ?? " to your agent"
         switch placement {
@@ -206,10 +199,10 @@ struct SendToAI: View {
         board: NSPasteboard? = nil,
         onSent: (([Shot], Bool) -> Void)?
     ) async -> Direct {
-        if let target, await isGone(target, connect: connect ?? BridgeSettings.client) {
-            return .gone(.init(shots: shots, connect: connect ?? BridgeSettings.client))
-        }
-        let result = await deliver(shots: shots, target: target, connect: connect, store: store, board: board)
+        // One session, so the Hub that was asked is the one that is sent to.
+        let session = SendPopover.Session(shots: shots, connect: connect ?? BridgeSettings.client)
+        if let target, await session.isGone(target) { return .gone(session) }
+        let result = await deliver(shots: shots, target: target, connect: connect, in: session, store: store, board: board)
         guard case .sent(let receipt) = result.outcome else { return .notSaved(result.session) }
         if receipt.arrived(at: target) { onSent?(shots, keep) }
         return .saved(receipt)
@@ -221,12 +214,13 @@ struct SendToAI: View {
         note: String = "",
         target: BridgeTarget? = nil,
         connect: (() throws -> BridgeClient)? = nil,
+        in opened: SendPopover.Session? = nil,
         readyLocal: (@MainActor () async throws -> BridgeClient)? = nil,
         hasConfiguredLocalAgent: ((String) -> Bool)? = nil,
         store: LocalInboxStore? = nil,
         board: NSPasteboard? = nil
     ) async -> (session: SendPopover.Session, outcome: SendPopover.Session.Outcome) {
-        let session = SendPopover.Session(shots: shots, connect: connect ?? BridgeSettings.client)
+        let session = opened ?? SendPopover.Session(shots: shots, connect: connect ?? BridgeSettings.client)
         let outcome = await session.deliver(
             note: note,
             target: target,
@@ -591,6 +585,16 @@ struct SendPopover: View {
                 errorMessage = error.localizedDescription
                 return .failed(error.localizedDescription)
             }
+        }
+
+        /// Whether the Hub answered and no longer lists this place. It then offers what the Hub does list, so the
+        /// popover needn't ask again. A Hub that can't say leaves it to the send.
+        func isGone(_ place: BridgeTarget) async -> Bool {
+            guard let list = try? await client?.targetList(), list.error == nil,
+                  !list.targets.contains(where: { $0.id == place.id }) else { return false }
+            goneTarget = place.name
+            state = .connected(list.targets)
+            return true
         }
 
         /// Asks the Hub what it lists and offers it. False when nobody here would read the Inbox.
