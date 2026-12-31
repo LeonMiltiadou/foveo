@@ -201,6 +201,30 @@ struct HandsHoldTests {
         #expect(try await rig.plan("fourth").body.string("status") == "done")
     }
 
+    @Test func nothingReadAsTheyTookTheMacReachesTheAgent() throws {
+        let executor = HandsMacExecutor(liveInput: false)
+        let gate = executor.gate
+        gate.handsOver = true
+        gate.begin()
+        let read: JSONObject = ["status": "done", "context": "their window", "image": "picture", "image_meta": [:] as JSONObject]
+        #expect(executor.withoutTheirs(read).string("context") == "their window")
+        #expect(throws: Never.self) { try executor.whileFree { read } }
+        // Taken and given back while a look was reading.
+        #expect(throws: HandsMacExecutor.Failure.self) {
+            try executor.whileFree {
+                gate.take(.click)
+                #expect(gate.giveBack(at: gate.observe().pauses))
+                return read
+            }
+        }
+        gate.take(.click)
+        let kept = executor.withoutTheirs(read)
+        #expect(kept.string("status") == "done" && !kept.string("context").contains("their window"))
+        #expect(kept["image"] == nil && kept["image_meta"] == nil)
+        // A password's own explanation holds nothing of theirs.
+        #expect(executor.withoutTheirs(["reason": "secure_field", "context": "why"]).string("context") == "why")
+    }
+
     @Test(.timeLimit(.minutes(1))) func aTouchBetweenPlansCountsAndTheBarsResumeWorks() async throws {
         let rig = try await Rig()
         defer { rig.hub.stop() }

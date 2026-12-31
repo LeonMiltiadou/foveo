@@ -1953,6 +1953,6 @@ extension HandsMacExecutor {
         var reply = finish(final.status, final.reason, context: context)
         appendProof(to: &reply, plan: plan, status: final.status, live: live, bound: bound,
                     handback: handback, observed: observed)
-        return complete(reply)
+        return withoutTheirs(complete(reply))
     }
 }

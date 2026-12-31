@@ -35,10 +35,23 @@ extension HandsHold {
 extension HandsMacExecutor {
     /// Nothing looks at the screen while the person has it: they may be typing a password.
     func whileFree(_ work: () throws -> JSONObject) throws -> JSONObject {
-        func check() throws { if gate.current == .taken { throw Failure(code: "taken_over") } }
+        // A takeover that began and ended during the work counts too.
+        let returns = gate.returns.value
+        func check() throws { if gate.current == .taken || gate.returns.value != returns { throw Failure(code: "taken_over") } }
         try check()
         let out = try work()
         try check()
+        return out
+    }
+
+    /// A plan's answer, without what was read back from the Mac as they took it over. What it did still stands.
+    func withoutTheirs(_ reply: JSONObject) -> JSONObject {
+        guard gate.handsOver, gate.current == .taken,
+              !["taken_over", "secure_field", "secure_input"].contains(reply.string("reason")) else { return reply }
+        var out = reply
+        out["context"] = Self.reasonText["taken_over"]
+        out["image"] = nil
+        out["image_meta"] = nil
         return out
     }
 
