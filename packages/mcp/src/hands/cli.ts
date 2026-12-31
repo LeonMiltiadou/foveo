@@ -199,7 +199,7 @@ export async function runHandsCli(args: string[], port: number): Promise<void> {
     const wait = !args.includes('--no-wait');
     let { status, data } = await client.call('POST', `/v1/hands/plans?${CALLER}${wait ? '&wait=1' : ''}`, plan);
     // With driver-only the plan lasts only while its caller keeps reading it.
-    while (wait && status < 400 && readPolicy(baseDir).policy.clients === 'driver-only' && ['running', 'waiting', 'stopping'].includes(String(data.status))) {
+    while (wait && status < 400 && readPolicy(baseDir).policy.clients === 'driver-only' && ['running', 'waiting', 'paused', 'stopping'].includes(String(data.status))) {
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       ({ status, data } = await client.call('GET', `/v1/hands/plans/${String(data.plan_id)}?${CALLER}`));
     }

@@ -281,7 +281,7 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
       const wait = url.searchParams.get('wait') === '1';
       const input = await readBody(req);
       admitted(hub);
-      const { status, body } = await hub.createPlan(input, { wait, caller: callerOf(url) });
+      const { status, body } = await hub.createPlan(input, { wait, caller: callerOf(url), left: () => res.destroyed });
       return send(res, status, body);
     }
 

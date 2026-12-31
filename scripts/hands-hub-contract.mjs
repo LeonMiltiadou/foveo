@@ -119,6 +119,8 @@ class Loopback {
       await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, outline: 'textbox "Message" [g4:e2]\nbutton "Send" [g4:e3]' } });
     } else if (cmd.kind === 'preview') {
       this.previews.push(cmd.plan);
+      const slow = this.slow;
+      if (slow && await slow === 'fails') return void await this.post('result', { command_id: cmd.id, ok: false, error: 'window_gone' });
       if (cmd.plan.steps.some(s => s.space === 'image')) binding.image_id = this.picture ?? 'none';
       if (this.surface === 'mac' && this.menuBundle) Object.assign(binding, { window: 77, bundle: this.menuBundle });
       const steps = cmd.plan.steps.map((step, index) => step.target?.ref
@@ -137,6 +139,7 @@ class Loopback {
       this.runs += 1;
       this.lastRun = cmd.plan;
       this.runFor = cmd.agent;
+      if (this.broken) return void await this.post('result', { command_id: cmd.id, ok: false, error: 'not_taken_up' });
       const results = cmd.plan.steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
       if (this.inspectHandoff) {
         // Observe the actual run command without executing either action.
@@ -1004,6 +1007,7 @@ try {
   for (const [path, body] of calls('unnamed')) {
     assert.deepEqual(await api('POST', `/v1/hands/${path}`, tokens.run, body).then((r) => [r.status, r.body.error]), [400, 'caller_required'], path);
   }
+  assert.equal((await api('POST', '/v1/hands/look?caller=chat:1', tokens.run, {})).body.error, 'caller_required');
   assert.equal((await api('POST', '/v1/hands/look?caller=a%20b', tokens.run, {})).body.error, 'invalid_caller');
   // Only a pass made for the Mac speaks for it. A pass made for Chrome never does, whatever the mode.
   const poll = (token, surface) => api('GET', `/v1/hands/executor/poll?surface=${surface}&label=Pose`, token);
@@ -1011,6 +1015,31 @@ try {
     assert.deepEqual(await poll(token, 'mac').then((r) => [r.status, r.body.error]), [403, 'wrong_surface']);
   }
   posing.abort();
+  // A caller that hangs up while the Mac is still checking its plan never starts it.
+  const slowly = () => { let answer; mac.slow = new Promise((r) => { answer = r; }); return answer; };
+  const current = async () => (await api('GET', '/v1/hands/status', tokens.read)).body.plan;
+  const runs = mac.runs;
+  let checked = slowly();
+  const hangUp = new AbortController();
+  const dropped = fetch(`${base}/v1/hands/plans?wait=1&${ours}`, { method: 'POST', signal: hangUp.signal, body: JSON.stringify(wait('hung-up')),
+    headers: { Authorization: `Bearer ${tokens.run}`, 'Content-Type': 'application/json' } }).catch(() => {});
+  await until(async () => (await current())?.status === 'running', 'the plan is being checked');
+  hangUp.abort();
+  await dropped;
+  await new Promise((r) => setTimeout(r, 200));
+  checked();
+  const hungUp = await until(async () => { const p = await current(); return p.status === 'running' ? null : p; }, 'it ends');
+  assert.deepEqual([hungUp.status, hungUp.reason, mac.runs], ['stopped', 'caller_gone', runs]);
+  // A retry and a read while a check is failing leave nothing behind: the plan is gone, and the hub carries on.
+  checked = slowly();
+  const failing = api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('fails'));
+  const checking = await until(async () => { const p = await current(); return p.status === 'running' ? p : null; }, 'the next plan is being checked');
+  assert.equal((await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('fails'))).body.plan_id, checking.plan_id);
+  assert.equal((await api('GET', `/v1/hands/plans/${checking.plan_id}?${ours}`, tokens.run)).status, 200);
+  checked('fails');
+  mac.slow = undefined;
+  assert.equal((await failing).body.error, 'executor_error');
+  assert.equal((await api('GET', `/v1/hands/plans/${checking.plan_id}`, tokens.run)).status, 404);
   // From its first move until the session ends the Mac is one caller's. Others are told whose, and never named in its place.
   mac.hold = new Promise((r) => { mac.release = r; });
   const began = Date.now();
@@ -1027,7 +1056,7 @@ try {
   };
   await refusedToOthers();
   assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, { id: 'chat:1', name: 'Tidy the list ✓' });
-  // It runs on while its caller keeps reading it, and stops 5 seconds after the last time. Another reader does not count.
+  // It runs on while its caller keeps reading it, and stops 5 seconds after the last time. Another reader, named or not, does not count.
   const read = (query) => api('GET', `/v1/hands/plans/${mine.body.plan_id}?${query}`, tokens.run).then((r) => r.body);
   while (Date.now() - began < 6_000) {
     assert.equal((await read(ours)).status, 'running');
@@ -1035,22 +1064,32 @@ try {
   }
   const lastHeard = Date.now();
   await read(ours);
-  const gone = await until(async () => { const b = await read(others); return ['running', 'stopping'].includes(b.status) ? null : b; }, 'the plan of a quiet caller stops');
+  const gone = await until(async () => { await read(''); const b = await read(others); return ['running', 'stopping'].includes(b.status) ? null : b; }, 'the plan of a quiet caller stops');
   assert.deepEqual([gone.status, gone.reason], ['stopped', 'caller_gone']);
   assert.ok(Date.now() - lastHeard > 4_500, 'not before its time');
   mac.hold = null;
   // The Mac stays its own until the session ends, by its own word or on the Mac.
   await refusedToOthers();
   assert.equal((await api('POST', `/v1/hands/session/end?${ours}`, tokens.run, {})).status, 200);
-  assert.equal((await api('POST', `/v1/hands/plans?wait=1&${others}`, tokens.run, wait('theirs'))).body.status, 'done');
-  assert.equal(mac.runFor, 'Another');
+  // A run the Mac never took up leaves it free.
+  mac.broken = true;
+  assert.equal((await api('POST', `/v1/hands/plans?wait=1&${ours}`, tokens.run, wait('never-taken-up'))).body.status, 'error');
+  mac.broken = false;
+  mac.hold = new Promise((r) => { mac.release = r; });
+  const theirs = await api('POST', `/v1/hands/plans?${others}`, tokens.run, wait('theirs'));
+  await until(() => mac.runFor === 'Another', 'their run begins');
+  await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
+  mac.release();
+  mac.hold = null;
+  await until(async () => (await api('GET', `/v1/hands/plans/${theirs.body.plan_id}`, tokens.read)).body.status === 'done', 'their run ends');
   assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).body.held_by.id, 'chat:2');
   await mac.post('event', { kind: 'session.state', state: 'ended', by: 'idle' });
   assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).status, 200);
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, undefined);
   check('callers');
   writePolicy({ enabled: true });
-  // Outside driver-only nobody has to say.
+  // Outside driver-only nobody has to say, but a pass made for Chrome is still only for Chrome.
+  assert.deepEqual(await poll(await mint(['hands:executor'], 'browser'), 'mac').then((r) => [r.status, r.body.error]), [403, 'wrong_surface']);
   assert.equal((await api('POST', '/v1/hands/look', tokens.run, { target: 'mac' })).status, 200);
   // A run that meets a password field leaves them the Mac, with driver-only. A preview never does.
   const handOvers = () => mac.sessions.filter((c) => c.op === 'hand_over').length;

@@ -62,6 +62,8 @@ export interface Caller {
 interface Who {
   agent?: string;
   caller?: Caller;
+  /** True once the caller hung up before its answer. */
+  left?: () => boolean;
 }
 
 export const ALL_SCOPES: ReadonlySet<Scope> = new Set(['hands:read', 'hands:run', 'hands:decide', 'hands:executor']);
@@ -409,6 +411,7 @@ interface Plan {
   /** With driver-only: whose plan it is, and what stops it once they go quiet. */
   caller?: Caller;
   quiet?: ReturnType<typeof setTimeout>;
+  left?: () => boolean;
   callerGone?: boolean;
   waiters: Set<() => void>;
 }
@@ -623,6 +626,8 @@ export class HandsHub {
     if (this.active && !enabled) this.stop(this.active.plan_id, { action: 'stop' });
     const now = Date.now();
     for (const ex of this.executors.values()) {
+      // Connected as the Mac before driver-only was turned on.
+      if (!this.speaksFor(ex.surface, ex.bound)) this.forget([ex.key.split(':')[0]]);
       if (ex.parked || now - ex.lastSeen < EXECUTOR_STALE_MS) continue;
       if (ex.connected) this.disconnect(ex);
       // Gone for good: whatever it was doing ends as an error, never replayed.
@@ -793,7 +798,8 @@ export class HandsHub {
   result(principal: Principal, body: unknown): void {
     const input = parseOrThrow(ExecutorResultSchema, body);
     const pending = this.pending.get(input.command_id);
-    if (!pending || !pending.executor.startsWith(`${principal.id}:`)) throw new HandsError(404, 'unknown_command');
+    const ex = this.executors.get(pending?.executor ?? '');
+    if (!pending || !pending.executor.startsWith(`${principal.id}:`) || (ex && !this.speaksFor(ex.surface, ex.bound))) throw new HandsError(404, 'unknown_command');
     clearTimeout(pending.timer);
     this.pending.delete(input.command_id);
     if (!input.ok) {
@@ -964,7 +970,7 @@ export class HandsHub {
       if (agent) this.agent = agent;
       return undefined;
     }
-    if (!caller) throw new HandsError(400, 'caller_required', 'Say whose call this is: add ?caller=<id>&caller_name=<name>.');
+    if (!caller?.name) throw new HandsError(400, 'caller_required', 'Say whose call this is: add ?caller=<id>&caller_name=<name>.');
     const owner = this.callerNow();
     if (owner && owner.id !== caller.id) throw new HandsError(409, 'busy', 'Another caller has the Mac. Try again once it is done.', { held_by: owner });
     this.agent = caller.name;
@@ -975,11 +981,19 @@ export class HandsHub {
     return this.active?.caller ?? this.owner;
   }
 
-  /** The plan's caller was here. Once it goes quiet nobody is minding the plan, so it stops. */
-  private hear(plan: Plan, caller = plan.caller): void {
-    if (!plan.caller || caller?.id !== plan.caller.id || TERMINAL.has(plan.status)) return;
+  /** The plan's caller asked about it. Before it starts, their open request is what says they are still there. */
+  private hear(plan: Plan, caller: Caller | undefined, left?: () => boolean): void {
+    if (!plan.caller || caller?.id !== plan.caller.id) return;
+    if (plan.quiet) this.mind(plan);
+    else plan.left = left;
+  }
+
+  /** Once its caller goes quiet nobody is minding the plan, so it stops. */
+  private mind(plan: Plan): void {
+    if (!plan.caller || TERMINAL.has(plan.status)) return;
     clearTimeout(plan.quiet);
     plan.quiet = setTimeout(() => {
+      if (this.active !== plan) return;
       plan.callerGone = plan.stopping !== 'stop';
       this.stop(plan.plan_id, { action: 'stop' });
     }, CALLER_QUIET_MS);
@@ -1118,7 +1132,7 @@ export class HandsHub {
     }));
     const browser = executors.filter((e) => e.surface === 'browser' && e.connected).length;
     const mac = this.macExecutors().length;
-    const inventory = [...this.executors.values()].filter((e) => e.connected).flatMap((e) => e.targets);
+    const inventory = [...this.executors.values()].filter((e) => e.connected && this.speaksFor(e.surface, e.bound)).flatMap((e) => e.targets);
     const browserTabs = inventory.filter((t) => t.surface === 'browser');
     const hiddenBrowserTabs = browserTabs.filter((t) => t.active !== true).length;
     const windows = inventory.filter((t) => t.surface === 'mac');
@@ -1385,7 +1399,7 @@ export class HandsHub {
     const now = new Date().toISOString();
     const make = (): Plan => ({
       plan_id: newId('p'), status: 'running', intent: input.intent, input,
-      steps: notRun(input), created_at: now, updated_at: now, waiters: new Set(), ...(caller ? { caller } : {}),
+      steps: notRun(input), created_at: now, updated_at: now, waiters: new Set(), ...(caller ? { caller, left: options.left } : {}),
     });
 
     if (input.mode === 'preview') {
@@ -1406,7 +1420,7 @@ export class HandsHub {
       if (seen.bodyHash !== bodyHash) throw new HandsError(409, 'conflict', 'This request_id was already used with a different plan.');
       const earlier = this.plans.get(seen.plan_id);
       if (!earlier) throw new HandsError(410, 'expired', 'The earlier result for this request_id is no longer kept. Use a new request_id only if you are sure it did not run.');
-      this.hear(earlier, caller);
+      this.hear(earlier, caller, options.left);
       if (options.wait) await this.waitFor(earlier);
       const reply = this.respond(earlier);
       const ignored = OUTPUT_ONLY_KEYS.some((key) => canonicalJson(earlier.input[key] ?? null) !== canonicalJson(input[key] ?? null));
@@ -1445,7 +1459,11 @@ export class HandsHub {
       this.finish(plan, 'error', 'plan_hash_mismatch');
       return this.respond(plan);
     }
-    this.hear(plan);
+    if (plan.left?.()) {
+      this.finish(plan, 'stopped', 'caller_gone');
+      return this.respond(plan);
+    }
+    this.mind(plan);
     void this.drive(plan);
     if (options.wait) await this.waitFor(plan);
     return this.respond(plan);
@@ -1498,7 +1516,7 @@ export class HandsHub {
         else if (!ask.length) ask = everyStep;
       }
       const ex = this.executors.get(plan.executor ?? '');
-      if (!ex?.connected) return this.finish(plan, 'error', 'executor_lost');
+      if (!ex?.connected || !this.speaksFor(ex.surface, ex.bound)) return this.finish(plan, 'error', 'executor_lost');
       this.owner = plan.caller;
       this.setStatus(plan, 'running');
       this.emit('plan.started', { plan_id: plan.plan_id, plan_hash: plan.plan_hash, origin: plan.binding?.origin });
@@ -1540,6 +1558,8 @@ export class HandsHub {
     } catch (error) {
       // A restart or a lost executor kills the plan. A step already started stays unknown, never replayed.
       const code = error instanceof HandsError ? error.code : 'executor_error';
+      // One the Mac never took up began no session, so nothing else would free it.
+      if (!this.session || ['off', 'ended'].includes(this.session.state)) this.owner = undefined;
       this.finish(plan, plan.stopping === 'stop' ? 'stopped' : 'error', code);
     }
   }

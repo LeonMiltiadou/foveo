@@ -47,7 +47,7 @@ struct HandsHoldTests {
 
         private func send(_ path: String, _ body: JSONObject?, _ scopes: [HubScope], _ caller: String) async throws -> (status: Int, body: JSONObject) {
             let token = try hub.hands.tokens.create(scopes: scopes.map(\.rawValue), ttlMs: 60_000, label: "hold test").string("token")
-            var request = URLRequest(url: try #require(URL(string: "v1/hands/" + path + (path.contains("?") ? "&" : "?") + "caller=" + caller, relativeTo: hub.inbox.url)), timeoutInterval: 15)
+            var request = URLRequest(url: try #require(URL(string: "v1/hands/" + path + (path.contains("?") ? "&" : "?") + "caller=" + caller + "&caller_name=Chat", relativeTo: hub.inbox.url)), timeoutInterval: 15)
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             if let body {
                 request.httpMethod = "POST"

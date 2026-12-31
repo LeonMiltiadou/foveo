@@ -197,6 +197,8 @@ test('Node hub returns ok: false for paused_by_user and paused plans with 0 step
     const cli = runBuiltCli(['hands', 'run', file], { HOME: home, USERPROFILE: home, FOVEO_DIR: storeDir, FOVEO_PORT: String(daemon.port) });
     await expect.poll(() => releaseRun !== undefined).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 6_500));
+    const status = await api('GET', '/v1/hands/status', runTok);
+    expect(status.body.plan).toMatchObject({ status: 'running' });
     releaseRun!();
     // Released, it reports how the plan ended. A quiet caller's would read caller_gone.
     expect(JSON.parse((await cli).stdout)).toMatchObject({ status: 'stopped_by_user', reason: 'stopped_by_user' });

@@ -266,6 +266,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         /// With driver-only: whose plan it is, and what stops it once they go quiet.
         var caller: Caller?
         var quiet: DispatchWorkItem?
+        /// True once the caller hung up before its answer.
+        var left: (() -> Bool)?
         var callerGone = false
         var waiters = [UUID: () -> Void]()
 
@@ -388,6 +390,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if let active, !enabled { _ = try? stop(active.planId, ["action": "stop"]) }
         let now = Date()
         for ex in executors.values {
+            // Connected as the Mac before driver-only was turned on.
+            if !speaksFor(ex.surface, ex.bound) { forget(executorsOf: [String(ex.key.prefix { $0 != ":" })]) }
             if ex.local != nil || ex.parked != nil || now.timeIntervalSince(ex.lastSeen) * 1000 < Double(Self.executorStaleMs) { continue }
             if ex.connected { disconnect(ex) }
             for (id, item) in pending where item.executor == ex.key {
@@ -597,7 +601,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     private func result(executorPrefix: String, _ input: JSONObject) throws {
         let id = input.string("command_id")
-        guard let item = pending[id], item.executor.hasPrefix(executorPrefix) else { throw HandsError(404, "unknown_command") }
+        guard let item = pending[id], item.executor.hasPrefix(executorPrefix),
+              executors[item.executor].map({ speaksFor($0.surface, $0.bound) }) ?? true else { throw HandsError(404, "unknown_command") }
         item.timer?.cancel()
         pending[id] = nil
         guard input["ok"] as? Bool == true else {
@@ -787,7 +792,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if let agent { self.agent = agent }
             return nil
         }
-        guard let caller else { throw HandsError(400, "caller_required", "Say whose call this is: add ?caller=<id>&caller_name=<name>.") }
+        guard let caller, caller.name?.isEmpty == false else { throw HandsError(400, "caller_required", "Say whose call this is: add ?caller=<id>&caller_name=<name>.") }
         if let owner = callerNow, owner.id != caller.id {
             throw HandsError(409, "busy", "Another caller has the Mac. Try again once it is done.", extra: ["held_by": owner.json])
         }
@@ -797,12 +802,18 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     private var callerNow: Caller? { active?.caller ?? owner }
 
-    /// The plan's caller was here. Once it goes quiet nobody is minding the plan, so it stops.
-    private func hear(_ plan: Plan, _ caller: Caller?) {
-        guard let mine = plan.caller, caller?.id == mine.id, !Self.terminal.contains(plan.status) else { return }
+    /// The plan's caller asked about it. Before it starts, their open request is what says they are still there.
+    private func hear(_ plan: Plan, _ caller: Caller?, left: (() -> Bool)? = nil) {
+        guard let mine = plan.caller, caller?.id == mine.id else { return }
+        if plan.quiet != nil { mind(plan) } else { plan.left = left }
+    }
+
+    /// Once its caller goes quiet nobody is minding the plan, so it stops.
+    private func mind(_ plan: Plan) {
+        guard plan.caller != nil, !Self.terminal.contains(plan.status) else { return }
         plan.quiet?.cancel()
         plan.quiet = after(callerQuietMs) { [weak self, weak plan] in
-            guard let self, let plan else { return }
+            guard let self, let plan, self.active === plan else { return }
             plan.callerGone = plan.stopping != "stop"
             _ = try? self.stop(plan.planId, ["action": "stop"])
         }
@@ -1001,7 +1012,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let enabled = current["enabled"] as? Bool ?? false
         let browsers = list.filter { $0.string("surface") == "browser" && $0["connected"] as? Bool == true }.count
         let macs = macExecutors.count
-        let inventory = executorOrder.compactMap { executors[$0] }.filter(\.connected).flatMap(\.liveTargets)
+        let inventory = executorOrder.compactMap { executors[$0] }.filter { $0.connected && speaksFor($0.surface, $0.bound) }.flatMap(\.liveTargets)
         let browserTabs = inventory.filter { $0.string("surface") == "browser" }
         let hiddenBrowserTabs = browserTabs.filter { ($0["active"] as? Bool) != true }.count
         var browserSurface: JSONObject = ["available": enabled && browsers > 0 && !driverOnly, "executors": browsers]
@@ -1320,7 +1331,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         timer = after(ms) { finish() }
     }
 
-    func createPlan(_ body: Any, wait: Bool, agent: String? = nil, caller: Caller? = nil, _ done: @escaping (Result<(Int, JSONObject), HandsError>) -> Void) {
+    func createPlan(_ body: Any, wait: Bool, agent: String? = nil, caller: Caller? = nil, left: (() -> Bool)? = nil, _ done: @escaping (Result<(Int, JSONObject), HandsError>) -> Void) {
         var input: JSONObject
         do { input = try HandsValidator.object("RunInput", body) } catch { return done(.failure(HandsError.invalid(error))) }
         // Older browser executors default to slow steps when this field is absent.
@@ -1390,7 +1401,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 if ignored { body["note"] = "finish_ignored_on_replay" }
                 return (status, body)
             }
-            hear(earlier, mine)
+            hear(earlier, mine, left: left)
             if wait { waitFor(earlier) { if let answer = reply() { done(.success(answer)) } } }
             else if let answer = reply() { done(.success(answer)) }
             return
@@ -1410,6 +1421,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let plan = Plan(input: input)
         plan.requestId = requestId
         plan.caller = mine
+        plan.left = mine == nil ? nil : left
         plan.expectedPlanHash = input["expected_plan_hash"] as? String
         lastProof = nil
         active = plan
@@ -1438,7 +1450,11 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 self.finish(plan, "error", "plan_hash_mismatch")
                 return done(.success(self.respond(plan)))
             }
-            self.hear(plan, mine)
+            if plan.left?() == true {
+                self.finish(plan, "stopped", "caller_gone")
+                return done(.success(self.respond(plan)))
+            }
+            self.mind(plan)
             self.drive(plan)
             if wait { self.waitFor(plan) { done(.success(self.respond(plan))) } }
             else { done(.success(self.respond(plan))) }
@@ -1500,7 +1516,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if decided != "ask_human" { ask = [] }
             else if ask.isEmpty { ask = everyStep }
         }
-        guard let ex = executors[plan.executor ?? ""], ex.connected else { return finish(plan, "error", "executor_lost") }
+        guard let ex = executors[plan.executor ?? ""], ex.connected, speaksFor(ex.surface, ex.bound) else { return finish(plan, "error", "executor_lost") }
         owner = plan.caller
         setStatus(plan, "running")
         var started: JSONObject = ["plan_id": plan.planId, "plan_hash": plan.planHash ?? NSNull()]
@@ -1549,6 +1565,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 self.finish(plan, final, final == "unconfirmed" ? "effect_unconfirmed" : run["reason"] as? String)
             case .failure(let error):
                 // A restart or a lost executor kills the plan. A step already started stays unknown, never replayed.
+                // One the Mac never took up began no session, so nothing else would free it.
+                if ["", "off", "ended"].contains(self.session?.string("state") ?? "") { self.owner = nil }
                 self.finish(plan, plan.stopping == "stop" ? "stopped" : "error", error.code)
             }
         }
@@ -1836,8 +1854,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
     }
 
-    private func parked(_ timeout: TimeInterval, _ work: @escaping (@escaping (HubResponse) -> Void) -> Void) -> HubOutcome {
+    private func parked(_ timeout: TimeInterval, left: HandsAtomic? = nil, _ work: @escaping (@escaping (HubResponse) -> Void) -> Void) -> HubOutcome {
         .parked(timeout: timeout, timeoutResponse: Self.response(HandsError(504, "timeout"))) { [weak self] parked in
+            if let left { parked.onEnd = { if $0 == .disconnected { left.value = 1 } } }
             self?.async { work { parked.complete($0) } }
         }
     }
@@ -1970,10 +1989,11 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             try need(principal, .handsRun)
             let wait = request.url.queryItems?.first { $0.name == "wait" }?.value == "1"
             let body = try request.json(), caller = try Caller(request.url)
-            return parked(Double(HandsRules.limit("runWaitMs") + commandTimeoutMs) / 1000 + 5) { [weak self] reply in
+            let left = HandsAtomic(0)
+            return parked(Double(HandsRules.limit("runWaitMs") + commandTimeoutMs) / 1000 + 5, left: left) { [weak self] reply in
                 guard let self else { return }
                 guard self.policy.enabled else { return reply(Self.response(HandsError(403, "hands_off"))) }
-                self.createPlan(body, wait: wait, caller: caller) { result in
+                self.createPlan(body, wait: wait, caller: caller, left: { left.value == 1 }) { result in
                     switch result {
                     case .success(let (status, body)): reply(Self.response(status, body))
                     case .failure(let error): reply(Self.response(error))
