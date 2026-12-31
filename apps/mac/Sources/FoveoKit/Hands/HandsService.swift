@@ -288,7 +288,7 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
 
     private func mint() throws -> String {
         let made = try HandsTokens(policy: policy, store: LocalInboxStore(directory: policy.directory))
-            .create(scopes: ["hands:executor", "hands:read"], ttlMs: 7 * 24 * 3_600_000, label: Self.label, replacing: true)
+            .create(scopes: ["hands:executor", "hands:read"], ttlMs: 7 * 24 * 3_600_000, label: Self.label, surface: "mac", replacing: true)
         let token = made.string("token")
         lock.withLock { self.token = token }
         return token

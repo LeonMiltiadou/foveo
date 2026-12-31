@@ -780,6 +780,7 @@ export const TokenCreateInputSchema = z.strictObject({
   scopes: z.array(ScopeSchema).min(1).max(4),
   ttl_ms: z.number().int().min(60000).max(31536000000).default(86400000),
   label: z.string().min(1).max(80).regex(new RegExp("^[A-Za-z0-9 _.:-]+$")).default("hands"),
+  surface: SurfaceSchema.optional().describe("The only surface an executor token may connect as. With clients: driver-only, the Mac needs a token made for it"),
 });
 export type TokenCreateInput = z.output<typeof TokenCreateInputSchema>;
 

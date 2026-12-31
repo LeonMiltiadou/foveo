@@ -725,7 +725,8 @@
       "properties": {
         "scopes": { "type": "array", "items": { "$ref": "#/$defs/Scope" }, "minItems": 1, "maxItems": 4 },
         "ttl_ms": { "type": "integer", "minimum": 60000, "maximum": 31536000000, "default": 86400000 },
-        "label": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[A-Za-z0-9 _.:-]+$", "default": "hands" }
+        "label": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[A-Za-z0-9 _.:-]+$", "default": "hands" },
+        "surface": { "$ref": "#/$defs/Surface", "description": "The only surface an executor token may connect as. With clients: driver-only, the Mac needs a token made for it" }
       },
       "required": ["scopes"],
       "additionalProperties": false

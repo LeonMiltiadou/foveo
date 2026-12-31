@@ -123,7 +123,7 @@ extension HandsMacExecutor {
         guard !isBusy else { return refused("busy") }
         guard canWatch() else { return refused("takeover_unavailable") }
         // A lock or sleep since they saw this hold makes it an older one than the gate's.
-        guard gate.giveBack(at: pauses) else { return refused("not_held") }
+        guard gate.giveBack(at: pauses, fromTheBar: id == nil) else { return refused("not_held") }
         let store = stateLock.withLock { () -> HandsPolicyStore? in
             self.hold = nil
             holdNext.value = 0

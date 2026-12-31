@@ -1074,7 +1074,7 @@ try {
   assert.equal(shred.status, 400, JSON.stringify(shred.body));
   const endRoute = await api('POST', '/v1/hands/session/end', tokens.run, {});
   assert.equal(endRoute.status, 200, JSON.stringify(endRoute.body));
-  assert.equal(mac.sessions.filter((c) => c.op === 'end').length, 2);
+  assert.equal(mac.sessions.filter((c) => c.op === 'end').length, 3);
   assert.equal(endRoute.body.session.returned, false);
   assert.equal(lastEnd().tidy, undefined);
   // tidy: "close_opened" round-trips closed + skipped_unsaved cleanly on both hubs.

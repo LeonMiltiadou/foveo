@@ -206,12 +206,13 @@ final class HandsGate: @unchecked Sendable {
     }
 
     /// The person's Resume, for the takeover counted as `pauses`: watching again, for the next plan.
-    func giveBack(at pauses: Int64) -> Bool {
+    func giveBack(at pauses: Int64, fromTheBar: Bool = true) -> Bool {
         // Counted first, so nothing sees the Mac free without seeing that it was theirs.
         returns.value += 1
         guard state.compareExchange(pauses << 8 | State.taken.rawValue, (pauses + 1) << 8 | State.watching.rawValue) else { return false }
         resumedThrough.value = lastInput.value
-        pillGrace()
+        // From their phone there is no pointer to move off the bar: any move is them.
+        if fromTheBar { pillGrace() } else { anchorAtPointer() }
         return true
     }
     /// Goes up each time the person gives the Mac back.

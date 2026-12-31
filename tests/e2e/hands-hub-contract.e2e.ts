@@ -115,7 +115,7 @@ test('Node hub returns ok: false for paused_by_user and paused plans with 0 step
   const abort = new AbortController();
   try {
     fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
-    const execTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:executor'], ttl_ms: 600_000, label: 'pause-test' })).body.token as string;
+    const execTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:executor'], ttl_ms: 600_000, label: 'pause-test', surface: 'mac' })).body.token as string;
     const runTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:read', 'hands:run'], ttl_ms: 600_000, label: 'pause-run' })).body.token as string;
 
     let pauseMode: 'user' | 'agent' = 'user';
@@ -188,6 +188,18 @@ test('Node hub returns ok: false for paused_by_user and paused plans with 0 step
     });
     await api('POST', `/v1/hands/plans/${running.body.plan_id}/stop`, runTok, { action: 'stop' });
     await expect.poll(async () => (await api('GET', `/v1/hands/plans/${running.body.plan_id}`, runTok)).body.status).toBe('stopped_by_user');
+
+    // 3. With driver-only, `foveo hands run` keeps asking about its plan, so a plan longer than the quiet limit still finishes.
+    fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true, clients: 'driver-only' }), { mode: 0o600 });
+    const file = path.join(home, 'plan.json');
+    fs.writeFileSync(file, JSON.stringify({ intent: 'Wait', target: 'mac', steps: [{ do: 'wait', ms: 100 }] }));
+    releaseRun = undefined;
+    const cli = runBuiltCli(['hands', 'run', file], { HOME: home, USERPROFILE: home, FOVEO_DIR: storeDir, FOVEO_PORT: String(daemon.port) });
+    await expect.poll(() => releaseRun !== undefined).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 6_500));
+    releaseRun!();
+    // Released, it reports how the plan ended. A quiet caller's would read caller_gone.
+    expect(JSON.parse((await cli).stdout)).toMatchObject({ status: 'stopped_by_user', reason: 'stopped_by_user' });
 
     polling = false;
     abort.abort();

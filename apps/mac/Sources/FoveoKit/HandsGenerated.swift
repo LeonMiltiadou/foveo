@@ -859,11 +859,13 @@ struct HandsTokenCreateInput: Codable, Equatable, Sendable {
     var `scopes`: [HandsScope]
     var `ttlMs`: Int?
     var `label`: String?
+    var `surface`: HandsSurface?
 
     enum CodingKeys: String, CodingKey {
         case `scopes` = "scopes"
         case `ttlMs` = "ttl_ms"
         case `label` = "label"
+        case `surface` = "surface"
     }
 }
 

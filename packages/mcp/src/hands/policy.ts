@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import fs from 'node:fs';
 import path from 'node:path';
 import type { PinStore } from '../store.js';
-import { PolicySchema, ScopeSchema, type Policy, type Scope } from './generated.js';
+import { PolicySchema, ScopeSchema, type Policy, type Scope, type Surface } from './generated.js';
 
 export interface HandsPaths {
   policy: string;
@@ -88,6 +88,7 @@ interface StoredToken {
   id: string;
   label: string;
   scopes: Scope[];
+  surface?: Surface;
   tokenHash: string;
   createdAt: string;
   expiresAt: string;
@@ -126,7 +127,7 @@ export class HandsTokens {
     writePrivate(this.paths.tokens, JSON.stringify(tokens, null, 2) + '\n');
   }
 
-  create(input: { scopes: Scope[]; ttl_ms: number; label: string }, replaceLabel = false) {
+  create(input: { scopes: Scope[]; ttl_ms: number; label: string; surface?: Surface }, replaceLabel = false) {
     const scopes = [...new Set(input.scopes.map((s) => ScopeSchema.parse(s)))];
     return this.store.withLock(() => {
       const token = `fvh_${randomBytes(32).toString('hex')}`;
@@ -135,6 +136,7 @@ export class HandsTokens {
         id: `ht_${randomBytes(6).toString('hex')}`,
         label: input.label,
         scopes,
+        ...(input.surface ? { surface: input.surface } : {}),
         tokenHash: hashToken(token),
         createdAt: new Date(now).toISOString(),
         expiresAt: new Date(now + input.ttl_ms).toISOString(),
@@ -146,7 +148,7 @@ export class HandsTokens {
   }
 
   /** Null for an unknown or expired token. Throws when the store cannot be read, so that is never mistaken for a revoked token. */
-  authenticate(token: string | undefined): { id: string; scopes: Set<Scope> } | null {
+  authenticate(token: string | undefined): { id: string; scopes: Set<Scope>; surface?: Surface } | null {
     if (!token || !TOKEN_RE.test(token)) return null;
     const hash = Buffer.from(hashToken(token), 'hex');
     const now = Date.now();
@@ -154,13 +156,13 @@ export class HandsTokens {
     const found = stored.find((t) => /^[a-f0-9]{64}$/.test(t.tokenHash) &&
       timingSafeEqual(hash, Buffer.from(t.tokenHash, 'hex')));
     if (!found || !(Date.parse(found.expiresAt) > now)) return null;
-    return { id: found.id, scopes: new Set(found.scopes) };
+    return { id: found.id, scopes: new Set(found.scopes), surface: found.surface };
   }
 
   list() {
     const now = Date.now();
-    return this.read().map(({ id, label, scopes, createdAt, expiresAt }) => ({
-      id, label, scopes, created_at: createdAt, expires_at: expiresAt, expired: !(Date.parse(expiresAt) > now),
+    return this.read().map(({ id, label, scopes, surface, createdAt, expiresAt }) => ({
+      id, label, scopes, surface, created_at: createdAt, expires_at: expiresAt, expired: !(Date.parse(expiresAt) > now),
     }));
   }
 

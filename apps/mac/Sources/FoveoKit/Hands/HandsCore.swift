@@ -501,7 +501,7 @@ final class HandsTokens: @unchecked Sendable {
                 let update = try policy.prepareLocked(["enabled": true, "pinnedExtensionId": extensionId])
                 let staged = policy.handsDirectory.appendingPathComponent(UUID().uuidString)
                 let created = try createLocked(scopes: [HubScope.handsExecutor.rawValue], ttlMs: ttlMs,
-                                               label: label, replacing: true, existing: existing, destination: staged)
+                                               label: label, surface: "browser", replacing: true, existing: existing, destination: staged)
                 defer { unlink(staged.path) }
                 let backup = policy.directory.appendingPathComponent(UUID().uuidString)
                 let hadPolicy = link(policy.file.path, backup.path) == 0
@@ -527,22 +527,23 @@ final class HandsTokens: @unchecked Sendable {
     }
 
     /// Mints a token. Replacing revokes earlier tokens with the same label.
-    func create(scopes: [String], ttlMs: Int, label: String, replacing: Bool = false) throws -> JSONObject {
+    func create(scopes: [String], ttlMs: Int, label: String, surface: String? = nil, replacing: Bool = false) throws -> JSONObject {
         try store.locked {
-            try createLocked(scopes: scopes, ttlMs: ttlMs, label: label, replacing: replacing,
+            try createLocked(scopes: scopes, ttlMs: ttlMs, label: label, surface: surface, replacing: replacing,
                              existing: read(), destination: policy.tokensFile)
         }
     }
 
-    private func createLocked(scopes: [String], ttlMs: Int, label: String, replacing: Bool,
+    private func createLocked(scopes: [String], ttlMs: Int, label: String, surface: String?, replacing: Bool,
                               existing: [JSONObject], destination: URL) throws -> JSONObject {
         let unique = scopes.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         let token = "fvh_" + (try randomHex(32))
         let now = Date()
         let id = "ht_" + (try randomHex(6))
         let expires = HandsClock.now(now.addingTimeInterval(Double(ttlMs) / 1000))
-        let record: JSONObject = ["id": id, "label": label, "scopes": unique, "tokenHash": HubDevices.hash(token),
+        var record: JSONObject = ["id": id, "label": label, "scopes": unique, "tokenHash": HubDevices.hash(token),
                                   "createdAt": HandsClock.now(now), "expiresAt": expires]
+        record["surface"] = surface
         let kept = existing.filter { entry in
             guard let expiry = HandsClock.parse(entry.string("expiresAt")), expiry > now else { return false }
             return !(replacing && entry.string("label") == label)
@@ -553,7 +554,7 @@ final class HandsTokens: @unchecked Sendable {
 
     /// Nil for an unknown or expired token. Throws when the store cannot be read, so that is never
     /// mistaken for a revoked token: callers answer 503 and clients retry instead of dropping the token.
-    func authenticate(_ token: String) throws -> (id: String, scopes: Set<HubScope>)? {
+    func authenticate(_ token: String) throws -> (id: String, scopes: Set<HubScope>, surface: String?)? {
         guard token.range(of: "^fvh_[a-f0-9]{64}$", options: .regularExpression) != nil else { return nil }
         let stored: [JSONObject]
         do { stored = try read() } catch { throw HandsError(503, "unavailable", "The Hands token store cannot be read.") }
@@ -564,7 +565,7 @@ final class HandsTokens: @unchecked Sendable {
             && HubIdentity.matches(entry.string("tokenHash"), hash) { found = entry }
         guard let found, let expiry = HandsClock.parse(found.string("expiresAt")), expiry > Date() else { return nil }
         let scopes = Set((found["scopes"] as? [String] ?? []).compactMap(HubScope.init(rawValue:)))
-        return (found.string("id"), scopes)
+        return (found.string("id"), scopes, found["surface"] as? String)
     }
 
     func revoke(id: String) throws {

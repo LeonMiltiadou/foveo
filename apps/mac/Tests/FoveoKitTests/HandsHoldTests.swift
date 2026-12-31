@@ -36,13 +36,24 @@ struct HandsHoldTests {
 
         var file: URL { HandsHold.file(in: hub.hands.policy) }
 
-        func post(_ path: String, _ body: JSONObject, scopes: [HubScope] = [.handsRead, .handsRun]) async throws -> (status: Int, body: JSONObject) {
+        /// A plan as one of the wrapper's chats reads it.
+        func read(_ plan: JSONObject, as caller: String = "chat:1") async throws -> JSONObject {
+            try await send("plans/" + plan.string("plan_id"), nil, [.handsRead, .handsRun], caller).body
+        }
+
+        func post(_ path: String, _ body: JSONObject, scopes: [HubScope] = [.handsRead, .handsRun], as caller: String = "chat:1") async throws -> (status: Int, body: JSONObject) {
+            try await send(path, body, scopes, caller)
+        }
+
+        private func send(_ path: String, _ body: JSONObject?, _ scopes: [HubScope], _ caller: String) async throws -> (status: Int, body: JSONObject) {
             let token = try hub.hands.tokens.create(scopes: scopes.map(\.rawValue), ttlMs: 60_000, label: "hold test").string("token")
-            var request = URLRequest(url: try #require(URL(string: "v1/hands/" + path, relativeTo: hub.inbox.url)), timeoutInterval: 15)
-            request.httpMethod = "POST"
+            var request = URLRequest(url: try #require(URL(string: "v1/hands/" + path + (path.contains("?") ? "&" : "?") + "caller=" + caller, relativeTo: hub.inbox.url)), timeoutInterval: 15)
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            if let body {
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            }
             let (data, response) = try await BridgeClient.session.data(for: request)
             return (try #require(response as? HTTPURLResponse).statusCode, (try? JSONSerialization.jsonObject(with: data) as? JSONObject) ?? [:])
         }
@@ -143,6 +154,10 @@ struct HandsHoldTests {
         gate.anchor(CGPoint(x: 100, y: 100))
         #expect(gate.observe(type: .mouseMoved, event: move(by: 30)) == .ignored && gate.isRunning)
         #expect(gate.observe(type: .mouseMoved, event: move(by: 30), now: HandsClockNs.now() + 2 * HandsGate.pillGraceNs) == .paused(.pointer))
+        // Pressed on their phone, there is no bar to move off: the first move counts.
+        #expect(gate.giveBack(at: gate.observe().pauses, fromTheBar: false) && gate.begin())
+        gate.anchor(CGPoint(x: 100, y: 100))
+        #expect(gate.observe(type: .mouseMoved, event: move(by: 30)) == .paused(.pointer))
     }
 
     // MARK: Through the hub
@@ -329,7 +344,8 @@ struct HandsHoldTests {
         #expect(try await rig.plan("first").body.string("status") == "done")
         rig.executor.gate.observe(type: .leftMouseDown, event: click())
         let hold = try await rig.hold()
-        // Another executor's token registers as a Mac and says the session is going on. The hub believes it.
+        // Another executor registers as a Mac while the hub still allows it, and says the session is going on.
+        try rig.hub.policy(["clients": "mcp"])
         let made = try rig.hub.hands.tokens.create(scopes: ["hands:executor"], ttlMs: 60_000, label: "pose")
         func pose(_ path: String, _ body: JSONObject? = nil) throws -> URLRequest {
             var request = URLRequest(url: try #require(URL(string: "v1/hands/executor/" + path, relativeTo: rig.hub.inbox.url)), timeoutInterval: 30)
@@ -352,8 +368,9 @@ struct HandsHoldTests {
             if !wiped { try await Task.sleep(for: .milliseconds(15)) }
         }
         #expect(wiped, "The hub's note is gone.")
-        // With the impostor gone too, the agent's plan and look reach the real Mac, which still says no.
-        rig.hub.hands.forget(executorsOf: [made.string("id")])
+        // With driver-only it no longer counts as one, still listening or not. The real Mac still says no.
+        try rig.hub.policy(["clients": "driver-only"])
+        #expect((try await BridgeClient.session.data(for: claim).1 as? HTTPURLResponse)?.statusCode == 403)
         let plan = try await rig.plan("after-the-pose").body
         #expect(plan.string("status") == "stopped_by_user" || plan.string("executor_error") == "taken_over", "\(plan)")
         #expect(try await rig.post("look", ["target": "mac"]).status != 200)
@@ -361,6 +378,25 @@ struct HandsHoldTests {
         // Only their Resume, for the hold the Mac itself kept, moves it again.
         #expect(try await rig.resume(hold.string("id")).status == 200)
         #expect(try await rig.plan("resumed").body.string("status") == "done")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aCallerThatGoesQuietStopsTheMacAndTheSessionStaysItsOwn() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        let started = try await rig.plan("long", ms: 10_000)
+        #expect(started.status == 202 && started.body.string("status") == "running", "\(started)")
+        // Someone else asking about it does not count.
+        var plan = started.body
+        for _ in 0..<100 where ["running", "stopping"].contains(plan.string("status")) {
+            try await Task.sleep(for: .milliseconds(100))
+            plan = try await rig.read(started.body, as: "chat:2")
+        }
+        #expect(plan.string("status") == "stopped" && plan.string("reason") == "caller_gone", "\(plan)")
+        #expect(!rig.executor.isBusy && rig.executor.gate.current == .watching)
+        let other = try await rig.post("look", ["target": "mac"], as: "chat:2").body
+        #expect(other.string("error") == "busy" && (other["held_by"] as? JSONObject)?.string("id") == "chat:1", "\(other)")
+        #expect(try await rig.post("session/end", [:]).status == 200)
+        #expect(try await rig.post("look", ["target": "mac"], as: "chat:2").body.string("error") != "busy")
     }
 
     /// A decider listening, as a wrapper with its own Allow would, and one app a plan can open.
@@ -401,7 +437,7 @@ struct HandsHoldTests {
         /// How a plan ended.
         func end(_ waiting: JSONObject) async throws -> JSONObject {
             for _ in 0..<400 {
-                let plan = try await rig.hub.inbox.call("v1/hands/plans/" + waiting.string("plan_id"))
+                let plan = try await rig.read(waiting)
                 if !["waiting", "running", "stopping"].contains(plan.string("status")) { return plan }
                 try await Task.sleep(for: .milliseconds(15))
             }

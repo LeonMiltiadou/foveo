@@ -194,7 +194,15 @@ A wrapper can drive Hands itself over `http://127.0.0.1:47832/v1/hands/` with a 
 | `POST /v1/hands/plans/:id/stop` | `hands:run` | `{"action": "pause" \| "stop"}`, idempotent and never queued. A stop reads `stopping` until the executor confirms, and frees the slot after 5 seconds if it never does |
 | `POST /v1/hands/decisions/:id` | `hands:decide` | `{"decision": "allow" \| "deny" \| "ask_human", "plan_hash"}` |
 | `POST /v1/hands/session/resume` | `hands:decide` | `{"hold": "h_example"}`, with the value of `session.hold.id`: gives the Mac back to the agent after the person took over. `409` with `not_held`, `screen_locked`, `busy` (the last plan is still stopping) or `takeover_unavailable` (Foveo cannot see the person use the Mac) when it cannot |
+| `POST /v1/hands/session/end` | `hands:run` | Ends a finished session. `{"tidy": "hide" \| "close_opened"}` clears up its windows |
 | `GET /v1/hands/events` | `hands:read` | Server-sent events with a monotonic `seq`, resumable with `Last-Event-ID` |
+
+With `clients: "driver-only"`, a wrapper says whose each call is by adding `?caller=<id>&caller_name=<name>` to `look`, `plans`, `plans/:id` and `session/end`, URL-encoded. The id is 1 to 128 letters, digits or `_ . : -`, for example one of your chats. The name shows in the bar on the Mac.
+
+- Without a caller these answer `400 caller_required`. Reading a plan needs none.
+- From a caller's first move until the session ends, the Mac is theirs. Anyone else gets `409 busy` with `held_by`, and `session.caller` in the status says who has it.
+- A plan stops 5 seconds after its caller last asked about it, with `reason: "caller_gone"`. Read `plans/:id` every second or so while it runs or waits. `?wait=1` answers within 3 seconds in this mode, so you can ask again in time.
+- Only a token made for the Mac can connect as the Mac: `foveo hands token create --scopes hands:executor --surface mac`. Foveo for Mac makes its own.
 
 `plan_hash` is the SHA-256 of the RFC 8785 canonical JSON of the protocol version, the binding (tab and origin), the look generation, the steps and the fingerprint of every target resolved at preview. The same `request_id` with the same body returns the earlier result without running again; with a different body it returns `409 conflict`. `finish` and `failure_context` only shape the reply, so they are left out of that comparison: a retry that changes only them gets the earlier result with `note: "finish_ignored_on_replay"`. A step whose target is resolved only when it runs is classified at preview by the words of its label (so `{role: "button", name: "Delete"}` reads as submit before it is found); only a pointer step on a point Foveo cannot read previews as `unknown`. The hub remembers request ids for 24 hours while it runs; once a result is no longer kept the id returns `410 expired`, and a hub restart ends any running plan without replaying it. One plan runs at a time; a second gets `409 busy`.
 

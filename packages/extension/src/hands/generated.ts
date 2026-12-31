@@ -715,6 +715,8 @@ export type TokenCreateInput = {
   scopes: Scope[];
   ttl_ms?: number;
   label?: string;
+  /** The only surface an executor token may connect as. With clients: driver-only, the Mac needs a token made for it */
+  surface?: Surface;
 };
 
 /** ~/.foveo/hands.json (mode 0600). Order of authority: hard stops, deny lists, the external decision, then Foveo's own pill. */
