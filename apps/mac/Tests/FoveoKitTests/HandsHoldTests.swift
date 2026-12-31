@@ -365,7 +365,7 @@ struct HandsHoldTests {
         }
         #expect(try await rig.hold().string("id") == hold.string("id"), "The hub still knows he has it.")
         let plan = try await rig.plan("after-the-pose").body
-        #expect(plan.string("status") == "stopped_by_user" || plan.string("executor_error") == "taken_over", "\(plan)")
+        #expect(plan.string("error") == "paused_by_user", "\(plan)")
         #expect(try await rig.post("look", ["target": "mac"]).status != 200)
         #expect(rig.executor.gate.current == .taken && FileManager.default.fileExists(atPath: rig.file.path))
         // Only their Resume, for the hold the Mac itself kept, moves it again.
