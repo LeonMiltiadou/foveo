@@ -1127,9 +1127,11 @@ try {
     mac.cutOff = 'after';
     const lost = await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait(`result-lost-${switchedOff}`));
     await until(() => !mac.running, 'the link drops again');
-    if (switchedOff) writePolicy({ enabled: false, clients: 'driver-only' });
-    else await api('POST', `/v1/hands/plans/${lost.body.plan_id}/stop`, tokens.run, { action: 'stop' });
-    const allSeen = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${lost.body.plan_id}`, tokens.read)).body; return ['running', 'stopping'].includes(b.status) ? null : b; }, 'that plan ends without its word', 12_000);
+    if (switchedOff) {
+      writePolicy({ enabled: false, clients: 'driver-only' });
+      await api('GET', '/v1/hands/status', tokens.read); // Reading the status is enough for the hub to notice.
+    } else await api('POST', `/v1/hands/plans/${lost.body.plan_id}/stop`, tokens.run, { action: 'stop' });
+    const allSeen = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${lost.body.plan_id}`, tokens.read)).body; return ['running', 'stopping'].includes(b.status) ? null : b; }, 'that plan ends without its word');
     assert.deepEqual([allSeen.status, allSeen.ok, allSeen.steps[0].status, allSeen.needs_check], ['stopped', false, 'ok', true], `switched off: ${switchedOff}`);
     writePolicy({ enabled: true, clients: 'driver-only' });
     mac.cutOff = undefined;
