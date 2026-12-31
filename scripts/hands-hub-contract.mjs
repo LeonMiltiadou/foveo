@@ -965,6 +965,7 @@ try {
   assert.equal((await api('POST', '/v1/hands/plans', tokens.run, notePlan('held-by-person'))).body.error, 'paused_by_user');
   assert.equal(mac.sessions.filter(c => c.op === 'end').length, 0);
   await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.last_takeover_at, undefined);
   // The person took the Mac over. No agent call gets past it, and only a hands:decide token can resume the hold it names.
   const hold = { id: 'h_first', reason: 'click', at: started };
   const resume = (token, id) => api('POST', '/v1/hands/session/resume', token, { hold: id });
@@ -990,7 +991,9 @@ try {
   mac.locked = false;
   const handedBack = await resume(decide, 'h_second');
   assert.deepEqual([handedBack.status, handedBack.body], [200, { ok: true, session: { state: 'thinking' } }]);
-  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, undefined);
+  // The hold is over, but whoever looked before it can still tell that the person had the Mac since.
+  const after = (await api('GET', '/v1/hands/status', tokens.read)).body.session;
+  assert.deepEqual([after.hold, Date.parse(after.last_takeover_at) > 0], [undefined, true]);
   assert.equal((await resume(decide, 'h_second')).body.error, 'not_held');
   // Only a pass made for the Mac connects as the Mac, whatever the mode. A pass made for Chrome never does.
   const poses = [await mint(['hands:executor']), await mint(['hands:executor'], 'browser'), admin];
