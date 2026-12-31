@@ -993,7 +993,7 @@ export class HandsHub {
 
   /** The person ended the session (the bar's End, or Hands turned off): stop, and hold new work for a while. */
   humanEnded(now = Date.now()): void {
-    this.lastProof = undefined;
+    this.lastProof = this.lastHold = undefined;
     this.cooldownUntil = now + SESSION_COOLDOWN_MS;
     if (this.active) this.stop(this.active.plan_id, { action: 'stop' });
   }
@@ -1015,7 +1015,7 @@ export class HandsHub {
     this.lastEnabled = false;
     // The Mac may be gone before it can say its session ended.
     this.session = undefined;
-    this.owner = this.doubt = this.lastHold = undefined;
+    this.owner = this.doubt = undefined;
     this.humanEnded();
   }
 
@@ -1074,6 +1074,7 @@ export class HandsHub {
   private settled(plan: Plan, owner?: Caller): void {
     if (this.doubt?.plan !== plan) return;
     this.owner = this.doubt.ends ? undefined : owner;
+    if (!this.owner) this.lastHold = undefined;
     this.doubt = undefined;
   }
 
@@ -1238,6 +1239,8 @@ export class HandsHub {
   }
 
   status(principal: Principal, includeHidden = false, compact = false): Record<string, unknown> {
+    // First, so a status read right after Hands is turned off never shows what it ended.
+    this.followSwitch();
     const { policy, error } = readPolicy(this.baseDir);
     const executors = [...this.executors.values()].map((ex) => ({
       id: ex.id, label: ex.label, surface: ex.surface, connected: ex.connected, last_seen: new Date(ex.lastSeen).toISOString(),

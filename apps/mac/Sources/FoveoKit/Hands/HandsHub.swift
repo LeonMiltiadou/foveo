@@ -799,7 +799,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     /// The person ended the session (the bar's End, or Hands turned off): stop, and hold new work for a while.
     func humanEnded(now: Date = Date()) {
-        lastProof = nil
+        (lastProof, lastHold) = (nil, nil)
         cooldownUntil = now.addingTimeInterval(Self.sessionCooldown)
         if let active { _ = try? stop(active.planId, ["action": "stop"]) }
     }
@@ -820,7 +820,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         lastEnabled = false
         // The Mac may be gone before it can say its session ended.
         session = nil
-        (owner, doubt, lastHold) = (nil, nil, nil)
+        (owner, doubt) = (nil, nil)
         humanEnded()
     }
 
@@ -878,6 +878,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     private func settled(_ plan: Plan, _ next: Caller? = nil) {
         guard let doubt, doubt.plan === plan else { return }
         owner = doubt.ends ? nil : next
+        if owner == nil { lastHold = nil }
         self.doubt = nil
     }
 
@@ -1105,6 +1106,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     // MARK: Status
 
     func status(_ principal: HubPrincipal, includeHidden: Bool = false, compact: Bool = false) -> JSONObject {
+        // First, so a status read right after Hands is turned off never shows what it ended.
+        followSwitch()
         reconcileLocalSecureInputHandback()
         let read = policy.read()
         let current = read.policy
