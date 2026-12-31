@@ -136,6 +136,7 @@
     { "method": "POST", "path": "/v1/hands/plans/:id/stop", "scopes": ["hands:run"], "body": "StopInput" },
     { "method": "POST", "path": "/v1/hands/decisions/:id", "scopes": ["hands:decide"], "body": "DecisionInput" },
     { "method": "POST", "path": "/v1/hands/session/end", "scopes": ["hands:run"], "body": "EndSessionInput" },
+    { "method": "POST", "path": "/v1/hands/session/resume", "scopes": ["hands:decide"], "body": "ResumeInput" },
     { "method": "GET", "path": "/v1/hands/events", "scopes": ["hands:read"] },
     { "method": "GET", "path": "/v1/hands/executor/poll", "scopes": ["hands:executor"] },
     { "method": "POST", "path": "/v1/hands/executor/result", "scopes": ["hands:executor"], "body": "ExecutorResult" },
@@ -1010,13 +1011,33 @@
       "required": ["id", "kind", "plan_id", "step", "decision"],
       "additionalProperties": false
     },
+    "Hold": {
+      "description": "With clients: driver-only, the person using the Mac during a session takes it over. The plan ends, and nothing runs until this hold is resumed. A lock or sleep during a hold gives it a new id, so an earlier Resume cannot lift it.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "reason": { "type": "string", "maxLength": 64 },
+        "at": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "reason", "at"],
+      "additionalProperties": false
+    },
+    "ResumeInput": {
+      "type": "object",
+      "properties": {
+        "hold": { "type": "string", "minLength": 1, "maxLength": 64, "description": "The id of the hold the person saw, from session.hold" }
+      },
+      "required": ["hold"],
+      "additionalProperties": false
+    },
     "SessionCommand": {
-      "description": "The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session). Answered at once.",
+      "description": "The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), resume gives the Mac back to the agent after the person took over. Answered at once.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "kind": { "const": "session" },
-        "op": { "type": "string", "enum": ["touch", "end"] },
+        "op": { "type": "string", "enum": ["touch", "end", "resume"] },
+        "hold": { "type": "string", "maxLength": 64 },
         "tidy": { "$ref": "#/$defs/Tidy" },
         "agent": { "type": "string", "maxLength": 100 }
       },
@@ -1090,9 +1111,11 @@
     "SessionResult": {
       "type": "object",
       "properties": {
+        "refused": { "type": "string", "enum": ["not_held", "screen_locked", "busy"], "description": "Why a resume did nothing" },
         "person_busy": { "type": "boolean" },
         "state": { "$ref": "#/$defs/SessionState" },
-        "handback": { "type": "string", "enum": ["secure_input", "secure_field"], "description": "Why a paused session is handing control back to the person" },
+        "handback": { "type": "string", "enum": ["secure_input", "secure_field", "taken_over"], "description": "Why a paused session is handing control back to the person" },
+        "hold": { "$ref": "#/$defs/Hold" },
         "started_at": { "type": "string", "maxLength": 40 },
         "agent_windows": { "type": "integer", "minimum": 0 },
         "hidden": { "type": "integer", "minimum": 0, "description": "Windows of the session the end tucked away" },
@@ -1148,7 +1171,8 @@
         "closed": { "type": "boolean" },
         "person_busy": { "type": "boolean" },
         "state": { "$ref": "#/$defs/SessionState" },
-        "handback": { "type": "string", "enum": ["secure_input", "secure_field"], "description": "Why a paused session is handing control back to the person" },
+        "handback": { "type": "string", "enum": ["secure_input", "secure_field", "taken_over"], "description": "Why a paused session is handing control back to the person" },
+        "hold": { "$ref": "#/$defs/Hold" },
         "started_at": { "type": "string", "maxLength": 40 },
         "agent_windows": { "type": "integer", "minimum": 0 },
         "opened_windows": { "type": "array", "items": { "$ref": "#/$defs/OpenedWindow" }, "maxItems": 100 },

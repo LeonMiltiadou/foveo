@@ -304,6 +304,14 @@ export const HANDS_ROUTES = [
     "body": "EndSessionInput"
   },
   {
+    "method": "POST",
+    "path": "/v1/hands/session/resume",
+    "scopes": [
+      "hands:decide"
+    ],
+    "body": "ResumeInput"
+  },
+  {
     "method": "GET",
     "path": "/v1/hands/events",
     "scopes": [
@@ -999,14 +1007,28 @@ export const DecideCommandSchema = z.strictObject({
 });
 export type DecideCommand = z.output<typeof DecideCommandSchema>;
 
-/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session). Answered at once. */
+/** With clients: driver-only, the person using the Mac during a session takes it over. The plan ends, and nothing runs until this hold is resumed. A lock or sleep during a hold gives it a new id, so an earlier Resume cannot lift it. */
+export const HoldSchema = z.strictObject({
+  id: z.string().max(64),
+  reason: z.string().max(64),
+  at: z.string().max(40),
+}).describe("With clients: driver-only, the person using the Mac during a session takes it over. The plan ends, and nothing runs until this hold is resumed. A lock or sleep during a hold gives it a new id, so an earlier Resume cannot lift it.");
+export type Hold = z.output<typeof HoldSchema>;
+
+export const ResumeInputSchema = z.strictObject({
+  hold: z.string().min(1).max(64).describe("The id of the hold the person saw, from session.hold"),
+});
+export type ResumeInput = z.output<typeof ResumeInputSchema>;
+
+/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), resume gives the Mac back to the agent after the person took over. Answered at once. */
 export const SessionCommandSchema = z.strictObject({
   id: z.string(),
   kind: z.literal("session"),
-  op: z.enum(["touch","end"]),
+  op: z.enum(["touch","end","resume"]),
+  hold: z.string().max(64).optional(),
   tidy: TidySchema.optional(),
   agent: z.string().max(100).optional(),
-}).describe("The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session). Answered at once.");
+}).describe("The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), resume gives the Mac back to the agent after the person took over. Answered at once.");
 export type SessionCommand = z.output<typeof SessionCommandSchema>;
 
 export const ExecutorCommandSchema = z.discriminatedUnion("kind", [
@@ -1061,9 +1083,11 @@ export const SkippedUnsavedWindowSchema = z.strictObject({
 export type SkippedUnsavedWindow = z.output<typeof SkippedUnsavedWindowSchema>;
 
 export const SessionResultSchema = z.strictObject({
+  refused: z.enum(["not_held","screen_locked","busy"]).optional().describe("Why a resume did nothing"),
   person_busy: z.boolean().optional(),
   state: SessionStateSchema,
-  handback: z.enum(["secure_input","secure_field"]).optional().describe("Why a paused session is handing control back to the person"),
+  handback: z.enum(["secure_input","secure_field","taken_over"]).optional().describe("Why a paused session is handing control back to the person"),
+  hold: HoldSchema.optional(),
   started_at: z.string().max(40).optional(),
   agent_windows: z.number().int().min(0).optional(),
   hidden: z.number().int().min(0).optional().describe("Windows of the session the end tucked away"),
@@ -1113,7 +1137,8 @@ export const ExecutorEventSchema = z.strictObject({
   closed: z.boolean().optional(),
   person_busy: z.boolean().optional(),
   state: SessionStateSchema.optional(),
-  handback: z.enum(["secure_input","secure_field"]).optional().describe("Why a paused session is handing control back to the person"),
+  handback: z.enum(["secure_input","secure_field","taken_over"]).optional().describe("Why a paused session is handing control back to the person"),
+  hold: HoldSchema.optional(),
   started_at: z.string().max(40).optional(),
   agent_windows: z.number().int().min(0).optional(),
   opened_windows: z.array(OpenedWindowSchema).max(100).optional(),

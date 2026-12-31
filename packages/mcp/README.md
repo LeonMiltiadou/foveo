@@ -193,6 +193,7 @@ A wrapper can drive Hands itself over `http://127.0.0.1:47832/v1/hands/` with a 
 | `GET /v1/hands/plans/:id` | `hands:run` or `hands:read` | Current state and result |
 | `POST /v1/hands/plans/:id/stop` | `hands:run` | `{"action": "pause" \| "stop"}`, idempotent and never queued. A stop reads `stopping` until the executor confirms, and frees the slot after 5 seconds if it never does |
 | `POST /v1/hands/decisions/:id` | `hands:decide` | `{"decision": "allow" \| "deny" \| "ask_human", "plan_hash"}` |
+| `POST /v1/hands/session/resume` | `hands:decide` | `{"hold"}`, the id in `session.hold`: gives the Mac back to the agent after the person took over. `409 not_held`, `screen_locked` or `busy` when it cannot |
 | `GET /v1/hands/events` | `hands:read` | Server-sent events with a monotonic `seq`, resumable with `Last-Event-ID` |
 
 `plan_hash` is the SHA-256 of the RFC 8785 canonical JSON of the protocol version, the binding (tab and origin), the look generation, the steps and the fingerprint of every target resolved at preview. The same `request_id` with the same body returns the earlier result without running again; with a different body it returns `409 conflict`. `finish` and `failure_context` only shape the reply, so they are left out of that comparison: a retry that changes only them gets the earlier result with `note: "finish_ignored_on_replay"`. A step whose target is resolved only when it runs is classified at preview by the words of its label (so `{role: "button", name: "Delete"}` reads as submit before it is found); only a pointer step on a point Foveo cannot read previews as `unknown`. The hub remembers request ids for 24 hours while it runs; once a result is no longer kept the id returns `410 expired`, and a hub restart ends any running plan without replaying it. One plan runs at a time; a second gets `409 busy`.
@@ -205,7 +206,7 @@ A wrapper can drive Hands itself over `http://127.0.0.1:47832/v1/hands/` with a 
 | --- | --- | --- |
 | `enabled` | `false` | Hands is off until you turn it on |
 | `trust_mode` | `"promptless"` | `"promptless"` runs smoothly without routine prompts; `"confirm_risky"` asks before destructive/external actions and sensitive apps; `"strict"` asks before every submit, non-allowlisted menu, and built-in ask-first app |
-| `clients` | `"mcp"` | `"driver-only"` hides the tools from every MCP client |
+| `clients` | `"mcp"` | `"driver-only"` hides the tools from every MCP client. It also makes a takeover last: once a session's first plan has run, using the Mac for anything ends the plan, as do a password field, a lock and sleep. Nothing looks or runs until the person resumes, in the bar or through your wrapper, even if Foveo restarts |
 | `approval` | `"builtin"` | `"external"`: emit `decision.needed` and wait for a `hands:decide` holder. No decider listening, or no answer within `decision_timeout_ms`, means deny |
 | `decision_timeout_ms` | `120000` | Each approval has one deadline. Time spent waiting for an external decision counts toward the pill's limit when the decider asks the person. Expiry denies the action. Pause has its own limit. |
 | `decide_on` | `"sensitive"` | `"every_plan"` asks for every plan under external approval |

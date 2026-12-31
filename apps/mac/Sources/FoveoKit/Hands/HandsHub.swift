@@ -594,6 +594,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 }
                 var now: JSONObject = ["state": state]
                 if let handback = input["handback"] as? String { now["handback"] = handback }
+                if let hold = input["hold"] as? JSONObject { now["hold"] = hold }
                 if let started = input["started_at"] { now["started_at"] = started }
                 if let windows = input["agent_windows"] { now["agent_windows"] = windows }
                 if let opened = input["opened_windows"] as? [JSONObject], !opened.isEmpty { now["opened_windows"] = opened }
@@ -603,7 +604,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             // The person's End in the bar: whatever runs stops there, and new work waits for them.
             if input.string("state") == "ended", input.string("by") == "person" { humanEnded() }
             var fields: JSONObject = ["surface": ex.surface]
-            for key in ["state", "by", "handback", "agent_windows", "opened_windows", "secure_input"] where input[key] != nil {
+            for key in ["state", "by", "handback", "hold", "agent_windows", "opened_windows", "secure_input"] where input[key] != nil {
                 fields[key] = input[key]
             }
             emit(kind, fields)
@@ -765,6 +766,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                     if let state = now["state"] as? String {
                         var updated: JSONObject = ["state": state]
                         if let handback = now["handback"] as? String { updated["handback"] = handback }
+                        if let hold = now["hold"] as? JSONObject { updated["hold"] = hold }
                         if let started = now["started_at"] {
                             updated["started_at"] = started
                         } else if !["off", "ended"].contains(state),
@@ -826,6 +828,32 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         next()
     }
 
+    private static let resumeRefused = [
+        "not_held": "That hold is over, or a newer one replaced it. Read session.hold again.",
+        "screen_locked": "The Mac is locked. Unlock it first.",
+        "busy": "The last plan is still stopping. Try again in a moment.",
+    ]
+
+    /// Gives the Mac back to the agent, for the hold the person saw. It says why when it cannot.
+    func resumeSession(_ body: Any, _ done: @escaping (Result<JSONObject, HandsError>) -> Void) {
+        let input: JSONObject
+        do { input = try HandsValidator.object("ResumeInput", body) } catch { return done(.failure(HandsError.invalid(error))) }
+        guard let ex = macExecutors.first else {
+            return done(.failure(HandsError(503, "no_executor", "Foveo for Mac is not connected.")))
+        }
+        send(ex, ["id": Self.newId("c"), "kind": "session", "op": "resume", "hold": input.string("hold")], timeoutMs: commandTimeoutMs) { [weak self] result in
+            switch result {
+            case .failure(let error): done(.failure(error))
+            case .success(let now):
+                if let refused = now["refused"] as? String {
+                    return done(.failure(HandsError(409, refused, Self.resumeRefused[refused])))
+                }
+                self?.session = ["state": now.string("state")]
+                done(.success(["ok": true, "session": now]))
+            }
+        }
+    }
+
     // MARK: Look
 
     func look(_ body: Any, agent: String? = nil, _ done: @escaping (Result<JSONObject, HandsError>) -> Void) {
@@ -835,6 +863,9 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if let agent { self.agent = agent }
         let ex: Executor
         do { ex = try pickExecutor(input["target"] as? String) } catch { return done(.failure(error as! HandsError)) }
+        if ex.surface == "mac", session?.string("handback") == "taken_over" {
+            return done(.failure(HandsError(409, "paused_by_user", "Wait for the person to Resume or End.")))
+        }
         if input["menu_path"] != nil, ex.surface != "mac" {
             return done(.failure(HandsError(400, "invalid_input", "Application menus require a Mac window.")))
         }
@@ -1743,6 +1774,19 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             let body = try request.json()
             return parked(Double(commandTimeoutMs) / 1000 + 5) { [weak self] reply in
                 self?.endSession(body) { result in
+                    switch result {
+                    case .success(let body): reply(Self.response(200, body))
+                    case .failure(let error): reply(Self.response(error))
+                    }
+                }
+            }
+        }
+        // Resume is the person's: an agent's token never takes the Mac back.
+        if method == "POST", path == "/v1/hands/session/resume" {
+            try need(principal, .handsDecide)
+            let body = try request.json()
+            return parked(Double(commandTimeoutMs) / 1000 + 5) { [weak self] reply in
+                self?.resumeSession(body) { result in
                     switch result {
                     case .success(let body): reply(Self.response(200, body))
                     case .failure(let error): reply(Self.response(error))

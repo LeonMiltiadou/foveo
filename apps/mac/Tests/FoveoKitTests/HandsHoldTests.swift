@@ -1,0 +1,262 @@
+import AppKit
+import Carbon
+import Testing
+@testable import FoveoKit
+
+/// `clients: driver-only`: once the person touches their Mac, it is theirs until they press Resume.
+@MainActor
+struct HandsHoldTests {
+    init() { Outside.makeInert() }
+
+    private final class Lock: @unchecked Sendable {
+        private let cell = HandsAtomic(0)
+        var on: Bool { get { cell.value == 1 } set { cell.value = newValue ? 1 : 0 } }
+    }
+
+    private struct Rig {
+        let hub: HandsTestHub
+        let executor: HandsMacExecutor
+        let session: HandsSession
+        let sink: HandsLocalSink
+        let screen = Lock()
+
+        @MainActor init(clients: String = "driver-only") async throws {
+            hub = try await HandsTestHub()
+            try hub.policy(["enabled": true, "clients": clients])
+            executor = HandsMacExecutor(liveInput: false)
+            session = HandsSession()
+            executor.session = session
+            executor.screenLocked = { [screen] in screen.on }
+            session.emit = { [weak executor] in executor?.sessionChanged($0) }
+            sink = HandsLocalSink(hub: hub.hands)
+            executor.sink = sink
+            executor.setPolicy(hub.hands.policy)
+            hub.hands.attach(executor)
+        }
+
+        var file: URL { HandsHold.file(in: hub.hands.policy) }
+
+        func post(_ path: String, _ body: JSONObject, scopes: [HubScope] = [.handsRead, .handsRun]) async throws -> (status: Int, body: JSONObject) {
+            let token = try hub.hands.tokens.create(scopes: scopes.map(\.rawValue), ttlMs: 60_000, label: "hold test").string("token")
+            var request = URLRequest(url: try #require(URL(string: "v1/hands/" + path, relativeTo: hub.inbox.url)), timeoutInterval: 15)
+            request.httpMethod = "POST"
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (data, response) = try await BridgeClient.session.data(for: request)
+            return (try #require(response as? HTTPURLResponse).statusCode, (try? JSONSerialization.jsonObject(with: data) as? JSONObject) ?? [:])
+        }
+
+        func plan(_ id: String, ms: Int = 10) async throws -> (status: Int, body: JSONObject) {
+            try await post("plans?wait=1", ["intent": "Wait", "target": "mac", "request_id": id, "finish": "none", "steps": [["do": "wait", "ms": ms]]])
+        }
+
+        func resume(_ hold: String) async throws -> (status: Int, body: JSONObject) {
+            try await post("session/resume", ["hold": hold], scopes: [.handsDecide])
+        }
+
+        /// The hold as an agent's status shows it, once it is another than `old`.
+        func hold(after old: String = "") async throws -> JSONObject {
+            for _ in 0..<200 {
+                let session = try await hub.inbox.call("v1/hands/status")["session"] as? JSONObject
+                if let hold = session?["hold"] as? JSONObject, hold.string("id") != old { return hold }
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            Issue.record("no hold")
+            return [:]
+        }
+    }
+
+    private func until(_ what: String, _ done: () -> Bool) async throws {
+        for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(15)) }
+        #expect(done(), "\(what)")
+    }
+
+    private func click(at point: CGPoint = CGPoint(x: 1500, y: 300), pid: Int64 = 8002) -> CGEvent {
+        let event = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left)!
+        event.setIntegerValueField(.eventTargetUnixProcessID, value: pid)
+        return event
+    }
+
+    private func move(by dx: Double) -> CGEvent {
+        let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: 900, y: 700), mouseButton: .left)!
+        event.setDoubleValueField(.mouseEventDeltaX, value: dx)
+        return event
+    }
+
+    // MARK: The gate
+
+    @Test func anyUseOfTheMacTakesItForGood() {
+        let scroll = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -12, wheel2: 0, wheel3: 0)!
+        let key = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_A), keyDown: true)!
+        let touches: [(CGEventType, CGEvent, HandsGate.Reason)] = [
+            (.leftMouseDown, click(), .click), (.keyDown, key, .key), (.scrollWheel, scroll, .scroll), (.mouseMoved, move(by: 30), .pointer),
+        ]
+        for (type, event, why) in touches {
+            // Working in the background of another app, and thinking between two plans.
+            for between in [false, true] {
+                let gate = HandsGate()
+                gate.handsOver = true
+                #expect(gate.begin())
+                gate.setScrollZones([CGRect(x: 0, y: 0, width: 800, height: 600)])
+                gate.backgroundWork(in: 8001)
+                if between { gate.end(watch: true) }
+                gate.anchor(CGPoint(x: 100, y: 100))
+                #expect(gate.observe(type: type, event: event) == .paused(why), "\(why) between plans: \(between)")
+                #expect(gate.current == .taken && gate.isStopped && gate.stoppedByPerson)
+                // The plan ending, the agent and the ordinary Resume all leave it theirs.
+                gate.end(watch: true)
+                #expect(!gate.begin() && !gate.resume() && !gate.pauseByAgent())
+                #expect(gate.current == .taken)
+                let count = gate.observe().pauses
+                #expect(!gate.giveBack(at: count - 1))
+                #expect(gate.giveBack(at: count) && gate.current == .watching && gate.begin())
+            }
+        }
+    }
+
+    @Test func movingToAnAnswerIsNotATakeoverButLockAndSleepAlwaysAre() {
+        let gate = HandsGate()
+        gate.handsOver = true
+        #expect(!gate.take(.sleep) && gate.current == .idle, "No session, nothing to take.")
+        gate.begin()
+        gate.anchor(CGPoint(x: 100, y: 100))
+        gate.ask()
+        #expect(gate.observe(type: .mouseMoved, event: move(by: 30)) == .ignored)
+        #expect(gate.current == .asking)
+        #expect(gate.observe(type: .leftMouseDown, event: click()) == .paused(.click))
+        // A second touch changes nothing; a lock makes the Resume they could have sent before it too old.
+        let count = gate.observe().pauses
+        #expect(!gate.take(.key) && gate.observe().pauses == count)
+        #expect(gate.take(.lock) && !gate.giveBack(at: count) && gate.current == .taken)
+        gate.end()
+        #expect(gate.current == .idle)
+    }
+
+    // MARK: Through the hub
+
+    @Test(.timeLimit(.minutes(1))) func aTouchEndsThePlanAndOnlyTheirResumeLetsTheNextOneRun() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        #expect(try await rig.plan("first").body.string("status") == "done")
+        #expect(rig.executor.gate.current == .watching)
+
+        async let running = rig.plan("second", ms: 8000)
+        try await until("running") { rig.executor.isBusy && rig.executor.gate.isRunning }
+        rig.executor.gate.observe(type: .leftMouseDown, event: click())
+        let stopped = try await running
+        #expect(stopped.body.string("status") == "stopped_by_user" && stopped.body.string("reason") == "taken_over", "\(stopped)")
+        let first = try await rig.hold()
+        #expect(first.string("reason") == "click")
+        #expect(rig.session.snapshot.title == "Your turn")
+        let mode = try FileManager.default.attributesOfItem(atPath: rig.file.path)[.posixPermissions] as? Int
+        #expect(mode == 0o600)
+
+        // The agent cannot look, run, end the session or resume.
+        for (path, body) in [("look", ["target": "mac"]), ("session/end", [:])] as [(String, JSONObject)] {
+            #expect(try await rig.post(path, body).body.string("error") == "paused_by_user", "\(path)")
+        }
+        #expect(try await rig.plan("third").body.string("error") == "paused_by_user")
+        #expect(try await rig.post("session/resume", ["hold": first.string("id")]).status == 403)
+        // Nor by going round the hub's own check.
+        #expect(try rig.executor.run(["plan_id": "p", "plan": ["target": "mac", "steps": [["do": "wait", "ms": 1]]] as JSONObject]).string("reason") == "taken_over")
+        #expect(throws: HandsMacExecutor.Failure.self) { try rig.executor.whileFree { [:] } }
+
+        // A lock replaces the hold, so the Resume they saw earlier is too old. A locked Mac never resumes.
+        rig.screen.on = true
+        rig.executor.gate.take(.lock)
+        let second = try await rig.hold(after: first.string("id"))
+        #expect(try await rig.resume(first.string("id")).body.string("error") == "not_held")
+        #expect(try await rig.resume(second.string("id")).body.string("error") == "screen_locked")
+        rig.screen.on = false
+        let resumed = try await rig.resume(second.string("id"))
+        #expect(resumed.status == 200, "\(resumed)")
+        #expect(!FileManager.default.fileExists(atPath: rig.file.path))
+        try await until("thinking") { rig.session.snapshot.state == .thinking }
+        #expect(try await rig.resume(second.string("id")).body.string("error") == "not_held")
+        #expect(try await rig.plan("fourth").body.string("status") == "done")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aTouchBetweenPlansCountsAndTheBarsResumeWorks() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        _ = try await rig.plan("first")
+        rig.executor.gate.observe(type: .leftMouseDown, event: click())
+        _ = try await rig.hold()
+        rig.executor.resumePressed()
+        try await until("resumed") { rig.executor.gate.current == .watching && rig.session.snapshot.state == .thinking }
+        #expect(try await rig.plan("second").body.string("status") == "done")
+        // End is theirs too, and leaves nothing behind.
+        rig.executor.gate.observe(type: .leftMouseDown, event: click())
+        try await until("taken again") { rig.session.snapshot.handbackKind == .takenOver }
+        rig.executor.endPressed()
+        try await until("ended") { rig.executor.gate.current == .idle && [.ended, .off].contains(rig.session.snapshot.state) }
+        #expect(!FileManager.default.fileExists(atPath: rig.file.path))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aRestartKeepsTheMacTheirs() async throws {
+        for saved in [try JSONEncoder().encode(HandsHold(id: "h_saved", reason: "click")), Data("{".utf8)] {
+            let rig = try await Rig()
+            defer { rig.hub.stop() }
+            try PrivateFile.write(saved, to: rig.file)
+            // The app starts again: the same saved record, and a new executor.
+            let next = HandsMacExecutor(liveInput: false), session = HandsSession()
+            next.session = session
+            session.emit = { [weak next] in next?.sessionChanged($0) }
+            next.screenLocked = { false }
+            next.setPolicy(rig.hub.hands.policy)
+            next.sink = rig.sink
+            rig.hub.hands.attach(next)
+            next.announceHold()
+            let hold = try await rig.hold()
+            #expect(saved.count < 5 ? !hold.string("id").isEmpty : hold.string("id") == "h_saved")
+            try await until("bar") { session.snapshot.title == "Your turn" }
+            #expect(try await rig.plan("early").body.string("error") == "paused_by_user")
+            #expect(try await rig.resume(hold.string("id")).status == 200)
+            #expect(try await rig.plan("after").body.string("status") == "done")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aPasswordFieldIsTheSameTakeover() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        let secure = Lock()
+        secure.on = true
+        rig.executor.secureInputProvider = { (secure.on, nil) }
+        let app = HandsApps.Found(url: URL(fileURLWithPath: "/System/Applications/Calculator.app"), bundle: "com.apple.calculator", name: "Calculator")
+        rig.executor.opener = HandsOpener(find: { _ in app }, app: { _ in .success([99999]) }, url: { _ in .failure(.init(code: "live_input_off")) },
+                                          reopen: { _ in .failure(.init(code: "live_input_off")) }, running: { _ in true })
+        let plan: JSONObject = ["intent": "Open", "target": "mac", "request_id": "open", "finish": "none", "steps": [["do": "open", "app": "Calculator"]]]
+        let stopped = try await rig.post("plans?wait=1", plan)
+        #expect(stopped.body.string("reason") == "secure_input", "\(stopped)")
+        #expect(try await rig.hold().string("reason") == "password")
+        // Leaving the password field is not a Resume.
+        secure.on = false
+        #expect(!rig.executor.clearSecureInputHandbackIfInactive())
+        #expect(try await rig.plan("next").body.string("error") == "paused_by_user")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func lateReportsNeverTakeYourTurnOffTheBar() {
+        var machine = HandsSessionMachine()
+        machine.apply(.takenOver(.click), now: 0)
+        #expect(machine.state == .paused && machine.snapshot.handbackKind == .takenOver)
+        machine.apply(.acting(HandsActing(intent: "Write", step: "Type"), agent: nil), now: 1)
+        machine.apply(.planEnded(status: "done", text: "Finished", handback: false), now: 2)
+        machine.apply(.touch(agent: "claude-code"), now: 3)
+        #expect(machine.state == .paused && machine.snapshot.detail == "You have control. Resume when you are ready.")
+        machine.apply(.resumed, now: 4)
+        #expect(machine.state == .thinking && machine.snapshot.handbackKind == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func withoutDriverOnlyATouchStillOnlyPauses() async throws {
+        let rig = try await Rig(clients: "mcp")
+        defer { rig.hub.stop() }
+        async let running = rig.plan("ordinary", ms: 1500)
+        try await until("running") { rig.executor.gate.isRunning }
+        rig.executor.gate.observe(type: .leftMouseDown, event: click())
+        #expect(rig.executor.gate.current == .pausedByYou && !rig.executor.gate.take(.lock))
+        rig.executor.resumePressed()
+        #expect(try await running.body.string("status") == "done")
+        #expect(rig.executor.gate.current == .idle && !FileManager.default.fileExists(atPath: rig.file.path))
+    }
+}

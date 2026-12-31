@@ -1258,11 +1258,33 @@ struct HandsDecideCommand: Codable, Equatable, Sendable {
     }
 }
 
-/// The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session). Answered at once.
+/// With clients: driver-only, the person using the Mac during a session takes it over. The plan ends, and nothing runs until this hold is resumed. A lock or sleep during a hold gives it a new id, so an earlier Resume cannot lift it.
+struct HandsHold: Codable, Equatable, Sendable {
+    var `id`: String
+    var `reason`: String
+    var `at`: String
+
+    enum CodingKeys: String, CodingKey {
+        case `id` = "id"
+        case `reason` = "reason"
+        case `at` = "at"
+    }
+}
+
+struct HandsResumeInput: Codable, Equatable, Sendable {
+    var `hold`: String
+
+    enum CodingKeys: String, CodingKey {
+        case `hold` = "hold"
+    }
+}
+
+/// The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), resume gives the Mac back to the agent after the person took over. Answered at once.
 struct HandsSessionCommand: Codable, Equatable, Sendable {
     var `id`: String
     var `kind`: String
     var `op`: String
+    var `hold`: String?
     var `tidy`: HandsTidy?
     var `agent`: String?
 
@@ -1270,6 +1292,7 @@ struct HandsSessionCommand: Codable, Equatable, Sendable {
         case `id` = "id"
         case `kind` = "kind"
         case `op` = "op"
+        case `hold` = "hold"
         case `tidy` = "tidy"
         case `agent` = "agent"
     }
@@ -1299,6 +1322,7 @@ struct HandsExecutorCommand: Codable, Equatable, Sendable {
     var `questionId`: String?
     var `decision`: HandsDecision?
     var `op`: String?
+    var `hold`: String?
     var `tidy`: HandsTidy?
 
     enum CodingKeys: String, CodingKey {
@@ -1324,6 +1348,7 @@ struct HandsExecutorCommand: Codable, Equatable, Sendable {
         case `questionId` = "question_id"
         case `decision` = "decision"
         case `op` = "op"
+        case `hold` = "hold"
         case `tidy` = "tidy"
     }
 }
@@ -1399,9 +1424,11 @@ struct HandsSkippedUnsavedWindow: Codable, Equatable, Sendable {
 }
 
 struct HandsSessionResult: Codable, Equatable, Sendable {
+    var `refused`: String?
     var `personBusy`: Bool?
     var `state`: HandsSessionState
     var `handback`: String?
+    var `hold`: HandsHold?
     var `startedAt`: String?
     var `agentWindows`: Int?
     var `hidden`: Int?
@@ -1413,9 +1440,11 @@ struct HandsSessionResult: Codable, Equatable, Sendable {
     var `returned`: Bool?
 
     enum CodingKeys: String, CodingKey {
+        case `refused` = "refused"
         case `personBusy` = "person_busy"
         case `state` = "state"
         case `handback` = "handback"
+        case `hold` = "hold"
         case `startedAt` = "started_at"
         case `agentWindows` = "agent_windows"
         case `hidden` = "hidden"
@@ -1472,6 +1501,7 @@ struct HandsExecutorEvent: Codable, Equatable, Sendable {
     var `personBusy`: Bool?
     var `state`: HandsSessionState?
     var `handback`: String?
+    var `hold`: HandsHold?
     var `startedAt`: String?
     var `agentWindows`: Int?
     var `openedWindows`: [HandsOpenedWindow]?
@@ -1508,6 +1538,7 @@ struct HandsExecutorEvent: Codable, Equatable, Sendable {
         case `personBusy` = "person_busy"
         case `state` = "state"
         case `handback` = "handback"
+        case `hold` = "hold"
         case `startedAt` = "started_at"
         case `agentWindows` = "agent_windows"
         case `openedWindows` = "opened_windows"

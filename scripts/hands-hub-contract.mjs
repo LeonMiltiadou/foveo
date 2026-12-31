@@ -955,7 +955,7 @@ try {
   const resume = (token, id) => api('POST', '/v1/hands/session/resume', token, { hold: id });
   await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold, started_at: started });
   assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, hold);
-  for (const [path, body] of [['look', { target: 'window:77' }], ['plans', notePlan('held-by-touch')], ['session/end', {}]]) {
+  for (const [path, body] of [['look', { target: 'mac' }], ['plans', notePlan('held-by-touch')], ['session/end', {}]]) {
     assert.equal((await api('POST', `/v1/hands/${path}`, tokens.run, body)).body.error, 'paused_by_user', path);
   }
   assert.equal((await resume(tokens.run, 'h_first')).status, 403);

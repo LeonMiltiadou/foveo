@@ -213,7 +213,11 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
       need(principal, 'hands:run');
       return send(res, 200, await hub.endSession(await readBody(req)));
     }
-
+    // Resume is the person's: an agent's token never takes the Mac back.
+    if (method === 'POST' && path === '/v1/hands/session/resume') {
+      need(principal, 'hands:decide');
+      return send(res, 200, await hub.resumeSession(await readBody(req)));
+    }
 
     // While Hands is off an executor may still finish tearing down the plan it was running.
     if (!policy.enabled && executorRoute) {

@@ -154,6 +154,8 @@ enum HandsSessionFact: Equatable {
     case planEnded(status: String, text: String, handback: Bool)
     /// Secure Event Input is active in a specific app (e.g. a focused password box in Safari).
     case secureInputHandback(app: String, text: String)
+    /// The person has the Mac until they resume (`HandsHold`). It holds even when no session was showing.
+    case takenOver(HandsGate.Reason)
     case backTo(String?)
     case end(by: HandsSessionEndedBy)
     /// Agent windows Foveo tucked away right now.
@@ -178,6 +180,7 @@ struct HandsSessionSnapshot: Equatable {
     enum HandbackKind: String, Equatable {
         case secureInput = "secure_input"
         case secureField = "secure_field"
+        case takenOver = "taken_over"
     }
 
     var state: HandsSessionState = .off
@@ -308,6 +311,13 @@ struct HandsSessionMachine: Equatable {
     }
 
     mutating func apply(_ fact: HandsSessionFact, now: TimeInterval, wall: Date = Date()) {
+        if snapshot.handbackKind == .takenOver {
+            // What the stopped plan still reports, or an agent's call, never takes "Your turn" off the bar.
+            switch fact {
+            case .takenOver, .resumed, .end, .backTo, .tucked, .holdNewPlans, .toggleDrawer, .setDrawer: break
+            default: return
+            }
+        }
         switch fact {
         case .touch(let agent):
             guard wake(agent: agent, now: now, wall: wall) else { return }
@@ -385,6 +395,14 @@ struct HandsSessionMachine: Equatable {
                 ? "Click out of the password field, or Resume once done."
                 : "Click out of the password field in \(cleanApp), or Resume once done."
             snapshot.detail = text.isEmpty ? fallback : text
+        case .takenOver(let why):
+            guard wake(agent: nil, now: now, wall: wall) else { return }
+            move(.paused, now: now, wall: wall)
+            snapshot.handback = true
+            snapshot.handbackKind = .takenOver
+            snapshot.secureInputApp = nil
+            snapshot.pausedByYou = why != .password
+            snapshot.detail = why == .password ? "Foveo does not type passwords. Resume once done." : "You have control. Resume when you are ready."
         case .backTo(let app):
             snapshot.backTo = app
         case .end(let by):
@@ -634,6 +652,8 @@ final class HandsSession {
 
     private static func attentionKind(_ snapshot: HandsSessionSnapshot) -> AttentionKind {
         if snapshot.state == .asking { return .asking }
+        // They took it themselves, so there is nothing to call them over for.
+        if snapshot.handbackKind == .takenOver && snapshot.pausedByYou { return .none }
         if snapshot.state == .paused && snapshot.handback { return .handback }
         return .none
     }

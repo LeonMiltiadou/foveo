@@ -63,6 +63,7 @@ enum HubAccess {
         switch (method, path) {
         case ("GET", "/v1/hands/status"), ("POST", "/v1/hands/look"): return .anyOf([.handsRead])
         case ("POST", "/v1/hands/plans"), ("POST", "/v1/hands/session/end"): return .anyOf([.handsRun])
+        case ("POST", "/v1/hands/session/resume"): return .anyOf([.handsDecide])
         case ("GET", "/v1/hands/events"): return .anyOf([.handsRead, .handsDecide])
         case ("POST", HandsOrigin.enrollPath): return .admin
         default: break

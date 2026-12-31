@@ -33,7 +33,21 @@ enum HandsClockNs {
 /// The stop gate. The takeover tap writes it, the executor reads it before every step and between the
 /// down and up of every gesture. Nothing queues behind it: a closed gate means no new effect starts.
 final class HandsGate: @unchecked Sendable {
-    enum State: Int64 { case idle = 0, running, asking, pausedByYou, pausedByAgent, stoppedByYou, stoppedByAgent }
+    enum State: Int64 {
+        case idle = 0, running, asking, pausedByYou, pausedByAgent, stoppedByYou, stoppedByAgent
+        /// `handsOver` only. Between two plans of a session, still watching for the person.
+        case watching
+        /// `handsOver` only. The Mac is the person's until they press Resume.
+        case taken
+    }
+
+    /// With `clients: driver-only`, the person's touch takes the Mac over for good: the plan ends, and nothing
+    /// runs until they resume. Otherwise a touch pauses the plan, as it always has.
+    var handsOver: Bool {
+        get { over.value == 1 }
+        set { over.value = newValue ? 1 : 0 }
+    }
+    private let over = HandsAtomic(0)
 
     /// The state in the low 8 bits, and above them a count of every Pause and Resume, changed together in one
     /// atomic step: a wait reads both at once (`observe`), so no Pause can slip between two reads.
@@ -99,6 +113,7 @@ final class HandsGate: @unchecked Sendable {
 
     enum Reason: Int64 {
         case none = 0, pointer, click, scroll, key, escape, doubleEscape, pill, agent, accessibilityRevoked, hotkey
+        case password, lock, sleep, unwatched, restart
 
         var text: String {
             switch self {
@@ -113,6 +128,11 @@ final class HandsGate: @unchecked Sendable {
             case .agent: "agent"
             case .accessibilityRevoked: "accessibility_revoked"
             case .hotkey: "hotkey"
+            case .password: "password"
+            case .lock: "lock"
+            case .sleep: "sleep"
+            case .unwatched: "unwatched"
+            case .restart: "restart"
             }
         }
     }
@@ -138,11 +158,14 @@ final class HandsGate: @unchecked Sendable {
     }
     var isRunning: Bool { current == .running }
     var isPaused: Bool { current == .pausedByYou || current == .pausedByAgent }
-    var isStopped: Bool { current == .stoppedByYou || current == .stoppedByAgent }
+    var isStopped: Bool { [.stoppedByYou, .stoppedByAgent, .taken].contains(current) }
+    var stoppedByPerson: Bool { [.stoppedByYou, .taken].contains(current) }
     var lastReason: Reason { Reason(rawValue: reason.value) ?? .none }
 
-    func begin() {
-        move(from: nil, to: .running)
+    /// False while the person has the Mac.
+    @discardableResult
+    func begin() -> Bool {
+        guard move(from: Self.untaken + [.idle], to: .running) else { return false }
         // Input from a prior plan is history; only input after this plan begins counts as recent.
         resumedThrough.value = lastInput.value
         acting.value = 0
@@ -153,6 +176,39 @@ final class HandsGate: @unchecked Sendable {
         reason.value = 0
         graceUntil.value = 0
         anchorAtPointer()
+        return true
+    }
+
+    private static let untaken: [State] = [.running, .asking, .pausedByYou, .pausedByAgent, .stoppedByYou, .stoppedByAgent, .watching]
+
+    /// The Mac is the person's from this instant. A lock or sleep while they have it counts again, so a Resume
+    /// sent before it is too old.
+    @discardableResult
+    func take(_ why: Reason) -> Bool {
+        let away = why == .lock || why == .sleep
+        guard handsOver, move(from: Self.untaken + (away ? [.taken] : []), to: .taken, counted: true) else { return false }
+        reason.value = why.rawValue
+        let handler = zoneLock.withLock { onTaken }
+        handler?(why)
+        return true
+    }
+    /// Told on whichever thread saw it, the tap's included: hand the work on.
+    func setOnTaken(_ handler: (@Sendable (Reason) -> Void)?) { zoneLock.withLock { onTaken = handler } }
+    private var onTaken: (@Sendable (Reason) -> Void)?
+
+    /// Foveo restarted while the person had the Mac.
+    func restoreTaken() {
+        handsOver = true
+        move(from: nil, to: .taken)
+        reason.value = Reason.restart.rawValue
+    }
+
+    /// The person's Resume, for the takeover counted as `pauses`: watching again, for the next plan.
+    func giveBack(at pauses: Int64) -> Bool {
+        guard state.compareExchange(pauses << 8 | State.taken.rawValue, (pauses + 1) << 8 | State.watching.rawValue) else { return false }
+        resumedThrough.value = lastInput.value
+        pillGrace()
+        return true
     }
 
     /// The person just used the pill: the pointer leaving it for a moment is not a takeover.
@@ -166,8 +222,9 @@ final class HandsGate: @unchecked Sendable {
         if let here = CGEvent(source: nil)?.location { anchor(here) } else { anchored.value = 0 }
     }
 
-    func end() {
-        move(from: nil, to: .idle)
+    /// A plan ended. While its session goes on (`watch`), so does the watch, and a takeover stands.
+    func end(watch: Bool = false) {
+        move(from: watch ? Self.untaken : nil, to: watch ? .watching : .idle)
         acting.value = 0
         pointerInFlight.value = 0
         backgroundWork(in: nil)
@@ -177,6 +234,7 @@ final class HandsGate: @unchecked Sendable {
     /// The person took over. Only a running or asking plan pauses; a stop always wins.
     @discardableResult
     func pauseByYou(_ why: Reason) -> Bool {
+        if handsOver { return take(why) }
         guard move(from: [.running, .asking], to: .pausedByYou, counted: true) else { return false }
         reason.value = why.rawValue
         return true
@@ -250,7 +308,7 @@ final class HandsGate: @unchecked Sendable {
     func observe(type: CGEventType, event: CGEvent, now: Int64 = HandsClockNs.now()) -> Verdict {
         if HandsSynthetic.isOurs(event, now: now) { return .ours }
         let current = self.current
-        guard current != .idle, current != .stoppedByYou, current != .stoppedByAgent else { return .ignored }
+        guard current != .idle, !isStopped else { return .ignored }
         // The pointer can be over Allow while the person types in the
         // reader. Only a left click can be a button on the bar.
         if type == .keyDown || type == .scrollWheel || type == .rightMouseDown || type == .otherMouseDown ||
@@ -283,6 +341,10 @@ final class HandsGate: @unchecked Sendable {
 
     private func classify(type: CGEventType, event: CGEvent, now: Int64, current: State) -> Verdict {
         let location = event.location
+        // Handing over, any use of the Mac counts, in any app and between plans. While Foveo asks, moving the
+        // pointer does not: the person is on their way to the answer.
+        let handsOver = self.handsOver
+        let live = current == .running || handsOver
         switch type {
         case .keyDown:
             let code = event.getIntegerValueField(.keyboardEventKeycode)
@@ -295,20 +357,20 @@ final class HandsGate: @unchecked Sendable {
                 }
                 return pauseByYou(.escape) ? .paused(.escape) : .ignored
             }
-            guard current == .running else { return .ignored }
-            if unrelated(event, key: true) { return .ignored }
+            guard live else { return .ignored }
+            if !handsOver, unrelated(event, key: true) { return .ignored }
             return pauseByYou(.key) ? .paused(.key) : .ignored
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
             if pillContains(location) { return .ignored }
             if let handler = zoneLock.withLock({ humanClick }) { DispatchQueue.global(qos: .utility).async { handler(location) } }
-            guard current == .running else { return .ignored }
-            if unrelated(event) { return .ignored }
+            guard live else { return .ignored }
+            if !handsOver, unrelated(event) { return .ignored }
             return pauseByYou(.click) ? .paused(.click) : .ignored
         case .scrollWheel:
-            guard current == .running else { return .ignored }
+            guard live else { return .ignored }
             // Over what the plan acts in, over Foveo, or anywhere while Foveo's own pointer is busy. Scrolling in
             // another app while Hands works through Accessibility in the background is not taking over.
-            guard pointerInFlight.value == 1 || pillContains(location) || inScrollZone(location) else { return .ignored }
+            guard handsOver || pointerInFlight.value == 1 || pillContains(location) || inScrollZone(location) else { return .ignored }
             return pauseByYou(.scroll) ? .paused(.scroll) : .ignored
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             // Synthetic or system moves (a window coming forward, the cursor warped) carry no hardware motion.
@@ -324,13 +386,13 @@ final class HandsGate: @unchecked Sendable {
                 moveStart.value = 0
                 return .ignored
             }
-            guard current == .running else {
+            guard live, current != .asking else {
                 // Asking or paused: the person is meant to move (to the pill, or to work). Follow the pointer.
                 anchor(location)
                 moveStart.value = 0
                 return .ignored
             }
-            if unrelated(event) {
+            if !handsOver, unrelated(event) {
                 lastInput.value = now
                 anchor(location)
                 moveStart.value = 0
@@ -478,7 +540,8 @@ final class HandsSynthetic: @unchecked Sendable {
     }()
 }
 
-/// The takeover tap: `.cgSessionEventTap` at the head, alive only while a plan runs. It needs only the
+/// The takeover tap: `.cgSessionEventTap` at the head, alive only while a plan runs (with `handsOver`, from a
+/// session's first plan until it ends). It needs only the
 /// Accessibility permission: `.listenOnly` when listening is already allowed, otherwise `.defaultTap` as a
 /// pure pass-through. It never blocks or changes an event; it only moves the gate.
 final class HandsTakeover: @unchecked Sendable {
@@ -538,7 +601,7 @@ final class HandsTakeover: @unchecked Sendable {
             // Accessibility revoked mid-plan: tear down at once and stop.
             let watchdog = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
                 guard let self, !AXIsProcessTrusted() else { return }
-                self.gate.stop(byYou: true, .accessibilityRevoked)
+                if !self.gate.take(.accessibilityRevoked) { self.gate.stop(byYou: true, .accessibilityRevoked) }
                 self.stop()
             }
             RunLoop.current.add(watchdog, forMode: .common)
@@ -557,6 +620,8 @@ final class HandsTakeover: @unchecked Sendable {
 
     private func reenable() {
         guard AXIsProcessTrusted(), let tap = lock.withLock({ tap }) else { return }
+        // What the person did in the gap is unknown, so handing over it counts as theirs.
+        gate.take(.unwatched)
         CGEvent.tapEnable(tap: tap, enable: true)
     }
 
