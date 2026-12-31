@@ -1122,16 +1122,20 @@ try {
   assert.equal((await api('POST', `/v1/hands/look?${others}`, tokens.run, {})).body.error, 'paused_by_user', 'the person still has it');
   await mac.post('event', { kind: 'session.state', state: 'thinking' });
   await notSure();
-  // Every step was seen to work, but the result was lost with the link: that is not sure either.
-  mac.cutOff = 'after';
-  const lost = await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('result-lost'));
-  await until(() => !mac.running, 'the link drops again');
-  await api('POST', `/v1/hands/plans/${lost.body.plan_id}/stop`, tokens.run, { action: 'stop' });
-  const allSeen = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${lost.body.plan_id}`, tokens.read)).body; return ['running', 'stopping'].includes(b.status) ? null : b; }, 'that plan ends without its word');
-  assert.deepEqual([allSeen.status, allSeen.ok, allSeen.steps[0].status, allSeen.needs_check], ['stopped', false, 'ok', true]);
-  mac.cutOff = undefined;
-  mac.start();
-  await until(async () => !(await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, 'the Mac says that one is over too');
+  // Every step was seen to work, but the result was lost with the link: that is not sure either, however the plan is stopped.
+  for (const switchedOff of [false, true]) {
+    mac.cutOff = 'after';
+    const lost = await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait(`result-lost-${switchedOff}`));
+    await until(() => !mac.running, 'the link drops again');
+    if (switchedOff) writePolicy({ enabled: false, clients: 'driver-only' });
+    else await api('POST', `/v1/hands/plans/${lost.body.plan_id}/stop`, tokens.run, { action: 'stop' });
+    const allSeen = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${lost.body.plan_id}`, tokens.read)).body; return ['running', 'stopping'].includes(b.status) ? null : b; }, 'that plan ends without its word', 12_000);
+    assert.deepEqual([allSeen.status, allSeen.ok, allSeen.steps[0].status, allSeen.needs_check], ['stopped', false, 'ok', true], `switched off: ${switchedOff}`);
+    writePolicy({ enabled: true, clients: 'driver-only' });
+    mac.cutOff = undefined;
+    mac.start();
+    await until(async () => !(await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, 'the Mac says that one is over too');
+  }
   mac.hold = new Promise((r) => { mac.release = r; });
   const theirs = await api('POST', `/v1/hands/plans?${others}`, tokens.run, wait('theirs'));
   await until(() => mac.runFor === 'Another', 'their run begins');

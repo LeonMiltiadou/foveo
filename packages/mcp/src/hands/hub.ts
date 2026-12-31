@@ -1514,6 +1514,7 @@ export class HandsHub {
   private async drive(plan: Plan): Promise<void> {
     const stopped = () => this.finish(plan, 'stopped', plan.stopping === 'pause' ? 'paused' : 'stopped');
     let before: Caller | undefined;
+    let given = false;
     try {
       let policy = this.policy();
       let decided: Decision | undefined;
@@ -1549,6 +1550,7 @@ export class HandsHub {
       before = this.owner;
       this.owner = plan.caller;
       this.doubt = plan.caller && { plan };
+      given = !!plan.caller;
       this.setStatus(plan, 'running');
       this.emit('plan.started', { plan_id: plan.plan_id, plan_hash: plan.plan_hash, origin: plan.binding?.origin });
       const result = await this.send(ex, {
@@ -1590,10 +1592,10 @@ export class HandsHub {
     } catch (error) {
       // A restart or a lost executor kills the plan. A step already started stays unknown, never replayed.
       const code = error instanceof HandsError ? error.code : 'executor_error';
-      // Refused by the Mac before any step, it is whose it was. Without the Mac's word the doubt stays, and its next step may have run.
+      // Refused by the Mac before any step, it is whose it was. Given to the Mac without its word, nobody is sure what ran, whoever has the Mac by now.
       if (error instanceof HandsError && code === 'executor_error') {
         this.settled(plan, plan.steps.every((step) => step.status === 'not_run') ? before : plan.caller);
-      } else if (this.doubt?.plan === plan) {
+      } else if (given) {
         plan.unsure = true;
         const next = plan.steps.some((step) => step.status === 'unknown') ? undefined : plan.steps.find((step) => step.status === 'not_run');
         if (next) plan.steps[next.i - 1] = { i: next.i, status: 'unknown' };

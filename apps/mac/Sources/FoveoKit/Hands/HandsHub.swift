@@ -1590,10 +1590,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 self.finish(plan, final, final == "unconfirmed" ? "effect_unconfirmed" : run["reason"] as? String)
             case .failure(let error):
                 // A restart or a lost executor kills the plan. A step already started stays unknown, never replayed.
-                // Refused by the Mac before any step, it is whose it was. Without the Mac's word the doubt stays, and its next step may have run.
+                // Refused by the Mac before any step, it is whose it was. Given to the Mac without its word, nobody is sure what ran, whoever has the Mac by now.
                 if error.code == "executor_error" {
                     self.settled(plan, plan.steps.allSatisfy { $0.string("status") == "not_run" } ? before : plan.caller)
-                } else if self.doubt?.plan === plan {
+                } else if plan.caller != nil {
                     plan.unsure = true
                     if !plan.steps.contains(where: { $0.string("status") == "unknown" }),
                        let next = plan.steps.firstIndex(where: { $0.string("status") == "not_run" }) {
