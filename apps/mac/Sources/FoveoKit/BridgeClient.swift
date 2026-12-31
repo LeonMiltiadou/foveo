@@ -121,10 +121,13 @@ extension BridgeClient {
         }
     }
 
-    func targets() async throws -> [BridgeTarget] {
-        struct List: Decodable { let enabled: Bool; let targets: [BridgeTarget] }
+    func targets() async throws -> [BridgeTarget] { try await targetList().targets }
+
+    /// `error` is set when the Hub answered but couldn't read the list, so an empty one proves nothing.
+    func targetList() async throws -> (targets: [BridgeTarget], error: String?) {
+        struct List: Decodable { let enabled: Bool; let targets: [BridgeTarget]; let error: String? }
         let list: List = try await fetch("targets")
-        return list.enabled ? list.targets : []
+        return (list.enabled ? list.targets : [], list.error)
     }
 
     var inboxLocation: String {

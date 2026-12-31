@@ -99,8 +99,8 @@ struct SendToAI: View {
     /// Whether the Hub answered and no longer lists this place. A Hub that can't say leaves it to the send.
     @MainActor static func isGone(_ target: BridgeTarget,
                                   connect: () throws -> BridgeClient = BridgeSettings.client) async -> Bool {
-        guard let listed = try? await connect().targets() else { return false }
-        return !listed.contains { $0.id == target.id }
+        guard let listed = try? await connect().targetList(), listed.error == nil else { return false }
+        return !listed.targets.contains { $0.id == target.id }
     }
 
     private var primaryHelp: String {
@@ -199,6 +199,7 @@ struct SendToAI: View {
         case notSaved(SendPopover.Session)
     }
 
+    /// `onSent` is what makes a card or window say Sent and go away, so a refused batch never reaches it.
     @MainActor static func sendDirect(
         _ shots: [Shot],
         to target: BridgeTarget?,
@@ -211,7 +212,7 @@ struct SendToAI: View {
         if let target, await isGone(target, connect: connect ?? BridgeSettings.client) { return .gone }
         let result = await deliver(shots: shots, target: target, connect: connect, store: store, board: board)
         guard case .sent(let receipt) = result.outcome else { return .notSaved(result.session) }
-        onSent?(shots, keep)
+        if receipt.arrived(at: target) { onSent?(shots, keep) }
         return .saved(receipt)
     }
 
@@ -530,7 +531,8 @@ struct SendPopover: View {
             if let bridge = resolvedClient {
                 do {
                     var shouldFallback = false
-                    if checkLocalClients && bridge.isLocalInbox {
+                    // A picked place answers for itself, whoever else is connected.
+                    if checkLocalClients && target == nil && bridge.isLocalInbox {
                         let clients = try await bridge.connectedClients()
                         let targets = try await bridge.targets()
                         let configured: Bool
@@ -556,7 +558,7 @@ struct SendPopover: View {
                             state = .sent("Sent to \(name). Prompt copied.")
                         } else if target != nil {
                             let why = result.dispatchReason ?? "The thread didn’t answer."
-                            state = .sent("Saved to your Inbox, not sent. \(why) The prompt is copied.")
+                            state = .refused("Saved to your Inbox, not sent. \(why) The prompt is copied.")
                         } else {
                             state = .sent("Saved to your Inbox. Paste the copied prompt into your agent.")
                         }
@@ -598,8 +600,11 @@ struct SendPopover: View {
             if bridge.isDefaultInbox { _ = try await LocalInbox.shared.ready() }
             let clients = try await bridge.connectedClients()
             try Task.checkCancellation()
-            let targets = try await bridge.targets()
-            if bridge.isLocalInbox && clients.isEmpty && targets.isEmpty {
+            let list = try await bridge.targetList()
+            let targets = list.targets
+            let found = targets.first { $0.id == remembered?.id }
+            let gone = found == nil && list.error == nil ? remembered?.name : nil
+            if bridge.isLocalInbox && clients.isEmpty && targets.isEmpty && gone == nil {
                 let token = bridge.token
                 let configured: Bool
                 if let hasConfiguredLocalAgent {
@@ -612,8 +617,8 @@ struct SendPopover: View {
                 if !configured { return false }
             }
             try Task.checkCancellation()
-            target = targets.first { $0.id == remembered?.id }
-            goneTarget = target == nil ? remembered?.name : nil
+            target = found
+            goneTarget = gone
             state = .connected(targets)
             return true
         }
@@ -622,8 +627,10 @@ struct SendPopover: View {
         func close(after receipt: BridgeReceipt, target: BridgeTarget?, keep: Bool,
                    dismiss: () -> Void, onSent: (([Shot], Bool) -> Void)?,
                    wait: (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) async {
-            if let onSent {
-                if !receipt.arrived(at: target) { await wait(5) }
+            if !receipt.arrived(at: target) {
+                await wait(5)
+                dismiss()
+            } else if let onSent {
                 dismiss()
                 onSent(shots, keep)
             } else {
