@@ -225,13 +225,17 @@ struct HandsFileTests {
         let window = try #require(HandsAX.focusedWindow(pid: pid))
         func hasFixture() -> Bool {
             var found = false
-            HandsAX.walk(window, budget: 0.4) { node, _, _ in
-                if node.name == "Note pad" { found = true }
+            HandsAX.walk(window, budget: 0.5) { node, _, parents in
+                if node.name == "Note pad",
+                   parents.contains(where: { $0.axRole == "AXWebArea" }),
+                   let frame = node.frame, frame.width >= 1, frame.height >= 1 {
+                    found = true
+                }
                 return !found
             }
             return found
         }
-        let deadline = Date().addingTimeInterval(8)
+        let deadline = Date().addingTimeInterval(12)
         while Date() < deadline, !hasFixture() { try await Task.sleep(for: .milliseconds(200)) }
         if !hasFixture() {
             var roles = [String]()
