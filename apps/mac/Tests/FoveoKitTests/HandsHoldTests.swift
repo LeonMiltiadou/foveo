@@ -223,10 +223,12 @@ struct HandsHoldTests {
         let secure = Lock()
         secure.on = true
         rig.executor.secureInputProvider = { (secure.on, nil) }
-        let app = HandsApps.Found(url: URL(fileURLWithPath: "/System/Applications/Calculator.app"), bundle: "com.apple.calculator", name: "Calculator")
+        // Finder always runs, so the shortcut after it reaches the password check. It is never sent.
+        let app = HandsApps.Found(url: URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app"), bundle: "com.apple.finder", name: "Finder")
         rig.executor.opener = HandsOpener(find: { _ in app }, app: { _ in .success([99999]) }, url: { _ in .failure(.init(code: "live_input_off")) },
                                           reopen: { _ in .failure(.init(code: "live_input_off")) }, running: { _ in true })
-        let plan: JSONObject = ["intent": "Open", "target": "mac", "request_id": "open", "finish": "none", "steps": [["do": "open", "app": "Calculator"]]]
+        let plan: JSONObject = ["intent": "Open", "target": "mac", "request_id": "open", "finish": "none",
+                                "steps": [["do": "open", "app": "Finder"], ["do": "key", "key": "Meta+n"]]]
         let stopped = try await rig.post("plans?wait=1", plan)
         #expect(stopped.body.string("reason") == "secure_input", "\(stopped)")
         #expect(try await rig.hold().string("reason") == "password")
