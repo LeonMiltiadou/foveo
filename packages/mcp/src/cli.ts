@@ -282,6 +282,8 @@ async function runDaemon(options: {
     targetsToken: options.targetsToken,
   });
   let bridge = await start();
+  // Whoever held the port may have closed before saying who it was, so a stranger gets a second look.
+  if (bridge.mode === 'port-conflict') bridge = await start();
   // An agent's session takes the port whenever no bridge answers, a daemon's restart included. It gives it back when asked,
   // though another session may take it first and is asked in turn.
   for (let free = false, until = Date.now() + 10_000; bridge.mode !== 'owner' && Date.now() < until; bridge = await start()) {

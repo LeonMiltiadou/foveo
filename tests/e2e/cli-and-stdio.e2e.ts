@@ -808,3 +808,25 @@ test('a daemon never shows its token to a stranger on its port', async () => {
     removeDirSafe(temp);
   }
 });
+
+test('a daemon takes a port whose holder closes before saying who it is', async () => {
+  const temp = makeTempDir('fvo-leaving-');
+  const port = await getFreePort();
+  const env = { ...process.env, FOVEO_DIR: path.join(temp, 'store'), FOVEO_PORT: String(port) };
+  let asked = 0;
+  const leaving = http.createServer((req) => { asked++; leaving.close(); req.socket.destroy(); });
+  let daemon: ChildProcess | undefined;
+  try {
+    await new Promise<void>((resolve) => leaving.listen(port, '127.0.0.1', resolve));
+    let said = '';
+    daemon = spawn(process.execPath, [MCP_CLI_PATH, '--daemon', '--port', String(port)], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    daemon.stderr!.on('data', (chunk: Buffer) => { said += chunk.toString(); });
+    await expect.poll(() => said, { timeout: 12_000 }).toMatch(/Daemon listening|Failed to start/);
+    expect(asked).toBe(1);
+    expect(said).toContain('Daemon listening');
+  } finally {
+    leaving.close();
+    daemon?.kill();
+    removeDirSafe(temp);
+  }
+});
