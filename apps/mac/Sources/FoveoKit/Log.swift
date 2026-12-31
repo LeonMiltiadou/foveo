@@ -26,4 +26,8 @@ enum Log {
     static let keys = Logger(subsystem: subsystem, category: "keys")
     /// The annotation editor.
     static let editor = Logger(subsystem: subsystem, category: "editor")
+    /// Hub health, pairing, and capture delivery.
+    static let bridge = Logger(subsystem: subsystem, category: "bridge")
+    /// Hands session, executor, and plan lifecycle.
+    static let hands = Logger(subsystem: subsystem, category: "hands")
 }

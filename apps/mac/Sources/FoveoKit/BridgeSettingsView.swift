@@ -29,6 +29,7 @@ struct BridgeControls: View {
     @AppStorage(BrowserLink.key) private var lastBrowserLink: String?
     @State private var refreshID = 0
     @State private var checkedDestination: String?
+    @State private var copiedDiagnostics = false
     @FocusState private var codeFocused: Bool
 
     var body: some View {
@@ -61,6 +62,7 @@ struct BridgeControls: View {
                 .padding(.horizontal, 4)
             }
             manualDisclosure
+            diagnosticsFooter
         }
         .disabled(setup.checking)
         .task(id: refreshID) { await setup.discovery.run() }
@@ -549,6 +551,28 @@ struct BridgeControls: View {
                 }
             }
         }
+    }
+
+    private var diagnosticsFooter: some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            Button("Open Logs") { DiagnosticLog.openLogsFolder() }
+                .buttonStyle(StudioButton(small: true, ghost: true))
+            Button(copiedDiagnostics ? "Copied" : "Copy Diagnostics") {
+                DiagnosticLog.copyDiagnosticsToClipboard(
+                    bridgeAddress: setup.saved,
+                    hubVersion: setup.hubVersion,
+                    handsEnabled: setup.handsEnabled
+                )
+                copiedDiagnostics = true
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    copiedDiagnostics = false
+                }
+            }
+            .buttonStyle(StudioButton(small: true, ghost: true))
+        }
+        .padding(.top, 2)
     }
 
     private var manualDisclosure: some View {
