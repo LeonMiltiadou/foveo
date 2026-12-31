@@ -824,7 +824,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     /// Asks the Mac about a run that ended without its word. It answers once that run is over.
     private func settle() {
-        guard let plan = doubt?.plan, plan !== active, let ex = macExecutors.first, !settling else { return }
+        guard let plan = doubt?.plan, plan !== active, !settling else { return }
+        // The one that was given it. After a restart Foveo for Mac connects as a new one, with nothing left to run.
+        let own = executors[plan.executor ?? ""].flatMap { $0.connected ? $0 : nil }
+        guard let ex = own ?? macExecutors.first else { return }
         settling = true
         send(ex, ["id": Self.newId("c"), "kind": "session", "op": "settle"], timeoutMs: commandTimeoutMs) { [weak self] result in
             guard let self else { return }

@@ -1009,7 +1009,9 @@ export class HandsHub {
   /** Asks the Mac about a run that ended without its word. It answers once that run is over. */
   private settle(): void {
     const plan = this.doubt?.plan;
-    const ex = this.macExecutors()[0];
+    // The one that was given it. After a restart Foveo for Mac connects as a new one, with nothing left to run.
+    const own = this.executors.get(plan?.executor ?? '');
+    const ex = own?.connected ? own : this.macExecutors()[0];
     if (!plan || plan === this.active || !ex || this.settling) return;
     this.settling = true;
     this.send(ex, { id: newId('c'), kind: 'session', op: 'settle' }, COMMAND_TIMEOUT_MS)

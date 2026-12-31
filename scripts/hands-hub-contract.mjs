@@ -1084,6 +1084,8 @@ try {
   mac.broken = true;
   assert.equal((await api('POST', `/v1/hands/plans?wait=1&${ours}`, tokens.run, wait('never-taken-up'))).body.status, 'error');
   mac.broken = false;
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, undefined);
+  assert.equal((await api('POST', `/v1/hands/look?${others}`, tokens.run, {})).status, 200);
   // The link drops once the Mac has the run. Nobody knows what it did, so it stays its caller's until the Mac says nothing runs.
   mac.cutOff = true;
   const cut = await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('cut-off'));
@@ -1115,11 +1117,9 @@ try {
   await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold });
   over();
   await until(async () => !(await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, 'the Mac says it is over');
-  await mac.post('event', { kind: 'session.state', state: 'thinking' });
-  await notSure();
-  await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold });
   assert.equal((await api('POST', `/v1/hands/look?${others}`, tokens.run, {})).body.error, 'paused_by_user', 'the person still has it');
   await mac.post('event', { kind: 'session.state', state: 'thinking' });
+  await notSure();
   mac.hold = new Promise((r) => { mac.release = r; });
   const theirs = await api('POST', `/v1/hands/plans?${others}`, tokens.run, wait('theirs'));
   await until(() => mac.runFor === 'Another', 'their run begins');
