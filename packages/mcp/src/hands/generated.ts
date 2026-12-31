@@ -1098,6 +1098,7 @@ export type SkippedUnsavedWindow = z.output<typeof SkippedUnsavedWindowSchema>;
 
 export const SessionResultSchema = z.strictObject({
   refused: z.enum(["not_held","screen_locked","busy","takeover_unavailable"]).optional().describe("Why a resume did nothing"),
+  pressed: z.boolean().optional().describe("For press_pause and press_end: whether this press took"),
   person_busy: z.boolean().optional(),
   state: SessionStateSchema,
   handback: z.enum(["secure_input","secure_field","taken_over"]).optional().describe("Why a paused session is handing control back to the person"),

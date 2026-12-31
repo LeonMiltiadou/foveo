@@ -1142,7 +1142,9 @@ export class HandsHub {
     const ex = this.macExecutors()[0];
     if (!ex) throw new HandsError(503, 'no_executor', 'Foveo for Mac is not connected.');
     const session = await this.send(ex, { id: newId('c'), kind: 'session', op: `press_${button}` }, COMMAND_TIMEOUT_MS) as SessionResult;
-    if (session.state !== (button === 'end' ? 'ended' : 'paused')) throw new HandsError(409, 'not_pressed', 'Nothing on the Mac took that press. If a plan is running there, update Foveo on that Mac.');
+    if (!session.pressed) throw new HandsError(409, 'not_pressed', 'Nothing on the Mac took that press. If a plan is running there, update Foveo on that Mac.');
+    // Before the answer, as the Mac's own word on it may come after.
+    if (button === 'end') this.humanEnded();
     return { ok: true, session };
   }
 

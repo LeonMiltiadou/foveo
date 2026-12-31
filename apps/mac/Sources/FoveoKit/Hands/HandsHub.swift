@@ -1002,10 +1002,14 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             return done(.failure(HandsError(503, "no_executor", "Foveo for Mac is not connected.")))
         }
         let button = input.string("button")
-        send(ex, ["id": Self.newId("c"), "kind": "session", "op": "press_" + button], timeoutMs: commandTimeoutMs) { result in
+        send(ex, ["id": Self.newId("c"), "kind": "session", "op": "press_" + button], timeoutMs: commandTimeoutMs) { [weak self] result in
             done(result.flatMap { now -> Result<JSONObject, HandsError> in
-                now.string("state") == (button == "end" ? "ended" : "paused") ? .success(["ok": true, "session": now])
-                    : .failure(HandsError(409, "not_pressed", "Nothing on the Mac took that press. If a plan is running there, update Foveo on that Mac."))
+                guard now["pressed"] as? Bool == true else {
+                    return .failure(HandsError(409, "not_pressed", "Nothing on the Mac took that press. If a plan is running there, update Foveo on that Mac."))
+                }
+                // Before the answer, as the Mac's own word on it may come after.
+                if button == "end" { self?.humanEnded() }
+                return .success(["ok": true, "session": now])
             })
         }
     }

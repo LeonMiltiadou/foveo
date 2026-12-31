@@ -194,7 +194,7 @@ A wrapper can drive Hands itself over `http://127.0.0.1:47832/v1/hands/` with a 
 | `POST /v1/hands/plans/:id/stop` | `hands:run` | `{"action": "pause" \| "stop"}`, idempotent and never queued. A stop reads `stopping` until the executor confirms, and frees the slot after 5 seconds if it never does |
 | `POST /v1/hands/decisions/:id` | `hands:decide` | `{"decision": "allow" \| "deny" \| "ask_human", "plan_hash"}` |
 | `POST /v1/hands/session/resume` | `hands:decide` | `{"hold": "h_example"}`, with the value of `session.hold.id`: gives the Mac back to the agent after the person took over. `409` with `not_held`, `screen_locked`, `busy` (the last plan is still stopping) or `takeover_unavailable` (Foveo cannot see the person use the Mac) when it cannot |
-| `POST /v1/hands/session/press` | `hands:decide` | `{"button": "pause" \| "end"}`: the bar's own Pause or End, for an app where the person presses it. An End stops what runs, ends the session and holds new work for two minutes. `409 not_pressed` when nothing on the Mac took it |
+| `POST /v1/hands/session/press` | `hands:decide` | `{"button": "pause" \| "end"}`: the bar's own Pause or End, for an app where the person presses it. An End stops what runs, ends the session and holds new work for two minutes, from before the answer. Pause works with `"clients": "driver-only"`, where Resume can be pressed from an app too. `409 not_pressed` when nothing on the Mac took it |
 | `POST /v1/hands/session/end` | `hands:run` | Ends a finished session. `{"tidy": "hide" \| "close_opened"}` clears up its windows |
 | `GET /v1/hands/events` | `hands:read` | Server-sent events with a monotonic `seq`, resumable with `Last-Event-ID` |
 

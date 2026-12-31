@@ -1033,6 +1033,8 @@ export type SkippedUnsavedWindow = {
 export type SessionResult = {
   /** Why a resume did nothing */
   refused?: "not_held" | "screen_locked" | "busy" | "takeover_unavailable";
+  /** For press_pause and press_end: whether this press took */
+  pressed?: boolean;
   person_busy?: boolean;
   state: SessionState;
   /** Why a paused session is handing control back to the person */

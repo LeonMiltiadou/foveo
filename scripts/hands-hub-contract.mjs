@@ -202,7 +202,7 @@ class Loopback {
               skipped_unsaved: [{ id: 'window:78', app: 'TextEdit', title: 'Draft.txt', reason: 'unsaved_changes' }],
             }
           : { state: 'ended', hidden: cmd.tidy === 'hide' ? 2 : 0, returned: cmd.tidy === 'hide' })
-        : cmd.op === 'press_end' ? { state: 'ended' } : cmd.op === 'press_pause' && !this.idle ? { state: 'paused' } : { state: 'thinking', agent_windows: 1 };
+        : cmd.op === 'press_end' ? { state: 'ended', ...(this.idle ? {} : { pressed: true }) } : cmd.op === 'press_pause' && !this.idle ? { state: 'paused', pressed: true } : { state: 'thinking', agent_windows: 1 };
       await this.post('result', { command_id: cmd.id, ok: true, result });
     }
   }
@@ -1006,13 +1006,24 @@ try {
   const press = (token, button) => api('POST', '/v1/hands/session/press', token, { button });
   for (const button of ['pause', 'end']) for (const token of [tokens.run, tokens.read]) assert.equal((await press(token, button)).status, 403);
   assert.equal((await press(decide, 'resume')).status, 400);
-  assert.deepEqual((await press(decide, 'pause')).body, { ok: true, session: { state: 'paused' } });
-  assert.deepEqual((await press(decide, 'end')).body, { ok: true, session: { state: 'ended' } });
-  assert.deepEqual(mac.sessions.slice(-2).map((c) => c.op), ['press_pause', 'press_end']);
+  assert.deepEqual((await press(decide, 'pause')).body, { ok: true, session: { state: 'paused', pressed: true } });
+  assert.equal(mac.sessions.at(-1).op, 'press_pause');
   // Nothing to pause, or a Foveo on the Mac from before these buttons: never told it worked.
   mac.idle = true;
-  assert.deepEqual([(await press(decide, 'pause')).status, (await press(decide, 'pause')).body.error], [409, 'not_pressed']);
+  const onHold = async () => (await api('GET', '/v1/hands/status', tokens.read)).body.session.ended_by_person;
+  for (const button of ['pause', 'end']) {
+    const none = await press(decide, button);
+    assert.deepEqual([none.status, none.body.error, await onHold()], [409, 'not_pressed', undefined]);
+  }
   mac.idle = false;
+  // New work is held before the answer: the Mac's own word on an End may come later, and here never does.
+  assert.deepEqual((await press(decide, 'end')).body, { ok: true, session: { state: 'ended', pressed: true } });
+  assert.deepEqual([mac.sessions.at(-1).op, await onHold()], ['press_end', true]);
+  // Off and on again is the person's own yes to new work.
+  writePolicy({ enabled: false });
+  await onHold();
+  writePolicy({ enabled: true });
+  assert.equal(await onHold(), undefined);
   assert.equal((await resume(decide, 'h_second')).body.error, 'not_held');
   // Only a pass made for the Mac connects as the Mac, whatever the mode. A pass made for Chrome never does.
   const poses = [await mint(['hands:executor']), await mint(['hands:executor'], 'browser'), admin];

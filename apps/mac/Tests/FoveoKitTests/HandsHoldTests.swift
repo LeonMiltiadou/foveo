@@ -543,6 +543,19 @@ struct HandsHoldTests {
         #expect(rig.executor.gate.current == .idle)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aPauseFromAnAppNeedsAResumeThereAndAnEndHoldsAtOnce() async throws {
+        let rig = try await Rig(clients: "mcp")
+        defer { rig.hub.stop() }
+        #expect(try await rig.plan("first").status == 200)
+        #expect(try await rig.post("session/press", ["button": "pause"], scopes: [.handsDecide]).body.string("error") == "not_pressed")
+        #expect(try await rig.plan("second").status == 200)
+        // With nothing left on the bar too, the answer comes only once new work is held.
+        for _ in 0..<2 {
+            #expect(try await rig.post("session/press", ["button": "end"], scopes: [.handsDecide]).status == 200)
+            #expect(try await rig.plan("after").body.string("error") == "session_ended")
+        }
+    }
+
     @Test(.timeLimit(.minutes(1))) func aPasswordFieldFoundBeforeTheRunHandsTheMacOver() async throws {
         let rig = try await Rig()
         defer { rig.hub.stop() }

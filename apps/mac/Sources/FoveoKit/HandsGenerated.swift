@@ -1435,6 +1435,7 @@ struct HandsSkippedUnsavedWindow: Codable, Equatable, Sendable {
 
 struct HandsSessionResult: Codable, Equatable, Sendable {
     var `refused`: String?
+    var `pressed`: Bool?
     var `personBusy`: Bool?
     var `state`: HandsSessionState
     var `handback`: String?
@@ -1451,6 +1452,7 @@ struct HandsSessionResult: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case `refused` = "refused"
+        case `pressed` = "pressed"
         case `personBusy` = "person_busy"
         case `state` = "state"
         case `handback` = "handback"

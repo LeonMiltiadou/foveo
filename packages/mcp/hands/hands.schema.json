@@ -1122,6 +1122,7 @@
       "type": "object",
       "properties": {
         "refused": { "type": "string", "enum": ["not_held", "screen_locked", "busy", "takeover_unavailable"], "description": "Why a resume did nothing" },
+        "pressed": { "type": "boolean", "description": "For press_pause and press_end: whether this press took" },
         "person_busy": { "type": "boolean" },
         "state": { "$ref": "#/$defs/SessionState" },
         "handback": { "type": "string", "enum": ["secure_input", "secure_field", "taken_over"], "description": "Why a paused session is handing control back to the person" },

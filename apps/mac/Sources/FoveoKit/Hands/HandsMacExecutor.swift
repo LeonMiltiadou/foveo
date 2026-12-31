@@ -758,15 +758,16 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
                 gate.take(.password)
                 reply(id) { sessionResult() }
             } else if command.string("op") == "press_pause" {
+                // Only with driver-only, where the person can press Resume from an app too.
                 gate.handsOver = driverOnly
-                pausePressed()
+                if gate.handsOver { pausePressed() }
                 // Behind their hold, so the answer carries it.
                 sessionQueue.async { [self] in
-                    reply(id) { gate.isPaused ? sessionResult().merging(["state": "paused"] as JSONObject) { $1 } : sessionResult() }
+                    reply(id) { sessionResult().merging(["pressed": stateLock.withLock { hold != nil }] as JSONObject) { $1 } }
                 }
             } else if command.string("op") == "press_end" {
                 endPressed()
-                sessionQueue.async { [self] in reply(id) { ["state": "ended"] } }
+                sessionQueue.async { [self] in reply(id) { ["state": "ended", "pressed": true] } }
             } else if command.string("op") == "end" {
                 sessionQueue.async { [self] in
                     guard let result = endSession(by: .agent, tidy: command["tidy"] as? String) else {
