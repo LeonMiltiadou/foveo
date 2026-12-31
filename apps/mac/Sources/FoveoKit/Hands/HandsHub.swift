@@ -31,6 +31,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     /// What the Mac's session bar last said, from its session.state events.
     private var endingSession = false
     private var session: JSONObject?
+    /// When the person last took the Mac over. It outlives their Resume, so a caller can tell its last look is from before.
+    private var lastTakeoverAt: String?
     /// Until when the person's End holds new work back.
     private var cooldownUntil = Date.distantPast
     private var lastEnabled: Bool?
@@ -636,6 +638,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if kind == "session.state" {
             // The session and its hold are the Mac's: another executor cannot give the Mac back.
             guard ex.surface == "mac" else { throw HandsError(403, "not_the_mac", "Only the Mac reports its session.") }
+            if input.string("handback") == "taken_over" { lastTakeoverAt = HandsClock.now() }
             if let state = input["state"] as? String {
                 let ends = state == "ended" || state == "off"
                 doubt?.ends = ends
@@ -1107,6 +1110,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             else { out.removeValue(forKey: "secure_input") }
         }
         if let caller = callerNow { out["caller"] = caller.json }
+        if let lastTakeoverAt { out["last_takeover_at"] = lastTakeoverAt }
         let left = cooldownLeftMs()
         if left > 0 {
             out["ended_by_person"] = true

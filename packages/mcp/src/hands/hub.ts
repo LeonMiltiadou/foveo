@@ -488,6 +488,8 @@ export class HandsHub {
     opened_windows?: unknown[];
     secure_input?: Record<string, unknown>;
   };
+  /** When the person last took the Mac over. It outlives their Resume, so a caller can tell its last look is from before. */
+  private lastTakeoverAt?: string;
   /** Until when the person's End holds new work back (epoch ms). */
   private cooldownUntil = 0;
   private lastEnabled?: boolean;
@@ -830,6 +832,7 @@ export class HandsHub {
       // The session and its hold are the Mac's: another executor cannot give the Mac back.
       if (ex.surface !== 'mac') throw new HandsError(403, 'not_the_mac', 'Only the Mac reports its session.');
       if (input.person_busy) this.personBusyUntil = Date.now() + 2000;
+      if (input.handback === 'taken_over') this.lastTakeoverAt = new Date().toISOString();
       if (input.state) {
         const ends = input.state === 'ended' || input.state === 'off';
         if (this.doubt) this.doubt.ends = ends;
@@ -1200,6 +1203,7 @@ export class HandsHub {
       session: {
         ...(this.macExecutors().length ? this.session ?? { state: 'off' } : { state: 'off' }),
         ...(this.callerNow() ? { caller: this.callerNow() } : {}),
+        ...(this.lastTakeoverAt ? { last_takeover_at: this.lastTakeoverAt } : {}),
         ...(this.cooldownLeft() > 0 ? { ended_by_person: true, retry_after_ms: this.cooldownLeft() } : {}),
       },
       policy: {
