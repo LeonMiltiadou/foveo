@@ -538,9 +538,15 @@ struct HandsHoldTests {
         async let running = rig.plan("long", ms: 5_000)
         try await until("running") { rig.executor.gate.isRunning }
         #expect(try await press("end").status == 200)
-        #expect(try await running.body.string("status") == "stopped_by_user")
+        // Whoever waits on the plan may hear "stopping" first.
+        var long = try await running.body
+        for _ in 0..<400 where ["running", "stopping"].contains(long.string("status")) {
+            try await Task.sleep(for: .milliseconds(15))
+            long = try await rig.read(long)
+        }
+        #expect(long.string("status") == "stopped_by_user", "\(long)")
+        try await until("free") { rig.executor.gate.current == .idle }
         #expect(try await rig.plan("after").body.string("error") == "session_ended")
-        #expect(rig.executor.gate.current == .idle)
     }
 
     @Test(.timeLimit(.minutes(1))) func aPauseFromAnAppNeedsAResumeThereAndAnEndHoldsAtOnce() async throws {
