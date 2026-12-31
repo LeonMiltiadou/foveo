@@ -21,6 +21,7 @@ import {
   type Target,
 } from '../hands/generated';
 import { CONNECT_FROM_MAC, HANDS_OFF, LOCAL_ONLY, RELOAD_HANDS } from '../shared/handsRecovery';
+import { recordDiagnostic, safeHost } from '../shared/diagnostics';
 import { changes, type Snapshot } from '../hands/changes';
 import { wantedOf, withinOf } from '../hands/match';
 import type { ActOut } from '../hands/page/actions';
@@ -128,13 +129,20 @@ export function setHandsEnabled(enabled: boolean): Promise<HandsState> {
  * failed: the hub did not answer; try again later.
  */
 async function leaveHub(leave: Leave): Promise<'done' | 'refused' | 'failed'> {
+  const host = safeHost(leave.serverUrl);
   try {
     const response = await fetch(`${leave.serverUrl}/v1/hands/executor/leave`, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3000),
       headers: { Authorization: `Bearer ${leave.token}`, 'Content-Type': 'application/json' }, body: '{}',
     });
-    return response.ok ? 'done' : response.status === 401 ? 'refused' : 'failed';
+    const outcome = response.ok ? 'done' : response.status === 401 ? 'refused' : 'failed';
+    void recordDiagnostic(outcome === 'done' ? 'info' : 'warn', 'hands', `leave.${outcome}`, {
+      host,
+      status: response.status,
+    });
+    return outcome;
   } catch {
+    void recordDiagnostic('warn', 'hands', 'leave.failed', { host, reason: 'network_error' });
     return 'failed';
   }
 }
@@ -277,7 +285,10 @@ function refusal(status: number, code: unknown, link: boolean): string {
 }
 
 async function enroll(serverUrl: string, credentials: Credentials): Promise<Enrollment> {
+  const startedAt = Date.now();
   const link = 'nonce' in credentials;
+  const via = link ? 'nonce' : 'token';
+  const host = safeHost(serverUrl);
   try {
     const response = await fetch(`${serverUrl}/v1/hands/executor/enroll`, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -285,11 +296,21 @@ async function enroll(serverUrl: string, credentials: Credentials): Promise<Enro
       body: JSON.stringify(link ? credentials : {}),
     });
     const data = await response.json().catch(() => null);
+    const ms = Date.now() - startedAt;
     if (response.ok && data?.ok !== false && typeof data?.token === 'string' && /^fvh_[a-f0-9]{64}$/.test(data.token)) {
+      void recordDiagnostic('info', 'hands', 'enroll.ok', { host, via, ms });
       return { token: data.token };
     }
+    const reason = typeof data?.error === 'string' ? data.error : 'rejected';
+    void recordDiagnostic('warn', 'hands', 'enroll.failed', { host, via, status: response.status, reason, ms });
     return { error: refusal(response.status, data?.error ?? data?.message, link) };
   } catch {
+    void recordDiagnostic('warn', 'hands', 'enroll.failed', {
+      host,
+      via,
+      reason: 'network_error',
+      ms: Date.now() - startedAt,
+    });
     return { error: link ? OFFLINE + ' ' + CONNECT_FROM_MAC : OFFLINE };
   }
 }
@@ -397,9 +418,11 @@ function startLoop(): void {
   state.running = true;
   void (async () => {
     let backoff = 0;
+    let lastPollErrSig: string | undefined;
     while (state.loop === loop) {
       const saved = await stored();
       if (!saved.enabled || !saved.token || !saved.serverUrl) return;
+      const host = safeHost(saved.serverUrl);
       let response: Response;
       // The hub parks a poll for up to 25 s; one still open after a moment means we are listening.
       let pending = true;
@@ -409,7 +432,9 @@ function startLoop(): void {
         state.connected = true;
         state.error = undefined;
         state.hubOff = false;
+        lastPollErrSig = undefined;
         if (fresh) {
+          void recordDiagnostic('info', 'hands', 'poll.connected', { host });
           watchTabs(true);
           void postTargets();
         }
@@ -427,6 +452,11 @@ function startLoop(): void {
         state.connected = false;
         state.hubOff = false;
         state.error = OFFLINE;
+        const sig = `offline:${host ?? ''}`;
+        if (lastPollErrSig !== sig) {
+          lastPollErrSig = sig;
+          void recordDiagnostic('warn', 'hands', 'poll.offline', { host });
+        }
         backoff = Math.min(backoff ? backoff * 2 : 500, 10_000);
         await sleep(backoff);
         continue;
@@ -439,6 +469,7 @@ function startLoop(): void {
       if (response.status === 401) {
         // Only the connection this poll was made with is dropped: a newer one saved meanwhile stays.
         if (state.loop !== loop) return;
+        void recordDiagnostic('warn', 'hands', 'poll.unauthorized', { host, status: 401 });
         state.error = 'Foveo no longer recognizes this browser. Turn Hands on again here or use Connect in Foveo for Mac → Hands.';
         await save(({ token: dead, serverUrl: _url, ...rest }) => {
           void _url;
@@ -454,15 +485,28 @@ function startLoop(): void {
         state.connected = false;
         state.hubOff = code === 'hands_off' || code === 'hands_disabled';
         state.error = state.hubOff ? HANDS_OFF : refusal(response.status, code, false);
+        const reason = typeof code === 'string' ? code : 'http_error';
+        const sig = `http:${host ?? ''}:${response.status}:${reason}`;
+        if (lastPollErrSig !== sig) {
+          lastPollErrSig = sig;
+          void recordDiagnostic('warn', 'hands', 'poll.error', {
+            host,
+            status: response.status,
+            reason,
+            hubOff: state.hubOff,
+          });
+        }
         await sleep(response.status === 403 ? 5000 : 2000);
         continue;
       }
       state.error = undefined;
       backoff = 0;
+      lastPollErrSig = undefined;
       const fresh = !state.connected;
       state.connected = true;
       state.hubOff = false;
       if (fresh) {
+        void recordDiagnostic('info', 'hands', 'poll.connected', { host });
         watchTabs(true);
         void postTargets();
       }
@@ -532,7 +576,9 @@ async function handle(command: ExecutorCommand, loop: number): Promise<void> {
       if (plan?.planId === command.plan_id) plan.decided(command.step, command.decision, command.question_id);
     }
   } catch (error) {
-    if (command.kind === 'look' || command.kind === 'preview') await reply(command, null, error instanceof Error ? error.message : 'executor_error');
+    const reason = error instanceof Error ? error.message.slice(0, 64) : 'executor_error';
+    void recordDiagnostic('error', 'hands', 'command.error', { kind: command.kind, reason });
+    if (command.kind === 'look' || command.kind === 'preview') await reply(command, null, reason);
   }
 }
 
@@ -1357,6 +1403,7 @@ class ActivePlan {
     this.gate = 'paused';
     this.pausedBy = by;
     this.pausedAt = Date.now();
+    void recordDiagnostic('info', 'hands', 'plan.paused', { planId: this.planId, by, kind: kind ?? 'pause' });
     if (by === 'you') void this.post({ kind: 'human.took_over', step: this.cursor + 1, reason: kind ?? 'pause' });
     // Whatever the page is doing for this step ends at its next check (typing stops mid-way).
     void callAll(this.tabId, 'interrupt', undefined as never, 1500);
@@ -1386,6 +1433,7 @@ class ActivePlan {
     if (clean) this.userNote = clean;
     this.gate = 'running';
     this.pausedBy = undefined;
+    void recordDiagnostic('info', 'hands', 'plan.resumed', { planId: this.planId });
     // Queued after any takeover notice, so the hub never sees the Resume before the pause it ends.
     this.resumed = this.post({ kind: 'plan.resumed', step: this.cursor + 1, ...(clean ? { user_note: clean } : {}) }, 3);
     void call(this.tabId, 0, 'pointer', { on: true }, 1500);
@@ -1646,11 +1694,19 @@ let starting: Starting | null = null;
 async function run(command: RunCommand, loop: number): Promise<void> {
   const results: StepResult[] = command.plan.steps.map((_, i) => ({ i: i + 1, status: 'not_run' }));
   let proof: Record<string, unknown> = {};
-  const finish = (status: FinalStatus, reason?: string, context?: string, userNote?: string) => reply(command, {
-    status, ...(reason ? { reason: reason.slice(0, 64) } : {}), steps: results, ...proof,
-    ...(userNote ? { user_note: userNote } : {}),
-    ...(context ? { context: context.slice(0, 15_900) } : {}),
-  });
+  const finish = (status: FinalStatus, reason?: string, context?: string, userNote?: string) => {
+    void recordDiagnostic(status === 'error' ? 'error' : status === 'denied' ? 'warn' : 'info', 'hands', 'plan.finished', {
+      planId: command.plan_id,
+      status,
+      reason: reason?.slice(0, 64),
+      stepCount: command.plan.steps.length,
+    });
+    return reply(command, {
+      status, ...(reason ? { reason: reason.slice(0, 64) } : {}), steps: results, ...proof,
+      ...(userNote ? { user_note: userNote } : {}),
+      ...(context ? { context: context.slice(0, 15_900) } : {}),
+    });
+  };
   const expires = performance.now() + (command.run_deadline_ms === undefined ? Infinity : command.run_deadline_ms - Date.now());
   const strict = command.plan.background_only === true;
   if (strict && command.plan.steps.some((step, i) => !command.receivers?.[i] ||
@@ -1685,6 +1741,10 @@ async function run(command: RunCommand, loop: number): Promise<void> {
     ? { width: command.binding.width, height: command.binding.height } : undefined;
   const active = new ActivePlan(command, tab.id!);
   plan = active;
+  void recordDiagnostic('info', 'hands', 'plan.start', {
+    planId: command.plan_id,
+    stepCount: command.plan.steps.length,
+  });
   const ownPrefix = chrome.runtime.getURL('');
   const popup = (created: chrome.tabs.Tab) => {
     const targetUrl = created.pendingUrl || created.url || '';

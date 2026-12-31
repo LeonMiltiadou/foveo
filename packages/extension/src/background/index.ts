@@ -10,6 +10,8 @@ import {
   type SendPinsResult,
 } from '../shared/types';
 import { normalizeServerUrl, parseServerUrl } from '../shared/url';
+import { recordDiagnostic, safeHost } from '../shared/diagnostics';
+import { versionMismatchHint } from '../shared/handsRecovery';
 import { compositeAnnotatedScreenshot, stackScreenshots } from './compositor';
 import { connectHands, handsDelay, handsState, initHands, setHandsEnabled, stopActivePlan } from './hands';
 
@@ -53,10 +55,26 @@ async function saveSettings(settings: ExtensionSettings): Promise<ExtensionSetti
   return normalized;
 }
 
+let lastHealthSig: string | undefined;
+
+function recordHealthCheck(
+  sig: string,
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  detail: Record<string, string | number | boolean | undefined>,
+  force = false,
+): void {
+  if (!force && sig === lastHealthSig) return;
+  lastHealthSig = sig;
+  void recordDiagnostic(level, 'health', event, detail);
+}
+
 async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHealthResult> {
+  const startedAt = Date.now();
   const settings = override
     ? { serverUrl: normalizeServerUrl(override.serverUrl), token: override.token.trim() }
     : await loadSettings();
+  const host = safeHost(settings.serverUrl);
 
   if (!settings.token) {
     const hands = await handsState();
@@ -64,6 +82,7 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
     const handsPassedAt = hands.serverUrl && typeof sampleMap[hands.serverUrl] === 'number'
       ? sampleMap[hands.serverUrl]
       : undefined;
+    recordHealthCheck(`unconfigured:${host ?? ''}`, 'info', 'check.unconfigured', { host });
     return {
       status: 'unconfigured',
       serverUrl: settings.serverUrl,
@@ -83,8 +102,14 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
         'X-Foveo-Token': settings.token,
       },
     });
+    const ms = Date.now() - startedAt;
 
     if (res.status === 401 || res.status === 403) {
+      recordHealthCheck(`unauthorized:${host ?? ''}:${res.status}`, 'warn', 'check.unauthorized', {
+        host,
+        status: res.status,
+        ms,
+      }, Boolean(override));
       return {
         status: 'unauthorized',
         serverUrl: settings.serverUrl,
@@ -95,6 +120,11 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
     }
 
     if (!res.ok) {
+      recordHealthCheck(`http:${host ?? ''}:${res.status}`, 'warn', 'check.http_error', {
+        host,
+        status: res.status,
+        ms,
+      }, Boolean(override));
       return {
         status: 'offline',
         serverUrl: settings.serverUrl,
@@ -117,11 +147,32 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
     };
     const sampleMap = await loadSamplePassed();
     const samplePassedAt = typeof sampleMap[settings.serverUrl] === 'number' ? sampleMap[settings.serverUrl] : undefined;
+    const hubVersion = typeof data.version === 'string' && data.version.trim() ? data.version.trim() : undefined;
+    const extVersion = chrome.runtime.getManifest().version;
+    const mismatch = Boolean(data.ok && versionMismatchHint(extVersion, hubVersion));
+    const status = data.ok ? 'connected' : 'offline';
+    const clientCount = Array.isArray(data.connectedClients)
+      ? data.connectedClients.filter(c => typeof c?.name === 'string').length
+      : 0;
+    recordHealthCheck(
+      `${status}:${host ?? ''}:${hubVersion ?? ''}:${mismatch}`,
+      mismatch ? 'warn' : data.ok ? 'info' : 'warn',
+      mismatch ? 'check.version_mismatch' : data.ok ? 'check.ok' : 'check.not_ok',
+      {
+        host,
+        hubVersion,
+        extVersion: mismatch ? extVersion : undefined,
+        clientCount,
+        handsEnabled: typeof data.handsEnabled === 'boolean' ? data.handsEnabled : undefined,
+        ms,
+      },
+      Boolean(override),
+    );
 
     return {
-      status: data.ok ? 'connected' : 'offline',
+      status,
       serverUrl: settings.serverUrl,
-      ...(typeof data.version === 'string' && data.version.trim() ? { hubVersion: data.version.trim() } : {}),
+      ...(hubVersion ? { hubVersion } : {}),
       ...(typeof data.handsEnabled === 'boolean' ? { handsEnabled: data.handsEnabled } : {}),
       ...(typeof data.handsBrowserConnected === 'boolean' ? { handsBrowserConnected: data.handsBrowserConnected } : {}),
       ...(samplePassedAt ? { samplePassedAt } : {}),
@@ -134,6 +185,10 @@ async function checkBridgeHealth(override?: ExtensionSettings): Promise<BridgeHe
         : [],
     };
   } catch {
+    recordHealthCheck(`offline:${host ?? ''}`, 'warn', 'check.offline', {
+      host,
+      ms: Date.now() - startedAt,
+    }, Boolean(override));
     return {
       status: 'offline',
       serverUrl: settings.serverUrl,
@@ -192,7 +247,9 @@ async function saveOriginTarget(origin: string, targetId: string | null): Promis
 }
 
 async function fetchBridgeTargets(): Promise<BridgeTargetsResult> {
+  const startedAt = Date.now();
   const settings = await loadSettings();
+  const host = safeHost(settings.serverUrl);
   if (!settings.token) {
     return { ok: false, enabled: false, targets: [] };
   }
@@ -205,7 +262,9 @@ async function fetchBridgeTargets(): Promise<BridgeTargetsResult> {
         'X-Foveo-Token': settings.token,
       },
     });
+    const ms = Date.now() - startedAt;
     if (!res.ok) {
+      void recordDiagnostic('warn', 'targets', 'fetch.failed', { host, status: res.status, reason: 'http_error', ms });
       return { ok: false, enabled: false, targets: [] };
     }
     const data = (await res.json()) as {
@@ -213,13 +272,27 @@ async function fetchBridgeTargets(): Promise<BridgeTargetsResult> {
       targets?: DispatchTarget[];
       error?: string;
     };
+    const targets = Array.isArray(data.targets) ? data.targets : [];
+    const hasError = typeof data.error === 'string' && data.error.length > 0;
+    void recordDiagnostic(hasError ? 'warn' : 'info', 'targets', 'fetch.ok', {
+      host,
+      enabled: Boolean(data.enabled),
+      count: targets.length,
+      hasError,
+      ms,
+    });
     return {
       ok: true,
       enabled: Boolean(data.enabled),
-      targets: Array.isArray(data.targets) ? data.targets : [],
+      targets,
       ...(typeof data.error === 'string' ? { error: data.error } : {}),
     };
   } catch {
+    void recordDiagnostic('warn', 'targets', 'fetch.failed', {
+      host,
+      reason: 'network_error',
+      ms: Date.now() - startedAt,
+    });
     return { ok: false, enabled: false, targets: [] };
   }
 }
@@ -245,8 +318,14 @@ async function captureViewport(tab?: chrome.tabs.Tab) {
 }
 
 async function handleSendPins(payload: SendPinsPayload): Promise<SendPinsResult> {
+  const startedAt = Date.now();
   const settings = await loadSettings();
+  const host = safeHost(settings.serverUrl);
+  const pinCount = payload.pins.length;
+  const captureCount = payload.captures.length;
+  const hasTarget = Boolean(payload.targetId);
   if (!settings.token) {
+    void recordDiagnostic('warn', 'pins', 'send.failed', { host, reason: 'unconfigured', pinCount, captureCount });
     return { ok: false, error: 'Missing pairing token. Open the Foveo popup to connect.' };
   }
 
@@ -256,32 +335,64 @@ async function handleSendPins(payload: SendPinsPayload): Promise<SendPinsResult>
     captures.push(await compositeAnnotatedScreenshot(view, payload.pins, payload.redactions));
   }
 
-  const response = await fetch(`${settings.serverUrl}/pins`, {
-    redirect: 'error',
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Foveo-Token': settings.token,
-    },
-    body: JSON.stringify({
-      source: 'browser',
-      url: payload.url,
-      title: payload.title,
-      viewport: payload.viewport,
-      consoleErrors: payload.consoleErrors,
-      networkErrors: payload.networkErrors,
-      captures,
-      ...(payload.targetId ? { targetId: payload.targetId } : {}),
-      ...(payload.targetName ? { targetName: payload.targetName } : {}),
-      pins: payload.pins,
-    }),
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${settings.serverUrl}/pins`, {
+      redirect: 'error',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Foveo-Token': settings.token,
+      },
+      body: JSON.stringify({
+        source: 'browser',
+        url: payload.url,
+        title: payload.title,
+        viewport: payload.viewport,
+        consoleErrors: payload.consoleErrors,
+        networkErrors: payload.networkErrors,
+        captures,
+        ...(payload.targetId ? { targetId: payload.targetId } : {}),
+        ...(payload.targetName ? { targetName: payload.targetName } : {}),
+        pins: payload.pins,
+      }),
+    });
+  } catch {
+    void recordDiagnostic('error', 'pins', 'send.failed', {
+      host,
+      reason: 'network_error',
+      pinCount,
+      captureCount,
+      hasTarget,
+      ms: Date.now() - startedAt,
+    });
+    return { ok: false, error: 'Could not reach the Foveo bridge.' };
+  }
 
+  const ms = Date.now() - startedAt;
   if (response.status === 401 || response.status === 403) {
+    void recordDiagnostic('warn', 'pins', 'send.failed', {
+      host,
+      status: response.status,
+      reason: 'unauthorized',
+      pinCount,
+      captureCount,
+      hasTarget,
+      ms,
+    });
     return { ok: false, error: 'Invalid pairing token. Check the Foveo popup.' };
   }
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
+    void recordDiagnostic('error', 'pins', 'send.failed', {
+      host,
+      status: response.status,
+      reason: 'http_error',
+      pinCount,
+      captureCount,
+      hasTarget,
+      ms,
+    });
     return { ok: false, error: `Bridge rejected submission (${response.status}): ${errText.slice(0, 120)}` };
   }
 
@@ -297,6 +408,27 @@ async function handleSendPins(payload: SendPinsPayload): Promise<SendPinsResult>
     dispatchError?: string;
     dispatchReason?: string;
   };
+  if (json.dispatched === false) {
+    void recordDiagnostic('warn', 'pins', 'send.dispatch_failed', {
+      host,
+      batchId: json.batchId,
+      pinCount,
+      captureCount,
+      hasTarget,
+      hasReason: Boolean(json.dispatchReason || json.dispatchError),
+      ms,
+    });
+  } else {
+    void recordDiagnostic('info', 'pins', 'send.ok', {
+      host,
+      batchId: json.batchId,
+      pinCount,
+      captureCount,
+      hasTarget,
+      dispatched: json.dispatched,
+      ms,
+    });
+  }
   return {
     ok: Boolean(json.ok),
     batchId: json.batchId,
@@ -317,10 +449,17 @@ async function handlePair(
   bridgeUrl: string,
   credential: { nonce: string } | { code: string } | 'tailscale',
 ): Promise<{ ok: boolean; bridgeUrl?: string; health?: BridgeHealthResult; error?: string }> {
+  const startedAt = Date.now();
+  const method = credential === 'tailscale' ? 'tailscale' : 'code' in credential ? 'code' : 'nonce';
   const normalizedBridgeUrl = parseServerUrl(bridgeUrl);
-  if (!normalizedBridgeUrl) return { ok: false, error: 'Use an HTTPS or local bridge URL.' };
+  const host = safeHost(normalizedBridgeUrl ?? bridgeUrl);
+  if (!normalizedBridgeUrl) {
+    void recordDiagnostic('warn', 'pairing', 'redeem.failed', { method, reason: 'invalid_url' });
+    return { ok: false, error: 'Use an HTTPS or local bridge URL.' };
+  }
   const tailscale = credential === 'tailscale';
   if (tailscale && !normalizedBridgeUrl.startsWith('https://')) {
+    void recordDiagnostic('warn', 'pairing', 'redeem.failed', { method, host, reason: 'https_required' });
     return { ok: false, error: 'Tailscale requires an HTTPS bridge.' };
   }
   let response: Response;
@@ -335,6 +474,12 @@ async function handlePair(
       signal: AbortSignal.timeout(8000),
     });
   } catch {
+    void recordDiagnostic('warn', 'pairing', 'redeem.failed', {
+      method,
+      host,
+      reason: 'network_error',
+      ms: Date.now() - startedAt,
+    });
     return { ok: false, error: 'Could not reach the bridge. Check the URL.' };
   }
 
@@ -345,6 +490,20 @@ async function handlePair(
   };
 
   if (!response.ok || !data?.ok || typeof data.token !== 'string' || !data.token.trim()) {
+    const reason = response.status === 429
+      ? 'rate_limited'
+      : response.status === 401
+        ? 'unauthorized'
+        : response.status === 403
+          ? 'forbidden'
+          : 'rejected';
+    void recordDiagnostic('warn', 'pairing', 'redeem.failed', {
+      method,
+      host,
+      status: response.status,
+      reason,
+      ms: Date.now() - startedAt,
+    });
     if (tailscale) {
       return { ok: false, error: response.status === 429
         ? 'Too many attempts. Try again in a minute.'
@@ -366,10 +525,24 @@ async function handlePair(
   const saved = { serverUrl: normalizedBridgeUrl, token: data.token.trim() };
   const health = await checkBridgeHealth(saved);
   if (tailscale && health.status !== 'connected') {
+    void recordDiagnostic('warn', 'pairing', 'redeem.failed', {
+      method,
+      host,
+      reason: 'health_failed',
+      healthStatus: health.status,
+      ms: Date.now() - startedAt,
+    });
     return { ok: false, error: 'Couldn’t confirm the connection. Try a code.' };
   }
   await saveSettings(saved);
   if (health.status !== 'connected') {
+    void recordDiagnostic('warn', 'pairing', 'redeem.failed', {
+      method,
+      host,
+      reason: 'health_failed',
+      healthStatus: health.status,
+      ms: Date.now() - startedAt,
+    });
     return {
       ok: false,
       bridgeUrl: saved.serverUrl,
@@ -378,6 +551,11 @@ async function handlePair(
     };
   }
 
+  void recordDiagnostic('info', 'pairing', 'redeem.ok', {
+    method,
+    host,
+    ms: Date.now() - startedAt,
+  });
   return {
     ok: true,
     bridgeUrl: saved.serverUrl,
@@ -473,6 +651,11 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
       case 'SAVE_SETTINGS': {
         const saved = await saveSettings(message.settings);
         const health = await checkBridgeHealth(saved);
+        void recordDiagnostic('info', 'pairing', 'settings.saved', {
+          host: safeHost(saved.serverUrl),
+          hasToken: Boolean(saved.token),
+          healthStatus: health.status,
+        });
         sendResponse({ health });
         return;
       }
@@ -635,6 +818,7 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         const current = await loadSettings();
         await saveSettings({ serverUrl: current.serverUrl, token: '' });
         await setSamplePassed(current.serverUrl, null);
+        void recordDiagnostic('info', 'pairing', 'disconnected', { host: safeHost(current.serverUrl) });
         sendResponse({ ok: true, health: await checkBridgeHealth() });
         return;
       }
