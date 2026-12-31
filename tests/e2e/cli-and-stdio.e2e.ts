@@ -866,7 +866,7 @@ test('an agent session never shows its token to a stranger that takes the port f
     daemon.kill('SIGKILL');
     await new Promise((resolve) => daemon!.once('exit', resolve));
     await new Promise<void>((resolve, reject) => stranger.once('error', reject).listen(port, '127.0.0.1', resolve));
-    // Its open stream reconnects by itself, and both kinds of forwarded call come at once.
+    // Both kinds of forwarded call come at once, and each first asks the holder to prove it is the same bridge. The session looks again by itself too.
     for (const name of ['hands_status', 'pair_device', 'hands_status']) await client.callTool({ name, arguments: {} }).catch(() => {});
     await expect.poll(() => heard.length, { timeout: 8_000 }).toBeGreaterThan(3);
     await new Promise((resolve) => setTimeout(resolve, 3_000));
