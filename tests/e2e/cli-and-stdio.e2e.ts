@@ -797,6 +797,7 @@ test('a daemon never shows its token to a stranger on its port', async () => {
   // It passes for Foveo by asking the real bridge to prove itself, then says yes to everything.
   const stranger = http.createServer((req, res) => {
     heard.push(JSON.stringify([req.url, req.headers]));
+    req.on('data', (chunk: Buffer) => heard.push(chunk.toString()));
     const challenge = new URL(req.url!, 'http://x').searchParams.get('challenge');
     const { token } = JSON.parse(fs.readFileSync(path.join(storeDir, 'config.json'), 'utf8')) as { token: string };
     if (challenge) proof = createHmac('sha256', token).update(`foveo-identify:${challenge}`).digest('hex');
@@ -846,6 +847,7 @@ test('an agent session never shows its token to a stranger that takes the port f
   const heard: string[] = [];
   const stranger = http.createServer((req, res) => {
     heard.push(JSON.stringify([req.url, req.headers]));
+    req.on('data', (chunk: Buffer) => heard.push(chunk.toString()));
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ ok: true, service: 'foveo', proof: 'no' }));
   });
