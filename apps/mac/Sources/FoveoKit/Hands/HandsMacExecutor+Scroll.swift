@@ -448,7 +448,7 @@ extension HandsMacExecutor {
         }
 
         func stillAliveAndAllowed() -> Bool {
-            stillAllowed() && !HandsAX.isGone(node.element)
+            stillAllowed() && !HandsAX.isDetachedOrGone(node.element)
         }
 
         func webViewport(for element: AXUIElement) -> CGRect? {

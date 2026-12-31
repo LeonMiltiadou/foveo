@@ -163,7 +163,27 @@ extension HandsMacExecutor {
         // An open menu can consume text as commands even when the page still
         // reports the previous editor as focused. Keep Escape available.
         if ["fill", "type", "key", "select_text", "menu"].contains(verb), step.string("key") != "Escape",
-           let menu = keyboardMenu(bound) { return menu }
+           let menu = keyboardMenu(bound) {
+            if let surface = menu.updatingAddress {
+                let end = ProcessInfo.processInfo.systemUptime + 0.25
+                let stamp = gate.inputStamp
+                let pauses = gate.observe().pauses
+                var blocked = false
+                while gate.isRunning, !gate.recentInput, gate.inputStamp == stamp,
+                      gate.observe().pauses == pauses, !HandsGuard.secureInputOn,
+                      ProcessInfo.processInfo.systemUptime < end {
+                    Thread.sleep(forTimeInterval: 0.025)
+                    if HandsAX.isGone(surface) { break }
+                    let state = menuWatch.addressSuggestions(surface, pid: bound.pid)
+                    if state == .blocking { blocked = true; break }
+                    if state == .passive { break }
+                }
+                if blocked { return menu }
+                if let remaining = keyboardMenu(bound) { return remaining }
+            } else {
+                return menu
+            }
+        }
         if let rawPanel = bound.panel, verb != "wait", verb != "assert" {
             let requireFieldFocus = verb != "press"
             // Mid-plan Go-to-Folder dismissal unwind: for targeted parent Save-sheet presses
@@ -505,7 +525,6 @@ extension HandsMacExecutor {
             let webAreaBefore = Self.webArea(of: node.element)
             let web = approvedButton != nil || webAreaBefore != nil
             let pauses = gate.observe().pauses
-            var webDidScroll = false
             if web {
                 let likelyNeedsScroll: Bool = {
                     guard approvedButton == nil else { return false }
@@ -519,7 +538,6 @@ extension HandsMacExecutor {
                 ) : nil
                 var didScroll = false
                 if let failure = revealForAction(node, scrolled: &didScroll) {
-                    webDidScroll = didScroll
                     if didScroll, failure.stop == "not_visible", approvedButton == nil, gate.isRunning,
                        gate.observe().pauses == pauses,
                        let rebuilt = reResolveScrolledWebNode(
@@ -530,10 +548,8 @@ extension HandsMacExecutor {
                     } else {
                         return failure
                     }
-                } else {
-                    webDidScroll = didScroll
                 }
-                if let approvedButton, HandsAX.isGone(node.element) {
+                if let approvedButton, HandsAX.isDetachedOrGone(node.element) {
                     if let failure = checkApproval() { return failure }
                     node = approvedButton.current
                 }
@@ -605,8 +621,6 @@ extension HandsMacExecutor {
                 let hit: Bool
                 if !web {
                     hit = true
-                } else if approvedButton != nil && !webDidScroll {
-                    hit = pageHit(node, bound: bound, system: false)
                 } else if let settled = settlePageHit(
                     node, bound: bound, settle: settle, pauses: pauses,
                     timeout: 0.30, allowStickyNudge: approvedButton == nil
@@ -620,18 +634,12 @@ extension HandsMacExecutor {
                 if let failure = checkApproval() { return failure }
                 if let fresh = approvedButton?.current, !CFEqual(node.element, fresh.element) {
                     // A hit on the old button cannot authorize its replacement.
-                    if webDidScroll {
-                        guard let settledFresh = settlePageHit(
-                            fresh, bound: bound, settle: settle, pauses: pauses,
-                            timeout: 0.30, allowStickyNudge: false
-                        ) else { return Outcome(status: "failed", stop: "target_changed") }
-                        guard gate.inputStamp == input else { return Outcome(status: "failed", stop: "input_during_approval") }
-                        node = settledFresh
-                    } else {
-                        guard pageHit(fresh, bound: bound, system: false) else { return Outcome(status: "failed", stop: "target_changed") }
-                        guard gate.inputStamp == input else { return Outcome(status: "failed", stop: "input_during_approval") }
-                        node = fresh
-                    }
+                    guard let settledFresh = settlePageHit(
+                        fresh, bound: bound, settle: settle, pauses: pauses,
+                        timeout: 0.30, allowStickyNudge: false
+                    ) else { return Outcome(status: "failed", stop: "target_changed") }
+                    guard gate.inputStamp == input else { return Outcome(status: "failed", stop: "input_during_approval") }
+                    node = settledFresh
                 } else if !hit {
                     return Outcome(status: "failed", stop: "target_changed",
                                    detail: "The page no longer reports the same control at the press point. Nothing was pressed.")
@@ -943,7 +951,7 @@ extension HandsMacExecutor {
             if tabKey {
                 // Safari can attach its first tab group after activation.
                 // Wait only for observation, never repeat a shortcut.
-                let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+                let deadline = ProcessInfo.processInfo.systemUptime + 1.0
                 let stamp = gate.inputStamp
                 repeat {
                     guard gate.isRunning, !gate.recentInput, gate.inputStamp == stamp, keyboardWindow(bound) else {
