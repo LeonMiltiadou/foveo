@@ -1186,7 +1186,15 @@ try {
   mac.hold = null;
   await until(async () => (await api('GET', `/v1/hands/plans/${theirs.body.plan_id}`, tokens.read)).body.status === 'done', 'their run ends');
   assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).body.held_by.id, 'chat:2');
+  // A hold stays named once it is over, for as long as its caller's session: an app that saw neither still knows.
+  const whose = async () => { const s = (await api('GET', '/v1/hands/status', tokens.read)).body.session; return [s.caller?.id, s.hold?.id, s.last_hold_id]; };
+  assert.deepEqual(await whose(), ['chat:2', undefined, undefined], 'not the one before it, which was another caller’s');
+  await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold: { ...hold, id: 'h_theirs' }, started_at: started });
+  assert.deepEqual(await whose(), ['chat:2', 'h_theirs', 'h_theirs']);
+  await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
+  assert.deepEqual(await whose(), ['chat:2', undefined, 'h_theirs']);
   await mac.post('event', { kind: 'session.state', state: 'ended', by: 'idle' });
+  assert.deepEqual(await whose(), [undefined, undefined, undefined]);
   assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).status, 200);
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, undefined);
   check('callers');
