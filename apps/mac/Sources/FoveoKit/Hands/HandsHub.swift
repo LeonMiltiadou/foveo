@@ -603,6 +603,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             }
             // The person's End in the bar: whatever runs stops there, and new work waits for them.
             if input.string("state") == "ended", input.string("by") == "person" { humanEnded() }
+            // Their takeover ends the Mac's own running plan there. One waiting for a decision, or in the browser, stops here.
+            if input.string("handback") == "taken_over", let active, active.executor != ex.key || active.status == "waiting" {
+                _ = try? stop(active.planId, ["action": "stop"])
+            }
             var fields: JSONObject = ["surface": ex.surface]
             for key in ["state", "by", "handback", "hold", "agent_windows", "opened_windows", "secure_input"] where input[key] != nil {
                 fields[key] = input[key]
@@ -705,6 +709,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     /// Hands was turned off (here, or by Foveo for Chrome's leave): the person ended the session.
     func switchedOff() {
         lastEnabled = false
+        // The Mac may be gone before it can say its session ended.
+        session = nil
         humanEnded()
     }
 
@@ -714,10 +720,11 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         return max(0, Int((cooldownUntil.timeIntervalSince(now) * 1000).rounded(.up)))
     }
 
-    /// Refuses new work while the person's End holds.
+    /// Refuses new work while the person has the Mac, or their End holds.
     private func admitWork() throws {
         if endingSession { throw HandsError(409, "busy", "Wait for session cleanup to finish.") }
         let left = cooldownLeftMs()
+        if session?.string("handback") == "taken_over" { throw HandsError(409, "paused_by_user", "Wait for the person to Resume or End.") }
         guard left == 0 else {
             throw HandsError(409, "session_ended", Self.sessionEndedContext, extra: Self.sessionEndedBody(remainingMs: left))
         }
@@ -832,7 +839,15 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         "not_held": "That hold is over, or a newer one replaced it. Read session.hold again.",
         "screen_locked": "The Mac is locked. Unlock it first.",
         "busy": "The last plan is still stopping. Try again in a moment.",
+        "takeover_unavailable": "Foveo cannot see the person use the Mac. Check its Accessibility permission.",
     ]
+
+    /// A password is the person's to type, so a run that met one leaves them the Mac. A preview alone never does.
+    private func handOver(_ plan: Plan) {
+        guard let ex = plan.executor.flatMap({ executors[$0] }), ex.surface == "mac",
+              policy.policy.string("clients") == "driver-only" else { return }
+        send(ex, ["id": Self.newId("c"), "kind": "session", "op": "hand_over"], timeoutMs: sessionTouchMs) { _ in }
+    }
 
     /// Gives the Mac back to the agent, for the hold the person saw. It says why when it cannot.
     func resumeSession(_ body: Any, _ done: @escaping (Result<JSONObject, HandsError>) -> Void) {
@@ -863,9 +878,6 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         if let agent { self.agent = agent }
         let ex: Executor
         do { ex = try pickExecutor(input["target"] as? String) } catch { return done(.failure(error as! HandsError)) }
-        if ex.surface == "mac", session?.string("handback") == "taken_over" {
-            return done(.failure(HandsError(409, "paused_by_user", "Wait for the person to Resume or End.")))
-        }
         if input["menu_path"] != nil, ex.surface != "mac" {
             return done(.failure(HandsError(400, "invalid_input", "Application menus require a Mac window.")))
         }
@@ -1369,6 +1381,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         let policy = self.policy.policy
         guard policy["enabled"] as? Bool == true else { return finish(plan, "stopped", "hands_off") }
         classify(plan, policy)
+        if plan.verdict == "blocked", plan.reason == "secure_field" { handOver(plan) }
         if plan.verdict == "blocked" { return finish(plan, "denied", plan.reason ?? "blocked") }
         if round < 2, decided == nil, policy.string("approval") == "external", plan.verdict == "needs_decision" {
             let deadline = Self.wallMs + (policy["decision_timeout_ms"] as? Int ?? 120_000)

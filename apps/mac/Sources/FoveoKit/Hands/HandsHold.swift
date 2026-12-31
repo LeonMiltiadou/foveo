@@ -49,9 +49,9 @@ extension HandsMacExecutor {
         HandsHold.save(hold, to: store)
         mailbox.answer("stop")
         invalidateLooks()
-        report(.takenOver(why))
+        report(.takenOver(why == .password ? "Foveo does not type passwords. Resume once done." : Self.yours, byYou: why != .password))
         // The bar already said so once; the hub still needs the new id.
-        if again { announceHold() }
+        if again { announceSession() }
     }
 
     /// At launch, before any plan can start.
@@ -60,24 +60,30 @@ extension HandsMacExecutor {
         guard let saved = HandsHold.load(from: store) else { return }
         gate.restoreTaken()
         stateLock.withLock { hold = (saved, gate.observe().pauses) }
-        report(.takenOver(.restart))
+        report(.takenOver(Self.yours, byYou: true))
     }
 
-    /// Tells a hub that has just connected.
-    func announceHold() {
-        guard stateLock.withLock({ hold }) != nil else { return }
-        sessionChanged(["kind": "session.state", "state": "paused", "handback": "taken_over"])
+    /// Tells a hub that has just connected, which may remember a hold that is over.
+    func announceSession() {
+        var now = stateLock.withLock { hold == nil ? sessionMirror : ["state": "paused", "handback": "taken_over"] }
+        now["kind"] = "session.state"
+        sessionChanged(now)
     }
+
+    static let yours = "You have control. Resume when you are ready."
+    static let stillYours = [
+        "busy": "The last step is still stopping. Press Resume again in a moment.",
+        "takeover_unavailable": "Foveo can't see you use the Mac. Turn on its Accessibility permission, then Resume.",
+    ]
 
     /// The person's Resume: in the bar, or (naming the hold they saw) through a hub.
     func resumeHold(_ id: String? = nil) -> JSONObject {
         func refused(_ why: String) -> JSONObject { ["state": "paused", "refused": why] }
         guard let (hold, pauses) = stateLock.withLock({ self.hold }), id == nil || id == hold.id else { return refused("not_held") }
         guard !screenLocked() else { return refused("screen_locked") }
-        // The plan they stopped lets go first, so none of it can carry on.
-        let deadline = Date().addingTimeInterval(5)
-        while isBusy, Date() < deadline { Thread.sleep(forTimeInterval: 0.03) }
+        // The plan they stopped lets go first, so none of it can carry on. Never later, when they may be busy again.
         guard !isBusy else { return refused("busy") }
+        guard canWatch() else { return refused("takeover_unavailable") }
         // A lock or sleep since they saw this hold makes it an older one than the gate's.
         guard gate.giveBack(at: pauses) else { return refused("not_held") }
         let store = stateLock.withLock { () -> HandsPolicyStore? in

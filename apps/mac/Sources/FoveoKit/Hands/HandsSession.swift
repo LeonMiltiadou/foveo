@@ -155,7 +155,7 @@ enum HandsSessionFact: Equatable {
     /// Secure Event Input is active in a specific app (e.g. a focused password box in Safari).
     case secureInputHandback(app: String, text: String)
     /// The person has the Mac until they resume (`HandsHold`). It holds even when no session was showing.
-    case takenOver(HandsGate.Reason)
+    case takenOver(String, byYou: Bool)
     case backTo(String?)
     case end(by: HandsSessionEndedBy)
     /// Agent windows Foveo tucked away right now.
@@ -395,14 +395,14 @@ struct HandsSessionMachine: Equatable {
                 ? "Click out of the password field, or Resume once done."
                 : "Click out of the password field in \(cleanApp), or Resume once done."
             snapshot.detail = text.isEmpty ? fallback : text
-        case .takenOver(let why):
+        case .takenOver(let text, let byYou):
             guard wake(agent: nil, now: now, wall: wall) else { return }
             move(.paused, now: now, wall: wall)
             snapshot.handback = true
             snapshot.handbackKind = .takenOver
             snapshot.secureInputApp = nil
-            snapshot.pausedByYou = why != .password
-            snapshot.detail = why == .password ? "Foveo does not type passwords. Resume once done." : "You have control. Resume when you are ready."
+            snapshot.pausedByYou = byYou
+            snapshot.detail = text
         case .backTo(let app):
             snapshot.backTo = app
         case .end(let by):

@@ -1279,7 +1279,7 @@ struct HandsResumeInput: Codable, Equatable, Sendable {
     }
 }
 
-/// The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), resume gives the Mac back to the agent after the person took over. Answered at once.
+/// The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent. Answered at once.
 struct HandsSessionCommand: Codable, Equatable, Sendable {
     var `id`: String
     var `kind`: String

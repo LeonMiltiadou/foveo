@@ -1020,15 +1020,15 @@ export const ResumeInputSchema = z.strictObject({
 });
 export type ResumeInput = z.output<typeof ResumeInputSchema>;
 
-/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), resume gives the Mac back to the agent after the person took over. Answered at once. */
+/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent. Answered at once. */
 export const SessionCommandSchema = z.strictObject({
   id: z.string(),
   kind: z.literal("session"),
-  op: z.enum(["touch","end","resume"]),
+  op: z.enum(["touch","end","hand_over","resume"]),
   hold: z.string().max(64).optional(),
   tidy: TidySchema.optional(),
   agent: z.string().max(100).optional(),
-}).describe("The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), resume gives the Mac back to the agent after the person took over. Answered at once.");
+}).describe("The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent. Answered at once.");
 export type SessionCommand = z.output<typeof SessionCommandSchema>;
 
 export const ExecutorCommandSchema = z.discriminatedUnion("kind", [
@@ -1083,7 +1083,7 @@ export const SkippedUnsavedWindowSchema = z.strictObject({
 export type SkippedUnsavedWindow = z.output<typeof SkippedUnsavedWindowSchema>;
 
 export const SessionResultSchema = z.strictObject({
-  refused: z.enum(["not_held","screen_locked","busy"]).optional().describe("Why a resume did nothing"),
+  refused: z.enum(["not_held","screen_locked","busy","takeover_unavailable"]).optional().describe("Why a resume did nothing"),
   person_busy: z.boolean().optional(),
   state: SessionStateSchema,
   handback: z.enum(["secure_input","secure_field","taken_over"]).optional().describe("Why a paused session is handing control back to the person"),

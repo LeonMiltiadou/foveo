@@ -234,7 +234,7 @@ extension HandsMacExecutor {
                     }
                 }
             }
-            gate.handsOver = policyStore?.policy.string("clients") == "driver-only"
+            gate.handsOver = driverOnly
             guard gate.begin() else { return .takenOver }
             if holdNext.value == 1 { gate.pauseByYou(.pill) }
             current = planId
@@ -317,7 +317,9 @@ extension HandsMacExecutor {
         let tapOn = liveInput && takeover.start()
         if liveInput, !tapOn { Log.app.notice("hands.tap.unavailable") }
         // Handing over depends on seeing the person's touch, and on a screen they can see.
-        if gate.handsOver, let missing = screenLocked() ? "screen_locked" : liveInput && !tapOn ? "takeover_unavailable" : nil {
+        if gate.handsOver, let missing = !canWatch() ? "takeover_unavailable" : screenLocked() ? "screen_locked" : nil {
+            // What they do unseen could be anything, so the Mac is theirs until it can be seen again.
+            if missing == "takeover_unavailable" { gate.take(.unwatched) }
             report(.planEnded(status: "denied", text: "", handback: false))
             return finish("denied", missing, context: Self.reasonText[missing])
         }

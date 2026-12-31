@@ -953,9 +953,15 @@ try {
   // The person took the Mac over. No agent call gets past it, and only a hands:decide token can resume the hold it names.
   const hold = { id: 'h_first', reason: 'click', at: started };
   const resume = (token, id) => api('POST', '/v1/hands/session/resume', token, { hold: id });
+  loopback.hold = new Promise((r) => { loopback.release = r; });
+  const inBrowser = await api('POST', '/v1/hands/plans', tokens.run, notePlan('browser-as-they-touch', { target: 'tab:7' }));
+  await until(async () => (await api('GET', `/v1/hands/plans/${inBrowser.body.plan_id}`, tokens.read)).body.status === 'running', 'browser plan running');
   await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold, started_at: started });
+  await until(async () => (await api('GET', `/v1/hands/plans/${inBrowser.body.plan_id}`, tokens.read)).body.status === 'stopped', 'their takeover stops the browser plan');
+  loopback.hold = null;
   assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, hold);
-  for (const [path, body] of [['look', { target: 'mac' }], ['plans', notePlan('held-by-touch')], ['session/end', {}]]) {
+  for (const [path, body] of [['look', { target: 'mac' }], ['look', { target: 'tab:7' }], ['plans', notePlan('held-by-touch')],
+    ['plans', { ...notePlan('held-preview'), mode: 'preview' }], ['session/end', {}]]) {
     assert.equal((await api('POST', `/v1/hands/${path}`, tokens.run, body)).body.error, 'paused_by_user', path);
   }
   assert.equal((await resume(tokens.run, 'h_first')).status, 403);
@@ -969,6 +975,16 @@ try {
   assert.deepEqual([handedBack.status, handedBack.body], [200, { ok: true, session: { state: 'thinking' } }]);
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, undefined);
   assert.equal((await resume(decide, 'h_second')).body.error, 'not_held');
+  // A run that meets a password field leaves them the Mac, with driver-only. A preview never does.
+  const handOvers = () => mac.sessions.filter((c) => c.op === 'hand_over').length;
+  const passwordPlan = (id) => ({ mode: 'run', request_id: id, intent: 'Sign in', target: 'mac', steps: [{ do: 'press', target: { role: 'button', name: 'Password' } }] });
+  assert.equal((await api('POST', '/v1/hands/plans?wait=1', tokens.run, passwordPlan('password-mcp'))).body.reason, 'secure_field');
+  writePolicy({ enabled: true, clients: 'driver-only' });
+  assert.equal((await api('POST', '/v1/hands/plans', tokens.run, { ...passwordPlan('p'), mode: 'preview', request_id: undefined })).status, 200);
+  assert.equal(handOvers(), 0);
+  assert.equal((await api('POST', '/v1/hands/plans?wait=1', tokens.run, passwordPlan('password-driver'))).body.reason, 'secure_field');
+  await until(() => handOvers() === 1, 'the Mac is handed over');
+  writePolicy({ enabled: true });
   // hands_end_session (MCP) and its route: the bar ends the session, tidying as asked, and names the agent.
   const agentEnded = await mcp(async (c) => c.callTool({ name: 'hands_end_session', arguments: { tidy: 'hide' } }));
   assert.equal(agentEnded.isError ?? false, false, JSON.stringify(agentEnded));
@@ -1037,11 +1053,13 @@ try {
   assert.equal(stillAnswers.status, 200);
   assert.equal(stillAnswers.body.session.ended_by_person, true, JSON.stringify(stillAnswers.body.session));
   assert.ok(stillAnswers.body.session.retry_after_ms > 0);
-  // Turning Hands off and on again is the person's own yes: the hold lifts.
+  // Turning Hands off and on again is the person's own yes: the hold lifts, a takeover the Mac could not end included.
+  await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold });
   writePolicy({ enabled: false });
   await new Promise((r) => setTimeout(r, 6_000)); // one executor sweep sees Hands off
   writePolicy({ enabled: true });
   await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.session?.ended_by_person === undefined, 'on again lifts the hold');
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.state, 'off');
   mac.stop();
   check('session');
 

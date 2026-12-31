@@ -71,7 +71,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     var handbackState: HandbackState = .none
     /// Set while the person has the Mac, with the gate's count of that moment (see `HandsHold`).
     var hold: (saved: HandsHold, pauses: Int64)?
-    /// Overridable in tests.
+    var driverOnly: Bool { policyStore?.policy.string("clients") == "driver-only" }
+    /// Whether the person's touch can be seen. Overridable in tests, as is the screen.
+    func canWatch() -> Bool { watchOverride?() ?? (!liveInput || takeover.start()) }
+    var watchOverride: (() -> Bool)?
     var screenLocked: () -> Bool = {
         (CGSessionCopyCurrentDictionary() as? JSONObject)?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }
@@ -106,7 +109,7 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     /// The lab can exercise focus between its own allowlisted windows only.
     var labWindowFocus = false
     /// What the bar last said, for the hub's session commands.
-    private var sessionMirror: JSONObject = ["state": "off"]
+    private(set) var sessionMirror: JSONObject = ["state": "off"]
     /// The last open: whether its app was launched by it, and the windows there before it.
     var openedFresh = [pid_t: Bool]()
     var openedBefore = Set<CGWindowID>()
@@ -339,7 +342,12 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
     func pausePressed() { gate.pauseByYou(.pill) }
     func resumePressed(note: String? = nil) {
         let clean = HandsRules.sanitizeUserNote(note)
-        if gate.current == .taken { return sessionQueue.async { [self] in _ = resumeHold() } }
+        if gate.current == .taken {
+            return sessionQueue.async { [self] in
+                // Say why on the bar, since nothing else moves there.
+                if let why = resumeHold()["refused"] as? String, gate.current == .taken { report(.takenOver(Self.stillYours[why] ?? Self.yours, byYou: true)) }
+            }
+        }
         // Resume lets new plans run too, whether or not one is waiting here.
         stateLock.withLock {
             holdNext.value = 0
@@ -735,6 +743,10 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "session":
             if command.string("op") == "resume" {
                 sessionQueue.async { [self] in reply(id) { resumeHold(command.string("hold")) } }
+            } else if command.string("op") == "hand_over" {
+                gate.handsOver = driverOnly
+                gate.take(.password)
+                reply(id) { sessionResult() }
             } else if command.string("op") == "end" {
                 sessionQueue.async { [self] in
                     guard let result = endSession(by: .agent, tidy: command["tidy"] as? String) else {

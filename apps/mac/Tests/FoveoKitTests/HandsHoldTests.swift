@@ -207,7 +207,7 @@ struct HandsHoldTests {
             next.setPolicy(rig.hub.hands.policy)
             next.sink = rig.sink
             rig.hub.hands.attach(next)
-            next.announceHold()
+            next.announceSession()
             let hold = try await rig.hold()
             #expect(saved.count < 5 ? !hold.string("id").isEmpty : hold.string("id") == "h_saved")
             try await until("bar") { session.snapshot.title == "Your turn" }
@@ -215,6 +215,47 @@ struct HandsHoldTests {
             #expect(try await rig.resume(hold.string("id")).status == 200)
             #expect(try await rig.plan("after").body.string("status") == "done")
         }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aResumeNeedsFoveoToSeeThemAndTheLastPlanGone() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        let seen = Lock()
+        rig.executor.watchOverride = { seen.on }
+        // Nothing runs unseen, and the Mac is theirs until it can be seen again.
+        #expect(try await rig.plan("unseen").body.string("status") == "denied")
+        let hold = try await rig.hold()
+        #expect(hold.string("reason") == "unwatched")
+        #expect(try await rig.resume(hold.string("id")).body.string("error") == "takeover_unavailable")
+        seen.on = true
+        #expect(try await rig.resume(hold.string("id")).status == 200)
+        // A Resume while the last plan is still stopping does nothing, then or later.
+        rig.executor.gate.take(.key)
+        let next = try await rig.hold(after: hold.string("id"))
+        rig.executor.stateLock.withLock { rig.executor.current = "p_stopping" }
+        #expect(try await rig.resume(next.string("id")).body.string("error") == "busy")
+        rig.executor.resumePressed()
+        try await until("the bar says why") { rig.session.snapshot.detail == HandsMacExecutor.stillYours["busy"] }
+        rig.executor.stateLock.withLock { rig.executor.current = nil }
+        #expect(rig.executor.gate.current == .taken)
+        #expect(try await rig.resume(next.string("id")).status == 200)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aPasswordFieldFoundBeforeTheRunHandsTheMacOver() async throws {
+        let rig = try await Rig()
+        defer { rig.hub.stop() }
+        rig.executor.receive(["id": "c", "kind": "session", "op": "hand_over"])
+        #expect(try await rig.hold().string("reason") == "password")
+        #expect(try await rig.plan("next").body.string("error") == "paused_by_user")
+        // Hands off ends it for the hub too, even when the Mac is gone before it can say so.
+        try rig.hub.policy(["enabled": false])
+        rig.hub.hands.attach(nil)
+        #expect(try await rig.hub.inbox.call("v1/hands/status")["enabled"] as? Bool == false)
+        rig.executor.endSoon(by: .handsOff)
+        try await until("ended") { rig.executor.gate.current == .idle }
+        try rig.hub.policy(["enabled": true])
+        rig.hub.hands.attach(rig.executor)
+        #expect(try await rig.plan("again").body.string("status") == "done")
     }
 
     @Test(.timeLimit(.minutes(1))) func aPasswordFieldIsTheSameTakeover() async throws {
@@ -240,7 +281,7 @@ struct HandsHoldTests {
 
     @Test(.timeLimit(.minutes(1))) func lateReportsNeverTakeYourTurnOffTheBar() {
         var machine = HandsSessionMachine()
-        machine.apply(.takenOver(.click), now: 0)
+        machine.apply(.takenOver(HandsMacExecutor.yours, byYou: true), now: 0)
         #expect(machine.state == .paused && machine.snapshot.handbackKind == .takenOver)
         machine.apply(.acting(HandsActing(intent: "Write", step: "Type"), agent: nil), now: 1)
         machine.apply(.planEnded(status: "done", text: "Finished", handback: false), now: 2)

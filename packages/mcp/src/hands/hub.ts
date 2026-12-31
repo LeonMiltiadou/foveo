@@ -308,6 +308,7 @@ const RESUME_REFUSED: Record<NonNullable<SessionResult['refused']>, string> = {
   not_held: 'That hold is over, or a newer one replaced it. Read session.hold again.',
   screen_locked: 'The Mac is locked. Unlock it first.',
   busy: 'The last plan is still stopping. Try again in a moment.',
+  takeover_unavailable: 'Foveo cannot see the person use the Mac. Check its Accessibility permission.',
 };
 const SESSION_ENDED_CONTEXT = 'The person ended the Hands session. Ask them before starting again.';
 
@@ -800,6 +801,10 @@ export class HandsHub {
       }
       // The person's End in the bar: whatever runs stops there, and new work waits for them.
       if (input.state === 'ended' && input.by === 'person') this.humanEnded();
+      // Their takeover ends the Mac's own running plan there. One waiting for a decision, or in the browser, stops here.
+      if (input.handback === 'taken_over' && this.active && (this.active.executor !== ex.key || this.active.status === 'waiting')) {
+        this.stop(this.active.plan_id, { action: 'stop' });
+      }
       this.emit('session.state', {
         state: input.state,
         by: input.by,
@@ -890,6 +895,8 @@ export class HandsHub {
   /** Hands was turned off (here, or by Foveo for Chrome's leave): the person ended the session. */
   switchedOff(): void {
     this.lastEnabled = false;
+    // The Mac may be gone before it can say its session ended.
+    this.session = undefined;
     this.humanEnded();
   }
 
@@ -899,10 +906,11 @@ export class HandsHub {
     return Math.max(0, this.cooldownUntil - now);
   }
 
-  /** Refuses new work while the person's End holds. */
+  /** Refuses new work while the person has the Mac, or their End holds. */
   private admitWork(): void {
     if (this.endingSession) throw new HandsError(409, 'busy', 'Wait for session cleanup to finish.');
     const left = this.cooldownLeft();
+    if (this.session?.handback === 'taken_over') throw new HandsError(409, 'paused_by_user', 'Wait for the person to Resume or End.');
     if (left > 0) throw new HandsError(409, 'session_ended', SESSION_ENDED_CONTEXT, sessionEndedBody(left));
   }
 
@@ -984,6 +992,13 @@ export class HandsHub {
     }
   }
 
+  /** A password is the person's to type, so a run that met one leaves them the Mac. A preview alone never does. */
+  private handOver(plan: Plan, policy: Policy): void {
+    const ex = this.executors.get(plan.executor ?? '');
+    if (ex?.surface !== 'mac' || policy.clients !== 'driver-only') return;
+    this.send(ex, { id: newId('c'), kind: 'session', op: 'hand_over' }, SESSION_TOUCH_MS).catch(() => {});
+  }
+
   /** Gives the Mac back to the agent, for the hold the person saw. It says why when it cannot. */
   async resumeSession(body: unknown): Promise<Record<string, unknown>> {
     const { hold } = parseOrThrow(ResumeInputSchema, body);
@@ -1002,9 +1017,6 @@ export class HandsHub {
     this.admitWork();
     if (agent) this.agent = agent;
     const ex = this.pickExecutor(input.target);
-    if (ex.surface === 'mac' && this.session?.handback === 'taken_over') {
-      throw new HandsError(409, 'paused_by_user', 'Wait for the person to Resume or End.');
-    }
     if (input.menu_path && ex.surface !== 'mac') throw new HandsError(400, 'invalid_input', 'Application menus require a Mac window.');
     const result = await this.send(ex, { id: newId('c'), kind: 'look', revision_scope: this.revisionScope, input, ...this.agentField(ex) }, COMMAND_TIMEOUT_MS) as z.output<typeof LookResultSchema>;
     if (originMatches(result.binding.origin, this.policy().deny_origins)) {
@@ -1384,6 +1396,7 @@ export class HandsHub {
         policy = this.policy();
         if (!policy.enabled) return this.finish(plan, 'stopped', 'hands_off');
         this.classify(plan, policy);
+        if (plan.verdict === 'blocked' && plan.reason === 'secure_field') this.handOver(plan, policy);
         if (plan.verdict === 'blocked') return this.finish(plan, 'denied', plan.reason ?? 'blocked');
         if (decided || policy.approval !== 'external' || plan.verdict !== 'needs_decision') break;
         const deadline = Date.now() + policy.decision_timeout_ms;

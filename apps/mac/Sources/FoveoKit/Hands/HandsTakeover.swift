@@ -186,7 +186,8 @@ final class HandsGate: @unchecked Sendable {
     @discardableResult
     func take(_ why: Reason) -> Bool {
         let away = why == .lock || why == .sleep
-        guard handsOver, move(from: Self.untaken + (away ? [.taken] : []), to: .taken, counted: true) else { return false }
+        // A password can meet a session's very first plan.
+        guard handsOver, move(from: Self.untaken + (away ? [.taken] : why == .password ? [.idle] : []), to: .taken, counted: true) else { return false }
         reason.value = why.rawValue
         let handler = zoneLock.withLock { onTaken }
         handler?(why)

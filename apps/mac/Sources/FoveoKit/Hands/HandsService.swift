@@ -165,7 +165,7 @@ final class HandsService {
                 if joined { localSink = HandsLocalSink(hub: hub) }
                 if !rehearsal.isRunning { executor.sink = localSink }
                 hub.attach(executor)
-                if joined { executor.announceHold() }
+                if joined { executor.announceSession() }
             } else {
                 hub.attach(nil)
             }
@@ -316,7 +316,7 @@ final class HandsRemoteExecutor: HandsExecutorSink, @unchecked Sendable {
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if status == 401 { lock.withLock { token = nil } }
                 // The hub takes events once this poll has introduced the Mac to it, a restarted hub included.
-                if [200, 204].contains(status), !announced { announced = true; executor.announceHold() }
+                if [200, 204].contains(status), !announced { announced = true; executor.announceSession() }
                 if status == 204 { failures = 0; continue }
                 guard status == 200, let command = try JSONSerialization.jsonObject(with: data) as? JSONObject else {
                     failures += 1

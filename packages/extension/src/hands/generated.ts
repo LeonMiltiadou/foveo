@@ -966,11 +966,11 @@ export type ResumeInput = {
   hold: string;
 };
 
-/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), resume gives the Mac back to the agent after the person took over. Answered at once. */
+/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent. Answered at once. */
 export type SessionCommand = {
   id: string;
   kind: "session";
-  op: "touch" | "end" | "resume";
+  op: "touch" | "end" | "hand_over" | "resume";
   hold?: string;
   tidy?: Tidy;
   agent?: string;
@@ -1017,7 +1017,7 @@ export type SkippedUnsavedWindow = {
 
 export type SessionResult = {
   /** Why a resume did nothing */
-  refused?: "not_held" | "screen_locked" | "busy";
+  refused?: "not_held" | "screen_locked" | "busy" | "takeover_unavailable";
   person_busy?: boolean;
   state: SessionState;
   /** Why a paused session is handing control back to the person */
