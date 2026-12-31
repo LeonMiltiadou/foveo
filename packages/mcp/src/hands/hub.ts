@@ -494,6 +494,8 @@ export class HandsHub {
   };
   /** When the person last took the Mac over, or since when a Mac has been here to say so. It outlives their Resume, so a caller can tell its last look is from before. */
   private lastTakeoverAt = new Date().toISOString();
+  /** The last hold, and whose session it was in. It outlives the Resume, so an app that saw neither can still tell. */
+  private lastHold?: { id: string; by?: string };
   /** Until when the person's End holds new work back (epoch ms). */
   private cooldownUntil = 0;
   private lastEnabled?: boolean;
@@ -889,6 +891,8 @@ export class HandsHub {
       if (input.handback === 'taken_over') this.lastTakeoverAt = new Date().toISOString();
       if (input.state) {
         const ends = input.state === 'ended' || input.state === 'off';
+        if (ends) this.lastHold = undefined;
+        else if (input.hold && input.hold.id !== this.lastHold?.id) this.lastHold = { id: input.hold.id, by: this.callerNow()?.id };
         if (this.doubt) this.doubt.ends = ends;
         if (ends) {
           this.lastProof = undefined;
@@ -1011,7 +1015,7 @@ export class HandsHub {
     this.lastEnabled = false;
     // The Mac may be gone before it can say its session ended.
     this.session = undefined;
-    this.owner = this.doubt = undefined;
+    this.owner = this.doubt = this.lastHold = undefined;
     this.humanEnded();
   }
 
@@ -1164,7 +1168,7 @@ export class HandsHub {
       }
       this.lastProof = undefined;
       this.session = { state: 'off' };
-      this.owner = this.doubt = undefined;
+      this.owner = this.doubt = this.lastHold = undefined;
       this.emit('session.state', { state: 'ended', by: 'agent' });
       return { ok: true, session };
     } finally {
@@ -1277,6 +1281,7 @@ export class HandsHub {
       session: {
         ...(this.macExecutors().length ? this.session ?? { state: 'off' } : { state: 'off' }),
         ...(this.callerNow() ? { caller: this.callerNow() } : {}),
+        ...(this.lastHold?.by && this.lastHold.by === this.callerNow()?.id ? { last_hold_id: this.lastHold.id } : {}),
         last_takeover_at: this.lastTakeoverAt,
         ...(this.cooldownLeft() > 0 ? { ended_by_person: true, retry_after_ms: this.cooldownLeft() } : {}),
       },

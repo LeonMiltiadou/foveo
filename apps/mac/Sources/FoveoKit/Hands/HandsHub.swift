@@ -33,6 +33,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
     private var session: JSONObject?
     /// When the person last took the Mac over, or since when a Mac has been here to say so. It outlives their Resume, so a caller can tell its last look is from before.
     private var lastTakeoverAt = HandsClock.now()
+    /// The last hold, and whose session it was in. It outlives the Resume, so an app that saw neither can still tell.
+    private var lastHold: (id: String, by: String?)?
     /// Until when the person's End holds new work back.
     private var cooldownUntil = Date.distantPast
     private var lastEnabled: Bool?
@@ -687,6 +689,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if input.string("handback") == "taken_over" { lastTakeoverAt = HandsClock.now() }
             if let state = input["state"] as? String {
                 let ends = state == "ended" || state == "off"
+                if ends { lastHold = nil }
+                else if let hold = (input["hold"] as? JSONObject)?.string("id"), hold != lastHold?.id { lastHold = (hold, callerNow?.id) }
                 doubt?.ends = ends
                 if ends {
                     lastProof = nil
@@ -816,7 +820,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         lastEnabled = false
         // The Mac may be gone before it can say its session ended.
         session = nil
-        (owner, doubt) = (nil, nil)
+        (owner, doubt, lastHold) = (nil, nil, nil)
         humanEnded()
     }
 
@@ -977,7 +981,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
                 endingSession = false
                 lastProof = nil
                 session = ["state": "off"]
-                (owner, doubt) = (nil, nil)
+                (owner, doubt, lastHold) = (nil, nil, nil)
                 emit("session.state", ["state": "ended", "by": "agent"])
                 return done(.success(["ok": true, "session": reply]))
             }
@@ -1178,7 +1182,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if let secure = mac.secureInputStatusSummary() { out["secure_input"] = secure }
             else { out.removeValue(forKey: "secure_input") }
         }
-        if let caller = callerNow { out["caller"] = caller.json }
+        if let caller = callerNow {
+            out["caller"] = caller.json
+            if let lastHold, lastHold.by == caller.id { out["last_hold_id"] = lastHold.id }
+        }
         out["last_takeover_at"] = lastTakeoverAt
         let left = cooldownLeftMs()
         if left > 0 {
