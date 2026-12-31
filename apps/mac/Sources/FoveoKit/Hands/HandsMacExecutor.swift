@@ -750,6 +750,9 @@ final class HandsMacExecutor: HandsLocalExecutor, @unchecked Sendable {
         case "session":
             if command.string("op") == "resume" {
                 sessionQueue.async { [self] in reply(id) { resumeHold(command.string("hold")) } }
+            } else if command.string("op") == "settle" {
+                // Behind any run it was given, so the answer means that run is over.
+                runQueue.async { [self] in reply(id) { sessionResult() } }
             } else if command.string("op") == "hand_over" {
                 gate.handsOver = driverOnly
                 gate.take(.password)

@@ -15,7 +15,7 @@ const HELP = [
   '  foveo hands run <plan.json|-> [--preview] [--background-only] [--request-id <id>] [--expected-plan-hash <h>] [--no-wait]',
   '  foveo hands stop [--pause] [--plan <id>]     Pause or stop the running plan',
   '  foveo hands events [--last-event-id <n>] [--limit <n>]   Stream events as JSON lines',
-  '  foveo hands token create --scopes <a,b> [--ttl 1h] [--label <name>]',
+  '  foveo hands token create --scopes <a,b> [--ttl 1h] [--label <name>] [--surface mac|browser]',
   '  foveo hands token list | token revoke <id>',
   '  foveo hands config [--enable|--disable] [--clients mcp|driver-only] [--approval builtin|external]',
   '                     [--trust-mode promptless|confirm_risky|strict]',
@@ -27,6 +27,7 @@ const HELP = [
   '',
 ].join('\n');
 
+const CALLER = 'caller=foveo-cli&caller_name=Foveo%20CLI';
 const out = (text: string): void => {
   process.stdout.write(text.endsWith('\n') ? text : text + '\n');
 };
@@ -76,6 +77,7 @@ function tokenCommand(args: string[], baseDir: string): void {
       scopes: list(last(args, '--scopes') ?? ''),
       ...(last(args, '--ttl') ? { ttl_ms: parseTtl(last(args, '--ttl')!) } : {}),
       ...(last(args, '--label') ? { label: last(args, '--label') } : {}),
+      ...(last(args, '--surface') ? { surface: last(args, '--surface') } : {}),
     });
     const created = tokens.create(input);
     if (args.includes('--json')) return out(JSON.stringify(created));
@@ -177,7 +179,7 @@ export async function runHandsCli(args: string[], port: number): Promise<void> {
       ...(last(args, '--target') ? { target: last(args, '--target') } : {}),
       ...(last(args, '--max-tokens') ? { max_tokens: Number(last(args, '--max-tokens')) } : {}),
     };
-    const { status, data } = await client.call('POST', '/v1/hands/look', body);
+    const { status, data } = await client.call('POST', `/v1/hands/look?${CALLER}`, body);
     if (status >= 400) return fail(status, data);
     if (args.includes('--image-only') || args.includes('--json')) return fail(status, data);
     out(`${String(data.outline)}\n\n${String(data.note)}`);
@@ -194,8 +196,13 @@ export async function runHandsCli(args: string[], port: number): Promise<void> {
     const expected = last(args, '--expected-plan-hash');
     if (expected) plan.expected_plan_hash = expected;
     if (plan.mode !== 'preview' && !plan.request_id) plan.request_id = `cli-${randomBytes(6).toString('hex')}`;
-    const wait = args.includes('--no-wait') ? '' : '?wait=1';
-    const { status, data } = await client.call('POST', `/v1/hands/plans${wait}`, plan);
+    const wait = !args.includes('--no-wait');
+    let { status, data } = await client.call('POST', `/v1/hands/plans?${CALLER}${wait ? '&wait=1' : ''}`, plan);
+    // With driver-only the plan lasts only while its caller keeps reading it.
+    while (wait && status < 400 && readPolicy(baseDir).policy.clients === 'driver-only' && ['running', 'waiting', 'paused', 'stopping'].includes(String(data.status))) {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      ({ status, data } = await client.call('GET', `/v1/hands/plans/${String(data.plan_id)}?${CALLER}`));
+    }
     return fail(status, data);
   }
   if (action === 'stop') {

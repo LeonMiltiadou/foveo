@@ -26,6 +26,8 @@ struct HubPrincipal: Equatable, Sendable {
     let kind: Kind
     let id: String
     let scopes: Set<HubScope>
+    /// The one surface an executor token was made for.
+    var surface: String?
 
     static let admin = HubPrincipal(kind: .admin, id: "admin", scopes: Set(HubScope.allCases))
     static let connectLink = HubPrincipal(kind: .connectLink, id: "connect-link", scopes: [])

@@ -2,7 +2,7 @@ import type http from 'node:http';
 import { SERVER_VERSION } from '../config.js';
 import type { PinStore } from '../store.js';
 import { SurfaceSchema, TokenCreateInputSchema, type Scope } from './generated.js';
-import { ALL_SCOPES, HandsError, type HandsHub, type Principal } from './hub.js';
+import { ALL_SCOPES, HandsError, sanitizeUserNote, type Caller, type HandsHub, type Principal } from './hub.js';
 import { HandsTokens, readPolicy, writePolicy } from './policy.js';
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -96,7 +96,7 @@ function enroll(ctx: HandsRouteContext, tokens: HandsTokens, res: http.ServerRes
   try {
     const replaced = tokens.list().filter((old) => old.label === EXECUTOR_LABEL).map((old) => old.id);
     // Replace the browser in one write. A failed token write must never turn Hands on.
-    created = tokens.create({ scopes: ['hands:executor'], ttl_ms: EXECUTOR_TTL_MS, label: EXECUTOR_LABEL }, true);
+    created = tokens.create({ scopes: ['hands:executor'], ttl_ms: EXECUTOR_TTL_MS, label: EXECUTOR_LABEL, surface: 'browser' }, true);
     ctx.hub.forget(replaced);
     writePolicy(ctx.store, { enabled: true, pinnedExtensionId: extensionId });
   } catch {
@@ -111,6 +111,15 @@ function enroll(ctx: HandsRouteContext, tokens: HandsTokens, res: http.ServerRes
     extension_id: extensionId,
     version: SERVER_VERSION,
   });
+}
+
+/** Whose call this is, in the wrapper's own words: `?caller=<id>&caller_name=<what the person calls it>`. */
+function callerOf(url: URL): Caller | undefined {
+  const id = url.searchParams.get('caller');
+  if (id === null) return undefined;
+  if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(id)) throw new HandsError(400, 'invalid_caller', 'caller is 1 to 128 letters, digits, or _ . : -');
+  const name = sanitizeUserNote(url.searchParams.get('caller_name'))?.slice(0, 100);
+  return { id, ...(name ? { name } : {}) };
 }
 
 /** New work is admitted only if Hands is still on once the whole body has arrived. */
@@ -178,7 +187,7 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
         }
       };
       const scoped = check();
-      if (scoped) principal = { kind: 'token', id: scoped.id, scopes: scoped.scopes, valid: () => check()?.id === scoped.id };
+      if (scoped) principal = { kind: 'token', id: scoped.id, scopes: scoped.scopes, surface: scoped.surface, valid: () => check()?.id === scoped.id };
     }
     // A browser invite grants Eyes only. Report missing permission, never ask it to repeat pairing.
     if (!principal && method === 'POST' && path === ENROLL_PATH && token && ctx.isDevice(token)) {
@@ -206,12 +215,12 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
     }
     if (planMatch && method === 'GET' && !planMatch[2]) {
       need(principal, 'hands:run', 'hands:read');
-      return send(res, 200, hub.getPlan(planMatch[1]));
+      return send(res, 200, hub.getPlan(planMatch[1], callerOf(url)));
     }
     // Ending a session always works, like a stop, even after Hands was turned off.
     if (method === 'POST' && path === '/v1/hands/session/end') {
       need(principal, 'hands:run');
-      return send(res, 200, await hub.endSession(await readBody(req)));
+      return send(res, 200, await hub.endSession(await readBody(req), { caller: callerOf(url) }));
     }
     // Resume is the person's: an agent's token never takes the Mac back.
     if (method === 'POST' && path === '/v1/hands/session/resume') {
@@ -264,7 +273,7 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
       need(principal, 'hands:read');
       const body = await readBody(req);
       admitted(hub);
-      return send(res, 200, { ok: true, ...await hub.look(body) });
+      return send(res, 200, { ok: true, ...await hub.look(body, { caller: callerOf(url) }) });
     }
 
     if (method === 'POST' && path === '/v1/hands/plans') {
@@ -272,7 +281,7 @@ export async function handleHandsRequest(req: http.IncomingMessage, res: http.Se
       const wait = url.searchParams.get('wait') === '1';
       const input = await readBody(req);
       admitted(hub);
-      const { status, body } = await hub.createPlan(input, { wait });
+      const { status, body } = await hub.createPlan(input, { wait, caller: callerOf(url), left: () => res.destroyed });
       return send(res, status, body);
     }
 

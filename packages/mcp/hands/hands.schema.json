@@ -725,7 +725,8 @@
       "properties": {
         "scopes": { "type": "array", "items": { "$ref": "#/$defs/Scope" }, "minItems": 1, "maxItems": 4 },
         "ttl_ms": { "type": "integer", "minimum": 60000, "maximum": 31536000000, "default": 86400000 },
-        "label": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[A-Za-z0-9 _.:-]+$", "default": "hands" }
+        "label": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[A-Za-z0-9 _.:-]+$", "default": "hands" },
+        "surface": { "$ref": "#/$defs/Surface", "description": "The only surface an executor token may connect as. Only one made for the Mac may connect as the Mac" }
       },
       "required": ["scopes"],
       "additionalProperties": false
@@ -1031,12 +1032,12 @@
       "additionalProperties": false
     },
     "SessionCommand": {
-      "description": "The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent. Answered at once.",
+      "description": "The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "kind": { "const": "session" },
-        "op": { "type": "string", "enum": ["touch", "end", "hand_over", "resume"] },
+        "op": { "type": "string", "enum": ["touch", "end", "hand_over", "resume", "settle"] },
         "hold": { "type": "string", "maxLength": 64 },
         "tidy": { "$ref": "#/$defs/Tidy" },
         "agent": { "type": "string", "maxLength": 100 }

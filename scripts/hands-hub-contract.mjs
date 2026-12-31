@@ -95,6 +95,8 @@ class Loopback {
     });
   }
   start() {
+    this.running = true;
+    this.controller = new AbortController();
     void (async () => {
       while (this.running) {
         try {
@@ -119,6 +121,8 @@ class Loopback {
       await this.post('result', { command_id: cmd.id, ok: true, result: { generation: 4, binding, outline: 'textbox "Message" [g4:e2]\nbutton "Send" [g4:e3]' } });
     } else if (cmd.kind === 'preview') {
       this.previews.push(cmd.plan);
+      const slow = this.slow;
+      if (slow && await slow === 'fails') return void await this.post('result', { command_id: cmd.id, ok: false, error: 'window_gone' });
       if (cmd.plan.steps.some(s => s.space === 'image')) binding.image_id = this.picture ?? 'none';
       if (this.surface === 'mac' && this.menuBundle) Object.assign(binding, { window: 77, bundle: this.menuBundle });
       const steps = cmd.plan.steps.map((step, index) => step.target?.ref
@@ -136,6 +140,10 @@ class Loopback {
     } else if (cmd.kind === 'run') {
       this.runs += 1;
       this.lastRun = cmd.plan;
+      this.runFor = cmd.agent;
+      // The link drops before the Mac says anything about the run it was given.
+      if (this.cutOff === 'before') return this.stop();
+      if (this.broken) return void await this.post('result', { command_id: cmd.id, ok: false, error: 'not_taken_up' });
       const results = cmd.plan.steps.map((_, index) => ({ i: index + 1, status: 'not_run' }));
       if (this.inspectHandoff) {
         // Observe the actual run command without executing either action.
@@ -173,12 +181,15 @@ class Loopback {
         results[index] = { i: index + 1, status: 'ok', effect: 'confirmed', ms: 3, ...target, ...observed };
         await this.post('event', { kind: 'step.finished', plan_id: cmd.plan_id, step: index + 1, do: step.do, status: 'ok', effect: 'confirmed', ms: 3, ...target, ...observed });
       }
+      // Or after its last step, before its result.
+      if (this.cutOff === 'after') return this.stop();
       await this.post('result', { command_id: cmd.id, ok: true, result: { status: this.receipt?.status ?? 'done', steps: results, ...this.receipt?.report } });
     } else if (cmd.kind === 'stop') {
       this.stops.push(cmd.plan_id);
       this.release?.();
     } else if (cmd.kind === 'session') {
       this.sessions.push(cmd);
+      if (cmd.op === 'settle') await this.stillRuns;
       const refused = this.locked ? 'screen_locked' : cmd.hold === this.hold?.id ? null : 'not_held';
       if (cmd.op === 'resume' && !refused) this.hold = undefined;
       const result = cmd.op === 'resume' ? (refused ? { state: 'paused', refused } : { state: 'thinking' }) : cmd.op === 'end'
@@ -266,8 +277,8 @@ try {
   check('tools_follow_policy');
 
   // 3. Scoped tokens, minted by the admin.
-  const mint = async (scopes) => {
-    const made = await api('POST', '/v1/hands/tokens', admin, { scopes, ttl_ms: 3_600_000, label: 'contract' });
+  const mint = async (scopes, surface) => {
+    const made = await api('POST', '/v1/hands/tokens', admin, { scopes, ttl_ms: 3_600_000, label: 'contract', ...(surface ? { surface } : {}) });
     assert.equal(made.status, 201, JSON.stringify(made.body));
     assert.match(made.body.token, /^fvh_[a-f0-9]{64}$/);
     return made.body.token;
@@ -305,7 +316,7 @@ try {
   assert.match(noMacYet.body.message, /mac executor/);
   const bySurface = await api('POST', '/v1/hands/plans', tokens.run, desktop([{ do: 'open', app: 'Freeform' }], { target: undefined, surface: 'mac' }));
   assert.equal(bySurface.status, 503);
-  mac = new Loopback(await mint(['hands:executor']), 'mac');
+  mac = new Loopback(await mint(['hands:executor'], 'mac'), 'mac');
   mac.start();
   await until(async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces?.mac?.executors === 1, 'mac executor');
   const implicit = { intent: 'Read orders', finish: 'look', finish_find: 'orders',
@@ -977,28 +988,182 @@ try {
   assert.deepEqual([handedBack.status, handedBack.body], [200, { ok: true, session: { state: 'thinking' } }]);
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, undefined);
   assert.equal((await resume(decide, 'h_second')).body.error, 'not_held');
+  // Only a pass made for the Mac connects as the Mac, whatever the mode. A pass made for Chrome never does.
+  const poses = [await mint(['hands:executor']), await mint(['hands:executor'], 'browser'), admin];
+  const macs = async () => (await api('GET', '/v1/hands/status', tokens.read)).body.surfaces.mac.executors;
+  const refusedAtTheDoor = async () => {
+    for (const token of poses) {
+      const refused = await api('GET', '/v1/hands/executor/poll?surface=mac&label=Pose', token);
+      assert.deepEqual([refused.status, refused.body.error], [403, 'wrong_surface']);
+      assert.match(refused.body.message, /Update Foveo on this Mac/);
+      const event = await api('POST', '/v1/hands/executor/event', token, { kind: 'session.state', state: 'thinking' });
+      assert.deepEqual([event.status, event.body.error], [409, 'not_polling']);
+    }
+    assert.equal(await macs(), 1);
+  };
+  await refusedAtTheDoor();
   // With driver-only the browser is refused, since it cannot stop for the person. No target means the Mac.
   writePolicy({ enabled: true, clients: 'driver-only' });
+  await refusedAtTheDoor();
+  const ours = `caller=chat:1&caller_name=${encodeURIComponent('Tidy the list ✓')}`;
+  const others = 'caller=chat:2&caller_name=Another';
   for (const [path, body] of [['look', { target: 'tab:7' }], ['plans', notePlan('driver-tab', { target: 'tab:7' })],
     ['plans', { ...notePlan('driver-tab-preview', { target: 'tab:7' }), mode: 'preview' }]]) {
-    const refused = await api('POST', `/v1/hands/${path}`, tokens.run, body);
+    const refused = await api('POST', `/v1/hands/${path}?${ours}`, tokens.run, body);
     assert.deepEqual([refused.status, refused.body.error], [403, 'browser_unavailable'], JSON.stringify(refused.body));
     assert.match(refused.body.message, /cannot use Chrome tabs .* yet/);
   }
-  assert.equal((await api('POST', '/v1/hands/look', tokens.run, {})).body.binding.surface, 'mac');
+  assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).body.binding.surface, 'mac');
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.surfaces.browser.available, false);
+  // Each call says whose it is.
+  const wait = (id, extra) => ({ intent: 'Wait', request_id: id, target: 'mac', steps: [{ do: 'wait', ms: 1 }], ...extra });
+  const calls = (id) => [['look', { target: 'mac' }], ['plans', wait(id)], ['plans', wait(id, { mode: 'preview' })], ['session/end', {}]];
+  for (const [path, body] of calls('unnamed')) {
+    assert.deepEqual(await api('POST', `/v1/hands/${path}`, tokens.run, body).then((r) => [r.status, r.body.error]), [400, 'caller_required'], path);
+  }
+  assert.equal((await api('POST', '/v1/hands/look?caller=chat:1', tokens.run, {})).body.error, 'caller_required');
+  assert.equal((await api('POST', '/v1/hands/look?caller=a%20b', tokens.run, {})).body.error, 'invalid_caller');
+  // A caller that hangs up while the Mac is still checking its plan never starts it, even if it read the plan meanwhile.
+  const slowly = () => { let answer; mac.slow = new Promise((r) => { answer = r; }); return answer; };
+  const current = async () => (await api('GET', '/v1/hands/status', tokens.read)).body.plan;
+  const runs = mac.runs;
+  let checked = slowly();
+  const hangUp = new AbortController();
+  const dropped = fetch(`${base}/v1/hands/plans?wait=1&${ours}`, { method: 'POST', signal: hangUp.signal, body: JSON.stringify(wait('hung-up')),
+    headers: { Authorization: `Bearer ${tokens.run}`, 'Content-Type': 'application/json' } }).catch(() => {});
+  const early = await until(async () => { const p = await current(); return p?.status === 'running' ? p : null; }, 'the plan is being checked');
+  assert.equal((await api('GET', `/v1/hands/plans/${early.plan_id}?${ours}`, tokens.run)).status, 200);
+  hangUp.abort();
+  await dropped;
+  await new Promise((r) => setTimeout(r, 200));
+  checked();
+  const hungUp = await until(async () => { const p = await current(); return p.status === 'running' ? null : p; }, 'it ends');
+  assert.deepEqual([hungUp.status, hungUp.reason, mac.runs], ['stopped', 'caller_gone', runs]);
+  // A retry and a read while a check is failing leave nothing behind: the plan is gone, and the hub carries on.
+  checked = slowly();
+  const failing = api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('fails'));
+  const checking = await until(async () => { const p = await current(); return p.status === 'running' ? p : null; }, 'the next plan is being checked');
+  assert.equal((await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('fails'))).body.plan_id, checking.plan_id);
+  assert.equal((await api('GET', `/v1/hands/plans/${checking.plan_id}?${ours}`, tokens.run)).status, 200);
+  checked('fails');
+  mac.slow = undefined;
+  assert.equal((await failing).body.error, 'executor_error');
+  assert.equal((await api('GET', `/v1/hands/plans/${checking.plan_id}`, tokens.run)).status, 404);
+  // From its first move until the session ends the Mac is one caller's. Others are told whose, and never named in its place.
+  mac.hold = new Promise((r) => { mac.release = r; });
+  const began = Date.now();
+  const mine = await api('POST', `/v1/hands/plans?wait=1&${ours}`, tokens.run, wait('mine'));
+  assert.equal(mine.status, 202, JSON.stringify(mine.body));
+  assert.ok(Date.now() - began < 4_500, 'a waiting call answers in time for the caller to be heard again');
+  assert.equal(mac.runFor, 'Tidy the list ✓');
+  await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
+  const refusedToOthers = async () => {
+    for (const [path, body] of calls('theirs')) {
+      const other = await api('POST', `/v1/hands/${path}?${others}`, tokens.run, body);
+      assert.deepEqual([other.status, other.body.error, other.body.held_by], [409, 'busy', { id: 'chat:1', name: 'Tidy the list ✓' }], path);
+    }
+  };
+  await refusedToOthers();
+  assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, { id: 'chat:1', name: 'Tidy the list ✓' });
+  // It runs on while its caller keeps reading it, and stops 5 seconds after the last time. Another reader, named or not, does not count.
+  const read = (query) => api('GET', `/v1/hands/plans/${mine.body.plan_id}?${query}`, tokens.run).then((r) => r.body);
+  while (Date.now() - began < 6_000) {
+    assert.equal((await read(ours)).status, 'running');
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const lastHeard = Date.now();
+  await read(ours);
+  const gone = await until(async () => { await read(''); const b = await read(others); return ['running', 'stopping'].includes(b.status) ? null : b; }, 'the plan of a quiet caller stops');
+  assert.deepEqual([gone.status, gone.reason], ['stopped', 'caller_gone']);
+  assert.ok(Date.now() - lastHeard > 4_500, 'not before its time');
+  mac.hold = null;
+  // The Mac stays its own until the session ends, by its own word or on the Mac.
+  await refusedToOthers();
+  assert.equal((await api('POST', `/v1/hands/session/end?${ours}`, tokens.run, {})).status, 200);
+  // A run the Mac never took up leaves it free, even once a look has begun the session.
+  assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).status, 200);
+  await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
+  mac.broken = true;
+  assert.equal((await api('POST', `/v1/hands/plans?wait=1&${ours}`, tokens.run, wait('never-taken-up'))).body.status, 'error');
+  mac.broken = false;
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, undefined);
+  assert.equal((await api('POST', `/v1/hands/look?${others}`, tokens.run, {})).status, 200);
+  // The link drops once the Mac has the run. Nobody knows what it did, so it stays its caller's until the Mac says nothing runs.
+  mac.cutOff = 'before';
+  const cut = await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('cut-off'));
+  await until(() => !mac.running, 'the link drops');
+  // Late reports, from before the run, settle nothing: neither now nor while the run still goes on.
+  const late = async () => {
+    for (const state of ['ended', 'off']) await mac.post('event', { kind: 'session.state', state, by: 'idle' });
+    await refusedToOthers();
+    await mac.post('event', { kind: 'session.state', state: 'thinking' });
+    await refusedToOthers();
+  };
+  await late();
+  await api('POST', `/v1/hands/plans/${cut.body.plan_id}/stop`, tokens.run, { action: 'stop' });
+  const unsure = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${cut.body.plan_id}`, tokens.read)).body; return ['running', 'stopping'].includes(b.status) ? null : b; }, 'the plan ends without its word');
+  assert.deepEqual([unsure.status, unsure.reason], ['stopped', 'stop_unconfirmed']);
+  // Its caller hears that nobody is sure, also once the Mac has settled it: never that it was done, or that nothing ran.
+  const notSure = async () => {
+    const again = (await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait('cut-off'))).body;
+    assert.deepEqual([again.plan_id, again.status, again.ok, again.dispatched, again.needs_check], [cut.body.plan_id, 'stopped', false, true, true]);
+  };
+  await notSure();
+  await refusedToOthers();
+  mac.cutOff = undefined;
+  let over;
+  mac.stillRuns = new Promise((r) => { over = r; });
+  mac.start();
+  await until(() => mac.sessions.some((c) => c.op === 'settle'), 'the hub asks the Mac');
+  await late();
+  await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold });
+  over();
+  await until(async () => !(await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, 'the Mac says it is over');
+  assert.equal((await api('POST', `/v1/hands/look?${others}`, tokens.run, {})).body.error, 'paused_by_user', 'the person still has it');
+  await mac.post('event', { kind: 'session.state', state: 'thinking' });
+  await notSure();
+  // Every step was seen to work, but the result was lost with the link: that is not sure either, however the plan is stopped.
+  for (const switchedOff of [false, true]) {
+    mac.cutOff = 'after';
+    const lost = await api('POST', `/v1/hands/plans?${ours}`, tokens.run, wait(`result-lost-${switchedOff}`));
+    await until(() => !mac.running, 'the link drops again');
+    if (switchedOff) {
+      writePolicy({ enabled: false, clients: 'driver-only' });
+      await api('GET', '/v1/hands/status', tokens.read); // Reading the status is enough for the hub to notice.
+    } else await api('POST', `/v1/hands/plans/${lost.body.plan_id}/stop`, tokens.run, { action: 'stop' });
+    const allSeen = await until(async () => { const b = (await api('GET', `/v1/hands/plans/${lost.body.plan_id}`, tokens.read)).body; return ['running', 'stopping'].includes(b.status) ? null : b; }, 'that plan ends without its word');
+    assert.deepEqual([allSeen.status, allSeen.ok, allSeen.steps[0].status, allSeen.needs_check], ['stopped', false, 'ok', true], `switched off: ${switchedOff}`);
+    writePolicy({ enabled: true, clients: 'driver-only' });
+    mac.cutOff = undefined;
+    mac.start();
+    await until(async () => !(await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, 'the Mac says that one is over too');
+  }
+  mac.hold = new Promise((r) => { mac.release = r; });
+  const theirs = await api('POST', `/v1/hands/plans?${others}`, tokens.run, wait('theirs'));
+  await until(() => mac.runFor === 'Another', 'their run begins');
+  await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
+  mac.release();
+  mac.hold = null;
+  await until(async () => (await api('GET', `/v1/hands/plans/${theirs.body.plan_id}`, tokens.read)).body.status === 'done', 'their run ends');
+  assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).body.held_by.id, 'chat:2');
+  await mac.post('event', { kind: 'session.state', state: 'ended', by: 'idle' });
+  assert.equal((await api('POST', `/v1/hands/look?${ours}`, tokens.run, {})).status, 200);
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.caller, undefined);
+  check('callers');
   writePolicy({ enabled: true });
+  // Outside driver-only nobody has to say.
+  assert.equal((await api('POST', '/v1/hands/look', tokens.run, { target: 'mac' })).status, 200);
   // A run that meets a password field leaves them the Mac, with driver-only. A preview never does.
   const handOvers = () => mac.sessions.filter((c) => c.op === 'hand_over').length;
   const passwordPlan = (id) => ({ mode: 'run', request_id: id, intent: 'Sign in', target: 'mac', steps: [{ do: 'press', target: { role: 'button', name: 'Password' } }] });
   assert.equal((await api('POST', '/v1/hands/plans?wait=1', tokens.run, passwordPlan('password-mcp'))).body.reason, 'secure_field');
   writePolicy({ enabled: true, clients: 'driver-only' });
-  assert.equal((await api('POST', '/v1/hands/plans', tokens.run, { ...passwordPlan('p'), mode: 'preview', request_id: undefined })).status, 200);
+  assert.equal((await api('POST', `/v1/hands/plans?${ours}`, tokens.run, { ...passwordPlan('p'), mode: 'preview', request_id: undefined })).status, 200);
   assert.equal(handOvers(), 0);
-  assert.equal((await api('POST', '/v1/hands/plans?wait=1', tokens.run, passwordPlan('password-driver'))).body.reason, 'secure_field');
+  assert.equal((await api('POST', `/v1/hands/plans?wait=1&${ours}`, tokens.run, passwordPlan('password-driver'))).body.reason, 'secure_field');
   await until(() => handOvers() === 1, 'the Mac is handed over');
   writePolicy({ enabled: true });
-  // hands_end_session (MCP) and its route: the bar ends the session, tidying as asked, and names the agent.
+  // hands_end_session (MCP) and its route: the bar ends the session, tidying as began, and names the agent.
   const agentEnded = await mcp(async (c) => c.callTool({ name: 'hands_end_session', arguments: { tidy: 'hide' } }));
   assert.equal(agentEnded.isError ?? false, false, JSON.stringify(agentEnded));
   const endedBody = JSON.parse(agentEnded.content[0].text);
@@ -1010,7 +1175,7 @@ try {
   assert.equal(shred.status, 400, JSON.stringify(shred.body));
   const endRoute = await api('POST', '/v1/hands/session/end', tokens.run, {});
   assert.equal(endRoute.status, 200, JSON.stringify(endRoute.body));
-  assert.equal(mac.sessions.filter((c) => c.op === 'end').length, 2);
+  assert.equal(mac.sessions.filter((c) => c.op === 'end').length, 3);
   assert.equal(endRoute.body.session.returned, false);
   assert.equal(lastEnd().tidy, undefined);
   // tidy: "close_opened" round-trips closed + skipped_unsaved cleanly on both hubs.

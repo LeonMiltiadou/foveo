@@ -64,7 +64,7 @@ final class HubRoutes {
         if HubIdentity.matches(provided, token) { return .admin }
         if provided.hasPrefix("fvh_") {
             // Scoped Hands tokens from `foveo hands token create`: Hands scopes only, never Eyes.
-            return try handsTokens.authenticate(provided).map { HubPrincipal(kind: .device, id: $0.id, scopes: $0.scopes) }
+            return try handsTokens.authenticate(provided).map { HubPrincipal(kind: .device, id: $0.id, scopes: $0.scopes, surface: $0.surface) }
         }
         return devices.authenticate(provided)
     }

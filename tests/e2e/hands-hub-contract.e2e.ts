@@ -22,7 +22,7 @@ test('the Node hub keeps the shared Hands contract', async () => {
     const checks = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
     expect(checks.map((c) => c.check ?? 'ok')).toEqual([
       'off_by_default', 'tools_follow_policy', 'tokens', 'gates', 'no_executor', 'look', 'legacy_refusal', 'preview_hash',
-      'run_and_events', 'last_event_id', 'busy_and_stop', 'external_fails_closed', 'full_desktop', 'return_asks_by_focus', 'session', 'extension_enrolls', 'hands_link', 'turned_off', 'ok',
+      'run_and_events', 'last_event_id', 'busy_and_stop', 'external_fails_closed', 'full_desktop', 'return_asks_by_focus', 'callers', 'session', 'extension_enrolls', 'hands_link', 'turned_off', 'ok',
     ]);
   } finally {
     await daemon.stop();
@@ -99,6 +99,40 @@ test('foveo hands CLI, stdio MCP forwarding, allowRemote gate, and schema genera
   }
 });
 
+test('a Foveo for Mac from before Mac-only Hands passes keeps its screenshots and pins, and is told to update for Hands', async () => {
+  const home = makeTempDir('foveo-hands-old-mac-');
+  const storeDir = path.join(home, 'store');
+  const daemon = await startBuiltDaemon({ homeDir: home, storeDir, port: await getFreePort() });
+  const call = async (route: string, token: string, body?: unknown) => {
+    const res = await fetch(`${daemon.baseUrl}${route}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'X-Foveo-Token': daemon.token, 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: res.status, body: await res.json() as Record<string, any> };
+  };
+  try {
+    fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
+    // The pass it minted for itself says nothing about the Mac.
+    const old = (await call('/v1/hands/tokens', daemon.token, { scopes: ['hands:executor', 'hands:read'], ttl_ms: 600_000, label: 'Foveo for Mac' })).body.token as string;
+    const update = /too old for Hands here\. Update Foveo on the Mac/;
+    expect((await call('/v1/hands/status', old)).body.surfaces.mac.reason).toMatch(/Turn on Hands/);
+    const refused = await call('/v1/hands/executor/poll?surface=mac&label=Foveo%20for%20Mac', old);
+    expect(refused.status).toBe(403);
+    expect(refused.body.message).toContain('Update Foveo on this Mac');
+    expect((await call('/v1/hands/status', old)).body.surfaces.mac.reason).toMatch(update);
+    expect((await call('/v1/hands/look', daemon.token, { target: 'mac' })).body).toMatchObject({ error: 'no_executor', message: expect.stringMatching(update) });
+    // Only Hands is refused.
+    const shot = { source: 'desktop', appName: 'Notes', captures: [{ screenshotDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' }] };
+    expect((await call('/captures', old, shot)).status).toBe(201);
+    expect((await call('/pins', old, { ...shot, pins: [{ number: 1, note: 'Bigger', x: 0, y: 0, captureIndex: 0 }] })).status).toBe(201);
+    expect((await call('/pins?status=all', old)).body.pins).toHaveLength(1);
+  } finally {
+    await daemon.stop();
+    removeDirSafe(home);
+  }
+});
+
 test('Node hub returns ok: false for paused_by_user and paused plans with 0 steps run', async () => {
   const home = makeTempDir('foveo-hands-paused-contract-');
   const storeDir = path.join(home, 'store');
@@ -115,7 +149,7 @@ test('Node hub returns ok: false for paused_by_user and paused plans with 0 step
   const abort = new AbortController();
   try {
     fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
-    const execTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:executor'], ttl_ms: 600_000, label: 'pause-test' })).body.token as string;
+    const execTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:executor'], ttl_ms: 600_000, label: 'pause-test', surface: 'mac' })).body.token as string;
     const runTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:read', 'hands:run'], ttl_ms: 600_000, label: 'pause-run' })).body.token as string;
 
     let pauseMode: 'user' | 'agent' = 'user';
@@ -189,6 +223,20 @@ test('Node hub returns ok: false for paused_by_user and paused plans with 0 step
     await api('POST', `/v1/hands/plans/${running.body.plan_id}/stop`, runTok, { action: 'stop' });
     await expect.poll(async () => (await api('GET', `/v1/hands/plans/${running.body.plan_id}`, runTok)).body.status).toBe('stopped_by_user');
 
+    // 3. With driver-only, `foveo hands run` keeps asking about its plan, so a plan longer than the quiet limit still finishes.
+    fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true, clients: 'driver-only' }), { mode: 0o600 });
+    const file = path.join(home, 'plan.json');
+    fs.writeFileSync(file, JSON.stringify({ intent: 'Wait', target: 'mac', steps: [{ do: 'wait', ms: 100 }] }));
+    releaseRun = undefined;
+    const cli = runBuiltCli(['hands', 'run', file], { HOME: home, USERPROFILE: home, FOVEO_DIR: storeDir, FOVEO_PORT: String(daemon.port) });
+    await expect.poll(() => releaseRun !== undefined).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 6_500));
+    const status = await api('GET', '/v1/hands/status', runTok);
+    expect(status.body.plan).toMatchObject({ status: 'running' });
+    releaseRun!();
+    // Released, it reports how the plan ended. A quiet caller's would read caller_gone.
+    expect(JSON.parse((await cli).stdout)).toMatchObject({ status: 'stopped_by_user', reason: 'stopped_by_user' });
+
     polling = false;
     abort.abort();
     await loop;
@@ -218,7 +266,7 @@ test('Node hub allows secure_input handback escape and end_session while keeping
   let escapeStateStatus = 0;
   try {
     fs.writeFileSync(path.join(storeDir, 'hands.json'), JSON.stringify({ enabled: true }), { mode: 0o600 });
-    const execTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:executor'], ttl_ms: 600_000, label: 'secure-test' })).body.token as string;
+    const execTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:executor'], ttl_ms: 600_000, label: 'secure-test', surface: 'mac' })).body.token as string;
     const runTok = (await api('POST', '/v1/hands/tokens', daemon.token, { scopes: ['hands:read', 'hands:run'], ttl_ms: 600_000, label: 'secure-run' })).body.token as string;
 
     const loop = (async () => {

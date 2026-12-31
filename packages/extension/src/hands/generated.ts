@@ -715,6 +715,8 @@ export type TokenCreateInput = {
   scopes: Scope[];
   ttl_ms?: number;
   label?: string;
+  /** The only surface an executor token may connect as. Only one made for the Mac may connect as the Mac */
+  surface?: Surface;
 };
 
 /** ~/.foveo/hands.json (mode 0600). Order of authority: hard stops, deny lists, the external decision, then Foveo's own pill. */
@@ -966,11 +968,11 @@ export type ResumeInput = {
   hold: string;
 };
 
-/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent. Answered at once. */
+/** The session bar on the Mac: touch wakes it (hands_status), end ends the session (hands_end_session), hand_over leaves the Mac to the person because a plan met a password field before it ran, resume gives it back to the agent, settle asks about a plan that ended without the Mac's word. Answered at once, except settle: only once no plan the Mac was given before is left running. */
 export type SessionCommand = {
   id: string;
   kind: "session";
-  op: "touch" | "end" | "hand_over" | "resume";
+  op: "touch" | "end" | "hand_over" | "resume" | "settle";
   hold?: string;
   tidy?: Tidy;
   agent?: string;
