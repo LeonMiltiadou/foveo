@@ -376,6 +376,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         emit("executor.disconnected", ["executor": ex.id, "surface": ex.surface, "label": ex.label])
     }
 
+    private var driverOnly: Bool { policy.policy.string("clients") == "driver-only" }
+
     /// Mac windows (and "mac", this Mac with no window yet) go to the Mac executor, tabs to the browser one.
     /// With no target, the surface asked for, else the browser executor if one is connected (as on the Node
     /// hub), else this Mac.
@@ -385,6 +387,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
             if target.hasPrefix("tab:") { return "browser" }
         }
         if let wanted { return wanted }
+        if driverOnly { return "mac" }
         let connected = executors.values.filter(\.connected)
         if connected.contains(where: { $0.surface == "browser" }) { return "browser" }
         if connected.contains(where: { $0.surface == "mac" }) { return "mac" }
@@ -393,6 +396,10 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     private func pickExecutor(_ target: String?, surface wanted: String? = nil) throws -> Executor {
         let surface = surface(for: target, wanted: wanted)
+        // Every surface must stop for the person, and Chrome cannot see them use the Mac.
+        if surface == "browser", driverOnly {
+            throw HandsError(403, "browser_unavailable", "With clients driver-only, Hands works in Mac apps only: a takeover does not reach Chrome yet.")
+        }
         var best: Executor?
         for ex in executors.values where ex.connected && ex.surface == surface {
             if let target, target != "mac" {
@@ -587,6 +594,8 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
         }
         if input["person_busy"] as? Bool == true { ex.busyUntil = Date().addingTimeInterval(2) }
         if kind == "session.state" {
+            // The session and its hold are the Mac's: another executor cannot give the Mac back.
+            guard ex.surface == "mac" else { throw HandsError(403, "not_the_mac", "Only the Mac reports its session.") }
             if let state = input["state"] as? String {
                 if state == "ended" || state == "off" {
                     lastProof = nil
@@ -844,8 +853,7 @@ final class HandsHub: HubRouteProvider, @unchecked Sendable {
 
     /// A password is the person's to type, so a run that met one leaves them the Mac. A preview alone never does.
     private func handOver(_ plan: Plan) {
-        guard let ex = plan.executor.flatMap({ executors[$0] }), ex.surface == "mac",
-              policy.policy.string("clients") == "driver-only" else { return }
+        guard let ex = plan.executor.flatMap({ executors[$0] }), ex.surface == "mac", driverOnly else { return }
         send(ex, ["id": Self.newId("c"), "kind": "session", "op": "hand_over"], timeoutMs: sessionTouchMs) { _ in }
     }
 

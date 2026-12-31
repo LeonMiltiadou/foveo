@@ -960,6 +960,7 @@ try {
   await until(async () => (await api('GET', `/v1/hands/plans/${inBrowser.body.plan_id}`, tokens.read)).body.status === 'stopped', 'their takeover stops the browser plan');
   loopback.hold = null;
   assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, hold);
+  assert.equal((await loopback.post('event', { kind: 'session.state', state: 'thinking' })).status, 403);
   for (const [path, body] of [['look', { target: 'mac' }], ['look', { target: 'tab:7' }], ['plans', notePlan('held-by-touch')],
     ['plans', { ...notePlan('held-preview'), mode: 'preview' }], ['session/end', {}]]) {
     assert.equal((await api('POST', `/v1/hands/${path}`, tokens.run, body)).body.error, 'paused_by_user', path);
@@ -975,6 +976,15 @@ try {
   assert.deepEqual([handedBack.status, handedBack.body], [200, { ok: true, session: { state: 'thinking' } }]);
   assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, undefined);
   assert.equal((await resume(decide, 'h_second')).body.error, 'not_held');
+  // With driver-only the browser is refused, since it cannot stop for the person. No target means the Mac.
+  writePolicy({ enabled: true, clients: 'driver-only' });
+  for (const [path, body] of [['look', { target: 'tab:7' }], ['plans', notePlan('driver-tab', { target: 'tab:7' })],
+    ['plans', { ...notePlan('driver-tab-preview', { target: 'tab:7' }), mode: 'preview' }]]) {
+    const refused = await api('POST', `/v1/hands/${path}`, tokens.run, body);
+    assert.deepEqual([refused.status, refused.body.error], [403, 'browser_unavailable'], JSON.stringify(refused.body));
+  }
+  assert.equal((await api('POST', '/v1/hands/look', tokens.run, {})).body.binding.surface, 'mac');
+  writePolicy({ enabled: true });
   // A run that meets a password field leaves them the Mac, with driver-only. A preview never does.
   const handOvers = () => mac.sessions.filter((c) => c.op === 'hand_over').length;
   const passwordPlan = (id) => ({ mode: 'run', request_id: id, intent: 'Sign in', target: 'mac', steps: [{ do: 'press', target: { role: 'button', name: 'Password' } }] });

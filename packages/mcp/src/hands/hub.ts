@@ -647,6 +647,7 @@ export class HandsHub {
     if (target === 'mac' || target?.startsWith('window:')) return 'mac';
     if (target?.startsWith('tab:')) return 'browser';
     if (surface) return surface;
+    if (this.policy().clients === 'driver-only') return 'mac';
     const connected = [...this.executors.values()].filter((ex) => ex.connected);
     if (connected.some((ex) => ex.surface === 'browser')) return 'browser';
     if (connected.some((ex) => ex.surface === 'mac')) return 'mac';
@@ -656,6 +657,8 @@ export class HandsHub {
   /** An explicit target goes to the executor that advertised it; otherwise the most recently seen one. */
   private pickExecutor(target?: string, wanted?: Surface): Executor {
     const surface = this.surfaceFor(target, wanted);
+    // Every surface must stop for the person, and Chrome cannot see them use the Mac.
+    if (surface === 'browser' && this.policy().clients === 'driver-only') throw new HandsError(403, 'browser_unavailable', 'With clients driver-only, Hands works in Mac apps only: a takeover does not reach Chrome yet.');
     let best: Executor | undefined;
     for (const ex of this.executors.values()) {
       if (!ex.connected || ex.surface !== surface) continue;
@@ -783,6 +786,8 @@ export class HandsHub {
       return;
     }
     if (input.kind === 'session.state') {
+      // The session and its hold are the Mac's: another executor cannot give the Mac back.
+      if (ex.surface !== 'mac') throw new HandsError(403, 'not_the_mac', 'Only the Mac reports its session.');
       if (input.person_busy) this.personBusyUntil = Date.now() + 2000;
       if (input.state) {
         if (input.state === 'ended' || input.state === 'off') {
