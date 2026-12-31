@@ -56,7 +56,7 @@ extension HandsMacExecutor {
     /// is read. Ask explicitly, then read fresh descendants in the bound window.
     /// A bare AXWebArea can appear before the page it represents.
     func waitForWebArea(_ window: AXUIElement, pid: pid_t, allowed: () -> Bool) {
-        let until = ProcessInfo.processInfo.systemUptime + 1.2
+        let until = ProcessInfo.processInfo.systemUptime + 2.0
         let chromium = isChromium(pid)
         if chromium {
             let app = AXUIElementCreateApplication(pid)
@@ -109,8 +109,14 @@ extension HandsMacExecutor {
             var members = Set<Element>()
             var active = Set<Element>()
             var groups = [HandsNode]()
-            let partial = HandsAX.walk(bound.window, budget: 0.3, maxNodes: 750, strict: true, includeOffscreen: true) { item, _, _ in
-                if ["AXWebArea", "AXSheet", "AXMenu", "AXPopover"].contains(item.axRole) { return false }
+            var tabContainerFailed = false
+            let safari = bound.bundle == "com.apple.Safari"
+            let walk = HandsAX.walkDetailed(bound.window, budget: 0.6, maxNodes: 2000, strict: true, includeOffscreen: true) { item, depth, _ in
+                if ["AXWebArea", "AXSheet", "AXMenu", "AXPopover", "AXCollectionView"].contains(item.axRole) { return false }
+                if item.childrenFailed,
+                   depth == 0 || ["AXTabGroup", "AXTabList", "AXToolbar"].contains(item.axRole) || item.role == "tab" {
+                    tabContainerFailed = true
+                }
                 if item.axRole == "AXTabGroup" { groups.append(item) }
                 guard item.role == "tab" else { return true }
                 let key = Element(element: item.element)
@@ -118,18 +124,22 @@ extension HandsMacExecutor {
                 if item.selected { active.insert(key) }
                 return false
             }
-            guard !partial else { return nil }
+            guard !walk.capped, !tabContainerFailed else { return nil }
+            if !safari, walk.unreadable { return nil }
             // Safari hides the buttons for a single page. With two tabs the
             // native buttons are outside the group. The group can contain
-            // just the loaded page even when both buttons remain visible.
+            // the loaded page and chrome alongside the tab buttons.
             var group: Element?
-            if bound.bundle == "com.apple.Safari", groups.count == 1, let strip = groups.first,
-               !strip.visibleSubset, !strip.childrenFailed {
-                if members.isEmpty, strip.children.count == 1 {
-                    return BrowserTabs(members: [], selected: nil, safariGroup: Element(element: strip.element))
-                }
-                if members.count == 2, (1...2).contains(strip.children.count) {
-                    group = Element(element: strip.element)
+            if safari {
+                if groups.count == 1, let strip = groups.first, !strip.visibleSubset, !strip.childrenFailed {
+                    if members.isEmpty, !walk.unreadable, strip.children.count == 1 {
+                        return BrowserTabs(members: [], selected: nil, safariGroup: Element(element: strip.element))
+                    }
+                    if members.count == 2, active.count == 1, strip.children.count >= 1 {
+                        group = Element(element: strip.element)
+                    }
+                } else if walk.unreadable {
+                    return nil
                 }
             }
             guard active.count == 1, let selected = active.first else { return nil }
@@ -151,18 +161,23 @@ extension HandsMacExecutor {
 
     func tabResult(_ bound: Bound, opening: Bool, before: BrowserTabs?, previous: AXUIElement) -> Outcome {
         var result = Outcome(effect: "sent", verification: "dispatch_only", focus: previous)
-        let end = ProcessInfo.processInfo.systemUptime + 1.4
+        let end = ProcessInfo.processInfo.systemUptime + 2.5
         let stamp = gate.inputStamp
         repeat {
             guard gate.isRunning, !gate.recentInput, gate.inputStamp == stamp,
-                  !liveInput || NSWorkspace.shared.frontmostApplication?.processIdentifier == bound.pid else { break }
-            // The focused window may briefly be unreadable while a tab
-            // attaches. A different window is a definite ownership change.
-            guard let focused = HandsAX.focusedWindow(pid: bound.pid) else {
-                Thread.sleep(forTimeInterval: 0.04)
-                continue
+                  frontmostMatches(bound) else { break }
+            if bound.panel != nil || bound.attachedSheet != nil {
+                guard keyboardWindow(bound) else { break }
+            } else {
+                guard HandsWindows.sheetElements(of: bound.window).isEmpty else { break }
+                // The focused window may briefly be unreadable while a tab
+                // attaches. A different window is a definite ownership change.
+                guard let focused = HandsAX.focusedWindow(pid: bound.pid) else {
+                    Thread.sleep(forTimeInterval: 0.04)
+                    continue
+                }
+                guard CFEqual(focused, bound.window) else { break }
             }
-            guard CFEqual(focused, bound.window), keyboardWindow(bound) else { break }
             if let before, let after = BrowserTabs.read(bound), before.confirms(after, opening: opening),
                keyboardWindow(bound), gate.isRunning, !gate.recentInput, gate.inputStamp == stamp {
                 result = Outcome(effect: "confirmed", evidence: opening ? "tab_opened" : "tab_closed", focus: previous)

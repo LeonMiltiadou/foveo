@@ -2571,13 +2571,13 @@ package enum HandsLabHarness {
         var other: HandsLab?
         defer { other?.close() }
         @MainActor func answer() async throws -> JSONObject {
-            try await waitFor(5) { service.hud.snapshot.asking != nil }
+            try await waitFor(8) { service.hud.snapshot.asking != nil }
             guard let question = service.hud.snapshot.asking, executor.gate.current == .asking else {
                 return ["error": "question"]
             }
             stamp = executor.gate.inputStamp
             let first = try require_(service.hud.pillFrame)
-            try await waitFor(0.7) { at("away|0|0") }
+            try await waitFor(2.0) { at("away|0|0") }
             var result: JSONObject = ["reader": readingNow(), "away": at("away|0|0"),
                                       "tap": executor.takeover.isActive]
             if mode == "redraw" || mode == "redraw-change" {
@@ -2625,7 +2625,7 @@ package enum HandsLabHarness {
                 // Activation can transiently remove the panel's AX children.
                 // Wait for this question's button, then click at most once.
                 var partial = true
-                try await waitFor(1.5) {
+                try await waitFor(3.0) {
                     matches.removeAll()
                     guard service.hud.snapshot.asking?.questionID == question.questionID,
                           executor.gate.current == .asking, panel.windowNumber == number else { return true }
@@ -2672,6 +2672,8 @@ package enum HandsLabHarness {
             // the bar returns to the reader. Never send another press.
             try await waitFor(2) { at("away|1|1") }
             result["evidence"] = (reply["steps"] as? [JSONObject])?.last?.string("evidence")
+        }
+        if mode == "redraw" || reply.string("reason") == "target_changed" {
             let detail = reply.string("context")
             result["failedCheck"] = ["approved control", "approved button", "approved page", "press point"]
                 .filter { detail.localizedCaseInsensitiveContains($0) }.joined(separator: ",")

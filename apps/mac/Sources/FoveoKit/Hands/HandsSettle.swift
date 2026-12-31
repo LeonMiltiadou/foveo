@@ -25,7 +25,7 @@ final class HandsSettle {
     var remaining: TimeInterval { max(0, planEnd - ProcessInfo.processInfo.systemUptime) }
     var expired: Bool { ProcessInfo.processInfo.systemUptime >= planEnd }
 
-    func begin(target: AXUIElement? = nil, window: AXUIElement? = nil, long: Bool = false, expires: TimeInterval = .infinity,
+    func begin(target: AXUIElement? = nil, window: AXUIElement? = nil, page: AXUIElement? = nil, long: Bool = false, expires: TimeInterval = .infinity,
                active: @escaping () -> Bool = { true }) {
         end()
         self.active = active
@@ -54,6 +54,11 @@ final class HandsSettle {
                     if let item = HandsAX.node(linked), item.axRole != "AXStaticText",
                        item.children.count == 1, let child = item.children.first {
                         AXObserverAddNotification(made, child, kAXValueChangedNotification as CFString, me)
+                    }
+                }
+                if let page, target.map({ !CFEqual(page, $0) }) ?? true {
+                    for name in [kAXLayoutChangedNotification, kAXCreatedNotification, kAXUIElementDestroyedNotification] {
+                        AXObserverAddNotification(made, page, name as CFString, me)
                     }
                 }
                 if let window {

@@ -292,7 +292,7 @@ extension HandsMacExecutor {
                 return Outcome(status: "not_run", stop: "system_security",
                                detail: HandsWindows.describeSecurityBlocker(blocker, over: windowFrame(bound) ?? frame))
             }
-            guard let approvedButton, HandsAX.isGone(candidate.element) else {
+            guard let approvedButton, HandsAX.isDetachedOrGone(candidate.element) else {
                 return Outcome(status: "failed", stop: "target_changed")
             }
             if let failure = checkApproval() { return failure }

@@ -490,6 +490,18 @@ enum HandsAX {
         return AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value) == .invalidUIElement
     }
 
+    /// Destroyed or explicitly detached from its parent hierarchy, while still
+    /// treating transient Accessibility IPC timeouts as live (fail-closed).
+    static func isDetachedOrGone(_ element: AXUIElement) -> Bool {
+        var role: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .invalidUIElement {
+            return true
+        }
+        var parent: CFTypeRef?
+        let parentError = AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent)
+        return parentError == .invalidUIElement || parentError == .noValue
+    }
+
     static func windowID(_ element: AXUIElement) -> CGWindowID? {
         var id = CGWindowID(0)
         return _AXUIElementGetWindow(element, &id) == .success && id != 0 ? id : nil
