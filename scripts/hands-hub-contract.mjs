@@ -179,7 +179,9 @@ class Loopback {
       this.release?.();
     } else if (cmd.kind === 'session') {
       this.sessions.push(cmd);
-      const result = cmd.op === 'end'
+      const refused = this.locked ? 'screen_locked' : cmd.hold === this.hold?.id ? null : 'not_held';
+      if (cmd.op === 'resume' && !refused) this.hold = undefined;
+      const result = cmd.op === 'resume' ? (refused ? { state: 'paused', refused } : { state: 'thinking' }) : cmd.op === 'end'
         ? (cmd.tidy === 'close_opened'
           ? {
               state: 'ended',
@@ -948,6 +950,25 @@ try {
   assert.equal((await api('POST', '/v1/hands/plans', tokens.run, notePlan('held-by-person'))).body.error, 'paused_by_user');
   assert.equal(mac.sessions.filter(c => c.op === 'end').length, 0);
   await mac.post('event', { kind: 'session.state', state: 'thinking', started_at: started });
+  // The person took the Mac over. No agent call gets past it, and only a hands:decide token can resume the hold it names.
+  const hold = { id: 'h_first', reason: 'click', at: started };
+  const resume = (token, id) => api('POST', '/v1/hands/session/resume', token, { hold: id });
+  await mac.post('event', { kind: 'session.state', state: 'paused', handback: 'taken_over', hold, started_at: started });
+  assert.deepEqual((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, hold);
+  for (const [path, body] of [['look', { target: 'window:77' }], ['plans', notePlan('held-by-touch')], ['session/end', {}]]) {
+    assert.equal((await api('POST', `/v1/hands/${path}`, tokens.run, body)).body.error, 'paused_by_user', path);
+  }
+  assert.equal((await resume(tokens.run, 'h_first')).status, 403);
+  assert.equal((await resume(decide, '')).status, 400);
+  mac.hold = { ...hold, id: 'h_second' };
+  assert.equal((await resume(decide, 'h_first')).body.error, 'not_held');
+  mac.locked = true;
+  assert.equal((await resume(decide, 'h_second')).body.error, 'screen_locked');
+  mac.locked = false;
+  const handedBack = await resume(decide, 'h_second');
+  assert.deepEqual([handedBack.status, handedBack.body], [200, { ok: true, session: { state: 'thinking' } }]);
+  assert.equal((await api('GET', '/v1/hands/status', tokens.read)).body.session.hold, undefined);
+  assert.equal((await resume(decide, 'h_second')).body.error, 'not_held');
   // hands_end_session (MCP) and its route: the bar ends the session, tidying as asked, and names the agent.
   const agentEnded = await mcp(async (c) => c.callTool({ name: 'hands_end_session', arguments: { tidy: 'hide' } }));
   assert.equal(agentEnded.isError ?? false, false, JSON.stringify(agentEnded));
